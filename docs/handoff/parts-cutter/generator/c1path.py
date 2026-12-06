@@ -25,8 +25,17 @@ CALLERS = ["src/core/access/serves.ts", "src/core/last-retrieved.ts", "src/core/
            "src/core/ops/persistence.ts", "src/cli/main.ts", "src/mcp/server.ts"]
 MEMBERS = {"isFactPurged": "trust-withdrawals.ts", "isFactWithdrawn": "trust-withdrawals.ts", "listFactWithdrawalDates": "trust-withdrawals.ts",
            "readSourcePurgeFlags": "trust-withdrawals.ts", "listPageTrustTiersByKey": "trust-tier-reads.ts", "pageAwaitsRederive": "trust-tier-reads.ts",
-           "publicationJournalStore": "publication-journal.ts"}
+           "publicationJournalStore": "publication-journal.ts",
+           # the off-15 trace (trunk lead ruling off15-fwd): members a fresh `gbrain init --rust` reaches, with their wrapper files
+           "countArchivedEmbeddingWork": "embed-stale-work.ts", "countWaitingJobs": "jobs-health.ts", "findPagesByTitles": "alias-fanout-reads.ts",
+           "readSourceWriteRow": "memory-mutation-reads.ts", "listFactQuotedPageMatches": "facts-trust.ts", "ageOutSessionState": "session-state.ts",
+           "capSessionStatePerClient": "session-state.ts", "readPageProvenanceComplete": "embeddings.ts", "readPageStampTimes": "mention-pass.ts",
+           "claimNotifierLease": "notifier.ts", "releaseNotifierLease": "notifier.ts", "recordNotifierSyncerHost": "notifier.ts",
+           "pruneSatisfiedWantedMarkers": "notifier.ts", "listNotifierHostSourceRows": "notifier.ts", "readSyncDispatchRow": "cli-reads-import.ts",
+           "readFreshContentDatabase": "content-setup.ts"}
 INIT = ["src/core/shared-skills/setup.ts", "src/core/shared-skills/migration.ts", "src/core/shared-skills/migration-host-work.ts", "src/core/env-trust.ts"]
+# files a fresh `gbrain init --rust` reaches on the 5.2 cut (p4 trace, rounds/p4/initfix.log)
+INIT += [l.strip() for l in open(f"{sys.argv[1]}/init-extra.txt") if l.strip()] if os.path.exists(f"{sys.argv[1]}/init-extra.txt") else []
 PROOF = "test/rust-fresh-init-e2e.serial.test.ts"
 def where(f): return pr_of.get("F:" + f) or ("hub" if f in g["hubs"] else "master")
 seed = set()
@@ -57,6 +66,8 @@ seeds = {"F:" + f for f in CALLERS + INIT if "F:" + f in N} | {"B:" + m for m in
 for f in MEMBERS.values():
     for cand in ("src/core/rust-engine/store-members/" + f, "src/core/engine-sql/" + f):
         if "F:" + cand in N: seeds.add("F:" + cand)
+# the proof test's own non-test needs are seeds too (its run reaches them)
+seeds |= {d for d in deps.get(pt, ()) if d in N and not N[d]["isTest"]}
 clo = set(); st = list(seeds)
 while st:
     x = st.pop()
@@ -66,6 +77,8 @@ by = collections.Counter(); byn = collections.Counter()
 for x in clo: by[pr_of[x]] += N[x]["a1"]; byn[pr_of[x]] += 1
 tot = sum(by.values()); allsrc = sum(N[x]["a1"] for x in N if not N[x]["isTest"])
 print(f"closure: {len(clo)} nodes, A1 {tot} of {allsrc} gap A1; by PR:", " ".join(f"{p}={by[p]}" for p in prs if by[p]))
-late = [p for p in prs if by[p] and prs.index(p) > prs.index("5.1i")]
+LAST51 = max((p for p in prs if p.startswith("5.1") and p[3:].isalpha()), key=prs.index)
+late = [p for p in prs if by[p] and prs.index(p) > prs.index(LAST51)]
 print("closure A1 after 5.1:", sum(by[p] for p in late), "in", len(late), "PRs")
+json.dump(sorted(x for x in clo if prs.index(pr_of[x]) > prs.index(LAST51)), open(f"{W}/c1late.json", "w"), indent=0)
 json.dump({"closure_nodes": len(clo), "closure_a1": tot, "by_pr": {p: by[p] for p in prs if by[p]}}, open(f"{W}/c1closure.json", "w"), indent=1)

@@ -2,14 +2,14 @@
 # round.sh <round-name> <id>...: place, plan, then cut + typecheck + attribute each id over two lanes.
 set -u
 export PATH=$HOME/.bun/bin:$PATH CUT_TYPESCRIPT=/var/tmp/trunk2/ms7/node_modules/typescript/lib/typescript.js
-R=/var/tmp/trunk2/r4; RN=$1; shift
+R=/var/tmp/trunk2/r5; RN=$1; shift
 D=$R/rounds/$RN; mkdir -p $D
-cd $R && PYTHONHASHSEED=0 python3 -I cutter/place.py . ${CAP:-4900} > $D/place.out && python3 -I cutter/makeplan.py . 3547379d0670ff71df8775c9c3dfab4e572453ad 5e789287d62c5bfdacd4acda368f11c59a6c72e6 $D/cut-plan.json > /dev/null || exit 1
+cd $R && PYTHONHASHSEED=0 python3 -I cutter/place.py . ${CAP:-4900} > $D/place.out && python3 -I cutter/makeplan.py . f3589f3ee20b279b0f3d0f175e2f172bda999e99 $(git -C /var/tmp/trunk2/ms8 rev-parse b1695b53e1) $D/cut-plan.json > /dev/null || exit 1
 cp $R/placement.json $D/placement.json
 lane() {
   local L=$1; shift
   for id in "$@"; do
-    ( cd /var/tmp/trunk2/ms7 && bun $R/cutter/cut.ts "$id" --out $L --plan $D/cut-plan.json ) > $D/$id.cut 2>&1 || { echo "$id CUTFAIL" >> $D/summary.txt; continue; }
+    ( cd /var/tmp/trunk2/ms8 && bun $R/cutter/cut.ts "$id" --out $L --plan $D/cut-plan.json ) > $D/$id.cut 2>&1 || { echo "$id CUTFAIL" >> $D/summary.txt; continue; }
     ln -sfn /var/tmp/trunk2/ms7/node_modules $L/node_modules
     local s=$(date +%s)
     ( cd $L && node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile $L.tsbuildinfo ) > $D/$id.tsc 2>&1

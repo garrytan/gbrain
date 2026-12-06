@@ -15,6 +15,10 @@ if os.path.exists(f"{W}/overrides.tsv"):
         k, a, b, *r = l.rstrip("\n").split("\t")
         if k == "edge" and a in N and b in N: deps[a].add(b); why[a][b] = "override: " + (r[0] if r else "")
         if k == "pin" and a in N: N[a]["own"] = ORDER.index(b); N[a]["pinned"] = True
+# overrides-nl.json: [["edge", a, b, reason], ...] for ids that hold a newline or tab (overrides.tsv cannot carry them)
+if os.path.exists(f"{W}/overrides-nl.json"):
+    for k, a, b, r in json.load(open(f"{W}/overrides-nl.json")):
+        if k == "edge" and a in N and b in N: deps[a].add(b); why[a][b] = "override: " + r
 INF = 10**9
 own = {i: (n["own"] if n["own"] is not None else INF) for i, n in N.items()}
 src = [i for i in N if not N[i]["isTest"]]

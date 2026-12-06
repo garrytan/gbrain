@@ -295,7 +295,7 @@ export function rebuild(path: string, gText: string, mText: string, include: (ke
       if (next) edits.push({ at: next.getFullStart(), end: next.getFullStart(), text: it.comma ? it.text + ',' : it.text, ins: true });
     }
   }
-  edits = edits.filter(e => !dropped.some(([a, b]) => e.at >= a && e.end <= b && !(e.at === a && e.end === b)));
+  edits = edits.filter(e => !dropped.some(([a, b]) => e.ins ? (e.at > a && e.at < b) : (e.at >= a && e.end <= b && !(e.at === a && e.end === b))));
   for (const [a, b] of dropped) edits.push({ at: a, end: b, text: '', ins: false });
   // imports: keep G's import statements, trimmed to the specifiers the kept text uses; add master's that it still needs
   const body0 = (() => { const e2 = [...edits, ...g.imports.map(st => ({ at: st.getFullStart(), end: st.getEnd(), text: '', ins: false }))].sort((x, y) => y.at - x.at || (x.ins === y.ins ? 0 : x.ins ? 1 : -1)); let o = t; for (const e of e2) o = o.slice(0, e.at) + e.text + o.slice(e.end); return o; })();

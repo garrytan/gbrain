@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Write the regenerated manifest. Usage: gen2.py <workdir> <old-manifest.md> <out.md> <units-out.tsv>
-Reads graph.json, placement.json, prdeps.tsv, prs.txt, sim-*.tsv, proof.tsv, crosscheck.tsv, notes.json from <workdir>."""
+Reads graph.json, placement.json, prdeps.tsv, prs.txt, sim2-*.tsv, proof.tsv, crosscheck.tsv, notes.json from <workdir>."""
 import json, sys, collections, re, os
 W, OLD, OUT, UNITS = sys.argv[1:5]
 g = json.load(open(f"{W}/graph.json")); pl = json.load(open(f"{W}/placement.json"))
 pr_of = pl["pr_of"]; prs = pl["prs"]; N = {n["id"]: n for n in g["nodes"]}
 notes = json.load(open(f"{W}/notes.json"))
 deps = {l.split("\t")[0]: l.rstrip("\n").split("\t") for l in open(f"{W}/prdeps.tsv")}
-sims = {k: dict((l.split("\t")[0], l.split("\t")[1] + " " + l.rstrip("\n").split("\t")[2] + ":00") for l in open(f"{W}/sim-{k}.tsv")) for k in ("best", "mid", "worst")}
+sims = {k: dict((l.split("\t")[0], l.split("\t")[1] + " " + l.rstrip("\n").split("\t")[2] + ":00") for l in open(f"{W}/sim2-{k}.tsv")) for k in ("best", "mid", "worst")}
 import datetime
 def pst(v):
     try: dt = datetime.datetime.strptime(v, "%Y-%m-%d %H:%M")
@@ -58,9 +58,9 @@ for line in notes["refs"]: w("- " + line)
 w("")
 w("## 2. PRs")
 w("")
-w("Chain order is the order of this table. `cut <id>` builds master + every PR up to and including `<id>`. Level = longest chain of PRs under it (0 = needs nothing but master). A1 = non-test source lines added, hub entries included (no separate hub share). Typecheck = `tsc --noEmit` on that cut (section 11). Dates are the model in section 8 (best / middle / worst).")
+w("Chain order is the order of this table. `cut <id>` builds master + every PR up to and including `<id>`. Level = longest chain of PRs under it (0 = needs nothing but master). A1 = non-test source lines added, hub entries included (no separate hub share). Proof = the runtime proof of that cut: tsc, cargo check, addon build, `gbrain init` on PGLite and Rust, its own parity tests (section 11). Dates are the model in section 8 (best / middle / worst).")
 w("")
-w("| id | title | level | depends on | files | hub units | A1 | test lines | typecheck | lands best / middle / worst |")
+w("| id | title | level | depends on | files | hub units | A1 | test lines | proof | lands best / middle / worst |")
 w("|---|---|---:|---|---:|---:|---:|---:|---|---|")
 for p in prs:
     d = deps.get(p, [p, "0", ""])

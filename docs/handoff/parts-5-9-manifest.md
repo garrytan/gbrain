@@ -2,78 +2,127 @@
 
 This file is the split for the parallel part sessions. It is generated, with member edges, from the trees named below. Do not hand-edit the lists: regenerate. Cut every PR with the tool in section 12 (`cut <id>`); do not build your own cutter.
 
+## 0. Merged PRs under the 15K cap
+
+Owner go-ahead 6:36 PM PST Sat Dec 5, relayed by the coordinator: a new Rust PR carries up to about 15K source lines (A1; test and fixture lines do not count). Adjacent cuts of one part merge, in chain order, into one PR. Each merged PR ends at an existing cut, so its tree is `cut <last id>`. No unit moves, no boundary moves, no merge across parts. PR-A, PR-B, PR-8, 11064, MF-1, MF-2, PS and C1-proof stay standalone; C1-proof stays last. Sections 2, 6 and 11 still list the cuts; this section is the PR list.
+
+12 PRs (3 standalone, 8 part PRs, C1-proof). Longest chain 8: 5.1a-5.1c, 5.1d-5.1f, 5.1g-5.3, 5.4-5.10, 6.1-6.8, 7.1-7.6, 8.1-8.7, 9.1-9.4 (C1-proof after it). 11064, MF-1, MF-2 and PS are outside this list and stay standalone. 5.1 has no cut 5.1j, so 5.2 and 5.3 join 5.1g-5.1i (14,497 A1); 5.2-5.10 in one PR would be 16,369 A1, over the cap.
+
+| merged PR | member cuts (tree = `cut <end>`) | depends on | A1 source | test lines | diff | sliced review | UNCALLED +/-/total | end cut: tsc / cargo check / init --pglite / init --rust / parity | goldens regenerated | lands (size-scaled) best / middle / worst / worst+1 |
+|---|---|---|---:|---:|---:|---|---|---|---|---|
+| PR-A | PR-A | - | 0 | 12 | 0.0 MB, 2 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none | none | Mon Dec 07 10:00 PST / Tue Dec 08 13:00 PST / Thu Dec 10 18:00 PST / Fri Dec 11 8:00 PST |
+| PR-B | PR-B | - | 90 | 28 | 0.0 MB, 3 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none | none | Mon Dec 07 13:00 PST / Tue Dec 08 15:00 PST / Fri Dec 11 8:00 PST / Fri Dec 11 12:00 PST |
+| PR-8 | PR-8 | - | 58 | 3 | 0.0 MB, 4 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none | none | Mon Dec 07 15:00 PST / Tue Dec 08 17:00 PST / Fri Dec 11 12:00 PST / Fri Dec 11 15:00 PST |
+| 5.1a-5.1c | 5.1a 5.1b 5.1c | - | 14525 | 347 | 1.8 MB, 207 files | no | +70 / -0 / 70 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none (all member cuts: none) | exports/error-codes.json, exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/facts.json, sql-text/sources.json | Thu Dec 10 8:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST / Mon Dec 14 18:00 PST |
+| 5.1d-5.1f | 5.1d 5.1e 5.1f | 5.1a-5.1c | 14218 | 758 | 1.8 MB, 207 files | no | +154 / -0 / 224 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none (all member cuts: none) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/pages.json, sql-text/sources.json, sql-text/timeline.json | Thu Dec 10 10:00 PST / Fri Dec 11 13:00 PST / Mon Dec 14 18:00 PST / Tue Dec 15 8:00 PST |
+| 5.1g-5.3 | 5.1g 5.1h 5.1i 5.2 5.3 | PR-B,5.1d-5.1f | 14497 | 26002 | 5.1 MB, 631 files | yes | +242 / -23 / 443 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(121pass/0fail) (all member cuts: 1(270pass/2fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/facts.json, sql-text/links.json, sql-text/pages.json, sql-text/salience.json, sql-text/sources.json | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 8:00 PST / Tue Dec 15 12:00 PST |
+| 5.4-5.10 | 5.4 5.5 5.6 5.7 5.8 5.9 5.10 | 5.1d-5.1f,5.1g-5.3 | 13263 | 12231 | 3.8 MB, 541 files | yes | +193 / -81 / 555 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(55pass/0fail) (all member cuts: 0(307pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/code-edges.json, sql-text/links.json, sql-text/pages.json, sql-text/sources.json, sql-text/tags.json | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST / Tue Dec 15 15:00 PST |
+| 6.1-6.8 | 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 | PR-8,5.4-5.10 | 13421 | 28772 | 5.7 MB, 825 files | yes | +198 / -210 / 543 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(76pass/0fail) (all member cuts: 0(487pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/links.json, sql-text/pages.json, sql-text/salience.json, sql-text/sources.json | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST / Tue Dec 15 18:00 PST |
+| 7.1-7.6 | 7.1 7.2 7.3 7.4 7.5 7.6 | 6.1-6.8 | 4979 | 20946 | 3.2 MB, 419 files | yes | +102 / -240 / 405 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(3pass/0fail) (all member cuts: 1(574pass/1fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/sources.json | Thu Dec 10 20:00 PST / Sat Dec 12 8:00 PST / Tue Dec 15 18:00 PST / Wed Dec 16 8:00 PST |
+| 8.1-8.7 | 8.1 8.2 8.3 8.4 8.5 8.6 8.7 | 6.1-6.8,7.1-7.6 | 5764 | 71546 | 8.3 MB, 855 files | yes | +6 / -331 / 80 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(442pass/0fail) (all member cuts: 1(1811pass/6fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/files.json, sql-text/sources.json, sql-text/takes.json | Fri Dec 11 8:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 8:00 PST / Wed Dec 16 12:00 PST |
+| 9.1-9.4 | 9.1 9.2 9.3 9.4 | 6.1-6.8,8.1-8.7 | 7129 | 34157 | 6.6 MB, 509 files | yes | +0 / -80 / 0 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(333pass/0fail) (all member cuts: 0(619pass/0fail)) | none | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST / Wed Dec 16 15:00 PST |
+| C1-proof | C1-proof | - | 0 | 554 | 0.0 MB, 1 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / none | none | Fri Dec 11 13:00 PST / Sat Dec 12 15:00 PST / Wed Dec 16 15:00 PST / Wed Dec 16 18:00 PST |
+
+End cut columns: rc of tsc / cargo check (cached = passed earlier on the same rust/ tree hash) / init --pglite (rc/x/tdz) / init --rust (rc 2 before 5.1i is accepted by ruling A) / the end cut's own parity tests; "all member cuts" runs the parity tests of every member cut on the end-cut tree, PGLite and Rust arms, addon required (cutter/pargroup.sh).
+
+Open must-fix items on the merged-PR end boundaries (7 test cases; full trunk passes all of them, 14/0):
+
+- 7.1-7.6: test/engine-parity/fact-purge-commit.test.ts, "purge_fact --status --continue writes through the derivation sweep": declaredButNotCalled [readWriteRequest]. The case passes on the 8.7 tree. It needs a unit of 8.1-8.7.
+- 8.1-8.7: test/engine-parity/hot-memory-meta.test.ts (2 cases; the Rust arm answers ontology_propose with HTTP 500) and test/engine-parity/refusal-swallow-sites.test.ts lane 14 (4 cases: migrate-embeddings --status --json gives pinned_widths [] and column_dims null). They pass on the 9.4 tree (src identical to trunk). They need a unit of 9.1-9.4.
+- Fix: land these test cases one merged PR later (test-only edges; no source unit or boundary moves). That is a re-placement, which needs a coordinator ruling.
+- 5.1g-5.3: coverage.test.ts "every parity file runs every arm": chunk-reads.test.ts has no row in test/postgres-unit-arms.txt. That file is a non-TypeScript hub; each PR adds its own rows by hand (section 7). Not a cut gap.
+
+UNCALLED (shrink-only, per merged PR): 965 rows in parts-cutter/proof/uncalled-rows.tsv (method, PR that adds it, PR that removes it). Running total after each PR: 70, 224, 443, 555, 543, 405, 80, 0. The one row never removed by a reference is purgeStaleCheckpoints (5.1g-5.3). Observed in the UNCALLED test at each end cut: 69, 220, 437, 539, 539, 403, 80, 0.
+
+Sliced review (diff over 2 MB): 5.1g-5.3, 5.4-5.10, 6.1-6.8, 7.1-7.6, 8.1-8.7, 9.1-9.4. Each gets one receipt per area plus a final check on the combined head.
+
+Human review: every part PR touches access, grants, OAuth, the secret store, private pages, the storage format, transactions or privacy. Areas by file: 5.1a-5.1c access credentials, members, policy, grants model, page and private visibility, journal.rs, store codec, persistence schema; 5.1d-5.1f access control, grants, tokens, OAuth clients, revocation and grants, credential reseal hold, persistence journal, snapshot overlay; 5.1g-5.3 serve-http access, access actor, token binding, OAuth provider, credential reseal, effect journal, migrations, page visibility; 5.4-5.10 access rules and team, secret store, secret spans, owner credentials, private-label and visibility scans, storage manifest, page body schema; 6.1-6.8 access handover and reach, legacy token grants, transcript secrets, secret-store restore, intent redaction, topology transaction, schema health; 7.1-7.6 repair access, facts purge transaction and journal, redacted facts, secret spans, purge schema; 8.1-8.7 open twins, embedding migration, redact finish; 9.1-9.4 enforced member, access serves, peer credentials, storage-manifest adopt, export snapshot. PR-A, PR-B, PR-8 and C1-proof touch none.
+
+Dates (cutter/sim3.py on the merged prdeps; 8 open PRs at most; arguments open day, merges per day, review slots, MF day). Size-scaled review adds one slot per 1,250 A1 above the first 1,250.
+
+| case | part 9 end | C1-proof |
+|---|---|---|
+| flat best | Wed Dec 9 17:00 PST | Wed Dec 9 20:00 PST |
+| flat middle | Thu Dec 10 20:00 PST | Fri Dec 11 08:00 PST |
+| flat worst | Mon Dec 14 08:00 PST | Mon Dec 14 12:00 PST |
+| size-scaled best | Fri Dec 11 10:00 PST | Fri Dec 11 13:00 PST |
+| size-scaled middle | Sat Dec 12 13:00 PST | Sat Dec 12 15:00 PST |
+| size-scaled worst | Wed Dec 16 12:00 PST | Wed Dec 16 15:00 PST |
+| size-scaled worst, one more round per PR | Wed Dec 16 15:00 PST | Wed Dec 16 18:00 PST |
+| worst, 3 merges per day, one more day per PR | Sat Dec 19 13:00 PST | Sat Dec 19 17:00 PST |
+
+
 ## 1. Refs and rules
 
-- master: 3547379d0670ff71df8775c9c3dfab4e572453ad. rust-engine/main: 6c3983265bbbfdfb6d05a411e030c2c6667ebc01.
-- Gap tree: 08f48262c04c039ddfb91f94b7b4e2b1a2e8a2c3 = `git merge-tree --write-tree 6c3983265b 3547379d06` (a clean merge). It equals the tree of sync 7's head 5e789287d62c5bfdacd4acda368f11c59a6c72e6 except 7 trunk-only files (rust-engine.yml lanes, pool weights, scripts/trunk/*, the census test), which stay on rust-engine/main. Gap = `git diff -M 3547379d06 08f48262c0`: 3771 paths (1647 added, 2112 changed, 12 deleted). A1 (non-test source lines added under src/ and rust/, hub units included) = 95241.
-- Supersedes manifest 5ab084ec85 (the per-file cut, which had no member edges). The coordinator's ruling A1: one regeneration with member edges, proof by typecheck on real cuts.
+- master: e5bdba554e633c1412118a60ae6ca473e8baa35b. rust-engine/main: b8820dcf10524cd0e27a5f38de3e4b07009617f4 (sync 8 head; the final regeneration reruns on the pushed head).
+- rust-engine/main b8820dcf10 already merges master e5bdba554e, so the gap is its tree against master. Gap = `git diff -M e5bdba554e b8820dcf10` minus the trunk-only files: 3785 paths (1651 added, 2122 changed, 12 deleted). A1 (non-test source lines added under src/ and rust/, hub units included) = 87944.
+- Supersedes manifest cf469ac1f8. The coordinator's ruling (cuts-runtime A): each `B:<member>` bundle carries its full implementation, Rust `mod`/`use` edges are in the graph, and section 11 proves every cut at runtime, not by typecheck only.
 - Unit of placement: a whole file, or one unit of a hub file. A hub file is cut by unit: top-level statements, class/interface/type members, object and array entries, and the cases (test/describe calls) of a test file. Every BrainEngine member (its interface entry, both engine classes' methods, its member tables) moves as one bundle `B:<member>`.
 - Edges (a needs b): imports (named, namespace, dynamic, re-exports, `import()` types); member use (a `.member` access or a member name in a type or a test string) -> the bundle that declares that member, for members whose declaration is new or changed; napi calls -> the Rust export; same-file and same-class (`this.x`) references inside hub files; master callers a gap change breaks (compat edges); and every edge that typecheck on a cut named and the static graph missed (`overrides.tsv`, each with the cut and the error that named it).
-- Placement: each import cycle (strongly connected group) lands whole. A source group lands at the earliest PR among its users (or as early as its own needs allow if no gap file uses it). A test lands with the latest PR whose members it needs, and never later than a source change that breaks its master version. Each label then splits at 4,900 A1 in need order (5.1a, 5.1b, ...); a cycle is never split.
-- Proof: for every PR in chain order, the tree master + all PRs up to and including it, built with the cut tool, passes `tsc --noEmit` (section 11). A typecheck pass is not a test pass: each PR still runs its own tests and the 3-arm parity tests in CI.
-- Every PR: its own tests from this list, parity tests on 3 arms in CI, `bun run verify`, `bun run typecheck`, byte-identical output, no new shadow features, about 5K source lines. A PR that adds an addon test file adds its lane to rust-engine.yml and its weight to scripts/rust-engine-pool-weights.tsv in the same commit.
+- Placement: each import cycle (strongly connected group) lands whole. A source group lands at the earliest PR among its users (or as early as its own needs allow if no gap file uses it). A test lands with the latest PR whose members it needs, and never later than a source change that breaks its master version. Each label then splits at 4,900 A1 in need order (5.1a, 5.1b, ...); a cycle is never split. Under the 15K cap, adjacent cuts of one part then merge, in chain order, into one PR that ends at an existing cut (section 0); no unit moves.
+- Proof: for every PR in chain order, the tree master + all PRs up to and including it, built with the cut tool, passes `tsc --noEmit`, `cargo check` of the addon crates, `gbrain init --pglite`, `gbrain init --rust` and the PR's own parity tests with the Rust arm required (section 11). Each PR still runs its full own tests and the 3-arm parity tests in CI.
+- Every PR: its own tests from this list, parity tests on 3 arms in CI, `bun run verify`, `bun run typecheck`, byte-identical output, no new shadow features, about 15K source lines (A1; test and fixture lines do not count; owner go-ahead 6:36 PM PST Sat Dec 5, see section 0, Merged PRs). A PR that adds an addon test file adds its lane to rust-engine.yml and its weight to scripts/rust-engine-pool-weights.tsv in the same commit.
 - Cutting ahead: cut each PR on top of the branch of the PR before it in chain order (`cut <id>` gives that whole tree). A stacked PR gets rust-engine.yml on `pull_request`; test.yml runs only into master. When a dependency lands (squash), merge master into the next branch (plain merge, no force-push), rerun the cheap tier, then it is ready for its slot.
 
 ## 2. PRs
 
-Chain order is the order of this table. `cut <id>` builds master + every PR up to and including `<id>`. Level = longest chain of PRs under it (0 = needs nothing but master). A1 = non-test source lines added, hub entries included (no separate hub share). Typecheck = `tsc --noEmit` on that cut (section 11). Dates are the model in section 8 (best / middle / worst).
+Chain order is the order of this table. `cut <id>` builds master + every PR up to and including `<id>`. Level = longest chain of PRs under it (0 = needs nothing but master). A1 = non-test source lines added, hub entries included (no separate hub share). Proof = the runtime proof of that cut: tsc, cargo check, addon build, `gbrain init` on PGLite and Rust, its own parity tests (section 11). Dates are the model in section 8 (best / middle / worst).
 
-| id | title | level | depends on | files | hub units | A1 | test lines | typecheck | lands best / middle / worst |
+| id | title | level | depends on | files | hub units | A1 | test lines | proof | lands best / middle / worst |
 |---|---|---:|---|---:|---:|---:|---:|---|---|
-| PR-A | Backup round-trip test fix (test only) | 0 | - | 2 | 0 | 0 | 11 | pass | Sat Dec 5 11:00 PST / Sat Dec 5 12:00 PST / Sat Dec 5 13:00 PST |
-| PR-B | Split the macOS Rust addon pool into two parallel cells (CI only) | 0 | - | 2 | 5 | 90 | 28 | pass | Sat Dec 5 14:00 PST / Sat Dec 5 15:00 PST / Sat Dec 5 17:00 PST |
-| PR-8 | Doctor search skips purge-marked pages on every engine (nightly #8) | 0 | - | 3 | 1 | 58 | 3 | pass | Sat Dec 5 16:00 PST / Sat Dec 5 18:00 PST / Sun Dec 6 08:00 PST |
-| 5.1a | Rust engine page, list, chunk and segmented-write members (5.1 part 1 of 10) | 0 | - | 38 | 80 | 4798 | 0 | pass | Sun Dec 6 08:00 PST / Mon Dec 7 08:00 PST / Tue Dec 8 08:00 PST |
-| 5.1b | Rust engine page, list, chunk and segmented-write members (5.1 part 2 of 10) | 1 | 5.1a | 35 | 644 | 4673 | 10 | pass | Sun Dec 6 14:00 PST / Mon Dec 7 15:00 PST / Wed Dec 9 08:00 PST |
-| 5.1c | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 3 of 10) | 2 | 5.1b | 15 | 14 | 2173 | 0 | pass | Sun Dec 6 19:00 PST / Tue Dec 8 08:00 PST / Thu Dec 10 08:00 PST |
-| 5.1d | Rust engine links, mentions, backlinks and timeline reads (5.1 part 4 of 10) | 3 | 5.1c | 34 | 247 | 4556 | 0 | pass | Mon Dec 7 11:00 PST / Tue Dec 8 15:00 PST / Fri Dec 11 08:00 PST |
-| 5.1e | Rust engine access, grants, OAuth, secret store and private pages (5.1 part 5 of 10) | 4 | 5.1d | 48 | 898 | 4896 | 0 | pass | Mon Dec 7 16:00 PST / Wed Dec 9 08:00 PST / Sat Dec 12 08:00 PST |
-| 5.1f | Rust engine access, grants, OAuth, secret store and private pages (5.1 part 6 of 10) | 5 | 5.1e | 69 | 356 | 4805 | 30 | pass | Tue Dec 8 08:00 PST / Wed Dec 9 15:00 PST / Sun Dec 13 08:00 PST |
-| 5.1g | Rust engine page, list, chunk and segmented-write members (5.1 part 7 of 10) | 6 | 5.1f | 36 | 564 | 4861 | 5 | pass | Tue Dec 8 14:00 PST / Thu Dec 10 08:00 PST / Mon Dec 14 08:00 PST |
-| 5.1h | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 8 of 10) | 7 | PR-8, 5.1g | 22 | 2993 | 4896 | 1 | pass | Tue Dec 8 19:00 PST / Thu Dec 10 15:00 PST / Tue Dec 15 08:00 PST |
-| 5.1i | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 9 of 10) | 8 | 5.1h | 31 | 3317 | 4862 | 0 | pass | Wed Dec 9 11:00 PST / Fri Dec 11 08:00 PST / Wed Dec 16 08:00 PST |
-| 5.1j | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 10 of 10) | 9 | PR-B, 5.1i | 230 | 8617 | 1952 | 33757 | pass | Wed Dec 9 16:00 PST / Fri Dec 11 15:00 PST / Thu Dec 17 08:00 PST |
-| 5.2 | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate | 10 | 5.1j | 28 | 114 | 1166 | 64 | pass | Thu Dec 10 08:00 PST / Sat Dec 12 08:00 PST / Fri Dec 18 08:00 PST |
-| 5.3 | Rust engine page, list, chunk and segmented-write members | 10 | 5.1j | 89 | 433 | 2413 | 6311 | pass | Thu Dec 10 11:00 PST / Sat Dec 12 12:00 PST / Fri Dec 18 13:00 PST |
-| 5.4 | Rust engine page, list, chunk and segmented-write members | 11 | 5.2, 5.3 | 73 | 130 | 1824 | 868 | pass | Thu Dec 10 16:00 PST / Sat Dec 12 18:00 PST / Sat Dec 19 13:00 PST |
-| 5.5 | Rust engine page, list, chunk and segmented-write members | 11 | 5.2 | 10 | 3 | 470 | 464 | pass | Thu Dec 10 14:00 PST / Sat Dec 12 15:00 PST / Sat Dec 19 08:00 PST |
-| 5.6 | Rust engine page, list, chunk and segmented-write members | 12 | 5.4, 5.5 | 72 | 344 | 2053 | 2440 | pass | Fri Dec 11 08:00 PST / Sun Dec 13 12:00 PST / Sun Dec 20 13:00 PST |
-| 5.7 | Rust engine access, grants, OAuth, secret store and private pages | 13 | 5.6 | 119 | 345 | 2136 | 7181 | pass | Fri Dec 11 14:00 PST / Sun Dec 13 18:00 PST / Mon Dec 21 13:00 PST |
-| 5.8 | Rust engine access, grants, OAuth, secret store and private pages | 14 | 5.7 | 93 | 594 | 2362 | 4611 | pass | Fri Dec 11 19:00 PST / Mon Dec 14 12:00 PST / Tue Dec 22 13:00 PST |
-| 5.9 | Rust engine chronicle ledgers, dream cycle and briefs | 13 | 5.6 | 17 | 748 | 2245 | 640 | pass | Fri Dec 11 16:00 PST / Mon Dec 14 08:00 PST / Mon Dec 21 17:00 PST |
-| 5.10 | Rust engine chronicle ledgers, dream cycle and briefs | 15 | 5.8, 5.9 | 114 | 656 | 2976 | 4051 | pass | Sat Dec 12 11:00 PST / Mon Dec 14 18:00 PST / Wed Dec 23 13:00 PST |
-| 6.1 | Rust engine links, mentions, backlinks and timeline reads | 14 | 5.7, 5.9 | 47 | 141 | 1461 | 3770 | pass | Sat Dec 12 08:00 PST / Mon Dec 14 15:00 PST / Tue Dec 22 17:00 PST |
-| 6.2 | Rust engine links, mentions, backlinks and timeline reads | 16 | 5.10, 6.1 | 41 | 580 | 597 | 6473 | pass | Sat Dec 12 16:00 PST / Tue Dec 15 12:00 PST / Thu Dec 24 13:00 PST |
-| 6.3 | Rust engine job queue, telemetry, notifier and spend log | 17 | 6.2 | 58 | 131 | 1796 | 4579 | pass | Sun Dec 13 08:00 PST / Tue Dec 15 18:00 PST / Fri Dec 25 13:00 PST |
-| 6.4 | Rust engine job queue, telemetry, notifier and spend log | 18 | 6.3 | 73 | 241 | 1270 | 3799 | pass | Sun Dec 13 14:00 PST / Wed Dec 16 12:00 PST / Sat Dec 26 13:00 PST |
-| 6.5 | Rust engine persistence: claims, effects, checkpoints and their callers | 19 | 6.4 | 69 | 296 | 1190 | 4954 | pass | Sun Dec 13 19:00 PST / Wed Dec 16 18:00 PST / Sun Dec 27 13:00 PST |
-| 6.6 | Rust engine persistence: claims, effects, checkpoints and their callers | 20 | 6.5 | 24 | 0 | 122 | 161 | pass | Mon Dec 14 11:00 PST / Thu Dec 17 12:00 PST / Mon Dec 28 13:00 PST |
-| 6.7 | Rust engine persistence: claims, effects, checkpoints and their callers | 20 | 6.5 | 232 | 543 | 2976 | 6560 | pass | Mon Dec 14 14:00 PST / Thu Dec 17 15:00 PST / Mon Dec 28 17:00 PST |
-| 6.8 | Rust engine doctor checks | 21 | 6.7 | 225 | 457 | 3821 | 5263 | pass | Mon Dec 14 19:00 PST / Fri Dec 18 08:00 PST / Tue Dec 29 17:00 PST |
-| 7.1 | Rust engine facts, fences and fact embeddings | 22 | 6.8 | 75 | 11 | 969 | 11797 | pass | Tue Dec 15 11:00 PST / Fri Dec 18 15:00 PST / Wed Dec 30 17:00 PST |
-| 7.2 | Rust engine facts, fences and fact embeddings | 23 | 7.1 | 84 | 208 | 1501 | 3467 | pass | Tue Dec 15 16:00 PST / Sat Dec 19 08:00 PST / Thu Dec 31 17:00 PST |
-| 7.3 | Rust engine page, fact, belief and retention purge | 24 | 7.2 | 109 | 27 | 1722 | 9978 | pass | Wed Dec 16 08:00 PST / Sat Dec 19 15:00 PST / Fri Jan 1 17:00 PST |
-| 7.4 | Rust engine repair plans and repairs | 24 | 7.2 | 47 | 17 | 924 | 4198 | pass | Wed Dec 16 11:00 PST / Sat Dec 19 18:00 PST / Sat Jan 2 08:00 PST |
-| 7.5 | Rust engine repair plans and repairs | 25 | 7.4 | 100 | 44 | 936 | 3319 | pass | Wed Dec 16 16:00 PST / Sun Dec 20 12:00 PST / Sun Jan 3 08:00 PST |
-| 7.6 | Rust engine write journal | 21 | 6.7 | 11 | 1 | 51 | 467 | pass | Tue Dec 15 08:00 PST / Fri Dec 18 12:00 PST / Wed Dec 30 08:00 PST |
-| 8.1 | Rust engine derived generations and rebuilds | 24 | 7.2 | 82 | 53 | 1180 | 4049 | pass | Wed Dec 16 14:00 PST / Sun Dec 20 08:00 PST / Sat Jan 2 13:00 PST |
-| 8.2 | Rust engine search, embeddings, slot history and eval harness | 22 | 6.8 | 148 | 323 | 1830 | 9811 | pass | Tue Dec 15 14:00 PST / Fri Dec 18 18:00 PST / Thu Dec 31 08:00 PST |
-| 8.3 | Rust engine managed sync, sources and topology | 25 | 7.4 | 151 | 20 | 1537 | 6124 | pass | Wed Dec 16 19:00 PST / Sun Dec 20 15:00 PST / Sun Jan 3 13:00 PST |
-| 8.4 | Rust engine managed sync, sources and topology | 26 | 7.3, 8.2, 8.3 | 73 | 9 | 1301 | 3399 | pass | Thu Dec 17 11:00 PST / Mon Dec 21 08:00 PST / Mon Jan 4 13:00 PST |
-| 8.5 | Rust engine trust tiers, beliefs, contradictions, decide store and withdrawals | 26 | 7.5, 8.2 | 201 | 122 | 1754 | 15278 | pass | Thu Dec 17 08:00 PST / Sun Dec 20 18:00 PST / Mon Jan 4 08:00 PST |
-| 8.6 | Rust engine takes reads and take proposals | 14 | 5.9 | 28 | 0 | 581 | 1316 | pass | Sat Dec 12 14:00 PST / Tue Dec 15 08:00 PST / Wed Dec 23 08:00 PST |
-| 8.7 | Rust engine shared skills and group publish | 21 | 6.7 | 50 | 2 | 295 | 3369 | pass | Tue Dec 15 19:00 PST / Sat Dec 19 12:00 PST / Wed Dec 30 13:00 PST |
-| 9.1 | Engine swap and shadow writes on the Rust engine | 21 | 6.7 | 60 | 14 | 3879 | 1046 | pass | Thu Dec 17 14:00 PST / Mon Dec 21 12:00 PST / Thu Dec 31 13:00 PST |
-| 9.2 | Engine swap and shadow writes on the Rust engine | 27 | 8.1, 8.3, 8.5, 8.6, 9.1 | 66 | 0 | 491 | 7092 | pass | Thu Dec 17 19:00 PST / Mon Dec 21 18:00 PST / Tue Jan 5 08:00 PST |
-| 9.3 | Rust owner-process IPC, serve and CLI member enforcement | 24 | 7.2, 8.2 | 76 | 4 | 478 | 9457 | pass | Thu Dec 17 16:00 PST / Mon Dec 21 15:00 PST / Sat Jan 2 17:00 PST |
-| 9.4 | Remaining Rust engine callers, the Rust census and research docs | 28 | 8.4, 9.2, 9.3 | 258 | 0 | 2314 | 3919 | pass | Fri Dec 18 11:00 PST / Tue Dec 22 12:00 PST / Wed Jan 6 08:00 PST |
-| C1-proof | Fresh `gbrain init --rust` proof test and its CI step (test and CI only) | 10 | 5.1j | 1 | 0 | 0 | 554 | pass | Thu Dec 10 19:00 PST / Sun Dec 13 08:00 PST / Fri Dec 18 17:00 PST |
-| 11064 | Page-twin parity test: same-millisecond write tie (test only; open, waiting for its slot) | 0 | - | 3 | 0 | 0 | 56 | not cut here | Sat Dec 5 08:00 PST / Sat Dec 5 08:00 PST / Sat Dec 5 08:00 PST |
-| MF-1 | Rust vector search keeps memory bounded on a long run of equal distances | 0 | - (cut on master) | 1-2 | 0 | new work | new | not cut here | Wed Dec 9 08:00 PST / Thu Dec 10 12:00 PST / Fri Dec 11 13:00 PST |
-| MF-2 | Rust page-body purge stops reading every manifest row once per purge chunk | 0 | - (cut on master) | 2-3 | 0 | new work | new | not cut here | Wed Dec 9 14:00 PST / Thu Dec 10 18:00 PST / Fri Dec 11 17:00 PST |
+| PR-A | Backup round-trip test fix (test only) | 0 | - | 2 | 0 | 0 | 12 | fail | Sun Dec 6 10:00 PST / Mon Dec 7 13:00 PST / Wed Dec 9 18:00 PST |
+| PR-B | Split the macOS Rust addon pool into two parallel cells (CI only) | 0 | - | 2 | 5 | 90 | 28 | fail | Sun Dec 6 13:00 PST / Mon Dec 7 15:00 PST / Thu Dec 10 08:00 PST |
+| PR-8 | Doctor search skips purge-marked pages on every engine (nightly #8) | 0 | - | 3 | 1 | 58 | 3 | fail | Sun Dec 6 15:00 PST / Mon Dec 7 17:00 PST / Thu Dec 10 12:00 PST |
+| 5.1a | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 1 of 9) | 0 | - | 56 | 345 | 4893 | 95 | fail | Mon Dec 7 10:00 PST / Tue Dec 8 13:00 PST / Thu Dec 10 18:00 PST |
+| 5.1b | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 2 of 9) | 1 | 5.1a | 43 | 581 | 4852 | 150 | fail | Mon Dec 7 13:00 PST / Tue Dec 8 15:00 PST / Fri Dec 11 08:00 PST |
+| 5.1c | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 3 of 9) | 2 | 5.1b | 29 | 419 | 4780 | 102 | fail | Mon Dec 7 15:00 PST / Tue Dec 8 17:00 PST / Fri Dec 11 12:00 PST |
+| 5.1d | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 4 of 9) | 3 | 5.1c | 35 | 441 | 4542 | 133 | fail | Mon Dec 7 17:00 PST / Tue Dec 8 20:00 PST / Fri Dec 11 15:00 PST |
+| 5.1e | Rust engine page, list, chunk and segmented-write members (5.1 part 5 of 9) | 4 | 5.1d | 44 | 989 | 4829 | 337 | fail | Mon Dec 7 20:00 PST / Wed Dec 9 08:00 PST / Fri Dec 11 18:00 PST |
+| 5.1f | Rust engine access, grants, OAuth, secret store and private pages (5.1 part 6 of 9) | 5 | 5.1e | 30 | 977 | 4847 | 288 | fail | Tue Dec 8 08:00 PST / Wed Dec 9 10:00 PST / Sat Dec 12 15:00 PST |
+| 5.1g | Rust engine access, grants, OAuth, secret store and private pages (5.1 part 7 of 9) | 6 | 5.1f | 63 | 1892 | 4895 | 560 | fail | Tue Dec 8 10:00 PST / Wed Dec 9 13:00 PST / Sat Dec 12 18:00 PST |
+| 5.1h | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 8 of 9) | 7 | 5.1g | 56 | 1929 | 4900 | 513 | fail | Tue Dec 8 13:00 PST / Wed Dec 9 15:00 PST / Sun Dec 13 08:00 PST |
+| 5.1i | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 9 of 9) | 8 | PR-B, 5.1h | 223 | 2922 | 1596 | 20789 | fail | Tue Dec 8 15:00 PST / Wed Dec 9 17:00 PST / Sun Dec 13 12:00 PST |
+| 5.2 | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate | 9 | 5.1i | 20 | 411 | 1004 | 137 | pass | Tue Dec 8 17:00 PST / Wed Dec 9 20:00 PST / Sun Dec 13 15:00 PST |
+| 5.3 | Rust engine page, list, chunk and segmented-write members | 10 | 5.2 | 64 | 899 | 2102 | 4003 | pass | Tue Dec 8 20:00 PST / Thu Dec 10 13:00 PST / Sun Dec 13 18:00 PST |
+| 5.4 | Rust engine page, list, chunk and segmented-write members | 11 | 5.3 | 72 | 310 | 2104 | 1116 | pass | Wed Dec 9 13:00 PST / Thu Dec 10 15:00 PST / Mon Dec 14 08:00 PST |
+| 5.5 | Rust engine shared members and hub entries | 5 | 5.1e | 3 | 54 | 144 | 15 | pass | Wed Dec 9 15:00 PST / Thu Dec 10 17:00 PST / Mon Dec 14 12:00 PST |
+| 5.6 | Rust engine page, list, chunk and segmented-write members | 12 | 5.4, 5.5 | 56 | 509 | 1723 | 1902 | pass | Wed Dec 9 17:00 PST / Thu Dec 10 20:00 PST / Mon Dec 14 15:00 PST |
+| 5.7 | Rust engine access, grants, OAuth, secret store and private pages | 13 | 5.6 | 92 | 604 | 1389 | 2754 | pass | Wed Dec 9 20:00 PST / Fri Dec 11 08:00 PST / Mon Dec 14 18:00 PST |
+| 5.8 | Rust engine access, grants, OAuth, secret store and private pages | 14 | 5.7 | 78 | 798 | 2241 | 3530 | pass | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Tue Dec 15 08:00 PST |
+| 5.9 | Rust engine chronicle ledgers, dream cycle and briefs | 13 | 5.6 | 15 | 178 | 1859 | 125 | pass | Thu Dec 10 10:00 PST / Fri Dec 11 13:00 PST / Tue Dec 15 12:00 PST |
+| 5.10 | Rust engine chronicle ledgers, dream cycle and briefs | 14 | 5.7, 5.9 | 101 | 1760 | 3803 | 2789 | pass | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 15:00 PST |
+| 6.1 | Rust engine links, mentions, backlinks and timeline reads | 15 | 5.10 | 48 | 1145 | 1986 | 2408 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 18:00 PST |
+| 6.2 | Rust engine links, mentions, backlinks and timeline reads | 16 | 5.8, 6.1 | 34 | 602 | 295 | 5726 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Wed Dec 16 08:00 PST |
+| 6.3 | Rust engine job queue, telemetry, notifier and spend log | 17 | 6.2 | 43 | 866 | 1364 | 1661 | pass | Thu Dec 10 20:00 PST / Sat Dec 12 08:00 PST / Wed Dec 16 12:00 PST |
+| 6.4 | Rust engine job queue, telemetry, notifier and spend log | 18 | 6.3 | 71 | 287 | 650 | 6099 | pass | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 15:00 PST |
+| 6.5 | Rust engine persistence: claims, effects, checkpoints and their callers | 18 | 6.3 | 52 | 118 | 817 | 2474 | pass | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 18:00 PST |
+| 6.6 | Rust engine persistence: claims, effects, checkpoints and their callers | 19 | 6.5 | 23 | 33 | 146 | 22 | pass | Fri Dec 11 13:00 PST / Sat Dec 12 15:00 PST / Thu Dec 17 08:00 PST |
+| 6.7 | Rust engine persistence: claims, effects, checkpoints and their callers | 19 | 6.4, 6.5 | 228 | 1464 | 4351 | 6073 | pass | Fri Dec 11 15:00 PST / Sat Dec 12 17:00 PST / Thu Dec 17 12:00 PST |
+| 6.8 | Rust engine doctor checks | 20 | PR-8, 6.7 | 200 | 1690 | 3812 | 4309 | pass | Fri Dec 11 17:00 PST / Sat Dec 12 20:00 PST / Thu Dec 17 15:00 PST |
+| 7.1 | Rust engine facts, fences and fact embeddings | 21 | 6.8 | 41 | 887 | 921 | 3655 | pass | Fri Dec 11 20:00 PST / Sun Dec 13 08:00 PST / Thu Dec 17 18:00 PST |
+| 7.2 | Rust engine facts, fences and fact embeddings | 22 | 7.1 | 76 | 575 | 1275 | 3183 | pass | Sat Dec 12 08:00 PST / Sun Dec 13 10:00 PST / Fri Dec 18 08:00 PST |
+| 7.3 | Rust engine page, fact, belief and retention purge | 23 | 7.2 | 81 | 262 | 1043 | 6511 | fail | Sat Dec 12 10:00 PST / Sun Dec 13 13:00 PST / Fri Dec 18 12:00 PST |
+| 7.4 | Rust engine repair plans and repairs | 24 | 7.3 | 37 | 694 | 781 | 4969 | pass | Sat Dec 12 13:00 PST / Sun Dec 13 15:00 PST / Fri Dec 18 15:00 PST |
+| 7.5 | Rust engine repair plans and repairs | 25 | 7.4 | 93 | 308 | 882 | 2445 | pass | Sat Dec 12 15:00 PST / Sun Dec 13 17:00 PST / Fri Dec 18 18:00 PST |
+| 7.6 | Rust engine write journal | 20 | 6.7 | 9 | 50 | 77 | 183 | pass | Sat Dec 12 17:00 PST / Sun Dec 13 20:00 PST / Sat Dec 19 08:00 PST |
+| 8.1 | Rust engine derived generations and rebuilds | 25 | 6.6, 7.4 | 72 | 366 | 607 | 5225 | pass | Sat Dec 12 20:00 PST / Mon Dec 14 08:00 PST / Sat Dec 19 12:00 PST |
+| 8.2 | Rust engine search, embeddings, slot history and eval harness | 26 | 7.5, 8.1 | 145 | 363 | 1583 | 9320 | fail | Sun Dec 13 08:00 PST / Mon Dec 14 10:00 PST / Sat Dec 19 15:00 PST |
+| 8.3 | Rust engine managed sync, sources and topology | 26 | 7.5, 8.1 | 148 | 484 | 867 | 8712 | pass | Sun Dec 13 10:00 PST / Mon Dec 14 13:00 PST / Sat Dec 19 18:00 PST |
+| 8.4 | Rust engine managed sync, sources and topology | 27 | 8.2, 8.3 | 76 | 99 | 381 | 7423 | not run | Sun Dec 13 13:00 PST / Mon Dec 14 15:00 PST / Sun Dec 20 08:00 PST |
+| 8.5 | Rust engine trust tiers, beliefs, contradictions, decide store and withdrawals | 28 | 8.4 | 185 | 825 | 1635 | 18560 | not run | Sun Dec 13 15:00 PST / Mon Dec 14 17:00 PST / Sun Dec 20 12:00 PST |
+| 8.6 | Rust engine takes reads and take proposals | 29 | 8.5 | 39 | 358 | 480 | 6044 | not run | Sun Dec 13 17:00 PST / Mon Dec 14 20:00 PST / Sun Dec 20 15:00 PST |
+| 8.7 | Rust engine shared skills and group publish | 30 | 7.6, 8.6 | 103 | 142 | 211 | 16262 | pass | Sun Dec 13 20:00 PST / Tue Dec 15 08:00 PST / Sun Dec 20 18:00 PST |
+| 9.1 | Engine swap and shadow writes on the Rust engine | 20 | 6.7 | 60 | 14 | 3879 | 1046 | not run | Mon Dec 14 08:00 PST / Tue Dec 15 10:00 PST / Mon Dec 21 08:00 PST |
+| 9.2 | Engine swap and shadow writes on the Rust engine | 31 | 8.7, 9.1 | 66 | 0 | 491 | 7092 | not run | Mon Dec 14 10:00 PST / Tue Dec 15 13:00 PST / Mon Dec 21 12:00 PST |
+| 9.3 | Rust owner-process IPC, serve and CLI member enforcement | 31 | 8.7 | 86 | 125 | 442 | 14274 | not run | Mon Dec 14 13:00 PST / Tue Dec 15 15:00 PST / Mon Dec 21 15:00 PST |
+| 9.4 | Remaining Rust engine callers, the Rust census and research docs | 32 | 9.2, 9.3 | 286 | 121 | 2317 | 11745 | pass | Mon Dec 14 15:00 PST / Tue Dec 15 17:00 PST / Mon Dec 21 18:00 PST |
+| C1-proof | Fresh `gbrain init --rust` proof test and its CI step (test and CI only) | 9 | 5.1i | 1 | 0 | 0 | 554 | pass | Mon Dec 14 17:00 PST / Tue Dec 15 20:00 PST / Tue Dec 22 08:00 PST |
+| 11064 | Page-twin parity test: same-millisecond write tie (test only; open, waiting for its slot) | 0 | - | 3 | 0 | 0 | 56 | not cut here | Sat Dec 5 10:00 PST / Sat Dec 5 13:00 PST / Sat Dec 5 18:00 PST |
+| MF-1 | Rust vector search keeps memory bounded on a long run of equal distances | 0 | - (cut on master) | 1-2 | 0 | new work | new | not cut here | Wed Dec 9 08:00 PST / Thu Dec 10 08:00 PST / Sat Dec 12 08:00 PST |
+| MF-2 | Rust page-body purge stops reading every manifest row once per purge chunk | 0 | - (cut on master) | 2-3 | 0 | new work | new | not cut here | Wed Dec 9 10:00 PST / Thu Dec 10 10:00 PST / Sat Dec 12 12:00 PST |
 | PS | Projection status read through a typed member, so Rust no longer refuses it silently | after 8.1 | 8.1 | small | 0 | under 100 | new | not cut here | after 8.1 |
 
-Totals: 44 part PRs (ids 5.x to 9.x, 5.1 split into 5.1a to 5.1j) + PR-A + PR-B + PR-8 + C1-proof = 48 rows cut by the tool; + 11064, MF-1, MF-2 and PS (not in the gap) = 52 PRs. A1 in part PRs: 95093. Largest PR: 5.1e and 5.1h (tied), 4896 A1 each.
+Totals: 43 part PRs (ids 5.x to 9.x, 5.1 split into 5.1a to 5.1i) + PR-A + PR-B + PR-8 + C1-proof = 47 rows cut by the tool; + 11064, MF-1, MF-2 and PS (not in the gap) = 51 PRs. A1 in part PRs: 87796. Largest PR: 5.1h, 4900 A1 each.
 
 ## 3. Must-fix and must-check items (full text)
 
@@ -105,16 +154,15 @@ Totals: 44 part PRs (ids 5.x to 9.x, 5.1 split into 5.1a to 5.1j) + PR-A + PR-B 
 - Why it matters: on macOS, /tmp is a symlink to /private/tmp, and the default TMPDIR is under /var/folders, reached through /var -> /private/var. A user's managed path there may hit the same refusal.
 - Check, before part 6 opens: show whether a real macOS run (the darwin cells of rust-engine.yml) refuses a backup under the default TMPDIR and under /tmp. Owner: the trunk session. If it refuses, the fix is a must-fix of 6.6 (it carries src/core/backup/rust-snapshot.ts), not a note.
 
-### 3.4 Part 8 must-fix gbra574: slot history on a Rust brain
+### 3.4 Slot history on a Rust brain: 7.2 owns the dated-fact reads, part 8 owns only readUnslottedTransitionRows
 
-- Finding: test/facts-slot-history-gbra574.test.ts fails 4 Rust tests on every run: "rust > an unbacked key: every value of the dimension, oldest first, with its window", "rust > a page-backed entity stops on the typed refusal of the unserved entity_ended arm", "rust > the same key in another source is another person", "rust > a failed history read keeps the block and marks its rows".
-- Cause: `readEntityDatedFacts` (src/core/search/fact-relevance.ts:305, its `runBranch`) reads through `executeRaw`, which the Rust engine refuses (`engine_capability_missing`, reason `raw_sql`, thrown by `refuse` at src/core/rust-engine.ts:956), reached from `readSlotHistory` (src/core/search/slot-history.ts:1072 on main). The page-backed test expects detail `member=listFactsForRelevance (the history arm`.
-- Known gap: it is already a `known-gap` row of scripts/rust-raw-reads-baseline.tsv (src/core/search/fact-relevance.ts, runBranch, executeRaw, c1=no, user_visible=yes), so the raw-reads check did not miss it.
-- Fix: a typed member for the dated-fact relevance read (SQL once in src/core/engine-sql/, Rust store member, Rust store read), the baseline row removed, the gap row removed and the file given an addon lane, in 8.2 (or 7.2 if 7.2 has not landed).
+- 7.2 (gbra574) owns `readMentionedEntityDatedFacts` and `listEntityDatedFacts`: a typed member for the dated-fact relevance read (SQL once in src/core/engine-sql/, the Rust store member and its store read), with a fail-first test on all 3 arms (PGLite, Postgres, Rust) that fails before the member and passes after it. Until 7.2 lands, `readMentionedEntityDatedFacts` refuses by name on Rust, and its known-gap row is temporary, owned by 7.2; 7.2 removes the row. This is new work, not in the gap: the cut places no file for it. test/facts-slot-history-gbra574.test.ts lands with slot-history.ts in 8.2 and gets its addon lane there.
+- Part 8 (row 8.2: search, embeddings and slot history) owns only `readUnslottedTransitionRows`. Named loss until then: "On Rust, a slot does not close at a later unslotted transition (GST-5166); PGLite and Postgres close it. Pinned by a parity case; closes in part 8 before the opt-in swap." The parity case is test/engine-parity/slot-ends-unslotted-gap.test.ts; src/core/search/slot-ends.ts and slot-history.ts skip only that read on Rust (a typed `lacksRawSql` check), so PGLite and Postgres behave as on master.
+- Master behavior on PGLite and Postgres does not change in either PR.
 
 ### 3.5 Addon test files with no CI lane (named loss)
 
-"14 Rust addon test files run in no CI job with the addon (10 need PostgreSQL, 4 are red); the push gate lists them and fails if the list grows." The rows live in scripts/trunk/addon-test-gaps.tsv on rust-engine/main, each with its reason. Plan: rust-owner-ipc and backup-rust-older-format get test-only fixes and lanes in the next main sync after sync 7; backup-rust-roundtrip waits for 3.3; facts-slot-history-gbra574 waits for 3.4; the 10 PostgreSQL-only files wait for a PostgreSQL-backed addon lane, targeted at the first main sync after part 5 lands.
+"14 Rust addon test files run in no CI job with the addon (10 need PostgreSQL, 4 are red); the push gate lists them and fails if the list grows." The rows live in scripts/trunk/addon-test-gaps.tsv on rust-engine/main, each with its reason. Plan: rust-owner-ipc and backup-rust-older-format get test-only fixes and lanes in the next main sync after sync 7; backup-rust-roundtrip waits for 3.3; facts-slot-history-gbra574 gets its lane in 8.2 (3.4); the 10 PostgreSQL-only files wait for a PostgreSQL-backed addon lane, targeted at the first main sync after part 5 lands.
 
 ## 4. Before part 5
 
@@ -135,11 +183,11 @@ Whole files per PR (path, A1, test lines). Hub files are cut by unit: the units 
 
 ### PR-A: Backup round-trip test fix (test only)
 
-Depends on: master only. Files 2, hub units 0, A1 0, test lines 11.
+Depends on: master only. Files 2, hub units 0, A1 0, test lines 12.
 
 ```
 test/backup-rust-roundtrip.test.ts	0	8
-test/helpers/rust-reopen.ts	0	3
+test/helpers/rust-reopen.ts	0	4
 ```
 
 ### PR-B: Split the macOS Rust addon pool into two parallel cells (CI only)
@@ -165,233 +213,311 @@ src/core/engine-sql/doctor-search.ts	55	0
 
 Hub units: test/doctor.test.ts (1)
 
-### 5.1a: Rust engine page, list, chunk and segmented-write members (5.1 part 1 of 10)
+### 5.1a: Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 1 of 9)
 
-Depends on: master only. Files 38, hub units 80, A1 4798, test lines 0.
+Depends on: master only. Files 56, hub units 345, A1 4893, test lines 95.
 
 ```
 rust/crates/gbrain-napi/src/families/embedding_catalog.rs	42	0
+rust/crates/gbrain-store/src/facts.rs	1	0
+rust/crates/gbrain-store/src/facts/doctor.rs	59	0
 rust/crates/gbrain-store/src/facts/embed_backfill.rs	313	0
+rust/crates/gbrain-store/src/trust/fingerprint.rs	24	0
+rust/crates/gbrain-store/src/trust/withdrawals.rs	29	0
 src/core/engine-capabilities.ts	9	0
 src/core/engine-sql/belief-ledger.ts	178	0
+src/core/engine-sql/cli-reads-import.ts	161	0
+src/core/engine-sql/cli-reads-ops.ts	278	0
 src/core/engine-sql/content-setup.ts	24	0
-src/core/engine-sql/derivation-trust.ts	82	0
 src/core/engine-sql/derived-generations.ts	249	0
-src/core/engine-sql/fact-relink-writes.ts	88	0
 src/core/engine-sql/facts-doctor.ts	316	0
-src/core/engine-sql/facts-repair.ts	659	0
 src/core/engine-sql/facts.ts	115	0
 src/core/engine-sql/fence-holds.ts	70	0
-src/core/engine-sql/group-publish-store.ts	210	0
+src/core/engine-sql/graph-rank.ts	4	0
 src/core/engine-sql/list-reads.ts	533	0
-src/core/engine-sql/managed-connector-statements.ts	106	0
-src/core/engine-sql/managed-sync-store.ts	448	0
+src/core/engine-sql/page-visibility.ts	75	0
 src/core/engine-sql/persistence-journal.ts	164	0
 src/core/engine-sql/rename-alias-rows.ts	47	0
-src/core/engine-sql/segmented-mirror-effects.ts	58	0
-src/core/engine-sql/sync-admission.ts	34	0
 src/core/engine-sql/sync-hold-op.ts	3	0
 src/core/engine-sql/sync-hold-store.ts	206	0
 src/core/engine-sql/trust-withdrawals.ts	154	0
 src/core/error-registry.ts	2	0
 src/core/facts/withdrawal-schema.ts	60	0
 src/core/facts/withdrawal-statements.ts	43	0
-src/core/fence-repair/uncommitted-op.ts	7	0
-src/core/generations/adapters/fact-rows.ts	10	0
-src/core/mentions/referrers-sql.ts	180	0
-src/core/op-checkpoint-purge-sql.ts	60	0
+src/core/ops/links.ts	5	0
 src/core/persistence/public-category.ts	2	0
+src/core/persistence/schema.ts	12	0
 src/core/persistence/supersession-sql.ts	68	0
-src/core/persistence/sync-admission-sql.ts	31	0
 src/core/persistence/sync-run-sql.ts	41	0
 src/core/persistence/terminal-classify.ts	23	0
 src/core/persistence/terminal-constants.ts	31	0
-src/core/rust-engine/store-members/write-scope.ts	18	0
-src/core/sql-binds.ts	21	0
-```
-
-Hub units: src/core/engine-members/persistence.ts (8); src/core/engine.ts (3); src/core/pglite-engine.ts (11); src/core/postgres-engine.ts (14); src/core/rust-engine/member-access.ts (11); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/doctor.ts (1); src/core/rust-engine/members/facts.ts (3); src/core/rust-engine/members/pages.ts (2); src/core/rust-engine/members/persistence.ts (6); src/core/rust-engine/owner-ipc/typed-member-classes.ts (20)
-
-### 5.1b: Rust engine page, list, chunk and segmented-write members (5.1 part 2 of 10)
-
-Depends on: 5.1a. Files 35, hub units 644, A1 4673, test lines 10.
-
-```
-rust/crates/gbrain-store/src/journal.rs	59	0
-src/core/cycle/dream-taint.ts	3	0
-src/core/engine-sql/cli-reads-import.ts	161	0
-src/core/engine-sql/facts-cycle.ts	671	0
-src/core/engine-sql/graph-rank.ts	4	0
-src/core/engine-sql/handover-reads.ts	76	0
-src/core/engine-sql/jobs.ts	611	0
-src/core/engine-sql/link-reads.ts	312	0
-src/core/engine-sql/link-temporal.ts	500	0
-src/core/engine-sql/mention-pass.ts	278	0
-src/core/engine-sql/ontology-repair.ts	120	0
-src/core/engine-sql/op-checkpoint.ts	112	0
-src/core/engine-sql/page-purge-journal.ts	114	0
-src/core/engine-sql/page-visibility.ts	75	0
-src/core/engine-sql/persistence-housekeeping.ts	296	0
-src/core/engine-sql/search-vector.ts	24	0
-src/core/facts/ontology-rekey.ts	11	0
-src/core/facts/withdrawal-overlay.ts	37	0
-src/core/page-state/rename-alias.ts	17	0
-src/core/page-state/snapshot.ts	64	0
-src/core/persistence/checkpoint-validation-sql.ts	56	0
-src/core/persistence/sync-pass-row.ts	16	0
 src/core/rust-engine/errors.ts	90	0
 src/core/rust-engine/seeded-store.ts	24	0
-src/core/rust-engine/store-members/coverage-pattern.ts	18	0
-src/core/rust-engine/store-members/coverage-scope.ts	16	0
-src/core/rust-engine/store-members/transactions.ts	55	0
+src/core/rust-engine/store-codec.ts	96	0
+src/core/rust-engine/store-members/common.ts	34	0
+src/core/rust-engine/store-members/fact-codec.ts	12	0
+src/core/rust-engine/store-members/facts.ts	103	0
+src/core/rust-engine/store-members/managed-hold.ts	32	0
+src/core/rust-engine/store-members/wanted-links.ts	28	0
+src/core/rust-engine/store-members/write-scope.ts	18	0
 src/core/rust-engine/store.ts	83	0
-src/core/schema-pack/entity-types.ts	44	0
+src/core/schema-migrations/v350-byte-order-slug-indexes.ts	33	0
+src/core/schema-migrations/v351-projection-jobs-byte-order-index.ts	31	0
+src/core/schema-migrations/v352-pages-projection-waiting-haystack-trgm.ts	41	0
+src/core/schema-migrations/v353-fact-fingerprint-v3.ts	106	0
+src/core/schema-migrations/v354-repair-needs-rederive-source-id.ts	18	0
+src/core/search/exact-scan.ts	6	0
 src/core/search/long-page-sizes.ts	25	0
 src/core/search/page-type-probe.ts	26	0
-src/core/sync-config-keys.ts	1	0
-src/core/trust/channel.ts	6	0
-src/core/trust/taint.ts	28	0
-test/schema-error-write-paths.test.ts	0	10
-```
-
-Hub units: src/core/engine-members/doctor.ts (1); src/core/engine-members/facts-statements.ts (5); src/core/engine-members/governance.ts (1); src/core/engine-members/ledgers.ts (2); src/core/engine-members/list-reads.ts (31); src/core/engine-members/mentions.ts (27); src/core/engine-members/persistence.ts (4); src/core/engine-members/read-statements.ts (2); src/core/engine.ts (41); src/core/pglite-engine.ts (103); src/core/postgres-engine.ts (107); src/core/rust-engine/member-access.ts (103); src/core/rust-engine/members.ts (5); src/core/rust-engine/members/access.ts (1); src/core/rust-engine/members/content.ts (26); src/core/rust-engine/members/doctor.ts (1); src/core/rust-engine/members/facts.ts (12); src/core/rust-engine/members/foundation.ts (2); src/core/rust-engine/members/pages.ts (65); src/core/rust-engine/owner-ipc/typed-member-classes.ts (104); src/core/schema-migrations/latest.generated.ts (1)
-
-### 5.1c: Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 3 of 10)
-
-Depends on: 5.1b. Files 15, hub units 14, A1 2173, test lines 0.
-
-```
-rust/crates/gbrain-napi/src/families/journal.rs	14	0
-src/core/engine-sql/access-credentials.ts	611	0
-src/core/engine-sql/checkpoint-validation.ts	39	0
-src/core/engine-sql/doctor-persistence.ts	18	0
-src/core/engine-sql/git-durability.ts	132	0
-src/core/engine-sql/jobs-queue.ts	937	0
-src/core/engine-sql/oauth-clients.ts	205	0
-src/core/engine-sql/sync-hold-reads.ts	61	0
-src/core/engine-sql/transaction-settings.ts	31	0
-src/core/engine-sql/version-reasons.ts	85	0
-src/core/persistence/reconcile-prepare.ts	1	0
-src/core/persistence/sync-admission.ts	11	0
-src/core/persistence/sync-pass-batch.ts	5	0
-src/core/shared-skills/model.ts	9	0
+src/core/search/private-visibility.ts	34	0
+src/core/search/relational-chain.ts	2	0
+src/core/sql-binds.ts	21	0
+src/core/wanted-links-store.ts	12	0
 test/held-embedding-approval.test.ts	0	0
 ```
 
-Hub units: src/core/engine-members/facts-statements.ts (1); src/core/engine-members/persistence.ts (1); src/core/pglite-engine.ts (2); src/core/postgres-engine.ts (3); src/core/rust-engine/member-access.ts (2); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/persistence.ts (1); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (2)
+Hub units: src/core/engine-members/facts-statements.ts (2); src/core/engine-members/governance.ts (1); src/core/engine-members/ledgers.ts (1); src/core/engine-members/list-reads.ts (3); src/core/engine-members/persistence.ts (5); src/core/engine-members/read-statements.ts (5); src/core/engine-sql/write-misc.ts (1); src/core/engine.ts (10); src/core/pglite-engine.ts (23); src/core/postgres-engine.ts (26); src/core/rust-engine/member-access.ts (24); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/access.ts (1); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/doctor.ts (1); src/core/rust-engine/members/facts.ts (9); src/core/rust-engine/members/pages.ts (7); src/core/rust-engine/members/persistence.ts (5); src/core/rust-engine/owner-ipc/typed-member-classes.ts (33); src/core/rust-engine/store-members/cli-reads-import.ts (1); src/core/rust-engine/store-members/cli-reads-ops.ts (2); src/core/rust-engine/store-members/derived-generations.ts (3); src/core/rust-engine/store-members/fact-visibility.ts (8); src/core/rust-engine/store-members/fence-holds.ts (2); src/core/rust-engine/store-members/index.ts (8); src/core/rust-engine/store-members/list-reads.ts (3); src/core/rust-engine/store-members/page-visibility.ts (3); src/core/rust-engine/store-members/private-provenance.ts (37); src/core/rust-engine/store-members/sync-hold-store.ts (13); src/core/rust-engine/store-members/transactions.ts (6); src/core/rust-engine/store-members/trust-withdrawals.ts (2); src/core/rust-engine/store-members/write-misc.ts (3); src/core/schema-migrations/latest.generated.ts (1); src/core/schema-migrations/registry.generated.ts (5); test/engine-parity/coverage.ts (23); test/engine-surface-coverage.test.ts (23); test/helpers/postgres-engine-sql-cases.ts (42)
 
-### 5.1d: Rust engine links, mentions, backlinks and timeline reads (5.1 part 4 of 10)
+### 5.1b: Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 2 of 9)
 
-Depends on: 5.1c. Files 34, hub units 247, A1 4556, test lines 0.
-
-```
-src/commands/doctor/checks/entity-duplicates.ts	9	0
-src/core/context/compile-view.ts	16	0
-src/core/engine-sql/cli-reads-ops.ts	278	0
-src/core/engine-sql/client-grants.ts	216	0
-src/core/engine-sql/connector-attempts.ts	32	0
-src/core/engine-sql/entity-reads.ts	735	0
-src/core/engine-sql/facts-recall.ts	224	0
-src/core/engine-sql/jobs-wake.ts	455	0
-src/core/engine-sql/oauth-revocation.ts	79	0
-src/core/engine-sql/read-shared-sources.ts	34	0
-src/core/engine-sql/retrieval-coverage.ts	213	0
-src/core/engine-sql/telemetry.ts	369	0
-src/core/enrichment-service.ts	3	0
-src/core/entities/resolve.ts	46	0
-src/core/grants/model.ts	26	0
-src/core/link-relationship-notes.ts	11	0
-src/core/mentions/coverage.ts	36	0
-src/core/mentions/pass.ts	85	0
-src/core/mentions/siblings.ts	17	0
-src/core/ops/graph-rank.ts	13	0
-src/core/ops/links.ts	5	0
-src/core/page-window/bounded-lead.ts	5	0
-src/core/rust-engine/store-members/link-temporal.ts	262	0
-src/core/rust-engine/store-members/list-reads.ts	222	0
-src/core/rust-engine/store-members/private-provenance.ts	676	0
-src/core/search/exact-scan.ts	6	0
-src/core/search/private-visibility.ts	34	0
-src/core/search/projection-readiness.ts	29	0
-src/core/search/relational-chain.ts	2	0
-src/core/search/retrieval-coverage.ts	22	0
-src/core/search/safe-chunks.ts	12	0
-src/core/verbs/entity-card.ts	45	0
-src/core/verbs/entity-variants.ts	80	0
-src/core/wanted-links-store.ts	12	0
-```
-
-Hub units: src/core/engine-members/handover-reads.ts (1); src/core/engine-members/ledgers.ts (1); src/core/engine-members/list-reads.ts (1); src/core/engine-members/read-statements.ts (32); src/core/engine.ts (7); src/core/pglite-engine.ts (42); src/core/postgres-engine.ts (42); src/core/rust-engine/member-access.ts (40); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/content.ts (10); src/core/rust-engine/members/jobs.ts (1); src/core/rust-engine/members/pages.ts (29); src/core/rust-engine/owner-ipc/typed-member-classes.ts (40)
-
-### 5.1e: Rust engine access, grants, OAuth, secret store and private pages (5.1 part 5 of 10)
-
-Depends on: 5.1d. Files 48, hub units 898, A1 4896, test lines 0.
+Depends on: 5.1a. Files 43, hub units 581, A1 4852, test lines 150.
 
 ```
-src/commands/sources-harden.ts	33	0
-src/core/access/member-sources.ts	12	0
-src/core/belief/legacy-fingerprint.ts	45	0
-src/core/engine-sql/access-control.ts	144	0
-src/core/engine-sql/access-grants.ts	76	0
-src/core/engine-sql/access-members.ts	210	0
-src/core/engine-sql/access-policy.ts	230	0
-src/core/engine-sql/access-setup.ts	161	0
-src/core/engine-sql/access-tokens.ts	116	0
+rust/crates/gbrain-store/src/journal.rs	59	0
+rust/crates/gbrain-store/src/pages.rs	43	0
+src/core/engine-sql/checkpoint-validation.ts	39	0
 src/core/engine-sql/config.ts	7	0
 src/core/engine-sql/doctor-acc.ts	554	0
 src/core/engine-sql/doctor-checkpoints.ts	3	0
+src/core/engine-sql/doctor-persistence.ts	18	0
+src/core/engine-sql/fact-relink-writes.ts	88	0
+src/core/engine-sql/facts-repair.ts	659	0
+src/core/engine-sql/git-durability.ts	132	0
 src/core/engine-sql/git-holds.ts	28	0
-src/core/engine-sql/jobs-spend.ts	231	0
+src/core/engine-sql/group-publish-store.ts	210	0
+src/core/engine-sql/managed-connector-statements.ts	106	0
+src/core/engine-sql/managed-sync-store.ts	448	0
+src/core/engine-sql/ontology-repair.ts	120	0
+src/core/engine-sql/op-checkpoint.ts	112	0
+src/core/engine-sql/page-purge-journal.ts	114	0
+src/core/engine-sql/persistence-effect-worker.ts	160	0
+src/core/engine-sql/persistence-housekeeping.ts	296	0
+src/core/engine-sql/persistence-owner-scans.ts	123	0
+src/core/engine-sql/sync-admission.ts	34	0
+src/core/engine-sql/sync-hold-reads.ts	61	0
+src/core/engine-sql/sync-run-reads.ts	44	0
+src/core/engine-sql/transaction-settings.ts	31	0
+src/core/engine-sql/version-reasons.ts	85	0
+src/core/facts/ontology-rekey.ts	11	0
+src/core/fence-repair/uncommitted-op.ts	7	0
+src/core/generations/adapters/fact-rows.ts	10	0
+src/core/op-checkpoint-purge-sql.ts	60	0
+src/core/page-state/rename-alias.ts	17	0
+src/core/persistence/checkpoint-validation-sql.ts	56	0
+src/core/persistence/reconcile-prepare.ts	1	0
+src/core/persistence/sync-admission-sql.ts	31	0
+src/core/persistence/sync-admission.ts	11	0
+src/core/persistence/sync-pass-batch.ts	5	0
+src/core/persistence/sync-pass-row.ts	16	0
+src/core/rust-engine/store-members/aliases.ts	50	0
+src/core/rust-engine/store-members/group-publish-store.ts	57	0
+src/core/rust-engine/store-members/managed-sync-store.ts	39	0
+src/core/rust-engine/store-members/write-context.ts	46	0
+src/core/sync-config-keys.ts	1	0
+src/core/trust/channel.ts	6	0
+test/schema-error-write-paths.test.ts	0	10
+```
+
+Hub units: src/core/engine-members/doctor.ts (3); src/core/engine-members/facts-statements.ts (1); src/core/engine-members/governance.ts (1); src/core/engine-members/ledgers.ts (1); src/core/engine-members/persistence.ts (26); src/core/engine-sql/access-setup.ts (2); src/core/engine-sql/fence-repair-records.ts (5); src/core/engine-sql/persistence-claims.ts (12); src/core/engine-sql/persistence-idle-probe.ts (23); src/core/engine-sql/sources.ts (30); src/core/engine-sql/write-misc.ts (5); src/core/engine.ts (13); src/core/pglite-engine.ts (41); src/core/postgres-engine.ts (44); src/core/rust-engine/member-access.ts (41); src/core/rust-engine/members.ts (4); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/doctor.ts (2); src/core/rust-engine/members/facts.ts (6); src/core/rust-engine/members/foundation.ts (3); src/core/rust-engine/members/ledgers.ts (1); src/core/rust-engine/members/pages.ts (11); src/core/rust-engine/members/persistence.ts (20); src/core/rust-engine/owner-ipc/typed-member-classes.ts (40); src/core/rust-engine/store-members/access-members.ts (8); src/core/rust-engine/store-members/belief-ledger.ts (4); src/core/rust-engine/store-members/checkpoint-validation.ts (4); src/core/rust-engine/store-members/cli-sources.ts (1); src/core/rust-engine/store-members/doctor-acc.ts (1); src/core/rust-engine/store-members/doctor-checkpoints.ts (3); src/core/rust-engine/store-members/doctor-persistence.ts (2); src/core/rust-engine/store-members/fence-census.ts (1); src/core/rust-engine/store-members/fence-repair-records.ts (5); src/core/rust-engine/store-members/git-holds.ts (1); src/core/rust-engine/store-members/housekeeping.ts (2); src/core/rust-engine/store-members/index.ts (13); src/core/rust-engine/store-members/ontology-repair.ts (25); src/core/rust-engine/store-members/op-checkpoint.ts (2); src/core/rust-engine/store-members/page-purge-journal.ts (2); src/core/rust-engine/store-members/page-visibility.ts (1); src/core/rust-engine/store-members/sync-hold-store.ts (25); src/core/rust-engine/store-members/sync-run-reads.ts (3); src/core/rust-engine/store-members/transactions.ts (2); src/core/rust-engine/store-members/trust-withdrawals.ts (1); src/core/rust-engine/store-members/versions.ts (1); test/engine-parity/coverage.ts (45); test/engine-surface-coverage.test.ts (41); test/helpers/postgres-engine-sql-cases.ts (52)
+
+### 5.1c: Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 3 of 9)
+
+Depends on: 5.1b. Files 29, hub units 419, A1 4780, test lines 102.
+
+```
+rust/crates/gbrain-napi/src/families/journal.rs	14	0
+src/core/belief/legacy-fingerprint.ts	45	0
+src/core/engine-sql/access-credentials.ts	611	0
+src/core/engine-sql/access-members.ts	210	0
+src/core/engine-sql/access-policy.ts	230	0
+src/core/engine-sql/fence-projection.ts	122	0
+src/core/engine-sql/handover-reads.ts	76	0
+src/core/engine-sql/jobs.ts	611	0
+src/core/engine-sql/page-purge-sweep.ts	130	0
 src/core/engine-sql/page-purge.ts	190	0
 src/core/engine-sql/persistence-declaration.ts	6	0
-src/core/engine-sql/persistence-owner-scans.ts	123	0
-src/core/engine-sql/persistence-state.ts	22	0
 src/core/engine-sql/persistence-upkeep.ts	203	0
 src/core/engine-sql/retrieval-feedback.ts	198	0
-src/core/engine-sql/source-cr-mode.ts	20	0
-src/core/engine-sql/spend-log.ts	319	0
+src/core/engine-sql/row-tier.ts	62	0
+src/core/engine-sql/timeline-repair-reads.ts	117	0
+src/core/engine-sql/topology-store.ts	438	0
+src/core/engine-sql/trust-fence.ts	212	0
+src/core/engine-sql/unwithdrawn-restore.ts	22	0
+src/core/engine-sql/write-guards.ts	117	0
 src/core/engine-sql/writer-release.ts	184	0
-src/core/grants/register-grant.ts	39	0
-src/core/grants/service.ts	103	0
-src/core/oauth-grants.ts	115	0
+src/core/grants/model.ts	26	0
+src/core/persistence/sync-holds-carried.ts	4	0
+src/core/persistence/sync-holds.ts	131	0
+src/core/persistence/sync-pass-pages-sql.ts	52	0
+src/core/persistence/sync-status-sql.ts	60	0
+src/core/repair/dependents-sql.ts	92	0
+src/core/rust-engine/store-members/git-durability.ts	41	0
+src/core/shared-skills/model.ts	9	0
+src/core/shared-skills/rust-publication.ts	81	0
+```
+
+Hub units: src/core/engine-members/doctor.ts (4); src/core/engine-members/facts-statements.ts (2); src/core/engine-members/ledgers.ts (2); src/core/engine-members/persistence.ts (10); src/core/engine-sql/entity-reads.ts (14); src/core/engine-sql/fence-repair-records.ts (1); src/core/engine-sql/persistence-claims.ts (73); src/core/engine-sql/persistence-idle-probe.ts (1); src/core/engine-sql/source-archive.ts (11); src/core/engine-sql/sources.ts (2); src/core/engine.ts (10); src/core/pglite-engine.ts (28); src/core/postgres-engine.ts (28); src/core/rust-engine/member-access.ts (25); src/core/rust-engine/members.ts (4); src/core/rust-engine/members/content.ts (4); src/core/rust-engine/members/doctor.ts (3); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/foundation.ts (3); src/core/rust-engine/members/jobs.ts (1); src/core/rust-engine/members/ledgers.ts (1); src/core/rust-engine/members/pages.ts (10); src/core/rust-engine/members/persistence.ts (5); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (24); src/core/rust-engine/store-members/access-members.ts (4); src/core/rust-engine/store-members/belief-ledger.ts (1); src/core/rust-engine/store-members/checkpoint-validation.ts (2); src/core/rust-engine/store-members/cli-reads-export.ts (1); src/core/rust-engine/store-members/cli-sources.ts (2); src/core/rust-engine/store-members/config.ts (1); src/core/rust-engine/store-members/connect-gate.ts (1); src/core/rust-engine/store-members/doctor-acc.ts (2); src/core/rust-engine/store-members/doctor-derived.ts (13); src/core/rust-engine/store-members/doctor-persistence.ts (1); src/core/rust-engine/store-members/effect-worker.ts (1); src/core/rust-engine/store-members/fact-pool.ts (2); src/core/rust-engine/store-members/facts-trust.ts (2); src/core/rust-engine/store-members/fence-census.ts (1); src/core/rust-engine/store-members/fence-repair-records.ts (1); src/core/rust-engine/store-members/housekeeping.ts (1); src/core/rust-engine/store-members/index.ts (9); src/core/rust-engine/store-members/jobs-oauth-clients.ts (1); src/core/rust-engine/store-members/op-checkpoint.ts (1); src/core/rust-engine/store-members/owner-scans.ts (1); src/core/rust-engine/store-members/page-purge-journal.ts (1); src/core/rust-engine/store-members/page-purge-sweep.ts (1); src/core/rust-engine/store-members/page-visibility.ts (1); src/core/rust-engine/store-members/persistence-admission.ts (1); src/core/rust-engine/store-members/retrieval-feedback.ts (1); src/core/rust-engine/store-members/versions.ts (2); src/core/rust-engine/store-members/write-guards.ts (1); test/engine-parity/coverage.ts (27); test/engine-surface-coverage.test.ts (27); test/helpers/postgres-engine-sql-cases.ts (40); test/sync-holds-store.test.ts (1)
+
+### 5.1d: Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 4 of 9)
+
+Depends on: 5.1c. Files 35, hub units 441, A1 4542, test lines 133.
+
+```
+src/core/engine-sql/access-control.ts	144	0
+src/core/engine-sql/access-grants.ts	76	0
+src/core/engine-sql/applied-watermark-reads.ts	111	0
+src/core/engine-sql/belief-purge-ledger.ts	155	0
+src/core/engine-sql/client-grants.ts	216	0
+src/core/engine-sql/connector-attempts.ts	32	0
+src/core/engine-sql/dream-cycle.ts	398	0
+src/core/engine-sql/jobs-queue.ts	937	0
+src/core/engine-sql/jobs-wake.ts	455	0
+src/core/engine-sql/label-door.ts	87	0
+src/core/engine-sql/oauth-revocation.ts	79	0
+src/core/engine-sql/page-spend.ts	22	0
+src/core/engine-sql/persistence-state.ts	22	0
+src/core/engine-sql/repair-plan-scans.ts	325	0
+src/core/engine-sql/segmented-mirror-effects.ts	58	0
+src/core/engine-sql/telemetry.ts	369	0
+src/core/page-embedding-budget.ts	5	0
 src/core/people/purge.ts	9	0
 src/core/persistence/capability-retry.ts	50	0
 src/core/persistence/change-reason.ts	12	0
 src/core/persistence/checkpoint-validation.ts	12	0
-src/core/persistence/connector-state.ts	11	0
 src/core/persistence/consumer-lane.ts	12	0
 src/core/persistence/context.ts	19	0
+src/core/persistence/core-guard.ts	5	0
 src/core/persistence/git-durability-policy.ts	12	0
 src/core/persistence/housekeeping-turn.ts	9	0
 src/core/persistence/protocol.ts	15	0
 src/core/persistence/publication-failure.ts	21	0
 src/core/persistence/refresh-retry-hint.ts	5	0
-src/core/persistence/schema.ts	12	0
+src/core/persistence/retention-purge-sql.ts	98	0
 src/core/persistence/switches.ts	2	0
-src/core/persistence/sync-pass-pages-sql.ts	52	0
-src/core/persistence/sync-status-sql.ts	60	0
-src/core/persistence/topology-stop.ts	65	0
-src/core/repair/dependents-sql.ts	92	0
-src/core/search/fact-relevance.ts	38	0
-src/core/shared-skills/rust-publication.ts	81	0
-src/core/source-rows.ts	27	0
-src/core/sql-query.ts	9	0
+src/core/rust-engine/store-members/constraint-errors.ts	35	0
+src/core/rust-engine/store-members/persistence-upkeep.ts	43	0
+src/core/rust-engine/store-members/purge-absent-stores.ts	31	0
+src/core/rust-engine/store-members/writer-release.ts	76	0
 ```
 
-Hub units: src/core/engine-members/doctor.ts (10); src/core/engine-members/facts-statements.ts (12); src/core/engine-members/handover-reads.ts (1); src/core/engine-members/jobs.ts (13); src/core/engine-members/ledgers.ts (61); src/core/engine-members/persistence.ts (39); src/core/engine.ts (16); src/core/pglite-engine.ts (149); src/core/postgres-engine.ts (151); src/core/rust-engine/member-access.ts (147); src/core/rust-engine/members.ts (3); src/core/rust-engine/members/access.ts (24); src/core/rust-engine/members/content.ts (6); src/core/rust-engine/members/doctor.ts (9); src/core/rust-engine/members/facts.ts (9); src/core/rust-engine/members/foundation.ts (1); src/core/rust-engine/members/jobs.ts (52); src/core/rust-engine/members/ledgers.ts (1); src/core/rust-engine/members/pages.ts (11); src/core/rust-engine/members/persistence.ts (35); src/core/rust-engine/members/records.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (146)
+Hub units: src/core/engine-members/doctor.ts (6); src/core/engine-members/facts-statements.ts (2); src/core/engine-members/fence-projection.ts (1); src/core/engine-members/handover-reads.ts (1); src/core/engine-members/ledgers.ts (4); src/core/engine-members/persistence.ts (11); src/core/engine-members/read-statements.ts (4); src/core/engine-sql/access-setup.ts (1); src/core/engine-sql/fence-repair-records.ts (1); src/core/engine-sql/persistence-claims.ts (19); src/core/engine-sql/source-archive.ts (2); src/core/engine-sql/sources.ts (6); src/core/engine.ts (10); src/core/pglite-engine.ts (35); src/core/postgres-engine.ts (37); src/core/rust-engine/member-access.ts (34); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/access.ts (2); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/doctor.ts (6); src/core/rust-engine/members/facts.ts (2); src/core/rust-engine/members/jobs.ts (3); src/core/rust-engine/members/pages.ts (9); src/core/rust-engine/members/persistence.ts (9); src/core/rust-engine/members/records.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (33); src/core/rust-engine/store-members/access-grants.ts (1); src/core/rust-engine/store-members/access-members.ts (1); src/core/rust-engine/store-members/access-policy.ts (1); src/core/rust-engine/store-members/belief-purge-ledger.ts (1); src/core/rust-engine/store-members/cli-entities.ts (3); src/core/rust-engine/store-members/cli-reads-export.ts (1); src/core/rust-engine/store-members/cli-sources.ts (1); src/core/rust-engine/store-members/doctor-acc.ts (1); src/core/rust-engine/store-members/doctor-join.ts (2); src/core/rust-engine/store-members/doctor-sources.ts (9); src/core/rust-engine/store-members/effect-worker.ts (1); src/core/rust-engine/store-members/facts-purge.ts (1); src/core/rust-engine/store-members/facts-trust.ts (1); src/core/rust-engine/store-members/fence-census.ts (5); src/core/rust-engine/store-members/fence-projection.ts (1); src/core/rust-engine/store-members/fence-repair-records.ts (1); src/core/rust-engine/store-members/housekeeping.ts (1); src/core/rust-engine/store-members/index.ts (10); src/core/rust-engine/store-members/jobs-access-tokens.ts (1); src/core/rust-engine/store-members/jobs-client-grants.ts (2); src/core/rust-engine/store-members/jobs-wake.ts (1); src/core/rust-engine/store-members/link-temporal.ts (1); src/core/rust-engine/store-members/owner-scans.ts (2); src/core/rust-engine/store-members/page-purge-scrubs.ts (1); src/core/rust-engine/store-members/page-purge-sweep.ts (1); src/core/rust-engine/store-members/persistence-admission.ts (4); src/core/rust-engine/store-members/purge-receipt.ts (3); src/core/rust-engine/store-members/retrieval-feedback.ts (2); src/core/rust-engine/store-members/shared-skill-members.ts (4); src/core/rust-engine/store-members/source-archive.ts (1); src/core/rust-engine/store-members/sources.ts (1); src/core/rust-engine/store-members/telemetry.ts (4); src/core/rust-engine/store-members/timeline-repair-reads.ts (2); src/core/rust-engine/store-members/topology-store.ts (3); src/core/rust-engine/store-members/write-guards.ts (1); test/engine-parity/coverage.ts (35); test/engine-surface-coverage.test.ts (35); test/helpers/postgres-engine-sql-cases.ts (53)
 
-### 5.1f: Rust engine access, grants, OAuth, secret store and private pages (5.1 part 6 of 10)
+### 5.1e: Rust engine page, list, chunk and segmented-write members (5.1 part 5 of 9)
 
-Depends on: 5.1e. Files 69, hub units 356, A1 4805, test lines 30.
+Depends on: 5.1d. Files 44, hub units 989, A1 4829, test lines 337.
 
 ```
 scripts/persistence/matrix-cases.ts	1	0
+src/core/engine-sql/doctor-sources.ts	35	0
+src/core/engine-sql/facts-cycle.ts	671	0
+src/core/engine-sql/jobs-spend.ts	231	0
+src/core/engine-sql/link-reads.ts	312	0
+src/core/engine-sql/memory-mutation-reads.ts	135	0
+src/core/engine-sql/oauth-clients.ts	205	0
+src/core/engine-sql/origin-holds.ts	77	0
+src/core/engine-sql/pages.ts	87	0
+src/core/engine-sql/purge-receipt.ts	71	0
+src/core/engine-sql/purge-slug-stores.ts	99	0
+src/core/engine-sql/purge-stores.ts	90	0
+src/core/engine-sql/read-shared-sources.ts	34	0
+src/core/engine-sql/retention-purge.ts	136	0
+src/core/engine-sql/segmented-writes.ts	355	0
+src/core/engine-sql/source-cr-mode.ts	20	0
+src/core/engine-sql/timeline.ts	50	0
+src/core/engine-sql/writer-admin.ts	0	0
+src/core/feedback/store.ts	24	0
+src/core/fence-repair/census-store.ts	17	0
+src/core/fence-repair/census.ts	10	0
+src/core/mentions/siblings.ts	17	0
+src/core/page-body/limits.ts	6	0
+src/core/page-state/credential-reseal-hold.ts	16	0
+src/core/persistence/admin-lock.ts	38	0
+src/core/persistence/connector-state.ts	11	0
+src/core/persistence/consumer.ts	65	0
+src/core/persistence/coordinator.ts	54	0
+src/core/persistence/group-publish.ts	72	0
+src/core/persistence/journal.ts	130	0
+src/core/persistence/ownership.ts	50	0
+src/core/persistence/purge-name-stores.ts	2	0
+src/core/persistence/purge-slug-stores.ts	14	0
+src/core/persistence/source-lifecycle.ts	45	0
+src/core/persistence/sync-prepare.ts	41	0
+src/core/persistence/topology-receipts.ts	27	0
+src/core/persistence/topology-recovery.ts	28	0
+src/core/persistence/topology-stop.ts	65	0
+src/core/persistence/transient-retry.ts	4	0
+src/core/rust-engine/snapshot-overlay.ts	98	0
+src/core/rust-engine/store-members/page-spend.ts	21	0
+src/core/rust-engine/store-members/persistence.ts	426	0
+src/core/search/entity-facts.ts	10	0
+src/core/source-rows.ts	27	0
+```
+
+Hub units: src/core/engine-members/doctor.ts (7); src/core/engine-members/facts-statements.ts (12); src/core/engine-members/fence-projection.ts (1); src/core/engine-members/governance.ts (2); src/core/engine-members/handover-reads.ts (2); src/core/engine-members/jobs.ts (3); src/core/engine-members/ledgers.ts (23); src/core/engine-members/persistence.ts (29); src/core/engine-members/read-statements.ts (3); src/core/engine-sql/access-setup.ts (9); src/core/engine-sql/entity-reads.ts (6); src/core/engine-sql/sources.ts (4); src/core/engine.ts (16); src/core/pglite-engine.ts (89); src/core/postgres-engine.ts (93); src/core/rust-engine/member-access.ts (90); src/core/rust-engine/members.ts (4); src/core/rust-engine/members/access.ts (5); src/core/rust-engine/members/content.ts (4); src/core/rust-engine/members/doctor.ts (7); src/core/rust-engine/members/facts.ts (12); src/core/rust-engine/members/jobs.ts (21); src/core/rust-engine/members/ledgers.ts (5); src/core/rust-engine/members/pages.ts (5); src/core/rust-engine/members/persistence.ts (32); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (90); src/core/rust-engine/store-members/access-grants.ts (1); src/core/rust-engine/store-members/access-members.ts (3); src/core/rust-engine/store-members/access-policy.ts (1); src/core/rust-engine/store-members/access-setup.ts (4); src/core/rust-engine/store-members/belief-purge-ledger.ts (1); src/core/rust-engine/store-members/cli-sources.ts (2); src/core/rust-engine/store-members/doctor-checkpoints.ts (1); src/core/rust-engine/store-members/doctor-join.ts (2); src/core/rust-engine/store-members/doctor-sources.ts (1); src/core/rust-engine/store-members/facts-cycle.ts (1); src/core/rust-engine/store-members/facts-purge.ts (1); src/core/rust-engine/store-members/facts-recall.ts (7); src/core/rust-engine/store-members/facts-trust.ts (5); src/core/rust-engine/store-members/fence-census.ts (4); src/core/rust-engine/store-members/fence-projection.ts (3); src/core/rust-engine/store-members/fence-repair-records.ts (1); src/core/rust-engine/store-members/handover-reads.ts (2); src/core/rust-engine/store-members/index.ts (14); src/core/rust-engine/store-members/jobs-access-tokens.ts (6); src/core/rust-engine/store-members/jobs-client-grants.ts (6); src/core/rust-engine/store-members/jobs-oauth-clients.ts (2); src/core/rust-engine/store-members/jobs-oauth-revocation.ts (5); src/core/rust-engine/store-members/jobs-wake.ts (8); src/core/rust-engine/store-members/link-queries.ts (1); src/core/rust-engine/store-members/link-temporal.ts (2); src/core/rust-engine/store-members/list-reads.ts (1); src/core/rust-engine/store-members/memory-mutation-reads.ts (1); src/core/rust-engine/store-members/page-purge-holds.ts (2); src/core/rust-engine/store-members/page-purge-scrubs.ts (3); src/core/rust-engine/store-members/page-purge-sweep.ts (3); src/core/rust-engine/store-members/purge-plan.ts (1); src/core/rust-engine/store-members/purge-receipt.ts (3); src/core/rust-engine/store-members/repair-plan-scans.ts (1); src/core/rust-engine/store-members/retention-purge.ts (1); src/core/rust-engine/store-members/shared-skill-members.ts (1); src/core/rust-engine/store-members/source-archive.ts (2); src/core/rust-engine/store-members/sync-hold-store.ts (1); src/core/rust-engine/store-members/takes-reads.ts (1); src/core/rust-engine/store-members/telemetry.ts (1); src/core/rust-engine/store-members/timeline-repair-reads.ts (1); src/core/rust-engine/store-members/trust-fence.ts (1); test/e2e/persistence-writer-admin-lock.test.ts (1); test/engine-parity/coverage.ts (96); test/engine-surface-coverage.test.ts (88); test/helpers/postgres-engine-sql-cases.ts (120); test/purge-scrub-followups-9068.test.ts (1)
+
+### 5.1f: Rust engine access, grants, OAuth, secret store and private pages (5.1 part 6 of 9)
+
+Depends on: 5.1e. Files 30, hub units 977, A1 4847, test lines 288.
+
+```
+rust/crates/gbrain-store/src/facts/quote.rs	63	0
+src/core/access/member-sources.ts	12	0
+src/core/engine-sql/access-tokens.ts	116	0
+src/core/engine-sql/chunk-reads.ts	366	0
+src/core/engine-sql/concept-rebuild.ts	195	0
+src/core/engine-sql/facts-recall.ts	224	0
+src/core/engine-sql/file-claims.ts	54	0
+src/core/engine-sql/health.ts	56	0
+src/core/engine-sql/mention-pass.ts	278	0
+src/core/engine-sql/notifier.ts	339	0
+src/core/engine-sql/page-body.ts	3	0
+src/core/engine-sql/page-mutation-reads.ts	103	0
+src/core/engine-sql/persistence-effect-scans.ts	101	0
+src/core/engine-sql/persistence-embedding-noop-settle.ts	110	0
+src/core/engine-sql/projection-rebuild.ts	261	0
+src/core/engine-sql/repair-page-scans.ts	263	0
+src/core/engine-sql/shared-skill-members.ts	271	0
+src/core/engine-sql/spend-log.ts	319	0
+src/core/engine-sql/writer-status.ts	111	0
+src/core/grants/register-grant.ts	39	0
+src/core/grants/service.ts	103	0
+src/core/oauth-grants.ts	115	0
+src/core/page-embedding-lease.ts	5	0
+src/core/rust-engine/store-members/coverage-pattern.ts	18	0
+src/core/rust-engine/store-members/pages.ts	130	0
+src/core/rust-engine/store-members/timeline-queries.ts	129	0
+src/core/search/fact-relevance.ts	38	0
+src/core/search/saved-facts-match.ts	17	0
+src/core/source-delete.ts	9	0
+src/core/sql-query.ts	9	0
+```
+
+Hub units: src/core/engine-members/facts-statements.ts (14); src/core/engine-members/fence-projection.ts (14); src/core/engine-members/jobs.ts (7); src/core/engine-members/ledgers.ts (34); src/core/engine-members/list-reads.ts (1); src/core/engine-members/read-statements.ts (9); src/core/engine-members/segmented-writes.ts (1); src/core/engine-sql/entity-reads.ts (11); src/core/engine-sql/persistence-claims.ts (3); src/core/engine-sql/sources.ts (17); src/core/engine.ts (14); src/core/pglite-engine.ts (88); src/core/postgres-engine.ts (89); src/core/rust-engine/member-access.ts (89); src/core/rust-engine/members.ts (3); src/core/rust-engine/members/access.ts (18); src/core/rust-engine/members/content.ts (4); src/core/rust-engine/members/facts.ts (24); src/core/rust-engine/members/jobs.ts (22); src/core/rust-engine/members/ledgers.ts (12); src/core/rust-engine/members/pages.ts (8); src/core/rust-engine/members/persistence.ts (1); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (89); src/core/rust-engine/store-members/access-grants.ts (1); src/core/rust-engine/store-members/access-members.ts (1); src/core/rust-engine/store-members/access-policy.ts (16); src/core/rust-engine/store-members/access-setup.ts (2); src/core/rust-engine/store-members/belief-purge-ledger.ts (1); src/core/rust-engine/store-members/cli-entities.ts (1); src/core/rust-engine/store-members/cli-reads-export.ts (2); src/core/rust-engine/store-members/cli-reads-import.ts (1); src/core/rust-engine/store-members/cli-sources.ts (1); src/core/rust-engine/store-members/doctor-derived.ts (1); src/core/rust-engine/store-members/doctor-sources.ts (10); src/core/rust-engine/store-members/facts-cycle.ts (1); src/core/rust-engine/store-members/facts-purge.ts (1); src/core/rust-engine/store-members/facts-recall.ts (7); src/core/rust-engine/store-members/fence-projection.ts (14); src/core/rust-engine/store-members/index.ts (7); src/core/rust-engine/store-members/jobs-access-tokens.ts (9); src/core/rust-engine/store-members/jobs-client-grants.ts (2); src/core/rust-engine/store-members/jobs-oauth-clients.ts (3); src/core/rust-engine/store-members/jobs-wake.ts (7); src/core/rust-engine/store-members/label-door.ts (2); src/core/rust-engine/store-members/list-reads.ts (1); src/core/rust-engine/store-members/memory-mutation-reads.ts (1); src/core/rust-engine/store-members/mention-pass.ts (2); src/core/rust-engine/store-members/page-mutation-reads.ts (1); src/core/rust-engine/store-members/page-purge-holds.ts (1); src/core/rust-engine/store-members/page-purge.ts (1); src/core/rust-engine/store-members/projection-rebuild.ts (1); src/core/rust-engine/store-members/purge-plan.ts (1); src/core/rust-engine/store-members/purge-receipt.ts (1); src/core/rust-engine/store-members/repair-plan-scans.ts (1); src/core/rust-engine/store-members/retention-purge.ts (1); src/core/rust-engine/store-members/segmented-writes.ts (1); src/core/rust-engine/store-members/shared-skill-members.ts (1); src/core/rust-engine/store-members/takes-reads.ts (5); src/core/rust-engine/store-members/telemetry.ts (1); src/core/rust-engine/store-members/timeline-repair-reads.ts (2); src/core/rust-engine/store-members/trust-fence.ts (2); src/core/rust-engine/store-members/write-guards.ts (1); src/core/rust-engine/store-members/writer-status.ts (1); test/engine-parity/coverage.ts (89); test/engine-surface-coverage.test.ts (86); test/helpers/postgres-engine-sql-cases.ts (113)
+
+### 5.1g: Rust engine access, grants, OAuth, secret store and private pages (5.1 part 7 of 9)
+
+Depends on: 5.1f. Files 63, hub units 1892, A1 4895, test lines 560.
+
+```
+rust/crates/gbrain-napi/src/families/facts_trust.rs	13	0
 scripts/persistence/ops.ts	1	0
 src/commands/agent-register.ts	46	0
 src/commands/auth-read-shared.ts	2	0
 src/commands/auth.ts	71	0
+src/commands/doctor/missing-brain.ts	59	0
 src/commands/serve-http-api-keys.ts	7	0
 src/commands/serve-http-registration.ts	12	0
+src/commands/sources-harden.ts	33	0
 src/commands/sources.ts	61	0
 src/core/access/members.ts	38	0
 src/core/access/policy.ts	50	0
@@ -400,29 +526,23 @@ src/core/access/token-binding.ts	4	0
 src/core/access/token-member-status.ts	3	0
 src/core/bootstrap/harness.ts	1	0
 src/core/connectors/item-holds-store.ts	39	0
-src/core/engine-sql/belief-purge-ledger.ts	155	0
-src/core/engine-sql/fence-projection.ts	122	0
-src/core/engine-sql/fence-repair-records.ts	63	0
-src/core/engine-sql/label-door.ts	87	0
-src/core/engine-sql/pages.ts	87	0
-src/core/engine-sql/persistence-claims.ts	262	0
-src/core/engine-sql/persistence-idle-probe.ts	133	0
-src/core/engine-sql/purge-slug-stores.ts	99	0
-src/core/engine-sql/purge-stores.ts	90	0
-src/core/engine-sql/row-tier.ts	62	0
-src/core/engine-sql/source-archive.ts	110	0
-src/core/engine-sql/sources.ts	606	0
-src/core/engine-sql/timeline.ts	50	0
-src/core/engine-sql/topology-store.ts	438	0
-src/core/engine-sql/trust-fence.ts	212	0
-src/core/engine-sql/unwithdrawn-restore.ts	22	0
-src/core/engine-sql/write-guards.ts	117	0
-src/core/engine-sql/write-misc.ts	127	0
-src/core/engine-sql/writer-admin.ts	0	0
+src/core/cycle/extract-takes.ts	19	0
+src/core/engine-sql/access-read-log.ts	86	0
+src/core/engine-sql/embed-stale-work.ts	242	0
+src/core/engine-sql/embedding-catalog.ts	283	0
+src/core/engine-sql/generation-ledger.ts	58	0
+src/core/engine-sql/git-effects.ts	81	0
+src/core/engine-sql/graduation-catalog.ts	57	0
+src/core/engine-sql/refresh-store.ts	216	0
+src/core/engine-sql/remote-links.ts	12	0
+src/core/engine-sql/retrieval-coverage.ts	213	0
+src/core/engine-sql/schema-detect.ts	92	0
+src/core/engine-sql/segmented-purge-writes.ts	50	0
+src/core/engine-sql/sync-dispatch.ts	32	0
+src/core/engine-sql/takes-reads.ts	336	0
+src/core/engine-sql/withdrawal-discovery.ts	45	0
+src/core/facts/derivation-inputs.ts	21	0
 src/core/facts/question-recall.ts	1	0
-src/core/feedback/store.ts	24	0
-src/core/fence-repair/census-store.ts	17	0
-src/core/fence-repair/census.ts	10	0
 src/core/grants/legacy-token.ts	32	0
 src/core/grants/read-shared.ts	42	0
 src/core/grants/rescope.ts	16	0
@@ -430,176 +550,122 @@ src/core/grants/shared-exposure.ts	20	0
 src/core/household/placement.ts	2	0
 src/core/household/team.ts	1	0
 src/core/oauth-provider.ts	182	0
-src/core/page-embedding-budget.ts	5	0
-src/core/persistence/admin-lock.ts	38	0
+src/core/page-body/body-tiling.ts	10	0
+src/core/page-body/segment-blocks.ts	3	0
+src/core/page-body/segment-derive.ts	31	0
+src/core/page-body/segmented-embedding.ts	16	0
+src/core/page-body/tail-digest.ts	3	0
+src/core/persistence/canonical-projections.ts	25	0
 src/core/persistence/connector-status.ts	26	0
-src/core/persistence/consumer.ts	65	0
-src/core/persistence/coordinator.ts	54	0
-src/core/persistence/core-guard.ts	5	0
-src/core/persistence/group-publish.ts	72	0
-src/core/persistence/journal.ts	130	0
-src/core/persistence/ownership.ts	50	0
-src/core/persistence/purge-name-stores.ts	2	0
-src/core/persistence/purge-slug-stores.ts	14	0
-src/core/persistence/retention-purge-sql.ts	98	0
-src/core/persistence/source-lifecycle.ts	45	0
-src/core/persistence/sync-holds-carried.ts	4	0
-src/core/persistence/sync-holds.ts	131	0
-src/core/persistence/sync-prepare.ts	41	0
-src/core/persistence/topology-receipts.ts	27	0
-src/core/persistence/topology-recovery.ts	28	0
-src/core/persistence/transient-retry.ts	4	0
-src/core/source-delete.ts	9	0
+src/core/rust-engine/owned-brains.ts	38	0
+src/core/rust-engine/store-members/catalog.ts	97	0
+src/core/rust-engine/store-members/coverage-scope.ts	16	0
+src/core/rust-engine/store-members/persistence-identity.ts	4	0
+src/core/rust-engine/store-members/remote-floor.ts	33	0
+src/core/rust-engine/store-members/source-cr-mode.ts	10	0
+src/core/search/projection-readiness.ts	29	0
+src/core/search/retrieval-coverage.ts	22	0
+src/core/search/safe-chunks.ts	12	0
+src/core/timeline-extract.ts	12	0
 src/core/token-mint.ts	14	0
+src/core/trust/fence-guard.ts	21	0
 src/core/wakeshift/drain.ts	34	0
 src/core/wakeshift/forget.ts	24	0
 src/mcp/http-transport.ts	9	0
 ```
 
-Hub units: src/core/engine-members/doctor.ts (5); src/core/engine-members/facts-statements.ts (3); src/core/engine-members/fence-projection.ts (1); src/core/engine-members/governance.ts (2); src/core/engine-members/jobs.ts (2); src/core/engine-members/ledgers.ts (11); src/core/engine-members/persistence.ts (11); src/core/engine-members/read-statements.ts (3); src/core/engine.ts (22); src/core/pglite-engine.ts (57); src/core/postgres-engine.ts (58); src/core/rust-engine/member-access.ts (56); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/access.ts (15); src/core/rust-engine/members/doctor.ts (5); src/core/rust-engine/members/facts.ts (6); src/core/rust-engine/members/jobs.ts (6); src/core/rust-engine/members/ledgers.ts (3); src/core/rust-engine/members/pages.ts (11); src/core/rust-engine/members/persistence.ts (10); src/core/rust-engine/owner-ipc/typed-member-classes.ts (56); test/agent-register.test.ts (1); test/auth-list-member-status-gbra593.test.ts (1); test/e2e/auth-permissions.test.ts (1); test/e2e/persistence-writer-admin-lock.test.ts (1); test/purge-scrub-followups-9068.test.ts (1); test/sync-holds-store.test.ts (1); test/token-mint.test.ts (2); test/wakeshift-pr2.serial.test.ts (4)
+Hub units: src/core/engine-members/doctor.ts (2); src/core/engine-members/embed-stale.ts (1); src/core/engine-members/facts-statements.ts (61); src/core/engine-members/governance.ts (1); src/core/engine-members/handover-reads.ts (6); src/core/engine-members/jobs.ts (5); src/core/engine-members/ledgers.ts (24); src/core/engine-members/mentions.ts (1); src/core/engine-members/persistence.ts (9); src/core/engine-members/read-statements.ts (8); src/core/engine-members/segmented-writes.ts (14); src/core/engine-sql/access-setup.ts (12); src/core/engine-sql/entity-reads.ts (86); src/core/engine-sql/persistence-claims.ts (4); src/core/engine-sql/sources.ts (16); src/core/engine-sql/write-misc.ts (3); src/core/engine.ts (38); src/core/pglite-engine.ts (164); src/core/postgres-engine.ts (164); src/core/rust-engine.ts (2); src/core/rust-engine/member-access.ts (165); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/access.ts (23); src/core/rust-engine/members/content.ts (20); src/core/rust-engine/members/cycle.ts (3); src/core/rust-engine/members/doctor.ts (2); src/core/rust-engine/members/facts.ts (60); src/core/rust-engine/members/jobs.ts (12); src/core/rust-engine/members/ledgers.ts (14); src/core/rust-engine/members/pages.ts (17); src/core/rust-engine/members/persistence.ts (12); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (165); src/core/rust-engine/store-members/access-grants.ts (1); src/core/rust-engine/store-members/access-members.ts (12); src/core/rust-engine/store-members/belief-purge-ledger.ts (11); src/core/rust-engine/store-members/cli-entities.ts (1); src/core/rust-engine/store-members/cli-reads-export.ts (1); src/core/rust-engine/store-members/concept-rebuild.ts (1); src/core/rust-engine/store-members/doctor-acc.ts (1); src/core/rust-engine/store-members/doctor-checkpoints.ts (1); src/core/rust-engine/store-members/doctor-derived.ts (1); src/core/rust-engine/store-members/doctor-facts-trust.ts (1); src/core/rust-engine/store-members/doctor-sources.ts (24); src/core/rust-engine/store-members/dream-config.ts (3); src/core/rust-engine/store-members/effect-scans.ts (1); src/core/rust-engine/store-members/effect-worker.ts (1); src/core/rust-engine/store-members/embed-stale-work.ts (2); src/core/rust-engine/store-members/embedding-catalog.ts (2); src/core/rust-engine/store-members/facts-cycle.ts (1); src/core/rust-engine/store-members/facts-purge.ts (19); src/core/rust-engine/store-members/facts-repair.ts (2); src/core/rust-engine/store-members/file-claims.ts (2); src/core/rust-engine/store-members/handover-reads.ts (6); src/core/rust-engine/store-members/housekeeping.ts (4); src/core/rust-engine/store-members/index.ts (19); src/core/rust-engine/store-members/jobs-access-tokens.ts (8); src/core/rust-engine/store-members/jobs-client-grants.ts (1); src/core/rust-engine/store-members/jobs-oauth-clients.ts (4); src/core/rust-engine/store-members/jobs-wake.ts (2); src/core/rust-engine/store-members/label-door.ts (2); src/core/rust-engine/store-members/link-temporal.ts (6); src/core/rust-engine/store-members/memory-mutation-reads.ts (1); src/core/rust-engine/store-members/mention-pass.ts (1); src/core/rust-engine/store-members/noop-settle.ts (3); src/core/rust-engine/store-members/notifier.ts (1); src/core/rust-engine/store-members/owner-scans.ts (1); src/core/rust-engine/store-members/page-mutation-reads.ts (1); src/core/rust-engine/store-members/page-purge-holds.ts (3); src/core/rust-engine/store-members/page-purge-journal.ts (4); src/core/rust-engine/store-members/page-purge-sweep.ts (9); src/core/rust-engine/store-members/page-purge.ts (12); src/core/rust-engine/store-members/private-provenance.ts (3); src/core/rust-engine/store-members/projection-rebuild.ts (1); src/core/rust-engine/store-members/purge-effects.ts (2); src/core/rust-engine/store-members/purge-plan.ts (4); src/core/rust-engine/store-members/purge-receipt.ts (3); src/core/rust-engine/store-members/repair-page-scans.ts (2); src/core/rust-engine/store-members/retention-purge.ts (10); src/core/rust-engine/store-members/segmented-writes.ts (15); src/core/rust-engine/store-members/shared-skill-members.ts (1); src/core/rust-engine/store-members/sources.ts (1); src/core/rust-engine/store-members/stats.ts (1); src/core/rust-engine/store-members/takes-reads.ts (1); src/core/rust-engine/store-members/trust-fence.ts (1); src/core/rust-engine/store-members/versions.ts (1); src/core/rust-engine/store-members/write-guards.ts (1); src/core/rust-engine/store-members/write-misc.ts (6); src/core/rust-engine/store-members/writer-status.ts (2); test/agent-register.test.ts (1); test/auth-list-member-status-gbra593.test.ts (1); test/e2e/auth-permissions.test.ts (1); test/engine-parity/coverage.ts (169); test/engine-surface-coverage.test.ts (163); test/guard-ledgers-fail-closed-7632.test.ts (3); test/helpers/postgres-engine-sql-cases.ts (201); test/token-mint.test.ts (2); test/wakeshift-pr2.serial.test.ts (4)
 
-### 5.1g: Rust engine page, list, chunk and segmented-write members (5.1 part 7 of 10)
+### 5.1h: Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 8 of 9)
 
-Depends on: 5.1f. Files 36, hub units 564, A1 4861, test lines 5.
-
-```
-src/core/cycle/extract-takes.ts	19	0
-src/core/engine-sql/access-read-log.ts	86	0
-src/core/engine-sql/chunk-reads.ts	366	0
-src/core/engine-sql/dream-cycle.ts	398	0
-src/core/engine-sql/embed-stale-work.ts	242	0
-src/core/engine-sql/file-claims.ts	54	0
-src/core/engine-sql/generation-ledger.ts	58	0
-src/core/engine-sql/origin-holds.ts	77	0
-src/core/engine-sql/page-mutation-reads.ts	103	0
-src/core/engine-sql/page-purge-sweep.ts	130	0
-src/core/engine-sql/persistence-effect-scans.ts	101	0
-src/core/engine-sql/persistence-embedding-noop-settle.ts	110	0
-src/core/engine-sql/projection-rebuild.ts	261	0
-src/core/engine-sql/purge-receipt.ts	71	0
-src/core/engine-sql/refresh-store.ts	216	0
-src/core/engine-sql/remote-links.ts	12	0
-src/core/engine-sql/repair-page-scans.ts	263	0
-src/core/engine-sql/repair-plan-scans.ts	325	0
-src/core/engine-sql/retention-purge.ts	136	0
-src/core/engine-sql/schema-detect.ts	92	0
-src/core/engine-sql/segmented-purge-writes.ts	50	0
-src/core/engine-sql/segmented-writes.ts	355	0
-src/core/engine-sql/takes-reads.ts	336	0
-src/core/engine-sql/timeline-repair-reads.ts	117	0
-src/core/engine-sql/withdrawal-discovery.ts	45	0
-src/core/page-body/body-tiling.ts	10	0
-src/core/page-body/segment-blocks.ts	3	0
-src/core/page-body/segment-derive.ts	31	0
-src/core/page-body/tail-digest.ts	3	0
-src/core/page-state/credential-reseal-hold.ts	16	0
-src/core/persistence/canonical-projections.ts	25	0
-src/core/rust-engine/store-codec.ts	96	0
-src/core/rust-engine/store-members/constraint-errors.ts	35	0
-src/core/rust-engine/store-members/handover-reads.ts	36	0
-src/core/timeline-extract.ts	12	0
-src/core/trust/fence-guard.ts	21	0
-```
-
-Hub units: src/core/engine-members/doctor.ts (1); src/core/engine-members/facts-statements.ts (25); src/core/engine-members/fence-projection.ts (15); src/core/engine-members/handover-reads.ts (7); src/core/engine-members/jobs.ts (1); src/core/engine-members/ledgers.ts (14); src/core/engine-members/persistence.ts (11); src/core/engine-members/read-statements.ts (8); src/core/engine-members/segmented-writes.ts (1); src/core/engine.ts (19); src/core/pglite-engine.ts (88); src/core/postgres-engine.ts (91); src/core/rust-engine/member-access.ts (92); src/core/rust-engine/members.ts (5); src/core/rust-engine/members/access.ts (8); src/core/rust-engine/members/content.ts (4); src/core/rust-engine/members/doctor.ts (1); src/core/rust-engine/members/facts.ts (34); src/core/rust-engine/members/jobs.ts (1); src/core/rust-engine/members/ledgers.ts (25); src/core/rust-engine/members/pages.ts (6); src/core/rust-engine/members/persistence.ts (13); src/core/rust-engine/owner-ipc/typed-member-classes.ts (91); test/guard-ledgers-fail-closed-7632.test.ts (3)
-
-### 5.1h: Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 8 of 10)
-
-Depends on: PR-8, 5.1g. Files 22, hub units 2993, A1 4896, test lines 1.
+Depends on: 5.1g. Files 56, hub units 1929, A1 4900, test lines 513.
 
 ```
-src/commands/doctor/missing-brain.ts	59	0
-src/core/access/handover.ts	35	0
-src/core/config-snapshot.ts	6	0
-src/core/engine-sql/concept-rebuild.ts	195	0
-src/core/engine-sql/connect-gate.ts	11	0
-src/core/engine-sql/doctor-sources.ts	35	0
-src/core/engine-sql/embedding-catalog.ts	283	0
-src/core/engine-sql/engine-migration.ts	238	0
-src/core/engine-sql/git-effects.ts	81	0
-src/core/engine-sql/graduation-catalog.ts	57	0
-src/core/engine-sql/health.ts	56	0
-src/core/engine-sql/persistence-effect-worker.ts	160	0
-src/core/engine-sql/query-cache-invalidate.ts	27	0
-src/core/engine-sql/shared-skill-members.ts	271	0
-src/core/engine-sql/trust-tier-reads.ts	72	0
-src/core/engine-sql/writer-status.ts	111	0
-src/core/engine-sql/writer-versions.ts	48	0
-src/core/persistence/effect-links.ts	2	0
-src/core/rust-engine/chunk-input.ts	22	0
-src/core/rust-engine/owned-brains.ts	38	0
-src/core/rust-engine/store-members/catalog.ts	97	0
-test/engine-landing-members-pages.test.ts	0	1
-```
-
-Hub units: src/core/engine-members/doctor-tallies.ts (1); src/core/engine-members/doctor.ts (160); src/core/engine-members/embed-stale.ts (1); src/core/engine-members/facts-statements.ts (84); src/core/engine-members/fence-projection.ts (4); src/core/engine-members/governance.ts (17); src/core/engine-members/jobs.ts (52); src/core/engine-members/ledgers.ts (19); src/core/engine-members/persistence.ts (31); src/core/engine-members/read-statements.ts (24); src/core/engine-members/segmented-writes.ts (19); src/core/engine-members/surfaced-reads.ts (1); src/core/engine.ts (96); src/core/pglite-engine.ts (494); src/core/postgres-engine.ts (495); src/core/rust-engine.ts (2); src/core/rust-engine/member-access.ts (495); src/core/rust-engine/members.ts (6); src/core/rust-engine/members/access.ts (22); src/core/rust-engine/members/content.ts (66); src/core/rust-engine/members/cycle.ts (4); src/core/rust-engine/members/doctor.ts (124); src/core/rust-engine/members/facts.ts (74); src/core/rust-engine/members/jobs.ts (49); src/core/rust-engine/members/ledgers.ts (26); src/core/rust-engine/members/pages.ts (69); src/core/rust-engine/members/persistence.ts (63); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (494)
-
-### 5.1i: Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 9 of 10)
-
-Depends on: 5.1h. Files 31, hub units 3317, A1 4862, test lines 0.
-
-```
+src/commands/init-env-keys.ts	40	0
 src/commands/serve-http-access.ts	4	0
 src/core/access/actor.ts	19	0
+src/core/access/handover.ts	35	0
 src/core/access/labelled-only.ts	10	0
+src/core/config-db-merge.ts	22	0
+src/core/config-snapshot.ts	6	0
+src/core/embedding-dim-check.ts	34	0
+src/core/embedding-readiness.ts	26	0
+src/core/engine-connect.ts	23	0
+src/core/engine-sql/alias-fanout-reads.ts	47	0
+src/core/engine-sql/connect-gate.ts	11	0
+src/core/engine-sql/embedding-provenance.ts	37	0
+src/core/engine-sql/engine-migration.ts	238	0
+src/core/engine-sql/facts-trust.ts	129	0
+src/core/engine-sql/jobs-health.ts	152	0
+src/core/engine-sql/mention-reads.ts	119	0
 src/core/engine-sql/publication-journal.ts	44	0
+src/core/engine-sql/query-cache-invalidate.ts	27	0
+src/core/engine-sql/session-state.ts	182	0
+src/core/engine-sql/trust-tier-reads.ts	72	0
+src/core/engine-sql/writer-versions.ts	48	0
 src/core/persistence/authority.ts	25	0
+src/core/persistence/effect-journal.ts	41	0
+src/core/persistence/effect-links.ts	2	0
 src/core/persistence/fact-purge-path-members.ts	179	0
 src/core/persistence/memory-proposals.ts	21	0
 src/core/persistence/page-visibility.ts	48	0
 src/core/persistence/purge-path-members.ts	249	0
 src/core/persistence/schema-admission.ts	5	0
+src/core/quarantine.ts	2	0
 src/core/reason-trailers.ts	5	0
+src/core/rust-engine/chunk-input.ts	22	0
 src/core/rust-engine/question-stops.ts	39	0
-src/core/rust-engine/store-members/common.ts	34	0
-src/core/rust-engine/store-members/noop-settle.ts	33	0
+src/core/rust-engine/store-members/alias-fanout-reads.ts	62	0
+src/core/rust-engine/store-members/embeddings.ts	10	0
+src/core/rust-engine/store-members/git-effects.ts	36	0
 src/core/rust-engine/store-members/owner-only-marks.ts	22	0
 src/core/rust-engine/store-members/publication-journal.ts	59	0
-src/core/rust-engine/store-members/remote-floor.ts	33	0
-src/core/rust-engine/store-members/schema-detect.ts	26	0
-src/core/rust-engine/store-members/trust-tier-reads.ts	267	0
-src/core/rust-engine/store-members/trust-withdrawals.ts	64	0
-src/core/schema-migrations/v350-byte-order-slug-indexes.ts	33	0
-src/core/schema-migrations/v351-projection-jobs-byte-order-index.ts	31	0
-src/core/schema-migrations/v352-pages-projection-waiting-haystack-trgm.ts	41	0
-src/core/schema-migrations/v353-fact-fingerprint-v3.ts	106	0
-src/core/schema-migrations/v354-repair-needs-rederive-source-id.ts	18	0
+src/core/rust-engine/store-members/refresh-store.ts	75	0
+src/core/rust-engine/store-members/remote-links.ts	126	0
+src/core/rust-engine/store-members/withdrawal-discovery.ts	38	0
+src/core/rust-engine/store-members/withdrawal-fence.ts	14	0
+src/core/schema-pack/entity-types.ts	44	0
 src/core/serve-sync-runner.ts	14	0
 src/core/shared-skills/policy.ts	31	0
 src/core/shared-skills/publication.ts	91	0
 src/core/shared-skills/rust-canonical-files.ts	38	0
+src/core/stored-embedding-identity.ts	12	0
+src/core/trust/claim-notice.ts	2	0
 src/core/trust/claim-state.ts	5	0
+src/core/trust/claim.ts	8	0
 src/core/types.ts	20	0
+src/mcp/server.ts	4	0
+test/config-db-merge.test.ts	0	59
+test/engine-landing-members-pages.test.ts	0	1
 ```
 
-Hub units: src/core/engine-members/decide.ts (21); src/core/engine-members/embed-stale.ts (9); src/core/engine-members/facts-statements.ts (181); src/core/engine-members/governance.ts (20); src/core/engine-members/jobs.ts (50); src/core/engine-members/ledgers.ts (24); src/core/engine-members/list-reads.ts (3); src/core/engine-members/persistence.ts (39); src/core/engine-members/read-statements.ts (82); src/core/engine-members/surfaced-reads.ts (9); src/core/engine.ts (167); src/core/pglite-engine.ts (513); src/core/postgres-engine.ts (525); src/core/rust-engine.ts (7); src/core/rust-engine/member-access.ts (524); src/core/rust-engine/members.ts (46); src/core/rust-engine/members/access.ts (4); src/core/rust-engine/members/content.ts (65); src/core/rust-engine/members/cycle.ts (30); src/core/rust-engine/members/facts.ts (197); src/core/rust-engine/members/foundation.ts (1); src/core/rust-engine/members/jobs.ts (55); src/core/rust-engine/members/ledgers.ts (74); src/core/rust-engine/members/pages.ts (62); src/core/rust-engine/members/persistence.ts (51); src/core/rust-engine/members/records.ts (21); src/core/rust-engine/owner-ipc/typed-member-classes.ts (537)
+Hub units: src/core/engine-members/decide.ts (24); src/core/engine-members/doctor-tallies.ts (1); src/core/engine-members/doctor.ts (5); src/core/engine-members/embed-stale.ts (6); src/core/engine-members/facts-statements.ts (19); src/core/engine-members/governance.ts (6); src/core/engine-members/jobs.ts (9); src/core/engine-members/ledgers.ts (8); src/core/engine-members/list-reads.ts (9); src/core/engine-members/mentions.ts (1); src/core/engine-members/persistence.ts (21); src/core/engine-members/read-statements.ts (9); src/core/engine-members/segmented-writes.ts (2); src/core/engine-members/surfaced-reads.ts (5); src/core/engine-sql/access-setup.ts (38); src/core/engine-sql/entity-reads.ts (43); src/core/engine-sql/fence-repair-records.ts (3); src/core/engine-sql/persistence-claims.ts (3); src/core/engine-sql/source-archive.ts (13); src/core/engine-sql/sources.ts (48); src/core/engine-sql/write-misc.ts (24); src/core/engine.ts (82); src/core/pglite-engine.ts (127); src/core/pglite-schema.generated.ts (1); src/core/postgres-engine.ts (140); src/core/rust-engine.ts (7); src/core/rust-engine/member-access.ts (126); src/core/rust-engine/members.ts (40); src/core/rust-engine/members/access.ts (8); src/core/rust-engine/members/content.ts (16); src/core/rust-engine/members/doctor.ts (5); src/core/rust-engine/members/facts.ts (18); src/core/rust-engine/members/jobs.ts (9); src/core/rust-engine/members/ledgers.ts (30); src/core/rust-engine/members/pages.ts (37); src/core/rust-engine/members/persistence.ts (34); src/core/rust-engine/members/records.ts (9); src/core/rust-engine/owner-ipc/typed-member-classes.ts (139); src/core/rust-engine/store-members/access-grants.ts (1); src/core/rust-engine/store-members/access-members.ts (7); src/core/rust-engine/store-members/belief-purge-ledger.ts (1); src/core/rust-engine/store-members/chunk-queries.ts (1); src/core/rust-engine/store-members/cli-reads-import.ts (1); src/core/rust-engine/store-members/cli-sources.ts (2); src/core/rust-engine/store-members/concept-rebuild.ts (1); src/core/rust-engine/store-members/content-setup.ts (2); src/core/rust-engine/store-members/derived-generations.ts (2); src/core/rust-engine/store-members/doctor-acc.ts (1); src/core/rust-engine/store-members/doctor-derived.ts (1); src/core/rust-engine/store-members/doctor-facts-trust.ts (2); src/core/rust-engine/store-members/doctor-sources.ts (1); src/core/rust-engine/store-members/effect-scans.ts (2); src/core/rust-engine/store-members/effect-worker.ts (10); src/core/rust-engine/store-members/embed-stale-work.ts (5); src/core/rust-engine/store-members/embedding-catalog.ts (4); src/core/rust-engine/store-members/facts-purge.ts (2); src/core/rust-engine/store-members/facts-trust.ts (1); src/core/rust-engine/store-members/graduation-catalog.ts (4); src/core/rust-engine/store-members/housekeeping.ts (1); src/core/rust-engine/store-members/index.ts (14); src/core/rust-engine/store-members/jobs-health.ts (1); src/core/rust-engine/store-members/label-door.ts (3); src/core/rust-engine/store-members/list-reads.ts (8); src/core/rust-engine/store-members/mention-pass.ts (1); src/core/rust-engine/store-members/noop-settle.ts (1); src/core/rust-engine/store-members/notifier.ts (5); src/core/rust-engine/store-members/op-checkpoint.ts (4); src/core/rust-engine/store-members/page-body.ts (1); src/core/rust-engine/store-members/page-mutation-reads.ts (1); src/core/rust-engine/store-members/page-ops.ts (1); src/core/rust-engine/store-members/page-visibility.ts (1); src/core/rust-engine/store-members/private-provenance.ts (7); src/core/rust-engine/store-members/projection-rebuild.ts (3); src/core/rust-engine/store-members/purge-plan.ts (2); src/core/rust-engine/store-members/retention-purge.ts (6); src/core/rust-engine/store-members/schema-detect.ts (6); src/core/rust-engine/store-members/segmented-writes.ts (5); src/core/rust-engine/store-members/session-state.ts (4); src/core/rust-engine/store-members/shared-skill-members.ts (4); src/core/rust-engine/store-members/stats.ts (15); src/core/rust-engine/store-members/takes-reads.ts (1); src/core/rust-engine/store-members/telemetry.ts (2); src/core/rust-engine/store-members/transactions.ts (11); src/core/rust-engine/store-members/trust-withdrawals.ts (2); src/core/rust-engine/store-members/write-misc.ts (3); src/shadow/adapter-digests.generated.ts (192); test/engine-parity/coverage.ts (145); test/engine-surface-coverage.test.ts (127); test/helpers/postgres-engine-sql-cases.ts (176)
 
-### 5.1j: Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 10 of 10)
+### 5.1i: Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 9 of 9)
 
-Depends on: PR-B, 5.1i. Files 230, hub units 8617, A1 1952, test lines 33757.
+Depends on: PR-B, 5.1h. Files 223, hub units 2922, A1 1596, test lines 20789.
 
 ```
+internal/docs/designs/RUST_ENGINE_INTERFACES.md	0	0
+rust/crates/gbrain-napi/src/families/facts_conversation.rs	4	0
+rust/crates/gbrain-store/src/facts/conversation.rs	2	0
+rust/crates/gbrain-store/src/facts/conversation_reads.rs	99	0
+scripts/check-silent-read-catches.ts	3	0
+scripts/silent-read-rules.ts	60	0
 src/cli/main.ts	12	0
-src/commands/init-env-keys.ts	40	0
 src/commands/init.ts	47	0
 src/commands/migrations/v0_14_0.ts	12	0
 src/commands/migrations/v0_28_0.ts	10	0
 src/core/backup/coverage.ts	3	0
 src/core/behavior-change-notice.ts	3	0
-src/core/config-db-merge.ts	22	0
 src/core/config.ts	2	0
 src/core/db-lock.ts	2	0
-src/core/embedding-dim-check.ts	34	0
-src/core/engine-connect.ts	23	0
 src/core/env-trust.ts	13	0
 src/core/last-retrieved.ts	3	0
 src/core/mcp-usage.ts	7	0
 src/core/op-checkpoint.ts	14	0
 src/core/ops/persistence.ts	7	0
-src/core/persistence/effect-journal.ts	41	0
-src/core/quarantine.ts	2	0
 src/core/rust-engine/store-capabilities.ts	34	0
-src/core/rust-engine/store-members/stats.ts	72	0
 src/core/schema-pack/detect.ts	6	0
 src/core/schema-pack/lint-rules.ts	5	0
 src/core/schema-pack/page-to-alias.ts	1	0
@@ -611,37 +677,34 @@ src/core/schema-pack/stats.ts	1	0
 src/core/schema-pack/sync.ts	5	0
 src/core/shared-skills/migration-host-work.ts	2	0
 src/core/shared-skills/migration.ts	107	0
+src/core/shared-skills/setup-source-policy.ts	3	0
 src/core/shared-skills/setup.ts	2	0
-src/core/stored-embedding-identity.ts	12	0
-src/core/trust/claim-notice.ts	2	0
-src/core/trust/claim.ts	8	0
-src/mcp/server.ts	4	0
 test/advisor-backup-coverage.serial.test.ts	0	25
 test/backup-coverage.serial.test.ts	0	28
 test/backup-pending-continuation.serial.test.ts	0	9
+test/backup-rust-preflight.test.ts	0	1
 test/backup-verification.serial.test.ts	0	9
 test/belief-ledger-restore.test.ts	0	0
 test/cli-page-writes.test.ts	0	0
-test/config-db-merge.test.ts	0	59
 test/doctor-alert-cli-w4.test.ts	0	0
 test/doctor-backup-coverage.serial.test.ts	0	26
 test/doctor-catalog-probes.test.ts	0	207
+test/doctor-purge-mirror-cap.test.ts	0	2
+test/doctor-secret-store-read-failure.test.ts	0	3
 test/e2e/projection-readiness-plan-postgres.test.ts	0	6
 test/engine-gateway.test.ts	0	0
 test/engine-open.test.ts	0	0
 test/engine-parity/arm-capabilities.ts	0	22
-test/engine-parity/connect-gate.test.ts	0	143
-test/engine-parity/doctor-terminal.test.ts	0	204
+test/engine-parity/coverage.test.ts	0	8
 test/engine-parity/fact-callers.ts	0	63
 test/engine-parity/fact-widening-fixture.ts	0	60
 test/engine-parity/input-refusal.ts	0	22
 test/engine-parity/owner-only-marks.test.ts	0	2
 test/engine-parity/persistence-fixtures.ts	0	37
-test/engine-parity/rust-managed-tally.tsv	0	549
+test/engine-parity/rust-managed-tally.tsv	0	552
 test/engine-parity/rust-managed.ts	0	34
 test/engine-parity/rust-refusals.ts	0	112
 test/engine-parity/schema-detect.test.ts	0	105
-test/engine-parity/transaction-settings.test.ts	0	309
 test/engine-sql-chunks-batched-write.test.ts	0	0
 test/fixtures/engine-swap/plan-before-seed-block.json	0	567
 test/fixtures/fold-hook-noop-6712.json	0	38
@@ -731,6 +794,8 @@ test/fixtures/guards/check-rust-raw-reads.ts/good/src/core/ops/swallowed.ts	0	4
 test/fixtures/guards/check-rust-raw-reads.ts/good/src/core/ops/typed.ts	0	4
 test/fixtures/guards/check-rust-raw-reads.ts/good/src/core/pglite-engine/query.ts	0	3
 test/fixtures/guards/check-rust-raw-reads.ts/good/src/core/rust-engine/members/foundation.ts	0	5
+test/fixtures/guards/check-silent-read-catches.ts/bad-raw-closure/scripts/silent-read-catches-baseline.tsv	0	1
+test/fixtures/guards/check-silent-read-catches.ts/bad-raw-closure/src/core/closure.ts	0	12
 test/fixtures/managed-import-crash-worker.ts	0	11
 test/fixtures/oauth-token-response-bytes.json	0	14
 test/helpers/amends-link-postgres-cases.ts	0	41
@@ -739,15 +804,11 @@ test/helpers/cli-spawn.ts	0	28
 test/helpers/consumer-rows-through-raw.ts	0	28
 test/helpers/effect-pass-process.ts	0	22
 test/helpers/engine-sql-rollback-cases.ts	0	20
-test/helpers/entity-lookup-fault.ts	0	27
-test/helpers/entity-names-parity.ts	0	10
-test/helpers/entity-records-scenarios.ts	0	8
 test/helpers/facts-conversation-base-sql.ts	0	127
 test/helpers/git-smart-http.ts	0	72
 test/helpers/hold-forwarded-settings-preload.ts	0	45
 test/helpers/live-mcp-servers.ts	0	3
 test/helpers/managed-atom-regressions.ts	0	17
-test/helpers/mention-count-gap.ts	0	233
 test/helpers/openclaw-skill-plugin-fixture.ts	0	211
 test/helpers/persistence-postgres.ts	0	25
 test/helpers/persistence-typed-seed.ts	0	91
@@ -763,8 +824,6 @@ test/helpers/rust-owner-child.ts	0	102
 test/helpers/segmented-writes-proxy.ts	0	10
 test/helpers/shadow-drill-fixtures.ts	0	1
 test/helpers/shadow-evidence-scenarios.ts	0	6
-test/helpers/shadow-off-cost.ts	0	2
-test/helpers/source-members-stub.ts	0	14
 test/helpers/source-resolution-reads.ts	0	19
 test/helpers/synopsis-segment-hash-cases.ts	0	3
 test/helpers/typed-source-reads.ts	0	30
@@ -775,13 +834,13 @@ test/migrate-engine-completeness.serial.test.ts	0	2
 test/migrate-engine-page-copy-failure.serial.test.ts	0	4
 test/migrate-engine-raw-include-deleted.test.ts	0	2
 test/openclaw-skill-plugin.test.ts	0	0
-test/pathological/dream-reverse-write-fixture.ts	0	6
 test/persistence-crash-robot.test.ts	0	0
 test/projection-readiness-postgres.test.ts	0	109
 test/projection-readiness-repeatable-read-postgres.test.ts	0	91
 test/rust-embedding-vector-presence.test.ts	0	63
 test/rust-engine-capability-classes.test.ts	0	43
 test/rust-engine-construct.test.ts	0	70
+test/rust-expected-divergence/facts.tsv	0	3
 test/rust-expected-divergence/managed_write_scope.tsv	0	3
 test/rust-expected-divergence/page_purge.tsv	0	2
 test/rust-expected-divergence/trust_fence.tsv	0	2
@@ -807,15 +866,16 @@ test/rust-stop-pins/remote-access.tsv	0	6
 test/rust-stop-pins/sync21-hidden-exact-identity.tsv	0	2
 test/rust-stop-pins/sync23-master-doctor.tsv	0	3
 test/schema-detect-sql-pin.test.ts	0	59
+test/scripts/silent-read-catches.test.ts	0	20
 test/serve-http-health.test.ts	0	10
 test/sync-pass-live-6712.test.ts	0	0
 ```
 
-Hub units: src/core/cli-flag-registry.generated.ts (13); src/core/engine-members/decide.ts (15); src/core/engine-members/list-reads.ts (2); src/core/engine.ts (21); src/core/pglite-engine.ts (10); src/core/pglite-fresh-schema.generated.ts (2); src/core/pglite-schema.generated.ts (1); src/core/postgres-engine.ts (73); src/core/rust-engine.ts (3); src/core/rust-engine/member-access.ts (265); src/core/rust-engine/members.ts (300); src/core/rust-engine/members/access.ts (1); src/core/rust-engine/members/content.ts (110); src/core/rust-engine/members/cycle.ts (5); src/core/rust-engine/members/facts.ts (85); src/core/rust-engine/members/foundation.ts (17); src/core/rust-engine/members/jobs.ts (6); src/core/rust-engine/members/ledgers.ts (31); src/core/rust-engine/members/pages.ts (89); src/core/rust-engine/members/persistence.ts (7); src/core/rust-engine/members/records.ts (47); src/core/rust-engine/owner-ipc/typed-member-classes.ts (249); src/core/rust-engine/store-members/index.ts (10); src/core/schema-migrations/registry.generated.ts (5); src/shadow/adapter-digests.generated.ts (278); test/agent-register.test.ts (1); test/append-page-operation-lists.test.ts (2); test/archived-source-scoping.test.ts (3); test/backup-restore-sql-steps.test.ts (6); test/canonical-writer-inventory.test.ts (3); test/collate-agent-session-takes.test.ts (4); test/collate-body-tiling.test.ts (1); test/collate-facts-pages.test.ts (1); test/collate-forecast-journal.test.ts (2); test/collate-git-holds.test.ts (1); test/collate-marker-repair.test.ts (3); test/collate-repair-propose.test.ts (14); test/doctor-rust-owner-client.serial.test.ts (29); test/doctor.test.ts (8); test/engine-open.serial.test.ts (59); test/engine-parity/access-policy.test.ts (6); test/engine-parity/alias-fanout-reads.test.ts (2); test/engine-parity/backlinks-hidden-target.test.ts (3); test/engine-parity/chunks.test.ts (6); test/engine-parity/cli-reads-export.test.ts (12); test/engine-parity/code-eval-salience.test.ts (5); test/engine-parity/collate-aggregated-lists.test.ts (13); test/engine-parity/collate-belief-cycle-walks.test.ts (11); test/engine-parity/collate-command-listings.test.ts (19); test/engine-parity/collate-core-page-lists.test.ts (37); test/engine-parity/collate-doctor-access.test.ts (36); test/engine-parity/collate-doctor-persistence.test.ts (31); test/engine-parity/collate-doctor.test.ts (17); test/engine-parity/collate-engine-sql.test.ts (82); test/engine-parity/collate-facts-home.test.ts (3); test/engine-parity/collate-ontology-config.test.ts (12); test/engine-parity/collate-outputs.test.ts (15); test/engine-parity/collate-persistence-a.test.ts (62); test/engine-parity/collate-persistence-b.test.ts (45); test/engine-parity/collate-referrer-ties.test.ts (17); test/engine-parity/collate-repair-scans.test.ts (15); test/engine-parity/collate-schema-pack-samples.test.ts (14); test/engine-parity/collate-slug-sources.test.ts (12); test/engine-parity/collate-store-listings.test.ts (16); test/engine-parity/collate-ties.test.ts (18); test/engine-parity/config-ingest.test.ts (2); test/engine-parity/coverage.ts (1521); test/engine-parity/cycle-locks.test.ts (1); test/engine-parity/duplicate-import.test.ts (4); test/engine-parity/extraction.test.ts (2); test/engine-parity/family-tail-sites.test.ts (17); test/engine-parity/field-usage.test.ts (2); test/engine-parity/harness.ts (58); test/engine-parity/hidden-exact-identity.test.ts (5); test/engine-parity/import-command.test.ts (2); test/engine-parity/import-path.test.ts (1); test/engine-parity/import-writes.test.ts (6); test/engine-parity/links.test.ts (37); test/engine-parity/open-loops.test.ts (3); test/engine-parity/owner-only-row-delete-marks.test.ts (16); test/engine-parity/page-twin.test.ts (8); test/engine-parity/pages.test.ts (47); test/engine-parity/private-page-reads.test.ts (58); test/engine-parity/reads-privacy.test.ts (3); test/engine-parity/rust-arm.ts (15); test/engine-parity/rust-tally.ts (24); test/engine-parity/search-privacy.test.ts (17); test/engine-parity/search-private-fence.test.ts (3); test/engine-parity/search-reads.test.ts (6); test/engine-parity/search.test.ts (7); test/engine-parity/segmented-callers.test.ts (14); test/engine-parity/segmented-rewrite.test.ts (15); test/engine-parity/stats-vectors.test.ts (1); test/engine-parity/stats.test.ts (5); test/engine-parity/sync-aliases.test.ts (3); test/engine-parity/takes.test.ts (16); test/engine-parity/timeline-reads.test.ts (1); test/engine-parity/timeline.test.ts (72); test/engine-parity/traversal-cache.test.ts (10); test/engine-parity/trust-tier-reads.test.ts (43); test/engine-parity/versions-raw.test.ts (12); test/engine-parity/wanted-links.test.ts (5); test/engine-parity/withdrawal-discovery-reads.test.ts (6); test/engine-parity/write-attribution.test.ts (28); test/engine-sql-caller-raw-sql-pins.test.ts (169); test/engine-sql-dynamic-pins-a.test.ts (45); test/engine-sql-dynamic-pins-b.test.ts (44); test/engine-surface-coverage.test.ts (1454); test/engine-swap-cli.test.ts (14); test/eval-contradictions/no-valid-until-write.test.ts (10); test/family-tail-sites-sql-pin.test.ts (53); test/fix-wave-structural.test.ts (1); test/held-embedding-approval.serial.test.ts (40); test/helpers/config-reader-registry.ts (10); test/helpers/list-reads-caller-sql.ts (179); test/helpers/postgres-engine-sql-cases.ts (1874); test/ns-read-move-parity.test.ts (3); test/openclaw-compact-node-loadable.test.ts (3); test/page-row-deleters-guard-6712.test.ts (9); test/persistence-true-up-sites.test.ts (7); test/pregate-allowlist-cache-keys.test.ts (12); test/receipt-coverage.test.ts (2); test/rust-arm-harness.test.ts (51); test/rust-owner-forwarded-writes.test.ts (16); test/rust-owner-ipc-confirming-reads.test.ts (6); test/rust-parity-tally.test.ts (12); test/rust-raw-sql-inventory.test.ts (68); test/scripts/capability-refusal-rule.test.ts (2); test/scripts/rust-cli-parity-workflow.test.ts (28); test/scripts/rust-engine-addon-shards-workflow.test.ts (87); test/shadow-adapter-identity.test.ts (2); test/shared-skills-catalog.test.ts (1); test/st-write-move-parity.test.ts (1); test/trust-write-gate-drift.test.ts (25); test/wakeshift-pr2.serial.test.ts (1); test/write-attribution-legacy.test.ts (1)
+Hub units: src/core/cli-flag-registry.generated.ts (13); src/core/engine-members/decide.ts (12); src/core/engine-members/read-statements.ts (1); src/core/engine.ts (18); src/core/pglite-engine.ts (7); src/core/pglite-fresh-schema.generated.ts (2); src/core/postgres-engine.ts (71); src/core/rust-engine.ts (3); src/core/rust-engine/member-access.ts (261); src/core/rust-engine/members.ts (270); src/core/rust-engine/members/access.ts (1); src/core/rust-engine/members/content.ts (94); src/core/rust-engine/members/cycle.ts (5); src/core/rust-engine/members/facts.ts (85); src/core/rust-engine/members/foundation.ts (15); src/core/rust-engine/members/jobs.ts (6); src/core/rust-engine/members/ledgers.ts (28); src/core/rust-engine/members/pages.ts (83); src/core/rust-engine/members/persistence.ts (7); src/core/rust-engine/members/records.ts (41); src/core/rust-engine/owner-ipc/typed-member-classes.ts (246); src/core/rust-engine/store-members/index.ts (3); src/shadow/adapter-digests.generated.ts (86); test/agent-register.test.ts (1); test/append-page-operation-lists.test.ts (2); test/archived-source-scoping.test.ts (3); test/backup-restore-sql-steps.test.ts (6); test/canonical-writer-inventory.test.ts (3); test/collate-agent-session-takes.test.ts (4); test/collate-body-tiling.test.ts (1); test/collate-facts-pages.test.ts (1); test/collate-forecast-journal.test.ts (2); test/collate-git-holds.test.ts (1); test/collate-marker-repair.test.ts (3); test/collate-repair-propose.test.ts (14); test/doctor-rust-owner-client.serial.test.ts (29); test/doctor.test.ts (7); test/engine-open.serial.test.ts (59); test/engine-parity/cli-reads-export.test.ts (4); test/engine-parity/collate-aggregated-lists.test.ts (12); test/engine-parity/collate-doctor-access.test.ts (23); test/engine-parity/collate-engine-sql.test.ts (68); test/engine-parity/collate-ontology-config.test.ts (12); test/engine-parity/collate-persistence-b.test.ts (38); test/engine-parity/collate-referrer-ties.test.ts (14); test/engine-parity/collate-repair-scans.test.ts (11); test/engine-parity/collate-schema-pack-samples.test.ts (14); test/engine-parity/collate-slug-sources.test.ts (12); test/engine-parity/collate-ties.test.ts (17); test/engine-parity/config-ingest.test.ts (2); test/engine-parity/coverage.ts (25); test/engine-parity/cycle-locks.test.ts (1); test/engine-parity/extraction.test.ts (1); test/engine-parity/family-tail-sites.test.ts (17); test/engine-parity/field-usage.test.ts (2); test/engine-parity/harness.ts (53); test/engine-parity/hidden-exact-identity.test.ts (5); test/engine-parity/import-writes.test.ts (6); test/engine-parity/open-loops.test.ts (3); test/engine-parity/owner-only-row-delete-marks.test.ts (16); test/engine-parity/rust-arm.ts (15); test/engine-parity/rust-tally.ts (24); test/engine-parity/stats-vectors.test.ts (1); test/engine-parity/stats.test.ts (4); test/engine-parity/sync-aliases.test.ts (3); test/engine-parity/takes.test.ts (5); test/engine-parity/timeline-reads.test.ts (1); test/engine-parity/wanted-links.test.ts (5); test/engine-parity/withdrawal-discovery-reads.test.ts (6); test/engine-parity/write-attribution.test.ts (28); test/engine-sql-caller-raw-sql-pins.test.ts (163); test/engine-sql-dynamic-pins-a.test.ts (45); test/engine-sql-dynamic-pins-b.test.ts (44); test/engine-swap-cli.test.ts (14); test/eval-contradictions/no-valid-until-write.test.ts (10); test/family-tail-sites-sql-pin.test.ts (51); test/fix-wave-structural.test.ts (1); test/held-embedding-approval.serial.test.ts (40); test/helpers/config-reader-registry.ts (10); test/helpers/list-reads-caller-sql.ts (179); test/helpers/postgres-engine-sql-cases.ts (88); test/ns-read-move-parity.test.ts (3); test/openclaw-compact-node-loadable.test.ts (3); test/page-row-deleters-guard-6712.test.ts (9); test/persistence-true-up-sites.test.ts (7); test/pregate-allowlist-cache-keys.test.ts (12); test/receipt-coverage.test.ts (2); test/rust-arm-harness.test.ts (51); test/rust-owner-forwarded-writes.test.ts (16); test/rust-owner-ipc-confirming-reads.test.ts (5); test/rust-parity-tally.test.ts (12); test/rust-raw-sql-inventory.test.ts (68); test/scripts/capability-refusal-rule.test.ts (2); test/scripts/rust-cli-parity-workflow.test.ts (28); test/scripts/rust-engine-addon-shards-workflow.test.ts (87); test/shadow-adapter-identity.test.ts (2); test/st-write-move-parity.test.ts (1); test/trust-write-gate-drift.test.ts (25); test/wakeshift-pr2.serial.test.ts (1); test/write-attribution-legacy.test.ts (1)
 
 ### 5.2: Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate
 
-Depends on: 5.1j. Files 28, hub units 114, A1 1166, test lines 64.
+Depends on: 5.1i. Files 20, hub units 411, A1 1004, test lines 137.
 
 ```
 changelog.d/projection-readiness-shared-server.md	0	0
@@ -823,10 +883,8 @@ src/commands/doctor/checks/projection-readiness.ts	2	0
 src/commands/init-embedding-plane.ts	1	0
 src/commands/migrate-engine.ts	29	0
 src/core/code-graph-readiness.ts	21	0
-src/core/embedding-readiness.ts	26	0
 src/core/engine-sql/doctor-reads.ts	114	0
 src/core/engine-sql/doctor-tallies.ts	51	0
-src/core/engine-sql/jobs-health.ts	152	0
 src/core/guardrails.ts	19	0
 src/core/link-validity.ts	2	0
 src/core/migration-orchestration-lock.ts	35	0
@@ -838,26 +896,18 @@ src/core/readiness.ts	27	0
 src/core/rust-engine/clone-calls.ts	9	0
 src/core/rust-engine/receipt-stops.ts	32	0
 src/core/rust-engine/store-errors.ts	106	0
-src/core/rust-engine/store-members/config.ts	34	0
-src/core/rust-engine/store-members/connect-gate.ts	43	0
-src/core/rust-engine/store-members/embed-stale-work.ts	76	0
-src/core/rust-engine/store-members/engine-migration.ts	89	0
-src/core/rust-engine/store-members/housekeeping.ts	121	0
 src/core/rust-engine/store-members/init-schema.ts	36	0
 test/engine-migration-refusal.test.ts	0	10
-test/purge-cross-source-rederive-10924.test.ts	0	18
 ```
 
-Hub units: src/core/engine-members/doctor-tallies.ts (3); src/core/engine-members/doctor.ts (5); src/core/engine-members/embed-stale.ts (1); src/core/engine-members/jobs.ts (3); src/core/pglite-engine.ts (12); src/core/postgres-engine.ts (12); src/core/rust-engine.ts (1); src/core/rust-engine/member-access.ts (12); src/core/rust-engine/members/content.ts (4); src/core/rust-engine/members/doctor.ts (5); src/core/rust-engine/members/jobs.ts (3); src/core/rust-engine/owner-ipc/typed-member-classes.ts (12); src/core/rust-engine/store-members/index.ts (5); test/engine-parity/coverage.ts (12); test/engine-surface-coverage.test.ts (12); test/helpers/postgres-engine-sql-cases.ts (12)
+Hub units: src/core/engine-members/doctor-tallies.ts (1); src/core/engine-members/doctor.ts (5); src/core/engine-members/facts-statements.ts (10); src/core/engine-members/jobs.ts (6); src/core/engine-members/persistence.ts (11); src/core/engine.ts (3); src/core/pglite-engine.ts (36); src/core/postgres-engine.ts (36); src/core/rust-engine.ts (1); src/core/rust-engine/member-access.ts (36); src/core/rust-engine/members/content.ts (3); src/core/rust-engine/members/doctor.ts (5); src/core/rust-engine/members/ledgers.ts (6); src/core/rust-engine/members/pages.ts (1); src/core/rust-engine/members/persistence.ts (21); src/core/rust-engine/owner-ipc/typed-member-classes.ts (36); src/core/rust-engine/store-members/chunk-queries.ts (12); src/core/rust-engine/store-members/config.ts (5); src/core/rust-engine/store-members/connect-gate.ts (3); src/core/rust-engine/store-members/doctor-checkpoints.ts (1); src/core/rust-engine/store-members/doctor-derived.ts (1); src/core/rust-engine/store-members/doctor-search.ts (3); src/core/rust-engine/store-members/doctor-tallies.ts (2); src/core/rust-engine/store-members/engine-migration.ts (18); src/core/rust-engine/store-members/housekeeping.ts (13); src/core/rust-engine/store-members/index.ts (4); src/core/rust-engine/store-members/projection-rebuild.ts (11); src/core/rust-engine/store-members/sources.ts (1); test/engine-parity/collate-repair-scans.test.ts (1); test/engine-parity/coverage.ts (36); test/engine-surface-coverage.test.ts (36); test/helpers/postgres-engine-sql-cases.ts (47)
 
 ### 5.3: Rust engine page, list, chunk and segmented-write members
 
-Depends on: 5.1j. Files 89, hub units 433, A1 2413, test lines 6311.
+Depends on: 5.2. Files 64, hub units 899, A1 2102, test lines 4003.
 
 ```
-src/core/engine-sql/alias-fanout-reads.ts	47	0
 src/core/engine-sql/alias-orphans.ts	53	0
-src/core/engine-sql/applied-watermark-reads.ts	111	0
 src/core/engine-sql/atom-restore-reads.ts	50	0
 src/core/engine-sql/attendance-pages.ts	24	0
 src/core/engine-sql/chat-usage.ts	100	0
@@ -872,22 +922,15 @@ src/core/engine-sql/relational-reads.ts	104	0
 src/core/engine-sql/slug-spellings.ts	35	0
 src/core/engine-sql/stale-atom-reads.ts	69	0
 src/core/engine-sql/write-attribution.ts	131	0
+src/core/facts/withdrawal-overlay.ts	37	0
 src/core/output/slug-registry.ts	8	0
 src/core/page-body/read-range.ts	8	0
 src/core/page-body/segment-ledger.ts	4	0
+src/core/page-state/snapshot.ts	64	0
 src/core/persistence/managed-atom-sql.ts	41	0
-src/core/rust-engine/snapshot-overlay.ts	98	0
-src/core/rust-engine/store-members/aliases.ts	50	0
-src/core/rust-engine/store-members/chunk-queries.ts	297	0
 src/core/rust-engine/store-members/chunks.ts	36	0
-src/core/rust-engine/store-members/cli-reads-export.ts	91	0
-src/core/rust-engine/store-members/cli-reads-ops.ts	90	0
 src/core/rust-engine/store-members/collate-store-reads.ts	8	0
-src/core/rust-engine/store-members/content-setup.ts	14	0
 src/core/rust-engine/store-members/large-page.ts	22	0
-src/core/rust-engine/store-members/page-body.ts	74	0
-src/core/rust-engine/store-members/page-mutation-reads.ts	69	0
-src/core/rust-engine/store-members/page-ops.ts	197	0
 test/apple-contacts-write.test.ts	0	3
 test/brain-writer-frontmatter-scan-head.test.ts	0	1
 test/brain-writer-walk-prune.test.ts	0	1
@@ -898,43 +941,27 @@ test/e2e/setupdb-owner-only-read-mode.test.ts	0	40
 test/e2e/single-write-fast-path-postgres.test.ts	0	10
 test/e2e/typed-preparation-reads-guard-postgres.test.ts	0	7
 test/enforced-member-store-refusals.test.ts	0	73
-test/engine-parity/attendance-pages.test.ts	0	92
-test/engine-parity/bound-write.test.ts	0	197
 test/engine-parity/chunk-reads.test.ts	0	667
-test/engine-parity/cli-reads-ops.test.ts	0	640
 test/engine-parity/content-setup.test.ts	0	35
-test/engine-parity/core-page-member-reads.test.ts	0	193
 test/engine-parity/delete-page-if-unchanged.test.ts	0	157
 test/engine-parity/large-page.test.ts	0	34
 test/engine-parity/list-reads.test.ts	0	119
-test/engine-parity/mcp-get-tags.test.ts	0	61
 test/engine-parity/owner-only-reads.test.ts	0	203
-test/engine-parity/page-id-draws.test.ts	0	86
 test/engine-parity/page-lock-anchors.test.ts	0	73
-test/engine-parity/page-read-options.test.ts	0	132
-test/engine-parity/page-window-chunk-reads.test.ts	0	105
-test/engine-parity/plain-member-writes.test.ts	0	95
-test/engine-parity/put-page-reason.test.ts	0	93
-test/engine-parity/rechunk-chunk-ids.test.ts	0	116
-test/engine-parity/resolve-reads.test.ts	0	243
-test/engine-parity/restriction-flag-reads.test.ts	0	118
-test/engine-parity/slug-normalize.test.ts	0	150
 test/engine-parity/stats-pages-by-type-ties.test.ts	0	44
-test/engine-parity/typed-config-reads.test.ts	0	107
-test/engine-parity/unrestricted-caller-reads.test.ts	0	123
 test/engine-parity/unrestricted-fact-list-reads.test.ts	0	138
 test/engine-parity/unrestricted-member-page-reads.test.ts	0	73
 test/engine-parity/write-outcome-order.test.ts	0	70
 test/engine-sql-chunks-batched-write.serial.test.ts	0	180
 test/engine-sql-page-awaits-rederive-golden.test.ts	0	61
 test/held-row-page-reads-2891.test.ts	0	1
-test/large-pages/second-write-deferred-retire.test.ts	0	1
 test/large-pages/streamed-content-sanity.serial.test.ts	0	101
 test/legacy-token-grant-conversion.test.ts	0	2
 test/list-pages-slug-total-order.test.ts	0	1
 test/list-pages-updated-asc-total-order.test.ts	0	1
 test/list-reads-sql-pin.test.ts	0	75
 test/pathological/c5-writer-transfer-cancel.test.ts	0	3
+test/purge-cross-source-rederive-10924.test.ts	0	18
 test/read-route-allowance.test.ts	0	15
 test/reason-scan-shared-reads.test.ts	0	42
 test/remote-read-floor.test.ts	0	24
@@ -946,11 +973,11 @@ test/typed-preparation-read-abort.test.ts	0	25
 test/write-roundtrips-gbra156.test.ts	0	1
 ```
 
-Hub units: src/core/engine-members/persistence.ts (5); src/core/engine-members/read-statements.ts (3); src/core/engine.ts (35); src/core/pglite-engine.ts (43); src/core/postgres-engine.ts (43); src/core/rust-engine/member-access.ts (43); src/core/rust-engine/members/content.ts (7); src/core/rust-engine/members/pages.ts (29); src/core/rust-engine/members/persistence.ts (5); src/core/rust-engine/members/records.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (43); src/core/rust-engine/store-members/index.ts (6); test/engine-parity/access-policy.test.ts (17); test/engine-parity/alias-fanout-reads.test.ts (4); test/engine-parity/cli-reads-export.test.ts (1); test/engine-parity/coverage.ts (43); test/engine-parity/write-attribution.test.ts (13); test/engine-surface-coverage.test.ts (43); test/helpers/postgres-engine-sql-cases.ts (48)
+Hub units: src/core/engine-members/list-reads.ts (24); src/core/engine-members/persistence.ts (1); src/core/engine-members/read-statements.ts (20); src/core/engine.ts (42); src/core/pglite-engine.ts (70); src/core/postgres-engine.ts (70); src/core/rust-engine/member-access.ts (79); src/core/rust-engine/members.ts (15); src/core/rust-engine/members/content.ts (25); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/pages.ts (60); src/core/rust-engine/owner-ipc/typed-member-classes.ts (79); src/core/rust-engine/store-members/chunk-queries.ts (30); src/core/rust-engine/store-members/cli-reads-export.ts (10); src/core/rust-engine/store-members/cli-reads-ops.ts (7); src/core/rust-engine/store-members/index.ts (2); src/core/rust-engine/store-members/link-queries.ts (10); src/core/rust-engine/store-members/list-reads.ts (25); src/core/rust-engine/store-members/page-body.ts (9); src/core/rust-engine/store-members/page-mutation-reads.ts (5); src/core/rust-engine/store-members/page-ops.ts (36); src/core/rust-engine/store-members/trust-withdrawals.ts (1); test/engine-parity/cli-reads-export.test.ts (9); test/engine-parity/collate-engine-sql.test.ts (1); test/engine-parity/coverage.ts (71); test/engine-parity/pages.test.ts (47); test/engine-parity/write-attribution.test.ts (2); test/engine-surface-coverage.test.ts (70); test/helpers/postgres-engine-sql-cases.ts (78)
 
 ### 5.4: Rust engine page, list, chunk and segmented-write members
 
-Depends on: 5.2, 5.3. Files 73, hub units 130, A1 1824, test lines 868.
+Depends on: 5.3. Files 72, hub units 310, A1 2104, test lines 1116.
 
 ```
 behavior-changes.d/engine_swap_write_count_marked.md	0	0
@@ -975,11 +1002,11 @@ docs/architecture/coordinated-writes.tsv	0	0
 docs/architecture/system-of-record.md	0	0
 rust/crates/gbrain-store/tests/multi_writer_conformance.rs	0	0
 rust/docs/store/page-mutation-reads.md	0	0
-scripts/check-rust-raw-reads.ts	307	0
+scripts/check-rust-raw-reads.ts	310	0
 scripts/core-world-reads-baseline.tsv	20	0
 scripts/page-body-readers-baseline.tsv	273	0
-scripts/rust-raw-reads-baseline.tsv	85	0
-scripts/silent-read-catches-baseline.tsv	45	0
+scripts/rust-raw-reads-baseline.tsv	87	0
+scripts/silent-read-catches-baseline.tsv	61	0
 src/commands/frontmatter-install-hook.ts	2	0
 src/core/brain-writer.ts	7	0
 src/core/chunkers/symbol-resolver.ts	1	0
@@ -987,7 +1014,6 @@ src/core/code-chunks.ts	1	0
 src/core/engine-sql/chunks.ts	7	0
 src/core/engine-sql/code-edges.ts	13	0
 src/core/engine-sql/frontmatter-ids.ts	18	0
-src/core/engine-sql/page-body.ts	3	0
 src/core/engine-sql/trust-proposals.ts	76	0
 src/core/ghost-pages.ts	6	0
 src/core/operation-load.ts	19	0
@@ -1005,7 +1031,6 @@ src/core/ops/valid-time-read.ts	17	0
 src/core/ops/whois.ts	3	0
 src/core/output/writer.ts	11	0
 src/core/page-body/ingest.ts	6	0
-src/core/page-body/limits.ts	6	0
 src/core/page-body/projection.ts	23	0
 src/core/page-body/rechunk.ts	12	0
 src/core/page-body/schema.ts	1	0
@@ -1019,100 +1044,77 @@ src/core/rust-engine/owner-ipc/forward-settings.ts	137	0
 src/core/rust-engine/owner-ipc/owner-ops.ts	133	0
 src/core/rust-engine/owner-ipc/protocol.ts	5	0
 src/core/rust-engine/owner-ipc/whole-op.ts	297	0
-src/core/rust-engine/store-members/alias-fanout-reads.ts	62	0
-src/core/rust-engine/store-members/alias-orphans.ts	13	0
+src/core/rust-engine/store-members/code-edges.ts	9	0
+src/core/rust-engine/store-members/code-traversal-cache.ts	113	0
 src/core/rust-engine/swap-fence-op.ts	33	0
 src/core/storage-manifest/find.ts	7	0
 src/core/trust/privacy-hold-reply.ts	21	0
+test/large-pages/second-write-deferred-retire.test.ts	0	1
 test/lock-keys.test.ts	0	18
 test/scripts/rust-raw-reads.test.ts	0	132
 ```
 
-Hub units: src/core/engine-members/read-statements.ts (1); src/core/engine.ts (6); src/core/pglite-engine.ts (7); src/core/postgres-engine.ts (7); src/core/rust-engine/member-access.ts (7); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/facts.ts (5); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (7); src/core/rust-engine/store-members/index.ts (2); test/engine-parity/alias-fanout-reads.test.ts (1); test/engine-parity/coverage.ts (7); test/engine-surface-coverage.test.ts (7); test/helpers/postgres-engine-sql-cases.ts (9); test/rust-owner-forwarded-writes.test.ts (62)
+Hub units: src/core/engine-members/embed-stale.ts (1); src/core/engine-members/read-statements.ts (4); src/core/engine-members/segmented-writes.ts (4); src/core/engine.ts (16); src/core/pglite-engine.ts (21); src/core/postgres-engine.ts (21); src/core/rust-engine/member-access.ts (23); src/core/rust-engine/members.ts (2); src/core/rust-engine/members/content.ts (7); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/ledgers.ts (4); src/core/rust-engine/members/pages.ts (9); src/core/rust-engine/members/records.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (23); src/core/rust-engine/store-members/alias-orphans.ts (2); src/core/rust-engine/store-members/embed-stale-work.ts (1); src/core/rust-engine/store-members/index.ts (4); src/core/rust-engine/store-members/repair-page-scans.ts (2); src/core/rust-engine/store-members/segmented-writes.ts (6); src/core/rust-engine/store-members/sources.ts (1); src/core/rust-engine/store-members/takes-reads.ts (1); src/core/rust-engine/store-members/telemetry.ts (1); src/core/rust-engine/store-members/trust-proposals.ts (2); src/core/rust-engine/store-members/trust-tier-reads.ts (5); src/core/rust-engine/store-members/write-attribution.ts (6); test/engine-parity/coverage.ts (23); test/engine-parity/write-attribution.test.ts (11); test/engine-surface-coverage.test.ts (21); test/helpers/postgres-engine-sql-cases.ts (24); test/rust-owner-forwarded-writes.test.ts (62)
 
-### 5.5: Rust engine page, list, chunk and segmented-write members
+### 5.5: Rust engine shared members and hub entries
 
-Depends on: 5.2. Files 10, hub units 3, A1 470, test lines 464.
+Depends on: 5.1e. Files 3, hub units 54, A1 144, test lines 15.
 
 ```
 rust/crates/gbrain-napi/src/families/tail_reads.rs	15	0
 rust/crates/gbrain-store/src/tail_reads.rs	48	0
-src/core/rust-engine/store-members/access-members.ts	218	0
-src/core/rust-engine/store-members/jobs-oauth-clients.ts	78	0
-src/core/rust-engine/store-members/managed-hold.ts	32	0
-src/core/rust-engine/store-members/writer-release.ts	76	0
-test/engine-parity/plain-member-reads.test.ts	0	103
 test/mcp-instructions-writeback.test.ts	0	8
-test/projection-rebuild-sql-pin.test.ts	0	281
-test/rust-engine-store-errors.test.ts	0	72
 ```
 
-Hub units: src/core/rust-engine/store-members/index.ts (3)
+Hub units: src/core/engine-members/jobs.ts (1); src/core/engine.ts (1); src/core/pglite-engine.ts (2); src/core/postgres-engine.ts (2); src/core/rust-engine/member-access.ts (2); src/core/rust-engine/members/access.ts (1); src/core/rust-engine/members/jobs.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (2); src/core/rust-engine/store-members/access-members.ts (5); src/core/rust-engine/store-members/jobs-oauth-clients.ts (30); test/engine-parity/coverage.ts (2); test/engine-surface-coverage.test.ts (2); test/helpers/postgres-engine-sql-cases.ts (3)
 
 ### 5.6: Rust engine page, list, chunk and segmented-write members
 
-Depends on: 5.4, 5.5. Files 72, hub units 344, A1 2053, test lines 2440.
+Depends on: 5.4, 5.5. Files 56, hub units 509, A1 1723, test lines 1902.
 
 ```
 changelog.d/rust-lane-write-attribution-reads.md	0	0
 changelog.d/rust-lane-writer-release.md	0	0
 changelog.d/rust-writer-status-reads.md	0	0
 changelog.d/vorflux-extract-all-segmented.md	0	0
-rust/crates/gbrain-napi/src/families/facts_trust.rs	13	0
-rust/crates/gbrain-store/src/facts/quote.rs	63	0
 rust/crates/gbrain-store/src/page_body.rs	21	0
 rust/crates/gbrain-store/src/page_mutation_reads.rs	19	0
-rust/crates/gbrain-store/src/pages.rs	43	0
 rust/crates/gbrain-store/tests/tail_reads.rs	0	0
 rust/docs/store/tail_reads.md	0	0
+src/core/context/compile-view.ts	16	0
 src/core/engine-sql/admin-reads.ts	53	0
-src/core/engine-sql/facts-trust.ts	129	0
-src/core/engine-sql/memory-mutation-reads.ts	135	0
-src/core/engine-sql/page-spend.ts	22	0
+src/core/engine-sql/link-temporal.ts	500	0
 src/core/engine-sql/page-view-digests.ts	42	0
 src/core/engine-sql/reflex-reads.ts	18	0
 src/core/engine-sql/segment-derive-store.ts	6	0
 src/core/engine-sql/slug-spelling-repair.ts	90	0
 src/core/engine-sql/synopsis-tier.ts	39	0
 src/core/engine-sql/tags.ts	2	0
-src/core/facts/derivation-inputs.ts	21	0
-src/core/page-body/segmented-embedding.ts	16	0
-src/core/page-embedding-lease.ts	5	0
+src/core/link-relationship-notes.ts	11	0
+src/core/mentions/referrers-sql.ts	180	0
 src/core/page-snapshot-batch.ts	15	0
 src/core/page-state/image-seal.ts	7	0
 src/core/page-state/revision-backfill-schema.ts	4	0
+src/core/page-window/bounded-lead.ts	5	0
 src/core/page-window/segmented.ts	9	0
 src/core/repair/slug-spelling-guards.ts	15	0
 src/core/repair/slug-spelling.ts	20	0
 src/core/review-lists.ts	3	0
-src/core/rust-engine/store-members/page-view-digests.ts	19	0
-src/core/rust-engine/store-members/pages.ts	130	0
 src/core/rust-engine/store-members/reflex-reads.ts	40	0
-src/core/rust-engine/store-members/segmented-writes.ts	158	0
+src/core/rust-engine/store-members/synopsis-tier.ts	12	0
 src/core/rust-engine/store-members/tags.ts	11	0
-src/core/rust-engine/store-members/tail-reads.ts	102	0
-src/core/rust-engine/store-members/write-attribution.ts	69	0
-src/core/rust-engine/store-members/write-guards.ts	110	0
-src/core/rust-engine/store-members/write-misc.ts	309	0
-src/core/rust-engine/store-members/writer-status.ts	57	0
 src/core/search/transcript-quote.ts	10	0
 src/core/skillpack/writer-guard.ts	1	0
 src/core/slug-spelling-key.ts	2	0
 src/core/write-through.ts	4	0
 test/bounded-lead.test.ts	0	11
 test/e2e/segmented-sync-replace-8729-postgres.test.ts	0	3
-test/engine-parity/chunk-page-segmented.test.ts	0	25
-test/engine-parity/doctor-checkpoints.test.ts	0	142
-test/engine-parity/extract-all-segmented.test.ts	0	103
 test/engine-parity/legacy-slug-spellings-doctor.test.ts	0	69
-test/engine-parity/relational-reads.test.ts	0	238
+test/engine-parity/page-read-options.test.ts	0	132
 test/engine-parity/segmented-body.test.ts	0	160
-test/engine-parity/segmented-fence-staging.test.ts	0	73
 test/engine-parity/segmented-ledger-reads.test.ts	0	120
-test/engine-parity/segmented-mirror-effects.test.ts	0	129
 test/engine-parity/stored-slug-spellings.test.ts	0	52
 test/engine-parity/write-guards.test.ts	0	248
-test/engine-parity/writer-release.test.ts	0	199
 test/engine-sql-segmented-writes.test.ts	0	184
 test/large-pages/chunk-retirement-plan.test.ts	0	4
 test/large-pages/gbra117-segmented-classes-window.test.ts	0	1
@@ -1121,6 +1123,7 @@ test/large-pages/restore-publication-statement-bound.test.ts	0	15
 test/large-pages/segmented-evidence-pipelining.test.ts	0	6
 test/large-pages/segmented-typed-writes.test.ts	0	141
 test/page-window-chunks-sql.test.ts	0	21
+test/projection-rebuild-sql-pin.test.ts	0	281
 test/relational-reads-sql-pin.test.ts	0	98
 test/segmented-read-concurrent-publish.test.ts	0	3
 test/shadow-retrieval-stamp-map.test.ts	0	72
@@ -1128,11 +1131,11 @@ test/slug-spelling-index.test.ts	0	11
 test/write-misc-sql-pin.test.ts	0	5
 ```
 
-Hub units: src/core/engine-members/doctor.ts (9); src/core/engine-members/facts-statements.ts (4); src/core/engine-members/mentions.ts (1); src/core/engine-members/read-statements.ts (13); src/core/engine-members/segmented-writes.ts (1); src/core/engine.ts (7); src/core/pglite-engine.ts (35); src/core/postgres-engine.ts (35); src/core/rust-engine/member-access.ts (35); src/core/rust-engine/members/content.ts (4); src/core/rust-engine/members/doctor.ts (9); src/core/rust-engine/members/facts.ts (4); src/core/rust-engine/members/ledgers.ts (12); src/core/rust-engine/members/pages.ts (3); src/core/rust-engine/members/records.ts (3); src/core/rust-engine/owner-ipc/typed-member-classes.ts (35); src/core/rust-engine/store-members/index.ts (8); test/engine-parity/coverage.ts (35); test/engine-parity/segmented-callers.test.ts (1); test/engine-parity/trust-tier-reads.test.ts (1); test/engine-sql-caller-raw-sql-pins.test.ts (2); test/engine-surface-coverage.test.ts (35); test/family-tail-sites-sql-pin.test.ts (6); test/helpers/postgres-engine-sql-cases.ts (46)
+Hub units: src/core/engine-members/doctor.ts (10); src/core/engine-members/facts-statements.ts (6); src/core/engine-members/ledgers.ts (3); src/core/engine-members/read-statements.ts (1); src/core/engine.ts (24); src/core/pglite-engine.ts (44); src/core/postgres-engine.ts (44); src/core/rust-engine/member-access.ts (44); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/access.ts (3); src/core/rust-engine/members/content.ts (4); src/core/rust-engine/members/doctor.ts (10); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/pages.ts (19); src/core/rust-engine/members/persistence.ts (6); src/core/rust-engine/members/records.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (44); src/core/rust-engine/store-members/doctor-acc.ts (1); src/core/rust-engine/store-members/facts-trust.ts (1); src/core/rust-engine/store-members/index.ts (5); src/core/rust-engine/store-members/link-temporal.ts (4); src/core/rust-engine/store-members/page-view-digests.ts (3); src/core/rust-engine/store-members/projection-rebuild.ts (6); src/core/rust-engine/store-members/slug-spelling-repair.ts (10); src/core/rust-engine/store-members/tail-reads.ts (15); src/core/rust-engine/store-members/write-guards.ts (14); src/core/rust-engine/store-members/write-misc.ts (29); src/core/rust-engine/store-members/writer-status.ts (3); test/engine-parity/collate-engine-sql.test.ts (1); test/engine-parity/coverage.ts (44); test/engine-sql-caller-raw-sql-pins.test.ts (2); test/engine-surface-coverage.test.ts (44); test/family-tail-sites-sql-pin.test.ts (4); test/helpers/postgres-engine-sql-cases.ts (57)
 
 ### 5.7: Rust engine access, grants, OAuth, secret store and private pages
 
-Depends on: 5.6. Files 119, hub units 345, A1 2136, test lines 7181.
+Depends on: 5.6. Files 92, hub units 604, A1 1389, test lines 2754.
 
 ```
 behavior-changes.d/access_migrate_refuses_non_owner_32h.md	0	0
@@ -1183,22 +1186,13 @@ src/core/connectors/connector-hold-session.ts	6	0
 src/core/context/session-state.ts	36	0
 src/core/cycle/dream-provenance.ts	9	0
 src/core/engine-sql/collate-guest-sources.ts	33	0
-src/core/engine-sql/embedding-provenance.ts	37	0
 src/core/engine-sql/entity-identities.ts	179	0
 src/core/engine-sql/federation-exposure.ts	34	0
 src/core/engine-sql/secret-store.ts	237	0
-src/core/engine-sql/session-state.ts	182	0
 src/core/entities/identity-decisions.ts	2	0
 src/core/entity-identity.ts	23	0
-src/core/rust-engine/store-members/access-grants.ts	69	0
-src/core/rust-engine/store-members/access-policy.ts	84	0
-src/core/rust-engine/store-members/access-read-log.ts	31	0
-src/core/rust-engine/store-members/access-setup.ts	153	0
 src/core/rust-engine/store-members/admin-reads.ts	17	0
-src/core/rust-engine/store-members/fact-visibility.ts	83	0
 src/core/rust-engine/store-members/facts-provenance.ts	16	0
-src/core/rust-engine/store-members/persistence-admission.ts	29	0
-src/core/rust-engine/store-members/persistence.ts	426	0
 src/core/secret-store/marker-sql.ts	0	0
 src/core/secret-store/store.ts	37	0
 test/access-archived-personal-source.serial.test.ts	0	79
@@ -1215,32 +1209,14 @@ test/doctor-hidden-by-search-policy.test.ts	0	1
 test/e2e/access-token-grants.test.ts	0	2
 test/e2e/typed-preparation-reads-deadline-postgres.test.ts	0	99
 test/engine-parity/access-flag.test.ts	0	42
-test/engine-parity/access-members.test.ts	0	782
-test/engine-parity/access-migrate.test.ts	0	109
 test/engine-parity/access-read-log.test.ts	0	188
 test/engine-parity/access-setup.test.ts	0	161
-test/engine-parity/access-tokens.test.ts	0	931
-test/engine-parity/admin-http.test.ts	0	272
 test/engine-parity/attest-rights.test.ts	0	92
-test/engine-parity/credential-grant-writes.test.ts	0	126
-test/engine-parity/fact-keys-private-title.test.ts	0	97
 test/engine-parity/fact-visibility-widening.test.ts	0	178
-test/engine-parity/guests-grant-owner-clients.test.ts	0	90
-test/engine-parity/local-writer-rotate.test.ts	0	394
-test/engine-parity/oauth-dcr.test.ts	0	130
-test/engine-parity/oauth-http.test.ts	0	273
 test/engine-parity/open-pages.test.ts	0	177
-test/engine-parity/owner-write-privacy.test.ts	0	173
-test/engine-parity/private-reads-remote.test.ts	0	194
-test/engine-parity/read-shared-revision.test.ts	0	87
-test/engine-parity/remote-access-matrix.test.ts	0	354
-test/engine-parity/request-tools-persist.test.ts	0	71
 test/engine-parity/source-federate-writes.test.ts	0	141
-test/engine-parity/source-scope-reads.test.ts	0	208
-test/engine-parity/surfaced-reads.test.ts	0	208
 test/engine-sql-client-grant-pins.test.ts	0	162
 test/federation-exposure-warn.test.ts	0	4
-test/helpers/embed-projection-mock.ts	0	21
 test/legacy-token-grant-missing-row.test.ts	0	40
 test/list-pages-source-scope.test.ts	0	2
 test/oauth.test.ts	0	22
@@ -1256,11 +1232,11 @@ test/token-member-cli-parity.serial.test.ts	0	347
 test/utc-jsonb-time.test.ts	0	37
 ```
 
-Hub units: src/core/engine-members/embed-stale.ts (1); src/core/engine-members/governance.ts (5); src/core/engine-members/ledgers.ts (7); src/core/engine-members/persistence.ts (19); src/core/engine-members/surfaced-reads.ts (1); src/core/engine.ts (3); src/core/pglite-engine.ts (36); src/core/postgres-engine.ts (36); src/core/rust-engine/member-access.ts (36); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/facts.ts (5); src/core/rust-engine/members/pages.ts (3); src/core/rust-engine/members/persistence.ts (19); src/core/rust-engine/members/records.ts (8); src/core/rust-engine/owner-ipc/typed-member-classes.ts (36); src/core/rust-engine/store-members/index.ts (6); test/engine-parity/collate-engine-sql.test.ts (1); test/engine-parity/coverage.ts (36); test/engine-parity/pages.test.ts (3); test/engine-surface-coverage.test.ts (36); test/helpers/postgres-engine-sql-cases.ts (47)
+Hub units: src/core/engine-members/doctor.ts (1); src/core/engine-members/facts-statements.ts (3); src/core/engine-members/governance.ts (4); src/core/engine-members/jobs.ts (1); src/core/engine-members/ledgers.ts (18); src/core/engine-members/persistence.ts (17); src/core/engine-members/read-statements.ts (2); src/core/engine-members/surfaced-reads.ts (6); src/core/engine.ts (6); src/core/pglite-engine.ts (56); src/core/postgres-engine.ts (56); src/core/rust-engine/member-access.ts (57); src/core/rust-engine/members/access.ts (13); src/core/rust-engine/members/cycle.ts (4); src/core/rust-engine/members/doctor.ts (1); src/core/rust-engine/members/facts.ts (5); src/core/rust-engine/members/jobs.ts (2); src/core/rust-engine/members/pages.ts (2); src/core/rust-engine/members/persistence.ts (19); src/core/rust-engine/members/records.ts (11); src/core/rust-engine/owner-ipc/typed-member-classes.ts (57); src/core/rust-engine/store-members/access-grants.ts (2); src/core/rust-engine/store-members/access-policy.ts (1); src/core/rust-engine/store-members/access-read-log.ts (6); src/core/rust-engine/store-members/access-setup.ts (13); src/core/rust-engine/store-members/cli-entities.ts (1); src/core/rust-engine/store-members/doctor-derived.ts (1); src/core/rust-engine/store-members/dream-cycle.ts (4); src/core/rust-engine/store-members/entity-identities.ts (6); src/core/rust-engine/store-members/index.ts (6); src/core/rust-engine/store-members/jobs-access-tokens.ts (1); src/core/rust-engine/store-members/jobs-client-grants.ts (1); src/core/rust-engine/store-members/secret-store.ts (18); src/core/rust-engine/store-members/session-state.ts (4); src/core/rust-engine/store-members/sources.ts (1); test/engine-parity/collate-engine-sql.test.ts (1); test/engine-parity/coverage.ts (56); test/engine-parity/pages.test.ts (3); test/engine-surface-coverage.test.ts (56); test/family-tail-sites-sql-pin.test.ts (2); test/helpers/postgres-engine-sql-cases.ts (80)
 
 ### 5.8: Rust engine access, grants, OAuth, secret store and private pages
 
-Depends on: 5.7. Files 93, hub units 594, A1 2362, test lines 4611.
+Depends on: 5.7. Files 78, hub units 798, A1 2241, test lines 3530.
 
 ```
 changelog.d/rust-engine-managed-write-scope.md	0	0
@@ -1306,14 +1282,6 @@ src/core/persistence/writer-versions.ts	4	0
 src/core/repair/private-labels.ts	15	0
 src/core/repair/provenance.ts	6	0
 src/core/repair/visibility.ts	18	0
-src/core/rust-engine/store-members/guest-notes.ts	58	0
-src/core/rust-engine/store-members/guest-sources.ts	14	0
-src/core/rust-engine/store-members/owner-scans.ts	50	0
-src/core/rust-engine/store-members/page-visibility.ts	136	0
-src/core/rust-engine/store-members/secret-store.ts	139	0
-src/core/rust-engine/store-members/session-state.ts	33	0
-src/core/rust-engine/store-members/synopsis-tier.ts	12	0
-src/core/rust-engine/store-members/visibility-scans.ts	101	0
 src/core/rust-engine/store-members/writer-admin.ts	54	0
 src/core/secret-store/spool.ts	1	0
 src/core/sync-identity-downgrades.ts	35	0
@@ -1323,24 +1291,19 @@ src/core/trust/provenance-drift.ts	10	0
 src/core/verbs/entity-card-identity.ts	4	0
 test/delta-cursor-integrity.test.ts	0	25
 test/doctor-atom-provenance-drift.test.ts	0	5
-test/engine-parity/delegated-grant.test.ts	0	117
+test/engine-parity/cli-reads-ops.test.ts	0	640
 test/engine-parity/guest-note-save.test.ts	0	110
 test/engine-parity/guest-promote.test.ts	0	157
 test/engine-parity/guest-sources.test.ts	0	148
-test/engine-parity/keyword-visibility.test.ts	0	359
+test/engine-parity/guests-grant-owner-clients.test.ts	0	90
 test/engine-parity/local-writer-admin.test.ts	0	215
-test/engine-parity/managed-write-scope.test.ts	0	213
-test/engine-parity/oauth-clients.test.ts	0	561
-test/engine-parity/oauth-revocation.test.ts	0	159
-test/engine-parity/page-mutation-reads.test.ts	0	244
 test/engine-parity/page-visibility.test.ts	0	309
-test/engine-parity/repair-visibility-default.test.ts	0	163
+test/engine-parity/segmented-mirror-effects.test.ts	0	129
 test/engine-parity/session-state-cap.test.ts	0	153
 test/engine-parity/session-state.test.ts	0	230
 test/engine-parity/sync-import-provenance.test.ts	0	86
 test/engine-parity/writer-admin.test.ts	0	216
 test/helpers/owner-identity-members.ts	0	18
-test/oauth-revocation.test.ts	0	59
 test/owner-flip-typed-reads.test.ts	0	61
 test/page-visibility-create-reads.test.ts	0	94
 test/page-visibility-sql-pin.test.ts	0	115
@@ -1350,19 +1313,17 @@ test/persistence-administration.test.ts	0	2
 test/persistence-writer-admin-lock.test.ts	0	27
 test/rust-engine-owner-only-form-in.test.ts	0	26
 test/rust-engine-shell.test.ts	0	77
-test/rust-owner-read-policy.test.ts	0	63
-test/rust-private-reads-policy.test.ts	0	193
 test/rust-retirement-hop-policy.test.ts	0	57
 test/secret-store-backup.test.ts	0	5
 test/session-state-gc.test.ts	0	14
 test/sync-provenance-writers-8089.test.ts	0	6
 ```
 
-Hub units: src/core/engine-members/doctor.ts (3); src/core/engine-members/facts-statements.ts (29); src/core/engine-members/persistence.ts (25); src/core/engine.ts (7); src/core/pglite-engine.ts (64); src/core/postgres-engine.ts (64); src/core/rust-engine/member-access.ts (64); src/core/rust-engine/members/doctor.ts (3); src/core/rust-engine/members/facts.ts (29); src/core/rust-engine/members/pages.ts (7); src/core/rust-engine/members/persistence.ts (25); src/core/rust-engine/owner-ipc/typed-member-classes.ts (64); src/core/rust-engine/store-members/index.ts (8); test/engine-parity/coverage.ts (64); test/engine-surface-coverage.test.ts (64); test/helpers/postgres-engine-sql-cases.ts (74)
+Hub units: src/core/engine-members/doctor.ts (10); src/core/engine-members/facts-statements.ts (19); src/core/engine-members/jobs.ts (1); src/core/engine-members/persistence.ts (20); src/core/engine-members/read-statements.ts (4); src/core/engine.ts (22); src/core/pglite-engine.ts (75); src/core/postgres-engine.ts (75); src/core/rust-engine/member-access.ts (75); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/doctor.ts (8); src/core/rust-engine/members/facts.ts (20); src/core/rust-engine/members/jobs.ts (1); src/core/rust-engine/members/ledgers.ts (3); src/core/rust-engine/members/pages.ts (17); src/core/rust-engine/members/persistence.ts (20); src/core/rust-engine/members/records.ts (4); src/core/rust-engine/owner-ipc/typed-member-classes.ts (75); src/core/rust-engine/store-members/cli-reads-import.ts (2); src/core/rust-engine/store-members/cli-sources.ts (3); src/core/rust-engine/store-members/doctor-acc.ts (3); src/core/rust-engine/store-members/doctor-join.ts (5); src/core/rust-engine/store-members/doctor-persistence.ts (2); src/core/rust-engine/store-members/facts-repair.ts (2); src/core/rust-engine/store-members/guest-notes.ts (7); src/core/rust-engine/store-members/guest-sources.ts (2); src/core/rust-engine/store-members/index.ts (6); src/core/rust-engine/store-members/jobs-spend-log.ts (1); src/core/rust-engine/store-members/op-checkpoint.ts (1); src/core/rust-engine/store-members/owner-scans.ts (1); src/core/rust-engine/store-members/page-visibility.ts (2); src/core/rust-engine/store-members/repair-applies.ts (7); src/core/rust-engine/store-members/repair-bookkeeping.ts (1); src/core/rust-engine/store-members/repair-plan-scans.ts (1); src/core/rust-engine/store-members/secret-store.ts (15); src/core/rust-engine/store-members/sync-status-reads.ts (15); src/core/rust-engine/store-members/takes-reads.ts (2); src/core/rust-engine/store-members/telemetry.ts (4); src/core/rust-engine/store-members/trust-fence.ts (1); src/core/rust-engine/store-members/trust-tier-reads.ts (1); src/core/rust-engine/store-members/visibility-scans.ts (17); test/engine-parity/coverage.ts (74); test/engine-parity/harness.ts (1); test/engine-parity/takes.test.ts (2); test/engine-sql-caller-raw-sql-pins.test.ts (3); test/engine-surface-coverage.test.ts (74); test/helpers/postgres-engine-sql-cases.ts (92)
 
 ### 5.9: Rust engine chronicle ledgers, dream cycle and briefs
 
-Depends on: 5.6. Files 17, hub units 748, A1 2245, test lines 640.
+Depends on: 5.6. Files 15, hub units 178, A1 1859, test lines 125.
 
 ```
 src/commands/sources-lifecycle.ts	6	0
@@ -1380,15 +1341,13 @@ src/core/engine-sql/pinned-questions.ts	101	0
 src/core/engine-sql/sweep-reads.ts	111	0
 src/core/engine-sql/take-proposals.ts	253	0
 src/core/engine-sql/volunteer-events.ts	71	0
-src/core/rust-engine/store-members/jobs-wake.ts	90	0
-test/helpers/take-proposal-members.ts	0	27
 ```
 
-Hub units: src/core/engine-members/governance.ts (8); src/core/engine-members/ledgers.ts (19); src/core/engine-members/persistence.ts (19); src/core/engine-members/read-statements.ts (26); src/core/engine.ts (6); src/core/pglite-engine.ts (78); src/core/postgres-engine.ts (78); src/core/rust-engine/member-access.ts (78); src/core/rust-engine/members/facts.ts (8); src/core/rust-engine/members/jobs.ts (11); src/core/rust-engine/members/ledgers.ts (20); src/core/rust-engine/members/pages.ts (19); src/core/rust-engine/members/persistence.ts (19); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (78); test/engine-parity/collate-belief-cycle-walks.test.ts (1); test/engine-parity/collate-doctor-persistence.test.ts (13); test/engine-parity/collate-doctor.test.ts (1); test/engine-parity/coverage.ts (78); test/engine-parity/cycle-locks.test.ts (1); test/engine-sql-caller-raw-sql-pins.test.ts (11); test/engine-sql-dynamic-pins-b.test.ts (2); test/engine-surface-coverage.test.ts (78); test/helpers/postgres-engine-sql-cases.ts (95)
+Hub units: src/core/engine-members/jobs.ts (10); src/core/engine-members/read-statements.ts (6); src/core/pglite-engine.ts (16); src/core/postgres-engine.ts (16); src/core/rust-engine/member-access.ts (16); src/core/rust-engine/members/jobs.ts (10); src/core/rust-engine/members/pages.ts (6); src/core/rust-engine/owner-ipc/typed-member-classes.ts (16); src/core/rust-engine/store-members/brief-reads.ts (9); src/core/rust-engine/store-members/index.ts (1); src/core/rust-engine/store-members/jobs-wake.ts (11); test/engine-parity/coverage.ts (16); test/engine-sql-caller-raw-sql-pins.test.ts (11); test/engine-sql-dynamic-pins-b.test.ts (2); test/engine-surface-coverage.test.ts (16); test/helpers/postgres-engine-sql-cases.ts (16)
 
 ### 5.10: Rust engine chronicle ledgers, dream cycle and briefs
 
-Depends on: 5.8, 5.9. Files 114, hub units 656, A1 2976, test lines 4051.
+Depends on: 5.7, 5.9. Files 101, hub units 1760, A1 3803, test lines 2789.
 
 ```
 behavior-changes.d/chronicle_day_utc_lane6.md	0	0
@@ -1413,6 +1372,7 @@ src/core/cycle/bookkeeping-gc.ts	3	0
 src/core/cycle/calibration-profile.ts	28	0
 src/core/cycle/chronicle.ts	7	0
 src/core/cycle/dream-breaker.ts	8	0
+src/core/cycle/dream-taint.ts	3	0
 src/core/cycle/dream-write-deferral.ts	4	0
 src/core/cycle/filing-rules.ts	5	0
 src/core/cycle/pattern-claim-sources.ts	1	0
@@ -1421,14 +1381,15 @@ src/core/cycle/phantom-redirect-managed.ts	8	0
 src/core/cycle/phantom-redirect.ts	11	0
 src/core/cycle/phases/consolidate.ts	12	0
 src/core/cycle/source-window.ts	8	0
-src/core/cycle/synthesize-completion.ts	7	0
+src/core/cycle/synthesize-completion.ts	19	0
 src/core/cycle/synthesize-postprocess.ts	6	0
 src/core/cycle/synthesize-verify-epochs.ts	3	0
-src/core/cycle/synthesize.ts	6	0
+src/core/cycle/synthesize.ts	5	0
 src/core/cycle/unindexed-files.ts	1	0
 src/core/engine-sql/calibration-profiles.ts	51	0
 src/core/engine-sql/chronicle-ledger.ts	138	0
 src/core/engine-sql/cycle-reads.ts	53	0
+src/core/engine-sql/derivation-trust.ts	82	0
 src/core/engine-sql/files-ops.ts	262	0
 src/core/engine-sql/generation-atom-reads.ts	64	0
 src/core/engine-sql/generation-page-rows.ts	74	0
@@ -1454,46 +1415,33 @@ src/core/minions/spend-authorization.ts	15	0
 src/core/minions/sync-queue-wake.ts	4	0
 src/core/ops/chronicle.ts	1	0
 src/core/ops/loops.ts	41	0
-src/core/rust-engine/store-members/brief-reads.ts	74	0
-src/core/rust-engine/store-members/budget-ledger.ts	27	0
-src/core/rust-engine/store-members/chronicle-events.ts	86	0
-src/core/rust-engine/store-members/chronicle-ledger.ts	125	0
 src/core/rust-engine/store-members/chronicle-reads.ts	25	0
-src/core/rust-engine/store-members/cycle-reads.ts	19	0
-src/core/rust-engine/store-members/dream-config.ts	29	0
-src/core/rust-engine/store-members/dream-cycle.ts	150	0
-src/core/rust-engine/store-members/loop-mutes.ts	42	0
-src/core/rust-engine/store-members/open-loops.ts	21	0
 src/core/storage-manifest/door.ts	3	0
 src/core/trust/page-write.ts	15	0
+src/core/trust/taint.ts	28	0
 test/brief-loop-rank-tiebreak.test.ts	0	29
 test/calibration-profile.test.ts	0	38
 test/chronicle-executor-sql-pin.test.ts	0	78
 test/chronicle-reservations-prune.test.ts	0	51
 test/cli-dispatch-lifecycle.serial.test.ts	0	2
 test/cli-dream-engine-warn.test.ts	0	2
-test/cycle-phase-deadline.test.ts	0	14
+test/cycle-synthesize-reattach-batched-11044.test.ts	0	30
 test/cycle/regression-pr-wave-r1-r2-r4.test.ts	0	2
 test/dream-breaker.test.ts	0	1
 test/dream-cycle-sites-sql-pin.test.ts	0	317
 test/engine-open-lifecycle.test.ts	0	1
 test/engine-parity/brief-reads.test.ts	0	236
 test/engine-parity/budget-ledger-writes.test.ts	0	87
-test/engine-parity/caller-typed-reads.test.ts	0	517
-test/engine-parity/chronicle-backfill-done.test.ts	0	99
 test/engine-parity/chronicle-backfill.test.ts	0	75
 test/engine-parity/chronicle-coverage-gap.test.ts	0	63
-test/engine-parity/chronicle-decision.test.ts	0	325
-test/engine-parity/chronicle-executor.test.ts	0	111
-test/engine-parity/chronicle-publish-parity.test.ts	0	213
 test/engine-parity/chronicle-reservations.test.ts	0	59
-test/engine-parity/cycle-reads.test.ts	0	93
+test/engine-parity/chunk-page-segmented.test.ts	0	25
 test/engine-parity/cycle-source-window.test.ts	0	66
 test/engine-parity/dream-config-members.test.ts	0	128
 test/engine-parity/lifecycle.test.ts	0	15
+test/engine-parity/local-writer-rotate.test.ts	0	394
 test/engine-parity/loop-mutes.test.ts	0	217
-test/engine-parity/oauth-lifecycle.test.ts	0	125
-test/engine-parity/page-delete-slug-stores.test.ts	0	83
+test/engine-parity/page-id-draws.test.ts	0	86
 test/enrich-background-consent.test.ts	0	5
 test/helpers/legacy-coalesce-matrix.ts	0	4
 test/helpers/synthetic-generation.ts	0	23
@@ -1503,71 +1451,70 @@ test/loops-source-read-failure-8452.test.ts	0	1
 test/mcp-client-lifecycle.test.ts	0	1
 test/ops-loops.test.ts	0	43
 test/pathological/a24-phantom-redirect-cursor.test.ts	0	3
-test/pathological/d9-dream-summary-overwrite.test.ts	0	6
-test/postgres-write-read-only-retry.test.ts	0	197
 ```
 
-Hub units: src/core/engine-members/cycle-reads.ts (4); src/core/engine-members/decide.ts (2); src/core/engine-members/jobs.ts (28); src/core/engine-members/ledgers.ts (2); src/core/engine-members/persistence.ts (4); src/core/engine.ts (28); src/core/pglite-engine.ts (64); src/core/postgres-engine.ts (64); src/core/rust-engine/member-access.ts (64); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/jobs.ts (28); src/core/rust-engine/members/ledgers.ts (5); src/core/rust-engine/members/pages.ts (1); src/core/rust-engine/members/persistence.ts (4); src/core/rust-engine/members/records.ts (25); src/core/rust-engine/owner-ipc/typed-member-classes.ts (68); src/core/rust-engine/store-members/index.ts (9); test/engine-parity/collate-belief-cycle-walks.test.ts (2); test/engine-parity/collate-command-listings.test.ts (1); test/engine-parity/collate-core-page-lists.test.ts (1); test/engine-parity/collate-store-listings.test.ts (35); test/engine-parity/coverage.ts (64); test/engine-parity/family-tail-sites.test.ts (8); test/engine-surface-coverage.test.ts (64); test/helpers/postgres-engine-sql-cases.ts (80)
+Hub units: src/core/engine-members/cycle-reads.ts (4); src/core/engine-members/decide.ts (1); src/core/engine-members/doctor.ts (3); src/core/engine-members/facts-statements.ts (23); src/core/engine-members/fence-projection.ts (1); src/core/engine-members/governance.ts (8); src/core/engine-members/jobs.ts (52); src/core/engine-members/ledgers.ts (7); src/core/engine-members/persistence.ts (23); src/core/engine-members/read-statements.ts (2); src/core/engine.ts (45); src/core/pglite-engine.ts (163); src/core/postgres-engine.ts (164); src/core/rust-engine/member-access.ts (163); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/cycle.ts (27); src/core/rust-engine/members/doctor.ts (3); src/core/rust-engine/members/facts.ts (34); src/core/rust-engine/members/jobs.ts (56); src/core/rust-engine/members/ledgers.ts (5); src/core/rust-engine/members/pages.ts (3); src/core/rust-engine/members/persistence.ts (23); src/core/rust-engine/members/records.ts (11); src/core/rust-engine/owner-ipc/typed-member-classes.ts (168); src/core/rust-engine/store-members/budget-ledger.ts (5); src/core/rust-engine/store-members/calibration-profiles.ts (1); src/core/rust-engine/store-members/chronicle-events.ts (15); src/core/rust-engine/store-members/chronicle-ledger.ts (15); src/core/rust-engine/store-members/cli-entities.ts (1); src/core/rust-engine/store-members/cycle-reads.ts (4); src/core/rust-engine/store-members/derivation-trust.ts (4); src/core/rust-engine/store-members/derived-generations.ts (4); src/core/rust-engine/store-members/doctor-acc.ts (2); src/core/rust-engine/store-members/dream-config.ts (2); src/core/rust-engine/store-members/dream-cycle.ts (25); src/core/rust-engine/store-members/dream-journal.ts (3); src/core/rust-engine/store-members/facts-cycle.ts (2); src/core/rust-engine/store-members/facts-phantom.ts (13); src/core/rust-engine/store-members/facts-trust-owner.ts (4); src/core/rust-engine/store-members/fence-census.ts (1); src/core/rust-engine/store-members/fence-projection.ts (1); src/core/rust-engine/store-members/files-ops.ts (6); src/core/rust-engine/store-members/index.ts (12); src/core/rust-engine/store-members/jobs-checks.ts (2); src/core/rust-engine/store-members/jobs-client-grants.ts (1); src/core/rust-engine/store-members/jobs-oauth-revocation.ts (3); src/core/rust-engine/store-members/jobs-queue.ts (53); src/core/rust-engine/store-members/jobs-spend.ts (2); src/core/rust-engine/store-members/jobs-subagent.ts (7); src/core/rust-engine/store-members/jobs.ts (27); src/core/rust-engine/store-members/label-door.ts (1); src/core/rust-engine/store-members/loop-mutes.ts (9); src/core/rust-engine/store-members/ontology.ts (2); src/core/rust-engine/store-members/open-loops.ts (5); src/core/rust-engine/store-members/telemetry.ts (2); src/core/rust-engine/store-members/trust-proposals.ts (2); src/core/rust-engine/store-members/versions.ts (1); test/engine-parity/coverage.ts (163); test/engine-parity/family-tail-sites.test.ts (8); test/engine-surface-coverage.test.ts (163); test/helpers/postgres-engine-sql-cases.ts (197)
 
 ### 6.1: Rust engine links, mentions, backlinks and timeline reads
 
-Depends on: 5.7, 5.9. Files 47, hub units 141, A1 1461, test lines 3770.
+Depends on: 5.10. Files 48, hub units 1145, A1 1986, test lines 2408.
 
 ```
 changelog.d/rust-lane-graph-path-order.md	0	0
 changelog.d/rust-lane-relink.md	0	0
 changelog.d/vorflux-l11-ra1-r2-entities.md	0	0
+src/commands/doctor/checks/entity-duplicates.ts	9	0
 src/commands/edges-backfill.ts	5	0
 src/commands/graph-query.ts	6	0
 src/core/by-mention.ts	5	0
 src/core/engine-sql/link-slug-reads.ts	43	0
 src/core/engine-sql/links.ts	40	0
 src/core/engine-sql/manual-links.ts	129	0
-src/core/engine-sql/mention-reads.ts	119	0
+src/core/engine-sql/search-vector.ts	24	0
+src/core/enrichment-service.ts	3	0
+src/core/entities/resolve.ts	46	0
 src/core/link-reconciliation.ts	27	0
 src/core/link-relationships.ts	26	0
 src/core/link-single-value.ts	2	0
 src/core/link-temporal-apply.ts	18	0
 src/core/links-fence-projection.ts	13	0
+src/core/mentions/coverage.ts	36	0
+src/core/mentions/pass.ts	85	0
+src/core/ops/graph-rank.ts	13	0
 src/core/page-body/segment-links.ts	19	0
-src/core/rust-engine/store-members/cli-entities.ts	225	0
-src/core/rust-engine/store-members/code-edges.ts	9	0
-src/core/rust-engine/store-members/code-traversal-cache.ts	113	0
-src/core/rust-engine/store-members/entity-identities.ts	119	0
 src/core/rust-engine/store-members/graph.ts	32	0
-src/core/rust-engine/store-members/link-queries.ts	342	0
 src/core/rust-engine/store-members/link-refresh.ts	41	0
 src/core/rust-engine/store-members/link-temporal-dates.ts	15	0
-src/core/rust-engine/store-members/wanted-links.ts	28	0
+src/core/rust-engine/store-members/manual-links.ts	50	0
+src/core/verbs/entity-card.ts	45	0
+src/core/verbs/entity-variants.ts	80	0
 test/auto-link-targeted-probe-2544.test.ts	0	3
 test/e2e/amends-link-postgres.test.ts	0	2
 test/e2e/link-temporal-apply-order-postgres.test.ts	0	73
 test/edges-backfill-max-chunks.test.ts	0	1
-test/engine-parity/attested-actor-link.test.ts	0	81
 test/engine-parity/entity-basename.test.ts	0	110
 test/engine-parity/entity-fuzzy.test.ts	0	119
-test/engine-parity/entity-identities.test.ts	0	393
-test/engine-parity/entity-reads.test.ts	0	388
-test/engine-parity/link-read-options.test.ts	0	502
-test/engine-parity/link-reads.test.ts	0	622
-test/engine-parity/link-temporal.test.ts	0	723
 test/engine-parity/migrate-engine-source.test.ts	0	187
+test/engine-parity/resolve-reads.test.ts	0	243
+test/engine-parity/restriction-flag-reads.test.ts	0	118
 test/engine-parity/valid-time-member-reads.test.ts	0	130
-test/engine-parity/wedged-reservation.test.ts	0	100
 test/entity-basename-sql.test.ts	0	34
 test/entity-fuzzy-candidates-sql.test.ts	0	43
 test/extraction-lag-statement-budget-10994.test.ts	0	7
+test/helpers/entity-lookup-fault.ts	0	27
+test/helpers/entity-names-parity.ts	0	10
+test/helpers/entity-records-scenarios.ts	0	8
+test/helpers/mention-count-gap.ts	0	233
 test/link-temporal-members.test.ts	0	99
-test/rank-entities.test.ts	0	19
 test/rust-store-entity-feature-coverage.test.ts	0	37
 test/search-entity-resolve-concurrency.test.ts	0	1
 ```
 
-Hub units: src/core/engine-members/mentions.ts (11); src/core/engine-members/persistence.ts (1); src/core/engine.ts (2); src/core/pglite-engine.ts (14); src/core/postgres-engine.ts (14); src/core/rust-engine/member-access.ts (14); src/core/rust-engine/members/pages.ts (14); src/core/rust-engine/owner-ipc/typed-member-classes.ts (13); src/core/rust-engine/store-members/index.ts (2); test/engine-parity/coverage.ts (14); test/engine-parity/trust-tier-reads.test.ts (1); test/engine-surface-coverage.test.ts (14); test/helpers/postgres-engine-sql-cases.ts (27)
+Hub units: src/core/engine-members/doctor.ts (2); src/core/engine-members/facts-statements.ts (1); src/core/engine-members/governance.ts (1); src/core/engine-members/ledgers.ts (2); src/core/engine-members/mentions.ts (29); src/core/engine-members/persistence.ts (1); src/core/engine-members/read-statements.ts (28); src/core/engine.ts (38); src/core/pglite-engine.ts (102); src/core/postgres-engine.ts (102); src/core/rust-engine/member-access.ts (102); src/core/rust-engine/members.ts (2); src/core/rust-engine/members/content.ts (39); src/core/rust-engine/members/doctor.ts (2); src/core/rust-engine/members/facts.ts (2); src/core/rust-engine/members/pages.ts (61); src/core/rust-engine/owner-ipc/typed-member-classes.ts (101); src/core/rust-engine/store-members/cli-entities.ts (26); src/core/rust-engine/store-members/cli-reads-import.ts (3); src/core/rust-engine/store-members/doctor-pages.ts (3); src/core/rust-engine/store-members/entity-identities.ts (5); src/core/rust-engine/store-members/facts-cycle.ts (1); src/core/rust-engine/store-members/index.ts (3); src/core/rust-engine/store-members/link-queries.ts (37); src/core/rust-engine/store-members/link-temporal.ts (27); src/core/rust-engine/store-members/mention-pass.ts (29); src/core/rust-engine/store-members/sweep-reads.ts (2); test/engine-parity/collate-engine-sql.test.ts (5); test/engine-parity/collate-ties.test.ts (1); test/engine-parity/coverage.ts (102); test/engine-parity/links.test.ts (37); test/engine-surface-coverage.test.ts (102); test/helpers/postgres-engine-sql-cases.ts (147)
 
 ### 6.2: Rust engine links, mentions, backlinks and timeline reads
 
-Depends on: 5.10, 6.1. Files 41, hub units 580, A1 597, test lines 6473.
+Depends on: 5.8, 6.1. Files 34, hub units 602, A1 295, test lines 5726.
 
 ```
 changelog.d/vorflux-l11-entity-variants-recut.md	0	0
@@ -1580,10 +1527,6 @@ src/core/mentions/referrers.ts	31	0
 src/core/mentions/stale.ts	5	0
 src/core/ops/backlinks-paged.ts	11	0
 src/core/rust-engine/store-members/links.ts	47	0
-src/core/rust-engine/store-members/manual-links.ts	50	0
-src/core/rust-engine/store-members/mention-pass.ts	63	0
-src/core/rust-engine/store-members/remote-links.ts	126	0
-src/core/rust-engine/store-members/timeline-queries.ts	129	0
 src/core/rust-engine/store-members/timeline.ts	25	0
 src/core/search/entity-anchor.ts	18	0
 src/core/search/graph-signals.ts	3	0
@@ -1594,12 +1537,9 @@ test/e2e/mentions-coverage-count-gap.test.ts	0	80
 test/e2e/wanted-links-postgres.test.ts	0	2
 test/engine-parity/entity-anchor-reads.test.ts	0	91
 test/engine-parity/entity-card-option-reads.test.ts	0	404
-test/engine-parity/entity-card-references.test.ts	0	126
 test/engine-parity/entity-card-timeline.test.ts	0	104
 test/engine-parity/entity-names-siblings.test.ts	0	45
-test/engine-parity/entity-variants.test.ts	0	122
-test/engine-parity/mention-coverage-private.test.ts	0	200
-test/engine-parity/mention-pass.test.ts	0	217
+test/engine-parity/link-read-options.test.ts	0	502
 test/engine-parity/person-duplicates.test.ts	0	161
 test/engine-parity/referrer-reads.test.ts	0	219
 test/entity-card-capability-refusal.test.ts	0	92
@@ -1613,11 +1553,11 @@ test/rust-writer-policy-shapes.test.ts	0	31
 test/search/graph-signals.test.ts	0	14
 ```
 
-Hub units: src/core/postgres-engine.ts (1); src/core/rust-engine/member-access.ts (1); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/store-members/index.ts (3); test/engine-sql-caller-raw-sql-pins.test.ts (573)
+Hub units: src/core/engine-members/mentions.ts (8); src/core/engine.ts (1); src/core/pglite-engine.ts (9); src/core/postgres-engine.ts (10); src/core/rust-engine/member-access.ts (10); src/core/rust-engine/members.ts (3); src/core/rust-engine/members/content.ts (4); src/core/rust-engine/members/pages.ts (8); src/core/rust-engine/owner-ipc/typed-member-classes.ts (9); src/core/rust-engine/store-members/mention-pass.ts (9); test/engine-parity/collate-referrer-ties.test.ts (3); test/engine-parity/coverage.ts (9); test/engine-sql-caller-raw-sql-pins.test.ts (493); test/engine-surface-coverage.test.ts (9); test/helpers/postgres-engine-sql-cases.ts (17)
 
 ### 6.3: Rust engine job queue, telemetry, notifier and spend log
 
-Depends on: 6.2. Files 58, hub units 131, A1 1796, test lines 4579.
+Depends on: 6.2. Files 43, hub units 866, A1 1364, test lines 1661.
 
 ```
 behavior-changes.d/jobs_owner_writes_rust.md	0	0
@@ -1641,36 +1581,21 @@ src/core/minions/handlers/subagent-oneshot.ts	26	0
 src/core/minions/handlers/subagent.ts	14	0
 src/core/minions/handlers/sync-job-drain.ts	19	0
 src/core/minions/handlers/sync.ts	44	0
-src/core/rust-engine/store-members/effect-worker.ts	96	0
-src/core/rust-engine/store-members/jobs-access-tokens.ts	176	0
-src/core/rust-engine/store-members/jobs-checks.ts	62	0
-src/core/rust-engine/store-members/jobs-client-grants.ts	65	0
-src/core/rust-engine/store-members/jobs-health.ts	10	0
 src/core/rust-engine/store-members/jobs-insight.ts	12	0
-src/core/rust-engine/store-members/jobs-oauth-revocation.ts	40	0
-src/core/rust-engine/store-members/jobs-queue.ts	222	0
-src/core/rust-engine/store-members/jobs-spend-log.ts	41	0
-src/core/rust-engine/store-members/jobs-spend.ts	40	0
-src/core/rust-engine/store-members/jobs-status.ts	67	0
-src/core/rust-engine/store-members/jobs-subagent.ts	70	0
-src/core/rust-engine/store-members/jobs.ts	224	0
 test/chat-usage-pricing-overrides.test.ts	0	4
 test/chat-usage-typed-members.test.ts	0	78
 test/derivation-sweep-hooks.test.ts	0	69
 test/e2e/retrieval-round-trip-budget.test.ts	0	10
-test/engine-parity/backup-readiness-callers.test.ts	0	142
-test/engine-parity/doctor-facts-trust.test.ts	0	248
-test/engine-parity/dream-cycle-sites.test.ts	0	482
-test/engine-parity/jobs-health.test.ts	0	379
-test/engine-parity/jobs-insight.test.ts	0	194
-test/engine-parity/jobs-queue.test.ts	0	1183
-test/engine-parity/jobs-wake.test.ts	0	820
-test/engine-parity/jobs.test.ts	0	400
-test/engine-parity/notifier-resident.test.ts	0	169
+test/engine-parity/credential-grant-writes.test.ts	0	126
+test/engine-parity/oauth-http.test.ts	0	273
+test/engine-parity/oauth-lifecycle.test.ts	0	125
+test/engine-parity/oauth-revocation.test.ts	0	159
 test/engine-sql-jobs.test.ts	0	97
 test/get-job-stats-op.test.ts	0	3
 test/helpers/queue-engine-members.ts	0	88
+test/helpers/source-members-stub.ts	0	14
 test/minion-queue-renewlock-signal.test.ts	0	8
+test/oauth-revocation.test.ts	0	59
 test/queue-lock-retry.test.ts	0	10
 test/queue-probe-cancellation.test.ts	0	1
 test/rust-engine-spend-rollback.test.ts	0	91
@@ -1680,11 +1605,11 @@ test/submit-queue-state.test.ts	0	9
 test/volunteer-context.test.ts	0	15
 ```
 
-Hub units: src/core/engine-members/jobs.ts (14); src/core/pglite-engine.ts (14); src/core/postgres-engine.ts (14); src/core/rust-engine/member-access.ts (14); src/core/rust-engine/members/jobs.ts (14); src/core/rust-engine/owner-ipc/typed-member-classes.ts (14); src/core/rust-engine/store-members/index.ts (1); test/engine-parity/coverage.ts (14); test/engine-sql-caller-raw-sql-pins.test.ts (4); test/engine-surface-coverage.test.ts (14); test/helpers/postgres-engine-sql-cases.ts (14)
+Hub units: src/core/engine-members/embed-stale.ts (1); src/core/engine-members/jobs.ts (67); src/core/engine-members/ledgers.ts (5); src/core/engine-members/persistence.ts (1); src/core/engine.ts (7); src/core/pglite-engine.ts (81); src/core/postgres-engine.ts (81); src/core/rust-engine/member-access.ts (81); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/jobs.ts (77); src/core/rust-engine/members/pages.ts (1); src/core/rust-engine/members/persistence.ts (1); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (81); src/core/rust-engine/store-members/cli-sources.ts (1); src/core/rust-engine/store-members/effect-worker.ts (6); src/core/rust-engine/store-members/embed-stale-work.ts (1); src/core/rust-engine/store-members/index.ts (1); src/core/rust-engine/store-members/jobs-access-tokens.ts (4); src/core/rust-engine/store-members/jobs-checks.ts (11); src/core/rust-engine/store-members/jobs-health.ts (2); src/core/rust-engine/store-members/jobs-queue.ts (13); src/core/rust-engine/store-members/jobs-spend-log.ts (8); src/core/rust-engine/store-members/jobs-spend.ts (6); src/core/rust-engine/store-members/jobs-status.ts (14); src/core/rust-engine/store-members/jobs-subagent.ts (11); src/core/rust-engine/store-members/jobs.ts (33); src/core/rust-engine/store-members/telemetry.ts (1); src/core/rust-engine/store-members/volunteer-events.ts (3); test/engine-parity/coverage.ts (81); test/engine-parity/cycle-locks.test.ts (1); test/engine-sql-caller-raw-sql-pins.test.ts (19); test/engine-surface-coverage.test.ts (81); test/helpers/postgres-engine-sql-cases.ts (83)
 
 ### 6.4: Rust engine job queue, telemetry, notifier and spend log
 
-Depends on: 6.3. Files 73, hub units 241, A1 1270, test lines 3799.
+Depends on: 6.3. Files 71, hub units 287, A1 650, test lines 6099.
 
 ```
 changelog.d/rust-engine-notifier.md	0	0
@@ -1692,7 +1617,6 @@ docs/architecture/key-files/commit-notifier.md	0	0
 src/commands/jobs-watch.ts	7	0
 src/commands/jobs/stats.ts	7	0
 src/commands/sweep.ts	1	0
-src/core/engine-sql/notifier.ts	339	0
 src/core/engine-sql/salience.ts	3	0
 src/core/engine-sql/soak-counters.ts	18	0
 src/core/minions/admission.ts	1	0
@@ -1720,31 +1644,30 @@ src/core/notifier/status.ts	4	0
 src/core/notifier/store.ts	38	0
 src/core/ops/jobs.ts	2	0
 src/core/persistence/soak-counters.ts	19	0
-src/core/rust-engine/store-members/notifier.ts	138	0
 src/core/rust-engine/store-members/page-embedding-budget.ts	60	0
-src/core/rust-engine/store-members/page-spend.ts	21	0
 src/core/rust-engine/store-members/salience.ts	17	0
-src/core/rust-engine/store-members/sweep-reads.ts	28	0
-src/core/rust-engine/store-members/telemetry.ts	117	0
-src/core/rust-engine/store-members/volunteer-events.ts	24	0
 src/core/search/telemetry.ts	6	0
 src/core/spend-log.ts	7	0
 src/core/sweep.ts	7	0
 src/core/synopsis-sweep.ts	9	0
 test/db-probe-configuration.test.ts	0	5
-test/e2e/pooler-inherited-read-only-7183.test.ts	0	7
+test/engine-parity/attested-actor-link.test.ts	0	81
+test/engine-parity/delegated-grant.test.ts	0	117
+test/engine-parity/dream-cycle-sites.test.ts	0	482
+test/engine-parity/entity-card-references.test.ts	0	126
+test/engine-parity/jobs-insight.test.ts	0	194
 test/engine-parity/jobs-spend.test.ts	0	272
 test/engine-parity/jobs-subagent.test.ts	0	577
+test/engine-parity/jobs-wake.test.ts	0	820
 test/engine-parity/jobs-worker-liveness.test.ts	0	332
+test/engine-parity/jobs.test.ts	0	400
+test/engine-parity/link-reads.test.ts	0	622
 test/engine-parity/notifier-freshness.test.ts	0	166
 test/engine-parity/notifier.test.ts	0	157
 test/engine-parity/page-embedding-budget.test.ts	0	296
-test/engine-parity/soak-counter-writes.test.ts	0	91
+test/engine-parity/read-shared-revision.test.ts	0	87
 test/engine-parity/spend-log.test.ts	0	387
-test/engine-parity/sweep-reads.test.ts	0	202
-test/engine-parity/sync-requests.test.ts	0	121
-test/engine-parity/telemetry.test.ts	0	506
-test/engine-parity/wanted-markers.test.ts	0	207
+test/engine-parity/unrestricted-caller-reads.test.ts	0	123
 test/helpers/managed-connector-job-contract.ts	0	6
 test/minions-legacy-coalesce.test.ts	0	3
 test/minions-submission-authority.test.ts	0	26
@@ -1762,11 +1685,11 @@ test/worker-promote-reconnect.test.ts	0	3
 test/worker-vanished-socket-9540.test.ts	0	3
 ```
 
-Hub units: src/core/engine-members/persistence.ts (1); src/core/engine.ts (20); src/core/pglite-engine.ts (21); src/core/postgres-engine.ts (21); src/core/rust-engine/member-access.ts (21); src/core/rust-engine/members/pages.ts (1); src/core/rust-engine/members/persistence.ts (20); src/core/rust-engine/owner-ipc/typed-member-classes.ts (21); src/core/rust-engine/store-members/index.ts (6); test/engine-parity/collate-engine-sql.test.ts (1); test/engine-parity/coverage.ts (21); test/engine-sql-caller-raw-sql-pins.test.ts (25); test/engine-surface-coverage.test.ts (21); test/helpers/postgres-engine-sql-cases.ts (41)
+Hub units: src/core/engine-members/doctor.ts (1); src/core/engine-members/ledgers.ts (2); src/core/engine-members/persistence.ts (1); src/core/engine.ts (17); src/core/pglite-engine.ts (21); src/core/postgres-engine.ts (21); src/core/rust-engine/member-access.ts (21); src/core/rust-engine/members.ts (2); src/core/rust-engine/members/doctor.ts (1); src/core/rust-engine/members/pages.ts (4); src/core/rust-engine/members/persistence.ts (16); src/core/rust-engine/members/records.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (21); src/core/rust-engine/store-members/cli-sources.ts (2); src/core/rust-engine/store-members/doctor-checkpoints.ts (1); src/core/rust-engine/store-members/index.ts (1); src/core/rust-engine/store-members/notifier.ts (18); src/core/rust-engine/store-members/op-checkpoint.ts (1); src/core/rust-engine/store-members/sweep-reads.ts (2); test/engine-parity/access-policy.test.ts (22); test/engine-parity/code-eval-salience.test.ts (4); test/engine-parity/coverage.ts (21); test/engine-sql-caller-raw-sql-pins.test.ts (24); test/engine-surface-coverage.test.ts (21); test/helpers/postgres-engine-sql-cases.ts (40)
 
 ### 6.5: Rust engine persistence: claims, effects, checkpoints and their callers
 
-Depends on: 6.4. Files 69, hub units 296, A1 1190, test lines 4954.
+Depends on: 6.3. Files 52, hub units 118, A1 817, test lines 2474.
 
 ```
 src/commands/doctor/checks/topology-recovery-stopped.ts	52	0
@@ -1778,29 +1701,14 @@ src/core/engine-sql/generation-repair.ts	148	0
 src/core/engine-sql/head-blocker.ts	95	0
 src/core/engine-sql/sync-pass-pages.ts	70	0
 src/core/engine-sql/twin-merge-moves.ts	95	0
-src/core/rust-engine/store-members/checkpoint-validation.ts	40	0
-src/core/rust-engine/store-members/effect-scans.ts	63	0
-src/core/rust-engine/store-members/git-durability.ts	41	0
-src/core/rust-engine/store-members/op-checkpoint.ts	112	0
-src/core/rust-engine/store-members/persistence-identity.ts	4	0
-src/core/rust-engine/store-members/persistence-upkeep.ts	43	0
 test/access-handover-count-refusals.test.ts	0	94
 test/backup-rust-older-format.test.ts	0	74
 test/config-request-snapshot.test.ts	0	2
 test/e2e/persistence-claim-committed-probe-7649-postgres.test.ts	0	15
-test/engine-parity/checkpoint-validation.test.ts	0	275
-test/engine-parity/effect-scans.test.ts	0	121
 test/engine-parity/git-durability-credential.test.ts	0	80
-test/engine-parity/handover-reads.test.ts	0	91
-test/engine-parity/jobs-checks.test.ts	0	531
-test/engine-parity/jobs-status.test.ts	0	514
 test/engine-parity/managed-restore-federation.test.ts	0	128
 test/engine-parity/op-checkpoint.test.ts	0	76
 test/engine-parity/page-snapshot-alias.test.ts	0	68
-test/engine-parity/persistence-binding-reads.test.ts	0	137
-test/engine-parity/persistence-declaration.test.ts	0	345
-test/engine-parity/segment-sweep-managed.test.ts	0	120
-test/engine-parity/sync-restored-file-holds.test.ts	0	28
 test/get-status-snapshot-op.test.ts	0	8
 test/handover-reads-sql-pin.test.ts	0	50
 test/harness-recovery-errors.test.ts	0	4
@@ -1827,7 +1735,6 @@ test/persistence-publication-native.serial.test.ts	0	1
 test/persistence-reconcile.test.ts	0	7
 test/persistence-recovery-scan-payload-10083.test.ts	0	19
 test/persistence-refresh-writer-rust.test.ts	0	50
-test/persistence-status-reads-typed.test.ts	0	64
 test/persistence-sync-company.serial.test.ts	0	6
 test/persistence-sync-options.serial.test.ts	0	71
 test/persistence-transaction-refusals.test.ts	0	76
@@ -1836,15 +1743,14 @@ test/persistence-upkeep-sql-pin.test.ts	0	84
 test/persistence-withdrawal-retry.test.ts	0	5
 test/persistence-write-interrupted.test.ts	0	9
 test/put-page-persistence.test.ts	0	7
-test/rust-generation-fence-restore.test.ts	0	176
 test/shadow-process-bookkeeping-map.test.ts	0	72
 ```
 
-Hub units: src/core/engine-members/persistence.ts (27); src/core/engine.ts (3); src/core/pglite-engine.ts (30); src/core/postgres-engine.ts (30); src/core/rust-engine/member-access.ts (30); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/pages.ts (9); src/core/rust-engine/members/persistence.ts (19); src/core/rust-engine/owner-ipc/typed-member-classes.ts (30); src/core/rust-engine/store-members/index.ts (4); test/engine-parity/coverage.ts (30); test/engine-sql-caller-raw-sql-pins.test.ts (4); test/engine-surface-coverage.test.ts (30); test/helpers/postgres-engine-sql-cases.ts (48)
+Hub units: src/core/engine-members/persistence.ts (7); src/core/engine.ts (3); src/core/pglite-engine.ts (10); src/core/postgres-engine.ts (10); src/core/rust-engine/member-access.ts (10); src/core/rust-engine/members/pages.ts (5); src/core/rust-engine/members/persistence.ts (5); src/core/rust-engine/owner-ipc/typed-member-classes.ts (10); src/core/rust-engine/store-members/effect-scans.ts (11); src/core/rust-engine/store-members/op-checkpoint.ts (12); test/engine-parity/coverage.ts (10); test/engine-sql-caller-raw-sql-pins.test.ts (4); test/engine-surface-coverage.test.ts (10); test/helpers/postgres-engine-sql-cases.ts (11)
 
 ### 6.6: Rust engine persistence: claims, effects, checkpoints and their callers
 
-Depends on: 6.5. Files 24, hub units 0, A1 122, test lines 161.
+Depends on: 6.5. Files 23, hub units 33, A1 146, test lines 22.
 
 ```
 .github/workflows/persistence-validation.yml	0	0
@@ -1870,12 +1776,13 @@ src/core/backup/snapshot.ts	1	0
 src/core/generations/fence-restore.ts	4	0
 src/core/minions/handlers/subagent-persistence.ts	42	0
 test/backup-cli.serial.test.ts	0	10
-test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts	0	151
 ```
+
+Hub units: src/core/engine-members/persistence.ts (3); src/core/pglite-engine.ts (3); src/core/postgres-engine.ts (3); src/core/rust-engine/member-access.ts (3); src/core/rust-engine/members/persistence.ts (3); src/core/rust-engine/owner-ipc/typed-member-classes.ts (3); src/core/rust-engine/store-members/derived-generations.ts (3); test/engine-parity/coverage.ts (3); test/engine-surface-coverage.test.ts (3); test/helpers/postgres-engine-sql-cases.ts (6)
 
 ### 6.7: Rust engine persistence: claims, effects, checkpoints and their callers
 
-Depends on: 6.5. Files 232, hub units 543, A1 2976, test lines 6560.
+Depends on: 6.4, 6.5. Files 228, hub units 1464, A1 4351, test lines 6073.
 
 ```
 changelog.d/checkpoint-validation-typed-members.md	0	0
@@ -1893,8 +1800,6 @@ src/core/engine-sql/graduation-drain.ts	74	0
 src/core/engine-sql/managed-sync-orphans.ts	257	0
 src/core/engine-sql/repair-bookkeeping.ts	157	0
 src/core/engine-sql/repair-page-reads.ts	167	0
-src/core/engine-sql/sync-dispatch.ts	32	0
-src/core/engine-sql/sync-run-reads.ts	44	0
 src/core/engine-sql/trust-write-gate.ts	101	0
 src/core/fence-repair/import-step.ts	8	0
 src/core/persistence/activation.ts	17	0
@@ -2055,28 +1960,25 @@ test/doctor-consumers-without-heartbeat-rust.test.ts	0	17
 test/doctor-topology-recovery-stopped.test.ts	0	82
 test/e2e/helpers.ts	0	6
 test/e2e/persistence-request-indexes-postgres.test.ts	0	62
+test/e2e/pooler-inherited-read-only-7183.test.ts	0	7
 test/e2e/sync-status-pglite.test.ts	0	2
 test/engine-parity/admin-counts.test.ts	0	153
 test/engine-parity/connector-sync-stamp.test.ts	0	101
 test/engine-parity/database-only-page-checks.test.ts	0	116
+test/engine-parity/effect-scans.test.ts	0	121
 test/engine-parity/git-holds.test.ts	0	275
-test/engine-parity/harness-consumer-stop.test.ts	0	80
 test/engine-parity/identity-auto-sweeps.test.ts	0	137
 test/engine-parity/identity-finder.test.ts	0	189
 test/engine-parity/journal-purge-terminal.test.ts	0	120
 test/engine-parity/journal-upkeep-steps.test.ts	0	218
-test/engine-parity/managed-claims-on-rust.test.ts	0	310
 test/engine-parity/managed-recovery-on-rust.test.ts	0	366
 test/engine-parity/managed-sync-pass-on-rust.test.ts	0	338
 test/engine-parity/mirror-read-only-flag.test.ts	0	42
 test/engine-parity/owner-recovery-scans.test.ts	0	164
-test/engine-parity/publication-retry-limit.test.ts	0	132
 test/engine-parity/sync-checkpoint-callers.test.ts	0	84
-test/engine-parity/sync-run.test.ts	0	105
 test/engine-parity/sync-stamp.test.ts	0	132
 test/engine-parity/takes-prepare.test.ts	0	155
 test/engine-parity/topology-named-stop.test.ts	0	124
-test/engine-parity/world-only-spelling-read.test.ts	0	169
 test/engine-parity/write-request-cancel.test.ts	0	125
 test/engine-parity/writer-registration.test.ts	0	79
 test/engine-parity/writer-status.test.ts	0	207
@@ -2091,6 +1993,7 @@ test/persistence-consumer-election.test.ts	0	8
 test/persistence-managed-sync.test.ts	0	8
 test/persistence-receipt-operations.test.ts	0	21
 test/persistence-receipt-true-up.test.ts	0	14
+test/persistence-status-reads-typed.test.ts	0	64
 test/persistence-sync-checkpoint-validation.test.ts	0	96
 test/persistence-sync-holds.test.ts	0	42
 test/persistence-topology-recovery-unmanaged.test.ts	0	78
@@ -2112,11 +2015,11 @@ test/typed-preparation-reads-sweep.test.ts	0	268
 test/worktree-refresh-unexpected-throw.test.ts	0	9
 ```
 
-Hub units: src/core/engine-members/governance.ts (7); src/core/engine-members/ledgers.ts (4); src/core/engine-members/read-statements.ts (6); src/core/engine.ts (32); src/core/pglite-engine.ts (49); src/core/postgres-engine.ts (49); src/core/rust-engine/member-access.ts (49); src/core/rust-engine/members/facts.ts (7); src/core/rust-engine/members/ledgers.ts (10); src/core/rust-engine/members/pages.ts (30); src/core/rust-engine/members/persistence.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (49); test/engine-parity/collate-persistence-a.test.ts (10); test/engine-parity/collate-persistence-b.test.ts (38); test/engine-parity/coverage.ts (49); test/engine-sql-caller-raw-sql-pins.test.ts (12); test/engine-sql-dynamic-pins-a.test.ts (5); test/engine-sql-dynamic-pins-b.test.ts (36); test/engine-surface-coverage.test.ts (49); test/helpers/postgres-engine-sql-cases.ts (49); test/ns-read-move-parity.test.ts (1)
+Hub units: src/core/engine-members/doctor.ts (15); src/core/engine-members/facts-statements.ts (16); src/core/engine-members/fence-projection.ts (1); src/core/engine-members/governance.ts (8); src/core/engine-members/ledgers.ts (3); src/core/engine-members/persistence.ts (17); src/core/engine-members/read-statements.ts (25); src/core/engine.ts (41); src/core/pglite-engine.ts (126); src/core/postgres-engine.ts (126); src/core/rust-engine/member-access.ts (125); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/content.ts (11); src/core/rust-engine/members/doctor.ts (9); src/core/rust-engine/members/facts.ts (26); src/core/rust-engine/members/ledgers.ts (26); src/core/rust-engine/members/pages.ts (37); src/core/rust-engine/members/persistence.ts (15); src/core/rust-engine/members/records.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (126); src/core/rust-engine/store-members/belief-ledger.ts (1); src/core/rust-engine/store-members/belief-purge.ts (3); src/core/rust-engine/store-members/cli-sources.ts (2); src/core/rust-engine/store-members/concept-rebuild.ts (9); src/core/rust-engine/store-members/doctor-checkpoints.ts (5); src/core/rust-engine/store-members/doctor-persistence.ts (6); src/core/rust-engine/store-members/doctor-terminal.ts (7); src/core/rust-engine/store-members/facts-backstop.ts (2); src/core/rust-engine/store-members/facts-cycle.ts (2); src/core/rust-engine/store-members/facts-purge.ts (9); src/core/rust-engine/store-members/facts-recall.ts (1); src/core/rust-engine/store-members/facts-remember.ts (4); src/core/rust-engine/store-members/facts-repair.ts (1); src/core/rust-engine/store-members/facts-write-path.ts (3); src/core/rust-engine/store-members/fence-projection.ts (1); src/core/rust-engine/store-members/graduation-catalog.ts (2); src/core/rust-engine/store-members/graduation-drain.ts (9); src/core/rust-engine/store-members/index.ts (12); src/core/rust-engine/store-members/managed-sync-orphans.ts (73); src/core/rust-engine/store-members/memory-mutation-reads.ts (4); src/core/rust-engine/store-members/page-purge-sweep.ts (1); src/core/rust-engine/store-members/page-purge.ts (5); src/core/rust-engine/store-members/repair-applies.ts (1); src/core/rust-engine/store-members/repair-bookkeeping.ts (8); src/core/rust-engine/store-members/repair-page-reads.ts (4); src/core/rust-engine/store-members/repair-page-scans.ts (3); src/core/rust-engine/store-members/repair-plan-scans.ts (3); src/core/rust-engine/store-members/source-movement.ts (2); src/core/rust-engine/store-members/sources.ts (3); src/core/rust-engine/store-members/sync-hold-store.ts (3); src/core/rust-engine/store-members/sync-run-reads.ts (2); src/core/rust-engine/store-members/sync-status-reads.ts (16); src/core/rust-engine/store-members/takes-reads.ts (5); src/core/rust-engine/store-members/trust-withdrawals.ts (1); src/core/rust-engine/store-members/trust-write-gate.ts (11); src/core/rust-engine/store-members/twin-merge.ts (6); src/core/rust-engine/store-members/versions.ts (4); src/core/rust-engine/store-members/withdrawal-commit.ts (4); test/engine-parity/collate-engine-sql.test.ts (1); test/engine-parity/coverage.ts (125); test/engine-parity/duplicate-import.test.ts (4); test/engine-parity/harness.ts (1); test/engine-parity/rust-arm.ts (1); test/engine-parity/takes.test.ts (2); test/engine-sql-caller-raw-sql-pins.test.ts (37); test/engine-sql-dynamic-pins-a.test.ts (5); test/engine-sql-dynamic-pins-b.test.ts (36); test/engine-surface-coverage.test.ts (125); test/helpers/postgres-engine-sql-cases.ts (132); test/ns-read-move-parity.test.ts (1)
 
 ### 6.8: Rust engine doctor checks
 
-Depends on: 6.7. Files 225, hub units 457, A1 3821, test lines 5263.
+Depends on: PR-8, 6.7. Files 200, hub units 1690, A1 3812, test lines 4309.
 
 ```
 behavior-changes.d/doctor_missing_store_rust.md	0	0
@@ -2129,7 +2032,6 @@ changelog.d/rust-engine-key-tag-registry.md	0	0
 changelog.d/vorflux-l11-stamp-connectors.md	0	0
 docs/architecture/key-files/doctor-alert.md	0	0
 docs/architecture/key-files/generations.md	0	0
-rust/crates/gbrain-store/src/facts/doctor.rs	59	0
 rust/crates/gbrain-store/tests/facts_doctor.rs	0	0
 src/commands/doctor/budget.ts	17	0
 src/commands/doctor/capacity-memo.ts	1	0
@@ -2191,7 +2093,7 @@ src/commands/doctor/checks/knowledge-health.ts	8	0
 src/commands/doctor/checks/landing-gaps.ts	1	0
 src/commands/doctor/checks/legacy-job-authority.ts	10	0
 src/commands/doctor/checks/legacy-token-grants.ts	1	0
-src/commands/doctor/checks/local-audits.ts	2	0
+src/commands/doctor/checks/local-audits.ts	1	0
 src/commands/doctor/checks/local-edit-adoptions.ts	5	0
 src/commands/doctor/checks/loop-facts.ts	2	0
 src/commands/doctor/checks/maintenance-drift.ts	6	0
@@ -2248,7 +2150,7 @@ src/commands/doctor/checks/wakeshift.ts	7	0
 src/commands/doctor/checks/writer-version.ts	1	0
 src/commands/doctor/last-known.ts	3	0
 src/commands/doctor/registry.ts	15	0
-src/commands/doctor/report-remote.ts	33	0
+src/commands/doctor/report-remote.ts	32	0
 src/commands/doctor/schema-pack-checks.ts	5	0
 src/commands/doctor/skill-checks.ts	8	0
 src/core/core-memory.ts	20	0
@@ -2258,32 +2160,18 @@ src/core/engine-sql/atom-backlog.ts	518	0
 src/core/engine-sql/doctor-acc-members.ts	2	0
 src/core/engine-sql/doctor-brain.ts	33	0
 src/core/engine-sql/doctor-derived.ts	206	0
-src/core/engine-sql/doctor-facts-trust.ts	10	0
+src/core/engine-sql/doctor-facts-trust.ts	11	0
 src/core/engine-sql/doctor-pages.ts	61	0
 src/core/engine-sql/doctor-sync.ts	8	0
 src/core/engine-sql/doctor-terminal.ts	49	0
 src/core/engine-sql/fact-relink-attempts.ts	54	0
-src/core/engine-sql/facts-conversation.ts	383	0
+src/core/engine-sql/facts-conversation.ts	417	0
 src/core/engine-sql/remediation-records.ts	58	0
 src/core/extract/rollup-writer.ts	10	0
 src/core/facts/conversation-memo.ts	24	0
 src/core/facts/embedding-identity.ts	10	0
 src/core/persistence/coordination-lock.ts	0	0
 src/core/repair/orphan-children.ts	10	0
-src/core/rust-engine/store-members/doctor-acc.ts	249	0
-src/core/rust-engine/store-members/doctor-brain.ts	39	0
-src/core/rust-engine/store-members/doctor-checkpoints.ts	58	0
-src/core/rust-engine/store-members/doctor-derived.ts	161	0
-src/core/rust-engine/store-members/doctor-facts-trust.ts	63	0
-src/core/rust-engine/store-members/doctor-join.ts	83	0
-src/core/rust-engine/store-members/doctor-pages.ts	95	0
-src/core/rust-engine/store-members/doctor-persistence.ts	170	0
-src/core/rust-engine/store-members/doctor-search.ts	62	0
-src/core/rust-engine/store-members/doctor-sources.ts	129	0
-src/core/rust-engine/store-members/doctor-sync.ts	18	0
-src/core/rust-engine/store-members/doctor-tallies.ts	31	0
-src/core/rust-engine/store-members/doctor-terminal.ts	48	0
-src/core/rust-engine/store-members/facts-doctor.ts	68	0
 test/doctor-acc-sql.test.ts	0	174
 test/doctor-alert-cli-w4.serial.test.ts	0	142
 test/doctor-bound-unknown-7145.test.ts	0	19
@@ -2305,7 +2193,6 @@ test/doctor-probe-error-not-ok-9924.test.ts	0	3
 test/doctor-reads-sql.test.ts	0	87
 test/doctor-routing-skill-pack-source.test.ts	0	11
 test/doctor-runtime-build-skew.test.ts	0	9
-test/doctor-schema-error-predicates.test.ts	0	21
 test/doctor-schema-pack-checks.test.ts	0	8
 test/doctor-source-config-shape.test.ts	0	2
 test/doctor-sources-sql.test.ts	0	118
@@ -2317,46 +2204,36 @@ test/doctor-sync-sql.test.ts	0	120
 test/doctor-terminal-sql.test.ts	0	35
 test/doctor-tier-6696.test.ts	0	14
 test/doctor-trust-release-unpreviewed-fields.test.ts	0	2
-test/doctor-typed-reads-deadline-pg.test.ts	0	75
-test/doctor-typed-reads-stall.test.ts	0	8
 test/doctor-unknown-reads-7145.test.ts	0	25
 test/doctor-volunteer-channels.test.ts	0	9
 test/doctor-wedged-queue.test.ts	0	3
 test/e2e/doctor-ops-tier-postgres.test.ts	0	8
 test/engine-parity/doctor-acc.test.ts	0	347
 test/engine-parity/doctor-brain.test.ts	0	120
+test/engine-parity/doctor-checkpoints.test.ts	0	142
 test/engine-parity/doctor-join-checks.test.ts	0	295
 test/engine-parity/doctor-pages.test.ts	0	410
-test/engine-parity/doctor-persistence.test.ts	0	387
-test/engine-parity/doctor-reads.test.ts	0	173
-test/engine-parity/doctor-sources.test.ts	0	111
 test/engine-parity/doctor-sync.test.ts	0	39
-test/engine-parity/purge-dry-run.test.ts	0	185
-test/engine-parity/put-page-missing-link.test.ts	0	84
-test/engine-parity/refusal-swallow-sites.test.ts	0	261
-test/engine-parity/remote-links.test.ts	0	278
-test/engine-parity/repair-page-reads.test.ts	0	119
-test/engine-parity/unowned-refusal-sites.test.ts	0	95
+test/engine-parity/managed-claims-on-rust.test.ts	0	310
+test/engine-parity/persistence-binding-reads.test.ts	0	137
 test/extract-explain.test.ts	0	11
 test/link-preparation-alias-race.test.ts	0	59
 test/link-preparation-shared-index.test.ts	0	3
 test/outside-content-fences-rust-counts.test.ts	0	41
 test/rust-engine-member-families-unique.test.ts	0	42
 test/rust-fence-generations.test.ts	0	178
-test/rust-guest-source-row.test.ts	0	10
 ```
 
-Hub units: src/core/engine-members/doctor.ts (14); src/core/engine-members/facts-statements.ts (34); src/core/pglite-engine.ts (48); src/core/postgres-engine.ts (48); src/core/rust-engine/member-access.ts (48); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/doctor.ts (12); src/core/rust-engine/members/facts.ts (34); src/core/rust-engine/members/ledgers.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (48); src/core/rust-engine/store-members/index.ts (14); test/collate-core-memory.test.ts (1); test/engine-parity/collate-core-page-lists.test.ts (3); test/engine-parity/collate-doctor-persistence.test.ts (3); test/engine-parity/collate-doctor.test.ts (2); test/engine-parity/coverage.ts (48); test/engine-sql-caller-raw-sql-pins.test.ts (2); test/engine-surface-coverage.test.ts (48); test/helpers/postgres-engine-sql-cases.ts (48)
+Hub units: src/core/engine-members/decide.ts (1); src/core/engine-members/doctor-tallies.ts (2); src/core/engine-members/doctor.ts (131); src/core/engine-members/facts-statements.ts (20); src/core/engine-members/read-statements.ts (6); src/core/engine.ts (3); src/core/pglite-engine.ts (163); src/core/postgres-engine.ts (163); src/core/rust-engine/member-access.ts (164); src/core/rust-engine/members/content.ts (32); src/core/rust-engine/members/doctor.ts (104); src/core/rust-engine/members/facts.ts (20); src/core/rust-engine/members/ledgers.ts (4); src/core/rust-engine/members/pages.ts (3); src/core/rust-engine/owner-ipc/typed-member-classes.ts (164); src/core/rust-engine/store-members/calibration-profiles.ts (1); src/core/rust-engine/store-members/doctor-acc.ts (31); src/core/rust-engine/store-members/doctor-brain.ts (9); src/core/rust-engine/store-members/doctor-checkpoints.ts (7); src/core/rust-engine/store-members/doctor-derived.ts (35); src/core/rust-engine/store-members/doctor-facts-trust.ts (5); src/core/rust-engine/store-members/doctor-join.ts (2); src/core/rust-engine/store-members/doctor-pages.ts (18); src/core/rust-engine/store-members/doctor-persistence.ts (28); src/core/rust-engine/store-members/doctor-search.ts (10); src/core/rust-engine/store-members/doctor-sources.ts (6); src/core/rust-engine/store-members/doctor-sync.ts (4); src/core/rust-engine/store-members/doctor-tallies.ts (5); src/core/rust-engine/store-members/embedding-catalog.ts (4); src/core/rust-engine/store-members/extract-bookkeeping.ts (8); src/core/rust-engine/store-members/fact-relink-attempts.ts (4); src/core/rust-engine/store-members/facts-conversation.ts (4); src/core/rust-engine/store-members/facts-doctor.ts (13); src/core/rust-engine/store-members/facts-trust-reads.ts (5); src/core/rust-engine/store-members/facts-write-path.ts (1); src/core/rust-engine/store-members/index.ts (6); src/core/rust-engine/store-members/repair-page-reads.ts (3); src/core/rust-engine/store-members/takes-reads.ts (2); test/collate-core-memory.test.ts (1); test/doctor.test.ts (1); test/engine-parity/code-eval-salience.test.ts (1); test/engine-parity/coverage.ts (163); test/engine-parity/stats.test.ts (1); test/engine-sql-caller-raw-sql-pins.test.ts (4); test/engine-surface-coverage.test.ts (163); test/helpers/postgres-engine-sql-cases.ts (165)
 
 ### 7.1: Rust engine facts, fences and fact embeddings
 
-Depends on: 6.8. Files 75, hub units 11, A1 969, test lines 11797.
+Depends on: 6.8. Files 41, hub units 887, A1 921, test lines 3655.
 
 ```
 changelog.d/lineage-fact-reads-rust.md	0	0
 changelog.d/rust-lane-quote-tier-reads.md	0	0
 docs/architecture/key-files/graph-and-facts.md	0	0
-rust/crates/gbrain-store/src/facts.rs	1	0
 rust/crates/gbrain-store/tests/facts_quote.rs	0	0
 src/commands/extract-conversation-facts.ts	6	0
 src/core/apple-contacts/person-facts.ts	3	0
@@ -2365,25 +2242,11 @@ src/core/eligibility/fence-overlay.ts	0	0
 src/core/embed-facts.ts	30	0
 src/core/facts/reconcile-watermark.ts	10	0
 src/core/generations/adapters/extracted-facts.ts	5	0
-src/core/rust-engine/store-members/fact-codec.ts	12	0
-src/core/rust-engine/store-members/fact-pool.ts	32	0
-src/core/rust-engine/store-members/fact-relink-attempts.ts	36	0
-src/core/rust-engine/store-members/fact-relink-writes.ts	43	0
-src/core/rust-engine/store-members/facts-backstop.ts	15	0
-src/core/rust-engine/store-members/facts-conversation.ts	131	0
-src/core/rust-engine/store-members/facts-cycle-fence.ts	50	0
-src/core/rust-engine/store-members/facts-cycle.ts	90	0
-src/core/rust-engine/store-members/facts-held.ts	75	0
-src/core/rust-engine/store-members/facts-phantom.ts	63	0
 src/core/rust-engine/store-members/facts-quoted.ts	23	0
-src/core/rust-engine/store-members/facts-recall.ts	149	0
-src/core/rust-engine/store-members/facts-rest.ts	55	0
-src/core/rust-engine/store-members/facts.ts	103	0
 test/conversation-facts-keyset-6500.test.ts	0	1
 test/conversation-facts-managed.test.ts	0	6
 test/engine-parity/access-member-reads.test.ts	0	161
 test/engine-parity/access-sort-order.test.ts	0	173
-test/engine-parity/captured-record-fact-reads.test.ts	0	510
 test/engine-parity/fact-future-order.test.ts	0	47
 test/engine-parity/fact-insert-guard.test.ts	0	123
 test/engine-parity/fact-page-delete.test.ts	0	78
@@ -2392,37 +2255,18 @@ test/engine-parity/fact-recall-pool-widening.test.ts	0	111
 test/engine-parity/fact-relink-attempts.test.ts	0	91
 test/engine-parity/fact-relink-writes.test.ts	0	195
 test/engine-parity/fact-trajectory-widening.test.ts	0	86
-test/engine-parity/fact-update-guard.test.ts	0	125
-test/engine-parity/facts-conversation-sites.test.ts	0	708
-test/engine-parity/facts-cycle-sites.test.ts	0	408
+test/engine-parity/facts-conversation-sites.test.ts	0	743
 test/engine-parity/facts-cycle.test.ts	0	345
-test/engine-parity/facts-purge.test.ts	0	952
-test/engine-parity/facts-quoted.test.ts	0	291
-test/engine-parity/facts-rest-sites.test.ts	0	1153
-test/engine-parity/facts-unique-violation.test.ts	0	87
 test/engine-parity/facts.test.ts	0	151
-test/engine-parity/fence-row-trust.test.ts	0	160
-test/engine-parity/folder-rule-fact-reads.test.ts	0	175
-test/engine-parity/held-fact-folder-rule.test.ts	0	65
-test/engine-parity/held-fence-cells.test.ts	0	220
-test/engine-parity/hidden-refusals-2.test.ts	0	315
-test/engine-parity/lineage-fact-reads.test.ts	0	424
-test/engine-parity/owner-captured-record.test.ts	0	106
-test/engine-parity/owner-fact-reads.test.ts	0	215
 test/engine-parity/owner-lineage-plain-fact-forms.test.ts	0	95
-test/engine-parity/persistence.test.ts	0	1988
-test/engine-parity/privacy-hold-reply.test.ts	0	80
 test/engine-parity/sync-status-reads.test.ts	0	392
-test/engine-sql-fact-cache-watermark.test.ts	0	126
 test/engine-sql-fact-relink-attempts.test.ts	0	90
 test/engine-sql-fact-relink-writes.test.ts	0	58
 test/extract-facts-fence-failure-health-8758.test.ts	0	4
 test/fact-fence-adoption-exits.test.ts	0	1
 test/facts-block-history-gbra574.test.ts	0	1
 test/facts-conversation-sites-sql-pin.test.ts	0	211
-test/facts-cycle-sites-sql-pin.test.ts	0	329
 test/facts-meta-cache.test.ts	0	15
-test/facts-rest-sites-sql-pin.test.ts	0	764
 test/fence-hold-surfaces.test.ts	0	17
 test/pathological/g6-fence-only-writers.test.ts	0	1
 test/persistence-mode-reader-guard.test.ts	0	1
@@ -2430,11 +2274,11 @@ test/sync-fence-trend-sequence-order.test.ts	0	49
 test/sync-fenced-slices-gbra133.test.ts	0	7
 ```
 
-Hub units: src/core/rust-engine/store-members/index.ts (11)
+Hub units: src/core/engine-members/facts-statements.ts (86); src/core/pglite-engine.ts (86); src/core/postgres-engine.ts (86); src/core/rust-engine/member-access.ts (86); src/core/rust-engine/members/facts.ts (86); src/core/rust-engine/owner-ipc/typed-member-classes.ts (86); src/core/rust-engine/store-members/embedding-catalog.ts (4); src/core/rust-engine/store-members/fact-relink-attempts.ts (1); src/core/rust-engine/store-members/fact-relink-writes.ts (5); src/core/rust-engine/store-members/facts-conversation.ts (28); src/core/rust-engine/store-members/facts-cycle-fence.ts (11); src/core/rust-engine/store-members/facts-cycle.ts (8); src/core/rust-engine/store-members/facts-held.ts (20); src/core/rust-engine/store-members/facts-phantom.ts (2); src/core/rust-engine/store-members/facts-purge.ts (4); src/core/rust-engine/store-members/facts-recall.ts (4); src/core/rust-engine/store-members/facts-rest.ts (9); src/core/rust-engine/store-members/facts-write-path.ts (1); src/core/rust-engine/store-members/index.ts (5); test/engine-parity/collate-engine-sql.test.ts (2); test/engine-parity/coverage.ts (86); test/engine-sql-caller-raw-sql-pins.test.ts (4); test/engine-surface-coverage.test.ts (86); test/helpers/postgres-engine-sql-cases.ts (90); test/rust-owner-ipc-confirming-reads.test.ts (1)
 
 ### 7.2: Rust engine facts, fences and fact embeddings
 
-Depends on: 7.1. Files 84, hub units 208, A1 1501, test lines 3467.
+Depends on: 7.1. Files 76, hub units 575, A1 1275, test lines 3183.
 
 ```
 changelog.d/rust-engine-page-fence-writes.md	0	0
@@ -2455,7 +2299,7 @@ src/core/facts/claim-conflicts.ts	3	0
 src/core/facts/contested-claims.ts	5	0
 src/core/facts/conversation-entity-hints.ts	3	0
 src/core/facts/conversation-incremental.ts	1	0
-src/core/facts/conversation-relink-carry.ts	5	0
+src/core/facts/conversation-relink-carry.ts	8	0
 src/core/facts/conversation-relink.ts	21	0
 src/core/facts/dead-absorb-retry.ts	4	0
 src/core/facts/drain.ts	4	0
@@ -2485,49 +2329,41 @@ src/core/facts/writeback-settings.ts	5	0
 src/core/generations/fence-evidence.ts	5	0
 src/core/generations/fence.ts	16	0
 src/core/ops/facts.ts	6	0
-src/core/rust-engine/store-members/facts-trust-reads.ts	38	0
-src/core/rust-engine/store-members/facts-trust.ts	133	0
-src/core/rust-engine/store-members/facts-write-path.ts	95	0
-src/core/rust-engine/store-members/fence-census.ts	72	0
-src/core/rust-engine/store-members/fence-holds.ts	51	0
-src/core/rust-engine/store-members/fence-projection.ts	96	0
-src/core/rust-engine/store-members/lost-fence-reads.ts	61	0
-src/core/rust-engine/store-members/trust-fence.ts	130	0
-src/core/search/entity-facts.ts	10	0
+src/core/rust-engine/store-members/facts-forget.ts	30	0
 src/core/search/evidence-date.ts	26	0
 src/core/search/facts-arm.ts	45	0
-src/core/search/saved-facts-match.ts	17	0
 src/core/trust/fence-append.ts	4	0
 test/claim-conflicts.test.ts	0	5
-test/engine-parity/access-grants.test.ts	0	247
+test/doctor-typed-reads-stall.test.ts	0	8
 test/engine-parity/derivation-inputs.test.ts	0	128
 test/engine-parity/doctor-fence-census.test.ts	0	181
 test/engine-parity/fact-provenance.test.ts	0	78
 test/engine-parity/facts-arm-query-strict.test.ts	0	120
+test/engine-parity/facts-cycle-sites.test.ts	0	408
 test/engine-parity/facts-doctor.test.ts	0	413
-test/engine-parity/facts-trust-owner.test.ts	0	282
-test/engine-parity/facts-trust.test.ts	0	455
 test/engine-parity/page-fence-writes.test.ts	0	237
 test/engine-parity/trust-fence.test.ts	0	350
+test/engine-sql-fact-cache-watermark.test.ts	0	126
 test/engine-sql-held-take-rows-golden.test.ts	0	95
-test/extract-takes-sql-pin.test.ts	0	121
+test/facts-cycle-sites-sql-pin.test.ts	0	329
 test/facts-relink-attempts-probe.test.ts	0	67
 test/facts-write-path-failures.test.ts	0	25
 test/fence-census-sql.test.ts	0	131
+test/pathological/d9-dream-summary-overwrite.test.ts	0	6
+test/pathological/dream-reverse-write-fixture.ts	0	6
 test/query-facts-arm-refusal.test.ts	0	80
 test/rust-fence-holds.test.ts	0	75
-test/rust-generation-fence-evidence.test.ts	0	239
 test/search-saved-facts-match.test.ts	0	1
 test/search-transcript-quote-coverage.test.ts	0	2
 test/search-transcript-quote-followups.test.ts	0	2
 test/search/transcript-quote.test.ts	0	1
 ```
 
-Hub units: src/core/engine-members/facts-statements.ts (11); src/core/engine.ts (11); src/core/pglite-engine.ts (22); src/core/postgres-engine.ts (22); src/core/rust-engine/member-access.ts (22); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/facts.ts (11); src/core/rust-engine/members/pages.ts (9); src/core/rust-engine/owner-ipc/typed-member-classes.ts (22); src/core/rust-engine/store-members/index.ts (8); test/engine-parity/coverage.ts (22); test/engine-parity/versions-raw.test.ts (2); test/engine-surface-coverage.test.ts (22); test/helpers/postgres-engine-sql-cases.ts (22)
+Hub units: src/core/engine-members/doctor.ts (1); src/core/engine-members/facts-statements.ts (31); src/core/engine-members/fence-projection.ts (2); src/core/engine-members/governance.ts (2); src/core/engine-members/persistence.ts (7); src/core/engine.ts (10); src/core/pglite-engine.ts (53); src/core/postgres-engine.ts (53); src/core/rust-engine/member-access.ts (53); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/doctor.ts (1); src/core/rust-engine/members/facts.ts (35); src/core/rust-engine/members/pages.ts (9); src/core/rust-engine/members/persistence.ts (7); src/core/rust-engine/owner-ipc/typed-member-classes.ts (53); src/core/rust-engine/store-members/derived-generations.ts (4); src/core/rust-engine/store-members/facts-purge.ts (9); src/core/rust-engine/store-members/facts-remember.ts (12); src/core/rust-engine/store-members/facts-repair.ts (6); src/core/rust-engine/store-members/facts-trust-reads.ts (1); src/core/rust-engine/store-members/facts-trust.ts (2); src/core/rust-engine/store-members/facts-write-path.ts (14); src/core/rust-engine/store-members/fence-census.ts (1); src/core/rust-engine/store-members/fence-holds.ts (4); src/core/rust-engine/store-members/fence-projection.ts (2); src/core/rust-engine/store-members/index.ts (2); src/core/rust-engine/store-members/lost-fence-reads.ts (12); src/core/rust-engine/store-members/trust-fence.ts (3); src/core/rust-engine/store-members/trust-withdrawals.ts (2); src/core/rust-engine/store-members/versions.ts (1); test/engine-parity/access-policy.test.ts (1); test/engine-parity/coverage.ts (53); test/engine-parity/segmented-rewrite.test.ts (15); test/engine-surface-coverage.test.ts (53); test/helpers/postgres-engine-sql-cases.ts (60)
 
 ### 7.3: Rust engine page, fact, belief and retention purge
 
-Depends on: 7.2. Files 109, hub units 27, A1 1722, test lines 9978.
+Depends on: 7.2. Files 81, hub units 262, A1 1043, test lines 6511.
 
 ```
 behavior-changes.d/purge_receipt_items_byte_order.md	0	0
@@ -2571,61 +2407,33 @@ src/core/persistence/purged-intent.ts	1	0
 src/core/persistence/sync-held-deletions.ts	2	0
 src/core/repair/purged-change-reasons.ts	9	0
 src/core/repair/purged-page-facts.ts	6	0
-src/core/rust-engine/store-members/belief-purge-ledger.ts	62	0
-src/core/rust-engine/store-members/belief-purge.ts	41	0
 src/core/rust-engine/store-members/facts-holding-purges.ts	14	0
 src/core/rust-engine/store-members/facts-purge-journal.ts	17	0
 src/core/rust-engine/store-members/facts-purge-probe.ts	16	0
 src/core/rust-engine/store-members/facts-purge-receipt.ts	36	0
 src/core/rust-engine/store-members/facts-purge-tx.ts	113	0
-src/core/rust-engine/store-members/facts-purge.ts	236	0
-src/core/rust-engine/store-members/page-purge-holds.ts	32	0
-src/core/rust-engine/store-members/page-purge-journal.ts	41	0
-src/core/rust-engine/store-members/page-purge-scrubs.ts	33	0
-src/core/rust-engine/store-members/page-purge-sweep.ts	86	0
-src/core/rust-engine/store-members/page-purge.ts	72	0
-src/core/rust-engine/store-members/purge-absent-stores.ts	31	0
-src/core/rust-engine/store-members/purge-effects.ts	21	0
-src/core/rust-engine/store-members/purge-plan.ts	203	0
-src/core/rust-engine/store-members/purge-receipt.ts	66	0
-src/core/rust-engine/store-members/retention-purge.ts	79	0
 src/core/uncommitted-deletions.ts	2	0
 test/belief-purge-ledger-sql-pin.test.ts	0	94
 test/deletion-inventory.test.ts	0	44
 test/e2e/function-search-path-postgres.test.ts	0	3
-test/engine-parity/belief-purge-probes.test.ts	0	214
-test/engine-parity/delete-page.test.ts	0	173
 test/engine-parity/derivation-purge-record.test.ts	0	195
 test/engine-parity/derivation-sweep.test.ts	0	228
 test/engine-parity/fact-purge-commit.test.ts	0	121
-test/engine-parity/fact-purge-inventory-probes.test.ts	0	263
 test/engine-parity/fact-purge-ledger.test.ts	0	165
-test/engine-parity/fact-purge-members.test.ts	0	626
-test/engine-parity/fact-purge-probes.test.ts	0	262
-test/engine-parity/fact-purge-receipt-e2e.test.ts	0	205
-test/engine-parity/fact-purge-sites.test.ts	0	761
-test/engine-parity/fenced-import-purge.test.ts	0	92
+test/engine-parity/facts-purge.test.ts	0	952
 test/engine-parity/holding-page-purges.test.ts	0	132
-test/engine-parity/page-purge-holds.test.ts	0	147
 test/engine-parity/page-purge-journal.test.ts	0	355
-test/engine-parity/page-purge-probes.test.ts	0	364
 test/engine-parity/page-purge-reads.test.ts	0	453
 test/engine-parity/page-purge-scrubs.test.ts	0	108
-test/engine-parity/page-purge-stores.test.ts	0	185
 test/engine-parity/page-purge-sweep.test.ts	0	455
 test/engine-parity/page-purge.test.ts	0	102
-test/engine-parity/purge-gazetteer.test.ts	0	75
-test/engine-parity/purge-plan.test.ts	0	314
+test/engine-parity/purge-dry-run.test.ts	0	185
 test/engine-parity/purge-receipt-members.test.ts	0	66
-test/engine-parity/purge-slug-stores.test.ts	0	242
 test/engine-parity/purge-verify.test.ts	0	122
 test/engine-parity/purge-writes.test.ts	0	145
-test/engine-parity/retention-purge.test.ts	0	305
-test/engine-parity/segmented-purge-writes.test.ts	0	252
 test/engine-parity/take-purge-ledger.test.ts	0	154
 test/engine-parity/take-purge-loop-mute-keys.test.ts	0	79
 test/engine-parity/take-purge-overlay.test.ts	0	97
-test/engine-parity/tie-purge-files-links-facts.test.ts	0	141
 test/engine-parity/volunteer-events.test.ts	0	180
 test/fact-purge-path-members.test.ts	0	328
 test/fact-purge-sites-sql-pin.test.ts	0	360
@@ -2641,11 +2449,11 @@ test/rust-purge-receipt-relations.test.ts	0	48
 test/segmented-purge-writes-sql-pin.test.ts	0	68
 ```
 
-Hub units: src/core/engine-members/facts-statements.ts (1); src/core/pglite-engine.ts (1); src/core/postgres-engine.ts (1); src/core/rust-engine/member-access.ts (1); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (1); src/core/rust-engine/store-members/index.ts (17); test/engine-parity/collate-persistence-b.test.ts (4)
+Hub units: src/core/engine-members/facts-statements.ts (8); src/core/engine-members/governance.ts (4); src/core/engine-members/ledgers.ts (2); src/core/engine.ts (5); src/core/pglite-engine.ts (19); src/core/postgres-engine.ts (19); src/core/rust-engine/member-access.ts (19); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/facts.ts (12); src/core/rust-engine/members/ledgers.ts (2); src/core/rust-engine/members/pages.ts (3); src/core/rust-engine/owner-ipc/typed-member-classes.ts (19); src/core/rust-engine/store-members/belief-purge.ts (6); src/core/rust-engine/store-members/cli-sources.ts (2); src/core/rust-engine/store-members/facts-purge.ts (11); src/core/rust-engine/store-members/facts-repair.ts (2); src/core/rust-engine/store-members/index.ts (5); src/core/rust-engine/store-members/page-purge-sweep.ts (3); src/core/rust-engine/store-members/purge-effects.ts (2); src/core/rust-engine/store-members/purge-plan.ts (52); src/core/rust-engine/store-members/repair-applies.ts (2); src/core/rust-engine/store-members/repair-page-scans.ts (1); src/core/rust-engine/store-members/source-archive.ts (4); src/core/rust-engine/store-members/versions.ts (2); test/engine-parity/coverage.ts (18); test/engine-surface-coverage.test.ts (18); test/helpers/postgres-engine-sql-cases.ts (20)
 
 ### 7.4: Rust engine repair plans and repairs
 
-Depends on: 7.2. Files 47, hub units 17, A1 924, test lines 4198.
+Depends on: 7.3. Files 37, hub units 694, A1 781, test lines 4969.
 
 ```
 changelog.d/rust-wedged-reservation-repair.md	0	0
@@ -2664,44 +2472,34 @@ src/core/persistence/repair-busy.ts	6	0
 src/core/remediation/context.ts	5	0
 src/core/remediation/run.ts	22	0
 src/core/remediation/types.ts	2	0
-src/core/rust-engine/store-members/fact-text-repair.ts	66	0
-src/core/rust-engine/store-members/facts-repair.ts	260	0
-src/core/rust-engine/store-members/fence-repair-records.ts	54	0
 src/core/rust-engine/store-members/label-line.ts	47	0
-src/core/rust-engine/store-members/label-repair-reads.ts	34	0
-src/core/rust-engine/store-members/ontology-repair.ts	86	0
-src/core/rust-engine/store-members/remediation-records.ts	22	0
-src/core/rust-engine/store-members/repair-applies.ts	92	0
-src/core/rust-engine/store-members/repair-bookkeeping.ts	99	0
 test/attendance-repair.test.ts	0	2
 test/doctor-purged-page-facts-count.test.ts	0	9
-test/engine-parity/facts-repair-sites.test.ts	0	573
+test/engine-parity/connect-gate.test.ts	0	143
+test/engine-parity/doctor-persistence.test.ts	0	387
+test/engine-parity/entity-identities.test.ts	0	393
+test/engine-parity/facts-unique-violation.test.ts	0	87
+test/engine-parity/held-fence-cells.test.ts	0	220
+test/engine-parity/jobs-checks.test.ts	0	531
+test/engine-parity/jobs-status.test.ts	0	514
 test/engine-parity/ontology-repair-sites.test.ts	0	181
 test/engine-parity/page-repair-writes.test.ts	0	167
-test/engine-parity/repair-aliases.test.ts	0	87
-test/engine-parity/repair-bookkeeping.test.ts	0	318
-test/engine-parity/repair-facts-previews-2.test.ts	0	291
-test/engine-parity/repair-facts-previews-3.test.ts	0	315
-test/engine-parity/repair-facts-previews.test.ts	0	174
-test/engine-parity/repair-fence-kinds.test.ts	0	158
+test/engine-parity/purge-gazetteer.test.ts	0	75
+test/engine-parity/purge-plan.test.ts	0	314
 test/engine-parity/repair-fence-records.test.ts	0	132
-test/engine-parity/repair-history-kinds.test.ts	0	547
-test/engine-parity/repair-hold-reads.test.ts	0	107
-test/engine-parity/repair-owner-kinds.test.ts	0	182
-test/engine-parity/repair-runner.test.ts	0	189
 test/facts-repair-sites-sql-pin.test.ts	0	323
 test/refusal-swallow-sites-sql-pin.test.ts	0	114
-test/rust-generation-repair.test.ts	0	303
+test/rust-engine-store-errors.test.ts	0	72
 test/sync-fence-trend-open-9646.test.ts	0	4
 test/sync-fence-trend-prefix-9646.test.ts	0	3
 test/visibility-repair-scale.test.ts	0	16
 ```
 
-Hub units: src/core/engine.ts (1); src/core/pglite-engine.ts (1); src/core/postgres-engine.ts (1); src/core/rust-engine/member-access.ts (1); src/core/rust-engine/members/pages.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (1); src/core/rust-engine/store-members/index.ts (8); test/engine-parity/coverage.ts (1); test/engine-surface-coverage.test.ts (1); test/helpers/postgres-engine-sql-cases.ts (1)
+Hub units: src/core/engine-members/doctor.ts (2); src/core/engine-members/facts-statements.ts (46); src/core/engine-members/jobs.ts (1); src/core/engine-members/persistence.ts (7); src/core/engine.ts (2); src/core/pglite-engine.ts (58); src/core/postgres-engine.ts (58); src/core/rust-engine/member-access.ts (58); src/core/rust-engine/members/content.ts (1); src/core/rust-engine/members/facts.ts (47); src/core/rust-engine/members/jobs.ts (1); src/core/rust-engine/members/ledgers.ts (1); src/core/rust-engine/members/pages.ts (1); src/core/rust-engine/members/persistence.ts (7); src/core/rust-engine/owner-ipc/typed-member-classes.ts (58); src/core/rust-engine/store-members/derived-generations.ts (5); src/core/rust-engine/store-members/fact-text-repair.ts (10); src/core/rust-engine/store-members/facts-repair.ts (25); src/core/rust-engine/store-members/fence-repair-records.ts (3); src/core/rust-engine/store-members/git-holds.ts (1); src/core/rust-engine/store-members/index.ts (3); src/core/rust-engine/store-members/label-repair-reads.ts (4); src/core/rust-engine/store-members/ontology-repair.ts (1); src/core/rust-engine/store-members/remediation-records.ts (2); src/core/rust-engine/store-members/repair-applies.ts (11); test/engine-parity/backlinks-hidden-target.test.ts (3); test/engine-parity/collate-engine-sql.test.ts (1); test/engine-parity/collate-facts-home.test.ts (3); test/engine-parity/collate-outputs.test.ts (15); test/engine-parity/coverage.ts (58); test/engine-parity/search-reads.test.ts (6); test/engine-parity/timeline.test.ts (72); test/engine-surface-coverage.test.ts (58); test/family-tail-sites-sql-pin.test.ts (2); test/helpers/postgres-engine-sql-cases.ts (63)
 
 ### 7.5: Rust engine repair plans and repairs
 
-Depends on: 7.4. Files 100, hub units 44, A1 936, test lines 3319.
+Depends on: 7.4. Files 93, hub units 308, A1 882, test lines 2445.
 
 ```
 behavior-changes.d/derived_alias_frontmatter_row_lane6.md	0	0
@@ -2765,30 +2563,23 @@ src/core/repair/timeline-order.ts	6	0
 src/core/repair/timeline.ts	2	0
 src/core/repair/unwithdrawn-facts.ts	9	0
 src/core/repair/url-clone-fences.ts	6	0
-src/core/rust-engine/store-members/repair-fence-scans.ts	29	0
-src/core/rust-engine/store-members/repair-page-reads.ts	49	0
-src/core/rust-engine/store-members/repair-page-scans.ts	58	0
-src/core/rust-engine/store-members/repair-plan-scans.ts	67	0
-src/core/rust-engine/store-members/slug-spelling-repair.ts	31	0
-src/core/rust-engine/store-members/timeline-repair-reads.ts	84	0
 src/core/trust/marker-repair.ts	2	0
 test/attribution-backfill-history.test.ts	0	20
 test/doctor-child-orphans.test.ts	0	12
 test/doctor-derived-sql.test.ts	0	111
 test/e2e/repair-orphan-children-plan-postgres.test.ts	0	4
+test/engine-parity/delete-page.test.ts	0	173
 test/engine-parity/doctor-derived.test.ts	0	355
-test/engine-parity/receipt-compaction-step.test.ts	0	99
 test/engine-parity/repair-busy.test.ts	0	90
-test/engine-parity/repair-fence-scans.test.ts	0	159
+test/engine-parity/repair-facts-previews.test.ts	0	174
+test/engine-parity/repair-fence-kinds.test.ts	0	158
 test/engine-parity/repair-frontmatter-holds.test.ts	0	54
+test/engine-parity/repair-hold-reads.test.ts	0	107
 test/engine-parity/repair-page-scans.test.ts	0	220
 test/engine-parity/repair-plan-scans.test.ts	0	143
-test/engine-parity/repair-secret-spans.test.ts	0	732
 test/engine-parity/repair-slug-spelling.test.ts	0	20
-test/engine-parity/repair-takes-timeline.test.ts	0	304
 test/engine-parity/slug-spelling-repair-reads.test.ts	0	89
-test/engine-parity/timeline-add.test.ts	0	242
-test/engine-parity/timeline-held-rows.test.ts	0	113
+test/engine-parity/sync-restored-file-holds.test.ts	0	28
 test/frontmatter-validate-slug-565.test.ts	0	2
 test/large-pages/byte-order-slug-indexes.test.ts	0	184
 test/oauth-sweep-rotations-engine.test.ts	0	65
@@ -2806,11 +2597,11 @@ test/terminal-classify-6696.test.ts	0	8
 test/timeline-date-parity.test.ts	0	48
 ```
 
-Hub units: src/core/engine.ts (4); src/core/pglite-engine.ts (4); src/core/postgres-engine.ts (4); src/core/rust-engine/member-access.ts (4); src/core/rust-engine/members/pages.ts (4); src/core/rust-engine/owner-ipc/typed-member-classes.ts (4); src/core/rust-engine/store-members/index.ts (6); test/engine-parity/coverage.ts (4); test/engine-sql-dynamic-pins-a.test.ts (2); test/engine-surface-coverage.test.ts (4); test/helpers/postgres-engine-sql-cases.ts (4)
+Hub units: src/core/engine-members/read-statements.ts (6); src/core/engine.ts (24); src/core/pglite-engine.ts (30); src/core/postgres-engine.ts (30); src/core/rust-engine/member-access.ts (30); src/core/rust-engine/members/content.ts (8); src/core/rust-engine/members/ledgers.ts (6); src/core/rust-engine/members/pages.ts (16); src/core/rust-engine/owner-ipc/typed-member-classes.ts (30); src/core/rust-engine/store-members/index.ts (1); src/core/rust-engine/store-members/managed-sync-orphans.ts (2); src/core/rust-engine/store-members/repair-fence-scans.ts (5); src/core/rust-engine/store-members/repair-page-reads.ts (2); src/core/rust-engine/store-members/repair-page-scans.ts (3); src/core/rust-engine/store-members/repair-plan-scans.ts (5); src/core/rust-engine/store-members/takes-reads.ts (6); src/core/rust-engine/store-members/timeline-repair-reads.ts (5); src/core/rust-engine/store-members/versions.ts (3); test/engine-parity/collate-repair-scans.test.ts (3); test/engine-parity/coverage.ts (30); test/engine-parity/takes.test.ts (1); test/engine-sql-dynamic-pins-a.test.ts (2); test/engine-surface-coverage.test.ts (30); test/helpers/postgres-engine-sql-cases.ts (30)
 
 ### 7.6: Rust engine write journal
 
-Depends on: 6.7. Files 11, hub units 1, A1 51, test lines 467.
+Depends on: 6.7. Files 9, hub units 50, A1 77, test lines 183.
 
 ```
 changelog.d/rust-engine-journal-writer-2.md	0	0
@@ -2818,19 +2609,17 @@ changelog.d/rust-engine-journal-writer.md	0	0
 rust/crates/gbrain-store/tests/journal.rs	0	0
 rust/docs/store/journal.md	0	0
 src/core/forecast-journal.ts	6	0
-src/core/rust-engine/store-members/dream-journal.ts	33	0
 src/core/takes-horizon.ts	11	0
-test/engine-parity/journal-typed-sites.test.ts	0	299
 test/engine-parity/write-request-reads.test.ts	0	148
 test/held-read-signals.test.ts	0	16
 test/persistence-journal.test.ts	0	4
 ```
 
-Hub units: src/core/rust-engine/store-members/index.ts (1)
+Hub units: src/core/engine-members/read-statements.ts (5); src/core/pglite-engine.ts (5); src/core/postgres-engine.ts (5); src/core/rust-engine/member-access.ts (5); src/core/rust-engine/members/ledgers.ts (5); src/core/rust-engine/owner-ipc/typed-member-classes.ts (5); src/core/rust-engine/store-members/takes-reads.ts (5); test/engine-parity/coverage.ts (5); test/engine-surface-coverage.test.ts (5); test/helpers/postgres-engine-sql-cases.ts (5)
 
 ### 8.1: Rust engine derived generations and rebuilds
 
-Depends on: 7.2. Files 82, hub units 53, A1 1180, test lines 4049.
+Depends on: 6.6, 7.4. Files 72, hub units 366, A1 607, test lines 5225.
 
 ```
 changelog.d/rust-engine-concept-rebuild-rust.md	0	0
@@ -2866,43 +2655,29 @@ src/core/ops/get-page-projection.ts	1	0
 src/core/page-state/projection-upgrade-notice.ts	1	0
 src/core/page-state/projection-window.ts	10	0
 src/core/page-state/versions.ts	11	0
-src/core/rust-engine/store-members/concept-rebuild.ts	69	0
-src/core/rust-engine/store-members/derived-generations.ts	218	0
-src/core/rust-engine/store-members/extract-bookkeeping.ts	33	0
 src/core/rust-engine/store-members/extraction.ts	17	0
-src/core/rust-engine/store-members/graduation-catalog.ts	25	0
-src/core/rust-engine/store-members/graduation-drain.ts	48	0
-src/core/rust-engine/store-members/ontology.ts	28	0
-src/core/rust-engine/store-members/page-extraction-state.ts	34	0
-src/core/rust-engine/store-members/projection-rebuild.ts	181	0
-src/core/rust-engine/store-members/refresh-store.ts	75	0
-src/core/rust-engine/store-members/versions.ts	172	0
 test/agent-policy.test.ts	0	1
 test/attendance-extraction-bounds.test.ts	0	3
 test/concept-rebuild-purge-9653.test.ts	0	9
 test/derived-origin-recheck-plan.test.ts	0	3
 test/doctor-search-sql.test.ts	0	253
 test/embedding-completion-atomic.serial.test.ts	0	1
+test/engine-parity/attendance-pages.test.ts	0	92
+test/engine-parity/chronicle-publish-parity.test.ts	0	213
 test/engine-parity/concept-rebuild.test.ts	0	223
 test/engine-parity/doctor-search.test.ts	0	347
+test/engine-parity/entity-reads.test.ts	0	388
 test/engine-parity/extract-bookkeeping.test.ts	0	79
-test/engine-parity/generation-page-rows-order.test.ts	0	70
 test/engine-parity/graduation-catalog.test.ts	0	91
-test/engine-parity/managed-import-sources-extract.test.ts	0	307
 test/engine-parity/managed-refresh-on-rust.test.ts	0	237
-test/engine-parity/ontology-propose.test.ts	0	201
 test/engine-parity/page-extraction-state.test.ts	0	212
-test/engine-parity/projection-drain-reads.test.ts	0	156
-test/engine-parity/projection-rebuild-steps.test.ts	0	347
 test/engine-parity/projection-reseal.test.ts	0	103
-test/engine-parity/resident-projection.test.ts	0	71
-test/engine-parity/version-preimage.test.ts	0	170
+test/engine-parity/segmented-purge-writes.test.ts	0	252
 test/engine-parity/writer-versions.test.ts	0	256
 test/eval-synthesize-concepts-routing.test.ts	0	2
 test/extract-facts-guard-rollup.test.ts	0	17
 test/extract-receipt-sealed-7620.test.ts	0	5
 test/extract-rollup-halt-reasons-5495.test.ts	0	19
-test/extract-rollup-schema-diagnostics.test.ts	0	12
 test/import-extract-links.test.ts	0	41
 test/large-pages/projection-queue-order.test.ts	0	96
 test/loops-extract-run.serial.test.ts	0	7
@@ -2911,17 +2686,21 @@ test/pathological/d10-derived-atom-file-overwrite.test.ts	0	4
 test/pathological/d11-derived-retired-atom-unlink.test.ts	0	4
 test/pathological/h6-managed-atom-retirement-safety-10922.test.ts	0	2
 test/persistence-writer-versions.test.ts	0	2
+test/rank-entities.test.ts	0	19
 test/rust-derived-generations.test.ts	0	238
 test/rust-engine-derived-links-on-clone.test.ts	0	170
 test/rust-engine-legacy-spelling-write.test.ts	0	82
+test/rust-generation-fence-evidence.test.ts	0	239
+test/rust-generation-fence-restore.test.ts	0	176
+test/rust-generation-repair.test.ts	0	303
 test/rust-managed-refresh-hold.test.ts	0	173
 ```
 
-Hub units: src/core/engine.ts (5); src/core/pglite-engine.ts (5); src/core/postgres-engine.ts (5); src/core/rust-engine/member-access.ts (5); src/core/rust-engine/members/pages.ts (5); src/core/rust-engine/owner-ipc/typed-member-classes.ts (5); src/core/rust-engine/store-members/index.ts (7); test/engine-parity/collate-doctor.test.ts (1); test/engine-parity/coverage.ts (5); test/engine-surface-coverage.test.ts (5); test/helpers/postgres-engine-sql-cases.ts (5)
+Hub units: src/core/engine-members/facts-statements.ts (3); src/core/engine-members/persistence.ts (16); src/core/engine-members/read-statements.ts (3); src/core/engine.ts (7); src/core/pglite-engine.ts (29); src/core/postgres-engine.ts (29); src/core/rust-engine/member-access.ts (29); src/core/rust-engine/members.ts (2); src/core/rust-engine/members/content.ts (3); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/ledgers.ts (2); src/core/rust-engine/members/pages.ts (7); src/core/rust-engine/members/persistence.ts (18); src/core/rust-engine/owner-ipc/typed-member-classes.ts (29); src/core/rust-engine/store-members/cli-reads-import.ts (1); src/core/rust-engine/store-members/derived-generations.ts (16); src/core/rust-engine/store-members/extract-bookkeeping.ts (2); src/core/rust-engine/store-members/index.ts (1); src/core/rust-engine/store-members/ontology.ts (1); src/core/rust-engine/store-members/page-extraction-state.ts (5); src/core/rust-engine/store-members/projection-rebuild.ts (16); src/core/rust-engine/store-members/versions.ts (4); test/engine-parity/collate-doctor-access.test.ts (13); test/engine-parity/collate-engine-sql.test.ts (4); test/engine-parity/coverage.ts (29); test/engine-parity/extraction.test.ts (1); test/engine-parity/harness.ts (2); test/engine-parity/takes.test.ts (1); test/engine-parity/versions-raw.test.ts (14); test/engine-sql-caller-raw-sql-pins.test.ts (3); test/engine-surface-coverage.test.ts (29); test/helpers/postgres-engine-sql-cases.ts (46)
 
 ### 8.2: Rust engine search, embeddings, slot history and eval harness
 
-Depends on: 6.8. Files 148, hub units 323, A1 1830, test lines 9811.
+Depends on: 7.5, 8.1. Files 145, hub units 363, A1 1583, test lines 9320.
 
 ```
 changelog.d/memory-recall-dates-rust.md	0	0
@@ -2968,16 +2747,11 @@ src/core/ops/search-type-filter.ts	11	0
 src/core/ops/search.ts	17	0
 src/core/page-state/contextual-proof.ts	4	0
 src/core/postgres-engine/keyword-statement-timeout.ts	5	0
-src/core/rust-engine/store-members/embedding-catalog.ts	124	0
 src/core/rust-engine/store-members/embedding-install.ts	57	0
-src/core/rust-engine/store-members/embeddings.ts	10	0
 src/core/rust-engine/store-members/eval-capture.ts	9	0
-src/core/rust-engine/store-members/eval-harness-reads.ts	70	0
 src/core/rust-engine/store-members/keyword.ts	101	0
-src/core/rust-engine/store-members/memory-mutation-reads.ts	134	0
 src/core/rust-engine/store-members/search-filters.ts	78	0
 src/core/rust-engine/store-members/vectors.ts	25	0
-src/core/rust-engine/store-members/write-context.ts	46	0
 src/core/search/alias-fanout.ts	1	0
 src/core/search/dedup.ts	14	0
 src/core/search/embedding-column.ts	4	0
@@ -2991,8 +2765,8 @@ src/core/search/query-cache-gate.ts	3	0
 src/core/search/query-cache.ts	35	0
 src/core/search/read-enrichment.ts	6	0
 src/core/search/relational-recall.ts	12	0
-src/core/search/slot-ends.ts	2	0
-src/core/search/slot-history.ts	3	0
+src/core/search/slot-ends.ts	4	0
+src/core/search/slot-history.ts	6	0
 src/core/source-resolver.ts	11	0
 src/eval/shared/embed-cache.ts	1	0
 test/advisor-ranking-eval.test.ts	0	5
@@ -3011,38 +2785,38 @@ test/embedding-mismatch-rust-recipe.test.ts	0	38
 test/embedding-readiness.test.ts	0	9
 test/embedding-recovery.serial.test.ts	0	5
 test/engine-parity/embed-stale-facts.test.ts	0	162
-test/engine-parity/embed-stale-work.test.ts	0	332
 test/engine-parity/embedding-catalog.test.ts	0	175
 test/engine-parity/embedding-install.test.ts	0	105
 test/engine-parity/eval-harness-reads.test.ts	0	717
-test/engine-parity/fence-overlay.test.ts	0	128
+test/engine-parity/fact-keys-private-title.test.ts	0	97
+test/engine-parity/generation-page-rows-order.test.ts	0	70
+test/engine-parity/hidden-refusals-2.test.ts	0	315
 test/engine-parity/hot-memory-meta.test.ts	0	156
 test/engine-parity/hot-memory-watermark.test.ts	0	56
+test/engine-parity/keyword-visibility.test.ts	0	359
+test/engine-parity/link-temporal.test.ts	0	723
 test/engine-parity/memory-mutation-reads.test.ts	0	293
-test/engine-parity/memory-recall-dates.test.ts	0	340
-test/engine-parity/migrate-embeddings-usage.test.ts	0	51
-test/engine-parity/query-filters.test.ts	0	155
 test/engine-parity/recall-members.test.ts	0	259
+test/engine-parity/refusal-swallow-sites.test.ts	0	261
+test/engine-parity/relational-reads.test.ts	0	238
+test/engine-parity/repair-fence-scans.test.ts	0	159
 test/engine-parity/retrieval-coverage.test.ts	0	486
 test/engine-parity/retrieval-reflex.test.ts	0	181
 test/engine-parity/search-cjk.test.ts	0	161
 test/engine-parity/search-space-separators.test.ts	0	114
 test/engine-parity/segment-regions.test.ts	0	125
 test/engine-parity/segmented-embedding.test.ts	0	174
-test/engine-parity/shared-skill-adoption.test.ts	0	205
-test/engine-parity/slot-ends-callers.test.ts	0	97
 test/engine-parity/slot-ends-refusal.test.ts	0	110
-test/engine-parity/source-admin-writes.test.ts	0	162
 test/engine-parity/vector-candidate-window.test.ts	0	60
 test/engine-parity/vector-options.test.ts	0	252
 test/engine-parity/vector-score-order.test.ts	0	163
 test/engine-parity/whoami-embedding-fix.test.ts	0	71
-test/engine-parity/write-misc.test.ts	0	1545
 test/eval-harness-scan-sql.test.ts	0	215
 test/eval-harness-sql-pin.test.ts	0	159
 test/eval-longmemeval-cli-smoke.test.ts	0	2
 test/evidence-date-header.test.ts	0	8
 test/facts-slot-history-gbra574.test.ts	0	107
+test/helpers/embed-projection-mock.ts	0	21
 test/init-cold-home-embedding.test.ts	0	2
 test/mcp-backup-nag.serial.test.ts	0	34
 test/memory-mutation-reads-sql-pin.test.ts	0	159
@@ -3058,6 +2832,8 @@ test/rust-embedding-effect.test.ts	0	105
 test/rust-embedding-install-column.test.ts	0	139
 test/rust-init-embedding-config.test.ts	0	90
 test/rust-init-embedding-width.serial.test.ts	0	244
+test/rust-owner-read-policy.test.ts	0	63
+test/rust-private-reads-policy.test.ts	0	193
 test/rust-vector-search-cli.serial.test.ts	0	150
 test/search-during-upgrade-rebuild-9192.test.ts	0	2
 test/search-post-rerank-concurrency.test.ts	0	2
@@ -3074,11 +2850,11 @@ test/vector-embedding-parity.test.ts	0	38
 test/write-context-sql-text.test.ts	0	25
 ```
 
-Hub units: src/core/engine-members/read-statements.ts (10); src/core/engine.ts (21); src/core/pglite-engine.ts (31); src/core/postgres-engine.ts (32); src/core/rust-engine.ts (1); src/core/rust-engine/member-access.ts (30); src/core/rust-engine/members/cycle.ts (21); src/core/rust-engine/members/ledgers.ts (10); src/core/rust-engine/owner-ipc/typed-member-classes.ts (30); src/core/rust-engine/store-members/index.ts (5); test/engine-parity/coverage.ts (31); test/engine-parity/family-tail-sites.test.ts (13); test/engine-surface-coverage.test.ts (31); test/family-tail-sites-sql-pin.test.ts (26); test/helpers/postgres-engine-sql-cases.ts (31)
+Hub units: src/core/engine-members/embed-stale.ts (3); src/core/engine-members/read-statements.ts (25); src/core/engine.ts (1); src/core/pglite-engine.ts (30); src/core/postgres-engine.ts (30); src/core/rust-engine.ts (1); src/core/rust-engine/member-access.ts (28); src/core/rust-engine/members.ts (7); src/core/rust-engine/members/content.ts (17); src/core/rust-engine/members/cycle.ts (1); src/core/rust-engine/members/ledgers.ts (17); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (28); src/core/rust-engine/store-members/embed-stale-work.ts (3); src/core/rust-engine/store-members/embedding-catalog.ts (7); src/core/rust-engine/store-members/eval-harness-reads.ts (11); src/core/rust-engine/store-members/index.ts (2); src/core/rust-engine/store-members/memory-mutation-reads.ts (7); test/engine-parity/collate-doctor.test.ts (21); test/engine-parity/coverage.ts (29); test/engine-parity/family-tail-sites.test.ts (1); test/engine-parity/search-privacy.test.ts (17); test/engine-parity/search-private-fence.test.ts (3); test/engine-parity/search.test.ts (7); test/engine-sql-caller-raw-sql-pins.test.ts (7); test/engine-surface-coverage.test.ts (29); test/family-tail-sites-sql-pin.test.ts (1); test/helpers/postgres-engine-sql-cases.ts (29)
 
 ### 8.3: Rust engine managed sync, sources and topology
 
-Depends on: 7.4. Files 151, hub units 20, A1 1537, test lines 6124.
+Depends on: 7.5, 8.1. Files 148, hub units 484, A1 867, test lines 8712.
 
 ```
 .gitleaksignore	0	0
@@ -3167,45 +2943,40 @@ src/core/onboard/impact-capture.ts	25	0
 src/core/onboard/onboard-propose.ts	1	0
 src/core/ops/files.ts	40	0
 src/core/ops/put-page-revision-source.ts	5	0
-src/core/rust-engine/store-members/calibration-profiles.ts	50	0
-src/core/rust-engine/store-members/cli-reads-import.ts	71	0
-src/core/rust-engine/store-members/cli-sources.ts	177	0
-src/core/rust-engine/store-members/file-claims.ts	19	0
-src/core/rust-engine/store-members/files-ops.ts	144	0
-src/core/rust-engine/store-members/files-sources.ts	25	0
-src/core/rust-engine/store-members/git-effects.ts	36	0
-src/core/rust-engine/store-members/git-gap-census.ts	39	0
-src/core/rust-engine/store-members/git-holds.ts	16	0
-src/core/rust-engine/store-members/head-blocker.ts	38	0
-src/core/rust-engine/store-members/import-members.ts	49	0
-src/core/rust-engine/store-members/managed-sync-orphans.ts	449	0
-src/core/rust-engine/store-members/managed-sync-store.ts	39	0
 src/core/sync-concurrency.ts	9	0
 test/alias-source-cascade-5094.test.ts	0	3
 test/apple-contacts-source.test.ts	0	2
 test/automatic-sync-pull-policy.test.ts	0	11
+test/doctor-schema-error-predicates.test.ts	0	21
+test/doctor-typed-reads-deadline-pg.test.ts	0	75
 test/engine-parity/calibration-profiles.test.ts	0	226
 test/engine-parity/cli-reads-import.test.ts	0	520
 test/engine-parity/connector-attempts.test.ts	0	94
-test/engine-parity/connector-kind-refusals.test.ts	0	148
 test/engine-parity/connector-retry-rerun.test.ts	0	170
 test/engine-parity/connector-statements-on-rust.test.ts	0	496
+test/engine-parity/doctor-sources.test.ts	0	111
 test/engine-parity/enclosed-plain-root.test.ts	0	363
+test/engine-parity/extract-all-segmented.test.ts	0	103
+test/engine-parity/fence-row-trust.test.ts	0	160
+test/engine-parity/fenced-import-purge.test.ts	0	92
 test/engine-parity/files-ops-sites.test.ts	0	368
 test/engine-parity/github-connector-sync-end-to-end.test.ts	0	138
+test/engine-parity/held-fact-folder-rule.test.ts	0	65
 test/engine-parity/import-folder-stamp.test.ts	0	141
 test/engine-parity/import-members.test.ts	0	314
-test/engine-parity/managed-on-rust.test.ts	0	418
-test/engine-parity/managed-sync-on-rust.test.ts	0	154
-test/engine-parity/managed-sync-run-on-rust.test.ts	0	448
 test/engine-parity/meeting-pages.test.ts	0	57
 test/engine-parity/meetings-sync.test.ts	0	66
-test/engine-parity/refusal-swallow-sources.test.ts	0	73
+test/engine-parity/mention-pass.test.ts	0	217
+test/engine-parity/persistence.test.ts	0	1988
+test/engine-parity/repair-aliases.test.ts	0	87
+test/engine-parity/repair-page-reads.test.ts	0	119
 test/engine-parity/source-order-callers.test.ts	0	120
 test/engine-parity/source-verify-reads.test.ts	0	65
 test/engine-parity/sources-add-json.test.ts	0	57
 test/engine-parity/sync-route.test.ts	0	159
-test/engine-parity/worktree-terms.test.ts	0	218
+test/engine-parity/tie-purge-files-links-facts.test.ts	0	141
+test/engine-parity/world-only-spelling-read.test.ts	0	169
+test/extract-rollup-schema-diagnostics.test.ts	0	12
 test/files-ops-sites-sql-pin.test.ts	0	243
 test/files.test.ts	0	4
 test/git-writer-safety-7381.serial.test.ts	0	2
@@ -3221,6 +2992,8 @@ test/managed-sync-orphans-incarnation-6518.test.ts	0	4
 test/mcp-default-write-advisory.test.ts	0	5
 test/meetings-source.test.ts	0	4
 test/pathological/a50-unmanaged-expired-sources.test.ts	0	4
+test/postgres-write-read-only-retry.test.ts	0	197
+test/rust-guest-source-row.test.ts	0	10
 test/rust-managed-hold.test.ts	0	258
 test/rust-writer-failures-source-check.serial.test.ts	0	193
 test/source-boundary-mutation-errors.test.ts	0	12
@@ -3234,11 +3007,11 @@ test/sync-inexact-rename-6729.test.ts	0	4
 test/sync-waiver-unreadable-6712.test.ts	0	0
 ```
 
-Hub units: src/core/engine.ts (1); src/core/pglite-engine.ts (1); src/core/postgres-engine.ts (1); src/core/rust-engine/member-access.ts (1); src/core/rust-engine/members/pages.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (1); src/core/rust-engine/store-members/index.ts (10); test/engine-parity/coverage.ts (1); test/engine-sql-caller-raw-sql-pins.test.ts (1); test/engine-surface-coverage.test.ts (1); test/helpers/postgres-engine-sql-cases.ts (1)
+Hub units: src/core/engine-members/ledgers.ts (9); src/core/engine-members/persistence.ts (2); src/core/engine-members/read-statements.ts (1); src/core/engine.ts (30); src/core/pglite-engine.ts (42); src/core/postgres-engine.ts (42); src/core/rust-engine/member-access.ts (42); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/ledgers.ts (1); src/core/rust-engine/members/pages.ts (21); src/core/rust-engine/members/records.ts (17); src/core/rust-engine/owner-ipc/typed-member-classes.ts (42); src/core/rust-engine/store-members/calibration-profiles.ts (3); src/core/rust-engine/store-members/cli-reads-import.ts (4); src/core/rust-engine/store-members/cli-sources.ts (12); src/core/rust-engine/store-members/files-ops.ts (19); src/core/rust-engine/store-members/files-sources.ts (3); src/core/rust-engine/store-members/git-gap-census.ts (9); src/core/rust-engine/store-members/head-blocker.ts (5); src/core/rust-engine/store-members/import-members.ts (7); src/core/rust-engine/store-members/index.ts (3); src/core/rust-engine/store-members/managed-sync-orphans.ts (1); src/core/rust-engine/store-members/sync-hold-store.ts (1); src/core/rust-engine/store-members/takes-reads.ts (1); test/engine-parity/coverage.ts (42); test/engine-parity/takes.test.ts (1); test/engine-parity/traversal-cache.test.ts (10); test/engine-sql-caller-raw-sql-pins.test.ts (17); test/engine-surface-coverage.test.ts (42); test/helpers/postgres-engine-sql-cases.ts (52)
 
 ### 8.4: Rust engine managed sync, sources and topology
 
-Depends on: 7.3, 8.2, 8.3. Files 73, hub units 9, A1 1301, test lines 3399.
+Depends on: 8.2, 8.3. Files 76, hub units 99, A1 381, test lines 7423.
 
 ```
 changelog.d/rust-engine-source-delete.md	0	0
@@ -3257,15 +3030,6 @@ src/core/persistence/head-blocker.ts	21	0
 src/core/repair/legacy-twins.ts	13	0
 src/core/repair/origin-twins.ts	15	0
 src/core/rust-engine/store-members/raw-files.ts	17	0
-src/core/rust-engine/store-members/source-archive.ts	36	0
-src/core/rust-engine/store-members/source-cr-mode.ts	10	0
-src/core/rust-engine/store-members/source-movement.ts	18	0
-src/core/rust-engine/store-members/sources.ts	53	0
-src/core/rust-engine/store-members/sync-hold-store.ts	365	0
-src/core/rust-engine/store-members/sync-run-reads.ts	33	0
-src/core/rust-engine/store-members/sync-status-reads.ts	240	0
-src/core/rust-engine/store-members/topology-store.ts	128	0
-src/core/rust-engine/store-members/twin-merge.ts	41	0
 src/core/rust-engine/store-members/worktree-claim.ts	55	0
 src/core/search/two-pass.ts	16	0
 src/core/slack/slack-source.ts	1	0
@@ -3289,19 +3053,31 @@ src/core/url-source-origin.ts	4	0
 src/core/verbs/entity-source.ts	1	0
 test/destructive-guard.test.ts	0	34
 test/doctor-checkpoints-sql.test.ts	0	57
-test/engine-parity/file-claims.test.ts	0	182
-test/engine-parity/read-shared-sources.test.ts	0	117
+test/engine-parity/access-members.test.ts	0	782
+test/engine-parity/access-migrate.test.ts	0	109
+test/engine-parity/connector-kind-refusals.test.ts	0	148
+test/engine-parity/jobs-health.test.ts	0	379
+test/engine-parity/jobs-queue.test.ts	0	1183
+test/engine-parity/migrate-embeddings-usage.test.ts	0	51
+test/engine-parity/notifier-resident.test.ts	0	169
 test/engine-parity/refusal-blocker-sites.test.ts	0	240
+test/engine-parity/repair-facts-previews-3.test.ts	0	315
+test/engine-parity/repair-owner-kinds.test.ts	0	182
 test/engine-parity/repair-source-reads.test.ts	0	100
 test/engine-parity/repair-twin-merge.test.ts	0	364
+test/engine-parity/segment-sweep-managed.test.ts	0	120
 test/engine-parity/source-archive.test.ts	0	227
 test/engine-parity/source-delete.test.ts	0	221
 test/engine-parity/source-last-commit.test.ts	0	106
-test/engine-parity/source-resolver-reads.test.ts	0	604
+test/engine-parity/sweep-reads.test.ts	0	202
 test/engine-parity/sync-admission.test.ts	0	57
+test/engine-parity/sync-run.test.ts	0	105
 test/engine-parity/sync-swap-reads.test.ts	0	141
 test/engine-parity/twin-merge-rows.test.ts	0	157
 test/engine-parity/two-pass-symbol-order.test.ts	0	226
+test/engine-parity/typed-config-reads.test.ts	0	107
+test/engine-parity/wanted-markers.test.ts	0	207
+test/engine-parity/writer-release.test.ts	0	199
 test/import-workers-engine-kind.test.ts	0	27
 test/mcp-sources-not-readable.test.ts	0	3
 test/postgres-source-lock-contention.test.ts	0	140
@@ -3316,11 +3092,11 @@ test/sync-swap-refusals.test.ts	0	92
 test/url-source-origin.test.ts	0	14
 ```
 
-Hub units: src/core/rust-engine/store-members/index.ts (9)
+Hub units: src/core/engine-members/governance.ts (1); src/core/pglite-engine.ts (1); src/core/postgres-engine.ts (1); src/core/rust-engine/member-access.ts (1); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/facts.ts (1); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (1); src/core/rust-engine/store-members/index.ts (1); src/core/rust-engine/store-members/sources.ts (1); src/core/rust-engine/store-members/trust-withdrawals.ts (1); test/engine-parity/alias-fanout-reads.test.ts (7); test/engine-parity/collate-aggregated-lists.test.ts (1); test/engine-parity/collate-persistence-a.test.ts (72); test/engine-parity/coverage.ts (1); test/engine-parity/import-command.test.ts (2); test/engine-parity/reads-privacy.test.ts (3); test/engine-surface-coverage.test.ts (1); test/helpers/postgres-engine-sql-cases.ts (1)
 
 ### 8.5: Rust engine trust tiers, beliefs, contradictions, decide store and withdrawals
 
-Depends on: 7.5, 8.2. Files 201, hub units 122, A1 1754, test lines 15278.
+Depends on: 8.4. Files 185, hub units 825, A1 1635, test lines 18560.
 
 ```
 behavior-changes.d/remote_coverage_private_pages.md	0	0
@@ -3356,10 +3132,8 @@ docs/architecture/key-files/belief-ledger.md	0	0
 docs/architecture/key-files/core-decide.md	0	0
 rust/crates/gbrain-napi/src/families/trust_tier_reads.rs	4	0
 rust/crates/gbrain-store/src/eval_capture/decide_store/receipts.rs	27	0
-rust/crates/gbrain-store/src/trust/fingerprint.rs	24	0
 rust/crates/gbrain-store/src/trust/tier_reads.rs	19	0
 rust/crates/gbrain-store/src/trust/valid_time.rs	1	0
-rust/crates/gbrain-store/src/trust/withdrawals.rs	29	0
 rust/crates/gbrain-store/tests/decide_store.rs	0	0
 rust/crates/gbrain-store/tests/trust_tier_reads.rs	0	0
 rust/docs/store/decide-store.md	0	0
@@ -3400,23 +3174,7 @@ src/core/questions/receipt.ts	2	0
 src/core/questions/refresh.ts	30	0
 src/core/questions/service.ts	6	0
 src/core/questions/store.ts	39	0
-src/core/rust-engine/store-members/belief-ledger.ts	109	0
-src/core/rust-engine/store-members/contradictions.ts	10	0
-src/core/rust-engine/store-members/derivation-trust.ts	37	0
-src/core/rust-engine/store-members/edge-proposals.ts	90	0
-src/core/rust-engine/store-members/facts-forget.ts	30	0
-src/core/rust-engine/store-members/facts-remember.ts	162	0
-src/core/rust-engine/store-members/label-door.ts	36	0
-src/core/rust-engine/store-members/pinned-questions.ts	23	0
-src/core/rust-engine/store-members/question-reads.ts	20	0
-src/core/rust-engine/store-members/retrieval-feedback.ts	35	0
-src/core/rust-engine/store-members/trust-proposals.ts	65	0
 src/core/rust-engine/store-members/trust-scan.ts	26	0
-src/core/rust-engine/store-members/trust-write-gate.ts	88	0
-src/core/rust-engine/store-members/withdrawal-commit.ts	66	0
-src/core/rust-engine/store-members/withdrawal-discovery.ts	38	0
-src/core/rust-engine/store-members/withdrawal-fence.ts	14	0
-src/core/rust-engine/store-members/withdrawal-pages.ts	18	0
 src/core/search/feedback-boost.ts	10	0
 src/core/trust/backfill.ts	36	0
 src/core/trust/confirm.ts	15	0
@@ -3446,45 +3204,47 @@ test/engine-parity/alias-trust.test.ts	0	273
 test/engine-parity/belief-ledger.test.ts	0	491
 test/engine-parity/belief-purge-ledger.test.ts	0	297
 test/engine-parity/count-pages-untrusted.test.ts	0	268
-test/engine-parity/coverage.test.ts	0	8
+test/engine-parity/cycle-reads.test.ts	0	93
 test/engine-parity/decide-store.test.ts	0	125
 test/engine-parity/edge-proposals-cli.test.ts	0	222
 test/engine-parity/fact-fingerprint-ambiguous.test.ts	0	155
 test/engine-parity/fact-fingerprint-corpus.test.ts	0	133
+test/engine-parity/fact-update-guard.test.ts	0	125
+test/engine-parity/facts-repair-sites.test.ts	0	573
+test/engine-parity/facts-rest-sites.test.ts	0	1153
 test/engine-parity/facts-superseded-claims.test.ts	0	69
+test/engine-parity/facts-trust-owner.test.ts	0	282
+test/engine-parity/facts-trust.test.ts	0	455
+test/engine-parity/fence-overlay.test.ts	0	128
 test/engine-parity/forget-commit.test.ts	0	209
-test/engine-parity/forget-fence-path.test.ts	0	132
 test/engine-parity/forget-members.test.ts	0	161
 test/engine-parity/forget-reach-reads.test.ts	0	357
 test/engine-parity/forget-rebuild.test.ts	0	108
-test/engine-parity/forget-remember.test.ts	0	126
 test/engine-parity/forget-whole-cli.test.ts	0	97
-test/engine-parity/forget-whole.test.ts	0	166
-test/engine-parity/generation-output-parity.test.ts	0	581
 test/engine-parity/generation-write-parity.test.ts	0	196
-test/engine-parity/label-guard-tiers.test.ts	0	98
 test/engine-parity/labelled-access-allowed.test.ts	0	176
 test/engine-parity/labelled-only-floor-stops.test.ts	0	146
 test/engine-parity/labelled-only-floors.test.ts	0	404
 test/engine-parity/labelled-only-for.test.ts	0	38
-test/engine-parity/labelled-only-policy.test.ts	0	339
 test/engine-parity/labelled-only-reads.test.ts	0	510
 test/engine-parity/memory-proposal-reads.test.ts	0	77
 test/engine-parity/mention-coverage.test.ts	0	258
 test/engine-parity/orphan-lifetimes.test.ts	0	73
+test/engine-parity/page-purge-holds.test.ts	0	147
 test/engine-parity/page-withdrawal-overlay.test.ts	0	212
-test/engine-parity/page-write-readers.test.ts	0	240
+test/engine-parity/privacy-hold-reply.test.ts	0	80
 test/engine-parity/question-reads.test.ts	0	193
-test/engine-parity/remember-members.test.ts	0	395
 test/engine-parity/remember-meta.test.ts	0	145
 test/engine-parity/remember-supersede.test.ts	0	152
-test/engine-parity/remember-whole.test.ts	0	82
 test/engine-parity/repair-facts-previews-4.test.ts	0	279
 test/engine-parity/repair-generation-kinds.test.ts	0	247
+test/engine-parity/retention-purge.test.ts	0	305
 test/engine-parity/search-feedback-and-date-headers.test.ts	0	85
-test/engine-parity/segment-pending-stamp.test.ts	0	89
-test/engine-parity/snapshot-body-generation.test.ts	0	120
+test/engine-parity/segmented-fence-staging.test.ts	0	73
 test/engine-parity/sync20-trust-a.test.ts	0	89
+test/engine-parity/telemetry.test.ts	0	506
+test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts	0	151
+test/engine-parity/timeline-held-rows.test.ts	0	113
 test/engine-parity/trust-backfill.test.ts	0	71
 test/engine-parity/trust-keep-ports-sync20.test.ts	0	94
 test/engine-parity/trust-proposals.test.ts	0	192
@@ -3499,6 +3259,7 @@ test/fact-embedding-withdrawal-antijoin-6960.test.ts	0	1
 test/fact-fingerprint-corpus.test.ts	0	14
 test/fact-fingerprint-v3-encoding.test.ts	0	51
 test/fact-fingerprint-v3.test.ts	0	187
+test/facts-rest-sites-sql-pin.test.ts	0	764
 test/feedback-boost.test.ts	0	18
 test/fence-repair-receipts.test.ts	0	24
 test/forget-expiry-zone.test.ts	0	122
@@ -3511,7 +3272,6 @@ test/pathological/a68-memory-proposal-upkeep.test.ts	0	5
 test/question-reads-sql-pin.test.ts	0	123
 test/questions-rust-stops.test.ts	0	151
 test/recall-question.test.ts	0	3
-test/rust-engine-store.test.ts	0	906
 test/rust-generation-managed.test.ts	0	246
 test/rust-generation-publish.test.ts	0	256
 test/rust-generation-scrub.test.ts	0	209
@@ -3526,11 +3286,11 @@ test/withdrawal-discovery-reads-sql-pin.test.ts	0	54
 test/withdrawal-fence-sql-pin.test.ts	0	3
 ```
 
-Hub units: src/core/engine-members/question-reads.ts (12); src/core/engine.ts (1); src/core/pglite-engine.ts (11); src/core/postgres-engine.ts (11); src/core/rust-engine/member-access.ts (2); src/core/rust-engine/members/pages.ts (11); src/core/rust-engine/owner-ipc/typed-member-classes.ts (11); src/core/rust-engine/store-members/index.ts (16); test/engine-parity/collate-doctor-persistence.test.ts (3); test/engine-parity/collate-persistence-a.test.ts (1); test/engine-parity/collate-persistence-b.test.ts (1); test/engine-parity/collate-slug-sources.test.ts (9); test/engine-parity/coverage.ts (11); test/engine-surface-coverage.test.ts (11); test/helpers/postgres-engine-sql-cases.ts (11)
+Hub units: src/core/engine-members/facts-statements.ts (5); src/core/engine-members/governance.ts (8); src/core/engine-members/ledgers.ts (16); src/core/engine-members/question-reads.ts (12); src/core/engine-members/read-statements.ts (5); src/core/engine.ts (26); src/core/pglite-engine.ts (66); src/core/postgres-engine.ts (66); src/core/rust-engine/member-access.ts (59); src/core/rust-engine/members.ts (2); src/core/rust-engine/members/cycle.ts (20); src/core/rust-engine/members/facts.ts (16); src/core/rust-engine/members/jobs.ts (4); src/core/rust-engine/members/ledgers.ts (17); src/core/rust-engine/members/pages.ts (11); src/core/rust-engine/owner-ipc/typed-member-classes.ts (66); src/core/rust-engine/store-members/belief-ledger.ts (18); src/core/rust-engine/store-members/contradictions.ts (2); src/core/rust-engine/store-members/edge-proposals.ts (20); src/core/rust-engine/store-members/facts-remember.ts (8); src/core/rust-engine/store-members/facts-trust-owner.ts (1); src/core/rust-engine/store-members/index.ts (5); src/core/rust-engine/store-members/pinned-questions.ts (3); src/core/rust-engine/store-members/question-reads.ts (2); src/core/rust-engine/store-members/retrieval-feedback.ts (1); src/core/rust-engine/store-members/take-proposals.ts (2); src/core/rust-engine/store-members/takes-reads.ts (1); src/core/rust-engine/store-members/trust-proposals.ts (6); src/core/rust-engine/store-members/trust-tier-reads.ts (24); src/core/rust-engine/store-members/trust-withdrawals.ts (4); src/core/rust-engine/store-members/trust-write-gate.ts (16); src/core/rust-engine/store-members/withdrawal-commit.ts (7); src/core/rust-engine/store-members/withdrawal-pages.ts (3); test/engine-parity/collate-belief-cycle-walks.test.ts (13); test/engine-parity/coverage.ts (66); test/engine-parity/family-tail-sites.test.ts (12); test/engine-parity/trust-tier-reads.test.ts (45); test/engine-sql-caller-raw-sql-pins.test.ts (9); test/engine-surface-coverage.test.ts (66); test/family-tail-sites-sql-pin.test.ts (25); test/helpers/postgres-engine-sql-cases.ts (67)
 
 ### 8.6: Rust engine takes reads and take proposals
 
-Depends on: 5.9. Files 28, hub units 0, A1 581, test lines 1316.
+Depends on: 8.5. Files 39, hub units 358, A1 480, test lines 6044.
 
 ```
 changelog.d/rust-list-take-nudges.md	0	0
@@ -3541,31 +3301,44 @@ src/core/cycle/propose-takes.ts	17	0
 src/core/engine-sql/takes.ts	26	0
 src/core/generations/adapters/take-rows.ts	5	0
 src/core/ops/takes.ts	7	0
-src/core/rust-engine/store-members/take-proposals.ts	110	0
-src/core/rust-engine/store-members/takes-reads.ts	331	0
 src/core/rust-engine/store-members/takes.ts	43	0
 src/core/take-proposals.ts	19	0
 test/calibration-owner-holder.test.ts	0	3
+test/cycle-phase-deadline.test.ts	0	14
+test/engine-parity/doctor-reads.test.ts	0	173
 test/engine-parity/extract-takes.test.ts	0	133
+test/engine-parity/fact-purge-probes.test.ts	0	262
+test/engine-parity/fact-purge-receipt-e2e.test.ts	0	205
+test/engine-parity/fact-purge-sites.test.ts	0	761
+test/engine-parity/generation-output-parity.test.ts	0	581
+test/engine-parity/page-delete-slug-stores.test.ts	0	83
+test/engine-parity/page-purge-probes.test.ts	0	364
+test/engine-parity/page-purge-stores.test.ts	0	185
+test/engine-parity/purge-slug-stores.test.ts	0	242
 test/engine-parity/take-proposals.test.ts	0	479
 test/engine-parity/take-trust-fields.test.ts	0	221
 test/engine-parity/take-trust-reads.test.ts	0	118
 test/engine-parity/take-vector-search.test.ts	0	180
 test/engine-parity/think-gather-takes.test.ts	0	84
 test/engine-sql-takes-reads.test.ts	0	51
+test/extract-takes-sql-pin.test.ts	0	121
 test/grade-takes-ensemble.test.ts	0	6
 test/grade-takes.test.ts	0	6
+test/helpers/take-proposal-members.ts	0	27
 test/propose-takes-config-max-tokens.test.ts	0	3
 test/propose-takes-empty-outcome-6782.test.ts	0	3
 test/propose-takes-served-model.test.ts	0	3
 test/propose-takes-truncation.test.ts	0	3
 test/propose-takes.test.ts	0	5
+test/rust-engine-store.test.ts	0	906
 test/take-proposals.test.ts	0	18
 ```
 
+Hub units: src/core/engine-members/read-statements.ts (28); src/core/pglite-engine.ts (28); src/core/postgres-engine.ts (28); src/core/rust-engine/member-access.ts (28); src/core/rust-engine/members.ts (2); src/core/rust-engine/members/ledgers.ts (28); src/core/rust-engine/members/records.ts (2); src/core/rust-engine/owner-ipc/typed-member-classes.ts (28); src/core/rust-engine/store-members/take-proposals.ts (17); src/core/rust-engine/store-members/takes-reads.ts (17); test/engine-parity/collate-belief-cycle-walks.test.ts (1); test/engine-parity/coverage.ts (28); test/engine-parity/private-page-reads.test.ts (58); test/engine-parity/takes.test.ts (4); test/engine-sql-caller-raw-sql-pins.test.ts (2); test/engine-surface-coverage.test.ts (28); test/helpers/postgres-engine-sql-cases.ts (31)
+
 ### 8.7: Rust engine shared skills and group publish
 
-Depends on: 6.7. Files 50, hub units 2, A1 295, test lines 3369.
+Depends on: 7.6, 8.6. Files 103, hub units 142, A1 211, test lines 16262.
 
 ```
 changelog.d/doctor-adopted-packs-rust.md	0	0
@@ -3579,8 +3352,6 @@ docs/architecture/key-files/skills-continued.md	0	0
 docs/guides/shared-brain-skills.md	0	0
 src/commands/doctor/checks/shared-skills.ts	2	0
 src/core/ops/skills-catalog.ts	7	0
-src/core/rust-engine/store-members/group-publish-store.ts	57	0
-src/core/rust-engine/store-members/shared-skill-members.ts	149	0
 src/core/shared-skills/adopted-packs.ts	4	0
 src/core/shared-skills/catalog.ts	6	0
 src/core/shared-skills/content-freshness.ts	2	0
@@ -3591,7 +3362,6 @@ src/core/shared-skills/migration-members.ts	1	0
 src/core/shared-skills/receipt-root.ts	0	0
 src/core/shared-skills/restore.ts	1	0
 src/core/shared-skills/retention.ts	3	0
-src/core/shared-skills/setup-source-policy.ts	3	0
 src/core/shared-skills/source-opt-out.ts	4	0
 test/apply-migrations-orchestration-lock.test.ts	0	25
 test/apply-migrations-rust-client-conflict.serial.test.ts	0	178
@@ -3599,11 +3369,67 @@ test/apply-migrations-rust-owner.serial.test.ts	0	199
 test/apply-migrations-rust-skill-adoption.serial.test.ts	0	183
 test/apply-migrations-rust-swap.serial.test.ts	0	125
 test/e2e/put-pages-group-postgres.test.ts	0	6
+test/engine-parity/access-grants.test.ts	0	247
+test/engine-parity/backup-readiness-callers.test.ts	0	142
+test/engine-parity/belief-purge-probes.test.ts	0	214
+test/engine-parity/captured-record-fact-reads.test.ts	0	510
+test/engine-parity/checkpoint-validation.test.ts	0	275
+test/engine-parity/chronicle-backfill-done.test.ts	0	99
+test/engine-parity/chronicle-decision.test.ts	0	325
+test/engine-parity/chronicle-executor.test.ts	0	111
 test/engine-parity/doctor-raw-sites.test.ts	0	197
+test/engine-parity/doctor-terminal.test.ts	0	204
+test/engine-parity/entity-variants.test.ts	0	122
+test/engine-parity/fact-purge-inventory-probes.test.ts	0	263
+test/engine-parity/facts-quoted.test.ts	0	291
+test/engine-parity/file-claims.test.ts	0	182
+test/engine-parity/folder-rule-fact-reads.test.ts	0	175
+test/engine-parity/forget-remember.test.ts	0	126
+test/engine-parity/forget-whole.test.ts	0	166
+test/engine-parity/handover-reads.test.ts	0	91
+test/engine-parity/harness-consumer-stop.test.ts	0	80
+test/engine-parity/journal-typed-sites.test.ts	0	299
+test/engine-parity/lineage-fact-reads.test.ts	0	424
+test/engine-parity/managed-import-sources-extract.test.ts	0	307
+test/engine-parity/managed-on-rust.test.ts	0	418
+test/engine-parity/managed-sync-on-rust.test.ts	0	154
+test/engine-parity/managed-sync-run-on-rust.test.ts	0	448
+test/engine-parity/mcp-get-tags.test.ts	0	61
+test/engine-parity/memory-recall-dates.test.ts	0	340
+test/engine-parity/mention-coverage-private.test.ts	0	200
+test/engine-parity/owner-captured-record.test.ts	0	106
+test/engine-parity/owner-write-privacy.test.ts	0	173
+test/engine-parity/page-write-readers.test.ts	0	240
+test/engine-parity/persistence-declaration.test.ts	0	345
+test/engine-parity/plain-member-reads.test.ts	0	103
+test/engine-parity/projection-drain-reads.test.ts	0	156
+test/engine-parity/projection-rebuild-steps.test.ts	0	347
+test/engine-parity/publication-retry-limit.test.ts	0	132
 test/engine-parity/publication-source-lock.test.ts	0	136
+test/engine-parity/put-page-reason.test.ts	0	93
+test/engine-parity/query-filters.test.ts	0	155
+test/engine-parity/read-shared-sources.test.ts	0	117
+test/engine-parity/receipt-compaction-step.test.ts	0	99
+test/engine-parity/remember-whole.test.ts	0	82
+test/engine-parity/repair-bookkeeping.test.ts	0	318
+test/engine-parity/repair-secret-spans.test.ts	0	732
+test/engine-parity/resident-projection.test.ts	0	71
+test/engine-parity/segment-pending-stamp.test.ts	0	89
+test/engine-parity/shared-skill-adoption.test.ts	0	205
 test/engine-parity/shared-skill-members.test.ts	0	576
 test/engine-parity/skill-pack-roots.test.ts	0	173
+test/engine-parity/slot-ends-callers.test.ts	0	97
+test/engine-parity/slot-ends-unslotted-gap.test.ts	0	79
+test/engine-parity/slug-normalize.test.ts	0	150
+test/engine-parity/soak-counter-writes.test.ts	0	91
+test/engine-parity/surfaced-reads.test.ts	0	208
+test/engine-parity/timeline-add.test.ts	0	242
+test/engine-parity/transaction-settings.test.ts	0	309
+test/engine-parity/version-preimage.test.ts	0	170
+test/engine-parity/wedged-reservation.test.ts	0	100
+test/engine-parity/write-misc.test.ts	0	1545
 test/explicit-skills-dir-readonly.test.ts	0	3
+test/helpers/shadow-off-cost.ts	0	2
 test/hold-page-id-migration.test.ts	0	3
 test/migration-host-work-owed.test.ts	0	7
 test/migrations-above-master-v334.test.ts	0	71
@@ -3620,7 +3446,7 @@ test/shared-skills-setup.test.ts	0	165
 test/token-mint-shared-skills.test.ts	0	9
 ```
 
-Hub units: src/core/rust-engine/store-members/index.ts (2)
+Hub units: src/core/engine-members/governance.ts (13); src/core/pglite-engine.ts (13); src/core/postgres-engine.ts (13); src/core/rust-engine/member-access.ts (13); src/core/rust-engine/members/persistence.ts (13); src/core/rust-engine/owner-ipc/typed-member-classes.ts (13); src/core/rust-engine/store-members/shared-skill-members.ts (22); test/engine-parity/collate-persistence-a.test.ts (1); test/engine-parity/coverage.ts (13); test/engine-sql-caller-raw-sql-pins.test.ts (1); test/engine-surface-coverage.test.ts (13); test/helpers/postgres-engine-sql-cases.ts (13); test/shared-skills-catalog.test.ts (1)
 
 ### 9.1: Engine swap and shadow writes on the Rust engine
 
@@ -3693,7 +3519,7 @@ Hub units: test/engine-swap-cli.test.ts (14)
 
 ### 9.2: Engine swap and shadow writes on the Rust engine
 
-Depends on: 8.1, 8.3, 8.5, 8.6, 9.1. Files 66, hub units 0, A1 491, test lines 7092.
+Depends on: 8.7, 9.1. Files 66, hub units 0, A1 491, test lines 7092.
 
 ```
 changelog.d/rust-engine-loud-refusals-search.md	0	0
@@ -3766,7 +3592,7 @@ test/surfaced-reads-refusals.test.ts	0	53
 
 ### 9.3: Rust owner-process IPC, serve and CLI member enforcement
 
-Depends on: 7.2, 8.2. Files 76, hub units 4, A1 478, test lines 9457.
+Depends on: 8.7. Files 86, hub units 125, A1 442, test lines 14274.
 
 ```
 .github/workflows/rust-cli-parity.yml	0	0
@@ -3793,7 +3619,6 @@ src/core/rust-engine/owner-ipc/confirming-reads.ts	15	0
 src/core/rust-engine/owner-ipc/election.ts	30	0
 src/core/rust-engine/owner-ipc/routes.ts	37	0
 src/core/rust-engine/owner-ipc/server.ts	143	0
-src/core/rust-engine/store-members/facts-trust-owner.ts	35	0
 src/mcp/source-preflight.ts	4	0
 test/bench-rust-owner-cleanup.test.ts	0	60
 test/capability-refusal-passthrough.test.ts	0	27
@@ -3801,15 +3626,26 @@ test/doctor-serve-build-drift.test.ts	0	2
 test/enforced-member-folder-view.test.ts	0	62
 test/engine-gateway.serial.test.ts	0	559
 test/engine-parity/access-serves-rust-refusal.test.ts	0	148
-test/engine-parity/admin-unowned-http.test.ts	0	321
+test/engine-parity/access-tokens.test.ts	0	931
+test/engine-parity/doctor-facts-trust.test.ts	0	248
 test/engine-parity/enforced-member-reads.test.ts	0	231
+test/engine-parity/fact-purge-members.test.ts	0	626
+test/engine-parity/owner-fact-reads.test.ts	0	215
+test/engine-parity/page-mutation-reads.test.ts	0	244
+test/engine-parity/page-window-chunk-reads.test.ts	0	105
+test/engine-parity/plain-member-writes.test.ts	0	95
+test/engine-parity/private-reads-remote.test.ts	0	194
 test/engine-parity/refusal-swallow-extract.test.ts	0	110
-test/engine-parity/refusal-swallow-paths.test.ts	0	152
+test/engine-parity/refusal-swallow-sources.test.ts	0	73
 test/engine-parity/refusal-swallows-lane4.test.ts	0	88
+test/engine-parity/remote-access-matrix.test.ts	0	354
 test/engine-parity/search-refusal-swallows.test.ts	0	93
+test/engine-parity/source-admin-writes.test.ts	0	162
+test/engine-parity/source-scope-reads.test.ts	0	208
 test/engine-parity/sync-admission-effects.test.ts	0	202
 test/engine-parity/sync-pass-pages.test.ts	0	148
 test/engine-parity/sync-run-reads.test.ts	0	157
+test/engine-parity/worktree-terms.test.ts	0	218
 test/fact-observed-date-read-policy.test.ts	0	4
 test/google-status-linked-sources-refusal.serial.test.ts	0	70
 test/helpers/owner-ipc-child.ts	0	2
@@ -3817,7 +3653,7 @@ test/http-transport.test.ts	0	46
 test/mcp-stdio-source-preflight.test.ts	0	7
 test/openclaw-skill-plugin-session-classes.serial.test.ts	0	607
 test/openclaw-skill-plugin-session-state.serial.test.ts	0	452
-test/openclaw-skill-plugin.serial.test.ts	0	1891
+test/openclaw-skill-plugin.serial.test.ts	0	2417
 test/page-trust-stamp-refusal.test.ts	0	82
 test/refusal-swallow-self-upgrade.test.ts	0	86
 test/repair-refusal-swallow.test.ts	0	68
@@ -3833,7 +3669,7 @@ test/rust-owner-ipc-orphans.test.ts	0	324
 test/rust-owner-ipc-read-classes.test.ts	0	591
 test/rust-owner-ipc-remote-mark-tools.test.ts	0	9
 test/rust-owner-ipc-remote.test.ts	0	14
-test/rust-owner-ipc.test.ts	0	405
+test/rust-owner-ipc.test.ts	0	408
 test/rust-owner-notsent-rerun.serial.test.ts	0	174
 test/rust-raw-read-refusal.serial.test.ts	0	113
 test/rust-refusal-swallow-lane14.test.ts	0	174
@@ -3847,11 +3683,11 @@ test/shadow-seed.test.ts	0	56
 test/telemetry-capability-refusal.test.ts	0	147
 ```
 
-Hub units: src/core/rust-engine.ts (3); src/core/rust-engine/store-members/index.ts (1)
+Hub units: src/core/rust-engine.ts (3); test/engine-parity/chunks.test.ts (6); test/engine-parity/collate-doctor-persistence.test.ts (50); test/engine-parity/collate-persistence-b.test.ts (50); test/engine-parity/import-path.test.ts (1); test/engine-parity/segmented-callers.test.ts (15)
 
 ### 9.4: Remaining Rust engine callers, the Rust census and research docs
 
-Depends on: 8.4, 9.2, 9.3. Files 258, hub units 0, A1 2314, test lines 3919.
+Depends on: 9.2, 9.3. Files 286, hub units 121, A1 2317, test lines 11745.
 
 ```
 .gstack/pregate.json	0	0
@@ -3930,10 +3766,10 @@ scripts/check-engine-sql-dynamic.ts	161	0
 scripts/check-orphan-modules.mjs	0	0
 scripts/check-schema-error-predicates.ts	0	0
 scripts/engine-kind-branches-baseline.tsv	10	0
-scripts/engine-raw-sql-baseline.tsv	221	0
+scripts/engine-raw-sql-baseline.tsv	223	0
 scripts/function-size-baseline.tsv	2	0
 scripts/guards-manifest.tsv	1	0
-scripts/module-size-limits.tsv	24	0
+scripts/module-size-limits.tsv	25	0
 scripts/run-verify-parallel.sh	22	0
 scripts/rust-census/cases.ts	359	0
 scripts/rust-census/census.ts	723	0
@@ -4025,22 +3861,50 @@ test/doctor-typed-reads-deadline.test.ts	0	8
 test/engine-guard-wiring.test.ts	0	56
 test/engine-keyed-caches.test.ts	0	2
 test/engine-parity-reset.test.ts	0	48
+test/engine-parity/admin-http.test.ts	0	272
+test/engine-parity/admin-unowned-http.test.ts	0	321
 test/engine-parity/bench-save-repro.test.ts	0	125
+test/engine-parity/bound-write.test.ts	0	197
+test/engine-parity/caller-typed-reads.test.ts	0	517
 test/engine-parity/cli-capabilities.test.ts	0	60
+test/engine-parity/core-page-member-reads.test.ts	0	193
 test/engine-parity/effect-claim-upkeep.test.ts	0	117
+test/engine-parity/embed-stale-work.test.ts	0	332
 test/engine-parity/export-bytes.test.ts	0	128
 test/engine-parity/first-due.test.ts	0	85
 test/engine-parity/floor-folder-rule.test.ts	0	69
+test/engine-parity/forget-fence-path.test.ts	0	132
 test/engine-parity/fts-german.test.ts	0	105
 test/engine-parity/hard-delete-holds.test.ts	0	162
+test/engine-parity/label-guard-tiers.test.ts	0	98
+test/engine-parity/labelled-only-policy.test.ts	0	339
+test/engine-parity/managed-write-scope.test.ts	0	213
 test/engine-parity/mixed-set-forwarding.test.ts	0	92
+test/engine-parity/oauth-clients.test.ts	0	561
+test/engine-parity/oauth-dcr.test.ts	0	130
+test/engine-parity/ontology-propose.test.ts	0	201
+test/engine-parity/put-page-missing-link.test.ts	0	84
 test/engine-parity/raw-sql.test.ts	0	22
 test/engine-parity/reason-tombstones.test.ts	0	137
+test/engine-parity/rechunk-chunk-ids.test.ts	0	116
 test/engine-parity/refusal-swallow-health.test.ts	0	142
+test/engine-parity/refusal-swallow-paths.test.ts	0	152
+test/engine-parity/remember-members.test.ts	0	395
+test/engine-parity/remote-links.test.ts	0	278
 test/engine-parity/remote-policy.test.ts	0	67
+test/engine-parity/repair-facts-previews-2.test.ts	0	291
+test/engine-parity/repair-history-kinds.test.ts	0	547
+test/engine-parity/repair-runner.test.ts	0	189
+test/engine-parity/repair-takes-timeline.test.ts	0	304
+test/engine-parity/repair-visibility-default.test.ts	0	163
 test/engine-parity/request-index-states.test.ts	0	37
+test/engine-parity/request-tools-persist.test.ts	0	71
+test/engine-parity/snapshot-body-generation.test.ts	0	120
+test/engine-parity/source-resolver-reads.test.ts	0	604
+test/engine-parity/sync-requests.test.ts	0	121
 test/engine-parity/transfer-git-durability.test.ts	0	118
 test/engine-parity/unbound-claim.test.ts	0	122
+test/engine-parity/unowned-refusal-sites.test.ts	0	95
 test/engine-status.test.ts	0	16
 test/enrich/evidence-refusal-no-raw-sql.test.ts	0	37
 test/error-registry-brain-missing.test.ts	0	9
@@ -4114,9 +3978,11 @@ third-party/postgresql/NOTICE.md	0	0
 third-party/snowball/NOTICE.md	0	0
 ```
 
+Hub units: test/engine-parity/collate-command-listings.test.ts (20); test/engine-parity/collate-core-page-lists.test.ts (41); test/engine-parity/collate-slug-sources.test.ts (9); test/engine-parity/collate-store-listings.test.ts (51)
+
 ### C1-proof: Fresh `gbrain init --rust` proof test and its CI step (test and CI only)
 
-Depends on: 5.1j. Files 1, hub units 0, A1 0, test lines 554.
+Depends on: 5.1i. Files 1, hub units 0, A1 0, test lines 554.
 
 ```
 test/rust-fresh-init-e2e.serial.test.ts	0	554
@@ -4124,171 +3990,364 @@ test/rust-fresh-init-e2e.serial.test.ts	0	554
 
 ## 7. Hub files, split test files and trunk-only files
 
-162 files are cut by unit, not by file. The cut tool writes, for each PR, the master text plus the units of that PR and every PR before it. Columns: file, PRs that add units (units per PR).
+355 files are cut by unit, not by file. The cut tool writes, for each PR, the master text plus the units of that PR and every PR before it. Columns: file, PRs that add units (units per PR).
 
 ```
-src/core/cli-flag-registry.generated.ts	5.1j (13)
+src/core/cli-flag-registry.generated.ts	5.1i (13)
 src/core/engine-members/cycle-reads.ts	5.10 (4)
-src/core/engine-members/decide.ts	5.1i (21), 5.1j (15), 5.10 (2)
-src/core/engine-members/doctor-tallies.ts	5.1h (1), 5.2 (3)
-src/core/engine-members/doctor.ts	5.1b (1), 5.1e (10), 5.1f (5), 5.1g (1), 5.1h (160), 5.2 (5), 5.6 (9), 5.8 (3), 6.8 (14)
-src/core/engine-members/embed-stale.ts	5.1h (1), 5.1i (9), 5.2 (1), 5.7 (1)
-src/core/engine-members/facts-statements.ts	5.1b (5), 5.1c (1), 5.1e (12), 5.1f (3), 5.1g (25), 5.1h (84), 5.1i (181), 5.6 (4), 5.8 (29), 6.8 (34), 7.2 (11), 7.3 (1)
-src/core/engine-members/fence-projection.ts	5.1f (1), 5.1g (15), 5.1h (4)
-src/core/engine-members/governance.ts	5.1b (1), 5.1f (2), 5.1h (17), 5.1i (20), 5.7 (5), 5.9 (8), 6.7 (7)
-src/core/engine-members/handover-reads.ts	5.1d (1), 5.1e (1), 5.1g (7)
-src/core/engine-members/jobs.ts	5.1e (13), 5.1f (2), 5.1g (1), 5.1h (52), 5.1i (50), 5.2 (3), 5.10 (28), 6.3 (14)
-src/core/engine-members/ledgers.ts	5.1b (2), 5.1d (1), 5.1e (61), 5.1f (11), 5.1g (14), 5.1h (19), 5.1i (24), 5.7 (7), 5.9 (19), 5.10 (2), 6.7 (4)
-src/core/engine-members/list-reads.ts	5.1b (31), 5.1d (1), 5.1i (3), 5.1j (2)
-src/core/engine-members/mentions.ts	5.1b (27), 5.6 (1), 6.1 (11)
-src/core/engine-members/persistence.ts	5.1a (8), 5.1b (4), 5.1c (1), 5.1e (39), 5.1f (11), 5.1g (11), 5.1h (31), 5.1i (39), 5.3 (5), 5.7 (19), 5.8 (25), 5.9 (19), 5.10 (4), 6.1 (1), 6.4 (1), 6.5 (27)
+src/core/engine-members/decide.ts	5.1h (24), 5.1i (12), 5.10 (1), 6.8 (1)
+src/core/engine-members/doctor-tallies.ts	5.1h (1), 5.2 (1), 6.8 (2)
+src/core/engine-members/doctor.ts	5.1b (3), 5.1c (4), 5.1d (6), 5.1e (7), 5.1g (2), 5.1h (5), 5.2 (5), 5.6 (10), 5.7 (1), 5.8 (10), 5.10 (3), 6.1 (2), 6.4 (1), 6.7 (15), 6.8 (131), 7.2 (1), 7.4 (2)
+src/core/engine-members/embed-stale.ts	5.1g (1), 5.1h (6), 5.4 (1), 6.3 (1), 8.2 (3)
+src/core/engine-members/facts-statements.ts	5.1a (2), 5.1b (1), 5.1c (2), 5.1d (2), 5.1e (12), 5.1f (14), 5.1g (61), 5.1h (19), 5.2 (10), 5.6 (6), 5.7 (3), 5.8 (19), 5.10 (23), 6.1 (1), 6.7 (16), 6.8 (20), 7.1 (86), 7.2 (31), 7.3 (8), 7.4 (46), 8.1 (3), 8.5 (5)
+src/core/engine-members/fence-projection.ts	5.1d (1), 5.1e (1), 5.1f (14), 5.10 (1), 6.7 (1), 7.2 (2)
+src/core/engine-members/governance.ts	5.1a (1), 5.1b (1), 5.1e (2), 5.1g (1), 5.1h (6), 5.7 (4), 5.10 (8), 6.1 (1), 6.7 (8), 7.2 (2), 7.3 (4), 8.4 (1), 8.5 (8), 8.7 (13)
+src/core/engine-members/handover-reads.ts	5.1d (1), 5.1e (2), 5.1g (6)
+src/core/engine-members/jobs.ts	5.1e (3), 5.1f (7), 5.1g (5), 5.1h (9), 5.2 (6), 5.5 (1), 5.7 (1), 5.8 (1), 5.9 (10), 5.10 (52), 6.3 (67), 7.4 (1)
+src/core/engine-members/ledgers.ts	5.1a (1), 5.1b (1), 5.1c (2), 5.1d (4), 5.1e (23), 5.1f (34), 5.1g (24), 5.1h (8), 5.6 (3), 5.7 (18), 5.10 (7), 6.1 (2), 6.3 (5), 6.4 (2), 6.7 (3), 7.3 (2), 8.3 (9), 8.5 (16)
+src/core/engine-members/list-reads.ts	5.1a (3), 5.1f (1), 5.1h (9), 5.3 (24)
+src/core/engine-members/mentions.ts	5.1g (1), 5.1h (1), 6.1 (29), 6.2 (8)
+src/core/engine-members/persistence.ts	5.1a (5), 5.1b (26), 5.1c (10), 5.1d (11), 5.1e (29), 5.1g (9), 5.1h (21), 5.2 (11), 5.3 (1), 5.7 (17), 5.8 (20), 5.10 (23), 6.1 (1), 6.3 (1), 6.4 (1), 6.5 (7), 6.6 (3), 6.7 (17), 7.2 (7), 7.4 (7), 8.1 (16), 8.3 (2)
 src/core/engine-members/question-reads.ts	8.5 (12)
-src/core/engine-members/read-statements.ts	5.1b (2), 5.1d (32), 5.1f (3), 5.1g (8), 5.1h (24), 5.1i (82), 5.3 (3), 5.4 (1), 5.6 (13), 5.9 (26), 6.7 (6), 8.2 (10)
-src/core/engine-members/segmented-writes.ts	5.1g (1), 5.1h (19), 5.6 (1)
-src/core/engine-members/surfaced-reads.ts	5.1h (1), 5.1i (9), 5.7 (1)
-src/core/engine.ts	5.1a (3), 5.1b (41), 5.1d (7), 5.1e (16), 5.1f (22), 5.1g (19), 5.1h (96), 5.1i (167), 5.1j (21), 5.3 (35), 5.4 (6), 5.6 (7), 5.7 (3), 5.8 (7), 5.9 (6), 5.10 (28), 6.1 (2), 6.4 (20), 6.5 (3), 6.7 (32), 7.2 (11), 7.4 (1), 7.5 (4), 8.1 (5), 8.2 (21), 8.3 (1), 8.5 (1)
-src/core/pglite-engine.ts	5.1a (11), 5.1b (103), 5.1c (2), 5.1d (42), 5.1e (149), 5.1f (57), 5.1g (88), 5.1h (494), 5.1i (513), 5.1j (10), 5.2 (12), 5.3 (43), 5.4 (7), 5.6 (35), 5.7 (36), 5.8 (64), 5.9 (78), 5.10 (64), 6.1 (14), 6.3 (14), 6.4 (21), 6.5 (30), 6.7 (49), 6.8 (48), 7.2 (22), 7.3 (1), 7.4 (1), 7.5 (4), 8.1 (5), 8.2 (31), 8.3 (1), 8.5 (11)
-src/core/pglite-fresh-schema.generated.ts	5.1j (2)
-src/core/pglite-schema.generated.ts	5.1j (1)
-src/core/postgres-engine.ts	5.1a (14), 5.1b (107), 5.1c (3), 5.1d (42), 5.1e (151), 5.1f (58), 5.1g (91), 5.1h (495), 5.1i (525), 5.1j (73), 5.2 (12), 5.3 (43), 5.4 (7), 5.6 (35), 5.7 (36), 5.8 (64), 5.9 (78), 5.10 (64), 6.1 (14), 6.2 (1), 6.3 (14), 6.4 (21), 6.5 (30), 6.7 (49), 6.8 (48), 7.2 (22), 7.3 (1), 7.4 (1), 7.5 (4), 8.1 (5), 8.2 (32), 8.3 (1), 8.5 (11)
-src/core/rust-engine.ts	5.1h (2), 5.1i (7), 5.1j (3), 5.2 (1), 8.2 (1), 9.3 (3)
-src/core/rust-engine/member-access.ts	5.1a (11), 5.1b (103), 5.1c (2), 5.1d (40), 5.1e (147), 5.1f (56), 5.1g (92), 5.1h (495), 5.1i (524), 5.1j (265), 5.2 (12), 5.3 (43), 5.4 (7), 5.6 (35), 5.7 (36), 5.8 (64), 5.9 (78), 5.10 (64), 6.1 (14), 6.2 (1), 6.3 (14), 6.4 (21), 6.5 (30), 6.7 (49), 6.8 (48), 7.2 (22), 7.3 (1), 7.4 (1), 7.5 (4), 8.1 (5), 8.2 (30), 8.3 (1), 8.5 (2)
-src/core/rust-engine/members.ts	5.1a (1), 5.1b (5), 5.1d (1), 5.1e (3), 5.1f (1), 5.1g (5), 5.1h (6), 5.1i (46), 5.1j (300), 6.2 (1)
-src/core/rust-engine/members/access.ts	5.1b (1), 5.1e (24), 5.1f (15), 5.1g (8), 5.1h (22), 5.1i (4), 5.1j (1)
-src/core/rust-engine/members/content.ts	5.1b (26), 5.1d (10), 5.1e (6), 5.1g (4), 5.1h (66), 5.1i (65), 5.1j (110), 5.2 (4), 5.3 (7), 5.4 (1), 5.6 (4), 5.7 (1), 5.10 (1), 6.2 (1), 6.5 (1), 6.8 (1), 7.2 (2)
-src/core/rust-engine/members/cycle.ts	5.1h (4), 5.1i (30), 5.1j (5), 8.2 (21)
-src/core/rust-engine/members/doctor.ts	5.1a (1), 5.1b (1), 5.1e (9), 5.1f (5), 5.1g (1), 5.1h (124), 5.2 (5), 5.6 (9), 5.8 (3), 6.8 (12)
-src/core/rust-engine/members/facts.ts	5.1a (3), 5.1b (12), 5.1c (1), 5.1e (9), 5.1f (6), 5.1g (34), 5.1h (74), 5.1i (197), 5.1j (85), 5.4 (5), 5.6 (4), 5.7 (5), 5.8 (29), 5.9 (8), 6.5 (1), 6.7 (7), 6.8 (34), 7.2 (11), 7.3 (1)
-src/core/rust-engine/members/foundation.ts	5.1b (2), 5.1e (1), 5.1i (1), 5.1j (17)
-src/core/rust-engine/members/jobs.ts	5.1d (1), 5.1e (52), 5.1f (6), 5.1g (1), 5.1h (49), 5.1i (55), 5.1j (6), 5.2 (3), 5.9 (11), 5.10 (28), 6.3 (14)
-src/core/rust-engine/members/ledgers.ts	5.1e (1), 5.1f (3), 5.1g (25), 5.1h (26), 5.1i (74), 5.1j (31), 5.6 (12), 5.9 (20), 5.10 (5), 6.7 (10), 6.8 (1), 8.2 (10)
-src/core/rust-engine/members/pages.ts	5.1a (2), 5.1b (65), 5.1d (29), 5.1e (11), 5.1f (11), 5.1g (6), 5.1h (69), 5.1i (62), 5.1j (89), 5.3 (29), 5.6 (3), 5.7 (3), 5.8 (7), 5.9 (19), 5.10 (1), 6.1 (14), 6.4 (1), 6.5 (9), 6.7 (30), 7.2 (9), 7.4 (1), 7.5 (4), 8.1 (5), 8.3 (1), 8.5 (11)
-src/core/rust-engine/members/persistence.ts	5.1a (6), 5.1c (1), 5.1e (35), 5.1f (10), 5.1g (13), 5.1h (63), 5.1i (51), 5.1j (7), 5.3 (5), 5.7 (19), 5.8 (25), 5.9 (19), 5.10 (4), 6.4 (20), 6.5 (19), 6.7 (2)
-src/core/rust-engine/members/records.ts	5.1c (1), 5.1e (2), 5.1h (1), 5.1i (21), 5.1j (47), 5.3 (2), 5.4 (1), 5.6 (3), 5.7 (8), 5.9 (1), 5.10 (25)
-src/core/rust-engine/owner-ipc/typed-member-classes.ts	5.1a (20), 5.1b (104), 5.1c (2), 5.1d (40), 5.1e (146), 5.1f (56), 5.1g (91), 5.1h (494), 5.1i (537), 5.1j (249), 5.2 (12), 5.3 (43), 5.4 (7), 5.6 (35), 5.7 (36), 5.8 (64), 5.9 (78), 5.10 (68), 6.1 (13), 6.3 (14), 6.4 (21), 6.5 (30), 6.7 (49), 6.8 (48), 7.2 (22), 7.3 (1), 7.4 (1), 7.5 (4), 8.1 (5), 8.2 (30), 8.3 (1), 8.5 (11)
-src/core/rust-engine/store-members/index.ts	5.1j (10), 5.2 (5), 5.3 (6), 5.4 (2), 5.5 (3), 5.6 (8), 5.7 (6), 5.8 (8), 5.10 (9), 6.1 (2), 6.2 (3), 6.3 (1), 6.4 (6), 6.5 (4), 6.8 (14), 7.1 (11), 7.2 (8), 7.3 (17), 7.4 (8), 7.5 (6), 7.6 (1), 8.1 (7), 8.2 (5), 8.3 (10), 8.4 (9), 8.5 (16), 8.7 (2), 9.3 (1)
-src/core/schema-migrations/latest.generated.ts	5.1b (1)
-src/core/schema-migrations/registry.generated.ts	5.1j (5)
-src/shadow/adapter-digests.generated.ts	5.1j (278)
-test/agent-register.test.ts	5.1f (1), 5.1j (1)
-test/append-page-operation-lists.test.ts	5.1j (2)
-test/archived-source-scoping.test.ts	5.1j (3)
-test/auth-list-member-status-gbra593.test.ts	5.1f (1)
-test/backup-restore-sql-steps.test.ts	5.1j (6)
-test/canonical-writer-inventory.test.ts	5.1j (3)
-test/collate-agent-session-takes.test.ts	5.1j (4)
-test/collate-body-tiling.test.ts	5.1j (1)
+src/core/engine-members/read-statements.ts	5.1a (5), 5.1d (4), 5.1e (3), 5.1f (9), 5.1g (8), 5.1h (9), 5.1i (1), 5.3 (20), 5.4 (4), 5.6 (1), 5.7 (2), 5.8 (4), 5.9 (6), 5.10 (2), 6.1 (28), 6.7 (25), 6.8 (6), 7.5 (6), 7.6 (5), 8.1 (3), 8.2 (25), 8.3 (1), 8.5 (5), 8.6 (28)
+src/core/engine-members/segmented-writes.ts	5.1f (1), 5.1g (14), 5.1h (2), 5.4 (4)
+src/core/engine-members/surfaced-reads.ts	5.1h (5), 5.7 (6)
+src/core/engine-sql/access-setup.ts	5.1b (2), 5.1d (1), 5.1e (9), 5.1g (12), 5.1h (38)
+src/core/engine-sql/entity-reads.ts	5.1c (14), 5.1e (6), 5.1f (11), 5.1g (86), 5.1h (43)
+src/core/engine-sql/fence-repair-records.ts	5.1b (5), 5.1c (1), 5.1d (1), 5.1h (3)
+src/core/engine-sql/persistence-claims.ts	5.1b (12), 5.1c (73), 5.1d (19), 5.1f (3), 5.1g (4), 5.1h (3)
+src/core/engine-sql/persistence-idle-probe.ts	5.1b (23), 5.1c (1)
+src/core/engine-sql/source-archive.ts	5.1c (11), 5.1d (2), 5.1h (13)
+src/core/engine-sql/sources.ts	5.1b (30), 5.1c (2), 5.1d (6), 5.1e (4), 5.1f (17), 5.1g (16), 5.1h (48)
+src/core/engine-sql/write-misc.ts	5.1a (1), 5.1b (5), 5.1g (3), 5.1h (24)
+src/core/engine.ts	5.1a (10), 5.1b (13), 5.1c (10), 5.1d (10), 5.1e (16), 5.1f (14), 5.1g (38), 5.1h (82), 5.1i (18), 5.2 (3), 5.3 (42), 5.4 (16), 5.5 (1), 5.6 (24), 5.7 (6), 5.8 (22), 5.10 (45), 6.1 (38), 6.2 (1), 6.3 (7), 6.4 (17), 6.5 (3), 6.7 (41), 6.8 (3), 7.2 (10), 7.3 (5), 7.4 (2), 7.5 (24), 8.1 (7), 8.2 (1), 8.3 (30), 8.5 (26)
+src/core/pglite-engine.ts	5.1a (23), 5.1b (41), 5.1c (28), 5.1d (35), 5.1e (89), 5.1f (88), 5.1g (164), 5.1h (127), 5.1i (7), 5.2 (36), 5.3 (70), 5.4 (21), 5.5 (2), 5.6 (44), 5.7 (56), 5.8 (75), 5.9 (16), 5.10 (163), 6.1 (102), 6.2 (9), 6.3 (81), 6.4 (21), 6.5 (10), 6.6 (3), 6.7 (126), 6.8 (163), 7.1 (86), 7.2 (53), 7.3 (19), 7.4 (58), 7.5 (30), 7.6 (5), 8.1 (29), 8.2 (30), 8.3 (42), 8.4 (1), 8.5 (66), 8.6 (28), 8.7 (13)
+src/core/pglite-fresh-schema.generated.ts	5.1i (2)
+src/core/pglite-schema.generated.ts	5.1h (1)
+src/core/postgres-engine.ts	5.1a (26), 5.1b (44), 5.1c (28), 5.1d (37), 5.1e (93), 5.1f (89), 5.1g (164), 5.1h (140), 5.1i (71), 5.2 (36), 5.3 (70), 5.4 (21), 5.5 (2), 5.6 (44), 5.7 (56), 5.8 (75), 5.9 (16), 5.10 (164), 6.1 (102), 6.2 (10), 6.3 (81), 6.4 (21), 6.5 (10), 6.6 (3), 6.7 (126), 6.8 (163), 7.1 (86), 7.2 (53), 7.3 (19), 7.4 (58), 7.5 (30), 7.6 (5), 8.1 (29), 8.2 (30), 8.3 (42), 8.4 (1), 8.5 (66), 8.6 (28), 8.7 (13)
+src/core/rust-engine.ts	5.1g (2), 5.1h (7), 5.1i (3), 5.2 (1), 8.2 (1), 9.3 (3)
+src/core/rust-engine/member-access.ts	5.1a (24), 5.1b (41), 5.1c (25), 5.1d (34), 5.1e (90), 5.1f (89), 5.1g (165), 5.1h (126), 5.1i (261), 5.2 (36), 5.3 (79), 5.4 (23), 5.5 (2), 5.6 (44), 5.7 (57), 5.8 (75), 5.9 (16), 5.10 (163), 6.1 (102), 6.2 (10), 6.3 (81), 6.4 (21), 6.5 (10), 6.6 (3), 6.7 (125), 6.8 (164), 7.1 (86), 7.2 (53), 7.3 (19), 7.4 (58), 7.5 (30), 7.6 (5), 8.1 (29), 8.2 (28), 8.3 (42), 8.4 (1), 8.5 (59), 8.6 (28), 8.7 (13)
+src/core/rust-engine/members.ts	5.1a (1), 5.1b (4), 5.1c (4), 5.1d (1), 5.1e (4), 5.1f (3), 5.1g (1), 5.1h (40), 5.1i (270), 5.3 (15), 5.4 (2), 5.6 (1), 5.10 (1), 6.1 (2), 6.2 (3), 6.4 (2), 6.7 (1), 8.1 (2), 8.2 (7), 8.4 (1), 8.5 (2), 8.6 (2)
+src/core/rust-engine/members/access.ts	5.1a (1), 5.1d (2), 5.1e (5), 5.1f (18), 5.1g (23), 5.1h (8), 5.1i (1), 5.5 (1), 5.6 (3), 5.7 (13)
+src/core/rust-engine/members/content.ts	5.1a (2), 5.1b (1), 5.1c (4), 5.1d (1), 5.1e (4), 5.1f (4), 5.1g (20), 5.1h (16), 5.1i (94), 5.2 (3), 5.3 (25), 5.4 (7), 5.6 (4), 5.8 (2), 5.10 (2), 6.1 (39), 6.2 (4), 6.3 (1), 6.7 (11), 6.8 (32), 7.2 (1), 7.3 (2), 7.4 (1), 7.5 (8), 8.1 (3), 8.2 (17), 8.3 (2)
+src/core/rust-engine/members/cycle.ts	5.1g (3), 5.1i (5), 5.7 (4), 5.10 (27), 8.2 (1), 8.5 (20)
+src/core/rust-engine/members/doctor.ts	5.1a (1), 5.1b (2), 5.1c (3), 5.1d (6), 5.1e (7), 5.1g (2), 5.1h (5), 5.2 (5), 5.6 (10), 5.7 (1), 5.8 (8), 5.10 (3), 6.1 (2), 6.4 (1), 6.7 (9), 6.8 (104), 7.2 (1)
+src/core/rust-engine/members/facts.ts	5.1a (9), 5.1b (6), 5.1c (1), 5.1d (2), 5.1e (12), 5.1f (24), 5.1g (60), 5.1h (18), 5.1i (85), 5.3 (1), 5.4 (1), 5.6 (1), 5.7 (5), 5.8 (20), 5.10 (34), 6.1 (2), 6.7 (26), 6.8 (20), 7.1 (86), 7.2 (35), 7.3 (12), 7.4 (47), 8.1 (1), 8.3 (1), 8.4 (1), 8.5 (16)
+src/core/rust-engine/members/foundation.ts	5.1b (3), 5.1c (3), 5.1i (15)
+src/core/rust-engine/members/jobs.ts	5.1c (1), 5.1d (3), 5.1e (21), 5.1f (22), 5.1g (12), 5.1h (9), 5.1i (6), 5.5 (1), 5.7 (2), 5.8 (1), 5.9 (10), 5.10 (56), 6.3 (77), 7.4 (1), 8.5 (4)
+src/core/rust-engine/members/ledgers.ts	5.1b (1), 5.1c (1), 5.1e (5), 5.1f (12), 5.1g (14), 5.1h (30), 5.1i (28), 5.2 (6), 5.4 (4), 5.8 (3), 5.10 (5), 6.7 (26), 6.8 (4), 7.3 (2), 7.4 (1), 7.5 (6), 7.6 (5), 8.1 (2), 8.2 (17), 8.3 (1), 8.5 (17), 8.6 (28)
+src/core/rust-engine/members/pages.ts	5.1a (7), 5.1b (11), 5.1c (10), 5.1d (9), 5.1e (5), 5.1f (8), 5.1g (17), 5.1h (37), 5.1i (83), 5.2 (1), 5.3 (60), 5.4 (9), 5.6 (19), 5.7 (2), 5.8 (17), 5.9 (6), 5.10 (3), 6.1 (61), 6.2 (8), 6.3 (1), 6.4 (4), 6.5 (5), 6.7 (37), 6.8 (3), 7.2 (9), 7.3 (3), 7.4 (1), 7.5 (16), 8.1 (7), 8.3 (21), 8.5 (11)
+src/core/rust-engine/members/persistence.ts	5.1a (5), 5.1b (20), 5.1c (5), 5.1d (9), 5.1e (32), 5.1f (1), 5.1g (12), 5.1h (34), 5.1i (7), 5.2 (21), 5.6 (6), 5.7 (19), 5.8 (20), 5.10 (23), 6.3 (1), 6.4 (16), 6.5 (5), 6.6 (3), 6.7 (15), 7.2 (7), 7.4 (7), 8.1 (18), 8.7 (13)
+src/core/rust-engine/members/records.ts	5.1c (1), 5.1d (2), 5.1e (1), 5.1f (1), 5.1g (1), 5.1h (9), 5.1i (41), 5.4 (2), 5.6 (2), 5.7 (11), 5.8 (4), 5.10 (11), 6.3 (1), 6.4 (2), 6.7 (2), 8.2 (1), 8.3 (17), 8.4 (1), 8.6 (2)
+src/core/rust-engine/owner-ipc/typed-member-classes.ts	5.1a (33), 5.1b (40), 5.1c (24), 5.1d (33), 5.1e (90), 5.1f (89), 5.1g (165), 5.1h (139), 5.1i (246), 5.2 (36), 5.3 (79), 5.4 (23), 5.5 (2), 5.6 (44), 5.7 (57), 5.8 (75), 5.9 (16), 5.10 (168), 6.1 (101), 6.2 (9), 6.3 (81), 6.4 (21), 6.5 (10), 6.6 (3), 6.7 (126), 6.8 (164), 7.1 (86), 7.2 (53), 7.3 (19), 7.4 (58), 7.5 (30), 7.6 (5), 8.1 (29), 8.2 (28), 8.3 (42), 8.4 (1), 8.5 (66), 8.6 (28), 8.7 (13)
+src/core/rust-engine/store-members/access-grants.ts	5.1d (1), 5.1e (1), 5.1f (1), 5.1g (1), 5.1h (1), 5.7 (2)
+src/core/rust-engine/store-members/access-members.ts	5.1b (8), 5.1c (4), 5.1d (1), 5.1e (3), 5.1f (1), 5.1g (12), 5.1h (7), 5.5 (5)
+src/core/rust-engine/store-members/access-policy.ts	5.1d (1), 5.1e (1), 5.1f (16), 5.7 (1)
+src/core/rust-engine/store-members/access-read-log.ts	5.7 (6)
+src/core/rust-engine/store-members/access-setup.ts	5.1e (4), 5.1f (2), 5.7 (13)
+src/core/rust-engine/store-members/alias-orphans.ts	5.4 (2)
+src/core/rust-engine/store-members/belief-ledger.ts	5.1b (4), 5.1c (1), 6.7 (1), 8.5 (18)
+src/core/rust-engine/store-members/belief-purge-ledger.ts	5.1d (1), 5.1e (1), 5.1f (1), 5.1g (11), 5.1h (1)
+src/core/rust-engine/store-members/belief-purge.ts	6.7 (3), 7.3 (6)
+src/core/rust-engine/store-members/brief-reads.ts	5.9 (9)
+src/core/rust-engine/store-members/budget-ledger.ts	5.10 (5)
+src/core/rust-engine/store-members/calibration-profiles.ts	5.10 (1), 6.8 (1), 8.3 (3)
+src/core/rust-engine/store-members/checkpoint-validation.ts	5.1b (4), 5.1c (2)
+src/core/rust-engine/store-members/chronicle-events.ts	5.10 (15)
+src/core/rust-engine/store-members/chronicle-ledger.ts	5.10 (15)
+src/core/rust-engine/store-members/chunk-queries.ts	5.1h (1), 5.2 (12), 5.3 (30)
+src/core/rust-engine/store-members/cli-entities.ts	5.1d (3), 5.1f (1), 5.1g (1), 5.7 (1), 5.10 (1), 6.1 (26)
+src/core/rust-engine/store-members/cli-reads-export.ts	5.1c (1), 5.1d (1), 5.1f (2), 5.1g (1), 5.3 (10)
+src/core/rust-engine/store-members/cli-reads-import.ts	5.1a (1), 5.1f (1), 5.1h (1), 5.8 (2), 6.1 (3), 8.1 (1), 8.3 (4)
+src/core/rust-engine/store-members/cli-reads-ops.ts	5.1a (2), 5.3 (7)
+src/core/rust-engine/store-members/cli-sources.ts	5.1b (1), 5.1c (2), 5.1d (1), 5.1e (2), 5.1f (1), 5.1h (2), 5.8 (3), 6.3 (1), 6.4 (2), 6.7 (2), 7.3 (2), 8.3 (12)
+src/core/rust-engine/store-members/concept-rebuild.ts	5.1g (1), 5.1h (1), 6.7 (9)
+src/core/rust-engine/store-members/config.ts	5.1c (1), 5.2 (5)
+src/core/rust-engine/store-members/connect-gate.ts	5.1c (1), 5.2 (3)
+src/core/rust-engine/store-members/content-setup.ts	5.1h (2)
+src/core/rust-engine/store-members/contradictions.ts	8.5 (2)
+src/core/rust-engine/store-members/cycle-reads.ts	5.10 (4)
+src/core/rust-engine/store-members/derivation-trust.ts	5.10 (4)
+src/core/rust-engine/store-members/derived-generations.ts	5.1a (3), 5.1h (2), 5.10 (4), 6.6 (3), 7.2 (4), 7.4 (5), 8.1 (16)
+src/core/rust-engine/store-members/doctor-acc.ts	5.1b (1), 5.1c (2), 5.1d (1), 5.1g (1), 5.1h (1), 5.6 (1), 5.8 (3), 5.10 (2), 6.8 (31)
+src/core/rust-engine/store-members/doctor-brain.ts	6.8 (9)
+src/core/rust-engine/store-members/doctor-checkpoints.ts	5.1b (3), 5.1e (1), 5.1g (1), 5.2 (1), 6.4 (1), 6.7 (5), 6.8 (7)
+src/core/rust-engine/store-members/doctor-derived.ts	5.1c (13), 5.1f (1), 5.1g (1), 5.1h (1), 5.2 (1), 5.7 (1), 6.8 (35)
+src/core/rust-engine/store-members/doctor-facts-trust.ts	5.1g (1), 5.1h (2), 6.8 (5)
+src/core/rust-engine/store-members/doctor-join.ts	5.1d (2), 5.1e (2), 5.8 (5), 6.8 (2)
+src/core/rust-engine/store-members/doctor-pages.ts	6.1 (3), 6.8 (18)
+src/core/rust-engine/store-members/doctor-persistence.ts	5.1b (2), 5.1c (1), 5.8 (2), 6.7 (6), 6.8 (28)
+src/core/rust-engine/store-members/doctor-search.ts	5.2 (3), 6.8 (10)
+src/core/rust-engine/store-members/doctor-sources.ts	5.1d (9), 5.1e (1), 5.1f (10), 5.1g (24), 5.1h (1), 6.8 (6)
+src/core/rust-engine/store-members/doctor-sync.ts	6.8 (4)
+src/core/rust-engine/store-members/doctor-tallies.ts	5.2 (2), 6.8 (5)
+src/core/rust-engine/store-members/doctor-terminal.ts	6.7 (7)
+src/core/rust-engine/store-members/dream-config.ts	5.1g (3), 5.10 (2)
+src/core/rust-engine/store-members/dream-cycle.ts	5.7 (4), 5.10 (25)
+src/core/rust-engine/store-members/dream-journal.ts	5.10 (3)
+src/core/rust-engine/store-members/edge-proposals.ts	8.5 (20)
+src/core/rust-engine/store-members/effect-scans.ts	5.1g (1), 5.1h (2), 6.5 (11)
+src/core/rust-engine/store-members/effect-worker.ts	5.1c (1), 5.1d (1), 5.1g (1), 5.1h (10), 6.3 (6)
+src/core/rust-engine/store-members/embed-stale-work.ts	5.1g (2), 5.1h (5), 5.4 (1), 6.3 (1), 8.2 (3)
+src/core/rust-engine/store-members/embedding-catalog.ts	5.1g (2), 5.1h (4), 6.8 (4), 7.1 (4), 8.2 (7)
+src/core/rust-engine/store-members/engine-migration.ts	5.2 (18)
+src/core/rust-engine/store-members/entity-identities.ts	5.7 (6), 6.1 (5)
+src/core/rust-engine/store-members/eval-harness-reads.ts	8.2 (11)
+src/core/rust-engine/store-members/extract-bookkeeping.ts	6.8 (8), 8.1 (2)
+src/core/rust-engine/store-members/fact-pool.ts	5.1c (2)
+src/core/rust-engine/store-members/fact-relink-attempts.ts	6.8 (4), 7.1 (1)
+src/core/rust-engine/store-members/fact-relink-writes.ts	7.1 (5)
+src/core/rust-engine/store-members/fact-text-repair.ts	7.4 (10)
+src/core/rust-engine/store-members/fact-visibility.ts	5.1a (8)
+src/core/rust-engine/store-members/facts-backstop.ts	6.7 (2)
+src/core/rust-engine/store-members/facts-conversation.ts	6.8 (4), 7.1 (28)
+src/core/rust-engine/store-members/facts-cycle-fence.ts	7.1 (11)
+src/core/rust-engine/store-members/facts-cycle.ts	5.1e (1), 5.1f (1), 5.1g (1), 5.10 (2), 6.1 (1), 6.7 (2), 7.1 (8)
+src/core/rust-engine/store-members/facts-doctor.ts	6.8 (13)
+src/core/rust-engine/store-members/facts-held.ts	7.1 (20)
+src/core/rust-engine/store-members/facts-phantom.ts	5.10 (13), 7.1 (2)
+src/core/rust-engine/store-members/facts-purge.ts	5.1d (1), 5.1e (1), 5.1f (1), 5.1g (19), 5.1h (2), 6.7 (9), 7.1 (4), 7.2 (9), 7.3 (11)
+src/core/rust-engine/store-members/facts-recall.ts	5.1e (7), 5.1f (7), 6.7 (1), 7.1 (4)
+src/core/rust-engine/store-members/facts-remember.ts	6.7 (4), 7.2 (12), 8.5 (8)
+src/core/rust-engine/store-members/facts-repair.ts	5.1g (2), 5.8 (2), 6.7 (1), 7.2 (6), 7.3 (2), 7.4 (25)
+src/core/rust-engine/store-members/facts-rest.ts	7.1 (9)
+src/core/rust-engine/store-members/facts-trust-owner.ts	5.10 (4), 8.5 (1)
+src/core/rust-engine/store-members/facts-trust-reads.ts	6.8 (5), 7.2 (1)
+src/core/rust-engine/store-members/facts-trust.ts	5.1c (2), 5.1d (1), 5.1e (5), 5.1h (1), 5.6 (1), 7.2 (2)
+src/core/rust-engine/store-members/facts-write-path.ts	6.7 (3), 6.8 (1), 7.1 (1), 7.2 (14)
+src/core/rust-engine/store-members/fence-census.ts	5.1b (1), 5.1c (1), 5.1d (5), 5.1e (4), 5.10 (1), 7.2 (1)
+src/core/rust-engine/store-members/fence-holds.ts	5.1a (2), 7.2 (4)
+src/core/rust-engine/store-members/fence-projection.ts	5.1d (1), 5.1e (3), 5.1f (14), 5.10 (1), 6.7 (1), 7.2 (2)
+src/core/rust-engine/store-members/fence-repair-records.ts	5.1b (5), 5.1c (1), 5.1d (1), 5.1e (1), 7.4 (3)
+src/core/rust-engine/store-members/file-claims.ts	5.1g (2)
+src/core/rust-engine/store-members/files-ops.ts	5.10 (6), 8.3 (19)
+src/core/rust-engine/store-members/files-sources.ts	8.3 (3)
+src/core/rust-engine/store-members/git-gap-census.ts	8.3 (9)
+src/core/rust-engine/store-members/git-holds.ts	5.1b (1), 7.4 (1)
+src/core/rust-engine/store-members/graduation-catalog.ts	5.1h (4), 6.7 (2)
+src/core/rust-engine/store-members/graduation-drain.ts	6.7 (9)
+src/core/rust-engine/store-members/guest-notes.ts	5.8 (7)
+src/core/rust-engine/store-members/guest-sources.ts	5.8 (2)
+src/core/rust-engine/store-members/handover-reads.ts	5.1e (2), 5.1g (6)
+src/core/rust-engine/store-members/head-blocker.ts	8.3 (5)
+src/core/rust-engine/store-members/housekeeping.ts	5.1b (2), 5.1c (1), 5.1d (1), 5.1g (4), 5.1h (1), 5.2 (13)
+src/core/rust-engine/store-members/import-members.ts	8.3 (7)
+src/core/rust-engine/store-members/index.ts	5.1a (8), 5.1b (13), 5.1c (9), 5.1d (10), 5.1e (14), 5.1f (7), 5.1g (19), 5.1h (14), 5.1i (3), 5.2 (4), 5.3 (2), 5.4 (4), 5.6 (5), 5.7 (6), 5.8 (6), 5.9 (1), 5.10 (12), 6.1 (3), 6.3 (1), 6.4 (1), 6.7 (12), 6.8 (6), 7.1 (5), 7.2 (2), 7.3 (5), 7.4 (3), 7.5 (1), 8.1 (1), 8.2 (2), 8.3 (3), 8.4 (1), 8.5 (5)
+src/core/rust-engine/store-members/jobs-access-tokens.ts	5.1d (1), 5.1e (6), 5.1f (9), 5.1g (8), 5.7 (1), 6.3 (4)
+src/core/rust-engine/store-members/jobs-checks.ts	5.10 (2), 6.3 (11)
+src/core/rust-engine/store-members/jobs-client-grants.ts	5.1d (2), 5.1e (6), 5.1f (2), 5.1g (1), 5.7 (1), 5.10 (1)
+src/core/rust-engine/store-members/jobs-health.ts	5.1h (1), 6.3 (2)
+src/core/rust-engine/store-members/jobs-oauth-clients.ts	5.1c (1), 5.1e (2), 5.1f (3), 5.1g (4), 5.5 (30)
+src/core/rust-engine/store-members/jobs-oauth-revocation.ts	5.1e (5), 5.10 (3)
+src/core/rust-engine/store-members/jobs-queue.ts	5.10 (53), 6.3 (13)
+src/core/rust-engine/store-members/jobs-spend-log.ts	5.8 (1), 6.3 (8)
+src/core/rust-engine/store-members/jobs-spend.ts	5.10 (2), 6.3 (6)
+src/core/rust-engine/store-members/jobs-status.ts	6.3 (14)
+src/core/rust-engine/store-members/jobs-subagent.ts	5.10 (7), 6.3 (11)
+src/core/rust-engine/store-members/jobs-wake.ts	5.1d (1), 5.1e (8), 5.1f (7), 5.1g (2), 5.9 (11)
+src/core/rust-engine/store-members/jobs.ts	5.10 (27), 6.3 (33)
+src/core/rust-engine/store-members/label-door.ts	5.1f (2), 5.1g (2), 5.1h (3), 5.10 (1)
+src/core/rust-engine/store-members/label-repair-reads.ts	7.4 (4)
+src/core/rust-engine/store-members/link-queries.ts	5.1e (1), 5.3 (10), 6.1 (37)
+src/core/rust-engine/store-members/link-temporal.ts	5.1d (1), 5.1e (2), 5.1g (6), 5.6 (4), 6.1 (27)
+src/core/rust-engine/store-members/list-reads.ts	5.1a (3), 5.1e (1), 5.1f (1), 5.1h (8), 5.3 (25)
+src/core/rust-engine/store-members/loop-mutes.ts	5.10 (9)
+src/core/rust-engine/store-members/lost-fence-reads.ts	7.2 (12)
+src/core/rust-engine/store-members/managed-sync-orphans.ts	6.7 (73), 7.5 (2), 8.3 (1)
+src/core/rust-engine/store-members/memory-mutation-reads.ts	5.1e (1), 5.1f (1), 5.1g (1), 6.7 (4), 8.2 (7)
+src/core/rust-engine/store-members/mention-pass.ts	5.1f (2), 5.1g (1), 5.1h (1), 6.1 (29), 6.2 (9)
+src/core/rust-engine/store-members/noop-settle.ts	5.1g (3), 5.1h (1)
+src/core/rust-engine/store-members/notifier.ts	5.1g (1), 5.1h (5), 6.4 (18)
+src/core/rust-engine/store-members/ontology-repair.ts	5.1b (25), 7.4 (1)
+src/core/rust-engine/store-members/ontology.ts	5.10 (2), 8.1 (1)
+src/core/rust-engine/store-members/op-checkpoint.ts	5.1b (2), 5.1c (1), 5.1h (4), 5.8 (1), 6.4 (1), 6.5 (12)
+src/core/rust-engine/store-members/open-loops.ts	5.10 (5)
+src/core/rust-engine/store-members/owner-scans.ts	5.1c (1), 5.1d (2), 5.1g (1), 5.8 (1)
+src/core/rust-engine/store-members/page-body.ts	5.1h (1), 5.3 (9)
+src/core/rust-engine/store-members/page-extraction-state.ts	8.1 (5)
+src/core/rust-engine/store-members/page-mutation-reads.ts	5.1f (1), 5.1g (1), 5.1h (1), 5.3 (5)
+src/core/rust-engine/store-members/page-ops.ts	5.1h (1), 5.3 (36)
+src/core/rust-engine/store-members/page-purge-holds.ts	5.1e (2), 5.1f (1), 5.1g (3)
+src/core/rust-engine/store-members/page-purge-journal.ts	5.1b (2), 5.1c (1), 5.1g (4)
+src/core/rust-engine/store-members/page-purge-scrubs.ts	5.1d (1), 5.1e (3)
+src/core/rust-engine/store-members/page-purge-sweep.ts	5.1c (1), 5.1d (1), 5.1e (3), 5.1g (9), 6.7 (1), 7.3 (3)
+src/core/rust-engine/store-members/page-purge.ts	5.1f (1), 5.1g (12), 6.7 (5)
+src/core/rust-engine/store-members/page-view-digests.ts	5.6 (3)
+src/core/rust-engine/store-members/page-visibility.ts	5.1a (3), 5.1b (1), 5.1c (1), 5.1h (1), 5.8 (2)
+src/core/rust-engine/store-members/persistence-admission.ts	5.1c (1), 5.1d (4)
+src/core/rust-engine/store-members/pinned-questions.ts	8.5 (3)
+src/core/rust-engine/store-members/private-provenance.ts	5.1a (37), 5.1g (3), 5.1h (7)
+src/core/rust-engine/store-members/projection-rebuild.ts	5.1f (1), 5.1g (1), 5.1h (3), 5.2 (11), 5.6 (6), 8.1 (16)
+src/core/rust-engine/store-members/purge-effects.ts	5.1g (2), 7.3 (2)
+src/core/rust-engine/store-members/purge-plan.ts	5.1e (1), 5.1f (1), 5.1g (4), 5.1h (2), 7.3 (52)
+src/core/rust-engine/store-members/purge-receipt.ts	5.1d (3), 5.1e (3), 5.1f (1), 5.1g (3)
+src/core/rust-engine/store-members/question-reads.ts	8.5 (2)
+src/core/rust-engine/store-members/remediation-records.ts	7.4 (2)
+src/core/rust-engine/store-members/repair-applies.ts	5.8 (7), 6.7 (1), 7.3 (2), 7.4 (11)
+src/core/rust-engine/store-members/repair-bookkeeping.ts	5.8 (1), 6.7 (8)
+src/core/rust-engine/store-members/repair-fence-scans.ts	7.5 (5)
+src/core/rust-engine/store-members/repair-page-reads.ts	6.7 (4), 6.8 (3), 7.5 (2)
+src/core/rust-engine/store-members/repair-page-scans.ts	5.1g (2), 5.4 (2), 6.7 (3), 7.3 (1), 7.5 (3)
+src/core/rust-engine/store-members/repair-plan-scans.ts	5.1e (1), 5.1f (1), 5.8 (1), 6.7 (3), 7.5 (5)
+src/core/rust-engine/store-members/retention-purge.ts	5.1e (1), 5.1f (1), 5.1g (10), 5.1h (6)
+src/core/rust-engine/store-members/retrieval-feedback.ts	5.1c (1), 5.1d (2), 8.5 (1)
+src/core/rust-engine/store-members/schema-detect.ts	5.1h (6)
+src/core/rust-engine/store-members/secret-store.ts	5.7 (18), 5.8 (15)
+src/core/rust-engine/store-members/segmented-writes.ts	5.1f (1), 5.1g (15), 5.1h (5), 5.4 (6)
+src/core/rust-engine/store-members/session-state.ts	5.1h (4), 5.7 (4)
+src/core/rust-engine/store-members/shared-skill-members.ts	5.1d (4), 5.1e (1), 5.1f (1), 5.1g (1), 5.1h (4), 8.7 (22)
+src/core/rust-engine/store-members/slug-spelling-repair.ts	5.6 (10)
+src/core/rust-engine/store-members/source-archive.ts	5.1d (1), 5.1e (2), 7.3 (4)
+src/core/rust-engine/store-members/source-movement.ts	6.7 (2)
+src/core/rust-engine/store-members/sources.ts	5.1d (1), 5.1g (1), 5.2 (1), 5.4 (1), 5.7 (1), 6.7 (3), 8.4 (1)
+src/core/rust-engine/store-members/stats.ts	5.1g (1), 5.1h (15)
+src/core/rust-engine/store-members/sweep-reads.ts	6.1 (2), 6.4 (2)
+src/core/rust-engine/store-members/sync-hold-store.ts	5.1a (13), 5.1b (25), 5.1e (1), 6.7 (3), 8.3 (1)
+src/core/rust-engine/store-members/sync-run-reads.ts	5.1b (3), 6.7 (2)
+src/core/rust-engine/store-members/sync-status-reads.ts	5.8 (15), 6.7 (16)
+src/core/rust-engine/store-members/tail-reads.ts	5.6 (15)
+src/core/rust-engine/store-members/take-proposals.ts	8.5 (2), 8.6 (17)
+src/core/rust-engine/store-members/takes-reads.ts	5.1e (1), 5.1f (5), 5.1g (1), 5.1h (1), 5.4 (1), 5.8 (2), 6.7 (5), 6.8 (2), 7.5 (6), 7.6 (5), 8.3 (1), 8.5 (1), 8.6 (17)
+src/core/rust-engine/store-members/telemetry.ts	5.1d (4), 5.1e (1), 5.1f (1), 5.1h (2), 5.4 (1), 5.8 (4), 5.10 (2), 6.3 (1)
+src/core/rust-engine/store-members/timeline-repair-reads.ts	5.1d (2), 5.1e (1), 5.1f (2), 7.5 (5)
+src/core/rust-engine/store-members/topology-store.ts	5.1d (3)
+src/core/rust-engine/store-members/transactions.ts	5.1a (6), 5.1b (2), 5.1h (11)
+src/core/rust-engine/store-members/trust-fence.ts	5.1e (1), 5.1f (2), 5.1g (1), 5.8 (1), 7.2 (3)
+src/core/rust-engine/store-members/trust-proposals.ts	5.4 (2), 5.10 (2), 8.5 (6)
+src/core/rust-engine/store-members/trust-tier-reads.ts	5.4 (5), 5.8 (1), 8.5 (24)
+src/core/rust-engine/store-members/trust-withdrawals.ts	5.1a (2), 5.1b (1), 5.1h (2), 5.3 (1), 6.7 (1), 7.2 (2), 8.4 (1), 8.5 (4)
+src/core/rust-engine/store-members/trust-write-gate.ts	6.7 (11), 8.5 (16)
+src/core/rust-engine/store-members/twin-merge.ts	6.7 (6)
+src/core/rust-engine/store-members/versions.ts	5.1b (1), 5.1c (2), 5.1g (1), 5.10 (1), 6.7 (4), 7.2 (1), 7.3 (2), 7.5 (3), 8.1 (4)
+src/core/rust-engine/store-members/visibility-scans.ts	5.8 (17)
+src/core/rust-engine/store-members/volunteer-events.ts	6.3 (3)
+src/core/rust-engine/store-members/withdrawal-commit.ts	6.7 (4), 8.5 (7)
+src/core/rust-engine/store-members/withdrawal-pages.ts	8.5 (3)
+src/core/rust-engine/store-members/write-attribution.ts	5.4 (6)
+src/core/rust-engine/store-members/write-guards.ts	5.1c (1), 5.1d (1), 5.1f (1), 5.1g (1), 5.6 (14)
+src/core/rust-engine/store-members/write-misc.ts	5.1a (3), 5.1g (6), 5.1h (3), 5.6 (29)
+src/core/rust-engine/store-members/writer-status.ts	5.1f (1), 5.1g (2), 5.6 (3)
+src/core/schema-migrations/latest.generated.ts	5.1a (1)
+src/core/schema-migrations/registry.generated.ts	5.1a (5)
+src/shadow/adapter-digests.generated.ts	5.1h (192), 5.1i (86)
+test/agent-register.test.ts	5.1g (1), 5.1i (1)
+test/append-page-operation-lists.test.ts	5.1i (2)
+test/archived-source-scoping.test.ts	5.1i (3)
+test/auth-list-member-status-gbra593.test.ts	5.1g (1)
+test/backup-restore-sql-steps.test.ts	5.1i (6)
+test/canonical-writer-inventory.test.ts	5.1i (3)
+test/collate-agent-session-takes.test.ts	5.1i (4)
+test/collate-body-tiling.test.ts	5.1i (1)
 test/collate-core-memory.test.ts	6.8 (1)
-test/collate-facts-pages.test.ts	5.1j (1)
-test/collate-forecast-journal.test.ts	5.1j (2)
-test/collate-git-holds.test.ts	5.1j (1)
-test/collate-marker-repair.test.ts	5.1j (3)
-test/collate-repair-propose.test.ts	5.1j (14)
-test/doctor-rust-owner-client.serial.test.ts	5.1j (29)
-test/doctor.test.ts	PR-8 (1), 5.1j (8)
-test/e2e/auth-permissions.test.ts	5.1f (1)
-test/e2e/persistence-writer-admin-lock.test.ts	5.1f (1)
-test/engine-open.serial.test.ts	5.1j (59)
-test/engine-parity/access-policy.test.ts	5.1j (6), 5.3 (17)
-test/engine-parity/alias-fanout-reads.test.ts	5.1j (2), 5.3 (4), 5.4 (1)
-test/engine-parity/backlinks-hidden-target.test.ts	5.1j (3)
-test/engine-parity/chunks.test.ts	5.1j (6)
-test/engine-parity/cli-reads-export.test.ts	5.1j (12), 5.3 (1)
-test/engine-parity/code-eval-salience.test.ts	5.1j (5)
-test/engine-parity/collate-aggregated-lists.test.ts	5.1j (13)
-test/engine-parity/collate-belief-cycle-walks.test.ts	5.1j (11), 5.9 (1), 5.10 (2)
-test/engine-parity/collate-command-listings.test.ts	5.1j (19), 5.10 (1)
-test/engine-parity/collate-core-page-lists.test.ts	5.1j (37), 5.10 (1), 6.8 (3)
-test/engine-parity/collate-doctor-access.test.ts	5.1j (36)
-test/engine-parity/collate-doctor-persistence.test.ts	5.1j (31), 5.9 (13), 6.8 (3), 8.5 (3)
-test/engine-parity/collate-doctor.test.ts	5.1j (17), 5.9 (1), 6.8 (2), 8.1 (1)
-test/engine-parity/collate-engine-sql.test.ts	5.1j (82), 5.7 (1), 6.4 (1)
-test/engine-parity/collate-facts-home.test.ts	5.1j (3)
-test/engine-parity/collate-ontology-config.test.ts	5.1j (12)
-test/engine-parity/collate-outputs.test.ts	5.1j (15)
-test/engine-parity/collate-persistence-a.test.ts	5.1j (62), 6.7 (10), 8.5 (1)
-test/engine-parity/collate-persistence-b.test.ts	5.1j (45), 6.7 (38), 7.3 (4), 8.5 (1)
-test/engine-parity/collate-referrer-ties.test.ts	5.1j (17)
-test/engine-parity/collate-repair-scans.test.ts	5.1j (15)
-test/engine-parity/collate-schema-pack-samples.test.ts	5.1j (14)
-test/engine-parity/collate-slug-sources.test.ts	5.1j (12), 8.5 (9)
-test/engine-parity/collate-store-listings.test.ts	5.1j (16), 5.10 (35)
-test/engine-parity/collate-ties.test.ts	5.1j (18)
-test/engine-parity/config-ingest.test.ts	5.1j (2)
-test/engine-parity/coverage.ts	5.1j (1521), 5.2 (12), 5.3 (43), 5.4 (7), 5.6 (35), 5.7 (36), 5.8 (64), 5.9 (78), 5.10 (64), 6.1 (14), 6.3 (14), 6.4 (21), 6.5 (30), 6.7 (49), 6.8 (48), 7.2 (22), 7.4 (1), 7.5 (4), 8.1 (5), 8.2 (31), 8.3 (1), 8.5 (11)
-test/engine-parity/cycle-locks.test.ts	5.1j (1), 5.9 (1)
-test/engine-parity/duplicate-import.test.ts	5.1j (4)
-test/engine-parity/extraction.test.ts	5.1j (2)
-test/engine-parity/family-tail-sites.test.ts	5.1j (17), 5.10 (8), 8.2 (13)
-test/engine-parity/field-usage.test.ts	5.1j (2)
-test/engine-parity/harness.ts	5.1j (58)
-test/engine-parity/hidden-exact-identity.test.ts	5.1j (5)
-test/engine-parity/import-command.test.ts	5.1j (2)
-test/engine-parity/import-path.test.ts	5.1j (1)
-test/engine-parity/import-writes.test.ts	5.1j (6)
-test/engine-parity/links.test.ts	5.1j (37)
-test/engine-parity/open-loops.test.ts	5.1j (3)
-test/engine-parity/owner-only-row-delete-marks.test.ts	5.1j (16)
-test/engine-parity/page-twin.test.ts	5.1j (8)
-test/engine-parity/pages.test.ts	5.1j (47), 5.7 (3)
-test/engine-parity/private-page-reads.test.ts	5.1j (58)
-test/engine-parity/reads-privacy.test.ts	5.1j (3)
-test/engine-parity/rust-arm.ts	5.1j (15)
-test/engine-parity/rust-tally.ts	5.1j (24)
-test/engine-parity/search-privacy.test.ts	5.1j (17)
-test/engine-parity/search-private-fence.test.ts	5.1j (3)
-test/engine-parity/search-reads.test.ts	5.1j (6)
-test/engine-parity/search.test.ts	5.1j (7)
-test/engine-parity/segmented-callers.test.ts	5.1j (14), 5.6 (1)
-test/engine-parity/segmented-rewrite.test.ts	5.1j (15)
-test/engine-parity/stats-vectors.test.ts	5.1j (1)
-test/engine-parity/stats.test.ts	5.1j (5)
-test/engine-parity/sync-aliases.test.ts	5.1j (3)
-test/engine-parity/takes.test.ts	5.1j (16)
-test/engine-parity/timeline-reads.test.ts	5.1j (1)
-test/engine-parity/timeline.test.ts	5.1j (72)
-test/engine-parity/traversal-cache.test.ts	5.1j (10)
-test/engine-parity/trust-tier-reads.test.ts	5.1j (43), 5.6 (1), 6.1 (1)
-test/engine-parity/versions-raw.test.ts	5.1j (12), 7.2 (2)
-test/engine-parity/wanted-links.test.ts	5.1j (5)
-test/engine-parity/withdrawal-discovery-reads.test.ts	5.1j (6)
-test/engine-parity/write-attribution.test.ts	5.1j (28), 5.3 (13)
-test/engine-sql-caller-raw-sql-pins.test.ts	5.1j (169), 5.6 (2), 5.9 (11), 6.2 (573), 6.3 (4), 6.4 (25), 6.5 (4), 6.7 (12), 6.8 (2), 8.3 (1)
-test/engine-sql-dynamic-pins-a.test.ts	5.1j (45), 6.7 (5), 7.5 (2)
-test/engine-sql-dynamic-pins-b.test.ts	5.1j (44), 5.9 (2), 6.7 (36)
-test/engine-surface-coverage.test.ts	5.1j (1454), 5.2 (12), 5.3 (43), 5.4 (7), 5.6 (35), 5.7 (36), 5.8 (64), 5.9 (78), 5.10 (64), 6.1 (14), 6.3 (14), 6.4 (21), 6.5 (30), 6.7 (49), 6.8 (48), 7.2 (22), 7.4 (1), 7.5 (4), 8.1 (5), 8.2 (31), 8.3 (1), 8.5 (11)
-test/engine-swap-cli.test.ts	5.1j (14), 9.1 (14)
-test/eval-contradictions/no-valid-until-write.test.ts	5.1j (10)
-test/family-tail-sites-sql-pin.test.ts	5.1j (53), 5.6 (6), 8.2 (26)
-test/fix-wave-structural.test.ts	5.1j (1)
+test/collate-facts-pages.test.ts	5.1i (1)
+test/collate-forecast-journal.test.ts	5.1i (2)
+test/collate-git-holds.test.ts	5.1i (1)
+test/collate-marker-repair.test.ts	5.1i (3)
+test/collate-repair-propose.test.ts	5.1i (14)
+test/doctor-rust-owner-client.serial.test.ts	5.1i (29)
+test/doctor.test.ts	PR-8 (1), 5.1i (7), 6.8 (1)
+test/e2e/auth-permissions.test.ts	5.1g (1)
+test/e2e/persistence-writer-admin-lock.test.ts	5.1e (1)
+test/engine-open.serial.test.ts	5.1i (59)
+test/engine-parity/access-policy.test.ts	6.4 (22), 7.2 (1)
+test/engine-parity/alias-fanout-reads.test.ts	8.4 (7)
+test/engine-parity/backlinks-hidden-target.test.ts	7.4 (3)
+test/engine-parity/chunks.test.ts	9.3 (6)
+test/engine-parity/cli-reads-export.test.ts	5.1i (4), 5.3 (9)
+test/engine-parity/code-eval-salience.test.ts	6.4 (4), 6.8 (1)
+test/engine-parity/collate-aggregated-lists.test.ts	5.1i (12), 8.4 (1)
+test/engine-parity/collate-belief-cycle-walks.test.ts	8.5 (13), 8.6 (1)
+test/engine-parity/collate-command-listings.test.ts	9.4 (20)
+test/engine-parity/collate-core-page-lists.test.ts	9.4 (41)
+test/engine-parity/collate-doctor-access.test.ts	5.1i (23), 8.1 (13)
+test/engine-parity/collate-doctor-persistence.test.ts	9.3 (50)
+test/engine-parity/collate-doctor.test.ts	8.2 (21)
+test/engine-parity/collate-engine-sql.test.ts	5.1i (68), 5.3 (1), 5.6 (1), 5.7 (1), 6.1 (5), 6.7 (1), 7.1 (2), 7.4 (1), 8.1 (4)
+test/engine-parity/collate-facts-home.test.ts	7.4 (3)
+test/engine-parity/collate-ontology-config.test.ts	5.1i (12)
+test/engine-parity/collate-outputs.test.ts	7.4 (15)
+test/engine-parity/collate-persistence-a.test.ts	8.4 (72), 8.7 (1)
+test/engine-parity/collate-persistence-b.test.ts	5.1i (38), 9.3 (50)
+test/engine-parity/collate-referrer-ties.test.ts	5.1i (14), 6.2 (3)
+test/engine-parity/collate-repair-scans.test.ts	5.1i (11), 5.2 (1), 7.5 (3)
+test/engine-parity/collate-schema-pack-samples.test.ts	5.1i (14)
+test/engine-parity/collate-slug-sources.test.ts	5.1i (12), 9.4 (9)
+test/engine-parity/collate-store-listings.test.ts	9.4 (51)
+test/engine-parity/collate-ties.test.ts	5.1i (17), 6.1 (1)
+test/engine-parity/config-ingest.test.ts	5.1i (2)
+test/engine-parity/coverage.ts	5.1a (23), 5.1b (45), 5.1c (27), 5.1d (35), 5.1e (96), 5.1f (89), 5.1g (169), 5.1h (145), 5.1i (25), 5.2 (36), 5.3 (71), 5.4 (23), 5.5 (2), 5.6 (44), 5.7 (56), 5.8 (74), 5.9 (16), 5.10 (163), 6.1 (102), 6.2 (9), 6.3 (81), 6.4 (21), 6.5 (10), 6.6 (3), 6.7 (125), 6.8 (163), 7.1 (86), 7.2 (53), 7.3 (18), 7.4 (58), 7.5 (30), 7.6 (5), 8.1 (29), 8.2 (29), 8.3 (42), 8.4 (1), 8.5 (66), 8.6 (28), 8.7 (13)
+test/engine-parity/cycle-locks.test.ts	5.1i (1), 6.3 (1)
+test/engine-parity/duplicate-import.test.ts	6.7 (4)
+test/engine-parity/extraction.test.ts	5.1i (1), 8.1 (1)
+test/engine-parity/family-tail-sites.test.ts	5.1i (17), 5.10 (8), 8.2 (1), 8.5 (12)
+test/engine-parity/field-usage.test.ts	5.1i (2)
+test/engine-parity/harness.ts	5.1i (53), 5.8 (1), 6.7 (1), 8.1 (2)
+test/engine-parity/hidden-exact-identity.test.ts	5.1i (5)
+test/engine-parity/import-command.test.ts	8.4 (2)
+test/engine-parity/import-path.test.ts	9.3 (1)
+test/engine-parity/import-writes.test.ts	5.1i (6)
+test/engine-parity/links.test.ts	6.1 (37)
+test/engine-parity/open-loops.test.ts	5.1i (3)
+test/engine-parity/owner-only-row-delete-marks.test.ts	5.1i (16)
+test/engine-parity/pages.test.ts	5.3 (47), 5.7 (3)
+test/engine-parity/private-page-reads.test.ts	8.6 (58)
+test/engine-parity/reads-privacy.test.ts	8.4 (3)
+test/engine-parity/rust-arm.ts	5.1i (15), 6.7 (1)
+test/engine-parity/rust-tally.ts	5.1i (24)
+test/engine-parity/search-privacy.test.ts	8.2 (17)
+test/engine-parity/search-private-fence.test.ts	8.2 (3)
+test/engine-parity/search-reads.test.ts	7.4 (6)
+test/engine-parity/search.test.ts	8.2 (7)
+test/engine-parity/segmented-callers.test.ts	9.3 (15)
+test/engine-parity/segmented-rewrite.test.ts	7.2 (15)
+test/engine-parity/stats-vectors.test.ts	5.1i (1)
+test/engine-parity/stats.test.ts	5.1i (4), 6.8 (1)
+test/engine-parity/sync-aliases.test.ts	5.1i (3)
+test/engine-parity/takes.test.ts	5.1i (5), 5.8 (2), 6.7 (2), 7.5 (1), 8.1 (1), 8.3 (1), 8.6 (4)
+test/engine-parity/timeline-reads.test.ts	5.1i (1)
+test/engine-parity/timeline.test.ts	7.4 (72)
+test/engine-parity/traversal-cache.test.ts	8.3 (10)
+test/engine-parity/trust-tier-reads.test.ts	8.5 (45)
+test/engine-parity/versions-raw.test.ts	8.1 (14)
+test/engine-parity/wanted-links.test.ts	5.1i (5)
+test/engine-parity/withdrawal-discovery-reads.test.ts	5.1i (6)
+test/engine-parity/write-attribution.test.ts	5.1i (28), 5.3 (2), 5.4 (11)
+test/engine-sql-caller-raw-sql-pins.test.ts	5.1i (163), 5.6 (2), 5.8 (3), 5.9 (11), 6.2 (493), 6.3 (19), 6.4 (24), 6.5 (4), 6.7 (37), 6.8 (4), 7.1 (4), 8.1 (3), 8.2 (7), 8.3 (17), 8.5 (9), 8.6 (2), 8.7 (1)
+test/engine-sql-dynamic-pins-a.test.ts	5.1i (45), 6.7 (5), 7.5 (2)
+test/engine-sql-dynamic-pins-b.test.ts	5.1i (44), 5.9 (2), 6.7 (36)
+test/engine-surface-coverage.test.ts	5.1a (23), 5.1b (41), 5.1c (27), 5.1d (35), 5.1e (88), 5.1f (86), 5.1g (163), 5.1h (127), 5.2 (36), 5.3 (70), 5.4 (21), 5.5 (2), 5.6 (44), 5.7 (56), 5.8 (74), 5.9 (16), 5.10 (163), 6.1 (102), 6.2 (9), 6.3 (81), 6.4 (21), 6.5 (10), 6.6 (3), 6.7 (125), 6.8 (163), 7.1 (86), 7.2 (53), 7.3 (18), 7.4 (58), 7.5 (30), 7.6 (5), 8.1 (29), 8.2 (29), 8.3 (42), 8.4 (1), 8.5 (66), 8.6 (28), 8.7 (13)
+test/engine-swap-cli.test.ts	5.1i (14), 9.1 (14)
+test/eval-contradictions/no-valid-until-write.test.ts	5.1i (10)
+test/family-tail-sites-sql-pin.test.ts	5.1i (51), 5.6 (4), 5.7 (2), 7.4 (2), 8.2 (1), 8.5 (25)
+test/fix-wave-structural.test.ts	5.1i (1)
 test/guard-ledgers-fail-closed-7632.test.ts	5.1g (3)
-test/held-embedding-approval.serial.test.ts	5.1j (40)
-test/helpers/config-reader-registry.ts	5.1j (10)
-test/helpers/list-reads-caller-sql.ts	5.1j (179)
-test/helpers/postgres-engine-sql-cases.ts	5.1j (1874), 5.2 (12), 5.3 (48), 5.4 (9), 5.6 (46), 5.7 (47), 5.8 (74), 5.9 (95), 5.10 (80), 6.1 (27), 6.3 (14), 6.4 (41), 6.5 (48), 6.7 (49), 6.8 (48), 7.2 (22), 7.4 (1), 7.5 (4), 8.1 (5), 8.2 (31), 8.3 (1), 8.5 (11)
-test/ns-read-move-parity.test.ts	5.1j (3), 6.7 (1)
-test/openclaw-compact-node-loadable.test.ts	5.1j (3)
-test/page-row-deleters-guard-6712.test.ts	5.1j (9)
-test/persistence-true-up-sites.test.ts	5.1j (7)
-test/pregate-allowlist-cache-keys.test.ts	5.1j (12)
-test/purge-scrub-followups-9068.test.ts	5.1f (1)
-test/receipt-coverage.test.ts	5.1j (2)
-test/rust-arm-harness.test.ts	5.1j (51)
-test/rust-owner-forwarded-writes.test.ts	5.1j (16), 5.4 (62)
-test/rust-owner-ipc-confirming-reads.test.ts	5.1j (6)
-test/rust-parity-tally.test.ts	5.1j (12)
-test/rust-raw-sql-inventory.test.ts	5.1j (68)
-test/scripts/capability-refusal-rule.test.ts	5.1j (2)
-test/scripts/rust-cli-parity-workflow.test.ts	5.1j (28)
-test/scripts/rust-engine-addon-shards-workflow.test.ts	PR-B (5), 5.1j (87)
-test/shadow-adapter-identity.test.ts	5.1j (2)
-test/shared-skills-catalog.test.ts	5.1j (1)
-test/st-write-move-parity.test.ts	5.1j (1)
-test/sync-holds-store.test.ts	5.1f (1)
-test/token-mint.test.ts	5.1f (2)
-test/trust-write-gate-drift.test.ts	5.1j (25)
-test/wakeshift-pr2.serial.test.ts	5.1f (4), 5.1j (1)
-test/write-attribution-legacy.test.ts	5.1j (1)
+test/held-embedding-approval.serial.test.ts	5.1i (40)
+test/helpers/config-reader-registry.ts	5.1i (10)
+test/helpers/list-reads-caller-sql.ts	5.1i (179)
+test/helpers/postgres-engine-sql-cases.ts	5.1a (42), 5.1b (52), 5.1c (40), 5.1d (53), 5.1e (120), 5.1f (113), 5.1g (201), 5.1h (176), 5.1i (88), 5.2 (47), 5.3 (78), 5.4 (24), 5.5 (3), 5.6 (57), 5.7 (80), 5.8 (92), 5.9 (16), 5.10 (197), 6.1 (147), 6.2 (17), 6.3 (83), 6.4 (40), 6.5 (11), 6.6 (6), 6.7 (132), 6.8 (165), 7.1 (90), 7.2 (60), 7.3 (20), 7.4 (63), 7.5 (30), 7.6 (5), 8.1 (46), 8.2 (29), 8.3 (52), 8.4 (1), 8.5 (67), 8.6 (31), 8.7 (13)
+test/ns-read-move-parity.test.ts	5.1i (3), 6.7 (1)
+test/openclaw-compact-node-loadable.test.ts	5.1i (3)
+test/page-row-deleters-guard-6712.test.ts	5.1i (9)
+test/persistence-true-up-sites.test.ts	5.1i (7)
+test/pregate-allowlist-cache-keys.test.ts	5.1i (12)
+test/purge-scrub-followups-9068.test.ts	5.1e (1)
+test/receipt-coverage.test.ts	5.1i (2)
+test/rust-arm-harness.test.ts	5.1i (51)
+test/rust-owner-forwarded-writes.test.ts	5.1i (16), 5.4 (62)
+test/rust-owner-ipc-confirming-reads.test.ts	5.1i (5), 7.1 (1)
+test/rust-parity-tally.test.ts	5.1i (12)
+test/rust-raw-sql-inventory.test.ts	5.1i (68)
+test/scripts/capability-refusal-rule.test.ts	5.1i (2)
+test/scripts/rust-cli-parity-workflow.test.ts	5.1i (28)
+test/scripts/rust-engine-addon-shards-workflow.test.ts	PR-B (5), 5.1i (87)
+test/shadow-adapter-identity.test.ts	5.1i (2)
+test/shared-skills-catalog.test.ts	8.7 (1)
+test/st-write-move-parity.test.ts	5.1i (1)
+test/sync-holds-store.test.ts	5.1c (1)
+test/token-mint.test.ts	5.1g (2)
+test/trust-write-gate-drift.test.ts	5.1i (25)
+test/wakeshift-pr2.serial.test.ts	5.1g (4), 5.1i (1)
+test/write-attribution-legacy.test.ts	5.1i (1)
 ```
 
 Split test files: each test file above that lists more than one PR is split by case; each case lands with the latest PR whose members it needs. `test/helpers/config-reader-registry.ts` is a hub file split by unit (entry).
@@ -4298,30 +4357,29 @@ Trunk-only (stay on rust-engine/main, in no master PR): scripts/trunk/* and test
 
 ## 8. Landing model, dates and the fresh-init path
 
-Model (sim.py, reads prdeps.tsv): landing slots at fixed hours each day, weekends count. A PR lands only after each direct depends-on PR landed at least N slots earlier (merge master + cheap tier + full CI). Part PRs are ready from Sun Dec 6; MF-1 and MF-2 code ready Wed Dec 9; 9.1 and 9.2 wait for MF-1 and MF-2. C1-proof lands after every PR of the fresh-init path. The model assumes enough open stacked PRs to feed every slot.
+Model (sim2.py, reads prdeps.tsv and c1path.json): day 0 is Sat Dec 5 (PST). At most 8 PRs are open and not landed at once; PRs open in manifest order as room frees up. A PR lands no earlier than N landing slots after it opens, and never in the same slot as a PR it depends on. 11064 may land from day 0; PR-A, PR-B and PR-8 are ready one day before the part PRs open. MF-1 and MF-2 open outside the cap; 9.1 and 9.2 wait for both. C1-proof depends on every part PR: the section 11 census shows its Rust arm passes only on the full chain, not on 5.1i. Landing slots are spread from 8:00 to 22:00 PST, weekends count.
+- Best: part PRs open Mon Dec 7, 6 landings a day, 1 slot of review, MF-1 and MF-2 ready Wed Dec 9.
+- Middle: part PRs open Tue Dec 8, 6 landings a day, 2 slots of review, MF-1 and MF-2 ready Thu Dec 10.
+- Worst: part PRs open Thu Dec 10, 4 landings a day, 3 slots of review, MF-1 and MF-2 ready Sat Dec 12.
 
-- Best: 5 landings a day, a dependent 2 slots after its dependency, no extra rounds.
-- Middle: 4 a day, 2 slots, every PR 1 day late.
-- Worst: 3 a day, 3 slots, every PR 2 days late (one review round plus one CI or flake round).
-- Fast: 8 a day, 2 slots (only if reviews and CI keep up).
+| last PR of | best | middle | worst |
+|---|---|---|---|
+| PR-8 | Sun Dec 6 15:00 PST | Mon Dec 7 17:00 PST | Thu Dec 10 12:00 PST |
+| 5 | Thu Dec 10 13:00 PST | Fri Dec 11 15:00 PST | Tue Dec 15 15:00 PST |
+| 6 | Fri Dec 11 17:00 PST | Sat Dec 12 20:00 PST | Thu Dec 17 15:00 PST |
+| 7 | Sat Dec 12 17:00 PST | Sun Dec 13 20:00 PST | Sat Dec 19 08:00 PST |
+| MF-1 | Wed Dec 9 08:00 PST | Thu Dec 10 08:00 PST | Sat Dec 12 08:00 PST |
+| MF-2 | Wed Dec 9 10:00 PST | Thu Dec 10 10:00 PST | Sat Dec 12 12:00 PST |
+| 8 | Sun Dec 13 20:00 PST | Tue Dec 15 08:00 PST | Sun Dec 20 18:00 PST |
+| 9 | Mon Dec 14 15:00 PST | Tue Dec 15 17:00 PST | Mon Dec 21 18:00 PST |
+| C1-proof | Mon Dec 14 17:00 PST | Tue Dec 15 20:00 PST | Tue Dec 22 08:00 PST |
 
-| last PR of | best | middle | worst | fast |
-|---|---|---|---|---|
-| PR-8 | Sat Dec 5 16:00 PST | Sat Dec 5 18:00 PST | Sun Dec 6 08:00 PST | Sat Dec 5 13:00 PST |
-| 5 | Sat Dec 12 11:00 PST | Mon Dec 14 18:00 PST | Wed Dec 23 13:00 PST | Wed Dec 9 20:00 PST |
-| 6 | Mon Dec 14 19:00 PST | Fri Dec 18 08:00 PST | Tue Dec 29 17:00 PST | Fri Dec 11 15:00 PST |
-| 7 | Wed Dec 16 16:00 PST | Sun Dec 20 12:00 PST | Sun Jan 3 08:00 PST | Sat Dec 12 17:00 PST |
-| 8 | Thu Dec 17 11:00 PST | Mon Dec 21 08:00 PST | Mon Jan 4 13:00 PST | Sun Dec 13 08:00 PST |
-| 9 | Fri Dec 18 11:00 PST | Tue Dec 22 12:00 PST | Wed Jan 6 08:00 PST | Sun Dec 13 17:00 PST |
-| C1-proof | Thu Dec 10 19:00 PST | Sun Dec 13 08:00 PST | Fri Dec 18 17:00 PST | Wed Dec 9 08:00 PST |
-
-Chain depth 29 levels; 48 PRs in this table (part PRs 44), plus 11064, MF-1, MF-2 and PS. Largest part PR: 5.1e and 5.1h (tied) at 4896 A1.
+Chain depth 33 levels; 47 PRs in this table (part PRs 43), plus 11064, MF-1, MF-2 and PS. Largest part PR: 5.1h at 4900 A1.
 
 ### Fresh-init path (the config.ts -> env-trust.ts closure)
 
-The fresh-init path is every PR that holds a file the fresh-init trace named (16 caller files, the 7 members it reads, shared-skills setup and migration, env-trust.ts) plus all their depends-on PRs. Its static closure is 813 nodes, 29424 A1. This manifest pins that whole closure into part 5.1 (rows `pin ... fresh-init closure` in overrides.tsv), so the path is 12 PRs: PR-B PR-8 5.1a 5.1b 5.1c 5.1d 5.1e 5.1f 5.1g 5.1h 5.1i 5.1j. C1-proof can land right after 5.1j.
-Without the pins the same closure spreads over 46 PRs (it reaches 9.4: config.ts, mcp-usage.ts and the migrations live there), and C1-proof lands best Fri Dec 18 14:00 PST, middle Tue Dec 22 15:00 PST, worst Thu Jan 7 17:00 PST. With the pins: best Thu Dec 10 19:00 PST, middle Sun Dec 13 08:00 PST, worst Fri Dec 18 17:00 PST. Cost: part 5.1 carries about 2,600 more A1 (one more PR, 5.1j); part 9's end moves by best +3 h, middle +4 h, worst -9 h against no pins.
-Caveat: the path is the static closure plus the trace's runtime members. Only the proof test on a real 5.1j cut with the addon proves it; if it fails, the missing member's PR is the next pin.
+The fresh-init path is every PR that holds a file the fresh-init trace named (16 caller files, the 7 members it reads, the 16 members of the second trace (ruling off15-fwd), shared-skills setup and migration, env-trust.ts) plus all their depends-on PRs. Its static closure is 1677 nodes, 30122 A1. This manifest pins that whole closure into part 5.1 (rows `pin ... fresh-init closure` in overrides.tsv), so the path is 10 PRs: PR-B 5.1a 5.1b 5.1c 5.1d 5.1e 5.1f 5.1g 5.1h 5.1i. C1-proof can land right after 5.1i.
+Runtime check of the path: the C1 proof test (test/rust-fresh-init-e2e.serial.test.ts, Rust arm with the addon required) ran on the cuts 5.1g, 5.1h, 5.1i, C1-proof. The first cut where it passes: C1-proof.
 
 
 ## 9. Earlier gap report (retired)
@@ -4330,132 +4388,143 @@ The gap report kept in manifest 5ab084ec85 (its section 9) counted rust-engine/m
 
 ## 10. Cross-check with the part 6 member-edge list
 
-Source: origin vorflux/part6-member-edges d465dc76cb, docs/handoff/member-edges-part6.tsv (232 rows: 137 source moves, 66 test moves, 29 test-no-pr). It is a cross-check, not the authority; typecheck on the cuts is.
+Source: origin vorflux/part6-member-edges d465dc76cb, docs/handoff/member-edges-part6.tsv (232 rows: 137 source moves, 66 test moves, 29 test-no-pr). It is a cross-check, not the authority; the runtime proof on the cuts (section 11) is.
 
-Result: agree 170, differ 31, split 31, absent 0. Agree = the file lands in (or, for a source file, before) the PR the list names. Split = a hub or split test file, cut by unit across the PRs shown. Differ: each row and its reason below. A source file that lands earlier than the list needs is an agree; a differ source file lands later than the list's `needs` PR because the list read the member from a test, and the member's declaration on master is unchanged (no typecheck edge) or a later PR is the first gap user.
+Result: agree 164, differ 31, split 37, absent 0. Agree = the file lands in (or, for a source file, before) the PR the list names. Split = a hub or split test file, cut by unit across the PRs shown. Differ: each row and its reason below. A source file that lands earlier than the list needs is an agree; a differ source file lands later than the list's `needs` PR because the list read the member from a test, and the member's declaration on master is unchanged (no typecheck edge) or a later PR is the first gap user.
 
-| kind | file | 5ab084ec85 | part 6 needs | new PR | reason |
+| kind | file | per-file manifest | part 6 needs | new PR | reason |
 |---|---|---|---|---|---|
-| source | src/core/engine-sql/question-reads.ts | 8.5 | 5.1 | 8.5 | differs: earliest user F:src/core/rust-engine/store-members/question-reads.ts in 8.5 (import QuestionEvidenceFact from src/core/engine-sql/question-reads.ts) |
+| source | src/core/engine-sql/sources.ts | 6.5 | 5.1 | 5.1b,5.1c,5.1d,5.1e,5.1f,5.1g,5.1h | cut by unit/case across 5.1b, 5.1c, 5.1d, 5.1e, 5.1f, 5.1g, 5.1h |
+| source | src/core/engine-sql/persistence-claims.ts | 5.7 | 5.1 | 5.1b,5.1c,5.1d,5.1f,5.1g,5.1h | cut by unit/case across 5.1b, 5.1c, 5.1d, 5.1f, 5.1g, 5.1h |
+| source | src/core/engine-sql/persistence-idle-probe.ts | 6.3 | 5.1 | 5.1b,5.1c | cut by unit/case across 5.1b, 5.1c |
+| source | src/core/engine-sql/write-misc.ts | 5.5 | 5.1 | 5.1a,5.1b,5.1g,5.1h | cut by unit/case across 5.1a, 5.1b, 5.1g, 5.1h |
+| source | src/core/engine-sql/question-reads.ts | 8.5 | 5.1 | 8.5 | differs: earliest user F:test/question-reads-sql-pin.test.ts in 8.5 (import listQuestionCandidatePages from src/core/engine-sql/question-reads.ts) |
+| source | src/core/engine-sql/entity-reads.ts | 6.1 | 5.1 | 5.1c,5.1e,5.1f,5.1g,5.1h | cut by unit/case across 5.1c, 5.1e, 5.1f, 5.1g, 5.1h |
 | source | src/core/engine-sql/doctor-tallies.ts | 6.8 | 5.1 | 5.2 | differs: earliest user B:countLiveSegmentedPages in 5.2 (import countLiveSegmentedPages from src/core/engine-sql/doctor-tallies.ts) |
-| source | src/core/engine-sql/jobs-health.ts | 6.3 | 5.1 | 5.2 | differs: earliest user B:readUntakenWaitingJobs in 5.2 (import UntakenWaitingJobs from src/core/engine-sql/jobs-health.ts) |
 | source | src/core/engine-sql/doctor-reads.ts | 6.8 | 5.1 | 5.2 | differs: earliest user B:listSchemaPackSourceOverrides in 5.2 (import SchemaPackSourceOverrideRow from src/core/engine-sql/doctor-reads.ts) |
+| source | src/core/engine-sql/source-archive.ts | 8.4 | 5.1 | 5.1c,5.1d,5.1h | cut by unit/case across 5.1c, 5.1d, 5.1h |
 | source | src/core/engine-sql/code-edges.ts | 6.1 | 5.3 | 5.4 | differs: earliest user B:clearCodeEdgesLeavingChunks in 5.4 (import clearCodeEdgesLeavingChunks from src/core/engine-sql/code-edges.ts) |
 | source | src/core/engine-sql/page-view-digests.ts | 5.6 | 5.5 | 5.6 | differs: earliest user B:readPageViewDigest in 5.6 (import PageViewDigestKey from src/core/engine-sql/page-view-digests.ts) |
 | source | src/core/engine-sql/reflex-reads.ts | 5.6 | 5.1 | 5.6 | differs: earliest user F:src/core/rust-engine/store-members/reflex-reads.ts in 5.6 (import BriefEntityPageOpts from src/core/engine-sql/reflex-reads.ts) |
-| source | src/core/engine-sql/admin-reads.ts | 5.6 | 5.5 | 5.6 | differs: earliest user F:src/core/rust-engine/store-members/tail-reads.ts in 5.6 (import VersionPageRow from src/core/engine-sql/admin-reads.ts) |
-| source | src/core/engine-sql/synopsis-tier.ts | 5.8 | 5.5 | 5.6 | differs: earliest user B:readSynopsisTierSources in 5.6 (import SynopsisTierSources from src/core/engine-sql/synopsis-tier.ts) |
+| source | src/core/engine-sql/admin-reads.ts | 5.6 | 5.5 | 5.6 | differs: earliest user B:readPagesForVersionHistory in 5.6 (import VersionPageRow from src/core/engine-sql/admin-reads.ts) |
+| source | src/core/engine-sql/synopsis-tier.ts | 5.8 | 5.5 | 5.6 | differs: earliest user F:src/core/rust-engine/store-members/synopsis-tier.ts in 5.6 (import SynopsisTierSources from src/core/engine-sql/synopsis-tier.ts) |
 | source | src/core/engine-sql/slug-spelling-repair.ts | 6.8 | 5.5 | 5.6 | differs: earliest user B:readRowSecurityTables in 5.6 (import readRowSecurityTables from src/core/engine-sql/slug-spelling-repair.ts) |
 | source | src/core/engine-sql/chronicle-ledger.ts | 5.10 | 5.8 | 5.10 | differs: earliest user B:upsertChronicleRow in 5.10 (import ChronicleRowUpsert from src/core/engine-sql/chronicle-ledger.ts) |
 | source | src/core/engine-sql/calibration-profiles.ts | 8.3 | 5.8 | 5.10 | differs: earliest user B:isCalibrationProfileUnchanged in 5.10 (import CalibrationProfileUnchangedSpec from src/core/engine-sql/calibration-prof) |
-| source | src/core/engine-sql/jobs-checks.ts | 6.3 | 5.8 | 5.10 | differs: earliest user B:listStalledEmbedBackfillSources in 5.10 (import listStalledEmbedBackfillSources from src/core/engine-sql/jobs-checks.ts) |
-| source | src/core/engine-sql/jobs-subagent.ts | 6.3 | 5.8 | 5.10 | differs: earliest user B:listSubagentMessages in 5.10 (import SubagentMessageRow from src/core/engine-sql/jobs-subagent.ts) |
+| source | src/core/engine-sql/jobs-checks.ts | 6.3 | 5.8 | 5.10 | differs: earliest user B:countDeadDreamSubmissionRows in 5.10 (import DeadDreamSubmissionSpec from src/core/engine-sql/jobs-checks.ts) |
+| source | src/core/engine-sql/jobs-subagent.ts | 6.3 | 5.8 | 5.10 | differs: earliest user B:summarizeSubagentToolExecutions in 5.10 (import summarizeSubagentToolExecutions from src/core/engine-sql/jobs-subagent.ts) |
 | source | src/core/engine-sql/cycle-reads.ts | 5.10 | 5.8 | 5.10 | differs: earliest user B:readCycleListingInstant in 5.10 (import readCycleListingInstant from src/core/engine-sql/cycle-reads.ts) |
-| source | src/core/engine-sql/files-ops.ts | 8.3 | 5.8 | 5.10 | differs: earliest user B:hasFileWithHash in 5.10 (import hasFileWithHash from src/core/engine-sql/files-ops.ts) |
-| source | src/core/engine-sql/sweep-reads.ts | 5.9 | 5.7 | 5.9 | differs: earliest user B:listFactsFencePages in 5.9 (import FactsFencePagesQuery from src/core/engine-sql/sweep-reads.ts) |
-| source | src/core/engine-sql/manual-links.ts | 6.2 | 5.7 | 6.1 | differs: earliest user B:manualLinkStore in 6.1 (import ManualLinkStore from src/core/engine-sql/manual-links.ts) |
+| source | src/core/engine-sql/files-ops.ts | 8.3 | 5.8 | 5.10 | differs: earliest user B:listFileRowsForVerify in 5.10 (import FileRecord from src/core/engine-sql/files-ops.ts) |
+| source | src/core/engine-sql/derivation-trust.ts | 7.2 | 5.8 | 5.10 | differs: earliest user B:lowerTrustTier in 5.10 (import lowerTrustTier from src/core/engine-sql/derivation-trust.ts) |
+| source | src/core/engine-sql/sweep-reads.ts | 5.9 | 5.7 | 5.9 | differs: earliest user B:listFactsFencePages in 6.1 (import FactsFencePagesQuery from src/core/engine-sql/sweep-reads.ts) |
+| source | src/core/engine-sql/manual-links.ts | 6.2 | 5.7 | 6.1 | differs: earliest user F:src/core/rust-engine/store-members/manual-links.ts in 6.1 (import ManualLinkStore from src/core/engine-sql/manual-links.ts) |
 | source | src/core/engine-sql/connector-db-cursor.ts | 8.3 | 6.7 | 8.3 | differs: earliest user F:src/core/connectors/db-cursor.ts in 8.3 (import CONNECTOR_DB_CURSOR_OP from src/core/engine-sql/connector-db-cursor.ts) |
-| source | src/core/engine-sql/repair-fence-scans.ts | 7.5 | 6.8 | 7.5 | differs: earliest user F:src/core/rust-engine/store-members/repair-fence-scans.ts in 7.5 (import AtomFenceCandidate from src/core/engine-sql/repair-fence-scans.ts) |
+| source | src/core/engine-sql/repair-fence-scans.ts | 7.5 | 6.8 | 7.5 | differs: earliest user B:listContactRowPages in 7.5 (import ContactRowQuery from src/core/engine-sql/repair-fence-scans.ts) |
 | source | src/core/engine-sql/version-prune.ts | 8.1 | 7.1 | 7.2 | differs: earliest user B:pruneHoldingPageVersions in 7.2 (import pruneHoldingPageVersions from src/core/engine-sql/version-prune.ts) |
 | source | src/core/engine-sql/lost-fence-reads.ts | 7.2 | 7.1 | 7.2 | differs: earliest user B:listRetiredFenceItems in 7.2 (import(./engine-sql/lost-fence-reads.ts).RetiredFenceItem) |
 | source | src/core/engine-sql/repair-busy.ts | 7.5 | 6.8 | 7.4 | differs: earliest user B:readRepairBusyRows in 7.4 (import RepairBusyRows from src/core/engine-sql/repair-busy.ts) |
-| source | src/core/engine-sql/fact-text-repair.ts | 7.2 | 6.8 | 7.2 | differs: earliest user B:listRedactedFactCandidates in 7.2 (import RedactedFactRow from src/core/engine-sql/fact-text-repair.ts) |
-| source | src/core/engine-sql/label-repair-reads.ts | 7.2 | 6.8 | 7.2 | differs: earliest user B:listLabelFactCandidates in 7.2 (import LabelFactArgs from src/core/engine-sql/label-repair-reads.ts) |
-| source | src/core/engine-sql/page-extraction-state.ts | 8.1 | 7.1 | 8.1 | differs: earliest user F:src/core/rust-engine/store-members/page-extraction-state.ts in 8.1 (import PageExtractionCommit from src/core/engine-sql/page-extraction-state.ts) |
+| source | src/core/engine-sql/fact-text-repair.ts | 7.2 | 6.8 | 7.2 | differs: earliest user B:listRedactedFactCandidates in 7.4 (import RedactedFactRow from src/core/engine-sql/fact-text-repair.ts) |
+| source | src/core/engine-sql/label-repair-reads.ts | 7.2 | 6.8 | 7.2 | differs: earliest user B:listLabelFactCandidates in 7.4 (import LabelFactArgs from src/core/engine-sql/label-repair-reads.ts) |
+| source | src/core/engine-sql/page-extraction-state.ts | 8.1 | 7.1 | 8.1 | differs: earliest user B:readPageExtractionWatermark in 8.1 (import PageExtractionPipeline from src/core/engine-sql/page-extraction-state.ts) |
 | source | src/core/engine-sql/repair-page-reads.ts | 6.7 | 5.1 | 6.7 | differs: earliest user F:src/core/persistence/origin-index.ts in 6.7 (import ORIGIN_INDEX_NAME from src/core/engine-sql/repair-page-reads.ts) |
-| source | src/core/engine-sql/overwrite-reads.ts | 5.3 | 5.1 | 5.3 | differs: earliest user B:readPageVersionRow in 5.3 (import readPageVersionRow from src/core/engine-sql/overwrite-reads.ts) |
-| test-no-pr | test/scripts/rust-engine-addon-shards-workflow.test.ts | PR-B | NONE (split by case; each case lands with the latest PR whose members it needs) | PR-B,5.1j | cut by unit/case across PR-B, 5.1j |
-| test | test/doctor.test.ts | PR-8 | 8.1 | PR-8,5.1j | cut by unit/case across PR-8, 5.1j |
-| test-no-pr | test/append-page-operation-lists.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/canonical-writer-inventory.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/page-row-deleters-guard-6712.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/pregate-allowlist-cache-keys.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/st-write-move-parity.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/engine-parity/segmented-callers.test.ts | 5.6 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j,5.6 | cut by unit/case across 5.1j, 5.6 |
-| test-no-pr | test/engine-parity/segmented-rewrite.test.ts | 5.6 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/engine-parity/write-attribution.test.ts | 5.6 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j,5.3 | cut by unit/case across 5.1j, 5.3 |
-| test-no-pr | test/write-attribution-legacy.test.ts | 5.6 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/backup-restore-sql-steps.test.ts | 5.7 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test | test/engine-parity/backlinks-hidden-target.test.ts | 5.7 | 6.1 | 5.1j | cut by unit/case across 5.1j |
-| test | test/helpers/owner-identity-members.ts | 5.9 | 5.10 | 5.8 | differs: latest need B:listSourceOwnerRecordRows in 5.8 (member listSourceOwnerRecordRows (named in a string)) |
-| test-no-pr | test/persistence-true-up-sites.test.ts | 6.5 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/shadow-adapter-identity.test.ts | 6.7 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/helpers/config-reader-registry.ts | 6.8 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/trust-write-gate-drift.test.ts | 7.1 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/archived-source-scoping.test.ts | 8.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/eval-contradictions/no-valid-until-write.test.ts | 8.5 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/receipt-coverage.test.ts | 8.5 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test | test/helpers/shadow-off-cost.ts | 9.1 | 9.3 | 5.1j | differs: latest need F:src/core/types.ts in 5.1i (import EngineConfig from src/core/types.ts) |
+| source | src/core/engine-sql/overwrite-reads.ts | 5.3 | 5.1 | 5.3 | differs: earliest user F:src/core/persistence/overwritten-edits.ts in 6.7 (import OverwriteContentRow from src/core/engine-sql/overwrite-reads.ts) |
+| test-no-pr | test/scripts/rust-engine-addon-shards-workflow.test.ts | PR-B | NONE (split by case; each case lands with the latest PR whose members it needs) | PR-B,5.1i | cut by unit/case across PR-B, 5.1i |
+| test | test/doctor.test.ts | PR-8 | 8.1 | PR-8,5.1i,6.8 | cut by unit/case across PR-8, 5.1i, 6.8 |
+| test-no-pr | test/append-page-operation-lists.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/canonical-writer-inventory.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/page-row-deleters-guard-6712.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/pregate-allowlist-cache-keys.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/st-write-move-parity.test.ts | 5.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/engine-parity/segmented-callers.test.ts | 5.6 | NONE (split by case; each case lands with the latest PR whose members it needs) | 9.3 | cut by unit/case across 9.3 |
+| test-no-pr | test/engine-parity/segmented-rewrite.test.ts | 5.6 | NONE (split by case; each case lands with the latest PR whose members it needs) | 7.2 | cut by unit/case across 7.2 |
+| test-no-pr | test/engine-parity/write-attribution.test.ts | 5.6 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i,5.3,5.4 | cut by unit/case across 5.1i, 5.3, 5.4 |
+| test-no-pr | test/write-attribution-legacy.test.ts | 5.6 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/backup-restore-sql-steps.test.ts | 5.7 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test | test/engine-parity/backlinks-hidden-target.test.ts | 5.7 | 6.1 | 7.4 | cut by unit/case across 7.4 |
+| test | test/helpers/owner-identity-members.ts | 5.9 | 5.10 | 5.8 | differs: latest need B:listGoogleSourceMembers in 5.8 (member listGoogleSourceMembers (named in a string)) |
+| test-no-pr | test/persistence-true-up-sites.test.ts | 6.5 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/shadow-adapter-identity.test.ts | 6.7 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/helpers/config-reader-registry.ts | 6.8 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/trust-write-gate-drift.test.ts | 7.1 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/archived-source-scoping.test.ts | 8.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/eval-contradictions/no-valid-until-write.test.ts | 8.5 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/receipt-coverage.test.ts | 8.5 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test | test/helpers/shadow-off-cost.ts | 9.1 | 9.3 | 8.7 | differs: latest need B:listSharedSkillFollowSources in 8.7 (member listSharedSkillFollowSources (named in a string)) |
 | test | test/helpers/shadow-seed-fixture.ts | 9.1 | 9.3 | 6.7 | differs: latest need B:addTrustAllowRule in 6.7 (member addTrustAllowRule) |
-| test-no-pr | test/scripts/capability-refusal-rule.test.ts | 9.1 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/engine-swap-cli.test.ts | 9.2 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j,9.1 | cut by unit/case across 5.1j, 9.1 |
-| test-no-pr | test/doctor-rust-owner-client.serial.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/openclaw-compact-node-loadable.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/rust-owner-forwarded-writes.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j,5.4 | cut by unit/case across 5.1j, 5.4 |
-| test-no-pr | test/rust-owner-ipc-confirming-reads.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/scripts/rust-cli-parity-workflow.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/fix-wave-structural.test.ts | 9.4 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/rust-parity-tally.test.ts | 9.4 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/rust-raw-sql-inventory.test.ts | 9.4 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
-| test-no-pr | test/engine-open.serial.test.ts | 9.4 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1j | cut by unit/case across 5.1j |
+| test-no-pr | test/scripts/capability-refusal-rule.test.ts | 9.1 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/engine-swap-cli.test.ts | 9.2 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i,9.1 | cut by unit/case across 5.1i, 9.1 |
+| test-no-pr | test/doctor-rust-owner-client.serial.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/openclaw-compact-node-loadable.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/rust-owner-forwarded-writes.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i,5.4 | cut by unit/case across 5.1i, 5.4 |
+| test-no-pr | test/rust-owner-ipc-confirming-reads.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i,7.1 | cut by unit/case across 5.1i, 7.1 |
+| test-no-pr | test/scripts/rust-cli-parity-workflow.test.ts | 9.3 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/fix-wave-structural.test.ts | 9.4 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/rust-parity-tally.test.ts | 9.4 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/rust-raw-sql-inventory.test.ts | 9.4 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
+| test-no-pr | test/engine-open.serial.test.ts | 9.4 | NONE (split by case; each case lands with the latest PR whose members it needs) | 5.1i | cut by unit/case across 5.1i |
 
 
-## 11. Typecheck proof
+## 11. Runtime proof of every cut
 
-Run: `cutter/round.sh` over every id in chain order (two lanes). Each line: `bun docs/handoff/parts-cutter/cut.ts <id> --out <dir>`, then `node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit` in that dir. Round directory: r10.
+Run: `cutter/proofrun.sh` (three lanes; round directory p9). Per id in chain order: `bun docs/handoff/parts-cutter/cut.ts <id> --out <dir>`, then in that dir:
+- tsc: `node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit` (count of `error TS`).
+- check: `cargo check -p gbrain-store -p gbrain-napi --all-targets` in rust/ (exit code; `cached` = the same rust/ tree already passed).
+- build: `cargo build --release -p gbrain-napi` (the addon the next columns load; `cached` as above).
+- init-pglite, init-rust: `gbrain init --pglite|--rust --no-embedding --non-interactive --json` in a new empty home. Cell = exit code / memory check passed (1 = yes); `tdz` counts "before initialization" errors.
+- parity: the PR's own test/engine-parity/*.test.ts files with the Rust arm on and the addon required (exit code, pass/fail counts); `none` = the PR changes no parity file.
+- proof: the C1 proof test, on the last cuts of the fresh-init path and on C1-proof (exit code, pass/fail counts). It must pass on the last path cut and on C1-proof; on the cuts before them it only shows where the Rust arm starts to pass.
 
-| id | tsc exit | errors | seconds |
-|---|---:|---:|---:|
-| PR-A | 0 | 0 | 127 |
-| PR-B | 0 | 0 | 23 |
-| PR-8 | 0 | 0 | 111 |
-| 5.1a | 0 | 0 | 116 |
-| 5.1b | 0 | 0 | 111 |
-| 5.1c | 0 | 0 | 122 |
-| 5.1d | 0 | 0 | 113 |
-| 5.1e | 0 | 0 | 123 |
-| 5.1f | 0 | 0 | 121 |
-| 5.1g | 0 | 0 | 120 |
-| 5.1h | 0 | 0 | 124 |
-| 5.1i | 0 | 0 | 124 |
-| 5.1j | 0 | 0 | 127 |
-| 5.2 | 0 | 0 | 123 |
-| 5.3 | 0 | 0 | 126 |
-| 5.4 | 0 | 0 | 127 |
-| 5.5 | 0 | 0 | 116 |
-| 5.6 | 0 | 0 | 130 |
-| 5.7 | 0 | 0 | 130 |
-| 5.8 | 0 | 0 | 126 |
-| 5.9 | 0 | 0 | 132 |
-| 5.10 | 0 | 0 | 126 |
-| 6.1 | 0 | 0 | 131 |
-| 6.2 | 0 | 0 | 126 |
-| 6.3 | 0 | 0 | 141 |
-| 6.4 | 0 | 0 | 128 |
-| 6.5 | 0 | 0 | 128 |
-| 6.6 | 0 | 0 | 138 |
-| 6.7 | 0 | 0 | 131 |
-| 6.8 | 0 | 0 | 147 |
-| 7.1 | 0 | 0 | 137 |
-| 7.2 | 0 | 0 | 150 |
-| 7.3 | 0 | 0 | 141 |
-| 7.4 | 0 | 0 | 142 |
-| 7.5 | 0 | 0 | 144 |
-| 7.6 | 0 | 0 | 136 |
-| 8.1 | 0 | 0 | 148 |
-| 8.2 | 0 | 0 | 153 |
-| 8.3 | 0 | 0 | 147 |
-| 8.4 | 0 | 0 | 157 |
-| 8.5 | 0 | 0 | 154 |
-| 8.6 | 0 | 0 | 151 |
-| 8.7 | 0 | 0 | 145 |
-| 9.1 | 0 | 0 | 159 |
-| 9.2 | 0 | 0 | 133 |
-| 9.3 | 0 | 0 | 154 |
-| 9.4 | 0 | 0 | 126 |
-| C1-proof | 0 | 0 | 23 |
+| id | tsc | check | build | init-pglite | init-rust | parity | proof | green |
+|---|---:|---|---|---|---|---|---|---|
+| PR-A | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| PR-B | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| PR-8 | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| 5.1a | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| 5.1b | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| 5.1c | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| 5.1d | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| 5.1e | 74 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| 5.1f | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| 5.1g | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | 1(4pass/2fail) | no |
+| 5.1h | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | 1(4pass/2fail) | no |
+| 5.1i | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(180pass/0fail) | 1(4pass/2fail) | no |
+| 5.2 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(1pass/0fail) | - | yes |
+| 5.3 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(121pass/0fail) | - | yes |
+| 5.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(11pass/0fail) | - | yes |
+| 5.5 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | none | - | yes |
+| 5.6 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(65pass/0fail) | - | yes |
+| 5.7 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(96pass/0fail) | - | yes |
+| 5.8 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(102pass/0fail) | - | yes |
+| 5.9 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | none | - | yes |
+| 5.10 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(55pass/0fail) | - | yes |
+| 6.1 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(92pass/0fail) | - | yes |
+| 6.2 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(41pass/0fail) | - | yes |
+| 6.3 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(28pass/0fail) | - | yes |
+| 6.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(153pass/0fail) | - | yes |
+| 6.5 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(6pass/0fail) | - | yes |
+| 6.6 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | none | - | yes |
+| 6.7 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(131pass/0fail) | - | yes |
+| 6.8 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(76pass/0fail) | - | yes |
+| 7.1 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(146pass/0fail) | - | yes |
+| 7.2 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(81pass/0fail) | - | yes |
+| 7.3 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 1(105pass/1fail) | - | no |
+| 7.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(191pass/0fail) | - | yes |
+| 7.5 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(79pass/0fail) | - | yes |
+| 7.6 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(3pass/0fail) | - | yes |
+| 8.1 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(166pass/0fail) | - | yes |
+| 8.2 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 1(252pass/3fail) | - | no |
+| 8.3 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(225pass/0fail) | - | yes |
+| 8.4 | not run | | | | | | | no |
+| 8.5 | not run | | | | | | | no |
+| 8.6 | not run | | | | | | | no |
+| 8.7 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(442pass/0fail) | - | yes |
+| 9.1 | not run | | | | | | | no |
+| 9.2 | not run | | | | | | | no |
+| 9.3 | not run | | | | | | | no |
+| 9.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(333pass/0fail) | - | yes |
+| C1-proof | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | none | 0(6pass/0fail) | yes |
 
-Pass: 48 of 48.
+Green: 27 of 47.
 
 
 ## 12. The cut tool
@@ -4466,7 +4535,7 @@ Every part session cuts its PRs with this tool; do not build your own cutter. Fi
 # from a gbrain checkout that has master and rust-engine/main fetched, with node_modules (typescript) installed
 bun docs/handoff/parts-cutter/cut.ts 5.1a --list            # the paths 5.1a changes against the PR before it (ids in chain order: section 2)
 bun docs/handoff/parts-cutter/cut.ts 5.1a --out ../cut-5.1a  # a detached worktree at master with the 5.1a tree written into it
-cd ../cut-5.1a && bun run typecheck                          # the proof run of section 11
+cd ../cut-5.1a && bun run typecheck                          # the first check of section 11 (then cargo check, init on both engines, its parity tests)
 git switch -c vorflux/part5-5.1a && git add -A && git commit  # the session commits; the tool never commits or pushes
 ```
 
@@ -4476,40 +4545,40 @@ What `cut <id>` does: checks that master and rust-engine/main are the commits in
 ## 13. Named choices
 
 - atom-backlog: src/core/engine-sql/atom-backlog.ts lands in 6.8 (its first gap user, the doctor extract-atoms check). PR-8 stays a small level-0 master PR (58 A1); 6.8 depends on PR-8 through the chain (5.1h needs PR-8). This is the simpler choice in the coordinator's p6-edges-list message.
-- src/core/rust-engine.ts: a hub file cut by unit. Its top-level imports (RUST_ENGINE_MEMBERS, STORE_MEMBERS, OWNER_FORWARDED_OPERATIONS from owner-ipc/whole-op.ts, RECEIPT_STOP_OWNERS, rustStoreGuard) follow the units that use them: an imported module lands no later than the first PR that adds a unit using it, and the cut tool trims the import list to the names the kept units use. PRs that add its units: 5.1h, 5.1i, 5.1j, 5.2, 8.2, 9.3.
+- src/core/rust-engine.ts: a hub file cut by unit. Its top-level imports (RUST_ENGINE_MEMBERS, STORE_MEMBERS, OWNER_FORWARDED_OPERATIONS from owner-ipc/whole-op.ts, RECEIPT_STOP_OWNERS, rustStoreGuard) follow the units that use them: an imported module lands no later than the first PR that adds a unit using it, and the cut tool trims the import list to the names the kept units use. PRs that add its units: 5.1g, 5.1h, 5.1i, 5.2, 8.2, 9.3.
 - Changed master signatures: an edge goes from any hub unit that uses a changed type or function to the module that defines it (for example getConfigValues -> lockConfigValues in engine-sql/config.ts; SourceSyncStampOptions in engine-sql/sources.ts). Typecheck on each cut checks it.
 - Members served inside a PR: a store-member file (for example store-members/schema-detect.ts, serving pageTypeTotals, countLivePagesAtPathPrefix and probeUntypedPathPrefix) lands in the same PR as, or a later PR than, the bundle that declares each member it serves.
 - Test helpers (test files that are not *.test.ts, such as test/engine-parity/harness.ts units and rust-refusals.ts) land as early as their own needs allow, so a test is never held late by a helper.
 - Tests the part 6 list moved to a later PR for a runtime member (a parity case that calls a member through the Rust arm): pinned to that PR (rows `pin ... part 6 list` in overrides.tsv).
 - Test files typecheck showed cannot be cut by case (a case uses a helper the other cases share): test/schema-error-write-paths.test.ts and test/doctor.test.ts. The first is a whole file; test/doctor.test.ts is a hub (PR-8 adds its doctor-search case).
 - Compat edges (a gap change breaks a master caller) come from typecheck on the cuts. An attribution candidate that the broken file never names is dropped (cutter/prune.py), so one error does not glue unrelated files into one PR.
-- C1-proof: test/rust-fresh-init-e2e.serial.test.ts stays its own PR (as in 5ab084ec85), owned by the fresh-init session.
-- PS (projection status through a typed member) and MF-1, MF-2: as in 5ab084ec85 (new work, not in the gap).
-- Part 5 grows: 5.1 is 10 PRs (5.1a to 5.1j), a sequential chain: each needs the one before it. New ids are letters; the other ids keep their numbers.
+- C1-proof: test/rust-fresh-init-e2e.serial.test.ts stays its own PR (as in the earlier manifests), owned by the fresh-init session.
+- PS (projection status through a typed member) and MF-1, MF-2: as in the earlier manifests (new work, not in the gap).
+- Part 5 grows: 5.1 is 9 PRs (5.1a to 5.1i), a sequential chain: each needs the one before it. New ids are letters; the other ids keep their numbers.
 
 
 ## 14. Edges named by the port-tool pilot and the parts 8+9 session
 
-Each edge below is in the graph (column 'edge'), lands in the PR shown, and the PR order holds it (the user PR is the same as or after the PR it needs, by the chain). The typecheck table in section 11 is the proof.
+Each edge below is in the graph (column 'edge'), lands in the PR shown, and the PR order holds it (the user PR is the same as or after the PR it needs, by the chain). The runtime proof in section 11 is the check.
 
 | # | edge | user (PR) | needs (PR) | order holds |
 |---|---|---|---|---|
 | 1 | engine-members/facts-statements.ts entry listPurgeProbeItems -> engine-sql/facts-purge-plan.ts (PurgeItemsProbe) | 7.3 | 7.3 | yes |
-| 1 | facts-statements.ts entry listPurgeVersionBodies -> engine-sql/segmented-purge-writes.ts (PurgeVersionBodyQuery, PurgeVersionBodyRow) | 5.1h | 5.1g | yes |
-| 1 | facts-statements.ts projection-rebuild entries (listQueuedPageProjections and 20 more) -> engine-sql/projection-rebuild.ts | 5.1h | 5.1g | yes |
-| 2 | engine-members/ledgers.ts entries registerPurgeRedaction, releasePurgeRedactionsForField, replayPagePurges, readPurgeReplaySchema -> engine-sql/belief-purge.ts | 6.7 | 6.7 | yes |
+| 1 | facts-statements.ts entry listPurgeVersionBodies -> engine-sql/segmented-purge-writes.ts (PurgeVersionBodyQuery, PurgeVersionBodyRow) | 5.1g | 5.1g | yes |
+| 1 | facts-statements.ts projection-rebuild entries (listQueuedPageProjections and 20 more) -> engine-sql/projection-rebuild.ts | 5.1h | 5.1f | yes |
+| 2 | engine-members/ledgers.ts entries registerPurgeRedaction, releasePurgeRedactionsForField, replayPagePurges, readPurgeReplaySchema -> engine-sql/belief-purge.ts | 7.3 | 6.7 | yes |
 
 How 1 and 2 were fixed: the hub entries (members) that need those engine-sql files move with them (bundles), not whole PRs merged. facts-statements.ts and ledgers.ts are hub files cut by entry, so each entry lands with the engine-sql file it imports; the type-only import lines are trimmed to the names the kept entries use.
 
 Parts 8+9 cycles (PR order, from prdeps.tsv; 'path' = the first PR depends on the second through the chain):
 
 - 8.5 needs 8.2: yes.
-- 8.5 needs 8.4: no.
+- 8.5 needs 8.4: yes.
 - 8.4 needs 8.5: no.
-- 8.5 needs 8.1: no.
+- 8.5 needs 8.1: yes.
 - 8.1 needs 8.5: no.
 - 8.6 needs 5.3: yes.
 
-No PR depends on a later PR (placement reports 0 order violations), so no cycle remains between PRs. Item 5 of the pilot (v0_14_0.ts and v0_28_0.ts need rust-engine/errors.ts): v0_14_0.ts in 5.1j, v0_28_0.ts in 5.1j, rust-engine/errors.ts in 5.1b.
+No PR depends on a later PR (placement reports 0 order violations), so no cycle remains between PRs. Item 5 of the pilot (v0_14_0.ts and v0_28_0.ts need rust-engine/errors.ts): v0_14_0.ts in 5.1i, v0_28_0.ts in 5.1i, rust-engine/errors.ts in 5.1a.
 
 

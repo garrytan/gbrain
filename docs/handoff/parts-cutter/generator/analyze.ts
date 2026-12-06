@@ -19,7 +19,9 @@ const ORDER = readFileSync(`${W}/order.txt`, 'utf8').split(/\s+/).filter(Boolean
 const oidx = new Map(ORDER.map((p, i) => [p, i]));
 const FIXED = new Set(['PR-A', 'PR-B', 'PR-8']);
 const DEFAULT_FLOAT = oidx.get('5.1')!;
-const hubs = new Set(readFileSync(`${W}/hubs.txt`, 'utf8').split('\n').filter(Boolean).filter(p => isTs(p) && status.get(p) !== 'D' && existsSync(`${GT}/${p}`)));
+// store-members files that serve several bundle members: cut by unit, each unit keeps the file's PR label
+const storeHubs = new Set(existsSync(`${W}/store-hubs.txt`) ? readFileSync(`${W}/store-hubs.txt`, 'utf8').split('\n').filter(Boolean) : []);
+const hubs = new Set([...readFileSync(`${W}/hubs.txt`, 'utf8').split('\n'), ...storeHubs].filter(Boolean).filter(p => isTs(p) && status.get(p) !== 'D' && existsSync(`${GT}/${p}`)));
 const isTest = (p: string) => p.startsWith('test/');
 const isSourceLines = (p: string) => (p.startsWith('src/') || p.startsWith('rust/') || p.startsWith('scripts/') || p.startsWith('admin/')) && !/\/tests?\//.test(p) && !p.endsWith('.md') && !/\.generated\.ts$/.test(p);
 
@@ -124,6 +126,7 @@ for (const p of hubs) {
   const add = (key: string, leaf: string, gtext: string | null, mtext: string | null) => {
     const id = (!test && memberHub(p) && memberKeys.has(leaf)) ? 'B:' + leaf : 'U:' + p + '#' + key;
     const n = node(id, test); n.units.push(p + '\u0000' + key); n.files.add(p); unitNode.set(p + '\u0000' + key, id); unitCount++;
+    if (storeHubs.has(p)) { const lab = label.get(p); if (lab && oidx.has(lab) && oidx.get(lab)! < n.own) { n.own = oidx.get(lab)!; n.float = false; } }
     const a = gtext == null ? 0 : mtext == null ? lines(gtext) : changedLines(gtext, mtext);
     if (test) n.test += a; else n.a1 += a;
   };
@@ -166,6 +169,12 @@ function refsOf(n: import('typescript').Node): Refs {
   return r;
 }
 // node that carries export X of module mod (null when the module's master version already has it)
+// a store-members or engine-sql hub: naming an interface needs all its members (a field read needs the field's unit)
+const wholeType = (mod: string, k: string): string[] => {
+  if (!(mod.startsWith('src/core/rust-engine/store-members/') || mod.startsWith('src/core/engine-sql/')) || !k.startsWith('interface:')) return [];
+  const out: string[] = []; for (const [u] of files.get(mod)!.gt!.units) if (u.startsWith(k + ' / ')) { const id = unitNode.get(mod + '\u0000' + u); if (id) out.push(id); }
+  return out;
+};
 function exportNode(mod: string, X: string): string[] {
   const fi = files.get(mod); if (!fi) return [];
   if (!hubs.has(mod)) return exportChanged(mod, X) ? ['F:' + mod] : [];
@@ -173,7 +182,7 @@ function exportNode(mod: string, X: string): string[] {
   const out: string[] = [];
   const gt = fi.gt!;
   for (const [k] of gt.units) if (isTopKey(k) && topName(k).includes(X)) { const id = unitNode.get(mod + '\u0000' + k); if (id) out.push(id); }
-  for (const [k] of gt.containers) if (isTopKey(k) && topName(k).includes(X)) { const id = unitNode.get(mod + '\u0000' + k + ' / #shell'); if (id) out.push(id); }
+  for (const [k] of gt.containers) if (isTopKey(k) && topName(k).includes(X)) { const id = unitNode.get(mod + '\u0000' + k + ' / #shell'); if (id) out.push(id); out.push(...wholeType(mod, k)); }
   if (!out.length) for (const [k] of gt.units) if (k.startsWith('reexport:')) { const id = unitNode.get(mod + '\u0000' + k); if (id && k.includes(X)) out.push(id); }
   return out;
 }
@@ -218,7 +227,7 @@ function depsFromRefs(p: string, r: Refs, imports: import('typescript').Statemen
   // this.x inside a class: the same-file class member unit named x (both engines' private helpers)
   if (sameFile) { let ix = classMemberIx.get(sameFile); if (!ix) { ix = new Map(); for (const [k] of sameFile.units) { if (!k.startsWith('class:')) continue; const last = k.split(' / ').pop()!.replace(/#\d+$/, ''); if (/^[\w$]+$/.test(last)) { const a = ix.get(last) ?? []; a.push(k); ix.set(last, a); } } classMemberIx.set(sameFile, ix); }
     for (const P of r.props) for (const k of ix.get(P) ?? []) { const id = unitNode.get(p + '\u0000' + k); if (id && !id.startsWith('B:')) add(id, `same-class this.${P}`); } }
-  if (sameFile) for (const [k] of sameFile.containers) for (const nm of topName(k)) if (r.idents.has(nm)) { const id = unitNode.get(p + '\u0000' + k + ' / #shell'); if (id) add(id, `same-file ${nm}`); }
+  if (sameFile) for (const [k] of sameFile.containers) for (const nm of topName(k)) if (r.idents.has(nm)) { const id = unitNode.get(p + '\u0000' + k + ' / #shell'); if (id) add(id, `same-file ${nm}`); if (isTopKey(k)) for (const t of wholeType(p, k)) add(t, `same-file ${nm} members`); }
   for (const K of r.props) if (bundleKeys.has(K)) add('B:' + K, `member ${K}`);
   for (const K of r.strings) if (bundleKeys.has(K)) add('B:' + K, `member ${K} (named in a string)`);
   return out;
@@ -264,6 +273,24 @@ for (const [p, fi] of files) {
     while (c) { const sh = unitNode.get(p + '\u0000' + c + ' / #shell'); if (sh && sh !== id) { nodes.get(id)!.deps.set(sh, 'container ' + c); } const i = c.lastIndexOf(' / '); c = i < 0 ? '' : c.slice(0, i); }
   }
 }
+// store-members / engine-sql hubs: a top-level literal or interface lands whole (an array or object literal cut by element
+// types as [] or {}, and a mapped-type object needs every key), so its changed units form one ring
+let atomicEdges = 0;
+for (const [p, fi] of files) {
+  if (!hubs.has(p) || p === 'src/core/rust-engine/store-members/index.ts' || !(p.startsWith('src/core/rust-engine/store-members/') || p.startsWith('src/core/engine-sql/'))) continue;
+  const groups = new Map<string, string[]>();
+  for (const [k] of fi.gt!.units) {
+    const top = k.split(' / ')[0]; if (!(top.startsWith('var:') || top.startsWith('interface:') || top.startsWith('class:') || top.startsWith('typealias:')) || top === k) continue;
+    const id = unitNode.get(p + '\u0000' + k); if (!id) continue;
+    const a = groups.get(top) ?? []; if (!a.includes(id)) a.push(id); groups.set(top, a);
+  }
+  for (const [top, ids] of groups) {
+    const sh = unitNode.get(p + '\u0000' + top + ' / #shell'); if (sh && !ids.includes(sh)) ids.push(sh);
+    if (ids.length < 2) continue;
+    for (let i = 0; i < ids.length; i++) { const a = nodes.get(ids[i])!, b = ids[(i + 1) % ids.length]; if (a.id !== b && !a.deps.has(b)) { a.deps.set(b, `atomic ${top}`); atomicEdges++; } }
+  }
+}
+console.error('atomic container edges', atomicEdges);
 // same-file name pairing and removals: a declaration removed (M-only unit) lands with any new unit of the same name,
 // and no earlier than every changed unit whose master text still uses the name.
 let pairEdges = 0;
@@ -329,6 +356,86 @@ for (const nf of napi) {
   }
   const nt = read(GT, nf) ?? '';
   for (const s of rustFiles) if (!napi.includes(s)) for (const f of newFns.get(s) ?? []) if (new RegExp(`\\b${f}\\b`).test(nt)) { nodes.get('F:' + nf)!.deps.set('F:' + s, 'rust fn ' + f); break; }
+}
+
+// ---------- Rust item edges (mod/use): a changed .rs file that names an item new in another changed .rs file needs it ----------
+{
+  const ITEM = /^\s*pub(?:\([^)]*\))?\s+(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|const|static|type)\s+([A-Za-z_][A-Za-z_0-9]*)/gm;
+  const MACRO = /^\s*macro_rules!\s*([A-Za-z_][A-Za-z_0-9]*)/gm;
+  const itemsOf = (t: string) => {
+    const out = new Map<string, string>();
+    for (const re of [ITEM, MACRO]) for (const m of t.matchAll(re)) {
+      const i = m.index!; const hdr = m[0];
+      let end: number;
+      if (/\b(struct|enum|trait)\s/.test(hdr) || hdr.includes('macro_rules')) { const b = t.indexOf('\n}', i); const semi = t.indexOf(';', i); const brace = t.indexOf('{', i); end = (brace < 0 || (semi >= 0 && semi < brace)) ? semi : b; }
+      else { const brace = t.indexOf('{', i); const semi = t.indexOf(';', i); end = brace < 0 ? semi : semi < 0 ? brace : Math.min(brace, semi); }
+      out.set(m[1], (out.get(m[1]) ?? '') + norm(t.slice(i, end < 0 ? undefined : end)));
+    }
+    return out;
+  };
+  const rsAll = [...status.keys()].filter(p => p.endsWith('.rs') && nodes.has('F:' + p));
+  const gTxt = new Map(rsAll.map(p => [p, read(GT, p) ?? ''] as const));
+  // names already used anywhere in master's Rust tree are not new identifiers
+  const masterWords = new Set<string>();
+  { const ls = Bun.spawnSync(['git', '-C', MT, 'ls-files', '--', 'rust/*.rs']).stdout.toString().split('\n').filter(Boolean);
+    for (const p of ls) for (const w of (read(MT, p) ?? '').match(/[A-Za-z_][A-Za-z_0-9]*/g) ?? []) masterWords.add(w); }
+  console.error('master rust words', masterWords.size);
+  let r1 = 0, r2 = 0, r3 = 0;
+  const wordsOf = new Map(rsAll.map(p => [p, new Set(gTxt.get(p)!.replace(/\/\/[^\n]*/g, '').match(/[A-Za-z_][A-Za-z_0-9]*/g) ?? [])] as const));
+  const isNapi = (p: string) => p.includes('/gbrain-napi/');
+  const canUse = (F: string, S: string) => !(isNapi(S) && !isNapi(F)) && !(S.includes('/tests/') && !F.includes('/tests/'));
+  for (const S of rsAll) {
+    const gi = itemsOf(gTxt.get(S)!), mi = itemsOf(read(MT, S) ?? '');
+    for (const [name, sig] of gi) {
+      const isNew = !mi.has(name);
+      if (isNew && name.length >= 4 && !masterWords.has(name)) {
+        for (const F of rsAll) if (F !== S && canUse(F, S) && wordsOf.get(F)!.has(name)) { const n = nodes.get('F:' + F)!; if (!n.deps.has('F:' + S)) { n.deps.set('F:' + S, 'rust item ' + name); r1++; } }
+      } else if (!isNew && mi.get(name) !== sig && name.length >= 4 && !/^(new|default|from|into|fmt|drop|clone|eq|hash)$/.test(name)) {
+        // R2: an item whose signature changed: changed files that name it move with it
+        for (const F of rsAll) if (F !== S && canUse(F, S) && wordsOf.get(F)!.has(name)) {
+          const a = nodes.get('F:' + F)!, b = nodes.get('F:' + S)!;
+          if (!a.deps.has('F:' + S)) { a.deps.set('F:' + S, 'rust changed item ' + name); r2++; }
+          if (!b.deps.has('F:' + F)) { b.deps.set('F:' + F, 'rust changed item ' + name + ' (caller)'); r2++; }
+        }
+      }
+    }
+    // R3: a new `mod x;` needs x.rs / x/mod.rs when that file is in the gap
+    const gm = new Set([...gTxt.get(S)!.matchAll(/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_0-9]+)\s*;/gm)].map(m => m[1]));
+    const mm = new Set([...(read(MT, S) ?? '').matchAll(/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_0-9]+)\s*;/gm)].map(m => m[1]));
+    const dir = S.replace(/\/[^/]+$/, ''), stem = S.replace(/^.*\//, '').replace(/\.rs$/, '');
+    const base = /^(lib|main|mod)$/.test(stem) ? dir : dir + '/' + stem;
+    for (const x of gm) if (!mm.has(x)) for (const c of [`${base}/${x}.rs`, `${base}/${x}/mod.rs`]) if (nodes.has('F:' + c)) { nodes.get('F:' + S)!.deps.set('F:' + c, 'rust mod ' + x); nodes.get('F:' + c)!.deps.set('F:' + S, 'rust mod parent ' + x + ' (child compiles only once the parent declares it)'); r3 += 2; }
+  }
+  console.error('rust item edges', r1, 'changed-item edges', r2, 'mod edges', r3);
+}
+
+// ---------- member bundles carry their implementation: the store-members file and its STORE_MEMBERS entry ----------
+{
+  const SMI = 'src/core/rust-engine/store-members/index.ts';
+  const idx = read(GT, SMI) ?? '';
+  const alias = new Map<string, string>(); // store-members path -> STORE_MEMBERS spread name
+  for (const m of idx.matchAll(/import \* as (\w+) from '\.\/([^']+)'/g)) alias.set('src/core/rust-engine/store-members/' + m[2], m[1]);
+  for (const m of idx.matchAll(/const \{[^}]*\.\.\.(\w+)\s*\}\s*=\s*(\w+);/g)) for (const [p, a] of alias) if (a === m[2]) alias.set(p, m[1]);
+  let be = 0;
+  for (const [p, fi] of files) {
+    if (!p.startsWith('src/core/rust-engine/store-members/') || p === SMI || !fi.gsf) continue;
+    const served = [...exportSigs(fi.gsf, 'G:' + p).keys()].filter(k => bundleKeys.has(k));
+    if (!served.length) continue;
+    const targets: string[] = [];
+    // a unit-cut file: each member's own unit is already inside its bundle; a whole file joins the bundle
+    if (!hubs.has(p) && nodes.has('F:' + p)) targets.push('F:' + p);
+    // a unit-cut file: the member's wrapper unit (export const K / export function K) lands at or before its bundle
+    const wrap = (K: string) => hubs.has(p) ? [unitNode.get(p + '\u0000var:' + K), unitNode.get(p + '\u0000function:' + K)].filter((x): x is string => !!x) : [];
+    const a = alias.get(p);
+    const spread = a ? unitNode.get(SMI + '\u0000var:STORE_MEMBERS / ...' + a) : undefined;
+    if (spread) {
+      targets.push(spread);
+      // a new unit-cut file must exist when its spread lands: the spread lands with the file's first served member
+      if (hubs.has(p) && status.get(p) === 'A') { const k0 = [...fi.gt!.units.keys()].map(k => unitNode.get(p + '\u0000' + k)).find(id => id && served.some(K => wrap(K).includes(id))); if (k0 && !nodes.get(spread)!.deps.has(k0)) { nodes.get(spread)!.deps.set(k0, `spread ...${a} needs a unit of ${p}`); be++; } }
+    }
+    for (const K of served) { const n = nodes.get('B:' + K)!; for (const t of [...targets, ...wrap(K)]) if (t !== n.id && !n.deps.has(t)) { n.deps.set(t, `implementation of ${K} (${p})`); be++; } }
+  }
+  console.error('bundle implementation edges', be);
 }
 
 // ---------- compat (reverse) edges: a change that breaks a master-version caller lands no earlier than that caller ----------
