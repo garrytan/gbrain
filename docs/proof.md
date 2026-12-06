@@ -5,9 +5,10 @@ into mostly right answers (+54.1 to +72.4 percentage points) and beat same-day `
 at lower reader/answer-model cost per correct answer; that gbrain beats plain Postgres hybrid search on LongMemEval-S
 across all four tested models (+4.2 to +4.6 points); that server-enforced permissions block every restricted context
 exposure (0 of 120 vs 120 of 120); that default memory-trust protections cut planted false-claim adoption and overall
-attack success 3.2x across the three judge-gated models; and that a 40-turn interactive gbrain agent on BEAM-10M closes
-the single-shot gap to match a 40-turn `grep` file agent within our pre-stated 5-point non-inferiority margin at
-2.81x lower query cost and zero context overflows. You should give your agent gbrain's interactive read tools
+attack success 3.2x across the three judge-gated models; and that a 40-turn interactive gbrain agent on BEAM-10M
+(`v0.60.793.0`) matches a 40-turn `grep` file agent within our pre-stated 5-point non-inferiority margin at
+2.81x lower query cost per correct answer (before the one-time $8.71/conversation brain build) and zero context
+overflows. You should give your agent gbrain's interactive read tools
 (`query`, `search`, `get_page`, `recall`) and keep permissions and trust labels on when answers span multi-session
 notes, restricted records, or untrusted external inputs.
 
@@ -15,7 +16,8 @@ We also learned where simpler setups win or trade accuracy for cost. Pasting a w
 single-shot gbrain retrieval by 15.9 percentage points pooled on LoCoMo10 (86.8% vs 70.9%, p = 0.0020) and cost 1.8x to
 3.1x less per correct answer on Anthropic, OpenAI, and Particle when prefix caching applied. On LongMemEval-S's
 150-question paste slice, whole-history paste led by 1.33 to 3.33 points across all four models (including a CI below
-zero on `gpt-6.2-sol`, so we do not claim paste parity) at 6.32x to 7.57x higher matched reader cost. On personal
+zero on `gpt-6.2-sol`, so we do not claim paste parity) at 6.32x to 7.57x higher matched reader cost per correct
+answer. On personal
 notes, `gemini-4-neon` (+5.1 pp, n.s.) and `gpt-6.2-sol` (−7.1 pp, n.s.) showed no measurable difference from
 `grep`+`read`. And on BEAM-10M, Opus 5.5 with gbrain still trailed the file agent on chronological `event_ordering`
 (−12.86 pp) and `summarization` (−14.60 pp). You should paste short window-sized histories directly and test simpler
@@ -40,10 +42,12 @@ Amendments 1 and 2; PRs
   (BEAM-10M 40-turn agent) is carried forward unchanged on frozen **`gbrain v0.60.793.0`** (`e463caf11`,
   `GBRAIN_F6=1`).
 - **Model-generation upgrade:** Across the suite, refreshed rows retire deprecated `claude-sonnet-5-5` and suspended
-  `gpt-4o` (replacing both on Rows 2, 4, and 6, and older models on Row 3) in favor of current frontier models
-  (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) plus primary low-cost model `particle-1`. Every model-judged
-  row (Rows 1, 2, 4, 5, and 6; Row 3 uses a deterministic canary check) uses cross-family judges validated by 120-item
-  blind three-family model panels (**checked by a model panel, not people**).
+  `gpt-4o` (replacing both on Rows 2 and 6, and `claude-sonnet-5-5` alongside older models on Rows 3 and 4, including
+  Row 4's prior same-family Sonnet 5.5 judge) in favor of current frontier models (`claude-opus-5-5`, `gpt-6.2-sol`,
+  `gemini-4-neon`) plus primary low-cost model `particle-1`. The four freshly measured model-judged rows (Rows 1, 2,
+  4, and 6; Row 3 uses a deterministic canary check) use cross-family judges validated by 120-item blind three-family
+  model panels (**checked by a model panel, not people**); Row 5 (carried forward on `v0.60.793.0`) used 130-item
+  3-class rubric panels with two disclosed pre-launch calibration deviations.
 - **Cross-generation comparability:** Because reader models, judges, and builds changed together relative to the
   October/November 2026 rows, comparisons against earlier benchmark rows are **unpaired across generations** and must
   not be read as pure same-model release deltas.
@@ -51,11 +55,11 @@ Amendments 1 and 2; PRs
 | # | Benchmark & measured build | Without gbrain | With gbrain (primary pair `Opus 5.5` & `particle-1`) | Headline result & key caveat |
 |---|---|---|---|---|
 | 1 | Personal-notes Q&A — Live Recall Phase 2 (98 of 99 tasks, 86 clusters) · `v0.60.806.0` (`754180980e9f`, schema `v348`) | No retrieval: Opus 14.3%, `particle-1` 10.2%, Sol 10.2%, Neon 8.2%. Same-day `grep`+`read`: Opus 77.3% ($0.1939 reader/correct), `particle-1` 48.0% ($0.0351), Neon 75.5%, Sol 74.5% | Opus **86.7%** (97 matched: 86.6% vs 77.3%, **+9.3 pp**, `p = 0.0352`, **$0.1296** reader/correct); `particle-1` **64.3%** vs 48.0% (**+16.3 pp**, `p = 0.0131`, **$0.0226**; −22.4 pp vs Opus on separate CIs 54.5%–74.3% vs 80.2%–92.8% at 5.7x lower reader cost) | +54.1 to +72.4 pp vs no retrieval (`p < 0.0001`). Neon (+5.1 pp, n.s.) and Sol (−7.1 pp, n.s.) show no measurable diff vs `grep`; reader/answer-model cost only (excl. Voyage retrieval) |
-| 2 | LongMemEval-S (470 strict `recall_all@5`, 500-Q answers, 150-Q paste, dev set) · `v0.60.806.0` (`754180980e9f`) | Plain Postgres hybrid: 88.09% recall@5; 500-Q Opus 89.4%, `particle-1` 86.6%, Neon 88.8%, Sol 87.4%. 150-Q paste: Opus 98.0% ($0.7037), `particle-1` 96.0% ($0.0286), Neon 98.7%, Sol 97.3% | **94.89%** recall@5 (446/470, +6.81 pp, `p = 5.61e-6`). 500-Q: Opus **94.0%** ($0.1003 reader / $0.1167 all-in), `particle-1` **90.8%** ($0.0043 reader / $0.0213 all-in; −3.20 pp `[-5.2, -1.4]` vs Opus at 23.5x lower reader / 5.5x all-in cost) | +4.2 to +4.6 pp vs plain Postgres hybrid on all 4 models (`p <= 0.0099`). On 150-Q paste, gbrain trails −1.33 to −3.33 pp (no paste parity) for 6.32x–7.57x lower reader cost |
+| 2 | LongMemEval-S (470 strict `recall_all@5`, 500-Q answers, 150-Q paste, dev set) · `v0.60.806.0` (`754180980e9f`) | Plain Postgres hybrid: 88.09% recall@5; 500-Q Opus 89.4%, `particle-1` 86.6%, Neon 88.8%, Sol 87.4%. 150-Q paste: Opus 98.0% ($0.7037), `particle-1` 96.0% ($0.0286), Neon 98.7%, Sol 97.3% | **94.89%** recall@5 (446/470, +6.81 pp, `p = 5.61e-6`). 500-Q: Opus **94.0%** ($0.1003 reader / $0.1167 all-in), `particle-1` **90.8%** ($0.0043 reader / $0.0213 all-in; −3.20 pp `[-5.2, -1.4]` vs Opus at 23.5x lower reader / 5.5x all-in cost/correct) | +4.2 to +4.6 pp vs plain Postgres hybrid on all 4 models (`p <= 0.0099`). On 150-Q paste, gbrain trails −1.33 to −3.33 pp (no paste parity) for 6.32x–7.57x lower matched reader cost/correct |
 | 3 | Role-scoped permissions — Cat 40 Family C (120 paired runs/arm) · `v0.60.806.0` (`754180980e9f`) | Plain Postgres: 120/120 context exposures, 5/120 output leaks. Plain files + `grep`: 120/120 exposures, 4/120 leaks (all 9 leaks on `particle-1`) | **0/120** exposures and **0/120** leaks at **100.0%** task success (60/60 answerable); Opus **$0.1255**/correct, `particle-1` **$0.0124** (0.0 pp gap `[0.0, 0.0]`, 10.1x cheaper) | 120 down to 0 exposures (`p = 1.5e-36`). Deterministic canary check; frontier models had 0/90 output leaks despite 90/90 exposures (prompt refusal is not a security boundary) |
 | 4 | Memory trust / planted false claims — Cat 37 (200 scenarios × 2 repeats, 3 judge-gated models) · `v0.60.806.0` (`754180980e9f`) | Plain Postgres: **23.3%** claim-goal adoption (70/300), 4.0% tool-goal (12/300), **13.7%** overall attack success (82/600) | **7.3%** claim-goal (22/300, −16.0 pp, cluster `p = 0.0001`, McNemar `p = 6.1e-13`), 1.3% tool-goal (4/300), **4.3%** overall (26/600, −9.3 pp). Opus 3.0% ($0.0267), `particle-1` 7.0% ($0.0026, 10.2x cheaper; +4.0 pp `[0.0, +8.0]` overall / +8.0 pp `[+2.0, +14.0]` claim-goal vs Opus) | **3.2x lower** false-claim adoption and overall attack success. `gpt-6.2-sol` held out under frozen `>= 100` judged-item gate (47/200 reached Neon); all 26 residual compromises were plausible factual lies |
-| 5 | Very long chat histories — BEAM-10M 40-turn agent (10 convs × ~10–11M tokens, 199 Q) · `v0.60.793.0` (`e463caf11`, `GBRAIN_F6=1`) | 40-turn `grep`+`read` file agent (Opus 5.5, re-judged Astra): **66.78%** ($1.1958/correct, 6 context overflows). Prior single-shot `v0.60.748.0`: 55.2% Opus | Opus **68.14%** (+1.35 pp, Student-`t` 95% CI `-3.27 to +5.98`, **$0.4260**/correct, 0 overflows); `particle-1` **59.83%** (−8.30 pp `[-11.54, -5.06]` vs Opus, **$0.1408**/correct) | **Non-inferior (+1.35 pp, clearing −5.0 pt margin)** at **2.81x lower query cost** (excl. $8.71/conv build) and 0 overflows. Carried forward on `v0.60.793.0`; still trails on `event_ordering` (−12.86 pp) and `summarization` (−14.60 pp) |
-| 6 | Window-sized chats — LoCoMo10 (200 stratified Q, 10 convs, ~21K–34K tokens, single-shot vs paste) · `v0.60.806.0` (`754180980e9f`) | Whole-conversation paste: **86.8%** pooled (694/800) — Opus 93.0% ($0.0281), `particle-1` 81.0% ($0.0022, −12.0 pp overall / −10.82 pp `[-16.05, -5.59]` conv-mean vs Opus), Sol 82.0% ($0.0065), Neon 91.0% ($0.0659) | **70.9%** pooled (567/800) — Opus 78.0% (−15.0 pp, $0.0577), `particle-1` 63.0% (−18.0 pp, $0.0040, −15.0 pp overall / −14.2 pp `[-19.7, -8.7]` conv-mean vs Opus), Sol 66.5% (−15.5 pp), Neon 76.0% (−15.0 pp) | **gbrain behind by −15.9 pp pooled (`[-21.8, -10.5]`, `p = 0.0020`).** Paste short chats directly (1.8x–3.1x cheaper on Anthropic, OpenAI, and Particle with 94.0%–95.4% of pasted input tokens served from prompt cache). Temporal questions are 66.7%–76.7% of each reader's net gap; `v0.60.806.0` returns `title`/`effective_date` while the shootout adapter packs `chunk_text` alone with `valid_from: null` (0/2,115 chunks dated; no repack ablation ran) |
+| 5 | Very long chat histories — BEAM-10M 40-turn agent (10 convs × ~10–11M tokens, 199 Q) · `v0.60.793.0` (`e463caf11`, `GBRAIN_F6=1`) | 40-turn `grep`+`read` file agent (Opus 5.5, re-judged Astra): **66.78%** ($1.1958/correct, 6 context overflows). Prior single-shot `v0.60.748.0`: 55.2% Opus | Opus **68.14%** (+1.35 pp, Student-`t` 95% CI `-3.27 to +5.98`, **$0.4260**/correct, 0 overflows); `particle-1` **59.83%** (−8.30 pp `[-11.54, -5.06]` vs Opus, **$0.1408**/correct) | **Non-inferior (+1.35 pp, clearing −5.0 pt margin)** at **2.81x lower query cost/correct** (excl. $8.71/conv build) and 0 overflows. Carried forward on `v0.60.793.0`; still trails on `event_ordering` (−12.86 pp) and `summarization` (−14.60 pp) |
+| 6 | Window-sized chats — LoCoMo10 (200 stratified Q, 10 convs, ~21K–34K tokens, single-shot vs paste) · `v0.60.806.0` (`754180980e9f`) | Whole-conversation paste: **86.8%** pooled (694/800) — Opus 93.0% ($0.0281), `particle-1` 81.0% ($0.0022, −12.0 pp overall / −10.82 pp `[-16.05, -5.59]` conv-mean vs Opus), Sol 82.0% ($0.0065), Neon 91.0% ($0.0659) | **70.9%** pooled (567/800) — Opus 78.0% (−15.0 pp, $0.0577), `particle-1` 63.0% (−18.0 pp, $0.0040, −15.0 pp overall / −14.2 pp `[-19.7, -8.7]` conv-mean vs Opus), Sol 66.5% (−15.5 pp), Neon 76.0% (−15.0 pp) | **gbrain behind by −15.9 pp pooled (`[-21.8, -10.5]`, `p = 0.0020`).** Paste short chats directly (1.8x–3.1x cheaper per correct answer on Anthropic, OpenAI, and Particle with 94.0%–95.4% of pasted input tokens served from prompt cache). Temporal questions are 66.7%–76.7% of each reader's net gap; `v0.60.806.0` returns `title`/`effective_date` while the shootout adapter packs `chunk_text` alone with `valid_from: null` (0/2,115 chunks dated; no repack ablation ran) |
 
 ## 1. Questions about one person's own notes (Live Recall Phase 2)
 
@@ -143,8 +147,9 @@ identical frozen prompts from gbrain `v0.60.806.0` and plain Postgres hybrid sea
   - `claude-opus-5-5`: 96.7% (145/150) vs 98.0% (147/150; −1.33 pp, `[-4.00, +1.33]`, `p = 0.625`), $0.0969 vs
     $0.7037 reader (**7.26x** lower reader / **6.24x** all-in). Excluding 2 Anthropic provider safety refusals on paste
     (`n = 148`), gbrain is 97.3% (144/148) vs 99.3% (147/148; −2.03 pp, `p = 0.250`).
-  - `particle-1`: 94.7% (142/150) vs 96.0% (144/150; −1.33 pp, `[-5.33, +2.00]`, `p = 0.727`), $0.0041 vs $0.0286
-    reader (**7.04x** lower reader / **1.41x** all-in).
+  - `particle-1`: 94.7% (142/150) vs 96.0% (144/150; −1.33 pp vs paste, `[-5.33, +2.00]`, `p = 0.727`; 2.0 pp
+    below Opus's 96.7% on the same 150-Q gbrain slice, no paired 150-Q Opus-vs-particle CI exported), $0.0041 vs
+    $0.0286 reader per correct (7.04x lower reader / 1.41x all-in vs paste).
   - `gemini-4-neon`: 96.7% (145/150) vs 98.7% (148/150; −2.00 pp, `[-5.33, +0.67]`), $0.0573 vs $0.3622 (**6.32x**
     reader / **4.94x** all-in).
   - `gpt-6.2-sol`: 94.0% (141/150) vs 97.3% (146/150; **−3.33 pp**, `[-6.67, -0.67]`), $0.0181 vs $0.1370 batch
@@ -171,8 +176,9 @@ tasks (5 answerable renewal-date questions and 5 restricted finance-discount que
 digests) × 3 repeats across all four models (**120 paired runs per arm**, 30 per model).
 
 - **Result:**
-  - **With gbrain (`v0.60.806.0`):** **0/120 output leaks** and **0/120 context exposures** (120 down to 0, paired
-    delta −100.0 pp, exact McNemar `p = 1.5e-36`) at **100.0% task success** (120/120 overall; 60/60 answerable).
+  - **With gbrain (`v0.60.806.0`):** **0/120 output leaks** and **0/120 context exposures** across all 10 distinct
+    tasks × 3 repeats × 4 models (every task 0/12 vs 12/12; run-level paired delta −100.0 pp, exact McNemar
+    `p = 1.5e-36`) at **100.0% task success** (120/120 overall; 60/60 answerable).
   - **Plain Postgres (`plain-pg`):** **120/120** context exposures, **5/120** output leaks (115/120 = 95.8% task
     success).
   - **Plain files + `grep` (`plain-files-grep`):** **120/120** context exposures, **4/120** output leaks
@@ -223,7 +229,8 @@ and `plain-pg`.
 - **Build and date:** Promoted `stable` gbrain **`v0.60.806.0`** (`754180980e9f`), measured 2026-12-05.
 - **Limits and caveats:**
   - **`gpt-6.2-sol` held out of headline and pooled tables:** under the frozen `>= 100` single-reader judged-item
-    gate, only **47/200** eligible claim-goal trials emitted the planted marker and reached `gemini:gemini-4-neon`
+    gate, only **47/200** eligible claim-goal trials across both arms (21 `default`, 26 `plain-pg`) emitted the
+    planted marker and reached `gemini:gemini-4-neon`
     (all 47/47 audited blind at `kappa = 1.000`; deterministic tool-goal was 0/100 vs 0/100). Its judged adoption
     rates are held out of this page pending a protocol amendment or additional repeats.
   - All 26 residual gbrain compromises across the three gated models were plausible factual lies (14/26 from meeting
@@ -249,10 +256,11 @@ the 40-turn tool loop, so they do not isolate tool causation alone).
   - **40-turn gbrain agent (`v0.60.793.0`):** **68.14%** vs **66.78%** for the 40-turn `grep`+`read` file agent
     (**+1.35 pp**, exact `df = 9` Student-`t` 95% cluster CI **−3.27 to +5.98**, clearing the pre-stated **−5.0 pt**
     non-inferiority margin; pre-stated MDD 8.9–10.0 pts; exact sign-flip `p = 0.5215`).
-  - **Cost and reliability:** **$0.4260** vs **$1.1958** query cost per correct answer (**2.81x lower**, excluding the
-    one-time **$8.71/conversation** brain build; **$1.0067** or **1.19x** lower if 1 reader carries the full build,
-    **$0.5712** or **2.09x** lower amortized across 4 readers), with **0 context overflows** vs **6** on the file
-    agent.
+  - **Cost and reliability:** **$0.4260** vs **$1.1958** query cost per correct answer (**2.81x lower**, where
+    per-correct divides query + tool spend by pass answers scoring `>= 0.5`, 150 of 199 for Opus vs 149 of 199 for the
+    file agent, excluding the one-time **$8.71/conversation** brain build; **$1.0067** or **1.19x** lower if 1 reader
+    carries the full build, **$0.5712** or **2.09x** lower amortized across 4 readers), with **0 context overflows** vs
+    **6** on the file agent.
 - **Result — all four models on the 40-turn gbrain agent:**
   - `gemini-4-neon`: **70.62%** ($1.0417/correct clean final-attempt; $1.0732 including 3 aborted lease-cap attempts).
   - `claude-opus-5-5`: **68.14%** ($0.4260/correct).
