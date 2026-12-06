@@ -66,7 +66,6 @@ const ALLOWLIST = new Map([
   ['src/core/engine-sql/unwithdrawn-restore.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 6.1-6.8 landing PR wires it in and removes this entry'],
   ['src/core/persistence/sync-status-sql.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
   ['src/core/repair/dependents-sql.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
-  ['src/core/rust-engine/owner-ipc/typed-member-classes.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 9.1-9.4 landing PR wires it in and removes this entry'],
   ['src/core/rust-engine/store-members/connect-gate.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
   ['src/core/rust-engine/store-members/doctor-derived.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1g-5.3 landing PR wires it in and removes this entry'],
   ['src/core/rust-engine/store-members/fact-pool.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
