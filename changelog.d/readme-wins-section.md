@@ -1,0 +1,1 @@
+- Promote a scannable "Where gbrain wins" table covering ten verified benchmark wins and an honest "Where gbrain still loses" summary to the top of `README.md` under Current results, streamlining the opening takeaways while keeping all measured build pins, caveats, and detailed tables intact.
