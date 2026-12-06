@@ -73,53 +73,53 @@ Chain order is the order of this table. `cut <id>` builds master + every PR up t
 
 | id | title | level | depends on | files | hub units | A1 | test lines | proof | lands best / middle / worst |
 |---|---|---:|---|---:|---:|---:|---:|---|---|
-| PR-A | Backup round-trip test fix (test only) | 0 | - | 2 | 0 | 0 | 12 | fail | Sun Dec 6 10:00 PST / Mon Dec 7 13:00 PST / Wed Dec 9 18:00 PST |
-| PR-B | Split the macOS Rust addon pool into two parallel cells (CI only) | 0 | - | 2 | 5 | 90 | 28 | fail | Sun Dec 6 13:00 PST / Mon Dec 7 15:00 PST / Thu Dec 10 08:00 PST |
-| PR-8 | Doctor search skips purge-marked pages on every engine (nightly #8) | 0 | - | 3 | 1 | 58 | 3 | fail | Sun Dec 6 15:00 PST / Mon Dec 7 17:00 PST / Thu Dec 10 12:00 PST |
-| 5.1a | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 1 of 9) | 0 | - | 56 | 345 | 4893 | 95 | fail | Mon Dec 7 10:00 PST / Tue Dec 8 13:00 PST / Thu Dec 10 18:00 PST |
-| 5.1b | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 2 of 9) | 1 | 5.1a | 43 | 581 | 4852 | 150 | fail | Mon Dec 7 13:00 PST / Tue Dec 8 15:00 PST / Fri Dec 11 08:00 PST |
-| 5.1c | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 3 of 9) | 2 | 5.1b | 29 | 419 | 4780 | 102 | fail | Mon Dec 7 15:00 PST / Tue Dec 8 17:00 PST / Fri Dec 11 12:00 PST |
-| 5.1d | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 4 of 9) | 3 | 5.1c | 35 | 441 | 4542 | 133 | fail | Mon Dec 7 17:00 PST / Tue Dec 8 20:00 PST / Fri Dec 11 15:00 PST |
-| 5.1e | Rust engine page, list, chunk and segmented-write members (5.1 part 5 of 9) | 4 | 5.1d | 44 | 989 | 4829 | 337 | fail | Mon Dec 7 20:00 PST / Wed Dec 9 08:00 PST / Fri Dec 11 18:00 PST |
-| 5.1f | Rust engine access, grants, OAuth, secret store and private pages (5.1 part 6 of 9) | 5 | 5.1e | 30 | 977 | 4847 | 288 | fail | Tue Dec 8 08:00 PST / Wed Dec 9 10:00 PST / Sat Dec 12 15:00 PST |
-| 5.1g | Rust engine access, grants, OAuth, secret store and private pages (5.1 part 7 of 9) | 6 | 5.1f | 63 | 1892 | 4895 | 560 | fail | Tue Dec 8 10:00 PST / Wed Dec 9 13:00 PST / Sat Dec 12 18:00 PST |
-| 5.1h | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 8 of 9) | 7 | 5.1g | 56 | 1929 | 4900 | 513 | fail | Tue Dec 8 13:00 PST / Wed Dec 9 15:00 PST / Sun Dec 13 08:00 PST |
-| 5.1i | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 9 of 9) | 8 | PR-B, 5.1h | 223 | 2922 | 1596 | 20789 | fail | Tue Dec 8 15:00 PST / Wed Dec 9 17:00 PST / Sun Dec 13 12:00 PST |
-| 5.2 | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate | 9 | 5.1i | 20 | 411 | 1004 | 137 | pass | Tue Dec 8 17:00 PST / Wed Dec 9 20:00 PST / Sun Dec 13 15:00 PST |
-| 5.3 | Rust engine page, list, chunk and segmented-write members | 10 | 5.2 | 64 | 899 | 2102 | 4003 | pass | Tue Dec 8 20:00 PST / Thu Dec 10 13:00 PST / Sun Dec 13 18:00 PST |
-| 5.4 | Rust engine page, list, chunk and segmented-write members | 11 | 5.3 | 72 | 310 | 2104 | 1116 | pass | Wed Dec 9 13:00 PST / Thu Dec 10 15:00 PST / Mon Dec 14 08:00 PST |
-| 5.5 | Rust engine shared members and hub entries | 5 | 5.1e | 3 | 54 | 144 | 15 | pass | Wed Dec 9 15:00 PST / Thu Dec 10 17:00 PST / Mon Dec 14 12:00 PST |
-| 5.6 | Rust engine page, list, chunk and segmented-write members | 12 | 5.4, 5.5 | 56 | 509 | 1723 | 1902 | pass | Wed Dec 9 17:00 PST / Thu Dec 10 20:00 PST / Mon Dec 14 15:00 PST |
-| 5.7 | Rust engine access, grants, OAuth, secret store and private pages | 13 | 5.6 | 92 | 604 | 1389 | 2754 | pass | Wed Dec 9 20:00 PST / Fri Dec 11 08:00 PST / Mon Dec 14 18:00 PST |
-| 5.8 | Rust engine access, grants, OAuth, secret store and private pages | 14 | 5.7 | 78 | 798 | 2241 | 3530 | pass | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Tue Dec 15 08:00 PST |
-| 5.9 | Rust engine chronicle ledgers, dream cycle and briefs | 13 | 5.6 | 15 | 178 | 1859 | 125 | pass | Thu Dec 10 10:00 PST / Fri Dec 11 13:00 PST / Tue Dec 15 12:00 PST |
-| 5.10 | Rust engine chronicle ledgers, dream cycle and briefs | 14 | 5.7, 5.9 | 101 | 1760 | 3803 | 2789 | pass | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 15:00 PST |
-| 6.1 | Rust engine links, mentions, backlinks and timeline reads | 15 | 5.10 | 48 | 1145 | 1986 | 2408 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 18:00 PST |
-| 6.2 | Rust engine links, mentions, backlinks and timeline reads | 16 | 5.8, 6.1 | 34 | 602 | 295 | 5726 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Wed Dec 16 08:00 PST |
-| 6.3 | Rust engine job queue, telemetry, notifier and spend log | 17 | 6.2 | 43 | 866 | 1364 | 1661 | pass | Thu Dec 10 20:00 PST / Sat Dec 12 08:00 PST / Wed Dec 16 12:00 PST |
-| 6.4 | Rust engine job queue, telemetry, notifier and spend log | 18 | 6.3 | 71 | 287 | 650 | 6099 | pass | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 15:00 PST |
-| 6.5 | Rust engine persistence: claims, effects, checkpoints and their callers | 18 | 6.3 | 52 | 118 | 817 | 2474 | pass | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 18:00 PST |
-| 6.6 | Rust engine persistence: claims, effects, checkpoints and their callers | 19 | 6.5 | 23 | 33 | 146 | 22 | pass | Fri Dec 11 13:00 PST / Sat Dec 12 15:00 PST / Thu Dec 17 08:00 PST |
-| 6.7 | Rust engine persistence: claims, effects, checkpoints and their callers | 19 | 6.4, 6.5 | 228 | 1464 | 4351 | 6073 | pass | Fri Dec 11 15:00 PST / Sat Dec 12 17:00 PST / Thu Dec 17 12:00 PST |
-| 6.8 | Rust engine doctor checks | 20 | PR-8, 6.7 | 200 | 1690 | 3812 | 4309 | pass | Fri Dec 11 17:00 PST / Sat Dec 12 20:00 PST / Thu Dec 17 15:00 PST |
-| 7.1 | Rust engine facts, fences and fact embeddings | 21 | 6.8 | 41 | 887 | 921 | 3655 | pass | Fri Dec 11 20:00 PST / Sun Dec 13 08:00 PST / Thu Dec 17 18:00 PST |
-| 7.2 | Rust engine facts, fences and fact embeddings | 22 | 7.1 | 76 | 575 | 1275 | 3183 | pass | Sat Dec 12 08:00 PST / Sun Dec 13 10:00 PST / Fri Dec 18 08:00 PST |
-| 7.3 | Rust engine page, fact, belief and retention purge | 23 | 7.2 | 80 | 273 | 1043 | 6455 | pass | Sat Dec 12 10:00 PST / Sun Dec 13 13:00 PST / Fri Dec 18 12:00 PST |
-| 7.4 | Rust engine repair plans and repairs | 24 | 7.3 | 37 | 694 | 781 | 4969 | pass | Sat Dec 12 13:00 PST / Sun Dec 13 15:00 PST / Fri Dec 18 15:00 PST |
-| 7.5 | Rust engine repair plans and repairs | 25 | 7.4 | 93 | 308 | 882 | 2445 | pass | Sat Dec 12 15:00 PST / Sun Dec 13 17:00 PST / Fri Dec 18 18:00 PST |
-| 7.6 | Rust engine write journal | 20 | 6.7 | 9 | 50 | 77 | 183 | pass | Sat Dec 12 17:00 PST / Sun Dec 13 20:00 PST / Sat Dec 19 08:00 PST |
-| 8.1 | Rust engine derived generations and rebuilds | 25 | 6.6, 7.4 | 72 | 366 | 607 | 5225 | pass | Sat Dec 12 20:00 PST / Mon Dec 14 08:00 PST / Sat Dec 19 12:00 PST |
-| 8.2 | Rust engine search, embeddings, slot history and eval harness | 26 | 7.5, 8.1 | 143 | 388 | 1583 | 9108 | pass | Sun Dec 13 08:00 PST / Mon Dec 14 10:00 PST / Sat Dec 19 15:00 PST |
-| 8.3 | Rust engine managed sync, sources and topology | 26 | 7.5, 8.1 | 148 | 484 | 867 | 8712 | pass | Sun Dec 13 10:00 PST / Mon Dec 14 13:00 PST / Sat Dec 19 18:00 PST |
-| 8.4 | Rust engine managed sync, sources and topology | 27 | 8.2, 8.3 | 76 | 99 | 381 | 7423 | not run | Sun Dec 13 13:00 PST / Mon Dec 14 15:00 PST / Sun Dec 20 08:00 PST |
-| 8.5 | Rust engine trust tiers, beliefs, contradictions, decide store and withdrawals | 28 | 8.4 | 185 | 825 | 1635 | 18560 | not run | Sun Dec 13 15:00 PST / Mon Dec 14 17:00 PST / Sun Dec 20 12:00 PST |
-| 8.6 | Rust engine takes reads and take proposals | 29 | 8.5 | 39 | 358 | 480 | 6044 | not run | Sun Dec 13 17:00 PST / Mon Dec 14 20:00 PST / Sun Dec 20 15:00 PST |
-| 8.7 | Rust engine shared skills and group publish | 30 | 7.6, 8.6 | 103 | 143 | 211 | 16278 | pass | Sun Dec 13 20:00 PST / Tue Dec 15 08:00 PST / Sun Dec 20 18:00 PST |
-| 9.1 | Engine swap and shadow writes on the Rust engine | 20 | 6.7 | 60 | 14 | 3879 | 1046 | not run | Mon Dec 14 08:00 PST / Tue Dec 15 10:00 PST / Mon Dec 21 08:00 PST |
-| 9.2 | Engine swap and shadow writes on the Rust engine | 31 | 8.7, 9.1 | 66 | 0 | 491 | 7092 | not run | Mon Dec 14 10:00 PST / Tue Dec 15 13:00 PST / Mon Dec 21 12:00 PST |
-| 9.3 | Rust owner-process IPC, serve and CLI member enforcement | 31 | 8.7 | 86 | 125 | 442 | 14274 | not run | Mon Dec 14 13:00 PST / Tue Dec 15 15:00 PST / Mon Dec 21 15:00 PST |
-| 9.4 | Remaining Rust engine callers, the Rust census and research docs | 32 | 9.2, 9.3 | 286 | 127 | 2317 | 11857 | pass | Mon Dec 14 15:00 PST / Tue Dec 15 17:00 PST / Mon Dec 21 18:00 PST |
-| C1-proof | Fresh `gbrain init --rust` proof test and its CI step (test and CI only) | 9 | 5.1i | 1 | 0 | 0 | 554 | pass | Mon Dec 14 17:00 PST / Tue Dec 15 20:00 PST / Tue Dec 22 08:00 PST |
+| PR-A | Backup round-trip test fix (test only) | 0 | - | 2 | 0 | 0 | 12 | fail | Mon Dec 7 10:00 PST / Tue Dec 8 13:00 PST / Thu Dec 10 18:00 PST |
+| PR-B | Split the macOS Rust addon pool into two parallel cells (CI only) | 0 | - | 2 | 5 | 90 | 28 | fail | Mon Dec 7 13:00 PST / Tue Dec 8 15:00 PST / Fri Dec 11 08:00 PST |
+| PR-8 | Doctor search skips purge-marked pages on every engine (nightly #8) | 0 | - | 3 | 1 | 58 | 3 | fail | Mon Dec 7 15:00 PST / Tue Dec 8 17:00 PST / Fri Dec 11 12:00 PST |
+| 5.1a | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 1 of 9) | 0 | - | 56 | 345 | 4893 | 95 | fail | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST |
+| 5.1b | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 2 of 9) | 1 | 5.1a | 43 | 581 | 4852 | 150 | fail | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST |
+| 5.1c | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 3 of 9) | 2 | 5.1b | 29 | 419 | 4780 | 102 | fail | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST |
+| 5.1d | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 4 of 9) | 3 | 5.1c | 35 | 441 | 4542 | 133 | fail | Thu Dec 10 10:00 PST / Fri Dec 11 13:00 PST / Mon Dec 14 18:00 PST |
+| 5.1e | Rust engine page, list, chunk and segmented-write members (5.1 part 5 of 9) | 4 | 5.1d | 44 | 989 | 4829 | 337 | fail | Thu Dec 10 10:00 PST / Fri Dec 11 13:00 PST / Mon Dec 14 18:00 PST |
+| 5.1f | Rust engine access, grants, OAuth, secret store and private pages (5.1 part 6 of 9) | 5 | 5.1e | 30 | 977 | 4847 | 288 | fail | Thu Dec 10 10:00 PST / Fri Dec 11 13:00 PST / Mon Dec 14 18:00 PST |
+| 5.1g | Rust engine access, grants, OAuth, secret store and private pages (5.1 part 7 of 9) | 6 | 5.1f | 63 | 1892 | 4895 | 560 | fail | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 08:00 PST |
+| 5.1h | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 8 of 9) | 7 | 5.1g | 56 | 1929 | 4900 | 513 | fail | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 08:00 PST |
+| 5.1i | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 9 of 9) | 8 | PR-B, 5.1h | 223 | 2922 | 1596 | 20789 | fail | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 08:00 PST |
+| 5.2 | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate | 9 | 5.1i | 20 | 411 | 1004 | 137 | pass | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 08:00 PST |
+| 5.3 | Rust engine page, list, chunk and segmented-write members | 10 | 5.2 | 64 | 899 | 2102 | 4003 | pass | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 08:00 PST |
+| 5.4 | Rust engine page, list, chunk and segmented-write members | 11 | 5.3 | 72 | 310 | 2104 | 1116 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST |
+| 5.5 | Rust engine shared members and hub entries | 5 | 5.1e | 3 | 54 | 144 | 15 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST |
+| 5.6 | Rust engine page, list, chunk and segmented-write members | 12 | 5.4, 5.5 | 56 | 509 | 1723 | 1902 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST |
+| 5.7 | Rust engine access, grants, OAuth, secret store and private pages | 13 | 5.6 | 92 | 604 | 1389 | 2754 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST |
+| 5.8 | Rust engine access, grants, OAuth, secret store and private pages | 14 | 5.7 | 78 | 798 | 2241 | 3530 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST |
+| 5.9 | Rust engine chronicle ledgers, dream cycle and briefs | 13 | 5.6 | 15 | 178 | 1859 | 125 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST |
+| 5.10 | Rust engine chronicle ledgers, dream cycle and briefs | 14 | 5.7, 5.9 | 101 | 1760 | 3803 | 2789 | pass | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST |
+| 6.1 | Rust engine links, mentions, backlinks and timeline reads | 15 | 5.10 | 48 | 1145 | 1986 | 2408 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST |
+| 6.2 | Rust engine links, mentions, backlinks and timeline reads | 16 | 5.8, 6.1 | 34 | 602 | 295 | 5726 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST |
+| 6.3 | Rust engine job queue, telemetry, notifier and spend log | 17 | 6.2 | 43 | 866 | 1364 | 1661 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST |
+| 6.4 | Rust engine job queue, telemetry, notifier and spend log | 18 | 6.3 | 71 | 287 | 650 | 6099 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST |
+| 6.5 | Rust engine persistence: claims, effects, checkpoints and their callers | 18 | 6.3 | 52 | 118 | 817 | 2474 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST |
+| 6.6 | Rust engine persistence: claims, effects, checkpoints and their callers | 19 | 6.5 | 23 | 33 | 146 | 22 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST |
+| 6.7 | Rust engine persistence: claims, effects, checkpoints and their callers | 19 | 6.4, 6.5 | 228 | 1464 | 4351 | 6073 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST |
+| 6.8 | Rust engine doctor checks | 20 | PR-8, 6.7 | 200 | 1690 | 3812 | 4309 | pass | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST |
+| 7.1 | Rust engine facts, fences and fact embeddings | 21 | 6.8 | 41 | 887 | 921 | 3655 | pass | Thu Dec 10 20:00 PST / Sat Dec 12 08:00 PST / Tue Dec 15 18:00 PST |
+| 7.2 | Rust engine facts, fences and fact embeddings | 22 | 7.1 | 76 | 575 | 1275 | 3183 | pass | Thu Dec 10 20:00 PST / Sat Dec 12 08:00 PST / Tue Dec 15 18:00 PST |
+| 7.3 | Rust engine page, fact, belief and retention purge | 23 | 7.2 | 80 | 273 | 1043 | 6455 | pass | Thu Dec 10 20:00 PST / Sat Dec 12 08:00 PST / Tue Dec 15 18:00 PST |
+| 7.4 | Rust engine repair plans and repairs | 24 | 7.3 | 37 | 694 | 781 | 4969 | pass | Thu Dec 10 20:00 PST / Sat Dec 12 08:00 PST / Tue Dec 15 18:00 PST |
+| 7.5 | Rust engine repair plans and repairs | 25 | 7.4 | 93 | 308 | 882 | 2445 | pass | Thu Dec 10 20:00 PST / Sat Dec 12 08:00 PST / Tue Dec 15 18:00 PST |
+| 7.6 | Rust engine write journal | 20 | 6.7 | 9 | 50 | 77 | 183 | pass | Thu Dec 10 20:00 PST / Sat Dec 12 08:00 PST / Tue Dec 15 18:00 PST |
+| 8.1 | Rust engine derived generations and rebuilds | 25 | 6.6, 7.4 | 72 | 366 | 607 | 5225 | pass | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 08:00 PST |
+| 8.2 | Rust engine search, embeddings, slot history and eval harness | 26 | 7.5, 8.1 | 143 | 388 | 1583 | 9108 | pass | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 08:00 PST |
+| 8.3 | Rust engine managed sync, sources and topology | 26 | 7.5, 8.1 | 148 | 484 | 867 | 8712 | pass | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 08:00 PST |
+| 8.4 | Rust engine managed sync, sources and topology | 27 | 8.2, 8.3 | 76 | 99 | 381 | 7423 | not run | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 08:00 PST |
+| 8.5 | Rust engine trust tiers, beliefs, contradictions, decide store and withdrawals | 28 | 8.4 | 185 | 825 | 1635 | 18560 | not run | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 08:00 PST |
+| 8.6 | Rust engine takes reads and take proposals | 29 | 8.5 | 39 | 358 | 480 | 6044 | not run | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 08:00 PST |
+| 8.7 | Rust engine shared skills and group publish | 30 | 7.6, 8.6 | 103 | 143 | 211 | 16278 | pass | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 08:00 PST |
+| 9.1 | Engine swap and shadow writes on the Rust engine | 20 | 6.7 | 60 | 14 | 3879 | 1046 | not run | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
+| 9.2 | Engine swap and shadow writes on the Rust engine | 31 | 8.7, 9.1 | 66 | 0 | 491 | 7092 | not run | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
+| 9.3 | Rust owner-process IPC, serve and CLI member enforcement | 31 | 8.7 | 86 | 125 | 442 | 14274 | not run | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
+| 9.4 | Remaining Rust engine callers, the Rust census and research docs | 32 | 9.2, 9.3 | 286 | 127 | 2317 | 11857 | pass | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
+| C1-proof | Fresh `gbrain init --rust` proof test and its CI step (test and CI only) | 33 | 9.4 | 1 | 0 | 0 | 554 | pass | Fri Dec 11 13:00 PST / Sat Dec 12 15:00 PST / Wed Dec 16 15:00 PST |
 | 11064 | Page-twin parity test: same-millisecond write tie (test only; open, waiting for its slot) | 0 | - | 3 | 0 | 0 | 56 | not cut here | Sat Dec 5 10:00 PST / Sat Dec 5 13:00 PST / Sat Dec 5 18:00 PST |
 | MF-1 | Rust vector search keeps memory bounded on a long run of equal distances | 0 | - (cut on master) | 1-2 | 0 | new work | new | not cut here | Wed Dec 9 08:00 PST / Thu Dec 10 08:00 PST / Sat Dec 12 08:00 PST |
 | MF-2 | Rust page-body purge stops reading every manifest row once per purge chunk | 0 | - (cut on master) | 2-3 | 0 | new work | new | not cut here | Wed Dec 9 10:00 PST / Thu Dec 10 10:00 PST / Sat Dec 12 12:00 PST |
@@ -4360,28 +4360,25 @@ Trunk-only (stay on rust-engine/main, in no master PR): scripts/trunk/* and test
 
 ## 8. Landing model, dates and the fresh-init path
 
-Model (sim2.py, reads prdeps.tsv and c1path.json): day 0 is Sat Dec 5 (PST). At most 8 PRs are open and not landed at once; PRs open in manifest order as room frees up. A PR lands no earlier than N landing slots after it opens, and never in the same slot as a PR it depends on. 11064 may land from day 0; PR-A, PR-B and PR-8 are ready one day before the part PRs open. MF-1 and MF-2 open outside the cap; 9.1 and 9.2 wait for both. C1-proof depends on every part PR: the section 11 census shows its Rust arm passes only on the full chain, not on 5.1i. Landing slots are spread from 8:00 to 22:00 PST, weekends count.
-- Best: part PRs open Mon Dec 7, 6 landings a day, 1 slot of review, MF-1 and MF-2 ready Wed Dec 9.
-- Middle: part PRs open Tue Dec 8, 6 landings a day, 2 slots of review, MF-1 and MF-2 ready Thu Dec 10.
-- Worst: part PRs open Thu Dec 10, 4 landings a day, 3 slots of review, MF-1 and MF-2 ready Sat Dec 12.
+Model: the dates are section 0's merged-PR dates (cutter/sim3.py on the merged prdeps, proof/cap15k/sim3-size-{best,mid,worst}.tsv; section 0 gives the arguments). A cut lands with its merged PR. C1-proof depends on 9.4: the section 11 census shows its Rust arm passes only on the full chain, not on 5.1i.
 
 | last PR of | best | middle | worst |
 |---|---|---|---|
-| PR-8 | Sun Dec 6 15:00 PST | Mon Dec 7 17:00 PST | Thu Dec 10 12:00 PST |
-| 5 | Thu Dec 10 13:00 PST | Fri Dec 11 15:00 PST | Tue Dec 15 15:00 PST |
-| 6 | Fri Dec 11 17:00 PST | Sat Dec 12 20:00 PST | Thu Dec 17 15:00 PST |
-| 7 | Sat Dec 12 17:00 PST | Sun Dec 13 20:00 PST | Sat Dec 19 08:00 PST |
+| PR-8 | Mon Dec 7 15:00 PST | Tue Dec 8 17:00 PST | Fri Dec 11 12:00 PST |
+| 5 | Thu Dec 10 15:00 PST | Fri Dec 11 17:00 PST | Tue Dec 15 12:00 PST |
+| 6 | Thu Dec 10 17:00 PST | Fri Dec 11 20:00 PST | Tue Dec 15 15:00 PST |
+| 7 | Thu Dec 10 20:00 PST | Sat Dec 12 08:00 PST | Tue Dec 15 18:00 PST |
 | MF-1 | Wed Dec 9 08:00 PST | Thu Dec 10 08:00 PST | Sat Dec 12 08:00 PST |
 | MF-2 | Wed Dec 9 10:00 PST | Thu Dec 10 10:00 PST | Sat Dec 12 12:00 PST |
-| 8 | Sun Dec 13 20:00 PST | Tue Dec 15 08:00 PST | Sun Dec 20 18:00 PST |
-| 9 | Mon Dec 14 15:00 PST | Tue Dec 15 17:00 PST | Mon Dec 21 18:00 PST |
-| C1-proof | Mon Dec 14 17:00 PST | Tue Dec 15 20:00 PST | Tue Dec 22 08:00 PST |
+| 8 | Fri Dec 11 08:00 PST | Sat Dec 12 10:00 PST | Wed Dec 16 08:00 PST |
+| 9 | Fri Dec 11 10:00 PST | Sat Dec 12 13:00 PST | Wed Dec 16 12:00 PST |
+| C1-proof | Fri Dec 11 13:00 PST | Sat Dec 12 15:00 PST | Wed Dec 16 15:00 PST |
 
-Chain depth 33 levels; 47 PRs in this table (part PRs 43), plus 11064, MF-1, MF-2 and PS. Largest part PR: 5.1h at 4900 A1.
+Chain depth 34 levels; 47 PRs in this table (part PRs 43), plus 11064, MF-1, MF-2 and PS. Largest part PR: 5.1h at 4900 A1.
 
 ### Fresh-init path (the config.ts -> env-trust.ts closure)
 
-The fresh-init path is every PR that holds a file the fresh-init trace named (16 caller files, the 7 members it reads, the 16 members of the second trace (ruling off15-fwd), shared-skills setup and migration, env-trust.ts) plus all their depends-on PRs. Its static closure is 1677 nodes, 30122 A1. This manifest pins that whole closure into part 5.1 (rows `pin ... fresh-init closure` in overrides.tsv), so the path is 10 PRs: PR-B 5.1a 5.1b 5.1c 5.1d 5.1e 5.1f 5.1g 5.1h 5.1i. C1-proof can land right after 5.1i.
+The fresh-init path is every PR that holds a file the fresh-init trace named (16 caller files, the 7 members it reads, the 16 members of the second trace (ruling off15-fwd), shared-skills setup and migration, env-trust.ts) plus all their depends-on PRs. Its static closure is 1677 nodes, 30122 A1. This manifest pins that whole closure into part 5.1 (rows `pin ... fresh-init closure` in overrides.tsv), so the path is 10 PRs: PR-B 5.1a 5.1b 5.1c 5.1d 5.1e 5.1f 5.1g 5.1h 5.1i. C1-proof itself depends on 9.4 (section 0).
 Runtime check of the path: the C1 proof test (test/rust-fresh-init-e2e.serial.test.ts, Rust arm with the addon required) ran on the cuts 5.1g, 5.1h, 5.1i, C1-proof. The first cut where it passes: C1-proof.
 
 
@@ -4486,7 +4483,7 @@ Run: `cutter/proofrun.sh` (three lanes; round directory p11). Per id in chain or
 | 5.1b | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
 | 5.1c | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
 | 5.1d | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
-| 5.1e | 74 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
+| 5.1e | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
 | 5.1f | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | - | no |
 | 5.1g | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | 1(4pass/2fail) | no |
 | 5.1h | 0 | cached | cached | 0/1/tdz0 | 2/0/tdz0 | none | 1(4pass/2fail) | no |
@@ -4526,6 +4523,8 @@ Run: `cutter/proofrun.sh` (three lanes; round directory p11). Per id in chain or
 | 9.3 | not run | | | | | | | no |
 | 9.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(345pass/0fail) | - | yes |
 | C1-proof | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | none | 0(6pass/0fail) | yes |
+
+5.1e tsc: re-run on the tf18 cut at 9:12 PM PST Sat Dec 5 (`node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit`, 218 s): 0 errors. The 74 in earlier publishes was a stale row from round p9 (plan tf17), before the 5.1e/5.1f re-proof.
 
 Green: 29 of 47.
 

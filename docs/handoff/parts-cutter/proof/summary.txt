@@ -11,7 +11,7 @@ PR-8 tsc=0 check=cached build=cached init-pglite=0/1/tdz0 init-rust=2/0/tdz0 reg
 5.6 tsc=0 check=cached build=cached init-pglite=0/1/tdz0 init-rust=0/1/tdz0 registry=0 cov=0(6pass/0fail) goldens=0 surface=1(88pass/1fail) parity=0(65pass/0fail) files=7 tally_below_final=3 rust=c5681218f76931a5 secs=298
 5.1d tsc=0 check=cached build=cached init-pglite=0/1/tdz0 init-rust=2/0/tdz0 registry=0 cov=0(6pass/0fail) goldens=0 surface=1(88pass/1fail) parity=none rust=ca01c84b9456e1eb secs=273
 5.7 tsc=0 check=cached build=cached init-pglite=0/1/tdz0 init-rust=0/1/tdz0 registry=0 cov=0(6pass/0fail) goldens=0 surface=1(88pass/1fail) parity=0(96pass/0fail) files=9 tally_below_final=7 rust=c5681218f76931a5 secs=305
-5.1e tsc=74 check=cached build=cached init-pglite=0/1/tdz0 init-rust=2/0/tdz0 registry=0 cov=0(6pass/0fail) goldens=0 surface=1(88pass/1fail) parity=none rust=ca01c84b9456e1eb secs=210
+5.1e tsc=0 check=cached build=cached init-pglite=0/1/tdz0 init-rust=2/0/tdz0 registry=0 cov=0(6pass/0fail) goldens=0 surface=1(88pass/1fail) parity=none rust=ca01c84b9456e1eb secs=210
 5.8 tsc=0 check=cached build=cached init-pglite=0/1/tdz0 init-rust=0/1/tdz0 registry=0 cov=0(6pass/0fail) goldens=0 surface=1(88pass/1fail) parity=0(102pass/0fail) files=13 tally_below_final=7 rust=c5681218f76931a5 secs=275
 5.9 tsc=0 check=cached build=cached init-pglite=0/1/tdz0 init-rust=0/1/tdz0 registry=0 cov=0(6pass/0fail) goldens=0 surface=137(/) parity=none rust=c5681218f76931a5 secs=1096
 5.1f tsc=100 check=cached build=cached init-pglite=0/1/tdz0 init-rust=2/0/tdz0 registry=0 cov=0(6pass/0fail) goldens=0 surface=137(/) parity=none rust=b1582d1ace4de18d secs=1113
