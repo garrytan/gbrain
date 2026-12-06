@@ -93,6 +93,7 @@ withdrawn-lead	1
 # Lanes added from scripts/trunk/addon-test-gaps.tsv: solo-ish seconds measured on Linux (4 lanes at once, 8 CPUs), not on the macOS runner; a
 # macOS run should replace them. Minimum 2 s.
 doctor-rust-owner-client	75
+rust-owner-ipc	67
 init-force-engine-preservation	42
 extract-mentions-engines	39
 managed-commands-over-owner-socket	34
