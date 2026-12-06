@@ -84,14 +84,14 @@ fn en_us_space(c: char) -> bool {
 }
 
 /// `gbrain_fact_fingerprint_v2(text)` of a Postgres brain on glibc `en_US.utf8`, the oracle the embedding-scan tests pin to a
-/// Postgres 16 hash: the fingerprint before v353, which folded whitespace by the locale, where it differs from every
+/// Postgres 16 hash: the fingerprint before v353, which folded whitespace and `lower()` by the locale, where it differs from every
 /// current fingerprint (the claim keeps U+0085, which the current fold always folds); `None` otherwise, as on PGLite.
 /// The store matches it through [`withdrawal_fingerprints`] (the same hash is its first `en_US.utf8` entry for such a
 /// claim), so only the tests call this.
 #[cfg(test)]
 pub(crate) fn fact_fingerprint_v2(text: &str) -> Option<String> {
     text.contains('\u{85}')
-        .then(|| hex(&normalize_with(text, en_us_space, pg_lower_char)))
+        .then(|| hex(&normalize_with(text, en_us_space, en_us_lower_char)))
 }
 
 /// Code points in [`LOWER_KEEP`] that `lower()` on glibc `en_US.utf8` still maps, as Rust's `char::to_lowercase` does
