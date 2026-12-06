@@ -1255,35 +1255,43 @@ to see what's actually in the PR before writing the body.
 ## Community PR wave process
 
 Fix waves built from outside PR lists ended on 2026-11-01. Each outside PR is
-now triaged when it arrives, under the rules contributors see in
+now triaged promptly when it arrives, under the stewardship model in
 [CONTRIBUTING.md](../CONTRIBUTING.md#how-an-outside-pull-request-is-handled):
-documentation people read may be merged as it is after a text read of every
-link, command and install step; a small, plainly correct fix in an open area
-(about 40 lines or fewer, not counting tests) gets the `small-fix` label and
-goes into the daily small-fix batch with credit, with a target of landing
-within 48 hours of the label; anything else is read as a report and rebuilt only when it has
-proof and matters. Outside code is never checked out, run or merged. A rebuild
-PR lists the outside PR on a `Supersedes #N` line so the
-[closeout](#fix-wave-closeout) closes it with a link. The steps below are the
-older batch procedure; steps 4 to 7 still apply to any rebuild PR.
+responsiveness is open and the code supply chain is closed. External PRs are
+read as text only and welcomed as high-signal repros, reference implementations,
+and design proposals—never checked out, run, cherry-picked, or directly merged
+into `master`. Accepted code fixes are re-implemented from scratch on current
+`master` through the full test, evaluation, security, and signed-release
+pipeline with full contributor attribution (`Contributed by @handle`,
+`Co-Authored-By:`, `CHANGELOG.md`), and the internal PR lists the outside PR on
+a `Supersedes #N` line so the [closeout](#fix-wave-closeout) closes it cleanly
+with a link to the verified fix. Direct external merges are rare exceptions,
+limited to narrowly scoped, mechanically verified typo or human-readable
+documentation fixes (never agent-loaded Markdown) or explicitly trusted
+maintainers after full internal review and CI. The steps below document the
+older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
 
 1. **Categorize** — group PRs by theme (bug fixes, features, infra, docs)
-2. **Deduplicate** — if two PRs fix the same thing, pick the one that changes fewer
-   lines. Close the other with a note pointing to the winner.
-3. **Collector branch** — create a feature branch (e.g. `garrytan/fix-wave-N`), cherry-pick
-   or manually re-implement the best fixes from each PR. Do NOT merge PR branches directly —
-   read the diff, understand the fix, and write it yourself if needed.
-4. **Test the wave** — verify with `bun test && bun run test:e2e` (full E2E lifecycle).
-   Every fix in the wave must have test coverage. Run
-   `bun run audit:contributors <base>..<collector-head>` over the collector branch's
-   own, already-read commits to re-prove, per merged change, that its tests fail with its
+2. **Deduplicate** — if two PRs fix the same thing, pick the cleanest design
+   for the internal rebuild, credit every contributor whose report or reference
+   PR informed the fix (`Contributed by @handle`, `Co-Authored-By:`, and
+   `Supersedes #N`), and close each outside PR cleanly with a link to the
+   verified fix.
+3. **Internal rebuild branch** — create a branch from current `master`, read
+   the external diff as text only, understand the root cause, and re-implement
+   the fix from scratch with independent tests. Never check out, cherry-pick,
+   or merge external code branches directly.
+4. **Test the rebuild** — verify with `bun test && bun run test:e2e` (full E2E lifecycle).
+   Every fix must have test coverage. Run
+   `bun run audit:contributors <base>..<rebuild-head>` over the internal rebuild branch's
+   own, already-read commits to re-prove, per change, that its tests fail with its
    product hunks reversed. Never pass `--prs` with open outside PR heads: it trial-merges
    those heads and runs their tests, and outside code is never run. Its Markdown table
    keeps mechanical results apart from your verdicts
-   (see [Contributor audit](TESTING.md#contributor-audit)). Paste the table into the wave
+   (see [Contributor audit](TESTING.md#contributor-audit)). Paste the table into the
    PR body.
-5. **Security review** — run `bun run wave-security-scan <base>..<collector-head>` over the
-   collector branch (the repeatable mechanical sweep). It ALARMS on newly-introduced
+5. **Security review** — run `bun run wave-security-scan <base>..<rebuild-head>` over the
+   internal rebuild branch (the repeatable mechanical sweep). It ALARMS on newly-introduced
    obfuscation/eval in code, secrets found by gitleaks **with the test/skills allowlist
    stripped**, and any committed `admin/dist` change (the bundle-backdoor artifact); new
    outbound endpoints, spawns, env reads, and dependency changes print as context. Exit 1
@@ -1314,11 +1322,16 @@ master unless its head repository is `garrytan/gbrain` or the `maintainer-overri
 label counts. Only maintainers can push to `garrytan/gbrain`, so GBRA thread PRs
 (`capy/*`) and `garrytan/*` branches pass; fork PRs fail whatever their branch is
 called. When a contributor PR opens, a second job posts one comment with the same
-text as the failure: how outside PRs are handled (documentation merged as it is
-after a text read, small correct fixes rebuilt with credit, everything else read as
-a report and rebuilt with credit when taken, `Contributed by @handle` plus a
-`Co-Authored-By:` trailer), the proof a larger change needs, who the open-PR limit
-applies to, and a link to CONTRIBUTING.md "How an outside pull request is handled".
+text as the failure: how outside contributions are handled (responsiveness is
+open while the code supply chain is closed; external PRs are welcomed as
+high-signal reference implementations, repros, and design proposals; accepted
+code fixes are rebuilt and verified internally with full attribution via
+`Contributed by @handle`, `Co-Authored-By:`, and `CHANGELOG.md`, then closed
+cleanly with a link to the verified fix; rare direct-merge exceptions are
+limited to narrowly scoped, mechanically verified typo/human-readable doc fixes
+or explicitly trusted maintainers), what proof speeds up triage, who the
+open-PR limit applies to, and links to `CONTRIBUTING.md#welcome-prs` and
+`CONTRIBUTING.md#how-an-outside-pull-request-is-handled`.
 
 The workflow uses `pull_request_target`, so the workflow and
 `scripts/fix-wave-gate.ts` always come from the default branch: a PR that edits
@@ -1330,8 +1343,10 @@ repository (deleted fork) fails closed. The check re-runs on `opened`, `edited`,
 
 **`maintainer-override` label.** Who: a human on `MAINTAINERS` in
 `scripts/fix-wave-gate.ts` (starts as `garrytan`; changing it is a reviewed PR to
-master). When: only for a PR a maintainer has decided may land from its fork, such as
-an outside documentation change or a PR a maintainer opened from a fork; record the reason in a PR comment. How it
+master). When: only for an approved direct-merge exception—a narrowly scoped,
+mechanically verified typo or human-readable documentation fix (never
+agent-loaded Markdown such as `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, or prompts)
+or a PR opened from a trusted maintainer's fork; record the reason in a PR comment. How it
 is checked: the label counts only when the most recent `labeled` timeline event for it
 was made by an allowlisted `User`; bots (`capy-ai[bot]`, `github-actions[bot]`, any
 `[bot]` login) never qualify, and removing the label fails the PR again. Audit: the run
@@ -1382,9 +1397,14 @@ job that needs `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or similar will fail
 with empty-env auth errors, regardless of what's set on the base repo. This
 is a GitHub security default, not a config bug.
 
-When the user says "check out <PR link>" and the PR is from `garrytan-agents`
-(or any other non-collaborator fork), move the branch into the base repo
-before running CI:
+This procedure applies **only** to owner-controlled `garrytan-agents` branches
+after full diff audit. **Never** check out, run, or push an outside
+contributor's fork branch to `origin` (doing so would bypass `contributor-gate`
+and expose base-repo CI secrets to untrusted code); read outside diffs as text
+only and re-implement accepted fixes on a fresh branch from `master`.
+
+When the user says "check out <PR link>" and the PR is from `garrytan-agents`,
+move that owner-controlled branch into the base repo before running CI:
 
 1. `gh pr checkout <N>` — pull down the fork's branch. Note the PR number and
    head branch name (`gh pr view <N> --json headRefName --jq .headRefName`).
