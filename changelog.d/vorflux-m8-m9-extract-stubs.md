@@ -9,7 +9,9 @@
 - A key limited to some slug prefixes or sources is now refused for a new page from name extraction outside its grant, as put_page refuses it.
 - Name extraction on a source that is archived or not registered now refuses with `source_changed` and saves nothing. Before, it could save the new page without the reader and grant checks.
 - If a key's grant is revoked, or its source is archived or replaced, while name extraction saves a new page, the call now refuses (`permission_denied` or `source_changed`) and saves nothing, as put_page checks the grant again when it saves.
-- When the content check refuses a new page from name extraction (the write gate under `write_gate.external_mode: reject`, or junk text under `content_sanity.junk_disposition: reject`), extract_entities now returns that refusal. Before, it saved the same text another way.
+- When the content check refuses a new page from name extraction (the write gate under `write_gate.external_mode: reject`, or junk text under `content_sanity.junk_disposition: reject`), extract_entities now returns that refusal. Before, it saved the same text another way. A junk refusal now reaches the client as `content_rejected`, as put_page reports it, not as an internal error.
+- If the normal save of a new page from name extraction fails and the plain save runs instead, the page keeps its quarantine or flag mark and its review record, or nothing is saved. Before, the plain save could store a quarantined page without its mark, so it showed in search.
+- If a source is removed and created again under the same id while name extraction runs, the call now refuses with `source_changed` and saves nothing. Before, it could save the new page in the new source.
 - Name extraction no longer brings back a deleted page that named readers as a page with no readers line. If a member's key would do that, the call is refused with `readable_by_invalid`, as put_page refuses removing the readers line, and the deleted page stays as it was.
 
 ### Known limit

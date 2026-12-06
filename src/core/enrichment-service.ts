@@ -26,7 +26,7 @@ import { portableSegment, RESERVED_DEVICE_NAME, segmentByteBudget, truncateUtf8 
 // engine.putPage, so fresh entity pages land in the retrieval surface
 // (content_chunks + embeddings) — the #2163 concept-page precedent.
 import { serializeMarkdown } from './markdown.ts';
-import { EntityCreateRaced, writeEntityStub } from './enrichment-stub-write.ts';
+import { EntityCreateRaced, stubPlanSource, writeEntityStub } from './enrichment-stub-write.ts';
 // #4222: shared generic-token reject list — same list gates the by-mention
 // gazetteer and drives the junk_entity_hubs doctor check.
 import { isJunkEntityName } from './entity-name-quality.ts';
@@ -239,6 +239,8 @@ async function planEntityOnce(
   const prefix = request.entityType === 'person' ? 'people' : 'companies';
   const candidateSlug = `${prefix}/${entitySegment(base, request.entityType, false)}`;
   const sourceId = opts?.sourceId ?? 'default';
+  // Read before any slug is resolved: a stub write refuses if the source was replaced after the call planned on it.
+  const plannedIncarnation = await stubPlanSource(engine, opts?.ctx, sourceId);
   let slug = await engine.resolveSlugWithAlias(candidateSlug, sourceId);
   // Fail-closed: only an explicit `trusted: true` writes authoritative pages.
   const trusted = opts?.trusted === true;
@@ -369,7 +371,7 @@ async function planEntityOnce(
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
     }
     // A page that appeared at the slug since the call looked plans the entity again (planEntity): never written over.
-    try { await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title } }); }
+    try { await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title }, plannedIncarnation }); }
     catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
