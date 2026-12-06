@@ -72,6 +72,16 @@ export async function refuseLegacySpelling(brain: StoreBrain, member: string, sl
   if (held !== null) refuseMember(member, 'a page stored under an older decomposed or capitalised spelling of its slug');
 }
 
+/**
+ * `run` after the legacy-spelling check, with the check costing no turn when the slug is in normal form: `run` then
+ * sends its store call before the caller's next statement, which a transaction's settings calls rely on to keep their
+ * order against the write (test/rust-engine-aborted-transaction.test.ts). Only a spelling that needs the read waits.
+ */
+export function afterLegacySpellingCheck<T>(brain: StoreBrain, member: string, slug: string, sourceId: string | undefined, run: () => Promise<T>): Promise<T> {
+  if (slug === normalizeSlug(slug)) return run();
+  return refuseLegacySpelling(brain, member, slug, sourceId).then(run);
+}
+
 /** Runs one store call and maps a rejection. `ctx` names the page and source for the errors that need them. */
 /**
  * Refuses a member when the brain's config makes PGLite read another vector column than `embedding`, the one vector
