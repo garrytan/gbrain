@@ -108,16 +108,91 @@ describe('BG1-C2 preregistration and registry', () => {
     }
   });
 
-  test('public preregistration doc, registry fragment, and changelog fragment contain zero dollar totals or caps (R79)', () => {
-    for (const rel of [
-      BG1C2_PREREGISTRATION,
-      'docs/benchmarks/preregistrations.d/bg1-c2-v060809.json',
-      'changelog.d/bg1-c2-v060809-preregistration.md',
-    ]) {
-      const text = readFileSync(join(REPO, rel), 'utf8');
-      expect(text).not.toMatch(/\$\s*\d/);
-      expect(text).not.toMatch(/\b\d[\d,]*(?:\.\d+)?\s*(?:USD|dollars)\b/i);
+  const BG1C2_REGISTRY = 'docs/benchmarks/preregistrations.d/bg1-c2-v060809.json';
+  const BG1C2_CHANGELOG_FRAGMENT = 'changelog.d/bg1-c2-v060809-preregistration.md';
+
+  function readBg1c2ChangelogText(repoRoot: string): string {
+    const fragmentPath = join(repoRoot, BG1C2_CHANGELOG_FRAGMENT);
+    if (existsSync(fragmentPath)) return readFileSync(fragmentPath, 'utf8');
+    const changelogPath = join(repoRoot, 'CHANGELOG.md');
+    if (existsSync(changelogPath)) {
+      const sections = readFileSync(changelogPath, 'utf8').split(/^(?=#{2,3}\s)/m);
+      const folded =
+        sections.find(s => /^###\s+Preregister BG1-C2\b/.test(s) && s.includes(BG1C2_PREREGISTRATION))
+        ?? sections.findLast(s => s.includes(BG1C2_PREREGISTRATION) && s.includes(BG1C2_REGISTRY));
+      if (folded) return folded;
     }
+    throw new Error(`BG1-C2 changelog entry not found in ${BG1C2_CHANGELOG_FRAGMENT} or CHANGELOG.md`);
+  }
+
+  function assertNoSpend(text: string) {
+    expect(text).not.toMatch(/\$\s*\d/);
+    expect(text).not.toMatch(/\b\d[\d,]*(?:\.\d+)?\s*(?:USD|dollars)\b/i);
+  }
+
+  test('public preregistration doc, registry fragment, and changelog fragment (or folded CHANGELOG.md entry) contain zero dollar totals or caps (R79)', () => {
+    for (const rel of [BG1C2_PREREGISTRATION, BG1C2_REGISTRY]) {
+      assertNoSpend(readFileSync(join(REPO, rel), 'utf8'));
+    }
+    assertNoSpend(readBg1c2ChangelogText(REPO));
+  });
+
+  test('changelog R79 lookup falls back to folded CHANGELOG.md entry once fragment is released', () => {
+    const entryText = readBg1c2ChangelogText(REPO);
+    const dir = scratch('changelog-fallback');
+    writeFileSync(
+      join(dir, 'CHANGELOG.md'),
+      [
+        '# Changelog',
+        '',
+        '## [0.10.295] - 2026-12-10',
+        '',
+        '### Publish BG1-C2 results',
+        '',
+        `- Results for [${BG1C2_PREREGISTRATION}](${BG1C2_PREREGISTRATION}) at $0.45 per correct answer.`,
+        '',
+        '## [0.10.292] - 2026-12-06',
+        '',
+        entryText.trim(),
+        '',
+        '## [0.10.291] - 2026-12-05',
+        '',
+        '- Prior release cost per correct ($0.42 vs $1.19).',
+        '',
+      ].join('\n'),
+    );
+    const folded = readBg1c2ChangelogText(dir);
+    expect(folded).toContain(BG1C2_PREREGISTRATION);
+    expect(folded).toContain(BG1C2_REGISTRY);
+    expect(folded).not.toContain('$0.45');
+    expect(folded).not.toContain('$0.42');
+    assertNoSpend(folded);
+
+    const reheadedDir = scratch('changelog-reheaded');
+    writeFileSync(
+      join(reheadedDir, 'CHANGELOG.md'),
+      [
+        '# Changelog',
+        '',
+        '## [0.10.292] - 2026-12-06',
+        '',
+        '### Added',
+        '',
+        `- Adds ${BG1C2_PREREGISTRATION} and ${BG1C2_REGISTRY}.`,
+        '',
+      ].join('\n'),
+    );
+    const reheaded = readBg1c2ChangelogText(reheadedDir);
+    expect(reheaded).toContain(BG1C2_PREREGISTRATION);
+    assertNoSpend(reheaded);
+
+    mkdirSync(join(dir, 'changelog.d'), { recursive: true });
+    writeFileSync(join(dir, BG1C2_CHANGELOG_FRAGMENT), '### Preregister BG1-C2\n\n- Fragment preferred when present.\n');
+    expect(readBg1c2ChangelogText(dir)).toContain('Fragment preferred when present.');
+
+    const emptyDir = scratch('changelog-missing');
+    writeFileSync(join(emptyDir, 'CHANGELOG.md'), '# Changelog\n\n## [0.10.291] - 2026-12-05\n\n- Unrelated.\n');
+    expect(() => readBg1c2ChangelogText(emptyDir)).toThrow('BG1-C2 changelog entry not found');
   });
 });
 
