@@ -9,8 +9,14 @@
  * names is a member that only reads; test/rust-owner-ipc-confirming-reads.test.ts fails otherwise. routes.ts
  * (confirmingReadAdvice) turns the entry into the error's advice.
  */
-/** Forwarded members that only read but are not open to remote callers. */
+import { OWNER_IPC_TYPED_CONFIRMING_READS, OWNER_IPC_TYPED_READS } from './typed-member-classes.ts';
+
+/**
+ * Forwarded members that only read but are not open to remote callers: the ones below, and the typed members of
+ * typed-member-classes.ts.
+ */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  ...OWNER_IPC_TYPED_READS,
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'ownsSchemaTables', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readWriterAdminState', 'readSourceRow',
   // Typed reads that land ahead of their callers (Rust engine landing parts), as main classes them.
@@ -58,6 +64,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  ...OWNER_IPC_TYPED_CONFIRMING_READS,
   markSourceSynced: 'getSource for that source id',
   beginSnapshotRead: 'nothing: the setting lasts only for the call, so running it again repeats no write',
   declarePersistence: 'nothing: the setting lasts only for the call, so running it again repeats no write',
