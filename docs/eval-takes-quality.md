@@ -161,6 +161,7 @@ gbrain eval takes-quality regress --against .ci/takes-quality-baseline.json \
   --threshold 0.5
 # exit 0 → no regression past threshold
 # exit 1 → some dim dropped > 0.5; CI fails
+# exit 2 → the fresh run was inconclusive; no comparison was made
 ```
 
 The threshold is the per-dim-mean drop counting as regression. Default 0.5.
