@@ -127,32 +127,37 @@ const PURE_HIRAGANA_RE = /^[\p{Script=Hiragana}]+$/u;
 const SCRIPT_SEGMENTS_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{N}\p{Mn}])+/gu;
 const JA_SUBRUN_RE = /\p{Script=Han}+|\p{Script=Katakana}+|\p{Script=Hiragana}+/gu;
 const EMBEDDED_PHONE_RE = /(?<![\p{L}\p{N}])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]\d{4}|\d{3}[\s.-]\d{3}[\s.-]\d{4})(?![\p{L}\p{N}])/gu;
-const NEGATED_OR_QUOTED_RE = /(?:^|(?<=\s))-(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s"'()]+)|"[^"]*"|(?:^|(?<=\s))'[^']*'/gu;
+const NEGATED_OR_QUOTED_RE = /(?:^|(?<=\s))(-+)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s"'()-][^\s"'()]*)|"[^"]*"|(?:^|(?<=\s))'[^']*'/gu;
 const OUTER_PUNCT_START_RE = /^["'`([{<「」『』（）【】《》“”‘’,;:!?。，、？！；：…]+/u;
 const OUTER_PUNCT_END_RE = /["'`)\]}>「」『』（）【】《》“”‘’,;:!?。，、？！；：….]+$/u;
 const REDACTED_MARKER_RE = /<REDACTED:[^>]+>/g;
-const SNIPPET_MARKER_SUFFIX_RE = /… \[truncated \d+ chars — [^\]]*(?:\]|\s*\[…\])\s*$/u;
 const DOUBLED_FINAL_CONSONANT_RE = /([bcdfghjklmnpqrstvwxyz])\1$/;
 const FLOSS_DOUBLED_RE = /(?:ff|ll|ss|zz)$/;
 const SINGLE_SYLLABLE_CVC_RE = /^[^aeiouy]*[aeiou][bcdfghjklmnpqrstvz]$/;
+const UTF8_ENCODER = new TextEncoder();
 
-/** Cap individual diagnostic term display strings so oversized query tokens cannot inflate explain payloads. */
+/** Linear-time removal of generated snippet truncation markers (`… [truncated N chars — ...]`). */
+function stripSnippetMarkerSuffix(text: string): string {
+  const idx = text.lastIndexOf('… [truncated ');
+  if (idx < 0) return text;
+  const tail = text.slice(idx);
+  if (/^… \[truncated \d+ chars — [^\]\n]+\]$/.test(tail)) return text.slice(0, idx);
+  const cutBody = tail.endsWith('\n\n[…]') ? tail.slice(0, -5) : tail.endsWith('[…]') ? tail.slice(0, -3) : '';
+  if (cutBody && !cutBody.includes('\n') && /^… \[truncated \d+ chars — /.test(cutBody)) return text.slice(0, idx);
+  return text;
+}
+
+/** Cap individual diagnostic term display strings on code-point boundaries (middle-truncating long strings to keep distinguishing tails). */
 function truncateDisplayTerm(term: string): string {
-  return term.length <= MAX_TERM_EVIDENCE_TERM_CHARS
-    ? term
-    : term.slice(0, MAX_TERM_EVIDENCE_TERM_CHARS - 1) + '…';
+  const chars = Array.from(term);
+  if (chars.length <= MAX_TERM_EVIDENCE_TERM_CHARS) return term;
+  const head = 64;
+  const tail = MAX_TERM_EVIDENCE_TERM_CHARS - head - 1;
+  return chars.slice(0, head).join('') + '…' + chars.slice(-tail).join('');
 }
 
 function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) { bytes += 4; i++; }
-    else bytes += 3;
-  }
-  return bytes;
+  return UTF8_ENCODER.encode(text).length;
 }
 
 /** Fold Latin diacritics (NFKD + strip combining marks) without touching CJK code points. */
@@ -164,7 +169,7 @@ function foldNonCjkWord(word: string): string {
 function addInflectedStem(keys: Set<string>, base: string): void {
   if (base.length < 2) return;
   if (base.length >= 3 && DOUBLED_FINAL_CONSONANT_RE.test(base)) {
-    if (FLOSS_DOUBLED_RE.test(base)) keys.add(base);
+    if (base.length === 3 || FLOSS_DOUBLED_RE.test(base)) keys.add(base);
     else keys.add(base.slice(0, -1));
     return;
   }
@@ -274,7 +279,10 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
   const withoutNegated = query
     .normalize('NFC')
     .replace(REDACTED_MARKER_RE, ' ')
-    .replace(NEGATED_OR_QUOTED_RE, m => (m.startsWith('-') ? ' ' : m));
+    .replace(NEGATED_OR_QUOTED_RE, (m, dashes: string | undefined) => {
+      if (!dashes) return m;
+      return dashes.length % 2 === 1 ? ' ' : m.slice(dashes.length);
+    });
   const trimmed = withoutNegated.trim();
   if (!trimmed) return [];
 
@@ -295,12 +303,11 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
   let usedBytes = 0;
   const push = (item: QueryContentTerm): boolean => {
     if (out.length >= MAX_TERM_EVIDENCE_TERMS) return false;
+    if (seen.has(item.key)) return true;
     const displayTerm = truncateDisplayTerm(item.term);
-    if (seen.has(item.key) || seen.has('d:' + displayTerm)) return true;
     const termBytes = utf8ByteLength(displayTerm);
     if (out.length > 0 && usedBytes + termBytes > MAX_TERM_EVIDENCE_BYTES) return false;
     seen.add(item.key);
-    seen.add('d:' + displayTerm);
     usedBytes += termBytes;
     out.push(displayTerm === item.term ? item : { ...item, term: displayTerm });
     return out.length < MAX_TERM_EVIDENCE_TERMS && usedBytes < MAX_TERM_EVIDENCE_BYTES;
@@ -372,7 +379,7 @@ function rowVisibleText(row: TermEvidenceRow): string {
   if (typeof row.title === 'string' && row.title) parts.push(row.title);
   if (typeof row.source_subject === 'string' && row.source_subject) parts.push(row.source_subject);
   if (typeof row.chunk_text === 'string' && row.chunk_text) {
-    parts.push(row.chunk_text.replace(SNIPPET_MARKER_SUFFIX_RE, ''));
+    parts.push(stripSnippetMarkerSuffix(row.chunk_text));
   }
   return parts.join('\n').replace(REDACTED_MARKER_RE, ' ');
 }
@@ -426,11 +433,14 @@ export function computeTermEvidence(
   const perRowMissing: string[][] | undefined = explain ? [] : undefined;
 
   for (const row of rows) {
+    const rowIdx = indexRowText(row);
     if (row.evidence_omitted === true) {
+      for (let i = 0; i < terms.length; i++) {
+        if (termMatchesRow(terms[i]!, rowIdx)) matchedAny[i] = true;
+      }
       if (perRowMissing) perRowMissing.push([]);
       continue;
     }
-    const rowIdx = indexRowText(row);
     const rowMissing: string[] | undefined = explain ? [] : undefined;
     for (let i = 0; i < terms.length; i++) {
       if (termMatchesRow(terms[i]!, rowIdx)) {

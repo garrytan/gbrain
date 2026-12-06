@@ -206,6 +206,7 @@ describe('computeTermEvidence (pure)', () => {
       missing_from_results: ['dated'],
     });
     expect(computeTermEvidence('dated', [makeRow({ title: 'Notes', chunk_text: 'Check the release date.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('adding', [makeRow({ title: 'Notes', chunk_text: 'Please add a note.' })]).meta).toBeUndefined();
 
     // Japanese dakuten: か (ka) must NOT match が (ga), including NFD が.
     const jaRows = [makeRow({ title: 'メモ', chunk_text: 'がっこうの予定' })];
@@ -218,6 +219,7 @@ describe('computeTermEvidence (pure)', () => {
   test('strips negated quoted phrases and numbers, bounds diagnostic term bytes, and skips evidence_omitted rows', () => {
     expect(extractQueryContentTerms(`atlas -"legacy pricing" -'old quote' -123 -budget`).map(t => t.term)).toEqual(['atlas']);
     expect(extractQueryContentTerms("don't -legacy isn't atlas").map(t => t.term)).toEqual(['atlas']);
+    expect(extractQueryContentTerms('atlas --budget').map(t => t.term)).toEqual(['atlas', 'budget']);
     expect(extractQueryContentTerms('atlas "non-zero"').map(t => t.term)).toEqual(['atlas', 'non', 'zero']);
     expect(computeTermEvidence('atlas -"legacy pricing"', [makeRow({ title: 'Atlas', chunk_text: 'Atlas overview.' })]).meta).toBeUndefined();
 
@@ -234,10 +236,40 @@ describe('computeTermEvidence (pure)', () => {
     const totalTermBytes = longTerms.reduce((n, t) => n + Buffer.byteLength(t.term, 'utf8'), 0);
     expect(totalTermBytes).toBeLessThanOrEqual(1024);
 
-    // Keyword-mode rows with evidence_omitted: true must not produce false missing_from_results warnings.
+    // Non-BMP Han characters (surrogate pairs) must truncate on code-point boundaries with no lone surrogates and exact UTF-8 byte budget <= 1024.
+    const extBHan = Array.from({ length: 4 }, (_, i) => String.fromCodePoint(0x20000 + i).repeat(150)).join(' ');
+    const extBTerms = extractQueryContentTerms(extBHan);
+    const extBBytes = extBTerms.reduce((n, t) => n + Buffer.byteLength(t.term, 'utf8'), 0);
+    expect(extBBytes).toBeLessThanOrEqual(1024);
+    for (const t of extBTerms) {
+      expect(t.term.isWellFormed()).toBe(true);
+      expect(Array.from(t.term).length).toBeLessThanOrEqual(128);
+    }
+
+    // Two distinct long URLs sharing a 130-char prefix must NOT collide before matching.
+    const urlPrefix = 'https://acme-example.com/' + 'segment/'.repeat(18);
+    const urlA = urlPrefix + 'alpha-endpoint';
+    const urlB = urlPrefix + 'beta-endpoint';
+    const urlCheck = computeTermEvidence(`${urlA} ${urlB}`, [makeRow({ chunk_text: `Docs at ${urlA}.` })], { explain: true });
+    expect(urlCheck.meta?.query_terms?.length).toBe(2);
+    expect(urlCheck.meta?.matched_in_results?.length).toBe(1);
+    expect(urlCheck.meta?.missing_from_results?.length).toBe(1);
+    expect(urlCheck.meta?.missing_from_results[0]).toContain('beta-endpoint');
+
+    // Adversarial incomplete truncation marker with heavy whitespace must stay linear-time (no ReDoS).
+    const startMs = performance.now();
+    computeTermEvidence('atlas', [makeRow({ chunk_text: '… [truncated 10 chars — ' + ' '.repeat(20_000) })]);
+    expect(performance.now() - startMs).toBeLessThan(200);
+
+    // Keyword-mode rows with evidence_omitted: true: visible title/subject still count positive matches; omitted body never creates false missing_terms.
     expect(computeTermEvidence('quarterly pricing', [
       makeRow({ title: 'Acme notes', chunk_text: '', evidence_omitted: true }),
     ]).meta).toBeUndefined();
+    const mixedTitleHit = computeTermEvidence('quarterly pricing', [
+      makeRow({ title: 'Acme notes', chunk_text: 'Quarterly update only.' }),
+      makeRow({ title: 'Pricing', chunk_text: '', evidence_omitted: true }),
+    ]);
+    expect(mixedTitleHit.meta).toBeUndefined();
     const mixedOmitted = computeTermEvidence('quarterly pricing', [
       makeRow({ title: 'Acme notes', chunk_text: 'Quarterly update only.' }),
       makeRow({ title: 'Other match', chunk_text: '', evidence_omitted: true }),
@@ -560,6 +592,38 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
         missing_from_results: ['quantumflux'],
       });
     }
+
+    // Query with Unicode length-changing lowercase (İstanbul) + differently-cased copy of a row bearer secret must still scrub it.
+    const istanbulRes = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: `İstanbul heron ${bearerSecret.toUpperCase()} quantumflux` }, mcpOpts(false)));
+    expect(JSON.stringify(istanbulRes).toLowerCase()).not.toContain(bearerSecret);
+
+    // Exhausted row echo quota (64+ row bearers) must NOT starve query-local secret echo redaction.
+    const { redactQueryWithEchoValues } = await import('../../src/core/search/output-redaction.ts');
+    const fullRowEcho = new Map<string, string>();
+    for (let i = 0; i < 70; i++) fullRowEcho.set(`rowbearersecret${String(i).padStart(2, '0')}abcdefghij`, 'bearer');
+    const qSecret = 'querylocalbearersecret9876543210';
+    const qRedacted = redactQueryWithEchoValues(`Bearer ${qSecret} repeat ${qSecret}`, fullRowEcho);
+    expect(qRedacted).not.toContain(qSecret);
+
+    // Below-floor row dropped by stampPageTrust (min_trust) must NOT leak its redacted secret into query diagnostics.
+    const withheldSecret = 'withheldworldbearertoken1234567890';
+    await asOwner(engine, async tx => {
+      await importFromContent(tx, 'notes/heron-withheld', [
+        '# Heron Withheld',
+        `Heron world Authorization: Bearer ${withheldSecret} note.`,
+      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+      await tx.executeRaw(`UPDATE pages SET trust_tier = 'external_untrusted' WHERE slug = 'notes/heron-withheld'`);
+    });
+    const trustFiltered = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: `heron ${withheldSecret} quantumflux`, return_unit: 'page', min_trust: 'operator_curated' }, mcpOpts(false)));
+    const tfRows = JSON.parse(trustFiltered.content[0]!.text) as Array<{ slug: string }>;
+    expect(tfRows.some(r => r.slug === 'notes/heron-withheld')).toBe(false);
+    // Because the withheld row was filtered out, its secret never enters caller diagnostics' echo dictionary.
+    expect((trustFiltered._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+      missing_from_results: [withheldSecret, 'quantumflux'],
+    });
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/heron-withheld'`);
   });
 
   test('preserves _meta.retrieval.coverage alongside term_evidence without overwriting it', async () => {

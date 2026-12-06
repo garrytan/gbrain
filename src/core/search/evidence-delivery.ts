@@ -26,7 +26,7 @@ import type { PageReadScope, SearchResult } from '../types.ts';
 import type { ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
 import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/token-estimate.ts';
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
-import { readEchoSink, redactRetrievalOutput } from './output-redaction.ts';
+import { copyRowEchoes, redactRetrievalOutput } from './output-redaction.ts';
 import { buildSnippetMarker } from './snippet-cap.ts';
 import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
 import { stampPageTrust } from '../eligibility/stamp.ts';
@@ -1385,7 +1385,7 @@ export async function deliverEvidence(
     for (const c of chunkItems) ranked.push({ rank: c.rank, r: chunkResult(c, tokenizer) });
     results = ranked.sort((a, b) => a.rank - b.rank).map(x => x.r);
   }
-  results = redactDelivered(results, tokenizer, fallbacks, readEchoSink(opts));
+  results = redactDelivered(results, tokenizer, fallbacks);
 
   if (!capped && passthrough.length > 0) {
     const ranked = results.map((r, i) => ({ rank: kept[i].rank, r }));
@@ -1448,8 +1448,8 @@ function chunkResult(c: ChunkItem, tokenizer: 'cl100k' | 'heuristic'): Delivered
  * redactor changed loses its spans (explicit unmapped state) and is
  * re-counted, never allowed to grow past its allocation.
  */
-function redactDelivered(results: DeliveredSearchResult[], tokenizer: 'cl100k' | 'heuristic', fallbacks: Set<string>, echoOut?: Map<string, string>): DeliveredSearchResult[] {
-  const redacted = redactRetrievalOutput(results, {}, echoOut ? { echoOut } : undefined).results;
+function redactDelivered(results: DeliveredSearchResult[], tokenizer: 'cl100k' | 'heuristic', fallbacks: Set<string>): DeliveredSearchResult[] {
+  const redacted = redactRetrievalOutput(results, {}).results;
   return results.map((r, i) => {
     const rr = redacted[i];
     if (rr.chunk_text === r.chunk_text && rr.title === r.title) return r;
@@ -1459,7 +1459,7 @@ function redactDelivered(results: DeliveredSearchResult[], tokenizer: 'cl100k' |
     const allowed = r.delivered.tokens + countEvidenceTokens(r.title ?? '', tokenizer) - titleTok;
     if (countEvidenceTokens(text, tokenizer) > allowed) text = sliceToTokenCount(text, allowed, tokenizer);
     const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...r.delivered.match_spans.map(s => s.chunk_id)])];
-    return {
+    return copyRowEchoes(rr, {
       ...r,
       title: rr.title,
       chunk_text: text,
@@ -1469,7 +1469,7 @@ function redactDelivered(results: DeliveredSearchResult[], tokenizer: 'cl100k' |
         tokens: countEvidenceTokens(text, tokenizer),
         ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}),
       },
-    };
+    });
   });
 }
 

@@ -16,17 +16,23 @@ const MAX_TEXT_FIELDS = 8192;
 const DEGRADED_STAGE_CODES = new Set<string>(DEGRADED_STAGES);
 const DEGRADED_REASON_CODES = new Set<string>(DEGRADED_REASONS);
 const GUEST_STAMP = Symbol('gbrain.guest_stamp');
-const ECHO_SINK = Symbol('gbrain.echo_sink');
+const ROW_ECHOES = Symbol('gbrain.row_echoes');
 
-/** Attach an in-process one-way echo-dictionary sink to an options carrier without expanding its public type. */
-export function attachEchoSink<T extends object>(carrier: T, sink: Map<string, string>): T {
-  (carrier as Record<symbol, unknown>)[ECHO_SINK] = sink;
-  return carrier;
+interface RowEchoRecord {
+  titleEchoes: Map<string, string>;
+  subjectEchoes: Map<string, string>;
+  lines: Array<{ redacted: string; echoes: Map<string, string> }>;
 }
 
-/** Read an attached echo-dictionary sink for an options carrier, if any. */
-export function readEchoSink(carrier: object | undefined): Map<string, string> | undefined {
-  return carrier ? (carrier as Record<symbol, unknown>)[ECHO_SINK] as Map<string, string> | undefined : undefined;
+function setRowEchoes(target: object, rec: RowEchoRecord): void {
+  Object.defineProperty(target, ROW_ECHOES, { value: rec, enumerable: false, configurable: true });
+}
+
+/** Copy per-row redaction echo provenance onto a rebuilt result object (non-enumerable, never serialized). */
+export function copyRowEchoes<T extends object>(from: unknown, into: T): T {
+  const rec = from && typeof from === 'object' ? (from as Record<symbol, unknown>)[ROW_ECHOES] as RowEchoRecord | undefined : undefined;
+  if (rec) setRowEchoes(into, rec);
+  return into;
 }
 
 /**
@@ -49,8 +55,6 @@ export interface RetrievalRedactionOpts {
   uncapped?: boolean;
   /** Keys of each top-level result object copied verbatim, unscanned. */
   verbatim?: readonly string[];
-  /** Optional sink populated one-way with the echo dictionary collected from results+meta. */
-  echoOut?: Map<string, string>;
 }
 
 export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: RetrievalRedactionOpts = {}): { results: T[]; meta: M } {
@@ -108,39 +112,155 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
 
   const output = copy({ results, meta }, 0, []) as { results: T[]; meta: M };
   for (const write of writes) write();
-  if (opts.echoOut) for (const [k, v] of echoValues) opts.echoOut.set(k, v);
+  attachRowEchoRecords(results, output.results, echoValues);
   return output;
+}
+
+function matchingEchoesIn(text: string, echoValues: ReadonlyMap<string, string>): Map<string, string> {
+  const hit = new Map<string, string>();
+  for (const [val, pat] of echoValues) if (text.includes(val)) hit.set(val, pat);
+  return hit;
+}
+
+function attachRowEchoRecords(origRows: ReadonlyArray<unknown>, outRows: ReadonlyArray<unknown>, echoValues: ReadonlyMap<string, string>): void {
+  for (let i = 0; i < outRows.length; i++) {
+    const orig = origRows[i];
+    const out = outRows[i];
+    if (!orig || typeof orig !== 'object' || !out || typeof out !== 'object') continue;
+    const prev = (orig as Record<symbol, unknown>)[ROW_ECHOES] as RowEchoRecord | undefined;
+    if (echoValues.size === 0) {
+      if (prev) setRowEchoes(out, prev);
+      continue;
+    }
+    const origRec = orig as Record<string, unknown>;
+    const outRec = out as Record<string, unknown>;
+    const titleEchoes = new Map(prev?.titleEchoes);
+    if (typeof origRec.title === 'string' && typeof outRec.title === 'string' && origRec.title !== outRec.title && outRec.title !== OUTPUT_REDACTION_LIMIT) {
+      for (const [k, v] of matchingEchoesIn(origRec.title, echoValues)) titleEchoes.set(k, v);
+    }
+    const subjectEchoes = new Map(prev?.subjectEchoes);
+    if (typeof origRec.source_subject === 'string' && typeof outRec.source_subject === 'string' && origRec.source_subject !== outRec.source_subject && outRec.source_subject !== OUTPUT_REDACTION_LIMIT) {
+      for (const [k, v] of matchingEchoesIn(origRec.source_subject, echoValues)) subjectEchoes.set(k, v);
+    }
+    const lines: RowEchoRecord['lines'] = prev ? [...prev.lines] : [];
+    if (typeof origRec.chunk_text === 'string' && typeof outRec.chunk_text === 'string' && origRec.chunk_text !== outRec.chunk_text && outRec.chunk_text !== OUTPUT_REDACTION_LIMIT) {
+      const origLines = origRec.chunk_text.split('\n');
+      const redLines = outRec.chunk_text.split('\n');
+      if (origLines.length === redLines.length) {
+        for (let ln = 0; ln < origLines.length; ln++) {
+          if (origLines[ln] === redLines[ln]) continue;
+          const hits = matchingEchoesIn(origLines[ln]!, echoValues);
+          if (hits.size > 0) lines.push({ redacted: redLines[ln]!, echoes: hits });
+        }
+      } else {
+        const hits = matchingEchoesIn(origRec.chunk_text, echoValues);
+        if (hits.size > 0) lines.push({ redacted: outRec.chunk_text, echoes: hits });
+      }
+    }
+    if (titleEchoes.size > 0 || subjectEchoes.size > 0 || lines.length > 0) {
+      setRowEchoes(out, { titleEchoes, subjectEchoes, lines });
+    }
+  }
+}
+
+function stripVisibleSuffix(text: string): string {
+  let cleaned = text;
+  if (cleaned.endsWith('\n\n[…]')) cleaned = cleaned.slice(0, -5);
+  else if (cleaned.endsWith('[…]')) cleaned = cleaned.slice(0, -3);
+  const cutIdx = cleaned.lastIndexOf('… [truncated ');
+  if (cutIdx >= 0) {
+    const tail = cleaned.slice(cutIdx);
+    if (!tail.includes('\n') && /^… \[truncated \d+ chars — /.test(tail)) {
+      cleaned = cleaned.slice(0, cutIdx);
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Collect redacted echo values ONLY from the final caller-visible rows and lines
+ * that actually survived trust-floor filtering, held-line stripping, and snippet/budget
+ * caps. Withheld rows or stripped held lines never contribute to query diagnostics.
+ */
+function rowEchoIdentity(row: Record<string, unknown>): string {
+  return String(row.source_id ?? '') + '\0' + String(row.page_id ?? '') + '\0' + String(row.chunk_id ?? '') + '\0' + String(row.slug ?? '');
+}
+
+export function collectVisibleRowEchoes(visibleRows: ReadonlyArray<unknown>, sourceRows?: ReadonlyArray<unknown>): Map<string, string> {
+  const merged = new Map<string, string>();
+  let srcCursor = 0;
+  const findRecord = (row: object): RowEchoRecord | undefined => {
+    const direct = (row as Record<symbol, unknown>)[ROW_ECHOES] as RowEchoRecord | undefined;
+    if (direct || !sourceRows) return direct;
+    const id = rowEchoIdentity(row as Record<string, unknown>);
+    const visChunk = typeof (row as Record<string, unknown>).chunk_text === 'string'
+      ? stripVisibleSuffix((row as Record<string, unknown>).chunk_text as string) : undefined;
+    for (let i = srcCursor; i < sourceRows.length; i++) {
+      const s = sourceRows[i];
+      if (!s || typeof s !== 'object') continue;
+      const sRec = s as Record<string, unknown>;
+      const sameChunk = visChunk === undefined || typeof sRec.chunk_text !== 'string' || sRec.chunk_text.startsWith(visChunk);
+      if (s === row || (rowEchoIdentity(sRec) === id && sameChunk)) {
+        srcCursor = i + 1;
+        return (s as Record<symbol, unknown>)[ROW_ECHOES] as RowEchoRecord | undefined;
+      }
+    }
+    return undefined;
+  };
+  for (const row of visibleRows) {
+    if (!row || typeof row !== 'object') continue;
+    const rec = findRecord(row);
+    if (!rec) continue;
+    const r = row as Record<string, unknown>;
+    if (rec.titleEchoes.size > 0 && typeof r.title === 'string' && r.title.includes('<REDACTED:')) {
+      for (const [k, v] of rec.titleEchoes) if (!merged.has(k)) merged.set(k, v);
+    }
+    if (rec.subjectEchoes.size > 0 && typeof r.source_subject === 'string' && r.source_subject.includes('<REDACTED:')) {
+      for (const [k, v] of rec.subjectEchoes) if (!merged.has(k)) merged.set(k, v);
+    }
+    if (rec.lines.length > 0 && typeof r.chunk_text === 'string' && r.chunk_text.includes('<REDACTED:')) {
+      const visibleText = stripVisibleSuffix(r.chunk_text);
+      const visLines = visibleText.split('\n');
+      const lineSet = new Set(visLines);
+      const lastLine = visLines[visLines.length - 1] ?? '';
+      const lastHasRedacted = lastLine.includes('<REDACTED:');
+      for (const entry of rec.lines) {
+        const visible = lineSet.has(entry.redacted)
+          || (lastHasRedacted && entry.redacted.startsWith(lastLine))
+          || (entry.redacted.includes('\n') && (visibleText.includes(entry.redacted) || (visibleText.includes('<REDACTED:') && entry.redacted.startsWith(visibleText))));
+        if (!visible) continue;
+        for (const [k, v] of entry.echoes) if (!merged.has(k)) merged.set(k, v);
+      }
+    }
+  }
+  return merged;
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
  * Redact a caller's query text for diagnostic signals without letting the query
- * mutate row redaction. Seeds a fresh copy of `rowEchoValues` one-way so any
- * secret redacted from returned rows (e.g. a label-detected bearer token) is
- * also scrubbed from the query even if queried bare or in another letter case.
+ * mutate row redaction. Runs query-local secret scanning with its own full echo
+ * quota first, then scrubs any caller-visible row echoes case-insensitively at
+ * exact original offsets (safe with Unicode length-changing case folds).
  */
 export function redactQueryWithEchoValues(query: string, rowEchoValues?: ReadonlyMap<string, string>): string {
   if (!query) return '';
   if (query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return OUTPUT_REDACTION_LIMIT;
-  const echoValues = new Map(rowEchoValues);
-  let out = applyRedaction(planRedaction(query, { echoValues, highEntropy: true }));
+  let out = applyRedaction(planRedaction(query, { highEntropy: true }));
   if (rowEchoValues && rowEchoValues.size > 0) {
     const entries = [...rowEchoValues].sort((a, b) => b[0].length - a[0].length);
     for (const [secret, pattern] of entries) {
       if (!secret) continue;
-      const needle = secret.toLowerCase();
-      const lower = out.toLowerCase();
-      if (lower.length !== out.length || needle.length !== secret.length) continue;
-      let idx = lower.indexOf(needle);
-      if (idx < 0) continue;
+      const re = new RegExp(escapeRegex(secret), 'gi');
       const marker = '<REDACTED:' + pattern + '>';
-      let next = '';
-      let cursor = 0;
-      while (idx >= 0) {
-        next += out.slice(cursor, idx) + marker;
-        cursor = idx + secret.length;
-        idx = lower.indexOf(needle, cursor);
+      const parts = out.split(/(<REDACTED:[^>]+>)/g);
+      for (let i = 0; i < parts.length; i += 2) {
+        parts[i] = parts[i]!.replace(re, () => marker);
       }
-      out = next + out.slice(cursor);
+      out = parts.join('');
     }
   }
   return out;
