@@ -1,13 +1,13 @@
 # Full unit per cut
 
-These scripts run the full PGLite unit suite on one cut of the parts 5-9 plan, the way CI shards it. Then they run each failing file alone, on four trees:
+These scripts run one arm of CI's test lanes on one cut of the parts 5-9 plan, the way CI shards it. The arm is PGLite (the 64 unit shards), Rust (the same shards with the Rust parity arm) or Postgres (CI's two PostgreSQL lanes). Then they run each failing file alone, on the same arm, on four trees:
 
 - the cut;
 - the cut with the merged head's copy of that file;
 - the merged head (G);
 - master.
 
-The gate for part 5's first PR uses them: 5.1a-5.1c does not open and does not ask for full-ci until full unit is green on each of its own cuts.
+The gate for part 5's first PR uses them. On plan p16, cut 5.1c is the only proof point for the 5.1a-5.1c PR, on all 3 arms (coordinator ruling, Sun Dec 6): 5.1a and 5.1b are commits inside that PR and are not green alone. The runner commands are in [the p16 runner sheet](#plan-p16-runner-sheet).
 
 ## Exact command
 
@@ -16,7 +16,7 @@ The machine needs Bun 1.4.4 or newer, a Rust toolchain and Python 3. Memory sets
 ```bash
 git clone https://github.com/garrytan/gbrain gbrain-fu && cd gbrain-fu
 git checkout vorflux/fullunit-driver
-git fetch origin master rust-engine/main vorflux/part5-1-review-fixes
+git fetch origin master rust-engine/main vorflux/part5-1-review-fixes rust-engine/parts-manifest   # the plan's override texts are files there
 bun install --frozen-lockfile                                  # cut.ts needs node_modules/typescript here
 sudo npm rm -g bun 2>/dev/null; sudo rm -f /usr/bin/bun        # trap 2: no bun in /usr/bin or /bin
 # trap 4: when `git --version` is older than 2.51, build one and set FU_GIT_DIR (see below)
@@ -57,7 +57,65 @@ Each setting is an environment variable with a default.
 | `FU_TMP` | `/tmp` | TMPDIR for every test process (anything else fails trap 3's check) |
 | `FU_GIT_DIR` | unset | a directory with a newer git, put first on PATH |
 | `FU_SOLO_P` | `FU_P` | failing files rerun alone at once (each slot runs its files one at a time) |
-| `FU_SHARD_LIST` | all | for example `"1 2"`: a smoke run of those shards only |
+| `FU_SHARD_LIST` | all | for example `"1 2"`: a smoke run of those shards only (E2E shards on the Postgres arm) |
+| `FU_ARM` | `pglite` | `pglite`, `rust` or `postgres` (see Arms) |
+| `FU_PG_URLS` | unset | Postgres arm: one pgvector test server URL per worker, space-separated |
+| `FU_PG_E2E_SHARDS` | 8 | Postgres arm: `SHARD=i/<n>` for scripts/run-e2e.sh |
+| `FU_PG_ARMS_SHARD` | `1 1` | Postgres arm: `n m` runs one shard of scripts/postgres-unit-arms.ts (smoke runs) |
+| `FU_COMMIT_CUT` | 1 | commit the cut inside its own detached worktree (never a branch, never pushed), so HEAD equals the tree |
+
+## Arms
+
+The cut, the named additions, the addon and the compare trees are the same for every arm. Only the test lanes change.
+
+- `FU_ARM=pglite` (default): `scripts/test-shard.sh <i> 64` for each shard, with DATABASE_URL unset. This is CI's unit lane.
+- `FU_ARM=rust`: the same 64 shards with `GBRAIN_TEST_RUST_ARM=1`. Every `test/engine-parity/` file then adds its Rust arm (docs/TESTING.md, "Rust parity arm"). The addon is the one run.sh builds from the cut's own rust/ tree, in rust/target/addon/, where the tests look. With the flag set and no addon, a parity file fails; it does not skip.
+- `FU_ARM=postgres`: CI's two PostgreSQL lanes, in place of the unit shards:
+  1. the E2E lane, `SHARD=<i>/<FU_PG_E2E_SHARDS> bash scripts/run-e2e.sh` with `DATABASE_URL` set to one server, one shard per server at a time;
+  2. the unit-lane PostgreSQL arms, `bun scripts/postgres-unit-arms.ts run 1 1` with `GBRAIN_ARM_DATABASE_URLS="$FU_PG_URLS"` (one worker per server; persistence-validation's `unit-postgres-arms` job).
+
+  Both lanes and each solo rerun set `GBRAIN_TEST_ALLOW_DATABASE_URL=1`. run.sh drops and creates each database before each lane and before each file it reruns alone (`pgreset.ts`, `DROP DATABASE ... WITH (FORCE)`). Each URL must name its own server, because tests create roles, which are server-wide. The database name must hold `test` (the E2E guard, `test/helpers/db-guard.ts`), and the user must be a superuser. Solo reruns run at most one file per server.
+
+  A file that fails in a Postgres lane without a `(fail)` line (run-e2e.sh prints `FAILED: <name>.test.ts`, the unit arms print `::error file=<path>::`) is added to failing.tsv with 0 fails, so it reruns alone. An E2E file reruns through `scripts/run-e2e.sh <file>`, as in its lane; other files rerun with `bun test`.
+
+  Smokes on 5.1c, plan fa62a8ed7d: rust arm shard 47, 1108 pass / 0 fail; postgres arm E2E shard 1/40 and unit-arms shard 1/40, 623 pass / 0 fail / 3 skip. The failing-file path was checked on cut 6.8 (unit arm, 4 failing files rerun alone) and with synthetic Postgres logs.
+
+Get the servers with Docker (the image CI uses):
+
+```bash
+for k in 1 2 3; do docker run -d --name fu-pg$k -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
+  -e POSTGRES_DB=gbrain_test -p 127.0.0.1:544$k:5432 pgvector/pgvector:pg16; done
+export FU_PG_URLS="postgresql://postgres:postgres@127.0.0.1:5441/gbrain_test postgresql://postgres:postgres@127.0.0.1:5442/gbrain_test postgresql://postgres:postgres@127.0.0.1:5443/gbrain_test"
+# afterwards: docker rm -f fu-pg1 fu-pg2 fu-pg3
+```
+
+## Plan p16 runner sheet
+
+Plan p16 (`../cut-plan.json`, sha1 starts fa62a8ed7d) adds override texts: one path can have several texts, each from a named cut on, and the latest at or before the cut wins. The texts are files on `rust-engine/parts-manifest` under `docs/handoff/parts-cutter/overrides/`, so fetch that branch first; run.sh stops with that hint when a text's blob is missing. `../cut.ts` is the cutter that reads them.
+
+Three runners, one arm each, all on cut 5.1c. Each starts from the "Exact command" setup above (full clone, this branch, the fetch, `bun install`, no bun in /usr/bin, git 2.51 or newer), then:
+
+| runner | arm | command |
+|---|---|---|
+| 1 | PGLite | `FU_ARM=pglite FU_P=6 FU_OUT=$PWD/../fu-out bash docs/handoff/parts-cutter/fullunit/run.sh 5.1c` |
+| 2 | Rust | `FU_ARM=rust FU_P=6 FU_OUT=$PWD/../fu-out bash docs/handoff/parts-cutter/fullunit/run.sh 5.1c` |
+| 3 | Postgres | start 3 servers as in Arms, then `FU_ARM=postgres FU_PG_URLS="..." FU_OUT=$PWD/../fu-out bash docs/handoff/parts-cutter/fullunit/run.sh 5.1c` |
+
+FU_P=6 needs about 60 GB of memory (about 10 GB per shard at once); use FU_P=3 on a 30 GB machine. Keep TMPDIR=/tmp (do not set FU_TMP). Each run builds the addon from the cut's rust/ tree once (about 10 minutes with a cold cargo cache).
+
+Known red, not caused by the cut: measured on the full unit run of cut 5.10 (plan p15) and on the 5.1c proof files (plan p16). Each one also fails on master or on the merged head:
+
+| file | cause |
+|---|---|
+| test/agent-register-guards.test.ts | an environment-name check that reads the machine's keys; the merged head fixes it at 5.1h-5.1i |
+| test/doctor-content-golden.test.ts, test/doctor-hot-checks-golden.test.ts | TMPDIR other than /tmp (trap 3) |
+| test/effect-git-secret-gate.test.ts, test/sync-partial-clone-2331.test.ts | git older than 2.51 (trap 4) |
+| test/setup-codex-bare-path.test.ts | a bun in /usr/bin (trap 2) or the cli-spawn PATH drop (trap 1) |
+| test/skill-resolver-module-graph.test.ts | fails on master and on the merged head too (open) |
+| test/openclaw-skill-plugin.test.ts | master times out (rc 143); absent on the merged head |
+| test/scripts/rust-engine-addon-shards-workflow.test.ts | fails on the merged head; absent on master |
+
+On the Postgres arm, the doctor goldens pass only with TMPDIR=/tmp (used_bytes moves with the path length).
 
 ## What run.sh does
 
@@ -67,7 +125,7 @@ Each setting is an environment variable with a default.
    - 4fb868192f is checked, not applied. On plan p15 the cut already carries its change in the cut's own form, because the typed member tables land with their members. Four markers prove it is there. A literal apply would conflict.
 3. **Install packages** with `bun install --frozen-lockfile`.
 4. **Build the napi addon from this cut's own rust/ tree.** The build is cached by a hash of the Rust sources, so cuts with the same Rust share one build. The cache is checked inside that hash's lock, so two cuts that run at once build it once. The addon goes to `rust/target/addon/`.
-5. **Run all 64 shards** under a clean environment: no DATABASE_URL, and no addon, arm or signing overrides.
+5. **Run the arm's lanes** under a clean environment: no DATABASE_URL, and no addon, arm or signing overrides, except the arm's own settings (see Arms).
 6. **Rerun each failing file alone** on the four trees listed at the top, `FU_SOLO_P` files at once. The gcopy run puts the merged head's test file into the slot's own copy of the cut tree (`$FU_OUT/w-<cut>-gc<k>`, made fresh each run and removed after), never into the cut tree itself. A killed run cannot leave G's copy in the cut.
 
 ## Machine traps
@@ -95,6 +153,6 @@ CI runs all six of these files in its unit shards (`scripts/test-shard.sh`). Thi
 
 ## Rules
 
-- The scripts never commit, push or delete branches.
+- The scripts never push, never delete branches and never commit to a branch. The only commit is the cut's own, inside its detached worktree.
 - They make detached worktrees under `$FU_OUT`. Remove them with `git worktree remove --force <dir>`, then `git worktree prune`.
 - Kill a run by its process group only.

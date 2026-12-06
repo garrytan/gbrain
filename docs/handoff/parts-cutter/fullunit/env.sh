@@ -4,7 +4,7 @@ umask 022
 FU_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export FU_DIR
 export FU_REPO=${FU_REPO:-$(git -C "$FU_DIR" rev-parse --show-toplevel)}   # a gbrain clone that holds the plan's commits
-export FU_PLAN=${FU_PLAN:-$FU_DIR/../cut-plan.json}                         # cut plan (p15 sha1 starts dbd2951e87)
+export FU_PLAN=${FU_PLAN:-$FU_DIR/../cut-plan.json}                         # cut plan (p16 sha1 starts fa62a8ed7d)
 export FU_CUT_TS=${FU_CUT_TS:-$FU_DIR/../cut.ts}
 export FU_OUT=${FU_OUT:-$(dirname "$FU_REPO")/fu-out}                       # results, cut trees, compare trees
 export FU_TARGET=${FU_TARGET:-/var/tmp/trunk-target}                       # cargo target root: one subdirectory per worktree
@@ -64,3 +64,24 @@ done
 # The environment every test process gets: no database, no addon or arm overrides, no signing.
 FU_CLEAN="env -u DATABASE_URL -u GBRAIN_DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_RUST_ENGINE_ADDON -u GBRAIN_TEST_RUST_ARM -u GBRAIN_HOME -u GBRAIN_TEST_RUST_ENGINE_ADDON -u GBRAIN_TEST_RUST_ADDON_REQUIRED -u SHARD GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false"
 export FU_CLEAN
+
+# The arm (FU_ARM): which engines the tests run on. The cut, the addon and the compare trees are the same for every arm.
+#   pglite   (default) the 64 CI unit shards, DATABASE_URL unset: CI's unit lane.
+#   rust     the same 64 shards with GBRAIN_TEST_RUST_ARM=1, so every test/engine-parity/ file adds its Rust arm. The addon
+#            is the one built from the tree's own rust/ (rust/target/addon/, where the tests look); a missing addon fails.
+#   postgres CI's two PostgreSQL lanes instead of the unit shards: scripts/run-e2e.sh (the E2E lane) and
+#            scripts/postgres-unit-arms.ts (persistence-validation's unit-postgres-arms job, the unit files whose
+#            PostgreSQL arm runs nowhere else). FU_PG_URLS lists one pgvector test server per worker (space-separated
+#            URLs, each database name holding "test"); see the README. run.sh drops and creates each database before
+#            each lane and before each file it reruns alone.
+export FU_ARM=${FU_ARM:-pglite}
+case $FU_ARM in
+  pglite) FU_ARMENV= ;;
+  rust) FU_ARMENV="GBRAIN_TEST_RUST_ARM=1" ;;
+  postgres) FU_ARMENV="GBRAIN_TEST_ALLOW_DATABASE_URL=1"
+    read -ra fu_pg <<< "${FU_PG_URLS:-}"
+    [ ${#fu_pg[@]} -ge 1 ] || { fu_die "FU_ARM=postgres needs FU_PG_URLS (one pgvector test server URL per worker; README)" || return 1 2>/dev/null || exit 1; }
+    for u in "${fu_pg[@]}"; do case ${u##*/} in *test*) ;; *) fu_die "FU_PG_URLS: database ${u##*/} has no 'test' in its name (the e2e guard refuses it)" || return 1 2>/dev/null || exit 1 ;; esac; done ;;
+  *) fu_die "FU_ARM=$FU_ARM: use pglite, rust or postgres" || return 1 2>/dev/null || exit 1 ;;
+esac
+export FU_ARMENV
