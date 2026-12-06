@@ -898,9 +898,9 @@ readGitHoldCodeCountRows	persistence_journal	yes	1	no	yes	yes	serves
 readGitImageHoldCountRows	persistence_journal	yes	1	no	yes	yes	serves
 readSyncConversionRows	persistence_journal	yes	3	no	yes	yes	serves
 recordSyncConversion	persistence_journal	yes	2	no	yes	yes	serves
-readSyncPassRow	persistence_journal	yes	1	no	yes	yes	serves
+readSyncPassRow	persistence_journal	yes	2	no	yes	yes	serves
 readLiveSyncPassRows	persistence_journal	yes	1	no	yes	yes	serves
-writeSyncPassRow	persistence_journal	yes	2	no	yes	yes	serves
+writeSyncPassRow	persistence_journal	yes	3	no	yes	yes	serves
 readSyncStatusSourceRow	persistence_journal	yes	5	no	yes	yes	serves
 readSyncStatusCommittedRow	persistence_journal	yes	1	no	yes	yes	serves
 readManagedSyncCursorHeader	persistence_journal	yes	2	no	yes	yes	serves

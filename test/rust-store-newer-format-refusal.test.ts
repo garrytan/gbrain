@@ -59,10 +59,14 @@ test.skipIf(!HAVE_ADDON)('an older addon refuses a brain in a newer store format
   const formatPath = readdirSync(dir, { recursive: true }).map(String).find(p => p.endsWith('FORMAT'));
   expect(formatPath, 'the store writes a FORMAT file').toBeDefined();
   const formatFile = join(dir, formatPath!);
+  // The newest number the addon lists can be the seeded-store number (26), above the native format a fresh brain is
+  // written at (25), so the brain's own number is read from its FORMAT and moved to one past the newest listed.
   const newest = Math.max(...(addon.formatVersions as number[]));
   const newer = newest + 1;
   const text = readFileSync(formatFile, 'utf8');
-  const upgraded = text.replace(new RegExp(`"format_version":\\s*${newest}\\b`), `"format_version": ${newer}`);
+  const current = /"format_version":\s*(\d+)/.exec(text)?.[1];
+  expect(current, 'the FORMAT names its format_version').toBeDefined();
+  const upgraded = text.replace(new RegExp(`"format_version":\\s*${current}\\b`), `"format_version": ${newer}`);
   expect(upgraded).not.toBe(text);
   writeFileSync(formatFile, upgraded);
   const before = snapshot(dir);

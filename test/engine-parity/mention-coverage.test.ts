@@ -61,7 +61,7 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
     link_source: 'manual', from_source_id: 'default', to_source_id: 'default' })));
 }
 
-const PENDING_DEFAULT = { state: 'pending' as const, pending_pages: 4, last_pass_at: null, degraded: true as const };
+const PENDING_DEFAULT = { state: 'pending' as const, pending_pages: 4, last_pass_at: null, degraded: true as const, pending_sources: ['default'] };
 
 function ctxFor(engine: BrainEngine, notices: Notice[]): OperationContext {
   return { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
@@ -102,7 +102,7 @@ describe('engine parity: mention-index coverage', () => {
       expect(out).toEqual({
         on: {
           default: PENDING_DEFAULT,
-          all: { ...PENDING_DEFAULT, pending_pages: 6 },
+          all: { ...PENDING_DEFAULT, pending_pages: 6, pending_sources: ['default', 'other'] },
           ghost: { state: 'complete', pending_pages: 0, last_pass_at: null },
           none: { state: 'complete', pending_pages: 0, last_pass_at: null },
         },
@@ -161,7 +161,7 @@ describe('engine parity: mention-index coverage', () => {
       expect(out).toEqual({
         live: { default: 6, other: 3, ghost: 0 },
         since: { default: 6, other: 3 },
-        coverage: { ...PENDING_DEFAULT, pending_pages: 9 },
+        coverage: { ...PENDING_DEFAULT, pending_pages: 9, pending_sources: ['default', 'other'] },
       });
       return out;
     },
