@@ -66,6 +66,14 @@ export function readRecentProgressiveBatchEvents(
   return writer.readRecent(days, now);
 }
 
+/** Like readRecentProgressiveBatchEvents, plus the week files that exist but could not be read. */
+export function readRecentProgressiveBatchEventsChecked(
+  days = 7,
+  now?: Date,
+): { events: ProgressiveBatchAuditEvent[]; unreadable: string[] } {
+  return writer.readRecentChecked(days, now);
+}
+
 export function computeProgressiveBatchAuditFilename(now?: Date): string {
   return writer.computeFilename(now);
 }
