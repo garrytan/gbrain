@@ -94,6 +94,17 @@ export function accessScopeHandle(): string | undefined {
   return accessStore.getStore()?.scopeHandle;
 }
 
+/**
+ * Runs `fn` outside the principal session the current call runs in, keeping the rest of its access context: background
+ * work a call starts (a persistence consumer's tick) belongs to no caller, and the session ends when the call replies.
+ */
+export function withoutSessionScope<T>(fn: () => T): T {
+  const store = accessStore.getStore();
+  if (store?.scopeHandle === undefined) return fn();
+  const { scopeHandle: _ended, ...rest } = store;
+  return accessStore.run(rest, fn);
+}
+
 /** Server mode: a principal session's call, whose every privacy policy is the store's derivation alone. */
 export function accessServerModeOn(): boolean {
   return accessStore.getStore()?.server === true;

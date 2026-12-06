@@ -605,3 +605,4 @@ test/rust-http-session-post-call.serial.test.ts	R1	R1: sets GBRAIN_RUST_MULTIUSE
 test/rust-owner-ipc-audience-takeover.serial.test.ts	R1	R1: sets and restores GBRAIN_RUST_MULTIUSER in process.env per case so each owner IPC server opens its on-disk Rust brain in the mode the case names
 test/rust-principal-session-commit.serial.test.ts	R1	R1: clears GBRAIN_RUST_MULTIUSER in beforeAll, then sets it in process.env and reopens one on-disk Rust brain so its store resolves multi-user mode at open
 test/rust-principal-session-two-images.serial.test.ts	R1	R1: clears GBRAIN_RUST_MULTIUSER in beforeAll, then sets it in process.env and reopens two on-disk Rust brains, each under its own copy of the addon image
+test/rust-session-background-consumer.serial.test.ts	R1	R1: sets GBRAIN_RUST_MULTIUSER in process.env and opens one on-disk Rust brain so its store resolves multi-user mode at open
