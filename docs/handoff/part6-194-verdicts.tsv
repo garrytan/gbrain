@@ -2,10 +2,10 @@
 # Each file was then run alone (bun test --max-concurrency 1 --timeout=60000, DATABASE_URL unset) on three trees:
 # head = 9bf4a4971d, base = b622bb66f1 (parts 5.1a to 5.10), trunk = d840700ca2.
 # Verdict: pass N | fail F of T | absent. class: part6-cut-caused, inherited-5.10, red-on-trunk-too.
-# note: 3 inherited files have one more red test on head than on the base; that test is not classified yet.
+# note: 3 inherited files have one more red test on head than on the base; each such test is cut-caused (see its note). No part 6 bug was found.
 path	head	base-5.10	trunk	class	note
-test/rust-engine-private-reads.test.ts	fail 25 of 71	fail 24 of 71	pass 71	inherited-5.10	head adds 1 red test: suppressFlagged hides an agent-written-or-lower entry (suppress_flagged)
-test/rust-owner-forwarded-writes.test.ts	fail 23 of 29	fail 22 of 29	pass 29	inherited-5.10	head adds 1 red test: only put_page, add_tag and remove_tag are sent
+test/rust-engine-private-reads.test.ts	fail 25 of 71	fail 24 of 71	pass 71	inherited-5.10	head adds 1 red test, cut-caused: suppressFlagged hides an agent-written-or-lower entry; the trunk copy of the test (placed 9.2) passes on head code
+test/rust-owner-forwarded-writes.test.ts	fail 23 of 29	fail 22 of 29	pass 29	inherited-5.10	head adds 1 red test, cut-caused: only put_page, add_tag and remove_tag are sent; page-mutations.ts (6.7) adds the purge preflight requirePurgePathServed, but the Rust store member listBeliefEventsForPurgeProbe (belief-purge.ts) is placed 7.3, so delete_page --purge refuses with reason facts before the transactions refusal
 test/scripts/rust-engine-addon-shards-workflow.test.ts	fail 16 of 20	fail 16 of 20	fail 1 of 20	red-on-trunk-too
 test/http-transport.test.ts	fail 15 of 34	fail 15 of 34	pass 35	inherited-5.10
 test/corrective-containment.test.ts	fail 12 of 21	fail 12 of 21	pass 21	inherited-5.10
@@ -72,7 +72,7 @@ test/serve-sync-runner.serial.test.ts	fail 2 of 15	pass 15	pass 15	part6-cut-cau
 test/source-boundary-mutation-errors.test.ts	fail 2 of 17	fail 2 of 17	pass 17	inherited-5.10
 test/rust-owner-ipc-remote-mark-tools.test.ts	fail 2 of 10	fail 5 of 10	pass 10	inherited-5.10
 test/embed-spend-refusal-stop.test.ts	fail 2 of 5	fail 2 of 5	pass 5	inherited-5.10
-test/rust-engine-store.test.ts	fail 2 of 18	fail 1 of 18	pass 50	inherited-5.10	head adds 1 red test: an option the store does not keep refuses engine_capability_missing
+test/rust-engine-store.test.ts	fail 2 of 18	fail 1 of 18	pass 50	inherited-5.10	head adds 1 red test, cut-caused: an option the store does not keep refuses; salience.ts (6.4) now serves minTrust as the trunk does, but the updated test (8.6) also needs store-members/label-line.ts (7.4)
 test/embed-chunk-statistics.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
 test/query-image-date-readiness.serial.test.ts	fail 2 of 3	fail 2 of 3	pass 3	inherited-5.10
 test/enrich-background-consent.test.ts	fail 2 of 6	fail 2 of 6	pass 6	inherited-5.10
