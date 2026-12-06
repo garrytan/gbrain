@@ -18,7 +18,12 @@
 - A labelled-only member whose agent uses a stdio server bound to that member now gets the same `access_labelled_only_unnamed` refusal from name extraction that put_page gives it. Before, name extraction saved the new page with no reader limit.
 - If the normal save of a new page from name extraction fails and a deleted page holds that name, the plain save now keeps the deleted page's last text as a saved version first. Before, that text could be lost.
 - If name extraction cannot read back the new page in the same save, it now saves nothing and reports the error. Before, it kept the page and still reported the error.
+- If a key's grant is revoked, or its source is archived or replaced, after name extraction saves a new page, the call no longer adds the timeline entry or the backlink to that page. Before, those later steps still ran.
 
 ### Known limit
 - On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.
 - On a brain with managed persistence, name extraction still lowers the trust level of its new page by name in a second save. A page saved over it between the two saves can take that lower level.
+- Still open, and fixed before this work reaches the main branch. If a source is federated while put_page or name extraction saves a member's new page, the page can stay with no reader limit, because both decide its readers only before the save. One fix for both is due Tue Dec 15.
+- A large upload that goes through the streamed path does not check again, at the save, the folder rule that decides its readers.
+- If the normal save of a new page from name extraction fails, the plain save does not add a `page.published` row to the belief history.
+- If the belief history cannot be updated after a page from name extraction is saved, the call can report its own new page as a create race.

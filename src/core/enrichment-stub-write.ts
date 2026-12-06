@@ -19,7 +19,8 @@
  *    their receipt in its own transaction, so a stub is never stored without its quarantine or flag record.
  *  - Lowered by id: the stub's trust tier and taint edges are written in the transaction that saves it, to the row it
  *    saved. The call's later steps (timeline entry, backlink) run on that row at that revision only (onWrittenStub), so
- *    a page another writer saves over the stub meanwhile never takes them.
+ *    a page another writer saves over the stub meanwhile never takes them. They also check the caller's grant and
+ *    source again, so a grant revoked or a source archived or replaced after the stub saves skips them.
  */
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
@@ -83,7 +84,8 @@ function junkRefusal(error: ContentSanityBlockError): OperationError {
 }
 
 /** The stub row a call saved, by id, and its revision after the call's last step on it. */
-export interface WrittenStub { sourceId: string; slug: string; id: number; revision: string }
+/** The row a stub write saved, and the caller's write authority its later steps check again (none for a caller left as before). */
+export interface WrittenStub { sourceId: string; slug: string; id: number; revision: string; authority?: WriteAuthority }
 
 /**
  * Writes one new stub page, lowers it to the derivation's tier and records its taint edges in the same transaction, and
@@ -116,7 +118,8 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     if (id !== null) {
       await lowerToDerivedTier(tx, 'pages', [id], derivation.trust);
       await recordTaintEdges(tx, { table: 'pages', id, sourceId }, derivation.inputs);
-      written = await writtenAt(tx, sourceId, slug, id);
+      const now = await writtenAt(tx, sourceId, slug, id);
+      written = now && writer ? { ...now, authority: writer.authority } : now;
     }
     if (!written) { refusedAtWrite = unreadable(slug); throw refusedAtWrite; }
   };
@@ -187,20 +190,31 @@ function unreadable(slug: string): OperationError {
 }
 
 /**
- * Runs `step` on the stub this call saved, only while the page at its slug is still that row at that revision: in one
+ * Runs `step` on the stub this call saved, only while the page at its slug is still that row at that revision and the
+ * caller's grant and source still allow the write (grantStillHolds, as the stub write checked them): in one
  * transaction that first locks the page key, as a page write does. Returns null, and runs nothing, when another writer
- * saved, replaced or deleted the page since; otherwise `step`'s result, and the stub's revision moves to the one the
- * step leaves.
+ * saved, replaced or deleted the page since, or the grant was revoked or the source archived or replaced; otherwise
+ * `step`'s result, and the stub's revision moves to the one the step leaves.
  */
 export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, step: (tx: BrainEngine) => Promise<T>,
   trust?: Parameters<typeof maintenanceTransaction>[2]): Promise<{ value: T } | null> {
-  return maintenanceTransaction(engine, async tx => {
-    await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }]);
-    if (!await writtenAt(tx, stub.sourceId, stub.slug, stub.id).then(now => now?.revision === stub.revision)) return null;
-    const value = await step(tx);
-    stub.revision = (await writtenAt(tx, stub.sourceId, stub.slug, stub.id))?.revision ?? stub.revision;
-    return { value };
-  }, trust);
+  let refused = false;
+  try {
+    return await maintenanceTransaction(engine, async tx => {
+      await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }]);
+      if (!await writtenAt(tx, stub.sourceId, stub.slug, stub.id).then(now => now?.revision === stub.revision)) return null;
+      if (stub.authority) {
+        try { await grantStillHolds(tx, stub.authority, stub.slug); } catch (error) { refused = true; throw error; }
+      }
+      const value = await step(tx);
+      stub.revision = (await writtenAt(tx, stub.sourceId, stub.slug, stub.id))?.revision ?? stub.revision;
+      return { value };
+    }, trust);
+  } catch (error) {
+    // A revoked grant or a changed source ends the call's later steps; the transaction it was thrown in rolled back.
+    if (refused) return null;
+    throw error;
+  }
 }
 
 /** Whether the import stored the stub at its slug: imported, or skipped as unchanged with no refusal. */
@@ -259,12 +273,16 @@ interface StubWriter { authority: WriteAuthority; folderWriter: string | null; s
  * with no reader limit, or a labelled-only member's stub it could not read back.
  */
 async function authorityStillHolds(tx: BrainEngine, writer: StubWriter, slug: string): Promise<void> {
-  const { authority, folderWriter } = writer;
+  await grantStillHolds(tx, writer.authority, slug);
+  await folderReadersStillHold(tx, writer.authority, slug, writer.stored, writer.frontmatter, writer.folderWriter, 'extract_entities');
+}
+
+/** The source is still the one the caller was granted and the caller's grant still allows this write, read under lock. */
+async function grantStillHolds(tx: BrainEngine, authority: WriteAuthority, slug: string): Promise<void> {
   const source = await tx.readSourceMembership(authority.sourceId, { lock: true });
   if (!source || source.archived || source.incarnation !== authority.sourceIncarnation) {
     throw opError('source_changed', `The source ${authority.sourceId} was archived or replaced while extract_entities ran, so it wrote no stub page ${slug}.`,
       'Write to an active source (sources_list shows them), then run extract_entities again.');
   }
   await authorizeWrite(tx, authority, 'extract_entities', slug, true);
-  await folderReadersStillHold(tx, authority, slug, writer.stored, writer.frontmatter, folderWriter, 'extract_entities');
 }
