@@ -1,21 +1,25 @@
 /**
- * Alias fan-out reads: the case-sensitive alias read of `resolveQueryEntities`, and the page
+ * Alias fan-out reads: the exact-title lookup and case-sensitive alias read of `resolveQueryEntities`, and the page
  * title and alias rows `namesOf` reads (search/alias-fanout.ts), which ran through `engine.executeRaw`, once for both
  * engines.
  *
- * Every statement here is the statement master ran from alias-fanout.ts and entity-card-identity.ts, byte for byte,
- * on master's raw path (`exec.executeRaw`) unscoped, as before. Where master left the row order to the plan, the member
- * sorts the rows in JavaScript in byte order (source, slug, alias, origin) so every engine answers alike: the caller
- * takes the first title hit as the group's lead and keeps the first alias row of equal rank. The caller keeps master's
- * fail-open `.catch(() => [])`: any failure, a refused capability included, reads as no rows, as a refused raw read did
- * before.
+ * Every statement here ran on master from alias-fanout.ts. They keep master's predicates and run on master's raw path
+ * (`exec.executeRaw`) unscoped, as before; each value is a bound parameter (`sqlFragment`). Three reads gain an
+ * `ORDER BY` where master left the order to the plan, each in byte order (`COLLATE "C"`) so every engine sorts alike:
+ * `findPagesByTitles` (source, then slug), `resolveCaseSensitiveAliases` (slug, alias, alias text: the rows carry no source) and `readPageAliasRows`
+ * (source, slug, alias, origin). The caller takes the first title hit as the group's lead and keeps the first alias row
+ * of equal rank, so a fixed order fixes an answer master left to the plan; no other caller reads these rows. The
+ * caller keeps master's fail-open `.catch(() => [])`: any failure, a refused capability included, reads as no rows,
+ * as a refused raw read did before.
  */
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment } from './fragment.ts';
+import { sqlFragment, trustedSql } from './fragment.ts';
 import { rows } from './search-reads.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
-/** Bytewise order, the order a Rust store sorts strings in. */
-const byteCmp = (a: string | null, b: string | null): number => Buffer.compare(Buffer.from(a ?? ''), Buffer.from(b ?? ''));
+/** A live page whose lower-cased title is one of the asked titles: `t` is `lower(title)`. */
+export interface TitleHitRow { slug: string; source_id: string; t: string }
 
 /** A case-sensitive `page_aliases` row: the alias matches only as written (`alias_text`). */
 export interface CaseSensitiveAliasRow { slug: string; alias_norm: string; alias_text: string | null }
@@ -23,41 +27,57 @@ export interface CaseSensitiveAliasRow { slug: string; alias_norm: string; alias
 /** One `page_aliases` row of a fan-out page. */
 export interface PageAliasRow { slug: string; source_id: string; alias_norm: string; alias_text: string | null; origin: string | null }
 
-/** The case-sensitive alias rows of `norms` in `sources`, by source, slug, then alias. */
-export async function resolveCaseSensitiveAliases(exec: LegacyUnscopedRead, norms: readonly string[], sources: readonly string[]): Promise<CaseSensitiveAliasRow[]> {
-  if (!norms.length || !sources.length) return [];
-  const rows = await exec.executeRaw<CaseSensitiveAliasRow & { source_id?: string }>(
-      `SELECT slug, alias_norm, alias_text FROM page_aliases WHERE alias_norm = ANY($1::text[]) AND case_sensitive AND source_id = ANY($2::text[])`,
-      [[...norms], [...sources]]);
-  return rows.sort((a, b) => byteCmp(a.slug, b.slug) || byteCmp(a.alias_norm, b.alias_norm) || byteCmp(a.alias_text, b.alias_text));
+/**
+ * Live pages of `sourceIds` with a type in `types` whose `lower(title)` is in `titleNorms`, by source then slug;
+ * `excludePrivate` adds the caller's page policy (`privatePagesFilterForCaller`). Quarantined pages and archived
+ * sources are not filtered, as on master.
+ */
+export async function findPagesByTitles(
+  exec: LegacyUnscopedRead,
+  titleNorms: readonly string[],
+  sourceIds: readonly string[],
+  types: readonly string[],
+  opts?: { excludePrivate?: boolean },
+): Promise<TitleHitRow[]> {
+  if (!titleNorms.length || !sourceIds.length || !types.length) return [];
+  const privacy = opts?.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
+  return rows<TitleHitRow>(exec, sqlFragment`SELECT slug, source_id, lower(title) AS t FROM pages
+    WHERE lower(title) = ANY(${[...titleNorms]}::text[]) AND source_id = ANY(${[...sourceIds]}::text[])
+      AND type = ANY(${[...types]}::text[]) AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}${privacy}
+    ORDER BY source_id COLLATE "C", slug COLLATE "C"`);
+}
+
+/** The case-sensitive alias rows of `aliasNorms` in `sourceIds`, by source, slug, then alias. */
+export async function resolveCaseSensitiveAliases(exec: LegacyUnscopedRead, aliasNorms: readonly string[], sourceIds: readonly string[]): Promise<CaseSensitiveAliasRow[]> {
+  if (!aliasNorms.length || !sourceIds.length) return [];
+  return rows<CaseSensitiveAliasRow>(exec, sqlFragment`SELECT slug, alias_norm, alias_text FROM page_aliases
+    WHERE alias_norm = ANY(${[...aliasNorms]}::text[]) AND case_sensitive AND source_id = ANY(${[...sourceIds]}::text[])
+    ORDER BY slug COLLATE "C", alias_norm COLLATE "C", alias_text COLLATE "C"`);
 }
 
 /** The title of the page at `(sourceId, slug)`, soft-deleted pages included (master's read); null with no page. */
 export async function readPageTitle(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<string | null> {
-  const [row] = await exec.executeRaw<{ title: string | null }>('SELECT title FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  const [row] = await rows<{ title: string | null }>(exec, sqlFragment`SELECT title FROM pages WHERE source_id = ${sourceId} AND slug = ${slug}`);
   return row?.title ?? null;
 }
 
 /** Every `page_aliases` row whose source is in `sourceIds` and slug in `slugs`, by source, slug, alias, then origin. */
 export async function readPageAliasRows(exec: LegacyUnscopedRead, sourceIds: readonly string[], slugs: readonly string[]): Promise<PageAliasRow[]> {
   if (!sourceIds.length || !slugs.length) return [];
-  const rows = await exec.executeRaw<PageAliasRow>(
-    `SELECT slug, source_id, alias_norm, alias_text, origin FROM page_aliases
-      WHERE source_id = ANY($1::text[]) AND slug = ANY($2::text[])`, [[...sourceIds], [...slugs]]);
-  return rows.sort((a, b) => byteCmp(a.source_id, b.source_id) || byteCmp(a.slug, b.slug) || byteCmp(a.alias_norm, b.alias_norm) || byteCmp(a.origin, b.origin));
+  return rows<PageAliasRow>(exec, sqlFragment`SELECT slug, source_id, alias_norm, alias_text, origin FROM page_aliases
+    WHERE source_id = ANY(${[...sourceIds]}::text[]) AND slug = ANY(${[...slugs]}::text[])
+    ORDER BY source_id COLLATE "C", slug COLLATE "C", alias_norm COLLATE "C", origin COLLATE "C"`);
 }
 
 /** One `page_aliases` row of an entity card page or identity sibling. */
 export interface EntityAliasRow { slug: string; alias_norm: string; origin: string | null; alias_text: string | null }
 
 /**
- * The entity card's alias rows (verbs/entity-card-identity.ts `readSiblingIdentity`): every `page_aliases` row of a
- * listed slug in the source, by alias. The text is the identity read's statement, byte for byte.
+ * The entity card's alias rows (verbs/entity-card.ts `readAka`, entity-card-identity.ts `readSiblingIdentity`): every
+ * `page_aliases` row of a listed slug in the source, by alias. The text is the card's statement, byte for byte.
  */
 export async function readEntityAliasRows(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[]): Promise<EntityAliasRow[]> {
-  return exec.executeRaw<EntityAliasRow>(
-    `SELECT slug, alias_norm, origin, alias_text FROM page_aliases WHERE source_id = $1 AND slug = ANY($2::text[]) ORDER BY alias_norm`,
-    [sourceId, [...slugs]]);
+  return rows<EntityAliasRow>(exec, sqlFragment`SELECT slug, alias_norm, origin, alias_text FROM page_aliases WHERE source_id = ${sourceId} AND slug = ANY(${[...slugs]}::text[]) ORDER BY alias_norm COLLATE "C"`);
 }
 
 /** One `slug_aliases` row: an old slug and the slug it resolves to. */

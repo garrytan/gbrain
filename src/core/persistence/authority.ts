@@ -1,3 +1,4 @@
+import type { WriterReadPolicy } from '../engine-sql/remote-links.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError } from '../ops/contract.ts';
@@ -6,7 +7,7 @@ import { slugUnderBoundPrefixes, matchesSlugAllowList, noSourceGrantError } from
 import { NO_SOURCES } from '../source-id.ts';
 import { hasScope } from '../scope.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
-import { authSourcesFromGrant, grantFromTokenRow, tokenGrantRowSelect, type TokenGrantRow } from '../grants/model.ts';
+import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import { readLocalWriter, currentVerifiedLocalWriter, takeRegisteredWriterRow, verifyLocalWriter, type LocalGrant } from './identity.ts';
 import { authorizedSlug, type Principal, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
@@ -102,7 +103,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
  * registration check just made answers the authorization that follows it (`withRegisteredLocalWriter`, once).
  */
 /** The engine authorization reads through: its raw statements plus the typed local writer and source membership reads. */
-export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'hasLabelledOnlyMember' | 'getConfig' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential'>;
+export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'listTakeHoldersAtRows' | 'readAccessTokenAttest' | 'readOauthClientAttest' | 'hasLabelledOnlyMember' | 'hasLabelledOnlyMemberAmong' | 'getConfig' | 'getConfigValues' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readPagePrivacyHidden' | 'readLinkTargetPages' | 'readPageHiddenFromWriter' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential' | 'refreshStore'>;
 function localWriterRow(engine: AuthorityEngine, id: string, lock: boolean): Promise<Array<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>> {
   const registered = lock ? undefined : takeRegisteredWriterRow(id);
   if (registered) return Promise.resolve([registered]);
@@ -276,9 +277,7 @@ async function authorizeStoredTakeHolders(engine: AuthorityEngine, row: WriteReq
   const numbers = [row.intent?.row_num, row.outcome?.row_num, row.outcome?.old_row, row.outcome?.new_row]
     .filter((value): value is number => Number.isSafeInteger(value) && Number(value) > 0);
   if (row.page_id !== null && numbers.length) {
-    const targets = await engine.executeRaw<{ holder: string }>(
-      'SELECT DISTINCT holder FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])', [row.page_id, numbers]);
-    for (const target of targets) holders.add(target.holder);
+    for (const holder of await engine.listTakeHoldersAtRows(row.page_id, numbers)) holders.add(holder);
   }
   if (row.state === 'committed' && holders.size === 0) deny('The legacy take receipt has no verifiable holder authority.');
   for (const holder of holders) await authorizeTakeHolder(engine, row.authority, holder);
@@ -287,7 +286,7 @@ async function authorizeStoredTakeHolders(engine: AuthorityEngine, row: WriteReq
  * #6007: one access check answers identical read-only statements once (the
  * current and the stored authority read the same writer row and visibility).
  * The memo lives for that single check and holds no locking reads. The typed
- * brain-identity, unlocked writer-row and write-visibility probe reads are memoized the same way.
+ * brain-identity and unlocked writer-row reads are memoized the same way.
  */
 function onceReads(engine: BrainEngine): BrainEngine {
   const reads = new Map<string, Promise<unknown>>();
@@ -297,17 +296,32 @@ function onceReads(engine: BrainEngine): BrainEngine {
     return read;
   };
   return new Proxy(engine, { get(target, key) {
+    // The credential grant rows are typed members too; a plain read is answered once, a locking one always runs.
+    if (key === 'readOAuthClientWriteGrant') return (id: string, opts?: { lock?: boolean }) =>
+      opts?.lock ? target.readOAuthClientWriteGrant(id, opts) : memo(JSON.stringify([key, id]), () => target.readOAuthClientWriteGrant(id));
+    if (key === 'readAccessTokenWriteGrant') return (id: string, opts?: { lock?: boolean }) =>
+      opts?.lock ? target.readAccessTokenWriteGrant(id, opts) : memo(JSON.stringify([key, id]), () => target.readAccessTokenWriteGrant(id));
     if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal }) => {
       if (/\bFOR (?:SHARE|UPDATE)\b/i.test(sql)) return target.executeRaw(sql, params, opts);
       return memo(JSON.stringify([sql, params ?? null]), () => target.executeRaw(sql, params, opts));
     };
     if (key === 'readPersistenceBrainId') return () => memo('typed:brain', () => target.readPersistenceBrainId());
-    if (key === 'readLocalWriterRow') return (id: string, opts?: { lock?: boolean }) => opts?.lock ? target.readLocalWriterRow(id, opts)
-      : memo(JSON.stringify(['typed:writer', id]), () => target.readLocalWriterRow(id));
-    // The visibility probe the current and the stored authority both open with (authorizePageVisibility) was one of the
-    // identical executeRaw statements answered here before it became a typed member; it still is, so a receipt read pays it once.
+    // The labelled-only test of a caller's members was a plain executeRaw read this memo answered once; typed, it still is.
+    if (key === 'hasLabelledOnlyMemberAmong') return (memberIds: readonly string[]) =>
+      memo(JSON.stringify(['typed:labelled-only', memberIds]), () => target.hasLabelledOnlyMemberAmong(memberIds));
+    // The opening page-visibility probe (authorizePageVisibility) was a plain executeRaw read this memo answered once;
+    // as a typed member it is answered once too, so a receipt check's second visibility pass sends no second probe.
     if (key === 'readWriteVisibilityProbe') return (sourceId: string, slug: string) =>
-      memo(JSON.stringify(['typed:visibility-probe', sourceId, slug]), () => target.readWriteVisibilityProbe(sourceId, slug));
+      memo(JSON.stringify(['typed:visibility', sourceId, slug]), () => target.readWriteVisibilityProbe(sourceId, slug));
+    // The writer-policy test of a slug's rows (authorizePageVisibility's hiddenUnder fallback) was a plain executeRaw read this memo answered once; typed, it still is.
+    if (key === 'readPageHiddenFromWriter') return (sourceId: string, slug: string, policy: WriterReadPolicy, hidePrivate: boolean) =>
+      memo(JSON.stringify(['typed:writer-hidden', sourceId, slug, policy, hidePrivate]), () => target.readPageHiddenFromWriter(sourceId, slug, policy, hidePrivate));
+    if (key === 'readLocalWriterRow') return (id: string, opts?: Parameters<BrainEngine['readLocalWriterRow']>[1]) => opts?.lock ? target.readLocalWriterRow(id, opts)
+      : memo(JSON.stringify(['typed:writer', id]), () => target.readLocalWriterRow(id));
+    // attestRightOf's credential reads were plain executeRaw reads this memo answered once; as typed members they still are.
+    if (key === 'readAccessTokenAttest') return (id: string) => memo(JSON.stringify(['typed:token-attest', id]), () => target.readAccessTokenAttest(id));
+    if (key === 'readOauthClientAttest') return (id: string, opts?: { lock?: boolean }) =>
+      opts?.lock ? target.readOauthClientAttest(id, opts) : memo(JSON.stringify(['typed:client-attest', id]), () => target.readOauthClientAttest(id));
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? value.bind(target) : value;
   } });

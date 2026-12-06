@@ -15,17 +15,13 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { parseDateLoose } from '../effective-date.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { stampPageTrust, stampRowTrust } from '../eligibility/stamp.ts';
 import type { Contested } from '../eligibility/labels.ts';
-import { pageReadFilter } from '../search/read-policy-sql.ts';
-import { ownerOnlyTakeAllowedSql } from '../search/private-visibility.ts';
-import { chunkVisibleFilter, requiresSafeChunks, safeChunksFilter } from '../search/safe-chunks.ts';
+import type { LiveChunkRow, LiveTakeRow } from '../engine-sql/contradictions-cycle.ts';
 import { admitsTrust, compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import type { PageReadPolicy } from '../types.ts';
 import { renderResolutionCommand } from './auto-supersession.ts';
 import type { ContradictionFinding, PairMember } from './types.ts';
-import type { LiveChunkRow } from '../engine-sql/contradictions-cycle.ts';
 
 export interface ScopedMember extends PairMember {
   source_id: string;
@@ -44,14 +40,14 @@ export interface ScopedFinding extends Omit<ContradictionFinding, 'a' | 'b' | 'c
 
 interface Labels { trust_tier: TrustTier; origin: string; unconfirmed?: true; contested?: Contested }
 type LiveChunk = LiveChunkRow;
-interface LiveTake { id: number; page_id: number; slug: string; source_id: string; row_num: number; claim: string; holder: string }
+type LiveTake = LiveTakeRow;
 type LabeledChunk = LiveChunk & Labels & { judged_text: string };
 type LabeledTake = LiveTake & Labels;
 
 const finiteIds = (values: Array<number | null | undefined>) =>
   [...new Set(values.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
 
-async function loadChunks(engine: Pick<BrainEngine, 'executeRaw' | 'listLiveChunksByIds' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells'>, ids: number[], policy: PageReadPolicy, floor: TrustTier | undefined) {
+async function loadChunks(engine: Pick<BrainEngine, 'executeRaw' | 'listLiveChunksByIds' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells' | 'listFenceRowTrust' | 'readGuestMarks'>, ids: number[], policy: PageReadPolicy, floor: TrustTier | undefined) {
   if (!ids.length) return new Map<number, LabeledChunk>();
   const rows = await engine.listLiveChunksByIds(ids, policy, floor);
   const live = rows.map(r => ({ ...r, id: Number(r.id), page_id: Number(r.page_id), judged_text: r.chunk_text } as LiveChunk & { judged_text: string; trust_tier?: string; origin?: string; unconfirmed?: true; contested?: Contested }));
@@ -88,7 +84,7 @@ function supersedeSides(f: ScopedFinding): { target: ScopedMember; winner: Scope
 
 /** Resolve stored findings for a scoped reader; findings with a hidden, missing or changed side are dropped. */
 export async function resolveScopedFindings(
-  engine: Pick<BrainEngine, 'executeRaw' | 'listLiveChunksByIds' | 'listLiveTakesByIds' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'listLiveChunksByIds' | 'listLiveTakesByIds' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells' | 'listFenceRowTrust' | 'readGuestMarks'>,
   findings: ContradictionFinding[],
   policy: PageReadPolicy,
   floor: TrustTier | undefined,

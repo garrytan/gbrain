@@ -3,9 +3,7 @@
  * submit-time queue probe ask of `minion_jobs`. The store answers each from its job rows (rust/docs/store/jobs-health.md)
  * with counts as numbers; only the two completion times of `readWedgeSignals` cross as ISO text and come back as `Date`s.
  */
-import type {
-  PrivateQueueHealthRow, QueueDivergence, QueueDivergenceSpec, QueueHealthSignals, QueueHealthSpec, QueueWedgeRow, QueueWedgeSignals, WaitingByQueueRow,
-} from '../../engine-sql/jobs-health.ts';
+import type { PrivateQueueHealthRow, QueueDivergence, QueueDivergenceSpec, QueueHealthSignals, QueueHealthSpec, QueueWedgeRow, QueueWedgeSignals, WaitingByQueueRow } from '../../engine-sql/jobs-health.ts';
 import { withDates } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
@@ -33,6 +31,9 @@ export const readWedgeSignals: StoreMember<[queue: string, handlerNames: readonl
 
 export const readOldestWaitingAge: StoreMember<[queue: string, opts?: { signal?: AbortSignal }], number | null> =
   (brain, queue) => call('readOldestWaitingAge', () => brain.readOldestWaitingAge(queue));
+
+export const countWaitingJobs: StoreMember<[excludeFactsAbsorb: boolean], number> =
+  (brain, excludeFactsAbsorb) => call('countWaitingJobs', () => brain.countWaitingJobs(excludeFactsAbsorb));
 
 export const listStuckActiveJobsByName: StoreMember<[], Array<{ name: string; n: number }>> =
   (brain) => call('listStuckActiveJobsByName', () => brain.listStuckActiveJobsByName());
