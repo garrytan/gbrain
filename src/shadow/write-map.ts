@@ -260,7 +260,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'nextLivePageAfter',
   'ownsSchemaTables', 'pageAwaitsRederive', 'pickValidTimeEdition', 'planFactPurgeIds',
   'planFactPurgeTakes', 'probeIdleWork',
-  'purgeSubjectPageLive', 'scanExactBatch', 'selectClaimableLaneHead', 'selectClaimableWrite',
+  'purgeSubjectPageLive', 'scanExactBatch', 'selectClaimableLaneHead', 'selectClaimableWrite', 'selectProjectionWindowJobs',
 ]);
 
 /**

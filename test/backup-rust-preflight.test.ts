@@ -100,7 +100,7 @@ describe('the physical-copy runbook on the Rust layout', () => {
     expect(report.keys).toBeGreaterThan(0);
     expect(filesOf(copy)).toEqual(before);
     const child = Bun.spawn(['bun', 'run', join(import.meta.dir, 'helpers', 'rust-reopen.ts'), BUILT, copy, 'notes/a', 'zebra'], { cwd: join(import.meta.dir, '..'), stdout: 'pipe' });
-    expect(JSON.parse(await new Response(child.stdout).text())).toEqual({ title: 'Alpha note', hits: ['notes/a'], role: 'owner' });
+    expect(JSON.parse(await new Response(child.stdout).text())).toEqual({ title: 'Alpha note', hits: ['notes/a'], titles: ['notes/b'], role: 'owner' });
   }, 60_000);
 
   withAddon('verify-store refuses a copy of a killed brain and an unknown format, and reports a damaged record file and a missing FORMAT, never as fine', async () => {

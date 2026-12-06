@@ -13,16 +13,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { renderCliError } from '../src/core/agent-output.ts';
-import { runEngineSwap, serviceDefinitions, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
 import { existsSync } from 'node:fs';
 import { withEnv } from './helpers/with-env.ts';
 import { CODES } from '../src/core/error-registry.ts';
-import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/refusals.ts';
-import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { PILOT_WRITES, writeFamily } from '../src/shadow/write-compare.ts';
 import { sampledStatements } from '../src/shadow/write-capture.ts';
 import { WRITE_MAP } from '../src/shadow/write-map.ts';
+import { renderCliError } from '../src/core/agent-output.ts';
+import { runEngineSwap, serviceDefinitions } from '../src/commands/engine-swap.ts';
+import type { EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
+import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/refusals.ts';
+import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS } from '../src/core/engine-swap/readiness.ts';
+import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 
 let engine: PGLiteEngine;
@@ -370,7 +372,18 @@ describe('the swap report names each write type criterion 5 does not compare', (
     // The other line carries these, so the lines name them as sampled and no count is dropped.
     // The side tables and bookkeeping lines carry these.
     const grouped = new Set([...WRITE_SIDE_TABLES, ...WRITE_BOOKKEEPING_TABLES]);
-    const other = new Set(['raw_sql', 'unmapped', 'other', 'config', 'entity_identities', 'raw_data', 'files', 'page_versions', 'synthesis_evidence', 'code_edges_chunk']);
+    const other = new Set(['raw_sql', 'unmapped', 'other', 'config', 'entity_identities', 'raw_data', 'files', 'page_versions', 'synthesis_evidence', 'code_edges_chunk',
+      // The trunk's chronicle ledger row (upsertChronicleRow, src/shadow/write-map.ts) is a non-pilot write counted on the other line.
+      'chronicle_page_state',
+      // The guest-source record, guest marks and trust allow rules (src/shadow/write-map.ts) are non-pilot writes counted on the other line.
+      'guest_sources', 'guest_marks', 'trust_allow_rules',
+      // remove_link's manual transition cleanup (removeManualLinkTransitions, src/shadow/write-map.ts) writes link_transitions only: a side table, on the side tables line.
+      // The guest promotion link (linkGuestPromotion, src/shadow/write-map.ts) is a non-pilot write counted on the other line.
+      'guest_promotions',
+      // A consumer's worktree heartbeat stamp (stampWorktreeHeartbeats, src/shadow/write-map.ts) is counted on the other line, as its raw statement was.
+      'persistence_worktrees',
+      // The link relationship-state writes (writeLinkRelationshipState and the link temporal writers, src/shadow/write-map.ts) are counted on the other line.
+      'link_relationships']);
     const stray = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op))
       .filter(f => !named.has(f) && !grouped.has(f) && !other.has(f) && !/^(pages|links):[A-Za-z]+$/.test(f));
     expect(stray).toEqual([]);

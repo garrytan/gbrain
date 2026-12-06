@@ -806,3 +806,79 @@ describe('engine parity: dream verdict cache', () => {
     },
   );
 });
+
+describe('engine parity: takes reads (group D)', () => {
+  const NOTE = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `Page ${slug}.`, timeline: '' });
+
+  parityTest(
+    'planFactPurgeTakes plans the takes a purged fact consolidated into and the takes echoing its claim, within one source',
+    { methods: ['putPage', 'addTakesBatch', 'insertFact', 'loadPurgeTarget', 'consolidateFact', 'planFactPurgeTakes'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'purge-other');
+      const alice = await page(engine, 'people/purge-alice');
+      const bob = await page(engine, 'people/purge-bob');
+      const carol = await page(engine, 'people/purge-carol', { sourceId: 'purge-other' });
+      const claim = 'Alice moved to Berlin';
+      await engine.addTakesBatch([
+        take(alice.id, 1, claim),
+        take(alice.id, 2, 'Unrelated claim'),
+        take(bob.id, 1, 'alice  MOVED to berlin.'),
+        take(carol.id, 1, claim),
+      ]);
+      const fact = (text: string) => engine.insertFact({ fact: text, entity_slug: null, visibility: 'world', source: 'chat', embedding: null }, { source_id: 'default' });
+      const hash = (await engine.loadPurgeTarget((await fact(claim)).id, 'default'))!.fact_hash;
+      const none = (await engine.loadPurgeTarget((await fact('A claim no take makes')).id, 'default'))!.fact_hash;
+      const named = await fact('Consolidated fact');
+      const loose = await fact('Loose fact');
+      const ids = { a1: (await takeIds(engine, alice.id)).get(claim)!, a2: (await takeIds(engine, alice.id)).get('Unrelated claim')!,
+        b1: (await takeIds(engine, bob.id)).get('alice  MOVED to berlin.')!, c1: (await takeIds(engine, carol.id)).get(claim)! };
+      await engine.consolidateFact(named.id, ids.a2);
+      const label = new Map<number, string>([[ids.a1, 'alice#1'], [ids.a2, 'alice#2'], [ids.b1, 'bob#1'], [ids.c1, 'carol#1']]);
+      const plan = async (sourceId: string, factIds: number[], factHash: string, subject: string) =>
+        (await engine.planFactPurgeTakes({ sourceId, factIds, factHash, subject })).map((t) => `${label.get(t.id)}@${t.page_id === alice.id ? 'alice' : t.page_id === bob.id ? 'bob' : 'carol'}`);
+      const out = {
+        echoOnSubject: await plan('default', [], hash, 'people/purge-alice'),
+        echoEverywhere: await plan('default', [], hash, '*'),
+        echoOtherSource: await plan('purge-other', [], hash, '*'),
+        echoUnknownSubject: await plan('default', [], hash, 'people/nobody'),
+        noEcho: await plan('default', [], none, '*'),
+        consolidated: await plan('default', [named.id], none, '*'),
+        unconsolidated: await plan('default', [loose.id], none, '*'),
+        consolidatedOtherSource: await plan('purge-other', [named.id], none, '*'),
+        both: await plan('default', [named.id], hash, 'people/purge-alice'),
+      };
+      expect(out.echoOnSubject).toEqual(['alice#1@alice']);
+      expect(out.echoEverywhere).toEqual(['alice#1@alice', 'bob#1@bob']);
+      expect(out.echoOtherSource).toEqual(['carol#1@carol']);
+      expect(out.consolidated).toEqual(['alice#2@alice']);
+      expect(out.both).toEqual(['alice#1@alice', 'alice#2@alice']);
+      expect([out.echoUnknownSubject, out.noEcho, out.unconsolidated, out.consolidatedOtherSource]).toEqual([[], [], [], []]);
+      return out;
+    },
+  );
+
+  /** Pages that differ by privacy state, each with one resolved `mcp:` take; the soft-deleted ones keep their rows. */
+  async function mcpPrivacyFixture(engine: BrainEngine, backend: Parameters<typeof createSource>[1]) {
+    await createSource(engine, backend, 'mcp-priv-other');
+    const put = async (slug: string, frontmatter: Record<string, unknown>, sourceId?: string) =>
+      engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `Page ${slug}.`, timeline: '', frontmatter }, sourceId ? { sourceId } : undefined);
+    const pages = {
+      open: await put('notes/mcp-open', {}),
+      private: await put('notes/mcp-private', { visibility: 'private' }),
+      readers: await put('notes/mcp-readers', { readable_by: ['alice-example'] }),
+      alias: await put('notes/mcp-alias', { access: 'restricted' }),
+      gone: await put('notes/mcp-gone', {}),
+      otherOpen: await put('notes/mcp-other-open', {}, 'mcp-priv-other'),
+      otherPrivate: await put('notes/mcp-other-private', { visibility: 'private' }, 'mcp-priv-other'),
+    };
+    await engine.softDeletePage('notes/mcp-gone');
+    const done = { quality: 'correct' as const, outcome: true };
+    let n = 0;
+    for (const p of Object.values(pages)) {
+      n += 1;
+      await engine.addTakesBatch([take(p.id, 1, `resolved ${n}`, { holder: n % 2 ? 'garry' : 'alice' }), take(p.id, 2, `open ${n}`)]);
+      await engine.resolveTake(p.id, 1, { ...done, resolvedBy: `mcp:client-${n}` });
+    }
+    return pages;
+  }
+});

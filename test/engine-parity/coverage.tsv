@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 341/775
+# covered: 343/775
 # lifecycle: 9/9
 # pages: 38/53
 # search: 7/7
@@ -20,7 +20,7 @@
 # timeline: 19/19
 # ontology: 4/4
 # raw_files: 5/6
-# takes: 17/19
+# takes: 18/19
 # dream: 3/3
 # contradictions: 5/7
 # facts: 14/19
@@ -41,7 +41,7 @@
 # cli_reads_ops: 0/6
 # facts_cycle: 0/2
 # facts_cycle_sites: 0/1
-# facts_purge: 0/60
+# facts_purge: 1/60
 # purge_plan: 0/4
 # projection_rebuild: 0/14
 # facts_trust: 1/11
@@ -97,7 +97,7 @@ getPage	pages	yes	59	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	229	yes	yes	yes	serves
+putPage	pages	yes	230	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -263,7 +263,7 @@ upsertFile	raw_files	yes	5	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	1	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	27	yes	yes	yes	serves
+addTakesBatch	takes	yes	28	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	3	no	yes	yes	serves
 listTakes	takes	yes	16	no	yes	yes	serves
 searchTakes	takes	yes	2	no	yes	yes	serves
@@ -280,7 +280,7 @@ addSynthesisEvidence	takes	yes	2	no	yes	yes	serves
 listActiveTakesForPages	takes	yes	2	no	yes	yes	serves
 matchTakeRows	takes	yes	1	no	yes	yes	refuses:takes
 deleteTakeRows	takes	yes	1	no	yes	yes	refuses:takes
-planFactPurgeTakes	takes	no	0	no	-	-	-
+planFactPurgeTakes	takes	yes	1	no	yes	yes	refuses:takes
 findTakeId	takes	no	0	no	-	-	-
 getDreamVerdict	dream	yes	1	yes	yes	yes	serves
 putDreamVerdict	dream	yes	1	yes	yes	yes	serves
@@ -292,7 +292,7 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	28	yes	yes	yes	serves
+insertFact	facts	yes	29	yes	yes	yes	serves
 insertFacts	facts	yes	14	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
@@ -308,7 +308,7 @@ restoreFactPreimage	facts	no	0	no	-	-	-
 listFactIdsBySourcePrefix	facts	no	0	no	-	-	-
 expireFactRows	facts	no	0	no	-	-	-
 findCandidateDuplicates	facts	yes	6	yes	yes	yes	serves
-consolidateFact	facts	yes	3	no	yes	yes	serves
+consolidateFact	facts	yes	4	no	yes	yes	serves
 findTrajectory	facts	yes	4	yes	yes	yes	serves
 getFactsHealth	facts	yes	2	yes	yes	yes	serves
 allocateBodyOccurrenceIds	segmented_body	yes	11	no	yes	yes	serves
@@ -532,7 +532,7 @@ listActiveFactsForEntity	facts_cycle	no	0	no	-	-	-
 readFactSubject	facts_cycle	no	0	no	-	-	-
 readLiveStoredBody	facts_cycle_sites	no	0	no	-	-	-
 countFactFingerprintLeftovers	facts_purge	no	0	no	-	-	-
-loadPurgeTarget	facts_purge	no	0	no	-	-	-
+loadPurgeTarget	facts_purge	yes	1	no	yes	yes	refuses:pages
 planFactPurgeIds	facts_purge	no	0	no	-	-	-
 insertFactPurge	facts_purge	no	0	no	-	-	-
 insertTakePurge	facts_purge	no	0	no	-	-	-
