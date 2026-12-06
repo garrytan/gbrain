@@ -16,6 +16,18 @@ const MAX_TEXT_FIELDS = 8192;
 const DEGRADED_STAGE_CODES = new Set<string>(DEGRADED_STAGES);
 const DEGRADED_REASON_CODES = new Set<string>(DEGRADED_REASONS);
 const GUEST_STAMP = Symbol('gbrain.guest_stamp');
+const ECHO_SINK = Symbol('gbrain.echo_sink');
+
+/** Attach an in-process one-way echo-dictionary sink to an options carrier without expanding its public type. */
+export function attachEchoSink<T extends object>(carrier: T, sink: Map<string, string>): T {
+  (carrier as Record<symbol, unknown>)[ECHO_SINK] = sink;
+  return carrier;
+}
+
+/** Read an attached echo-dictionary sink for an options carrier, if any. */
+export function readEchoSink(carrier: object | undefined): Map<string, string> | undefined {
+  return carrier ? (carrier as Record<symbol, unknown>)[ECHO_SINK] as Map<string, string> | undefined : undefined;
+}
 
 /**
  * Registers a guest mark built by the guest stamp (guests/stamp.ts), so its `writer`, a principal id read from
@@ -37,6 +49,8 @@ export interface RetrievalRedactionOpts {
   uncapped?: boolean;
   /** Keys of each top-level result object copied verbatim, unscanned. */
   verbatim?: readonly string[];
+  /** Optional sink populated one-way with the echo dictionary collected from results+meta. */
+  echoOut?: Map<string, string>;
 }
 
 export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: RetrievalRedactionOpts = {}): { results: T[]; meta: M } {
@@ -94,7 +108,42 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
 
   const output = copy({ results, meta }, 0, []) as { results: T[]; meta: M };
   for (const write of writes) write();
+  if (opts.echoOut) for (const [k, v] of echoValues) opts.echoOut.set(k, v);
   return output;
+}
+
+/**
+ * Redact a caller's query text for diagnostic signals without letting the query
+ * mutate row redaction. Seeds a fresh copy of `rowEchoValues` one-way so any
+ * secret redacted from returned rows (e.g. a label-detected bearer token) is
+ * also scrubbed from the query even if queried bare or in another letter case.
+ */
+export function redactQueryWithEchoValues(query: string, rowEchoValues?: ReadonlyMap<string, string>): string {
+  if (!query) return '';
+  if (query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return OUTPUT_REDACTION_LIMIT;
+  const echoValues = new Map(rowEchoValues);
+  let out = applyRedaction(planRedaction(query, { echoValues, highEntropy: true }));
+  if (rowEchoValues && rowEchoValues.size > 0) {
+    const entries = [...rowEchoValues].sort((a, b) => b[0].length - a[0].length);
+    for (const [secret, pattern] of entries) {
+      if (!secret) continue;
+      const needle = secret.toLowerCase();
+      const lower = out.toLowerCase();
+      if (lower.length !== out.length || needle.length !== secret.length) continue;
+      let idx = lower.indexOf(needle);
+      if (idx < 0) continue;
+      const marker = '<REDACTED:' + pattern + '>';
+      let next = '';
+      let cursor = 0;
+      while (idx >= 0) {
+        next += out.slice(cursor, idx) + marker;
+        cursor = idx + secret.length;
+        idx = lower.indexOf(needle, cursor);
+      }
+      out = next + out.slice(cursor);
+    }
+  }
+  return out;
 }
 
 /**

@@ -190,9 +190,59 @@ describe('computeTermEvidence (pure)', () => {
     const rows = [makeRow({ chunk_text: 'The company reviewed meeting notes at the cafe and priced the plan.' })];
     expect(computeTermEvidence('companies meetings café pricing', rows).meta).toBeUndefined();
 
-    // Japanese dakuten: か (ka) must NOT match が (ga).
+    // NFD decomposed Unicode must match NFC composed Unicode without splitting at combining marks.
+    expect(computeTermEvidence('résumé', [makeRow({ chunk_text: 'Updated résumé draft.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('résumé', [makeRow({ chunk_text: 'Updated résumé draft.' })]).meta).toBeUndefined();
+
+    // Conservative CVC & doubled-consonant inflection rules: rating matches rate (NOT rat); running matches run.
+    expect(computeTermEvidence('rating', [makeRow({ title: 'Pest', chunk_text: 'A small rat ran by.' })]).meta).toEqual({
+      missing_from_results: ['rating'],
+    });
+    expect(computeTermEvidence('rating', [makeRow({ title: 'Pricing', chunk_text: 'Standard hourly rate.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('ratting', [makeRow({ title: 'Pest', chunk_text: 'A small rat ran by.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('running', [makeRow({ title: 'Ops', chunk_text: 'How to run the job.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('stopped', [makeRow({ title: 'Ops', chunk_text: 'How to stop the job.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('dated', [makeRow({ title: 'Notes', chunk_text: 'Stored in dat file.' })]).meta).toEqual({
+      missing_from_results: ['dated'],
+    });
+    expect(computeTermEvidence('dated', [makeRow({ title: 'Notes', chunk_text: 'Check the release date.' })]).meta).toBeUndefined();
+
+    // Japanese dakuten: か (ka) must NOT match が (ga), including NFD が.
     const jaRows = [makeRow({ title: 'メモ', chunk_text: 'がっこうの予定' })];
     expect(computeTermEvidence('かっこう', jaRows).meta).toEqual({ missing_from_results: ['かっこう'] });
+    expect(computeTermEvidence('がっこう', [makeRow({ title: 'メモ', chunk_text: 'かっこうの予定' })]).meta).toEqual({
+      missing_from_results: ['がっこう'],
+    });
+  });
+
+  test('strips negated quoted phrases and numbers, bounds diagnostic term bytes, and skips evidence_omitted rows', () => {
+    expect(extractQueryContentTerms(`atlas -"legacy pricing" -'old quote' -123 -budget`).map(t => t.term)).toEqual(['atlas']);
+    expect(extractQueryContentTerms("don't -legacy isn't atlas").map(t => t.term)).toEqual(['atlas']);
+    expect(extractQueryContentTerms('atlas "non-zero"').map(t => t.term)).toEqual(['atlas', 'non', 'zero']);
+    expect(computeTermEvidence('atlas -"legacy pricing"', [makeRow({ title: 'Atlas', chunk_text: 'Atlas overview.' })]).meta).toBeUndefined();
+
+    // Huge query tokens must be bounded in display length (<= 128 chars) and total bytes so explain: true stays small.
+    const giant = 'x'.repeat(55_000);
+    const twentyRows = Array.from({ length: 20 }, (_, i) => makeRow({ slug: `notes/r${i}`, title: `Row ${i}`, chunk_text: 'short body' }));
+    const bounded = computeTermEvidence(giant, twentyRows, { explain: true });
+    expect(bounded.meta?.missing_from_results[0]?.length).toBeLessThanOrEqual(128);
+    expect(JSON.stringify(bounded).length).toBeLessThan(16_384);
+
+    // 12 distinct 400-char tokens must stay within the total diagnostic byte budget (<= 1024 bytes).
+    const manyLong = Array.from({ length: 12 }, (_, i) => `tok${i}_${'z'.repeat(400)}`).join(' ');
+    const longTerms = extractQueryContentTerms(manyLong);
+    const totalTermBytes = longTerms.reduce((n, t) => n + Buffer.byteLength(t.term, 'utf8'), 0);
+    expect(totalTermBytes).toBeLessThanOrEqual(1024);
+
+    // Keyword-mode rows with evidence_omitted: true must not produce false missing_from_results warnings.
+    expect(computeTermEvidence('quarterly pricing', [
+      makeRow({ title: 'Acme notes', chunk_text: '', evidence_omitted: true }),
+    ]).meta).toBeUndefined();
+    const mixedOmitted = computeTermEvidence('quarterly pricing', [
+      makeRow({ title: 'Acme notes', chunk_text: 'Quarterly update only.' }),
+      makeRow({ title: 'Other match', chunk_text: '', evidence_omitted: true }),
+    ], { explain: true });
+    expect(mixedOmitted.perRowMissing).toEqual([['pricing'], []]);
   });
 
   test('leanRetrievalMeta preserves active term_evidence and drops empty non-explain term_evidence', () => {
@@ -427,6 +477,24 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     expect((truncated._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
       missing_from_results: ['farawaytoken'],
     });
+
+    // Generated truncation recovery link ("get_page notes/budget") must NOT count slug words as matched evidence.
+    await asOwner(engine, async tx => {
+      await importFromContent(tx, 'notes/budget', [
+        '# Atlas Note',
+        'Atlas overview ' + 'filler '.repeat(60),
+      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+    });
+    for (const extra of [{ snippet_chars: 40 }, { return_unit: 'page' as const, snippet_chars: 40 }]) {
+      const linkRes = await withEnv(KEYLESS_ENV, () =>
+        dispatchToolCall(engine, 'search', { query: 'atlas budget', ...extra }, mcpOpts(false)));
+      const linkRows = JSON.parse(linkRes.content[0]!.text) as Array<{ slug: string; chunk_text?: string }>;
+      const budgetRow = linkRows.find(r => r.slug === 'notes/budget');
+      expect(budgetRow?.chunk_text).toContain('get_page notes/budget');
+      expect((linkRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+        missing_from_results: ['budget'],
+      });
+    }
   });
 
   test('secret redaction: redacted chunk secrets never match and query secrets never leak into term_evidence', async () => {
@@ -473,6 +541,24 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
         missing_from_results: ['api', 'key', 'quantumflux'],
       });
       expect(JSON.stringify(isoRes._meta).toLowerCase()).not.toContain(refToken.toLowerCase());
+    }
+
+    // One-way row->query echoValues: a lowercase opaque bearer credential redacted from a row must NOT be
+    // echoed verbatim into _meta.retrieval.term_evidence or CLI stderr when queried bare.
+    const bearerSecret = 'opaquelowercasebearertoken1234567890';
+    await asOwner(engine, async tx => {
+      await importFromContent(tx, 'notes/heron-bearer', [
+        '# Heron Bearer Note',
+        `Heron header Authorization: Bearer ${bearerSecret} stored here.`,
+      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+    });
+    for (const extra of [{}, { return_unit: 'page' as const }]) {
+      const bearerRes = await withEnv(KEYLESS_ENV, () =>
+        dispatchToolCall(engine, 'search', { query: `heron ${bearerSecret} quantumflux`, ...extra }, mcpOpts(false)));
+      expect(JSON.stringify(bearerRes).toLowerCase()).not.toContain(bearerSecret);
+      expect((bearerRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+        missing_from_results: ['quantumflux'],
+      });
     }
   });
 

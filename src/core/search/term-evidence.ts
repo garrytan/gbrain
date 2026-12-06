@@ -24,6 +24,10 @@ import type { SearchResult } from '../types.ts';
 
 /** Maximum distinct query content terms evaluated per search/query call. */
 export const MAX_TERM_EVIDENCE_TERMS = 12;
+/** Maximum display character length for any single reported diagnostic term. */
+export const MAX_TERM_EVIDENCE_TERM_CHARS = 128;
+/** Maximum combined UTF-8 byte length across all reported terms per call (bounds explain-mode row expansion). */
+export const MAX_TERM_EVIDENCE_BYTES = 1024;
 
 export interface TermEvidenceMeta {
   /** Query content terms absent from every returned result row. */
@@ -53,6 +57,7 @@ export interface TermEvidenceRow {
   title?: string;
   source_subject?: string;
   chunk_text?: string;
+  evidence_omitted?: boolean;
 }
 
 export interface TermEvidenceResult {
@@ -119,16 +124,56 @@ const CJK_ANY_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Scri
 const HANGUL_RE = /\p{Script=Hangul}/u;
 const KANA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const PURE_HIRAGANA_RE = /^[\p{Script=Hiragana}]+$/u;
-const SCRIPT_SEGMENTS_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{N}])+/gu;
+const SCRIPT_SEGMENTS_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{N}\p{Mn}])+/gu;
 const JA_SUBRUN_RE = /\p{Script=Han}+|\p{Script=Katakana}+|\p{Script=Hiragana}+/gu;
 const EMBEDDED_PHONE_RE = /(?<![\p{L}\p{N}])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]\d{4}|\d{3}[\s.-]\d{3}[\s.-]\d{4})(?![\p{L}\p{N}])/gu;
+const NEGATED_OR_QUOTED_RE = /(?:^|(?<=\s))-(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s"'()]+)|"[^"]*"|(?:^|(?<=\s))'[^']*'/gu;
 const OUTER_PUNCT_START_RE = /^["'`([{<「」『』（）【】《》“”‘’,;:!?。，、？！；：…]+/u;
 const OUTER_PUNCT_END_RE = /["'`)\]}>「」『』（）【】《》“”‘’,;:!?。，、？！；：….]+$/u;
 const REDACTED_MARKER_RE = /<REDACTED:[^>]+>/g;
+const SNIPPET_MARKER_SUFFIX_RE = /… \[truncated \d+ chars — [^\]]*(?:\]|\s*\[…\])\s*$/u;
+const DOUBLED_FINAL_CONSONANT_RE = /([bcdfghjklmnpqrstvwxyz])\1$/;
+const FLOSS_DOUBLED_RE = /(?:ff|ll|ss|zz)$/;
+const SINGLE_SYLLABLE_CVC_RE = /^[^aeiouy]*[aeiou][bcdfghjklmnpqrstvz]$/;
+
+/** Cap individual diagnostic term display strings so oversized query tokens cannot inflate explain payloads. */
+function truncateDisplayTerm(term: string): string {
+  return term.length <= MAX_TERM_EVIDENCE_TERM_CHARS
+    ? term
+    : term.slice(0, MAX_TERM_EVIDENCE_TERM_CHARS - 1) + '…';
+}
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) { bytes += 4; i++; }
+    else bytes += 3;
+  }
+  return bytes;
+}
 
 /** Fold Latin diacritics (NFKD + strip combining marks) without touching CJK code points. */
 function foldNonCjkWord(word: string): string {
   return word.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+/** Add conservative English -ing/-ed stem candidates without conflating CVC/silent-e roots (e.g. rating -> rate, not rat). */
+function addInflectedStem(keys: Set<string>, base: string): void {
+  if (base.length < 2) return;
+  if (base.length >= 3 && DOUBLED_FINAL_CONSONANT_RE.test(base)) {
+    if (FLOSS_DOUBLED_RE.test(base)) keys.add(base);
+    else keys.add(base.slice(0, -1));
+    return;
+  }
+  if (SINGLE_SYLLABLE_CVC_RE.test(base)) {
+    keys.add(base + 'e');
+    return;
+  }
+  keys.add(base);
+  if (!/[wxye]$/.test(base)) keys.add(base + 'e');
 }
 
 /** Light inflectional candidate keys for matching English/Latin words without over-stemming. */
@@ -145,13 +190,10 @@ function inflectionKeys(word: string): string[] {
     keys.add(word.slice(0, -1));
   }
   if (word.length > 5 && word.endsWith('ing')) {
-    const base = word.slice(0, -3);
-    keys.add(base);
-    keys.add(base + 'e');
+    addInflectedStem(keys, word.slice(0, -3));
   }
   if (word.length > 4 && word.endsWith('ed')) {
-    keys.add(word.slice(0, -2));
-    keys.add(word.slice(0, -1));
+    addInflectedStem(keys, word.slice(0, -2));
   }
   return [...keys];
 }
@@ -229,13 +271,17 @@ function extractCjkTerms(run: string): string[] {
  * for empty or stopword-only queries.
  */
 export function extractQueryContentTerms(query: string): QueryContentTerm[] {
-  const trimmed = query.replace(REDACTED_MARKER_RE, ' ').trim();
+  const withoutNegated = query
+    .normalize('NFC')
+    .replace(REDACTED_MARKER_RE, ' ')
+    .replace(NEGATED_OR_QUOTED_RE, m => (m.startsWith('-') ? ' ' : m));
+  const trimmed = withoutNegated.trim();
   if (!trimmed) return [];
 
   const wholeId = parseIdentifier(trimmed);
   if (wholeId) {
     return [{
-      term: wholeId.raw,
+      term: truncateDisplayTerm(wholeId.raw),
       key: 'id:' + wholeId.kind + ':' + wholeId.needle,
       normalized: wholeId.needle,
       matchKeys: [wholeId.needle],
@@ -246,12 +292,18 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
 
   const out: QueryContentTerm[] = [];
   const seen = new Set<string>();
+  let usedBytes = 0;
   const push = (item: QueryContentTerm): boolean => {
     if (out.length >= MAX_TERM_EVIDENCE_TERMS) return false;
-    if (seen.has(item.key)) return true;
+    const displayTerm = truncateDisplayTerm(item.term);
+    if (seen.has(item.key) || seen.has('d:' + displayTerm)) return true;
+    const termBytes = utf8ByteLength(displayTerm);
+    if (out.length > 0 && usedBytes + termBytes > MAX_TERM_EVIDENCE_BYTES) return false;
     seen.add(item.key);
-    out.push(item);
-    return out.length < MAX_TERM_EVIDENCE_TERMS;
+    seen.add('d:' + displayTerm);
+    usedBytes += termBytes;
+    out.push(displayTerm === item.term ? item : { ...item, term: displayTerm });
+    return out.length < MAX_TERM_EVIDENCE_TERMS && usedBytes < MAX_TERM_EVIDENCE_BYTES;
   };
   const pushIdentifier = (id: Identifier): boolean => push({
     term: id.raw,
@@ -264,7 +316,6 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
   const pushWordsFromText = (text: string): boolean => {
     for (const rawToken of text.split(/\s+/)) {
       if (!rawToken) continue;
-      if (/^-\p{L}/u.test(rawToken)) continue;
       const stripped = rawToken.replace(OUTER_PUNCT_START_RE, '').replace(OUTER_PUNCT_END_RE, '');
       if (!stripped) continue;
 
@@ -320,12 +371,14 @@ function rowVisibleText(row: TermEvidenceRow): string {
   const parts: string[] = [];
   if (typeof row.title === 'string' && row.title) parts.push(row.title);
   if (typeof row.source_subject === 'string' && row.source_subject) parts.push(row.source_subject);
-  if (typeof row.chunk_text === 'string' && row.chunk_text) parts.push(row.chunk_text);
+  if (typeof row.chunk_text === 'string' && row.chunk_text) {
+    parts.push(row.chunk_text.replace(SNIPPET_MARKER_SUFFIX_RE, ''));
+  }
   return parts.join('\n').replace(REDACTED_MARKER_RE, ' ');
 }
 
 function indexRowText(row: TermEvidenceRow): RowTextIndex {
-  const raw = rowVisibleText(row);
+  const raw = rowVisibleText(row).normalize('NFC');
   const nfkcLower = raw.normalize('NFKC').toLowerCase();
   const wordKeys = new Set<string>();
   const cleaned = raw.replace(/['’]s(?![\p{L}\p{N}])/giu, '');
@@ -362,11 +415,22 @@ export function computeTermEvidence(
   if (terms.length === 0) return { meta: undefined, perRowMissing: undefined };
 
   const explain = opts.explain === true;
-  const indexedRows = rows.map(indexRowText);
+  if (rows.length > 0 && rows.every(r => r.evidence_omitted === true)) {
+    if (!explain) return { meta: undefined, perRowMissing: undefined };
+    return {
+      meta: { missing_from_results: [], query_terms: terms.map(t => t.term), matched_in_results: [] },
+      perRowMissing: rows.map(() => []),
+    };
+  }
   const matchedAny = new Array<boolean>(terms.length).fill(false);
   const perRowMissing: string[][] | undefined = explain ? [] : undefined;
 
-  for (const rowIdx of indexedRows) {
+  for (const row of rows) {
+    if (row.evidence_omitted === true) {
+      if (perRowMissing) perRowMissing.push([]);
+      continue;
+    }
+    const rowIdx = indexRowText(row);
     const rowMissing: string[] | undefined = explain ? [] : undefined;
     for (let i = 0; i < terms.length; i++) {
       if (termMatchesRow(terms[i]!, rowIdx)) {
