@@ -298,7 +298,6 @@
     "gbrain apply-migrations --no-autopilot-install",
     "gbrain apply-migrations --non-interactive",
     "gbrain apply-migrations --require-db",
-    "gbrain apply-migrations --skip-verify",
     "gbrain apply-migrations --yes",
     "gbrain at-risk --as-of",
     "gbrain at-risk --audience",
