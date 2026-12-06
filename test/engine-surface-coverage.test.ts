@@ -366,10 +366,13 @@ const UNCALLED: readonly string[] = [
   'hasSharedSkillPack',
   'insertRetrievalEvents',
   'isAccessStateUnreadable',
+  'isFactWithdrawn',
   'listAccessMemberRows',
+  'listActiveFactsForEntity',
   'listDerivedOriginParks',
   'listFenceCensusSources',
   'listFenceRetireCandidates',
+  'listHeldGenerationRows',
   'listLiveSlugSourceIds',
   'listRekeyLosers',
   'listRequestsForSlugs',
@@ -383,6 +386,7 @@ const UNCALLED: readonly string[] = [
   'readBeliefTombstones',
   'readCallerPageAccess',
   'readDatabaseClock',
+  'readFactActivity',
   'readGitHoldCodeCountRows',
   'readGitHoldListingRows',
   'readGitHoldRecords',
@@ -403,6 +407,7 @@ const UNCALLED: readonly string[] = [
   'readPrivateOnlySlugs',
   'readRefreshTiming',
   'readRequestIndexStates',
+  'readRetrievalEvent',
   'readSyncAdmissionEffects',
   'readSyncAdmissionSettingRow',
   'readSyncConversionRows',
@@ -794,6 +799,33 @@ const SMOKES: Record<string, () => Promise<void>> = {
     expect(await engine.isAccessStateUnreadable()).toBe(false);
   },
 
+  isFactWithdrawn: async () => {
+    // Answers whether a withdrawal or a purge tombstone of the source covers a claim, for subject '*', the entity or the member page, with a null visibility matching any; another claim, visibility, subject and source answer false.
+    const src = 'smoke-p6-g2-withdrawn';
+    const other = 'smoke-p6-g2-withdrawn-other';
+    await engine.executeRaw(`INSERT INTO sources(id, name) VALUES ($1, $1), ($2, $2)`, [src, other]);
+    try {
+      await engine.executeRaw(
+        `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES
+           ($1, 'private', '*', gbrain_fact_fingerprint('smoke-p6-g2 claim everywhere')),
+           ($1, 'world', 'people/smoke-p6-g2-ent', gbrain_fact_fingerprint('smoke-p6-g2 claim of entity')),
+           ($1, 'world', 'members/smoke-p6-g2', gbrain_fact_fingerprint('smoke-p6-g2 claim of member'))`, [src]);
+      await engine.executeRaw(
+        `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash) VALUES ($1, 'world', '*', gbrain_fact_fingerprint('smoke-p6-g2 claim purged'))`, [src]);
+      expect(await engine.isFactWithdrawn(src, 'private', 'smoke-p6-g2 claim everywhere', null, null)).toBe(true);
+      expect(await engine.isFactWithdrawn(src, null, 'smoke-p6-g2 claim everywhere', null, null)).toBe(true);
+      expect(await engine.isFactWithdrawn(src, 'world', 'smoke-p6-g2 claim everywhere', null, null)).toBe(false);
+      expect(await engine.isFactWithdrawn(src, 'world', 'smoke-p6-g2 claim of entity', 'people/smoke-p6-g2-ent', null)).toBe(true);
+      expect(await engine.isFactWithdrawn(src, 'world', 'smoke-p6-g2 claim of entity', 'people/smoke-p6-g2-else', null)).toBe(false);
+      expect(await engine.isFactWithdrawn(src, 'world', 'smoke-p6-g2 claim of member', null, 'members/smoke-p6-g2')).toBe(true);
+      expect(await engine.isFactWithdrawn(src, 'world', 'smoke-p6-g2 claim of member', null, null)).toBe(false);
+      expect(await engine.isFactWithdrawn(src, 'world', 'smoke-p6-g2 claim purged', null, null)).toBe(true);
+      expect(await engine.isFactWithdrawn(src, 'world', 'smoke-p6-g2 never withdrawn', null, null)).toBe(false);
+      expect(await engine.isFactWithdrawn(other, null, 'smoke-p6-g2 claim everywhere', null, null)).toBe(false);
+    } finally {
+      await engine.executeRaw(`DELETE FROM sources WHERE id = ANY($1::text[])`, [[src, other]]);
+    }
+  },
   listAccessMemberRows: async () => {
     // A row list either way; removed members only add to the full list, never to the live one.
     const live = await engine.listAccessMemberRows(false);
@@ -808,6 +840,28 @@ const SMOKES: Record<string, () => Promise<void>> = {
     }
   },
 
+  listActiveFactsForEntity: async () => {
+    // Returns an entity's unexpired, unlapsed facts highest confidence first, capped at the limit; expired and lapsed facts are left out.
+    const src = 'smoke-p6-g5-entity-facts';
+    await engine.executeRaw(`INSERT INTO sources(id, name) VALUES ($1, $1)`, [src]);
+    try {
+      expect(await engine.listActiveFactsForEntity(src, 'smoke-p6-g5/ent', 10)).toEqual([]);
+      const base = { source: 'smoke-p6-g5', entity_slug: 'smoke-p6-g5/ent' };
+      await engine.insertFact({ ...base, fact: 'smoke-p6-g5 low', confidence: 0.2, context: 'ctx-low' }, { source_id: src });
+      await engine.insertFact({ ...base, fact: 'smoke-p6-g5 high', confidence: 0.9 }, { source_id: src });
+      await engine.insertFact({ ...base, fact: 'smoke-p6-g5 mid', confidence: 0.5 }, { source_id: src });
+      await engine.insertFact({ ...base, fact: 'smoke-p6-g5 lapsed', confidence: 1, valid_until: new Date('2020-01-01T00:00:00Z') }, { source_id: src });
+      const gone = await engine.insertFact({ ...base, fact: 'smoke-p6-g5 expired', confidence: 1 }, { source_id: src });
+      await engine.executeRaw(`UPDATE facts SET expired_at = '2020-01-01T00:00:00Z' WHERE id = $1`, [gone.id]);
+      const all = await engine.listActiveFactsForEntity(src, 'smoke-p6-g5/ent', 10);
+      expect(all.map((r) => r.fact)).toEqual(['smoke-p6-g5 high', 'smoke-p6-g5 mid', 'smoke-p6-g5 low']);
+      expect(all[2]!.context).toBe('ctx-low');
+      expect(all[0]!.context).toBeNull();
+      expect((await engine.listActiveFactsForEntity(src, 'smoke-p6-g5/ent', 1)).map((r) => r.fact)).toEqual(['smoke-p6-g5 high']);
+    } finally {
+      await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
+    }
+  },
   listDerivedOriginParks: async () => {
     // Only a park whose page is still a tombstone is listed: an unknown op is empty, and a park for a page that is not there is skipped.
     const op = 'smoke-g00-derived-origin';
@@ -864,6 +918,40 @@ const SMOKES: Record<string, () => Promise<void>> = {
     }
   },
 
+  listHeldGenerationRows: async () => {
+    // Lists the held generation rows of a kind in the given sources in id order, with hold, pin, attempts and the proposal's length (null without one), narrowed by run, owner key, id or a `since` instant; live rows, another kind and an unzoned `since` are refused or left out.
+    const kind = 'smoke-listHeldGenerationRows';
+    const other = 'smoke-listHeldGenerationRows-other';
+    const insert = async (k: string, owner: string, state: string, o: { run: string; at: string; proposal: string | null; reason: string | null; attempts: number }) => Number((await engine.executeRaw<{ id: number }>(
+      `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, run_id, operation_id, hold_id, input_pin, held_reason, proposal, proposal_bytes, attempts, item_set_hash, created_at)
+       VALUES ('default', $1, $2, 1, $3, $4, 'smoke-op', $5, $6, $7, $8::text::jsonb, $9, $10, 'smoke-hash', $11::timestamptz) RETURNING id`,
+      [k, owner, state, o.run, state === 'held' ? `hold-${owner}` : null, state === 'held' ? `pin-${owner}` : null, o.reason, o.proposal, o.proposal === null ? null : o.proposal.length, o.attempts, o.at]))[0]!.id);
+    try {
+      const k1 = await insert(kind, 'k1', 'held', { run: 'ra', at: '2026-01-01T00:00:00Z', proposal: '[{"slug":"a"},{"slug":"b"}]', reason: 'shrunk', attempts: 1 });
+      const k2 = await insert(kind, 'k2', 'held', { run: 'rb', at: '2026-02-01T00:00:00Z', proposal: null, reason: 'no_proof', attempts: 2 });
+      const k3 = await insert(kind, 'k3', 'held', { run: 'ra', at: '2026-03-01T00:00:00Z', proposal: '[{"slug":"c"}]', reason: 'shrunk', attempts: 0 });
+      await insert(kind, 'k4', 'live', { run: 'ra', at: '2026-03-01T00:00:00Z', proposal: null, reason: null, attempts: 0 });
+      const otherId = await insert(other, 'k1', 'held', { run: 'ra', at: '2026-01-01T00:00:00Z', proposal: '[]', reason: 'shrunk', attempts: 0 });
+      const view = (rows: Awaited<ReturnType<typeof engine.listHeldGenerationRows>>) => rows.map((r) => [Number(r.id), r.owner_key]);
+      const all = await engine.listHeldGenerationRows(['default'], kind, {});
+      expect(view(all)).toEqual([[k1, 'k1'], [k2, 'k2'], [k3, 'k3']]);
+      expect(all[0]).toMatchObject({ source_id: 'default', owner_key: 'k1', held_reason: 'shrunk', hold_id: 'hold-k1', input_pin: 'pin-k1' });
+      expect(all.map((r) => [Number(r.attempts), r.items === null ? null : Number(r.items), r.held_reason])).toEqual([[1, 2, 'shrunk'], [2, null, 'no_proof'], [0, 1, 'shrunk']]);
+      expect(all[1]!.proposal_bytes).toBeNull();
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { runId: 'ra' }))).toEqual([[k1, 'k1'], [k3, 'k3']]);
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { ownerKey: 'k2' }))).toEqual([[k2, 'k2']]);
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { id: k3 }))).toEqual([[k3, 'k3']]);
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { since: '2026-01-15T00:00:00Z' }))).toEqual([[k2, 'k2'], [k3, 'k3']]);
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { runId: 'ra', since: '2026-02-15T00:00:00+00:00', ownerKey: 'k3', id: k3 }))).toEqual([[k3, 'k3']]);
+      expect(await engine.listHeldGenerationRows(['default'], kind, { runId: 'rb', ownerKey: 'k1' })).toEqual([]);
+      expect(view(await engine.listHeldGenerationRows(['default'], other, {}))).toEqual([[otherId, 'k1']]);
+      expect(await engine.listHeldGenerationRows([], kind, {})).toEqual([]);
+      expect(await engine.listHeldGenerationRows(['smoke-listHeldGenerationRows-none'], kind, {})).toEqual([]);
+      await expect(engine.listHeldGenerationRows(['default'], kind, { since: '2026-01-01' })).rejects.toThrow(/since must be an ISO 8601 instant with a zone/);
+    } finally {
+      await engine.executeRaw(`DELETE FROM derived_generations WHERE kind LIKE 'smoke-listHeldGenerationRows%'`);
+    }
+  },
   listLiveSlugSourceIds: async () => {
     // The sources holding a live page at the slug; an unknown slug has none.
     expect(await engine.listLiveSlugSourceIds('wiki/vc/fund-a')).toEqual(['default']);
@@ -1062,6 +1150,21 @@ const SMOKES: Record<string, () => Promise<void>> = {
     expect(at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
     expect(Math.abs(Date.parse(at) - Date.now())).toBeLessThan(5 * 60_000);
     expect(Date.parse(await engine.readDatabaseClock())).toBeGreaterThanOrEqual(Date.parse(at));
+  },
+  readFactActivity: async () => {
+    // Whether one fact of a source is active (not expired, not past its valid-until) and the md5 of its text; another source or a missing id gives null.
+    const mk = async (fact: string, extra: Record<string, unknown> = {}) =>
+      Number((await engine.insertFact({ fact, entity_slug: null, visibility: 'world', source: 'cli:smoke-readfactactivity', embedding: null, ...extra } as Parameters<PGLiteEngine['insertFact']>[0], { source_id: 'default' })).id);
+    const live = await mk('smoke activity live');
+    const lapsed = await mk('smoke activity lapsed', { valid_until: new Date('2020-01-01T00:00:00Z') });
+    const gone = await mk('smoke activity expired');
+    await engine.expireFact(gone);
+    const md5 = async (text: string) => (await engine.executeRaw<{ h: string }>(`SELECT md5($1) AS h`, [text]))[0].h;
+    expect(await engine.readFactActivity(live, 'default')).toEqual({ active: true, text_hash: await md5('smoke activity live') });
+    expect(await engine.readFactActivity(lapsed, 'default')).toEqual({ active: false, text_hash: await md5('smoke activity lapsed') });
+    expect(await engine.readFactActivity(gone, 'default')).toEqual({ active: false, text_hash: await md5('smoke activity expired') });
+    expect(await engine.readFactActivity(live, 'smoke-readfactactivity-other')).toBeNull();
+    expect(await engine.readFactActivity(2_000_000_000, 'default')).toBeNull();
   },
   readGitHoldCodeCountRows: async () => {
     // Current-incarnation holds of a listed source counted per code (null code for a record without one).
@@ -1344,6 +1447,33 @@ const SMOKES: Record<string, () => Promise<void>> = {
     expect(await engine.readRequestIndexStates([])).toEqual([]);
   },
 
+  readRetrievalEvent: async () => {
+    // Reads one retrieval event with its pages in rank order and its links in byte order, or null for an unknown id.
+    const src = 'smoke-p6-g3-revt';
+    const eventId = 'smoke-p6-g3-revt-event';
+    await engine.executeRaw(`INSERT INTO sources(id, name) VALUES ($1, $1)`, [src]);
+    try {
+      await engine.putPage('smoke-p6-g3/revt-a', { type: 'note', title: 'A', compiled_truth: 'a' }, { sourceId: src });
+      await engine.putPage('smoke-p6-g3/revt-b', { type: 'note', title: 'B', compiled_truth: 'b' }, { sourceId: src });
+      await engine.executeRaw(`INSERT INTO retrieval_events(id, client_id, op) VALUES ($1, 'smoke-client', 'search')`, [eventId]);
+      await engine.executeRaw(
+        `INSERT INTO retrieval_event_pages(event_id, source_id, slug, content_hash, rank, cited) VALUES
+           ($1, $2, 'smoke-p6-g3/revt-b', NULL, 2, false), ($1, $2, 'smoke-p6-g3/revt-a', 'hash-a', 1, true)`, [eventId, src]);
+      await engine.executeRaw(
+        `INSERT INTO retrieval_event_links(event_id, source_id, edge_key, to_slug) VALUES
+           ($1, $2, 'smoke-p6-g3/revt-b|x', 'smoke-p6-g3/revt-a'), ($1, $2, 'smoke-p6-g3/revt-a|x', 'smoke-p6-g3/revt-b')`, [eventId, src]);
+      const event = await engine.readRetrievalEvent(eventId);
+      expect(event).toMatchObject({ id: eventId, client_id: 'smoke-client', op: 'search' });
+      expect(event!.pages).toEqual([
+        { source_id: src, slug: 'smoke-p6-g3/revt-a', content_hash: 'hash-a', rank: 1, cited: true },
+        { source_id: src, slug: 'smoke-p6-g3/revt-b', content_hash: null, rank: 2, cited: false }]);
+      expect(event!.links.map((l) => l.edge_key)).toEqual(['smoke-p6-g3/revt-a|x', 'smoke-p6-g3/revt-b|x']);
+      expect(await engine.readRetrievalEvent('smoke-p6-g3-revt-no-such-event')).toBeNull();
+    } finally {
+      await engine.executeRaw(`DELETE FROM retrieval_events WHERE id = $1`, [eventId]);
+      await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
+    }
+  },
   readSyncAdmissionEffects: async () => {
     // No pass row and no request for this source: neither effect is live.
     const out = await engine.readSyncAdmissionEffects({

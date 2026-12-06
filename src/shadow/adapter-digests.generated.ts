@@ -15,17 +15,17 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "e29045fdb67799a2f9c755453eebfe01400bf67bf8d12470b5705ba3e29e682b"],
 
-  ["members/facts.ts", "695d8aa7ed62e5e5402a38da535dea5fcb6fb148ff67230c296a9755f0e9eb9a"],
+  ["members/facts.ts", "d880e0e8651b179917301c9c8171ace994253820e5fe1b860b22e53a34c348fb"],
 
   ["members/foundation.ts", "aa753cfab2a84766b7447032c91b5ec6bb6d775360acbecebf35dec90fdf632a"],
 
-  ["members/jobs.ts", "6ed2ec99d8741dbae69feeab170b15f19434a39e9f6e1e1726e701ed039893e9"],
+  ["members/jobs.ts", "0975cc1b9f40286d8321befefc5005c4a931d04d82a779717c92c87f5afef6ed"],
 
   ["members/ledgers.ts", "6eee0fdb63c02c4aa25a040fd496d7118c507da305a9f287d6786d73f5979c32"],
 
   ["members/pages.ts", "e91c87c65abdb084ef0dc883c210b8f1eb0e2d3262d54d70c0fd997e89889d6f"],
 
-  ["members/persistence.ts", "3d8e754f7155e38d3c76c0dc0382e403d0be82e6ed0b92cdf3ed3580dcf0dcbd"],
+  ["members/persistence.ts", "fd53f2a1c20de035599cbeb58c67fbe07c9c8cfeb147f242425f10df3dcd8618"],
 
   ["members/records.ts", "3d5f99bb6cb51873b1b63177122d8ccbfcf6f69647f3215447778a175ac16d86"],
 
@@ -73,7 +73,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/decide-store.ts", "4af8d7669209569787c9fcb1acfa3edaaa67787ec3f807aad5b74514d4365f4f"],
 
-  ["store-members/derived-generations.ts", "87253a172f4b00c106cf4607679b0449045eb75ba6b541461023c6b8bb8ce2a4"],
+  ["store-members/derived-generations.ts", "a847e87a85f78b862eb6437ec7bee617ce99807b4b94991e303063967c686d45"],
 
   ["store-members/doctor-acc.ts", "67ba70f175b4e22924e5d4f5779e1b1f18fe31c6510e5da5fd6605558c283b43"],
 
@@ -99,6 +99,10 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/fact-visibility.ts", "005b2e1b52c487fb48e4ce290f393257cba8f3a4fa4e2ac0881c50c025ffd677"],
 
+  ["store-members/facts-cycle.ts", "77a4dfb1cea6638c7ec607bfb083c88d66b9eb4008d4d799d80ce46ca5cf9586"],
+
+  ["store-members/facts-remember.ts", "ece10d61505ec080fd08727374f85e46042ef5be7bec698ab24a3020f93bd954"],
+
   ["store-members/facts-trust.ts", "e73c6e8563ca53025570edf03341d694bc833d94a921048c047275ba3963db3b"],
 
   ["store-members/facts.ts", "ab19e216f8ef86f0863e20397f1e550b2618b8f0819e1db46b9ea672e74b6b20"],
@@ -123,7 +127,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "7bb4dcbb3d9e1bae43b7f8f8b86a993295152ea18f92e2613c6d3dfef3e5daeb"],
+  ["store-members/index.ts", "f553ef6516adce78ca6ac56666b7af16f8d33785079ff2fedfe5688b77c343ad"],
 
   ["store-members/jobs-health.ts", "cef996824591ff1640b320957632ccba8d3a0ad6d2c0b5fa861359cf3696374a"],
 
@@ -177,7 +181,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/relations.ts", "995bf1262d7d1a0bf7186477a01f6b6f491ba1b1e91cab8eea1bd3cee9bbafa6"],
 
-  ["store-members/retrieval-feedback.ts", "7b0b79fa7170afe096b4a959c8eda2717dcf3b416a7c55398b5395d9207fb82b"],
+  ["store-members/retrieval-feedback.ts", "91da8d274643d035c416d9899fda44ab37be0081352badca5a7a5b748e15bba5"],
 
   ["store-members/salience.ts", "7ed03c4e671b79358cb26f79602d966ada51d11fde1e333a93d4ba2733300e15"],
 
@@ -199,9 +203,9 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/timeline.ts", "85fa4cf26525d45301cd7a04f9bcbda58b5ef22f7dcb96b052d13fa48ebe11a2"],
 
-  ["store-members/transactions.ts", "fab7d6e358a03ce3e2a03de7c1c82c81c00c0732f06e07cd92f67f5e1e58ef87"],
+  ["store-members/transactions.ts", "d1db8adf3fdc749d4053f3ed07a4ff32295c607506b6798e331b3878276acba5"],
 
-  ["store-members/trust-withdrawals.ts", "dd43f8e3b4532b6e94c86f12b01f80641dc7f4e59a87632d171ff41262c1d0a3"],
+  ["store-members/trust-withdrawals.ts", "abc4032ef13bd5f5a44535016e99e0f2e834f03f89d407e947a77f377eb612ca"],
 
   ["store-members/vectors.ts", "b0aaa286aaf4fded3dc22da773c8e3074b11bd5949e57a6451e497b83b1254de"],
 
