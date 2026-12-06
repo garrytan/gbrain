@@ -328,6 +328,56 @@ describe('apply-migrations refuses unsupported --skip-verify (#10997)', () => {
     expect(exitCode).toBe(2);
   });
 
+  test('parseArgs reports a usage error (not unknown flag) for --flag=value on known flags', () => {
+    const capture = (argv: string[]) => {
+      const realExit = process.exit;
+      const realErr = console.error;
+      const realWrite = process.stderr.write.bind(process.stderr);
+      let stderr = '';
+      (process as { exit: (code?: number) => never }).exit = (code?: number) => { throw new Error(`EXIT:${code}`); };
+      console.error = (...parts: unknown[]) => { stderr += parts.join(' ') + '\n'; };
+      (process.stderr as { write: typeof process.stderr.write }).write = ((chunk: string | Uint8Array) => {
+        stderr += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+        return true;
+      }) as typeof process.stderr.write;
+      try {
+        expect(() => parseArgs(argv)).toThrow('EXIT:2');
+      } finally {
+        process.exit = realExit;
+        console.error = realErr;
+        process.stderr.write = realWrite;
+      }
+      return stderr;
+    };
+
+    const valErr = capture(['--mode=always', '--yes']);
+    expect(valErr).not.toContain('unknown flag --mode');
+    expect(valErr).toContain('--mode');
+    expect(valErr).not.toContain('always');
+
+    const boolErr = capture(['--yes=true']);
+    expect(boolErr).not.toContain('unknown flag --yes');
+    expect(boolErr).toContain('--yes');
+  });
+
+  test('parseArgs refuses trailing flags after -- instead of executing them', () => {
+    const realExit = process.exit;
+    const realErr = console.error;
+    const realWrite = process.stderr.write.bind(process.stderr);
+    let parsed: unknown;
+    (process as { exit: (code?: number) => never }).exit = (code?: number) => { throw new Error(`EXIT:${code}`); };
+    console.error = () => {};
+    (process.stderr as { write: typeof process.stderr.write }).write = (() => true) as typeof process.stderr.write;
+    try {
+      expect(() => { parsed = parseArgs(['--', '--force', '--skip-verify']); }).toThrow('EXIT:2');
+    } finally {
+      process.exit = realExit;
+      console.error = realErr;
+      process.stderr.write = realWrite;
+    }
+    expect(parsed).toBeUndefined();
+  });
+
   test('CLI subprocess refuses gbrain apply-migrations --skip-verify --yes --json with exit 2', () => {
     const res = spawnSync(
       process.execPath,

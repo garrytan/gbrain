@@ -348,35 +348,68 @@ impl Store {
     }
 
     /// `listFenceRowGroups` (src/commands/migrations/v0_32_2.ts): per `(source_id, source_markdown_slug)` the rows
-    /// that hold a `row_num`, split into ordinary (`row_nums`) and `cli:` (`cli_row_nums`) row numbers, each group
-    /// `{ source_id, source_markdown_slug, row_nums, cli_row_nums, all_expired }` with both arrays sorted and
+    /// that hold a `row_num`, split into ordinary (`row_nums`) and `cli:` (`cli_rows`, each `{ row_num, fact, visibility }`),
+    /// each group `{ source_id, source_markdown_slug, row_nums, cli_rows, all_expired }` sorted by `row_num` with
     /// `all_expired` computed over ordinary non-`cli:` rows (`true` when none). By `(source, slug)`.
     pub fn list_fence_row_groups(&self) -> Result<Vec<Value>> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct FenceGroupRow {
+            source_id: String,
+            source_markdown_slug: Option<String>,
+            source: String,
+            row_num: Option<i32>,
+            fact: String,
+            visibility: String,
+            expired_at_us: Option<i64>,
+        }
+
         let read = self.read()?;
-        let rows = scan_rows(&*read, &mut |r| r.row_num.is_some())?;
-        type Group = (Vec<i32>, Vec<i32>, bool);
-        let mut groups: BTreeMap<(&str, Option<&str>), Group> = BTreeMap::new();
-        for row in &rows {
-            let group = groups
-                .entry((&row.source_id, row.source_markdown_slug.as_deref()))
-                .or_insert((Vec::new(), Vec::new(), true));
-            if row.source.starts_with("cli:") {
-                group.1.extend(row.row_num);
-            } else {
-                group.0.extend(row.row_num);
-                group.2 &= row.expired_at_us.is_some();
+        type Group = (Vec<i32>, Vec<(i32, String, String)>, bool);
+        let mut groups: BTreeMap<(String, Option<String>), Group> = BTreeMap::new();
+        let mut failure = None;
+        scan_prefix(&*read, &[keys::FACT, ROW], false, &mut |_, v| {
+            match serde_json::from_slice::<FenceGroupRow>(v) {
+                Ok(row) => {
+                    if let Some(row_num) = row.row_num {
+                        let group = groups
+                            .entry((row.source_id, row.source_markdown_slug))
+                            .or_insert_with(|| (Vec::new(), Vec::new(), true));
+                        if row.source.starts_with("cli:") {
+                            group.1.push((row_num, row.fact, row.visibility));
+                        } else {
+                            group.0.push(row_num);
+                            group.2 &= row.expired_at_us.is_some();
+                        }
+                    }
+                }
+                Err(e) => failure = Some(StoreError::from(e)),
             }
+            failure.is_none()
+        })?;
+        if let Some(err) = failure {
+            return Err(err);
         }
         Ok(groups
             .into_iter()
-            .map(|((source_id, slug), (mut nums, mut cli_nums, expired))| {
+            .map(|((source_id, slug), (mut nums, mut cli_rows, expired))| {
                 nums.sort_unstable();
-                cli_nums.sort_unstable();
+                cli_rows.sort_by_key(|(row_num, _, _)| *row_num);
+                let cli_json: Vec<Value> = cli_rows
+                    .into_iter()
+                    .map(|(row_num, fact, visibility)| {
+                        json!({
+                            "row_num": row_num,
+                            "fact": fact,
+                            "visibility": visibility,
+                        })
+                    })
+                    .collect();
                 json!({
                     "source_id": source_id,
                     "source_markdown_slug": slug,
                     "row_nums": nums,
-                    "cli_row_nums": cli_nums,
+                    "cli_rows": cli_json,
                     "all_expired": expired,
                 })
             })

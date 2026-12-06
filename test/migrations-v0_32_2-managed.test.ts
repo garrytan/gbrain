@@ -33,7 +33,7 @@ import { __testing } from '../src/commands/migrations/v0_32_2.ts';
 import type { OrchestratorOpts } from '../src/commands/migrations/types.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, type ParsedFact } from '../src/core/facts-fence.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { maintenancePreflight, submitFactFenceAdoption } from '../src/core/persistence/prepared-maintenance.ts';
@@ -291,6 +291,43 @@ for (const backend of testBackends()) {
       await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
         VALUES ('default', $1, 'Founded Acme example', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, $1),
                ('default', $1, 'Prefers written updates', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 2, $1)`, [slug]);
+    } });
+  }, 120_000);
+
+  test(`${backend}: verify rejects cli: miner collision on claim/visibility and unbalanced cli:-only fence (#10995)`, async () => {
+    const slug = 'people/cli-collision-example';
+    const makeRow = (rowNum: number, claim: string, visibility: 'private' | 'world', source: string): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility,
+      notability: 'medium', validFrom: '2026-01-01', source, active: true,
+    });
+    const body = replaceOrInsertFactsFence('# Collision Example\n', renderFactsTable([
+      makeRow(1, 'Founded Acme example', 'private', 'manual'),
+      makeRow(2, 'Lives in Berlin', 'world', 'cli:extract-conversation-facts'),
+    ]));
+    await managedBrain(async ({ engine }) => {
+      const drift = await __testing.phaseCVerify(engine, OPTS);
+      expect(drift.status).toBe('failed');
+      expect(drift.detail).toContain('not indexed: 2');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await engine.putPage(slug, { type: 'person', title: 'Collision Example', compiled_truth: body, frontmatter: {} });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', $1, 'Founded Acme example', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, $1),
+               ('default', $1, 'Unrelated chat fact', 'fact', 'world', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 2, $1)`, [slug]);
+    } });
+
+    const brokenSlug = 'people/cli-unbalanced-example';
+    await managedBrain(async ({ engine }) => {
+      const broken = await __testing.phaseCVerify(engine, OPTS);
+      expect(broken.status).toBe('failed');
+      expect(broken.detail).toContain(brokenSlug);
+      expect(broken.detail).toContain('FACTS_FENCE_UNBALANCED');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await createSegmentedPage(engine, {
+        slug: brokenSlug,
+        truth: `# Broken Fence\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim |\n`,
+      });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', $1, 'Prefers tea', 'fact', 'private', 'medium', now(), 'cli:extract-conversation-facts', 1.0, 1, $1)`, [brokenSlug]);
     } });
   }, 120_000);
 

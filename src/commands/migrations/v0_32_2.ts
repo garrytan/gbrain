@@ -267,20 +267,27 @@ async function phaseCVerify(
     for (const s of sources) localPathById.set(s.id, s.local_path);
 
     // Split ordinary and cli: rows per page so cli:-origin rows present in a
-    // page's ## Facts fence compare like-for-like (#10995) while fence-less
-    // conversation-miner rows stay excluded and all_expired (#6685) keeps
-    // tracking only ordinary fence-owned rows.
+    // page's ## Facts fence compare like-for-like by (row_num, fact, visibility)
+    // (#10995) while unrelated conversation-miner rows stay excluded and
+    // all_expired (#6685) keeps tracking only ordinary fence-owned rows.
+    type CliRow = { row_num: number; fact: string; visibility: string };
     const groups = await engine.executeRaw<{
       source_id: string;
       source_markdown_slug: string;
       row_nums: number[];
-      cli_row_nums: number[];
+      cli_rows: CliRow[] | string;
       all_expired: boolean;
     }>(
       `SELECT source_id,
               source_markdown_slug,
               COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:%'), ARRAY[]::integer[]) AS row_nums,
-              COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') LIKE 'cli:%'), ARRAY[]::integer[]) AS cli_row_nums,
+              COALESCE(
+                json_agg(
+                  json_build_object('row_num', row_num, 'fact', fact, 'visibility', visibility)
+                  ORDER BY row_num
+                ) FILTER (WHERE COALESCE(source, '') LIKE 'cli:%'),
+                '[]'::json
+              ) AS cli_rows,
               COALESCE(bool_and(expired_at IS NOT NULL) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:%'), true) AS all_expired
          FROM facts
         WHERE row_num IS NOT NULL
@@ -302,7 +309,9 @@ async function phaseCVerify(
 
     for (const g of groups) {
       const ordinaryRows = (g.row_nums ?? []).map(Number);
-      const cliRows = (g.cli_row_nums ?? []).map(Number);
+      const cliRows: CliRow[] = typeof g.cli_rows === 'string'
+        ? JSON.parse(g.cli_rows) as CliRow[]
+        : (g.cli_rows ?? []);
       const hasOrdinary = ordinaryRows.length > 0;
       let parsed: FactsFenceParseResult;
       const target = managed ? null : await resolvePageWriteTarget(engine, g.source_markdown_slug, g.source_id);
@@ -338,11 +347,19 @@ async function phaseCVerify(
         const body = readFileSync(target.filePath, 'utf-8');
         parsed = parseFactsFenceFor(body, { slug: g.source_markdown_slug });
       }
-      if (!hasOrdinary && parsed.facts.length === 0) continue;
+      if (!hasOrdinary && parsed.facts.length === 0) {
+        if (parsed.warnings.length === 0) continue;
+        mismatches.push(`${g.source_markdown_slug} (${parsed.warnings[0]})`);
+        pagesChecked += 1;
+        continue;
+      }
       const fenced = new Set(parsed.facts.map(f => f.rowNum));
+      const fencedIdentities = new Set(parsed.facts.map(f => `${f.rowNum}\0${f.claim}\0${f.visibility}`));
       const indexed = new Set([
         ...ordinaryRows,
-        ...cliRows.filter(n => fenced.has(n)),
+        ...cliRows
+          .filter(r => fencedIdentities.has(`${Number(r.row_num)}\0${r.fact}\0${r.visibility}`))
+          .map(r => Number(r.row_num)),
       ]);
       // #5814: a duplicate active row may be absent from the index.
       // extract_facts indexes it once (#1781) while the managed publication

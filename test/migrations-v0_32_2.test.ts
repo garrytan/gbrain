@@ -19,7 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { v0_32_2, __setTestEngineOverride, __testing } from '../src/commands/migrations/v0_32_2.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
-import { parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow, type ParsedFact } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN, parseFactsFence, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow, type ParsedFact } from '../src/core/facts-fence.ts';
 
 let engine: PGLiteEngine;
 let brainDir: string;
@@ -627,14 +627,14 @@ describe('phaseCVerify', () => {
   // cli:-only fenced pages.
   async function seedIndexedFact(
     slug: string,
-    opts: { rowNum: number; claim: string; source: string; expired?: boolean },
+    opts: { rowNum: number; claim: string; source: string; visibility?: 'private' | 'world'; expired?: boolean },
   ): Promise<void> {
     await engine.executeRaw(
       `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability,
                           valid_from, source, confidence, row_num, source_markdown_slug, expired_at)
-       VALUES ('default', $1, $2, 'fact', 'private', 'medium', now(), $3, 1.0, $4, $1,
+       VALUES ('default', $1, $2, 'fact', $6, 'medium', now(), $3, 1.0, $4, $1,
                CASE WHEN $5::boolean THEN now() ELSE NULL END)`,
-      [slug, opts.claim, opts.source, opts.rowNum, opts.expired ?? false],
+      [slug, opts.claim, opts.source, opts.rowNum, opts.expired ?? false, opts.visibility ?? 'private'],
     );
   }
 
@@ -720,6 +720,36 @@ describe('phaseCVerify', () => {
 
     expect(await __testing.phaseCVerify(engine, OPTS))
       .toMatchObject({ status: 'complete', detail: 'pages_checked=0' });
+  });
+
+  test('unrelated cli: miner row sharing a fenced row_num with a different claim or visibility reports drift (#10995)', async () => {
+    const fenced: ParsedFact = { ...fenceRow(2, 'Founded Acme example'), source: 'cli:extract-conversation-facts', visibility: 'world' };
+    await writeFencedPage([fenceRow(1, 'Lives in Paris'), fenced]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Lives in Paris', source: 'manual' });
+    await seedIndexedFact(SLUG, { rowNum: 2, claim: 'Unrelated miner chatter', source: 'cli:extract-conversation-facts', visibility: 'world' });
+
+    const diffClaim = await __testing.phaseCVerify(engine, OPTS);
+    expect(diffClaim.status).toBe('failed');
+    expect(diffClaim.detail).toBe(`1 pages drifted: ${SLUG} (fence=2, db=1; not indexed: 2)`);
+
+    await engine.executeRaw('DELETE FROM facts WHERE row_num = 2');
+    await seedIndexedFact(SLUG, { rowNum: 2, claim: 'Founded Acme example', source: 'cli:extract-conversation-facts', visibility: 'private' });
+
+    const diffVisibility = await __testing.phaseCVerify(engine, OPTS);
+    expect(diffVisibility.status).toBe('failed');
+    expect(diffVisibility.detail).toBe(`1 pages drifted: ${SLUG} (fence=2, db=1; not indexed: 2)`);
+  });
+
+  test('cli:-only page with an unbalanced facts fence reports drift instead of skipping (#10995)', async () => {
+    const filePath = join(brainDir, `${SLUG}.md`);
+    mkdirSync(join(brainDir, 'people'), { recursive: true });
+    writeFileSync(filePath, `---\ntype: person\ntitle: Dana Example\n---\n\n# Dana Example\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim |\n`, 'utf-8');
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Prefers tea', source: 'cli:extract-conversation-facts' });
+
+    const damaged = await __testing.phaseCVerify(engine, OPTS);
+    expect(damaged.status).toBe('failed');
+    expect(damaged.detail).toContain(SLUG);
+    expect(damaged.detail).toContain('FACTS_FENCE_UNBALANCED');
   });
 });
 

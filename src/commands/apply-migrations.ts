@@ -107,35 +107,63 @@ const APPLY_MIGRATIONS_BOOLEAN_FLAGS = new Set([
 
 function parseArgs(args: string[]): ApplyMigrationsArgs {
   const knownFlags = [...APPLY_MIGRATIONS_BOOLEAN_FLAGS, ...APPLY_MIGRATIONS_VALUE_FLAGS].filter(f => f.startsWith('--'));
+  const seen = new Set<string>();
+  const values = new Map<string, string | undefined>();
+  const accepted: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (arg === '--') break;
-    if (APPLY_MIGRATIONS_VALUE_FLAGS.has(arg)) { i += 1; continue; }
-    if (APPLY_MIGRATIONS_BOOLEAN_FLAGS.has(arg)) continue;
+    if (arg === '--') {
+      if (i + 1 < args.length) {
+        exitCliError(usageError(
+          `'gbrain ${COMMAND}' does not accept positional arguments after '--'.`,
+          'Pass flags directly, e.g.: gbrain apply-migrations --yes',
+        ), COMMAND);
+      }
+      break;
+    }
+    if (APPLY_MIGRATIONS_VALUE_FLAGS.has(arg)) {
+      const next = i + 1 < args.length ? args[i + 1] : undefined;
+      seen.add(arg);
+      if (arg === '--accept-reviewed-inventory') {
+        const match = /^([^=\s]+)=([a-f0-9]{64})$/.exec(next ?? '');
+        if (!match) exitCliError(usageError('--accept-reviewed-inventory takes <source-id>=<64-hex inventory digest>, copied from the migration\'s conflict message.',
+          'Example: gbrain apply-migrations --migration 0.53.0 --accept-reviewed-inventory default=<digest> --yes'), COMMAND);
+        accepted[match![1]] = match![2];
+      } else if (!values.has(arg)) {
+        values.set(arg, next);
+      }
+      i += 1;
+      continue;
+    }
+    if (APPLY_MIGRATIONS_BOOLEAN_FLAGS.has(arg)) {
+      seen.add(arg);
+      continue;
+    }
     if (arg.startsWith('-')) {
       const bare = arg.split('=', 1)[0]!;
+      if (arg.includes('=') && APPLY_MIGRATIONS_VALUE_FLAGS.has(bare)) {
+        exitCliError(usageError(
+          `${bare} takes a separate value: ${bare} <value>`,
+          `Example: gbrain ${COMMAND} ${bare} <value>`,
+        ), COMMAND);
+      }
+      if (arg.includes('=') && APPLY_MIGRATIONS_BOOLEAN_FLAGS.has(bare)) {
+        exitCliError(usageError(
+          `${bare} is a switch and does not take a value.`,
+          `Write ${bare} on its own, or leave it out.`,
+        ), COMMAND);
+      }
       exitCliError(unknownFlagError(COMMAND, bare, `unknown flag ${bare} for 'gbrain ${COMMAND}'`, knownFlags), COMMAND);
     }
   }
-  const has = (flag: string) => args.includes(flag);
-  const val = (flag: string): string | undefined => {
-    const i = args.indexOf(flag);
-    return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
-  };
+  const has = (flag: string) => seen.has(flag);
+  const val = (flag: string): string | undefined => values.get(flag);
   const mode = val('--mode') as ApplyMigrationsArgs['mode'];
   const exporting = has('--export-db-only');
   if (exporting && !val('--content-root') || has('--backup-confirmed') && has('--acknowledge-no-backup')) {
     exitCliError(usageError('DB-only export requires --content-root and exactly one explicit backup choice for a non-dry run.',
       'Example: gbrain apply-migrations --migration <version> --export-db-only --content-root <path> --backup-confirmed --dry-run --json'), COMMAND);
   }
-  const accepted: Record<string, string> = {};
-  args.forEach((arg, i) => {
-    if (arg !== '--accept-reviewed-inventory') return;
-    const match = /^([^=\s]+)=([a-f0-9]{64})$/.exec(args[i + 1] ?? '');
-    if (!match) exitCliError(usageError('--accept-reviewed-inventory takes <source-id>=<64-hex inventory digest>, copied from the migration\'s conflict message.',
-      'Example: gbrain apply-migrations --migration 0.53.0 --accept-reviewed-inventory default=<digest> --yes'), COMMAND);
-    accepted[match![1]] = match![2];
-  });
   const budget = val('--statement-timeout');
   if (has('--statement-timeout') && !/^\d+$/.test(budget ?? '')) {
     exitCliError(usageError('--statement-timeout takes whole minutes (0 removes the limit) for this run\'s schema migrations.',
