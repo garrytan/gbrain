@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 // latemember: the static "late store member" check of the parts cutter (no cut is made: plan + merged head G only).
 //
-//   bun latemember.ts --plan <cut-plan.json> [--repo <git repo>] [--cut <id> ...] [--tsv <file>] [--members <json>] [--allow <tsv>] [--include-tests] [--quiet]
+//   bun latemember.ts --plan <cut-plan.json> [--repo <git repo>] [--cut <id> ...] [--tsv <file>] [--members <json>] [--allow <tsv>] [--include-tests] [--baseline <tsv>] [--write-baseline <tsv>] [--quiet]
 //
-// Exit 0: clean. Exit 4: findings (printed one per line as file:line message, and as TSV with --tsv). Exit 2: usage or setup error.
+// Exit 0: clean. Exit 4: findings (with --baseline, or LATEMEMBER_BASELINE=<tsv>: findings that are NOT in the baseline; known ones are counted, not failed) (printed one per line as file:line message, and as TSV with --tsv). Exit 2: usage or setup error.
 // Rule, allowlist and false-positive notes: LATEMEMBER.md next to this file.
 //
 // Two rules, both about the Rust arm, where a BrainEngine member the store does not serve refuses (rust-engine.ts `refuse`)
@@ -14,6 +14,12 @@
 //     later cut: until then the cut carries master's version of the function or value, or none (forwardWholeOperation at 8.6).
 //  D. late-route: a placed file names a BrainEngine member whose entry in a route table of owner-ipc/routes.ts (LOCAL, REFUSE,
 //     OWNER_IPC_REMOTE_READS) is placed in a later cut: until then the owner socket routes the call differently.
+//  F. late-parity-method (round p16 R6): a Rust-arm parity case (test/engine-parity/**, `methods: [...]`, no `requires`) that runs at cut X lists a
+//     member served from a later cut: the case stops on that member until then. A case unit that is master text runs from the cut that lands the
+//     harness (rust-tally.ts), a unit placed by a hub row from its own cut. The parity tests are scanned by default (they are the Rust arm's witness).
+//  G. late-text: a placed file imports a module that the plan places whole in a later cut, master has an older text of that module, and the merged
+//     text of the imported name reaches store members the older text does not: until then the importer runs master's text, which reaches the same data by
+//     `executeRaw` (the Rust arm refuses it). Rule C sees only hub units; this is its whole-file form (sync-anchor.ts, round p16 R6).
 //  B. capability-withheld: a capability C has every one of its own members served by cut a, but needs capability D
 //     (CAPABILITY_REQUIRES) and D has a member served only from cut b > a: C is not reported from a until b.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -21,7 +27,7 @@ import { dirname, join } from 'node:path';
 
 type Plan = { master: string; merged: string; prs: string[]; files: Record<string, string>; hubs: Record<string, Record<string, string>>; masterOnly: string[]; mergeOf?: [string, string] };
 type Members = { store: Record<string, { files: string[]; cls: string | null }>; classes: Record<string, string>; requires: Record<string, string[]>; held: string[] };
-export type Finding = { rule: 'A' | 'B' | 'C' | 'D' | 'E'; file: string; line: number; cut: string; member: string; unit: string; memberCut: string; memberFile: string; note: string; until: string };
+export type Finding = { rule: 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G'; file: string; line: number; cut: string; member: string; unit: string; memberCut: string; memberFile: string; note: string; until: string };
 
 const STORE_DIR = 'src/core/rust-engine/store-members/';
 const INDEX = STORE_DIR + 'index.ts';
@@ -161,7 +167,7 @@ export function referencesIn(ts: typeof import('typescript'), root: import('type
 export async function check(opts: { repo: string; plan: Plan; members: Members; cuts?: string[]; includeTests?: boolean; allow?: Set<string> }): Promise<Finding[]> {
   const { repo, plan, members } = opts;
   process.env.CUT_TYPESCRIPT ??= join(repo, 'node_modules/typescript/lib/typescript.js');
-  const { ts, unitsOf, collapseSet } = await import('./units.ts');
+  const { ts, unitsOf, collapseSet } = await import(existsSync(join(dirname(new URL(import.meta.url).pathname), 'units.ts')) ? './units.ts' : '../units.ts') as typeof import('../units.ts');
   const git = (a: string[], input?: string) => { const r = Bun.spawnSync(['git', '-C', repo, ...a], { stdin: input ? Buffer.from(input) : undefined, stdout: 'pipe', stderr: 'pipe', maxBuffer: 1 << 30 }); if (r.exitCode !== 0) throw new Error(`git ${a.join(' ')}: ${r.stderr.toString()}`); return r.stdout as Buffer; };
   const readAll = (sha: string, paths: string[]) => {
     const buf = git(['cat-file', '--batch'], paths.map(p => `${sha}:${p}`).join('\n') + '\n'); const res = new Map<string, string | null>(); let at = 0;
@@ -221,8 +227,78 @@ export async function check(opts: { repo: string; plan: Plan; members: Members; 
         note: `${r.kind}${unitKey ? ` in unit ${unitKey}` : ''}; route table ${rc.table}: ${ROUTE_TABLES[rc.table]}` });
     }
   };
-  const lateRegistry = (file: string, root: import('typescript').Node, sf: import('typescript').SourceFile, cutIdx: number, unitKey: string) => {
+  // Rule G: a whole-file module placed later than its importer, with an older text in master that lacks the store members the merged text reaches.
+  // per exported name of a module: the store members its body reaches, through the same-file functions it calls (transitively)
+  const reachOf = (file: string, text: string): Map<string, Set<string>> => {
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const decl = new Map<string, import('typescript').Node>();
+    for (const st of sf.statements) {
+      if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name) decl.set(st.name.text, st);
+      else if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) decl.set(d.name.text, d);
+    }
+    const direct = new Map<string, Set<string>>(), calls = new Map<string, Set<string>>();
+    for (const [n, node] of decl) {
+      direct.set(n, new Set(referencesIn(ts, node, sf, names, () => null).filter(r => !r.cap && r.kind === 'access').map(r => r.name)));
+      const c = new Set<string>(); const v = (x: import('typescript').Node) => { if (ts.isIdentifier(x) && decl.has(x.text) && x.text !== n) c.add(x.text); ts.forEachChild(x, v); }; v(node); calls.set(n, c);
+    }
+    const out = new Map<string, Set<string>>();
+    for (const n of decl.keys()) {
+      const acc = new Set<string>(); const seen = new Set<string>(); const st = [n];
+      while (st.length) { const x = st.pop()!; if (seen.has(x)) continue; seen.add(x); for (const m of direct.get(x) ?? []) acc.add(m); for (const y of calls.get(x) ?? []) st.push(y); }
+      out.set(n, acc);
+    }
+    return out;
+  };
+  const wholeMemo = new Map<string, { g: Map<string, Set<string>>; m: Map<string, Set<string>> } | null>();
+  /** the store members the merged text of `mod` reaches under `name` and master's text does not (empty when master has no such text) */
+  const newMembersOf = (mod: string, name: string): string[] => {
+    if (!wholeMemo.has(mod)) {
+      const gt = readAll(plan.merged, [mod]).get(mod); const mt = readAll(plan.master, [mod]).get(mod);
+      wholeMemo.set(mod, gt && mt && gt !== mt ? { g: reachOf(mod, gt), m: reachOf(mod, mt) } : null);
+    }
+    const r = wholeMemo.get(mod); if (!r) return [];
+    const g = r.g.get(name); if (!g) return []; const m = r.m.get(name) ?? new Set<string>();
+    return [...g].filter(x => !m.has(x)).sort();
+  };
+  const lateText = (file: string, root: import('typescript').Node, sf: import('typescript').SourceFile, cutIdx: number, unitKey: string) => {
+    for (const u of importedUses(ts, root, sf)) {
+      const mod = modOf(file, u.spec); const mc = plan.files[mod]; if (mc === undefined || mod === file) continue;
+      const at = plan.prs.indexOf(mc); if (at <= cutIdx) continue;
+      if (opts.allow?.has(`${file}\t${mod}`) || opts.allow?.has(`${file}\t*`)) continue;
+      // a member of a capability that depends on others (members.requires: persistence_journal, managed_persistence) is refused on the Rust arm until that
+      // capability is reported as a whole (8.7), whichever text runs: not a text lateness
+      const nm = newMembersOf(mod, u.imported).filter(x => { const cls = members.classes[x]; return !cls || !(cls in members.requires) || capsAt[cutIdx].has(cls); }); if (!nm.length) continue;
+      findings.push({ rule: 'G', file, line: u.line, cut: plan.prs[cutIdx], member: nm[0], unit: '(whole file)', memberCut: plan.prs[at], memberFile: mod, until: plan.prs[at],
+        note: `imports ${u.imported} from ${u.spec}${unitKey ? ` in unit ${unitKey}` : ''}; until ${plan.prs[at]} the cut carries master's text of ${mod}, where ${u.imported} does not reach the store member${nm.length > 1 ? 's' : ''} ${nm.slice(0, 4).join(', ')}${nm.length > 4 ? ', ...' : ''} the merged text reaches (master's text uses executeRaw, which the Rust arm refuses)` });
+    }
+  };
+  // Rule E reads the registry at the cut of its first consumer too: the registry's rows only refuse a path some placed code asks them about
+  // (`requirePurgePathServed`, `requireFactPurgeServed`, `*Stops`), so a listed member that lands by that consumer's cut is not late.
+  let consumerCut: Map<string, number> | null = null;
+  const consumersOf = (registry: string): number => {
+    if (!consumerCut) {
+      consumerCut = new Map();
+      const exportsOfReg = new Map<string, RegExp>();
+      for (const r of paths.filter(p => REGISTRY_FILES.test(p))) {
+        const t = G.get(r) ?? ''; const ns = [...t.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+(\w*(?:Served|Stops))\b/gm)].map(m => m[1]);
+        if (ns.length) exportsOfReg.set(r, new RegExp(`\\b(${ns.join('|')})\\s*\\(`));
+      }
+      const note = (r: string, c: number) => consumerCut!.set(r, Math.min(consumerCut!.get(r) ?? Infinity, c));
+      for (const p of paths) {
+        if (REGISTRY_FILES.test(p) || /^test\//.test(p)) continue; const t = G.get(p); if (!t) continue;
+        const hits = [...exportsOfReg].filter(([, re]) => re.test(t)); if (!hits.length) continue;
+        if (plan.files[p] !== undefined) for (const [r] of hits) note(r, plan.prs.indexOf(plan.files[p]));
+        else if (plan.hubs[p]) {
+          const tree = unitsOf(p, t, collapseSet(p, t, M.get(p) ?? ''));
+          for (const [key, pr] of Object.entries(plan.hubs[p])) { const u = tree.units.get(key); if (!u) continue; const ut = t.slice(u.node.getStart(tree.sf), u.node.getEnd()); for (const [r, re] of hits) if (re.test(ut)) note(r, plan.prs.indexOf(pr)); }
+        }
+      }
+    }
+    return consumerCut.get(registry) ?? -1;
+  };
+  const lateRegistry = (file: string, root: import('typescript').Node, sf: import('typescript').SourceFile, cutIdx0: number, unitKey: string) => {
     if (!REGISTRY_FILES.test(file)) return;
+    const cutIdx = Math.max(cutIdx0, consumersOf(file));
     const seen = new Set<string>();
     const visit = (n: import('typescript').Node) => {
       if (ts.isStringLiteralLike(n) && names.has(n.text) && !seen.has(n.text) && !ts.isImportDeclaration(n.parent)) {
@@ -290,7 +366,7 @@ export async function check(opts: { repo: string; plan: Plan; members: Members; 
     if (plan.files[p] !== undefined) {
       const c = plan.prs.indexOf(plan.files[p]);
       const sf = ts.createSourceFile(p, text, ts.ScriptTarget.Latest, true, p.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-      lateUnits(p, sf, sf, c, ''); lateRoutes(p, sf, sf, c, ''); lateRegistry(p, sf, sf, c, '');
+      lateUnits(p, sf, sf, c, ''); lateText(p, sf, sf, c, ''); lateRoutes(p, sf, sf, c, ''); lateRegistry(p, sf, sf, c, '');
       const seen = new Set<string>();
       for (const r of referencesIn(ts, sf, sf, names, exp)) { if (r.cap) { addCap(p, r.line, c, r.cap, r.name); continue; } if (seen.has(r.name) || ((members.store[r.name].defs ?? members.store[r.name].files).includes(p))) continue; seen.add(r.name); add('A', p, r.line, c, r.name, r.kind); }
     } else if (plan.hubs[p]) {
@@ -300,7 +376,7 @@ export async function check(opts: { repo: string; plan: Plan; members: Members; 
         const u = tree.units.get(key); if (!u) continue;
         const c = plan.prs.indexOf(pr);
         if (p === INDEX) continue; // the table of members is the placement itself
-        lateUnits(p, u.node, tree.sf, c, key); if (p !== ROUTES_FILE) lateRoutes(p, u.node, tree.sf, c, key); lateRegistry(p, u.node, tree.sf, c, key);
+        lateUnits(p, u.node, tree.sf, c, key); lateText(p, u.node, tree.sf, c, key); if (p !== ROUTES_FILE) lateRoutes(p, u.node, tree.sf, c, key); lateRegistry(p, u.node, tree.sf, c, key);
         for (const r of referencesIn(ts, u.node, tree.sf, names, exp)) {
           if (r.cap) { addCap(p, r.line, c, r.cap, `${r.name} in unit ${key}`); continue; }
           if ((members.store[r.name].defs ?? members.store[r.name].files).includes(p) && unitNameOf(key) === r.name) continue; // a member naming itself
@@ -308,6 +384,48 @@ export async function check(opts: { repo: string; plan: Plan; members: Members; 
           add('A', p, r.line, c, r.name, `${r.kind} in unit ${key}`);
         }
       }
+    }
+  }
+  // Rule F: the parity cases (test/engine-parity/*.test.ts) name the members they cover (`methods: [...]`); on the Rust arm each must be served.
+  // A case with `requires` is skipped there when the capability is missing, so it is not read. Scanned whatever --include-tests says.
+  {
+    const PARITY = /^test\/engine-parity\/[^/]+\.test\.ts$/;
+    const listed = git(['ls-tree', '-r', '--name-only', plan.merged, 'test/engine-parity/']).toString().split('\n').filter(f => PARITY.test(f) && !plan.masterOnly.includes(f));
+    const harnessAt = (() => { // the cut that lands the Rust arm's tally (rust-tally.ts, the first cut where the arm runs against pins)
+      const f = 'test/engine-parity/rust-tally.ts'; if (plan.files[f] !== undefined) return plan.prs.indexOf(plan.files[f]);
+      const h = plan.hubs[f]; return h ? Math.min(...Object.values(h).map(pr => plan.prs.indexOf(pr))) : 0;
+    })();
+    const texts = readAll(plan.merged, listed);
+    for (const p of listed) {
+      const text = texts.get(p); if (!text || !/methods\s*:/.test(text)) continue;
+      const sf = ts.createSourceFile(p, text, ts.ScriptTarget.Latest, true);
+      const whole = plan.files[p]; const hub = plan.hubs[p];
+      let ranges: { start: number; end: number; cut: number; key: string }[] = [];
+      if (whole === undefined && hub) {
+        const tree = unitsOf(p, text, collapseSet(p, text, M.get(p) ?? readAll(plan.master, [p]).get(p) ?? ''));
+        for (const [key, pr] of Object.entries(hub)) { const u = tree.units.get(key); if (u) ranges.push({ start: u.node.getStart(tree.sf), end: u.node.getEnd(), cut: plan.prs.indexOf(pr), key }); }
+      }
+      const seen = new Set<string>();
+      const visit = (n: import('typescript').Node) => {
+        if (ts.isObjectLiteralExpression(n)) {
+          const prop = (k: string) => n.properties.find(x => ts.isPropertyAssignment(x) && (ts.isIdentifier(x.name) || ts.isStringLiteral(x.name)) && x.name.text === k) as import('typescript').PropertyAssignment | undefined;
+          const ms = prop('methods');
+          if (ms && ts.isArrayLiteralExpression(ms.initializer) && !prop('requires')) {
+            const pos = n.getStart(sf);
+            const inner = ranges.filter(r => r.start <= pos && pos < r.end).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
+            const c = Math.max(whole !== undefined ? plan.prs.indexOf(whole) : inner ? inner.cut : -1, harnessAt);
+            for (const el of ms.initializer.elements) if (ts.isStringLiteralLike(el) && names.has(el.text)) {
+              const k = `${inner?.key ?? ''}\0${pos}\0${el.text}`; if (seen.has(k)) continue; seen.add(k);
+              const at = place.servedAt(el.text);
+              if (!at || at.at <= c || opts.allow?.has(`${p}\t${el.text}`) || opts.allow?.has(`${p}\t*`)) continue;
+              findings.push({ rule: 'F', file: p, line: sf.getLineAndCharacterOfPosition(el.getStart(sf)).line + 1, cut: plan.prs[c], member: el.text, unit: at.unit, memberCut: plan.prs[at.at] ?? '(never)', memberFile: at.file, until: plan.prs[at.at],
+                note: `a parity case${inner ? ` (unit ${inner.key})` : ''} lists ${el.text} in \`methods\`; on the Rust arm it stops on that member until ${plan.prs[at.at]}` });
+            }
+          }
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
     }
   }
   // a cut X is hit by a finding when the file is placed at or before X and the member (or the capability) is served only after X
@@ -318,6 +436,8 @@ export async function check(opts: { repo: string; plan: Plan; members: Members; 
 export function format(f: Finding): string {
   if (f.rule === 'C') return `${f.file}:${f.line}: late unit ${f.member}: placed at ${f.cut} but ${f.member} (${f.unit} in ${f.memberFile}) is placed at ${f.memberCut}; ${f.note}`;
   if (f.rule === 'E') return `${f.file}:${f.line}: late registry member ${f.member}: placed at ${f.cut} but ${f.member} (${f.unit} in ${f.memberFile}) lands in ${f.memberCut}; ${f.note}`;
+  if (f.rule === 'F') return `${f.file}:${f.line}: late parity method ${f.member}: the case runs from ${f.cut} but ${f.member} (${f.unit} in ${f.memberFile}) lands in ${f.memberCut}; ${f.note}`;
+  if (f.rule === 'G') return `${f.file}:${f.line}: late text ${f.memberFile}: placed at ${f.cut} but the merged text of ${f.memberFile} lands in ${f.memberCut}; ${f.note}`;
   if (f.rule === 'D') return `${f.file}:${f.line}: late route ${f.member}: placed at ${f.cut} but the route entry of ${f.member} (${f.unit}) is placed at ${f.memberCut}; ${f.note}`;
   return f.rule === 'A'
     ? `${f.file}:${f.line}: late member ${f.member}: placed at ${f.cut} but ${f.member} (${f.unit} in ${f.memberFile}) lands in ${f.memberCut}; on the Rust arm the store lacks it until ${f.memberCut} [${f.note}]`
@@ -340,14 +460,19 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const opt = (k: string) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
   const optAll = (k: string) => args.flatMap((a, i) => (a === k ? [args[i + 1]] : []));
-  const planPath = opt('--plan'); if (!planPath) { console.error('usage: latemember.ts --plan <cut-plan.json> [--repo <path>] [--cut <id>]... [--tsv <file>] [--members <json>] [--allow <tsv>] [--include-tests] [--quiet]'); process.exit(2); }
+  const planPath = opt('--plan'); if (!planPath) { console.error('usage: latemember.ts --plan <cut-plan.json> [--repo <path>] [--cut <id>]... [--tsv <file>] [--members <json>] [--allow <tsv>] [--include-tests] [--baseline <tsv>] [--write-baseline <tsv>] [--quiet]'); process.exit(2); }
   const plan: Plan = JSON.parse(readFileSync(planPath, 'utf8'));
   const mp = opt('--members') ?? defaultMembersPath(plan);
   if (!existsSync(mp)) { console.error(`late-member check: no member map ${mp} for merged tree ${plan.merged}; make one with dump-members.ts (see LATEMEMBER.md)`); process.exit(2); }
   const cuts = optAll('--cut'); for (const c of cuts) if (!plan.prs.includes(c)) { console.error(`unknown PR id ${c}`); process.exit(2); }
   const found = await check({ repo: opt('--repo') ?? process.cwd(), plan, members: loadMembers(mp), cuts: cuts.length ? cuts : undefined, includeTests: args.includes('--include-tests'), allow: loadAllow(opt('--allow') ?? join(dirname(new URL(import.meta.url).pathname), 'late-member-allow.tsv')) });
   const tsv = opt('--tsv'); if (tsv) writeFileSync(tsv, [TSV_HEADER, ...found.map(tsvRow)].join('\n') + '\n');
-  if (!args.includes('--quiet')) for (const f of found) console.error(format(f));
-  console.log(`late-member check: ${found.length} finding(s) over ${cuts.length ? cuts.join(' ') : 'all cuts'}`);
-  process.exit(found.length ? 4 : 0);
+  const bkey = (f: Finding) => `${f.rule}\t${f.file}\t${f.member}\t${f.cut}`;
+  const wb = opt('--write-baseline'); if (wb) writeFileSync(wb, ['# late-member baseline: findings known (not triaged, not accepted) when it was written; key = rule, file, member, cut', ...[...new Set(found.map(bkey))].sort()].join('\n') + '\n');
+  const bp = opt('--baseline') ?? process.env.LATEMEMBER_BASELINE; const known = new Set<string>();
+  if (bp) { if (!existsSync(bp)) { console.error(`late-member check: no baseline ${bp}`); process.exit(2); } for (const l of readFileSync(bp, 'utf8').split('\n')) if (l.trim() && !l.startsWith('#')) known.add(l); }
+  const fresh = bp ? found.filter(f => !known.has(bkey(f))) : found;
+  if (!args.includes('--quiet')) for (const f of fresh) console.error(format(f));
+  console.log(`late-member check: ${found.length} finding(s) over ${cuts.length ? cuts.join(' ') : 'all cuts'}${bp ? `; ${found.length - fresh.length} in the baseline, ${fresh.length} new` : ''}`);
+  process.exit(fresh.length ? 4 : 0);
 }

@@ -158,3 +158,10 @@ Output under `--out` (default `/var/tmp/trunk2/latechk/dyn/<timestamp>`): `resul
 At most 3 cuts at once (`--jobs`, capped at 3), one test at a time inside a cut unless `--test-jobs` is raised. Trunk baselines are
 computed once per test and arm and reused by every cut and every later run. Measured numbers are in
 `/var/tmp/trunk2/latechk/REPORT.md`. Creating a cut tree takes 40 to 80 s on this loaded machine (load average near 30).
+
+## Files in this directory (handover, Sun Dec 6 2026)
+
+- `latemember.ts`: the static check with rules F and G and the `--baseline` gate (round p16 R6). It loads `units.ts` from this directory or from `..`.
+- `latemember.test.ts`: fail-first cases, `bun test ./latemember.test.ts` (26 pass here). Cases on real plans read p14, p15 and R6 plans under `/var/tmp/trunk2/`; set `CUT_TYPESCRIPT` to a TypeScript `lib/typescript.js`.
+- `dyncheck.ts`: the dynamic check. It runs `cut.ts` from this directory or from `..`. Its scratch paths (`/var/tmp/trunk2/latechk`, the addon and node_modules caches) are the defaults of the machine that wrote it; change them at the top of the file.
+- `late-dump-members.ts` and `late-members.b8820dcf10.json`: the member-map dumper (run it in a G tree) and its output for G `b8820dcf10`.
