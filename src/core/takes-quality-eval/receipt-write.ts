@@ -36,7 +36,17 @@ export async function writeReceiptToDb(engine: BrainEngine, receipt: TakesQualit
        $10::text::jsonb, $11, $12::timestamptz
      )
      ON CONFLICT (receipt_sha8_corpus, receipt_sha8_prompt, receipt_sha8_models, receipt_sha8_rubric)
-     DO NOTHING`,
+     DO UPDATE SET
+       rubric_version = EXCLUDED.rubric_version,
+       verdict = EXCLUDED.verdict,
+       overall_score = EXCLUDED.overall_score,
+       dim_scores = EXCLUDED.dim_scores,
+       cost_usd = EXCLUDED.cost_usd,
+       receipt_json = EXCLUDED.receipt_json,
+       receipt_disk_path = EXCLUDED.receipt_disk_path,
+       created_at = EXCLUDED.created_at
+     WHERE eval_takes_quality_runs.verdict = 'inconclusive'
+       AND EXCLUDED.verdict <> 'inconclusive'`,
     [
       receipt.corpus.corpus_sha8,
       receipt.prompt_sha8,

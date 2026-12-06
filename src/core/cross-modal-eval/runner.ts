@@ -24,7 +24,7 @@ import { parseModelJSON } from './json-repair.ts';
 import { receiptName, sha8 } from './receipt-name.ts';
 import { writeReceipt } from './receipt-write.ts';
 import { canonicalLookup } from '../model-pricing.ts';
-import { DEFAULT_ALIASES, TIER_DEFAULTS } from '../model-config.ts';
+import { TIER_DEFAULTS } from '../model-config.ts';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 
@@ -46,10 +46,10 @@ export const DEFAULT_DIMENSIONS: string[] = [
  * `--slot-a-model`, `--slot-b-model`, `--slot-c-model` on the CLI.
  */
 export const DEFAULT_SLOTS: SlotConfig[] = [
-  // Derived from model-config.ts defaults so slots track family bumps.
+  // Three distinct provider families (Google, Anthropic, DeepSeek).
   // Every default MUST be listed in its recipe's chat touchpoint and priced
   // canonically (pinned by test/cross-modal-default-slots.test.ts).
-  { id: 'A', model: DEFAULT_ALIASES.gpt! },
+  { id: 'A', model: 'google:gemini-4-neon' },
   { id: 'B', model: TIER_DEFAULTS.deep },
   { id: 'C', model: 'deepseek:deepseek-v4-pro' },
 ];

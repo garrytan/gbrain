@@ -13,6 +13,9 @@ import { CANONICAL_PRICING } from '../src/core/model-pricing.ts';
 
 describe('getPricing — canonical table', () => {
   test('returns pricing for the default 3-model panel', () => {
+    expect(getPricing('google:gemini-4-neon')).toEqual({ input_per_1m: 3.0, output_per_1m: 15.0 });
+    expect(getPricing('anthropic:claude-opus-5-5')).toEqual({ input_per_1m: 4.0, output_per_1m: 20.0 });
+    expect(getPricing('deepseek:deepseek-v4-pro')).toEqual({ input_per_1m: 1.32, output_per_1m: 3.96 });
     expect(getPricing('openai:gpt-5.2')).not.toBeNull();
     expect(getPricing('anthropic:claude-opus-4-7')).not.toBeNull();
     expect(getPricing('google:gemini-2.5-flash')).not.toBeNull();

@@ -315,9 +315,10 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
     const tq = await import('../../src/core/takes-quality-eval/runner.ts');
     const { estimateCost } = await import('../../src/core/takes-quality-eval/pricing.ts');
     const sent: Record<string, number> = {};
+    let neonWireBody: any;
     for (const m of [...tq.DEFAULT_MODEL_PANEL, 'openai:gpt-5']) {
       bodies = [];
-      configure(m);
+      configure(m, undefined, { deepseek: undefined });
       const callOpts = tq.resolveTakesJudgeCallOptions(m);
       await chat({
         model: m,
@@ -326,13 +327,15 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
         ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
         ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
       });
+      if (m === 'google:gemini-4-neon') neonWireBody = bodies[0];
       sent[m] = sentCap(bodies[0]);
       expect(tq.judgeCallCostUsd(m)).toBe(estimateCost(m, 5000, sent[m]!));
     }
+    expect(neonWireBody?.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: 'low' });
     expect(sent).toEqual({
-      'openai:gpt-6.2-sol': 2000,
+      'google:gemini-4-neon': THINKING_MODEL_MAX_OUTPUT_TOKENS,
       'anthropic:claude-opus-5-5': tq.JUDGE_ADAPTIVE_MAX_TOKENS,
-      'google:gemini-3.5-flash-lite': THINKING_MODEL_MAX_OUTPUT_TOKENS,
+      'deepseek:deepseek-v4-pro': 2000,
       'openai:gpt-5': THINKING_MODEL_MAX_OUTPUT_TOKENS,
     });
   });
@@ -341,6 +344,7 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
     const cm = await import('../../src/core/cross-modal-eval/runner.ts');
     const { canonicalLookup } = await import('../../src/core/model-pricing.ts');
     const sent: Record<string, number> = {};
+    let neonWireBody: any;
     for (const slot of [...cm.DEFAULT_SLOTS, { id: 'X', model: 'openai:gpt-5' }]) {
       bodies = [];
       configure(slot.model, undefined, { deepseek: undefined });
@@ -352,14 +356,16 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
         ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
         ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
       });
+      if (slot.model === 'google:gemini-4-neon') neonWireBody = bodies[0];
       sent[slot.model] = sentCap(bodies[0]);
       const p = canonicalLookup(slot.model)!;
       const est = cm.estimateCost([slot], 1, 4000);
       expect(est.perCycleUSD).toBe(round2((5000 * p.input + sent[slot.model]! * p.output) / 1_000_000));
       expect(est.perCallTokens).toBe(5000 + sent[slot.model]!);
     }
+    expect(neonWireBody?.generationConfig?.thinkingConfig).toEqual({ thinkingLevel: 'low' });
     expect(sent).toEqual({
-      'openai:gpt-6.2-sol': 4000,
+      'google:gemini-4-neon': THINKING_MODEL_MAX_OUTPUT_TOKENS,
       'anthropic:claude-opus-5-5': cm.CROSS_MODAL_ADAPTIVE_MAX_TOKENS,
       'deepseek:deepseek-v4-pro': 4000,
       'openai:gpt-5': THINKING_MODEL_MAX_OUTPUT_TOKENS,
@@ -367,6 +373,9 @@ describe('judge preflight estimates price the cap chat() sends (W9F item 5)', ()
     expect(cm.estimateCost([{ id: 'X', model: 'openai:gpt-5' }], 1, 4000).notes)
       .toEqual([`(openai:gpt-5): cannot turn thinking off; its calls send and are priced at a ${THINKING_MODEL_MAX_OUTPUT_TOKENS}-token output cap`]);
     expect(cm.estimateCost(cm.DEFAULT_SLOTS, 1, 4000).notes)
-      .toEqual([`(anthropic:claude-opus-5-5): cannot turn thinking off; its calls send and are priced at a ${cm.CROSS_MODAL_ADAPTIVE_MAX_TOKENS}-token output cap`]);
+      .toEqual([
+        `(google:gemini-4-neon): cannot turn thinking off; its calls send and are priced at a ${THINKING_MODEL_MAX_OUTPUT_TOKENS}-token output cap`,
+        `(anthropic:claude-opus-5-5): cannot turn thinking off; its calls send and are priced at a ${cm.CROSS_MODAL_ADAPTIVE_MAX_TOKENS}-token output cap`,
+      ]);
   });
 });

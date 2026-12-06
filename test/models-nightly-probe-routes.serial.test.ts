@@ -80,7 +80,7 @@ describe('gbrain models — nightly quality probe routes', () => {
     expect(report.nightly_probe.extractor).toEqual({ model: report.tiers.utility.resolved, source: report.tiers.utility.source });
     expect(report.nightly_probe.extractor).toEqual({ model: 'claude-cli:claude-sonnet-5', source: 'config: models.tier.utility' });
     expect(report.nightly_probe.slots).toEqual([
-      { id: 'A', model: 'claude-cli:claude-opus-5-5', source: 'substitute for openai:gpt-6.2-sol (no usable provider)' },
+      { id: 'A', model: 'claude-cli:claude-opus-5-5', source: 'substitute for google:gemini-4-neon (no usable provider)' },
       { id: 'B', model: 'claude-cli:claude-fable-5', source: 'config: models.eval.cross_modal.slot_b' },
       { id: 'C', model: 'claude-cli:claude-opus-5-5', source: 'substitute for deepseek:deepseek-v4-pro (no usable provider)' },
     ]);
@@ -107,7 +107,7 @@ describe('gbrain models — nightly quality probe routes', () => {
     expect(text.indexOf('Per-task overrides:')).toBeLessThan(text.indexOf('Nightly quality probe'));
     expect(block).toMatch(/reader \(LongMemEval answers\)\s+→ claude-cli:claude-opus-5-5\s+\[config: models\.tier\.reasoning\]/);
     expect(block).toMatch(/extractor \(trajectory claims\)\s+→ claude-cli:claude-sonnet-5\s+\[config: models\.tier\.utility\]/);
-    expect(block).toMatch(/judge slot A\s+→ claude-cli:claude-opus-5-5\s+\[substitute for openai:gpt-6\.2-sol \(no usable provider\)\]/);
+    expect(block).toMatch(/judge slot A\s+→ claude-cli:claude-opus-5-5\s+\[substitute for google:gemini-4-neon \(no usable provider\)\]/);
     expect(block).toMatch(/judge slot B\s+→ anthropic:claude-opus-5-5\s+\[panel default\]/);
     expect(block).toMatch(/judge slot C\s+→ claude-cli:claude-opus-5-5\s+\[substitute for deepseek:deepseek-v4-pro \(no usable provider\)\]/);
     expect(block).toContain(`\n  Note: ${environmentNote(home)}\n`);

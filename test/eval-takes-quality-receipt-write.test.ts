@@ -84,6 +84,29 @@ describe('writeReceiptToDb — DB-authoritative path (codex review #6)', () => {
     expect(Number(rows[0].n)).toBe(1);
   });
 
+  test('a scored receipt replaces an earlier inconclusive receipt on the same 4-sha key', async () => {
+    const inc: TakesQualityReceipt = {
+      ...makeReceipt('test0004'),
+      cycles_run: 0,
+      successes_per_cycle: [],
+      verdict: 'inconclusive',
+      scores: {},
+      overall_score: null,
+      cost_usd: 0,
+    };
+    const scored = makeReceipt('test0004');
+    await writeReceiptToDb(engine, inc);
+    await writeReceiptToDb(engine, scored);
+    const rows = await engine.executeRaw<{ verdict: string; overall_score: number }>(
+      `SELECT verdict, overall_score FROM eval_takes_quality_runs
+         WHERE receipt_sha8_corpus = $1`,
+      ['test0004'],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].verdict).toBe('pass');
+    expect(Number(rows[0].overall_score)).toBe(8);
+  });
+
   test('different rubric_sha8 → distinct row (codex #3 — segregates rubric epochs)', async () => {
     const r1 = makeReceipt('test0003');
     const r2 = { ...makeReceipt('test0003'), rubric_sha8: 'differnt' };
