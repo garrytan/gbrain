@@ -24,6 +24,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { splicePage, spliceWork } from '../../src/core/page-body/splice.ts';
 import { locateSegmentedEdits, locateSegmentedSectionEdit } from '../../src/core/persistence/page-edit.ts';
 import { sanitizeRemoteBody } from '../../src/core/remote-body.ts';
+import { parseMarkdown } from '../../src/core/markdown.ts';
 
 const DUP = '**alice-example**: the duplicate status line.';
 const PAGE = 'notes/edit-segmented';
@@ -644,6 +645,50 @@ for (const kind of testBackends()) {
         expect(onDisk).toContain('- Goal 1\n- Goal 2');
         expect(onDisk).toContain('## Follow-ups\n\n- Verify disk file\n\n<!-- timeline -->\n\n' + timeline);
         expect(onDisk.split('## Follow-ups').length).toBe(2);
+
+        // Git-backed segmented page with a dated ## History kept in compiled_truth via an empty trailing <!-- timeline --> sentinel:
+        // appending to an unrelated section via splicedPageFile MUST retain the empty trailing sentinel so reimport preserves truth!
+        const HIST_SLUG = 'notes/git-seg-empty-sentinel';
+        const histDoc = [
+          fm('Git Seg History').trimEnd(),
+          '',
+          '## Goals',
+          '',
+          '- Keep history in truth',
+          '',
+          '## History',
+          '',
+          '- 2024-01-01: Founded acme-example.',
+          '- 2025-06-01: Shipped v1.',
+          '',
+          '## Archive',
+          '',
+          conversationBody(1_200_000, { seed: 52 }),
+          '',
+          '<!-- timeline -->',
+          '',
+        ].join('\n');
+        expect(await repoBrain.call('put_page', { slug: HIST_SLUG, content: histDoc, request_id: randomUUID() })).toMatchObject({ isError: false });
+        const histBefore = await repoBrain.body(HIST_SLUG);
+        expect(histBefore.storage).toBe('segmented');
+        expect(histBefore.timeline).toBe('');
+        expect(histBefore.truth).toContain('## History');
+
+        const histRev = (await repoBrain.call('get_page', { slug: HIST_SLUG, body: 'none' })).body.revision as string;
+        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0 });
+        const histApp = await repoBrain.call('edit_page', {
+          slug: HIST_SLUG, expected_revision: histRev, request_id: randomUUID(),
+          section: { heading: 'Goals', mode: 'append', content: '- Added goal while keeping empty sentinel' },
+        });
+        expect({ isError: histApp.isError, body: histApp.body }).toMatchObject({ isError: false });
+        expect(spliceWork.segmented).toBeGreaterThan(0);
+
+        const histDisk = readFileSync(join(repoBrain.root!, `${HIST_SLUG}.md`), 'utf8');
+        expect(histDisk.endsWith('\n\n<!-- timeline -->\n')).toBe(true);
+        const reparsed = parseMarkdown(histDisk, `${HIST_SLUG}.md`);
+        expect(reparsed.timeline).toBe('');
+        expect(reparsed.compiled_truth).toContain('## History');
+        expect(reparsed.compiled_truth).toContain('- Added goal while keeping empty sentinel');
       } finally {
         await repoBrain.close();
       }

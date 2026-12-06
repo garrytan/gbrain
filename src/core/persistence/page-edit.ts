@@ -169,6 +169,14 @@ const timelineDelimiterError = () => editError(
   'Edit compiled_truth sections without timeline delimiters; use append_page with region: \'timeline\' to add timeline entries.',
 );
 
+function firstNonBlankTrimmedLine(text: string): string {
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t.length > 0) return t;
+  }
+  return '';
+}
+
 function lastNonBlankTrimmedLine(text: string): string {
   const lines = text.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -565,6 +573,15 @@ function resolveSectionReplacement(
     : (section.mode === 'append' || !span.hasBody) ? bodyText : '';
   if (placedTail.length > 0 && lastNonBlankTrimmedLine(placedTail) === '---'
     && span.nextHeadingLine !== null && isTimelineHeadingAfterDash(span.nextHeadingLine.trim())) {
+    throw timelineDelimiterError();
+  }
+  if (section.mode === 'append' && span.hasBody && span.endsWithDash
+    && bodyText.length > 0 && isTimelineHeadingAfterDash(firstNonBlankTrimmedLine(bodyText))) {
+    throw timelineDelimiterError();
+  }
+  if (section.mode === 'prepend' && span.hasBody && span.firstNonBlankLine !== null
+    && bodyText.length > 0 && lastNonBlankTrimmedLine(bodyText) === '---'
+    && isTimelineHeadingAfterDash(span.firstNonBlankLine)) {
     throw timelineDelimiterError();
   }
   if (span.level === 2 && span.byteStart > 0 && isBareTimelineHeading(`## ${span.heading}`)

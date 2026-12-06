@@ -31,7 +31,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
-import { parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { bareTimelineSectionLine, FENCE_TOGGLE_RE, isBareTimelineHeading, parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { buildContentFlagMarker, CONTENT_FLAG_KEY, isQuarantined } from '../quarantine.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
@@ -256,6 +256,95 @@ async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<
   return text;
 }
 
+/**
+ * O(1)-memory streaming equivalent of `needsEmptyTimelineSentinel` (markdown.ts) over streamed truth bytes:
+ * detects whether an emitted timeline-less truth region holds a bare dated `## Timeline` / `## History` section
+ * that `splitBody` would peel off on reimport unless guarded by a trailing empty `<!-- timeline -->` sentinel.
+ */
+class StreamedTruthSentinelTracker {
+  private static readonly MAX_LINE_BYTES = 64 * 1024;
+  private carry: Buffer[] = [];
+  private carryBytes = 0;
+  private oversized = false;
+  private inFence = false;
+  private sawContent = false;
+  private candidate: { datedBullets: number } | null = null;
+  private foundBareSection = false;
+
+  push(chunk: Uint8Array): void {
+    if (this.foundBareSection || chunk.length === 0) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    let at = 0;
+    while (at < buf.length && !this.foundBareSection) {
+      const nl = buf.indexOf(0x0a, at);
+      if (nl !== -1) {
+        if (this.oversized) {
+          this.onLine('x');
+          this.oversized = false;
+        } else {
+          const piece = buf.subarray(at, nl);
+          const raw = this.carry.length ? Buffer.concat([...this.carry, piece]) : piece;
+          this.carry = [];
+          this.carryBytes = 0;
+          this.onLine(raw.toString('utf8'));
+        }
+        at = nl + 1;
+      } else {
+        const rest = buf.subarray(at);
+        if (!this.oversized) {
+          this.carry.push(rest);
+          this.carryBytes += rest.length;
+          if (this.carryBytes > StreamedTruthSentinelTracker.MAX_LINE_BYTES) {
+            this.carry = [];
+            this.carryBytes = 0;
+            this.oversized = true;
+          }
+        }
+        at = buf.length;
+      }
+    }
+  }
+
+  finish(): boolean {
+    if (!this.foundBareSection) {
+      if (this.oversized) this.onLine('x');
+      else if (this.carryBytes > 0) this.onLine(Buffer.concat(this.carry).toString('utf8'));
+      if (this.candidate && this.candidate.datedBullets > 0) this.foundBareSection = true;
+    }
+    return this.foundBareSection;
+  }
+
+  private onLine(line: string): void {
+    if (this.foundBareSection) return;
+    if (this.candidate !== null) {
+      const step = bareTimelineSectionLine(line, this.candidate.datedBullets);
+      if (step === 'end') {
+        if (this.candidate.datedBullets > 0) { this.foundBareSection = true; return; }
+        this.candidate = null;
+      } else if (step === 'bullet') {
+        this.candidate.datedBullets++;
+        this.sawContent = true;
+        return;
+      } else if (step === 'blank' || step === 'wrap') {
+        if (FENCE_TOGGLE_RE.test(line)) this.inFence = !this.inFence;
+        if (line.trim().length > 0) this.sawContent = true;
+        return;
+      } else {
+        this.candidate = null;
+      }
+    }
+    if (FENCE_TOGGLE_RE.test(line)) {
+      this.inFence = !this.inFence;
+      this.sawContent = true;
+      return;
+    }
+    if (!this.inFence && this.sawContent && isBareTimelineHeading(line)) {
+      this.candidate = { datedBullets: 0 };
+    }
+    if (line.trim().length > 0) this.sawContent = true;
+  }
+}
+
 /** The new Markdown file of a segmented page: its stored regions with `replacements` applied (a ledger that rewrites bytes refuses: null). */
 async function splicedPageFile(engine: BrainEngine, snapshot: PageSnapshot, frontmatter: Record<string, unknown>, replacements: readonly BodyReplacement[],
   appendTo?: 'truth' | 'timeline'): Promise<StreamedFileContent | null> {
@@ -269,6 +358,7 @@ async function splicedPageFile(engine: BrainEngine, snapshot: PageSnapshot, fron
     const regionOf = (r: BodyReplacement): 'truth' | 'timeline' =>
       body.bodyBytes > body.truthBytes && (r.start === r.end ? r.start > body.truthBytes : r.start >= body.truthBytes) ? 'timeline' : 'truth';
     yield head;
+    const truthTracker = new StreamedTruthSentinelTracker();
     let separated = false;
     for (const region of ['truth', 'timeline'] as const) {
       const pieces = async function* (): AsyncIterable<Uint8Array> {
@@ -303,10 +393,12 @@ async function splicedPageFile(engine: BrainEngine, snapshot: PageSnapshot, fron
       };
       for await (const bytes of pieces()) {
         if (!bytes.length) continue;
+        if (region === 'truth') truthTracker.push(bytes);
         if (region === 'timeline' && !separated) { yield TIMELINE_SEPARATOR; separated = true; }
         yield bytes;
       }
     }
+    if (!separated && truthTracker.finish()) yield '\n\n<!-- timeline -->';
     yield '\n';
   };
   return StreamedFileContent.measure(engine, produce);

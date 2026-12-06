@@ -64,6 +64,10 @@ export interface MarkdownSectionSpan {
   inTimeline: boolean;
   /** Raw text of the next heading line that closed this section, or null when ended at timeline/EOF. */
   nextHeadingLine: string | null;
+  /** First non-blank trimmed line of the section body (for prepend right-edge validation), or null when empty. */
+  firstNonBlankLine: string | null;
+  /** True when the last non-blank line inside this section body was a bare `---` rule (for append left-edge validation). */
+  endsWithDash: boolean;
 }
 
 export interface ScanSectionsOptions {
@@ -305,7 +309,7 @@ export class SectionScanner {
         if (fenceStep.isFenceLine) {
           this.codeFence = fenceStep.open;
         } else if (this.codeFence === null) {
-          if (matchText.trim() === TIMELINE_SENTINEL_LINE) {
+          if (!this.inTimeline && matchText.trim() === TIMELINE_SENTINEL_LINE) {
             this.sawTimeline = true;
             if (this.truthEndByte === null) this.truthEndByte = this.lineByteStart;
             this.closeOpenFromLevel(0, this.lineByteStart, true, null);
@@ -369,6 +373,8 @@ export class SectionScanner {
           endedAtTimeline: false,
           inTimeline: this.inTimeline,
           nextHeadingLine: null,
+          firstNonBlankLine: null,
+          endsWithDash: false,
         };
         openedNow = { span, sawLineAfterHeading: false, isFirst };
         this.openMatches.push(openedNow);
@@ -385,11 +391,15 @@ export class SectionScanner {
           if (isBlank && !isOversizedPiece) m.span.blankAfterHeading = true;
         }
         if (!isBlank) {
-          if (m.span.firstContentStart === -1) m.span.firstContentStart = this.lineByteStart;
+          if (m.span.firstContentStart === -1) {
+            m.span.firstContentStart = this.lineByteStart;
+            m.span.firstNonBlankLine = this.continued ? '' : matchText.trim();
+          }
           m.span.hasBody = true;
           m.span.lineEnd = this.line;
           m.span.contentEnd = lineEndByte;
           m.span.contentHasNewline = hasNewline;
+          m.span.endsWithDash = !this.continued && matchText.trim() === '---';
         }
       }
       if (m.isFirst && this.onFirstMatchLine) {

@@ -203,5 +203,30 @@ describe('markdown-sections shared byte-range scanner', () => {
     expect(truthHit.matches).toHaveLength(1);
     expect(truthHit.matches[0]!.inTimeline).toBe(false);
     expect(truthHit.matches[0]!.headingPath).toEqual(['Top Truth', 'Goals']);
+
+    // A second <!-- timeline --> inside timeline content does not split or reset timeline headingPath
+    const doc2 = [
+      '# Top',
+      '',
+      '<!-- timeline -->',
+      '',
+      '## Timeline',
+      '',
+      '- 2026-01-01: Before literal marker.',
+      '<!-- timeline -->',
+      '- 2026-01-02: After literal marker.',
+      '',
+      '### Late Subheading',
+      '',
+      '- 2026-01-03: Still under Timeline.',
+      '',
+    ].join('\n');
+    const buf2 = Buffer.from(doc2, 'utf8');
+    const tl2 = scanMarkdownSectionsSync(buf2, { targetHeading: 'Timeline', timelinePolicy: 'continue-if-unmatched' });
+    expect(tl2.matches).toHaveLength(1);
+    expect(buf2.subarray(tl2.matches[0]!.byteStart, tl2.matches[0]!.byteEnd).toString('utf8')).toContain('After literal marker.');
+    const late = scanMarkdownSectionsSync(buf2, { targetHeading: 'Late Subheading', timelinePolicy: 'continue-if-unmatched' });
+    expect(late.matches).toHaveLength(1);
+    expect(late.matches[0]!.headingPath).toEqual(['Timeline', 'Late Subheading']);
   });
 });

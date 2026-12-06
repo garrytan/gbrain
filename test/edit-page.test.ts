@@ -581,6 +581,17 @@ describe('edit_page section edits and expect_matches guard (ossgb-1206 A1)', () 
       expect(r.text).toContain('edit_invalid');
     }
 
+    // 1b. Left splice edge: appending ## Timeline after a section ending in --- is refused
+    await seed('notes/sec-left-dash', '---\ntitle: Left Dash\ntype: note\n---\n\n## Intro\n\nText.\n\n---\n\n## Tail\n\nKeep me.\n');
+    const dashRev = (await read('notes/sec-left-dash')).revision;
+    const leftEdge = await call('edit_page', {
+      slug: 'notes/sec-left-dash', expected_revision: dashRev, request_id: randomUUID(),
+      section: { heading: 'Intro', mode: 'append', content: '## Timeline\n\nProse under timeline.' },
+    });
+    expect(leftEdge.isError).toBe(true);
+    expect(leftEdge.text).toContain('edit_invalid');
+    expect((await read('notes/sec-left-dash')).content).toContain('## Tail\n\nKeep me.');
+
     // 2. Replace ## Example (which has nested 4-backtick + 3-backtick + ~~~ fence) MUST NOT swallow ## Timeline sibling
     const okReplace = await call('edit_page', {
       slug: 'notes/sec-delim', expected_revision: rev0, request_id: randomUUID(),
