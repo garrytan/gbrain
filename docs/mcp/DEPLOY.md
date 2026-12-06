@@ -632,10 +632,11 @@ gbrain auth test \
 
 GBrain's operation catalog (100+ operations in `src/core/operations.ts`) is
 available subject to the selected surface, scope and operation-specific limits.
-Operations flagged `localOnly: true` are rejected over HTTP regardless of scope
-(see [Scopes and localOnly](#4-scopes-and-localonly) above). Code-inspection
-operations and stored contradiction reports also have temporary local-only
-restrictions, even when listed in the catalog. The [MCP surface runbook](../operations/mcp-surface-runbook.md)
+Operations flagged `localOnly: true` are omitted from remote HTTP MCP catalogs
+and rejected over HTTP regardless of scope (see
+[Scopes and localOnly](#4-scopes-and-localonly) above), including the
+temporarily restricted code-inspection operations. Stored contradiction reports
+also carry operation-specific remote-read limits. The [MCP surface runbook](../operations/mcp-surface-runbook.md)
 explains these limits and the separate chunk-rebuild requirement. Rebuild
 indexes from a local installation on the brain host; a thin client cannot
 rebuild the host's indexes.
