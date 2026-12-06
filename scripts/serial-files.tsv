@@ -606,3 +606,4 @@ test/rust-owner-ipc-audience-takeover.serial.test.ts	R1	R1: sets and restores GB
 test/rust-principal-session-commit.serial.test.ts	R1	R1: clears GBRAIN_RUST_MULTIUSER in beforeAll, then sets it in process.env and reopens one on-disk Rust brain so its store resolves multi-user mode at open
 test/rust-principal-session-two-images.serial.test.ts	R1	R1: clears GBRAIN_RUST_MULTIUSER in beforeAll, then sets it in process.env and reopens two on-disk Rust brains, each under its own copy of the addon image
 test/rust-session-background-consumer.serial.test.ts	R1	R1: sets GBRAIN_RUST_MULTIUSER in process.env and opens one on-disk Rust brain so its store resolves multi-user mode at open
+test/rust-host-member-entity-stubs.serial.test.ts	R1	R1: clears and then sets GBRAIN_RUST_MULTIUSER in process.env (restored after the file) to seed one on-disk Rust brain with the mode off and reopen it with the mode on for the member entity-stub writes
