@@ -759,6 +759,12 @@ describe('rustMultiuserStop: a case pinned to a refusal the multi-user store giv
       expect(() => stopOnTwinReadRefusal(toolError(envelope({ code: 'permission_denied', error: 'permission_denied' })), [], 'env', true)).not.toThrow();
       expect(() => stopOnTwinReadRefusal(reply({ isError: true, content: [{ type: 'text', text: envelope({}) }, { type: 'text', text: 'a page body' }] }), [], 'env', true)).not.toThrow();
       expect(() => stopOnTwinReadRefusal(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32603, message: envelope({}) } }), [], 'env', true)).not.toThrow();
+      // A malformed JSON-RPC reply is not the refusal, and a null content item never throws while matching.
+      const result = { isError: true, content: [{ type: 'text', text: envelope({}) }] };
+      expect(() => stopOnTwinReadRefusal(JSON.stringify({ id: 1, result }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(JSON.stringify({ jsonrpc: '2.0', result }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(JSON.stringify({ jsonrpc: '2.0', id: 1, result, error: { code: -32603, message: 'x' } }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(reply({ isError: true, content: [null] }), [], 'env', true)).not.toThrow();
     });
   });
 

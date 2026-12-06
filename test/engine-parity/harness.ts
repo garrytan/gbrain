@@ -261,15 +261,17 @@ export function TWIN_READ_SERVED_STOP(): NonNullable<ParityCaseOpts['rustMultius
 
 /**
  * Whether `text` is a JSON-RPC tool reply (plain or one SSE `data:` line) whose result is a tool error (`isError: true`) and
- * whose content is the twin-read refusal envelope: its `code` (or `error`) and `message` equal the refusal's, exactly. Any
- * other reply, a reply that only quotes the refusal in some other field included, is not.
+ * whose content is the twin-read refusal envelope: its `code` (or `error`) and `message` equal the refusal's, exactly. The
+ * reply must be a well-formed JSON-RPC 2.0 response with an `id` and no top-level `error`. Any other reply, a reply that only
+ * quotes the refusal in some other field included, is not.
  */
 function isTwinReadRefusal(text: string): boolean {
-  let body: { result?: { isError?: unknown; content?: Array<{ type?: unknown; text?: unknown }> } };
+  let body: { jsonrpc?: unknown; id?: unknown; error?: unknown; result?: { isError?: unknown; content?: Array<{ type?: unknown; text?: unknown } | null> } };
   try { body = JSON.parse(text.startsWith('event:') ? (/^data: (.*)$/m.exec(text)?.[1] ?? '') : text); } catch { return false; }
-  if (body?.result?.isError !== true || !Array.isArray(body.result.content) || body.result.content.length !== 1) return false;
-  const only = body.result.content[0]!;
-  if (only.type !== 'text' || typeof only.text !== 'string') return false;
+  if (body?.jsonrpc !== '2.0' || !Object.hasOwn(body, 'id') || Object.hasOwn(body, 'error')) return false;
+  if (body.result?.isError !== true || !Array.isArray(body.result.content) || body.result.content.length !== 1) return false;
+  const only = body.result.content[0];
+  if (only === null || typeof only !== 'object' || only.type !== 'text' || typeof only.text !== 'string') return false;
   let envelope: { code?: unknown; error?: unknown; message?: unknown };
   try { envelope = JSON.parse(only.text); } catch { return false; }
   return (envelope?.code ?? envelope?.error) === TWIN_READ_SERVED_CODE && envelope?.message === TWIN_READ_SERVED_MESSAGE;
