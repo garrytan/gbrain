@@ -519,8 +519,9 @@ export interface SupersessionCarryColumn {
  * #11104: set-based CTE equivalent of `supersessionSql` for the grouped terminal-failure aggregate
  * (`readTerminalFailureSummary`). Replaces the per-failed-row correlated `EXISTS` scan (which grew as failed × later
  * receipts per slug and hit the 5 s statement timeout at ~5,000 failed rows) with:
- * - a single bounded sweep over `persistence_requests` (`sequence > min_seq` and active sources, with a `<= 64`
- *   distinct-slug prefilter so small backlogs avoid sorting unrelated receipts) folded against `slugs` via
+ * - a single bounded sweep over `persistence_requests` (`sequence > min_seq`, active sources, and an in-place
+ *   `O(log S)` JSONB `#>>` lookup against nested `slug_maps` `{ source_id: { slug: min_seq } }` so unrelated receipts
+ *   are discarded in the scan filter with zero disk spill and no slug-count cliff) folded against `slugs` via
  *   `UNION ALL` + `WindowAgg OVER (PARTITION BY source_id, slug)` — eliminating per-slug nested loops over
  *   `persistence_requests` so skewed or stale `pg_stats` (e.g. a hot slug + an unanalyzed burst) can never fall back
  *   to repeated sequence-range or sequential scans,
@@ -554,7 +555,8 @@ export function supersessionAggregateCtes(
     ), slug_bounds AS MATERIALIZED (
       SELECT min(min_seq) AS min_seq,
         array_agg(DISTINCT source_id) AS source_ids,
-        (ARRAY(SELECT DISTINCT slug FROM slugs LIMIT 65)) AS small_slugs
+        (SELECT jsonb_object_agg(source_id, slug_map)
+          FROM (SELECT source_id, jsonb_object_agg(slug, min_seq::text) AS slug_map FROM slugs GROUP BY source_id) sm) AS slug_maps
       FROM slugs
     ), later_pool AS (
       SELECT true AS _is_slug, NULL::uuid AS id, s.source_id, s.slug, s.min_seq AS sequence,
@@ -568,7 +570,7 @@ export function supersessionAggregateCtes(
       FROM persistence_requests c
       WHERE c.sequence > (SELECT min_seq FROM slug_bounds)
         AND c.source_id = ANY(((SELECT source_ids FROM slug_bounds)::text[]))
-        AND (cardinality((SELECT small_slugs FROM slug_bounds)) > 64 OR c.slug = ANY(((SELECT small_slugs FROM slug_bounds)::text[])))
+        AND c.sequence > (((SELECT slug_maps FROM slug_bounds) #>> ARRAY[c.source_id, c.slug])::bigint)
         AND c.state IN ('committed','failed','queued','running','recovering')
     ), later_matched AS MATERIALIZED (
       SELECT id, source_id, slug, sequence, digest, state, operation, worktree_id,
