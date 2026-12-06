@@ -2,29 +2,58 @@
  * extract_entities by a member's key on a repo-less brain: the stub pages it creates.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: (1) a member whose writes must name it in readable_by (a labelled-only member) never leaves an entity
- *    stub that does not name it, as put_page refuses the same create; (2) a stub never replaces a page that appeared at
- *    its slug after extract_entities looked, so a private page the owner writes meanwhile keeps its text and its label.
- *  - Regression: the repo-less stub write goes through importFromContent with no write authority and no create-only
- *    precondition, and its catch falls back to an unconditional putPage, so neither check runs.
+ *  - Contract: (1) a member's new stub on the default source takes the readers put_page gives a page that member
+ *    creates (the member alone), so a labelled-only member reads back the stub it wrote; (2) a stub never replaces a
+ *    page that appeared at its slug after extract_entities looked, whether the page appeared before the write's checks,
+ *    between them and the import's write, or before the direct-write fallback: a private page keeps its text and label
+ *    and the name skips as not found, and a page the caller reads keeps its body and label and takes the timeline entry;
+ *    (3) an import that refused the stub is reported as a refusal, never as a created page.
+ *  - Regression: the repo-less stub write went through importFromContent with no write authority and no create-only
+ *    precondition, its catch fell back to an unconditional putPage, and its result was never read.
  *  - Why existing coverage misses it: test/access-hidden-page-writes.test.ts and
  *    test/engine-parity/member-writes-hidden-entities.test.ts cover pages that exist before the call and members that
  *    are not labelled-only; test/extract-entities-managed.test.ts covers the managed path, which checks both.
- *  - Seam: a real token bound to a member, served through the real bearer check and the tool dispatch.
- *
- * Both cases are known red until their fixes land (surfaced finding bd182cca): test.failing keeps them running and
- * fails the suite the day a fix makes them pass, so the pin is removed with the fix.
+ *  - Seam: a real token bound to a member, served through the real bearer check and the tool dispatch. A page "appears"
+ *    by a write made from inside the call: during the hidden-page probe, or right after the import read the slug.
+ *    The multi-user Rust host twin is test/rust-host-member-entity-stubs.serial.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { enrichEntity } from '../src/core/enrichment-service.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
 import { FIXTURE_MEMBER } from './engine-parity/bound-key.ts';
 import { OPEN, put, memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
 
 const RACED = 'people/zed-example';
-const LABELLED = 'people/yan-example';
 const OWNER_TEXT = 'Zed Example private notes the owner wrote';
+const STAMP = `member:${FIXTURE_MEMBER}`;
+
+/** The stub-relevant part of a page as stored (read as the owner, unfiltered). */
+async function stored(engine: BrainEngine, slug: string) {
+  const page = await engine.getPage(slug);
+  return page && { text: page.compiled_truth, visibility: page.frontmatter?.visibility ?? null, readers: page.frontmatter?.readable_by ?? null };
+}
+const entitiesOf = (reply: { body: any }) => (reply.body?.entities ?? []).map((e: any) => ({ slug: e.slug, action: e.action, skipped: e.skipped_reason ?? null }));
+
+/**
+ * A page written at `slug` from inside the call, right after the import's own read of the slug came back (the read
+ * before its write transaction). `failImport` then fails that import, so the direct-write fallback runs.
+ */
+function pageAppearsAfterImportRead(engine: BrainEngine, slug: string, frontmatter: Record<string, unknown>, text: string, title: string, failImport = false) {
+  const original = engine.getPage;
+  const state = { raced: false };
+  // A transaction's engine inherits the spy; only the import's read on the engine itself (outside any transaction) races.
+  const spy = spyOn(engine, 'getPage').mockImplementation(async function (this: unknown, s: string, opts?: any) {
+    const found = await original.call(this, s, opts);
+    if (state.raced || this !== engine || s !== slug || opts?.includeDeleted !== true) return found;
+    state.raced = true;
+    await put(engine, slug, frontmatter, { title, text });
+    if (failImport) throw new Error('injected import pipeline failure');
+    return found;
+  });
+  return { state, restore: () => spy.mockRestore() };
+}
 
 describe('extract_entities stubs by a member key on a repo-less brain', () => {
   let engine: BrainEngine;
@@ -37,8 +66,7 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
   });
   afterAll(async () => { await engine.disconnect(); });
 
-  // Known red, bd182cca (stub create race): the stub write replaces the owner's page, its text and its private label.
-  test.failing('a private page the owner writes while the call runs keeps its text and its label', async () => {
+  test('a private page the owner writes during the hidden-page probe keeps its text and its label', async () => {
     const original = engine.readPageHiddenFromCaller.bind(engine);
     let raced = false;
     const spy = spyOn(engine, 'readPageHiddenFromCaller').mockImplementation(async (sourceId, slug, opts) => {
@@ -52,25 +80,93 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     });
     const live = await startServeHttp(engine, { surface: 'full' });
     try {
-      await rawCall(live.base, 'extract_entities', { text: 'Lunch with Zed Example went well.', source_slug: OPEN });
+      const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Zed Example went well.', source_slug: OPEN });
       expect(raced).toBe(true);
-      const page = await engine.getPage(RACED);
-      expect({ text: page?.compiled_truth, visibility: page?.frontmatter?.visibility })
-        .toEqual({ text: OWNER_TEXT, visibility: 'private' });
+      expect({ reply: entitiesOf(reply), page: await stored(engine, RACED) }).toEqual({
+        reply: [{ slug: RACED, action: 'skipped', skipped: 'page_not_found' }],
+        page: { text: OWNER_TEXT, visibility: 'private', readers: null } });
     } finally { spy.mockRestore(); await live.close(); }
   }, 120_000);
 
-  // Known red, bd182cca (labelled-only stubs): the stub lands with no readable_by, so the member that wrote it cannot read it back.
+  for (const [label, failImport, slug, name] of [
+    ['before the import writes', false, 'people/una-example', 'Una Example'],
+    ['before the direct-write fallback writes', true, 'people/vic-example', 'Vic Example'],
+  ] as const) {
+    test(`a private page the owner writes after the checks, ${label}, keeps its text and its label`, async () => {
+      const text = `${name} private notes the owner wrote`;
+      const race = pageAppearsAfterImportRead(engine, slug, { visibility: 'private' }, text, name, failImport);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: `Lunch with ${name} went well.`, source_slug: OPEN });
+        expect(race.state.raced).toBe(true);
+        expect({ reply: entitiesOf(reply), page: await stored(engine, slug) }).toEqual({
+          reply: [{ slug, action: 'skipped', skipped: 'page_not_found' }],
+          page: { text, visibility: 'private', readers: null } });
+      } finally { race.restore(); await live.close(); }
+    }, 120_000);
+  }
+
+  test('a page the member can read that appears meanwhile keeps its body and label and takes the timeline entry', async () => {
+    const slug = 'people/wes-example';
+    const text = 'Wes Example notes everyone reads';
+    const race = pageAppearsAfterImportRead(engine, slug, { team: 'example' }, text, 'Wes Example');
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Wes Example went well.', source_slug: OPEN });
+      expect(race.state.raced).toBe(true);
+      const page = await engine.getPage(slug);
+      expect({ reply: entitiesOf(reply), text: page?.compiled_truth, frontmatter: page?.frontmatter,
+        timeline: (await engine.getTimeline(slug)).map(t => t.source ?? null) }).toEqual({
+        reply: [{ slug, action: 'updated', skipped: null }], text, frontmatter: { team: 'example' }, timeline: [OPEN] });
+    } finally { race.restore(); await live.close(); }
+  }, 120_000);
+
+  test('a soft-deleted page at the slug still takes the new stub (unchanged behavior, green before the fix)', async () => {
+    const slug = 'people/xan-example';
+    await put(engine, slug, {}, { title: 'Xan Example', text: 'Xan Example old notes' });
+    await engine.softDeletePage(slug);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Xan Example went well.', source_slug: OPEN });
+      const page = await engine.getPage(slug);
+      expect({ reply: entitiesOf(reply), live: page !== null && page.deleted_at == null, stub: String(page?.compiled_truth ?? '').includes('Stub page.') })
+        .toEqual({ reply: [{ slug, action: 'created', skipped: null }], live: true, stub: true });
+    } finally { await live.close(); }
+  }, 120_000);
+
+  test('a member\'s new stub on the default source is readable by that member alone, as put_page leaves a page it creates', async () => {
+    const slug = 'people/ada-example';
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Ada Example went well.', source_slug: OPEN });
+      const back = await rawCall(live.base, 'get_page', { slug });
+      expect({ reply: entitiesOf(reply), readers: (await stored(engine, slug))?.readers, readBack: back.ok && back.text.includes('Ada Example') })
+        .toEqual({ reply: [{ slug, action: 'created', skipped: null }], readers: [STAMP], readBack: true });
+    } finally { await live.close(); }
+  }, 120_000);
+
+  test('an import that refuses the stub is reported as a refusal, not a created page', async () => {
+    const slug = 'people/oz-example';
+    // Over the page size limit: the import refuses it without throwing.
+    const context = 'x'.repeat(24 * 1024 ** 2 + 16);
+    let outcome: unknown;
+    try {
+      const result = await enrichEntity(engine, { entityName: 'Oz Example', entityType: 'person', context, sourceSlug: OPEN }, { trusted: true });
+      outcome = { action: result.action };
+    } catch (e) { outcome = { code: (e as { code?: string }).code }; }
+    expect({ outcome, page: await engine.getPage(slug) }).toEqual({ outcome: { code: 'file_too_large' }, page: null });
+  }, 120_000);
+
   // Runs last: it leaves the member labelled-only.
-  test.failing('a labelled-only member leaves no stub that does not name it', async () => {
-    await engine.executeRaw('UPDATE access_members SET labelled_only = true WHERE id = $1', [FIXTURE_MEMBER]);
+  test('a labelled-only member\'s stub names it, and the member reads it back', async () => {
+    const slug = 'people/yan-example';
+    await engine.setAccessMemberLabelledOnly(FIXTURE_MEMBER, true);
     const live = await startServeHttp(engine, { surface: 'full' });
     try {
       const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Yan Example went well.', source_slug: OPEN });
-      const stub = await engine.getPage(LABELLED);
-      const readers = (stub?.frontmatter?.readable_by ?? null) as string[] | null;
-      expect({ ok: reply.ok, stub: stub === null ? null : { readers } })
-        .toEqual({ ok: reply.ok, stub: stub === null ? null : { readers: expect.arrayContaining([FIXTURE_MEMBER]) } });
+      const back = await rawCall(live.base, 'get_page', { slug });
+      expect({ ok: reply.ok, reply: entitiesOf(reply), readers: (await stored(engine, slug))?.readers ?? null, readBack: back.ok && back.text.includes('Yan Example') })
+        .toEqual({ ok: true, reply: [{ slug, action: 'created', skipped: null }], readers: [STAMP], readBack: true });
     } finally { await live.close(); }
   }, 120_000);
 });
