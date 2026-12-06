@@ -1244,10 +1244,12 @@ the same scoring over an entire LongMemEval JSONL output, with cost guardrails.
 gbrain eval longmemeval ~/datasets/longmemeval_s.jsonl \
   --limit 10 --output /tmp/run.jsonl
 
-# Step 2: batch-score those hypotheses (real cost: ~$0.70 for 10 questions,
-# 1 cycle, 3 model slots at default --max-usd 5 budget cap).
+# Step 2: batch-score those hypotheses (10 questions, 1 cycle, 3 model slots;
+# google:gemini-4-neon keeps thinking at low with a 32,000-token output cap, so
+# the pre-flight ceiling is ~$6.20 — pass --max-usd 7 or --yes; actual billed
+# spend is much lower because providers bill actual output tokens).
 gbrain eval cross-modal --batch /tmp/run.jsonl \
-  --limit 10 --cycles 1 --concurrent 3 --max-usd 5 --json
+  --limit 10 --cycles 1 --concurrent 3 --max-usd 7 --json
 echo "exit=$?"  # 0=all-pass, 1=any-fail, 2=any-error-or-inconclusive
 ```
 
@@ -1325,12 +1327,12 @@ a key-aware default can differ from the daemon's.
 |---|---|---|
 | Reader | `models.eval.longmemeval` → `models.tier.reasoning` → `models.default` → `GBRAIN_MODEL` → key-aware reasoning default | `gbrain eval longmemeval --model` |
 | Trajectory extractor | `models.tier.utility` → `models.default` → `GBRAIN_MODEL` → key-aware utility default | the claim extractor; the rows' `methodology_note` names it |
-| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `openai:gpt-6.2-sol` / `anthropic:claude-opus-5-5` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
+| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `google:gemini-4-neon` / `anthropic:claude-opus-5-5` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
 
 A slot key always wins, even when its provider has no key here (that slot
 then errors at call time). An unset slot whose default provider has no key on
 this install takes the brain's chat model instead (#4636). Slots A and C share
-that substitute: on a brain with no OpenAI or DeepSeek key, two of the three
+that substitute: on a brain with no Google or DeepSeek key, two of the three
 judges are one model, and setting only `slot_b` to the chat model makes all
 three judges one model. When `models.tier.reasoning` is set and neither
 `models.chat` nor `models.eval.longmemeval` is, the chat model and the reader

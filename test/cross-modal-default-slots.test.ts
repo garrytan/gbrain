@@ -58,6 +58,14 @@ describe('cross-modal DEFAULT_SLOTS ↔ recipe consistency', () => {
     }
   });
 
+  test('slots pin the 3-provider frontier default panel (Gemini 4 Neon, Opus 5.5, DeepSeek V4 Pro)', () => {
+    expect(DEFAULT_SLOTS).toEqual([
+      { id: 'A', model: 'google:gemini-4-neon' },
+      { id: 'B', model: 'anthropic:claude-opus-5-5' },
+      { id: 'C', model: 'deepseek:deepseek-v4-pro' },
+    ]);
+  });
+
   test('slots span three distinct providers (uncorrelated blind spots)', () => {
     const providers = new Set(DEFAULT_SLOTS.map(s => splitProviderModelId(s.model).provider));
     expect(providers.size).toBe(3);
@@ -76,11 +84,21 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
 
   test('single-provider install: unusable frontier defaults fall back to the configured chat model', () => {
     configureGateway({
+      chat_model: 'google:gemini-3.5-flash-lite',
+      env: { GOOGLE_GENERATIVE_AI_API_KEY: 'sk-test-google-only' },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out.map(s => s.model)).toEqual([DEFAULT_SLOTS[0]!.model, 'google:gemini-3.5-flash-lite', 'google:gemini-3.5-flash-lite']);
+    expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
+  });
+
+  test('single-provider install with none of the default panel keys: all three slots fall back to the configured chat model', () => {
+    configureGateway({
       chat_model: 'openai:gpt-5.2',
       env: { OPENAI_API_KEY: 'sk-test-openai-only' },
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
-    expect(out.map(s => s.model)).toEqual([DEFAULT_SLOTS[0]!.model, 'openai:gpt-5.2', 'openai:gpt-5.2']);
+    expect(out.map(s => s.model)).toEqual(['openai:gpt-5.2', 'openai:gpt-5.2', 'openai:gpt-5.2']);
     expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
   });
 
@@ -108,7 +126,7 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     configureGateway({
       chat_model: 'openai:gpt-5.2',
       env: {
-        OPENAI_API_KEY: 'sk-test',
+        GOOGLE_GENERATIVE_AI_API_KEY: 'sk-google-test',
         ANTHROPIC_API_KEY: 'sk-ant-test',
         DEEPSEEK_API_KEY: 'sk-ds-test',
       },
@@ -134,16 +152,16 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
 
   test('a log sink receives one line per substituted slot', () => {
     configureGateway({
-      chat_model: 'openai:gpt-5.2',
-      env: { OPENAI_API_KEY: 'sk-test-openai-only' },
+      chat_model: 'google:gemini-3.5-flash-lite',
+      env: { GOOGLE_GENERATIVE_AI_API_KEY: 'sk-test-google-only' },
     });
     const lines: string[] = [];
     substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT, line => lines.push(line));
     expect(lines).toEqual([
       `[eval cross-modal] slot B default ${DEFAULT_SLOTS[1]!.model} has no usable provider here; ` +
-        'using the configured chat model openai:gpt-5.2 instead (#4636).\n',
+        'using the configured chat model google:gemini-3.5-flash-lite instead (#4636).\n',
       `[eval cross-modal] slot C default ${DEFAULT_SLOTS[2]!.model} has no usable provider here; ` +
-        'using the configured chat model openai:gpt-5.2 instead (#4636).\n',
+        'using the configured chat model google:gemini-3.5-flash-lite instead (#4636).\n',
     ]);
   });
 });
