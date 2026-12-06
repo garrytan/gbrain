@@ -51,6 +51,7 @@ import { CLAIM_LOST, DEFAULT_CLAIM_LEASE_TIMING, endLostLease, holdClaimForPubli
 import { claimPhaseStamp, enterClaimPhase, startClaimPhase, type ClaimPhaseClock } from './claim-phase.ts';
 import { DEFAULT_PREPARATION_POLICY, preparationBudgetMs, startPreparation, type PreparationPolicy, type PreparationRun } from './preparation-budget.ts';
 import { setMemberAttribution, withCoordinatedWrite } from './context.ts';
+import { SOURCE_TRUST_CONFIG_SQL } from '../trust/channel.ts';
 import { publicationAttribution } from './attribution.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects, queuesMentionLinks, reconcileFinishedBatch } from './effect-journal.ts';
@@ -232,6 +233,12 @@ export function preparationReads(engine: BrainEngine, imports?: ImportGroupReads
       : once('config:*', () => target.getAllConfig()).then(all => Object.hasOwn(all, name) ? all[name]! : null);
     // The authorization's plain writer read (once LOCAL_WRITER_SQL above, now the typed member), once for the group.
     if (key === 'readLocalWriterRow') return sharedWriterRow(target, reads, once);
+    // The owner trust config read, once per source when a caller names its statement stable (sync-convergence.ts's screen).
+    if (key === 'groupPublishStore') return async () => {
+      const store = await target.groupPublishStore();
+      return !stable.has(flat(SOURCE_TRUST_CONFIG_SQL)) ? store : { ...store,
+        sourceTrustConfig: (sourceId: string) => once(JSON.stringify([flat(SOURCE_TRUST_CONFIG_SQL), [sourceId]]), () => store.sourceTrustConfig(sourceId)) };
+    };
     if (key === 'getAllConfig') return () => once('config:*', () => target.getAllConfig()).then(all => ({ ...all }));
     // The source row (contextual retrieval policy) is one read per source for the group, taking no member's deadline or signal.
     if (key === 'getSource') return (sourceId: string) => once(`source:${sourceId}`, () => withoutReadDeadline(() => target.getSource(sourceId)));
