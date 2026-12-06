@@ -1,0 +1,200 @@
+# Unit files that fail in the full PGLite unit suite (bun run test, SHARDS=4, Bun 1.4.4) on head 9bf4a4971d.
+# Each file was then run alone (bun test --max-concurrency 1 --timeout=60000, DATABASE_URL unset) on three trees:
+# head = 9bf4a4971d, base = b622bb66f1 (parts 5.1a to 5.10), trunk = d840700ca2.
+# Verdict: pass N | fail F of T | absent. class: part6-cut-caused, inherited-5.10, red-on-trunk-too.
+# note: 3 inherited files have one more red test on head than on the base; that test is not classified yet.
+path	head	base-5.10	trunk	class	note
+test/rust-engine-private-reads.test.ts	fail 25 of 71	fail 24 of 71	pass 71	inherited-5.10	head adds 1 red test: suppressFlagged hides an agent-written-or-lower entry (suppress_flagged)
+test/rust-owner-forwarded-writes.test.ts	fail 23 of 29	fail 22 of 29	pass 29	inherited-5.10	head adds 1 red test: only put_page, add_tag and remove_tag are sent
+test/scripts/rust-engine-addon-shards-workflow.test.ts	fail 16 of 20	fail 16 of 20	fail 1 of 20	red-on-trunk-too
+test/http-transport.test.ts	fail 15 of 34	fail 15 of 34	pass 35	inherited-5.10
+test/corrective-containment.test.ts	fail 12 of 21	fail 12 of 21	pass 21	inherited-5.10
+test/doctor-schema-error-predicates.test.ts	fail 11 of 37	pass 37	pass 37	part6-cut-caused
+test/doctor-calibration-checks.test.ts	fail 11 of 15	pass 15	pass 15	part6-cut-caused
+test/embed-partial-failure-3037.serial.test.ts	fail 10 of 10	fail 10 of 10	pass 10	inherited-5.10
+test/engine-swap-cli.test.ts	fail 10 of 51	fail 10 of 51	pass 61	inherited-5.10
+test/projection-readiness.test.ts	fail 10 of 22	fail 10 of 22	pass 22	inherited-5.10
+test/embedding-readiness.test.ts	fail 10 of 10	fail 10 of 10	pass 10	inherited-5.10
+test/sources.test.ts	fail 9 of 18	fail 9 of 18	pass 18	inherited-5.10
+test/mcp-backup-nag.serial.test.ts	fail 9 of 14	fail 9 of 14	pass 14	inherited-5.10
+test/rust-cli-parity.serial.test.ts	fail 8 of 46	fail 8 of 46	pass 48	inherited-5.10
+test/shadow-adapter-identity.test.ts	fail 7 of 29	fail 7 of 29	pass 29	inherited-5.10
+test/scripts/sql-move-check.test.ts	fail 7 of 24	fail 7 of 24	pass 23	inherited-5.10
+test/rerank-degraded-notice.serial.test.ts	fail 7 of 13	fail 7 of 13	pass 13	inherited-5.10
+test/pathological/a12-withdrawal-mirror-gate.test.ts	fail 6 of 12	fail 6 of 12	pass 12	inherited-5.10
+test/embedding-dim-check-facts.test.ts	fail 6 of 20	fail 6 of 20	pass 20	inherited-5.10
+test/schema-pack/suggest.test.ts	fail 6 of 7	fail 6 of 7	pass 7	inherited-5.10
+test/doctor-child-orphans.test.ts	fail 6 of 7	pass 7	pass 7	part6-cut-caused
+test/doctor-serve-build-drift.test.ts	fail 5 of 6	pass 6	pass 6	part6-cut-caused
+test/embedding-recovery.serial.test.ts	fail 5 of 155	fail 5 of 155	pass 155	inherited-5.10
+test/dispatch-response-meta.serial.test.ts	fail 5 of 7	fail 5 of 7	pass 7	inherited-5.10
+test/extract-rollup-schema-diagnostics.test.ts	fail 5 of 7	pass 7	pass 7	part6-cut-caused
+test/pglite-fresh-schema-parity.test.ts	fail 5 of 10	fail 5 of 10	pass 10	inherited-5.10
+test/readiness.test.ts	fail 4 of 20	fail 4 of 20	pass 20	inherited-5.10
+test/last-retrieved.test.ts	fail 4 of 7	fail 4 of 7	pass 7	inherited-5.10
+test/setup-codex-bare-path.test.ts	fail 4 of 8	fail 4 of 8	fail 4 of 8	red-on-trunk-too
+test/destructive-guard.test.ts	fail 4 of 44	fail 4 of 44	pass 44	inherited-5.10
+test/pathological/a50-unmanaged-expired-sources.test.ts	fail 4 of 6	fail 4 of 6	pass 6	inherited-5.10
+test/withdrawal-discovery-reads-sql-pin.test.ts	fail 4 of 4	fail 4 of 4	pass 5	inherited-5.10
+test/pathological/a68-memory-proposal-upkeep.test.ts	fail 4 of 6	fail 4 of 6	pass 6	inherited-5.10
+test/embed-quarantine.serial.test.ts	fail 4 of 4	fail 4 of 4	pass 4	inherited-5.10
+test/engine-parity/search-privacy.test.ts	fail 4 of 42	fail 4 of 42	pass 36	inherited-5.10
+test/advisor-core.test.ts	fail 4 of 24	pass 24	pass 24	part6-cut-caused
+test/token-member-cli-parity.serial.test.ts	fail 4 of 10	fail 4 of 10	pass 10	inherited-5.10
+test/rust-missing-store-read-commands.test.ts	fail 4 of 8	fail 4 of 8	pass 16	inherited-5.10
+test/rust-engine-shell.test.ts	fail 3 of 20	fail 3 of 20	pass 20	inherited-5.10
+test/sync-fence-trend-prefix-9646.test.ts	fail 3 of 3	fail 3 of 3	pass 3	inherited-5.10
+test/config-set.test.ts	fail 3 of 55	pass 55	pass 55	part6-cut-caused
+test/behavior-change-notice.test.ts	fail 3 of 24	fail 3 of 24	pass 24	inherited-5.10
+test/rust-engine-differential.test.ts	fail 3 of 40	fail 3 of 40	pass 40	inherited-5.10
+test/propose-takes.test.ts	fail 3 of 76	pass 76	pass 76	part6-cut-caused
+test/schema-migrations-replay.test.ts	fail 3 of 4	fail 3 of 4	pass 4	inherited-5.10
+test/engine-parity/import-command.test.ts	fail 3 of 7	fail 3 of 7	pass 7	inherited-5.10
+test/calibration-cli.test.ts	fail 3 of 23	fail 3 of 23	pass 23	inherited-5.10
+test/held-read-signals.test.ts	fail 3 of 6	pass 6	pass 6	part6-cut-caused
+test/capability-refusal-passthrough.test.ts	fail 3 of 14	pass 14	pass 16	part6-cut-caused
+test/error-catalogue.test.ts	fail 3 of 11	fail 3 of 11	pass 11	inherited-5.10
+test/shadow-retrieval-stamp-map.test.ts	fail 3 of 3	fail 3 of 3	pass 3	inherited-5.10
+test/extract-facts-guard-rollup.test.ts	fail 3 of 3	pass 3	pass 3	part6-cut-caused
+test/timeline-date-parity.test.ts	fail 3 of 12	fail 3 of 12	pass 12	inherited-5.10
+test/rust-cli-source-target.test.ts	fail 3 of 4	fail 3 of 4	pass 7	inherited-5.10
+test/pregate-allowlist-cache-keys.test.ts	fail 3 of 49	fail 3 of 49	pass 49	inherited-5.10
+test/sources-push-cli.serial.test.ts	fail 3 of 17	fail 3 of 17	pass 17	inherited-5.10
+test/scripts/capability-refusal-rule.test.ts	fail 2 of 14	fail 2 of 14	pass 14	inherited-5.10
+test/facts-write-path-failures.test.ts	fail 2 of 4	pass 4	pass 5	part6-cut-caused
+test/sync-inexact-rename-6729.test.ts	fail 2 of 16	fail 2 of 16	pass 16	inherited-5.10
+test/migrate-search-path-best-effort.serial.test.ts	fail 2 of 3	fail 2 of 3	pass 3	inherited-5.10
+test/pathological/s-51-rename-identity-unreadable.test.ts	fail 2 of 5	fail 2 of 5	pass 5	inherited-5.10
+test/search-post-rerank-concurrency.test.ts	fail 2 of 7	fail 2 of 7	pass 7	inherited-5.10
+test/migrations-golden.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
+test/embedding-disabled-advice.test.ts	fail 2 of 3	fail 2 of 3	pass 3	inherited-5.10
+test/serve-sync-runner.serial.test.ts	fail 2 of 15	pass 15	pass 15	part6-cut-caused
+test/source-boundary-mutation-errors.test.ts	fail 2 of 17	fail 2 of 17	pass 17	inherited-5.10
+test/rust-owner-ipc-remote-mark-tools.test.ts	fail 2 of 10	fail 5 of 10	pass 10	inherited-5.10
+test/embed-spend-refusal-stop.test.ts	fail 2 of 5	fail 2 of 5	pass 5	inherited-5.10
+test/rust-engine-store.test.ts	fail 2 of 18	fail 1 of 18	pass 50	inherited-5.10	head adds 1 red test: an option the store does not keep refuses engine_capability_missing
+test/embed-chunk-statistics.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
+test/query-image-date-readiness.serial.test.ts	fail 2 of 3	fail 2 of 3	pass 3	inherited-5.10
+test/enrich-background-consent.test.ts	fail 2 of 6	fail 2 of 6	pass 6	inherited-5.10
+test/token-mint-shared-skills.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
+test/raw-sql-skip.test.ts	fail 2 of 8	pass 8	pass 7	part6-cut-caused
+test/autopilot-transaction-fence.test.ts	fail 2 of 6	fail 2 of 6	pass 6	inherited-5.10
+test/engine-status.test.ts	fail 2 of 15	fail 2 of 15	pass 15	inherited-5.10
+test/postgres-engine-gauge-golden.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
+test/rust-engine-construct.test.ts	fail 2 of 8	fail 3 of 8	pass 8	inherited-5.10
+test/rust-parity-tally.test.ts	fail 2 of 8	fail 2 of 8	pass 8	inherited-5.10
+test/fix-wave-4-integration.test.ts	fail 2 of 4	fail 2 of 4	pass 4	inherited-5.10
+test/rust-engine-withdrawn-lead.test.ts	fail 2 of 3	fail 2 of 3	pass 3	inherited-5.10
+test/dispatch-vector-incomplete.serial.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
+test/engine-parity/coverage.test.ts	fail 2 of 6	fail 2 of 6	pass 6	inherited-5.10
+test/shared-skills-packaged-key-7734.test.ts	fail 2 of 5	fail 2 of 5	pass 5	inherited-5.10
+test/embed-default-concurrency.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
+test/search/rebuild-progress-steady-state.test.ts	fail 2 of 3	fail 2 of 3	pass 3	inherited-5.10
+test/readiness-embedding-enablement.serial.test.ts	fail 2 of 5	fail 2 of 5	pass 5	inherited-5.10
+test/shadow-follow-seal.test.ts	fail 2 of 107	fail 2 of 107	pass 107	inherited-5.10
+test/sync-partial-clone-2331.test.ts	fail 2 of 12	fail 2 of 12	fail 2 of 12	red-on-trunk-too
+test/embed-pool-abort.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
+test/rust-engine-capability-classes.test.ts	fail 2 of 2	fail 2 of 2	pass 2	inherited-5.10
+test/pglite-upgrade-replay.test.ts	fail 1 of 5	fail 1 of 5	pass 5	inherited-5.10
+test/agent-journey-tier2.serial.test.ts	fail 1 of 3	fail 1 of 3	pass 3	inherited-5.10
+test/repair-slug-spelling.test.ts	fail 1 of 26	fail 1 of 26	pass 26	inherited-5.10
+test/persistence-request-indexes.test.ts	fail 1 of 4	fail 1 of 4	pass 4	inherited-5.10
+test/shared-skills-setup.test.ts	fail 1 of 26	fail 21 of 26	pass 35	inherited-5.10
+test/scripts/check-public-surface.test.ts	fail 1 of 37	fail 1 of 37	pass 37	inherited-5.10
+test/publish-redact-unpushed-gst2988.test.ts	fail 1 of 31	fail 1 of 31	pass 31	inherited-5.10
+test/belief-ledger-purge-review.test.ts	fail 1 of 17	fail 1 of 17	pass 17	inherited-5.10
+test/write-attribution-legacy.test.ts	fail 1 of 5	fail 1 of 5	pass 5	inherited-5.10
+test/advisor-cli.test.ts	fail 1 of 12	pass 12	pass 12	part6-cut-caused
+test/cli-goldens.test.ts	fail 1 of 3	fail 1 of 3	pass 3	inherited-5.10
+test/cli-flag-validation.test.ts	fail 1 of 38	fail 1 of 38	pass 38	inherited-5.10
+test/search-saved-facts-match.test.ts	fail 1 of 30	fail 1 of 30	pass 30	inherited-5.10
+test/terminal-failure-metrics-6650.test.ts	fail 1 of 5	pass 5	pass 5	part6-cut-caused
+test/effect-git-secret-gate.test.ts	fail 1 of 29	fail 1 of 29	fail 1 of 29	red-on-trunk-too
+test/supervisor.test.ts	fail 1 of 23	pass 23	pass 23	part6-cut-caused
+test/scripts/rust-raw-reads.test.ts	fail 1 of 17	fail 1 of 17	pass 17	inherited-5.10
+test/refresh-barrier-state-audit.test.ts	fail 1 of 1	fail 1 of 1	pass 1	inherited-5.10
+test/managed-sync-orphans-incarnation-6518.test.ts	fail 1 of 4	pass 4	pass 4	part6-cut-caused
+test/owner-widening-census-gst3058.test.ts	fail 1 of 1	fail 1 of 1	pass 1	inherited-5.10
+test/advisor-ranking-eval.test.ts	fail 1 of 2	pass 2	pass 2	part6-cut-caused
+test/fix-wave-4-journeys.test.ts	fail 1 of 6	fail 1 of 6	pass 6	inherited-5.10
+test/hybrid-arm-rethrow.test.ts	fail 1 of 13	fail 1 of 13	pass 13	inherited-5.10
+test/page-projection-origin.test.ts	fail 1 of 14	fail 1 of 14	pass 14	inherited-5.10
+test/postgres-rls-scope-inventory.test.ts	fail 1 of 1	fail 1 of 1	pass 1	inherited-5.10
+test/migration-host-work-owed.test.ts	fail 1 of 24	fail 1 of 24	pass 24	inherited-5.10
+test/community-wave-2026-11-30-core.test.ts	fail 1 of 5	pass 5	pass 5	part6-cut-caused
+test/scripts/check-page-body-readers.test.ts	fail 1 of 7	fail 1 of 7	pass 7	inherited-5.10
+test/write-refusals-coverage.test.ts	fail 1 of 3	pass 3	pass 3	part6-cut-caused
+test/tty-agent-suppression.test.ts	fail 1 of 13	fail 1 of 13	pass 13	inherited-5.10
+test/turn-context.test.ts	fail 1 of 22	fail 1 of 22	pass 22	inherited-5.10
+test/apple-contacts-write.test.ts	fail 1 of 17	fail 1 of 17	pass 17	inherited-5.10
+test/persistence-writer-versions.test.ts	fail 1 of 9	pass 9	pass 9	part6-cut-caused
+test/rust-owner-ipc.test.ts	fail 1 of 50	fail 2 of 50	pass 65	inherited-5.10
+test/remote-read-floor.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/pathological/d10-derived-atom-file-overwrite.test.ts	fail 1 of 5	pass 5	pass 5	part6-cut-caused
+test/trust-claim.test.ts	fail 1 of 13	fail 1 of 13	pass 13	inherited-5.10
+test/config-reader-keys-registered.test.ts	fail 1 of 19	fail 1 of 19	pass 19	inherited-5.10
+test/pathological/d11-derived-retired-atom-unlink.test.ts	fail 1 of 4	pass 4	pass 4	part6-cut-caused
+test/search/rebuild-progress-queue-first-10367.test.ts	fail 1 of 1	fail 1 of 1	pass 1	inherited-5.10
+test/scripts/ci-runner-routing.test.ts	fail 1 of 7	fail 1 of 7	pass 7	inherited-5.10
+test/doctor-hot-checks-golden.test.ts	fail 1 of 1	fail 1 of 1	fail 1 of 1	red-on-trunk-too
+test/scripts/build-pglite-fresh-schema.test.ts	fail 1 of 3	fail 1 of 3	pass 3	inherited-5.10
+test/coordinated-write-census.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/shadow-follow-producer.test.ts	fail 1 of 90	fail 1 of 90	pass 94	inherited-5.10
+test/community-wave-2026-12-01.test.ts	fail 1 of 14	pass 14	pass 14	part6-cut-caused
+test/sources-add-default-search.test.ts	fail 1 of 10	fail 1 of 10	pass 10	inherited-5.10
+test/pathological/g6-fence-only-writers.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/sync-fenced-slices-gbra133.test.ts	fail 1 of 1	fail 1 of 1	pass 1	inherited-5.10
+test/docs-repo-paths.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/scripts/unit-shard-budget.test.ts	fail 1 of 3	fail 1 of 3	pass 3	inherited-5.10
+test/cycle-synthesize-slug-collection.test.ts	fail 1 of 15	fail 1 of 15	pass 15	inherited-5.10
+test/search-transcript-quote-followups.test.ts	fail 1 of 22	fail 1 of 22	pass 22	inherited-5.10
+test/page-purge-journal-timeout-6511.test.ts	fail 1 of 14	pass 14	pass 14	part6-cut-caused
+test/scripts/classify-tests.test.ts	fail 1 of 11	fail 1 of 11	pass 11	inherited-5.10
+test/eval-contradictions/no-valid-until-write.test.ts	fail 1 of 4	fail 1 of 4	pass 4	inherited-5.10
+test/list-pages-source-scope.test.ts	fail 1 of 8	fail 1 of 8	pass 8	inherited-5.10
+test/conversation-facts-keyset-6500.test.ts	fail 1 of 5	fail 1 of 5	pass 5	inherited-5.10
+test/response-deferral.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/sync-fence-trend-open-9646.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/engine-keyed-caches.test.ts	fail 1 of 13	fail 1 of 13	pass 13	inherited-5.10
+test/rust-engine-member-access.test.ts	fail 1 of 4	fail 2 of 4	pass 4	inherited-5.10
+test/recall-ranked-query-gst4039.test.ts	fail 1 of 7	fail 1 of 7	pass 7	inherited-5.10
+test/canonical-writer-inventory.test.ts	fail 1 of 5	fail 1 of 5	pass 5	inherited-5.10
+test/cli-socket.test.ts	fail 1 of 36	fail 1 of 36	pass 36	inherited-5.10
+test/search-during-upgrade-rebuild-9192.test.ts	fail 1 of 15	fail 1 of 15	pass 15	inherited-5.10
+test/decide-read-request-abort.test.ts	fail 1 of 49	fail 1 of 49	pass 58	inherited-5.10
+test/extract-rollup-halt-reasons-5495.test.ts	fail 1 of 8	pass 8	pass 8	part6-cut-caused
+test/slug-spelling-read-failure.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/fold-hook-noop-6712.test.ts	fail 1 of 1	fail 1 of 1	pass 1	inherited-5.10
+test/facts-meta-cache.test.ts	fail 1 of 10	fail 1 of 10	pass 10	inherited-5.10
+test/init-cold-home-embedding.test.ts	fail 1 of 5	fail 1 of 5	pass 5	inherited-5.10
+test/repair-orphan-children-5216.test.ts	fail 1 of 2	pass 2	pass 2	part6-cut-caused
+test/shadow-write-compare.test.ts	fail 1 of 319	pass 319	pass 321	part6-cut-caused
+test/cycle-phase-deadline.test.ts	fail 1 of 11	fail 1 of 11	pass 11	inherited-5.10
+test/ambient-recall.test.ts	fail 1 of 45	fail 1 of 45	pass 45	inherited-5.10
+test/scripts/postgres-lane-coverage.test.ts	fail 1 of 14	fail 1 of 14	pass 14	inherited-5.10
+test/pathological/h6-managed-atom-retirement-safety-10922.test.ts	fail 1 of 14	pass 14	pass 14	part6-cut-caused
+test/search-transcript-quote-coverage.test.ts	fail 1 of 21	fail 1 of 21	pass 21	inherited-5.10
+test/schema-pack-type-conformance.test.ts	fail 1 of 10	fail 1 of 10	pass 10	inherited-5.10
+test/rust-jsonb-key-order.serial.test.ts	fail 1 of 1	fail 1 of 1	pass 13	inherited-5.10
+test/doctor-rust-owner-client.serial.test.ts	fail 1 of 1	fail 1 of 1	pass 2	inherited-5.10
+test/config-embedding-disabled-planes.test.ts	fail 1 of 5	fail 1 of 5	pass 5	inherited-5.10
+test/trust-write-gate-drift.test.ts	fail 1 of 1	fail 1 of 1	pass 1	inherited-5.10
+test/contacts-phone-only-groups-6324.test.ts	fail 1 of 18	fail 1 of 18	pass 18	inherited-5.10
+test/policy-enforcement.test.ts	fail 1 of 24	fail 1 of 24	pass 24	inherited-5.10
+test/fact-embedding-withdrawal-antijoin-6960.test.ts	fail 1 of 3	pass 3	pass 3	part6-cut-caused
+test/alias-source-cascade-5094.test.ts	fail 1 of 3	fail 1 of 3	pass 3	inherited-5.10
+test/search/transcript-quote.test.ts	fail 1 of 57	fail 1 of 57	pass 57	inherited-5.10
+test/stored-root-followups-7646.test.ts	fail 1 of 23	pass 23	pass 23	part6-cut-caused
+test/doctor-content-golden.test.ts	fail 1 of 1	fail 1 of 1	fail 1 of 1	red-on-trunk-too
+test/persistence-mode-reader-guard.test.ts	fail 1 of 3	fail 1 of 3	pass 3	inherited-5.10
+test/repair-file-drift-whole-class-reapply.test.ts	fail 1 of 5	pass 5	pass 5	part6-cut-caused
+test/visibility-repair-scale.test.ts	fail 1 of 4	fail 1 of 4	pass 4	inherited-5.10
+test/scripts/serial-files.test.ts	fail 1 of 11	fail 1 of 11	pass 11	inherited-5.10
+test/doctor-status-set.test.ts	fail 1 of 24	fail 1 of 24	pass 24	inherited-5.10
+test/page-row-deleters-guard-6712.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/scripts/regen-all.test.ts	fail 1 of 8	fail 1 of 8	pass 8	inherited-5.10
+test/search-response-meta-concurrency.test.ts	fail 1 of 2	fail 1 of 2	pass 2	inherited-5.10
+test/shadow-follow.test.ts	fail 1 of 83	fail 1 of 83	pass 83	inherited-5.10
+test/sync-dispatch-read-gbra133.test.ts	fail 1 of 2	pass 2	pass 2	part6-cut-caused
+test/archived-source-scoping.test.ts	fail 1 of 10	fail 2 of 10	pass 10	inherited-5.10
+test/sync-handler-sync-enabled.test.ts	fail 1 of 5	pass 5	pass 5	part6-cut-caused

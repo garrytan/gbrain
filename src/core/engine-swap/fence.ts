@@ -1,0 +1,100 @@
+/**
+ * State 2 of a swap run: the database-enforced write fence on the primary, through graduation custody
+ * (graduation-schema.ts). The primary records a `persistence_graduation` source row for the run, and the
+ * `gbrain_graduation_fence` statement trigger goes on every table, `ENABLE ALWAYS`: every write is refused unless its
+ * transaction carries the run (`SET LOCAL gbrain.graduation_run`). The fence stays after cutover and across restarts;
+ * only the run (and later the reverse follower) writes through it.
+ *
+ * Before the fence, the graduation drain finishes this host's admitted requests, so nothing already acknowledged is
+ * left behind it.
+ */
+import type { BrainEngine } from '../engine.ts';
+import type { GBrainConfig } from '../config.ts';
+import type { ManagedRunGate } from './plan.ts';
+import { drainForGraduation } from '../persistence/graduation-drain.ts';
+import {
+  GRADUATION_FENCE_TRIGGER, graduationFenceStatus, readGraduationRow, setSourceState, withGraduationRun,
+} from '../persistence/graduation-schema.ts';
+import type { GraduationBlocker } from '../persistence/engine-graduation.types.ts';
+
+const FENCED_TABLES_SQL = `SELECT c.oid AS relid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = current_schema() AND c.relkind IN ('r','p') AND NOT c.relispartition`;
+
+export interface FenceResult {
+  drained: readonly string[];
+  tables: number;
+}
+
+/** Thrown when the drain leaves a blocker it cannot clear (a request that needs the user, a writer held elsewhere). */
+export class DrainBlockedError extends Error {
+  constructor(readonly blockers: readonly GraduationBlocker[]) {
+    super(`the graduation drain left ${blockers.length} blocker(s): ${blockers.map(b => b.kind).join(', ')}`);
+  }
+}
+
+/**
+ * Drains, records the source row of `runId` and installs the fence on every table, in one transaction. Idempotent for the
+ * same run: a resume whose fence is already up on every table checks managed mode with the fence up (`gate` phase `fenced`)
+ * and changes nothing, and one that finds a table without the fence drains again and repairs it. Otherwise `gate`
+ * (plan.ts managedRunGate) runs before the drain and again inside the fence transaction, after every trigger is in place:
+ * the trigger DDL locks each table against a concurrent write, so the state it reads there is the state the copy carries,
+ * and a refusal there rolls back the fence and the source row together, so a later run can take custody. The transaction
+ * is `READ COMMITTED` on any default isolation: under `REPEATABLE READ` its snapshot would predate the locks, and a source
+ * claim committed while the DDL waited (a write that never touches the mode row) would pass unseen, leaving a fence the next
+ * check refuses.
+ */
+export async function fencePrimary(primary: BrainEngine, runId: string, opts: { hostId: string; config: GBrainConfig; drainTimeoutMs?: number; gate?: ManagedRunGate }): Promise<FenceResult> {
+  const row = await readGraduationRow(primary);
+  const ours = row !== null && row.run_id === runId;
+  const before = await graduationFenceStatus(primary);
+  if (ours && before.unfenced.length === 0) {
+    // The fence committed before the record advanced (a crash between them): the brain already refuses writes.
+    await opts.gate?.(primary, 'fenced');
+    return { drained: [], tables: before.tables };
+  }
+  await opts.gate?.(primary, 'before_drain');
+  const result = await drainForGraduation(primary, { timeoutMs: opts.drainTimeoutMs ?? 120_000, hostId: opts.hostId, config: opts.config });
+  if (result.blockers.length) throw new DrainBlockedError(result.blockers);
+  await withGraduationRun(primary, runId, async tx => {
+    if (!ours) await setSourceState(tx, runId, 'quiesced');
+    await tx.executeRaw(`DO $install$ DECLARE r record; BEGIN
+      FOR r IN ${FENCED_TABLES_SQL} LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = r.relid AND t.tgname = '${GRADUATION_FENCE_TRIGGER}') THEN
+          EXECUTE format('CREATE TRIGGER ${GRADUATION_FENCE_TRIGGER} BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %I FOR EACH STATEMENT EXECUTE FUNCTION gbrain_graduation_fence()', r.relname);
+        END IF;
+        EXECUTE format('ALTER TABLE %I ENABLE ALWAYS TRIGGER ${GRADUATION_FENCE_TRIGGER}', r.relname);
+      END LOOP; END $install$`);
+    await opts.gate?.(tx, 'in_fence');
+  }, { readCommitted: true });
+  const status = await graduationFenceStatus(primary);
+  if (status.unfenced.length) throw new Error(`the write fence is missing on ${status.unfenced.length} table(s)`);
+  return { drained: result.drained, tables: status.tables };
+}
+
+/** Whether the primary is fenced for `runId`: its source row names the run and every table has the fence. */
+export async function primaryFenced(primary: BrainEngine, runId: string): Promise<boolean> {
+  return (await primaryFenceState(primary, runId)).state === 'up';
+}
+
+/**
+ * The write fence as a resume finds it: `up` when the source row names `runId` and every table has the fence; `down` when
+ * no table has it, so the primary takes writes; `partial` otherwise (some tables have it, or the row names another run),
+ * so writes to `fenced` of `tables` tables are refused.
+ */
+export interface PrimaryFenceState { state: 'up' | 'partial' | 'down'; fenced: number; tables: number }
+export async function primaryFenceState(primary: BrainEngine, runId: string): Promise<PrimaryFenceState> {
+  const row = await readGraduationRow(primary);
+  const status = await graduationFenceStatus(primary);
+  const ours = row !== null && row.role === 'source' && row.run_id === runId;
+  const state = status.fenced === 0 ? 'down' : ours && status.unfenced.length === 0 ? 'up' : 'partial';
+  return { state, fenced: status.fenced, tables: status.tables };
+}
+
+/** Marks the source row `cutover` once authority has moved (the fence stays). */
+export async function markPrimaryCutover(primary: BrainEngine, runId: string): Promise<void> {
+  await withGraduationRun(primary, runId, async tx => {
+    const row = await readGraduationRow(tx, { forUpdate: true });
+    if (row?.state === 'cutover') return;
+    await setSourceState(tx, runId, 'cutover');
+  });
+}
