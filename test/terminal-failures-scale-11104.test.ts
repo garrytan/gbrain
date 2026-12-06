@@ -18,7 +18,6 @@ import {
   CONNECTOR_RETRY_LINEAGE_MAX_DEPTH,
   CONNECTION_MESSAGE_PATTERN,
   LEGACY_PUBLICATION_PREFIX,
-  supersessionAggregateCtes,
   supersessionSql,
   terminalKnockOnSql,
 } from '../src/core/persistence/terminal-classify.ts';
@@ -26,6 +25,7 @@ import {
   readTerminalFailureSummary,
   TERMINAL_HISTORICAL_SQL,
   TERMINAL_STATEMENT_MS,
+  terminalFailureSummarySql,
 } from '../src/core/persistence/terminal-failures.ts';
 import { SYNC_PASS_SUPERSEDED } from '../src/core/persistence/sync-checkpoint-replaced.ts';
 import { terminalFailuresCheck } from '../src/commands/doctor/checks/persistence-requests.ts';
@@ -82,33 +82,17 @@ function referenceCorrelatedSql(): string {
     ${ORDER_BY}`;
 }
 
-function setBasedSql(): string {
-  const sup = supersessionAggregateCtes('base', SYNC_PASS_SUPERSEDED);
-  return `WITH RECURSIVE base AS MATERIALIZED (
-      SELECT r.id, r.request_id::text AS request_id, r.source_id, r.slug, r.digest, r.sequence, r.operation, r.intent->>'kind' AS intent_kind, r.state, r.error_code,
-        r.error_detail->>'origin' AS origin, ${SCHEMA_AWARE_REASON('r')} AS reason, r.error_detail->>'cause' AS cause,
-        r.recovery IS NOT NULL AS has_recovery, r.blocked_reason, r.compacted, ${terminalKnockOnSql('r')} AS knock_on,
-        ${ROUTED_MESSAGE('r')} AS routed_message, ${BUILD('r')} AS build, ${ENDED('r')} AS ended_at
-      FROM persistence_requests r JOIN sources s ON s.id=r.source_id AND s.archived IS NOT TRUE
-      WHERE (${RECOVERY('r')} OR (${TERMINAL('r')} AND ${ENDED('r')} > now()-($1::int*interval '1 day')))
-        AND ($2::text[] IS NULL OR (s.id=ANY($2::text[]) AND r.source_id=ANY($2::text[])))
-    ), ${sup.ctes}, tagged AS (
-      SELECT b.*, ${sup.resolved} AS resolved, ${sup.settled} AS settled,
-        (b.has_recovery OR b.ended_at > now()-($3::int*interval '1 day')) AS in_window, ${HISTORICAL_BY_BUILD('b')} AS historical_build
-      FROM base b ${sup.joins}
-    )
-    SELECT GROUPING(state) AS set, source_id, state, error_code, origin, reason, cause, operation, intent_kind, has_recovery, blocked_reason, compacted, knock_on, routed_message, build, resolved,
-      count(*) FILTER (WHERE in_window)::int AS rows, count(*) FILTER (WHERE in_window)::int AS in_window,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at > now()-interval '1 day')::int AS n_24h,
-      ${daysSql},
-      to_char(min(ended_at) FILTER (WHERE in_window) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS oldest,
-      count(DISTINCT slug) FILTER (WHERE in_window AND NOT resolved AND NOT has_recovery AND NOT historical_build)::int AS distinct_slugs,
-      count(DISTINCT digest) FILTER (WHERE in_window AND NOT resolved AND NOT has_recovery AND NOT historical_build)::int AS distinct_intents,
-      (array_agg(request_id ORDER BY sequence) FILTER (WHERE has_recovery))[1:20] AS recovery_ids,
-      (array_agg(slug ORDER BY sequence) FILTER (WHERE has_recovery))[1:20] AS recovery_slugs
-    FROM tagged
-    GROUP BY GROUPING SETS ((source_id, state, error_code, origin, reason, cause, operation, intent_kind, has_recovery, blocked_reason, compacted, knock_on, routed_message, build, resolved), (source_id))
-    ${ORDER_BY}`;
+function productionSql(): string {
+  return terminalFailureSummarySql();
+}
+
+function normalizeSummaryRow(row: Record<string, unknown>): Record<string, unknown> {
+  const { oldest_age: _age, ...rest } = row;
+  return rest;
+}
+
+function sortSummaryRows(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows.map(normalizeSummaryRow).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 
 for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (${kind})`, () => {
@@ -228,8 +212,8 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
 
     for (const sourceFilter of [null, ['source-a'], ['source-b'], ['source-arch']]) {
       const refRows = await engine.executeRaw<Record<string, unknown>>(referenceCorrelatedSql(), [8, sourceFilter, 7]);
-      const optRows = await engine.executeRaw<Record<string, unknown>>(setBasedSql(), [8, sourceFilter, 7]);
-      expect(optRows).toEqual(refRows);
+      const optRows = await engine.executeRaw<Record<string, unknown>>(productionSql(), [8, sourceFilter, 7]);
+      expect(sortSummaryRows(optRows)).toEqual(sortSummaryRows(refRows));
     }
 
     const summary = await readTerminalFailureSummary(engine);
@@ -265,6 +249,34 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
     expect(afterNullErr.sources[0]!.unresolved.distinct_intents).toBe(15);
   }, 120_000);
 
+  if (kind === 'pglite') {
+    test('unanalyzed 2,500-failure burst after 10,000 analyzed healthy receipts stays under TERMINAL_STATEMENT_MS on PGLite', async () => {
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='source-a'");
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'healthy/' || g, md5('ph-' || g::text), '{}'::jsonb, 10, 1, 'committed', '{}'::jsonb, now() - interval '10 days', now() - interval '10 days'
+        FROM generate_series(1, 10000) g`, [src!.incarnation]);
+      await engine.executeRaw('ANALYZE sources');
+      await engine.executeRaw('ANALYZE persistence_requests');
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, error_code, error_message, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'burst/' || g, md5('pb-' || g::text), '{}'::jsonb, 10, 1, 'failed', 'storage_error', 'timeout', '{}'::jsonb, now() - interval '1 hour', now() - interval '1 hour'
+        FROM generate_series(1, 2500) g`, [src!.incarnation]);
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'burst/' || g, md5('pb-' || g::text), '{}'::jsonb, 10, 1, 'committed', '{}'::jsonb, now() - interval '1 minute', now() - interval '1 minute'
+        FROM generate_series(1, 2500) g`, [src!.incarnation]);
+
+      const started = performance.now();
+      const summary = await readTerminalFailureSummary(engine, { sourceIds: ['source-a'] });
+      const elapsedMs = performance.now() - started;
+
+      expect(summary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies stale-stats burst stays under the 5 s statement timeout
+      expect(elapsedMs).toBeLessThan(TERMINAL_STATEMENT_MS);
+      if (summary.status !== 'ok') return;
+      expect(summary.sources[0]!.unresolved.rows).toBe(0);
+      expect(summary.sources[0]!.historical_rows).toBe(2500);
+    }, 120_000);
+  }
+
   if (kind === 'postgres') {
     test('5,000 failed receipts + 656 later receipts per slug answers ok well under TERMINAL_STATEMENT_MS', async () => {
       const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='source-a'");
@@ -292,7 +304,7 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
       expect(check.details?.health).not.toBe('unknown');
 
       // Plan check: no correlated SubPlan over persistence_requests and connector_lineage does not execute when no connector failure exists.
-      const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${setBasedSql()}`, [8, ['source-a'], 7]);
+      const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${productionSql()}`, [8, ['source-a'], 7]);
       const planText = planRows.map(r => Object.values(r)[0]).join('\n');
       expect(planText).not.toContain('SubPlan');
       expect(planText).toContain('(never executed)');
@@ -346,10 +358,43 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
       expect(summary.sources[0]!.unresolved.rows).toBe(11);
       expect(summary.sources[0]!.historical_rows).toBe(4990);
 
-      const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${setBasedSql()}`, [8, ['source-a'], 7]);
+      const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${productionSql()}`, [8, ['source-a'], 7]);
       const planText = planRows.map(r => Object.values(r)[0]).join('\n');
       expect(planText).not.toContain('persistence_requests_committed_seen');
       expect(planText).toContain('persistence_requests_slug_sequence');
+    }, 120_000);
+
+    test('unanalyzed 5,000-failure burst after 100,000 analyzed healthy receipts stays under TERMINAL_STATEMENT_MS with zero CTE joins', async () => {
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='source-a'");
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'healthy/' || g, md5('h-' || g::text), '{}'::jsonb, 10, 1, 'committed', '{}'::jsonb, now() - interval '10 days', now() - interval '10 days'
+        FROM generate_series(1, 100000) g`, [src!.incarnation]);
+      await engine.executeRaw('ANALYZE sources');
+      await engine.executeRaw('ANALYZE persistence_requests');
+
+      // Sudden failure burst across 5,000 distinct slugs + 1 matching commit per slug WITHOUT running ANALYZE.
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, error_code, error_message, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'burst/' || g, md5('b-' || g::text), '{}'::jsonb, 10, 1, 'failed', 'storage_error', 'timeout', '{}'::jsonb, now() - interval '1 hour', now() - interval '1 hour'
+        FROM generate_series(1, 5000) g`, [src!.incarnation]);
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'burst/' || g, md5('b-' || g::text), '{}'::jsonb, 10, 1, 'committed', '{}'::jsonb, now() - interval '1 minute', now() - interval '1 minute'
+        FROM generate_series(1, 5000) g`, [src!.incarnation]);
+
+      const started = performance.now();
+      const summary = await readTerminalFailureSummary(engine, { sourceIds: ['source-a'] });
+      const elapsedMs = performance.now() - started;
+
+      expect(summary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies stale-stats burst stays well under the 5 s statement timeout
+      expect(elapsedMs).toBeLessThan(TERMINAL_STATEMENT_MS);
+      if (summary.status !== 'ok') return;
+      expect(summary.sources[0]!.unresolved.rows).toBe(0);
+      expect(summary.sources[0]!.historical_rows).toBe(5000);
+
+      const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${productionSql()}`, [8, ['source-a'], 7]);
+      const planText = planRows.map(r => Object.values(r)[0]).join('\n');
+      expect(planText).toContain('WindowAgg');
+      expect(planText).not.toContain('SubPlan');
     }, 120_000);
   }
 });
