@@ -48,6 +48,25 @@ const PAGE = (title: string, body: string, timeline = '') => ({ type: 'note' as 
 
 describe('engine parity: chunks', () => {
   parityTest(
+    'a fresh brain records the embedding model it was created with, and a chunk with no model of its own carries it',
+    { methods: ['getConfig', 'putPage', 'upsertChunks', 'getChunks'] },
+    async (engine) => {
+      const config = {
+        embedding_model: await engine.getConfig('embedding_model'),
+        embedding_dimensions: await engine.getConfig('embedding_dimensions'),
+        chunk_strategy: await engine.getConfig('chunk_strategy'),
+      };
+      expect(config.embedding_model).toBeTruthy();
+      expect(config.embedding_dimensions).toBeTruthy();
+      await engine.putPage('notes/modelled', PAGE('Modelled', 'a body with no embedding.'));
+      await engine.upsertChunks('notes/modelled', [chunk(0, 'a body with no embedding.')]);
+      const models = (await engine.getChunks('notes/modelled', { includeUnsealed: true })).map((c) => c.model);
+      expect(models).toEqual([config.embedding_model!]);
+      return { config, models };
+    },
+  );
+
+  parityTest(
     'upsertChunks stores chunks that getChunks serves only once the projection is sealed',
     { methods: ['putPage', 'upsertChunks', 'getChunks'] },
     async (engine) => {
@@ -73,6 +92,23 @@ describe('engine parity: chunks', () => {
       const missing = await engine.getChunks('notes/nobody');
       expect(missing).toEqual([]);
       return { hidden, unsealed, sealed, missing };
+    },
+  );
+
+  parityTest(
+    'getChunks under requireSafeChunks reads a sealed page chunked below the safe fence as no chunks',
+    { methods: ['putPage', 'sealChunks', 'setChunkerVersion', 'getChunks'] },
+    async (engine) => {
+      await engine.putPage('notes/fenced', PAGE('Fenced', 'fenced body text.'));
+      await installChunks(engine, 'notes/fenced', [chunk(0, 'fenced body text.', { embedding: basisEmbedding(2) })]);
+      const read = async (requireSafeChunks: boolean) =>
+        (await engine.getChunks('notes/fenced', { includeEmbedding: true, requireSafeChunks })).map((c) => [c.chunk_index, c.embedding != null]);
+      const safe = { off: await read(false), on: await read(true) };
+      await engine.setChunkerVersion('notes/fenced', 3);
+      const short = { off: await read(false), on: await read(true) };
+      expect(safe).toEqual({ off: [[0, true]], on: [[0, true]] });
+      expect(short).toEqual({ off: [[0, true]], on: [] });
+      return { safe, short };
     },
   );
 
@@ -576,11 +612,12 @@ describe('engine parity: chunks', () => {
       const texts = async (opts?: { sourceId?: string; sourceIds?: string[] }) => (await engine.getChunks('notes/shared', opts)).map((c) => c.chunk_text);
       const implicitDefault = await texts();
       const work = await texts({ sourceId: 'work' });
-      const federated = sorted(await texts({ sourceIds: ['default', 'work'] }));
+      const federated = await texts({ sourceIds: ['default', 'work'] });
       const workPage = await engine.getChunkPage('notes/shared', { sourceId: 'work', fromIndex: 0, limit: 10 });
       expect(implicitDefault).toEqual(['default zero', 'default one']);
       expect(work).toEqual(['work zero']);
-      expect(federated).toEqual(['default one', 'default zero', 'work zero']);
+      // The two pages' chunk 0 tie on document order; the source id breaks the tie.
+      expect(federated).toEqual(['default zero', 'work zero', 'default one']);
       expect(workPage.total_chunks).toBe(1);
 
       const staleDefault = await engine.countStaleChunks({ sourceId: 'default' });
@@ -598,4 +635,80 @@ describe('engine parity: chunks', () => {
       return { implicitDefault, work, federated, staleDefault, staleWork, staleAll, staleRows, workAfter, defaultAfter, chunklessWork, chunklessDefault };
     },
   );
+
+  // MCP get_chunks under a token that reads several sources (getChunkPage), and getChunks over several sources, merge
+  // the pages in document order, and the source id breaks a tie in byte order whatever the database collation: en_US
+  // ignores the hyphen and puts `cob` before `co-op`, byte order puts `co-op` first.
+  parityTest(
+    'getChunks and getChunkPage over several sources break a document-order tie by source id in byte order',
+    { methods: ['getChunks', 'getChunkPage'] },
+    async (engine, backend) => {
+      for (const id of ['cob', 'co-op']) await createSource(engine, backend, id);
+      await seedPage(engine, { slug: 'notes/tie', input: PAGE('Tie cob', 'cob body'), chunks: [chunk(0, 'cob 0'), chunk(1, 'cob 1'), chunk(2, 'cob 2')] }, { sourceId: 'cob' });
+      await seedPage(engine, { slug: 'notes/tie', input: PAGE('Tie co-op', 'co-op body'), chunks: [chunk(0, 'co-op 0'), chunk(1, 'co-op 1')] }, { sourceId: 'co-op' });
+      const all = (await engine.getChunks('notes/tie', { sourceIds: ['cob', 'co-op'] })).map((c) => c.chunk_text);
+      expect(all).toEqual(['co-op 0', 'cob 0', 'co-op 1', 'cob 1', 'cob 2']);
+      const page = await engine.getChunkPage('notes/tie', { sourceIds: ['cob', 'co-op', 'cob'], fromIndex: 1, limit: 5 });
+      const paged = { texts: page.chunks.map((c) => c.chunk_text), total: page.total_chunks, max: page.max_chunk_index };
+      expect(paged).toEqual({ texts: ['co-op 1', 'cob 1', 'cob 2'], total: 5, max: 2 });
+      const one = (await engine.getChunkPage('notes/tie', { sourceIds: ['co-op', 'missing'], fromIndex: 0, limit: 1 })).chunks.map((c) => c.chunk_text);
+      expect(one).toEqual(['co-op 0']);
+      return { all, paged, one };
+    },
+  );
+
+  parityTest(
+    'getChunks with requireSafeChunks reads no chunks of a page chunked before the fence chunker version',
+    { methods: ['putPage', 'sealChunks', 'setChunkerVersion', 'getChunks'] },
+    async (engine) => {
+      for (const slug of ['notes/fence-safe', 'notes/fence-short']) {
+        await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'Body.', timeline: '' });
+        await installChunks(engine, slug, [chunk(0, `About ${slug}.`), chunk(1, 'Second.')]);
+      }
+      await engine.setChunkerVersion('notes/fence-short', 3);
+      const read = async (slug: string, requireSafeChunks?: boolean) =>
+        view(await engine.getChunks(slug, { sourceId: 'default', includeEmbedding: true, ...(requireSafeChunks === undefined ? {} : { requireSafeChunks }) }));
+      const out = {
+        safe: await read('notes/fence-safe', true),
+        short: await read('notes/fence-short', true),
+        shortOff: await read('notes/fence-short', false),
+        shortDefault: await read('notes/fence-short'),
+      };
+      expect(out.safe).toHaveLength(2);
+      expect(out.short).toEqual([]);
+      expect(out.shortOff).toHaveLength(2);
+      return out;
+    },
+  );
+
+  parityTest(
+    'getChunks under requireSafeChunks reads only a page whose chunks were cut at the safe fence chunker version',
+    { methods: ['getChunks', 'setChunkerVersion', 'upsertChunks', 'sealChunks'] },
+    async (engine) => {
+      await seedPage(engine, { slug: 'notes/safe', input: PAGE('Safe', 'safe zero. safe one.'), chunks: [chunk(0, 'safe zero.', { embedding: basisEmbedding(2) }), chunk(1, 'safe one.')] });
+      const texts = async (opts?: { includeUnsealed?: boolean; requireSafeChunks?: boolean; includeEmbedding?: boolean; sourceId?: string }) =>
+        (await engine.getChunks('notes/safe', opts)).map((c) => c.chunk_text);
+      // The read import-chunk-reuse.ts makes before it reuses stored vectors.
+      const reuse = (await engine.getChunks('notes/safe', { sourceId: 'default', includeEmbedding: true, requireSafeChunks: true }))
+        .map((c) => [c.chunk_text, axis(c.embedding)]);
+      const sealedSafe = await texts({ requireSafeChunks: true });
+      expect({ reuse, sealedSafe }).toEqual({ reuse: [['safe zero.', 2], ['safe one.', null]], sealedSafe: ['safe zero.', 'safe one.'] });
+
+      await engine.setChunkerVersion('notes/safe', 3);
+      const oldVersion = { safe: await texts({ requireSafeChunks: true }), unsealedSafe: await texts({ includeUnsealed: true, requireSafeChunks: true }), plain: await texts(), notRequired: await texts({ requireSafeChunks: false }) };
+      expect(oldVersion).toEqual({ safe: [], unsealedSafe: [], plain: ['safe zero.', 'safe one.'], notRequired: ['safe zero.', 'safe one.'] });
+
+      await engine.setChunkerVersion('notes/safe', 4);
+      const restored = await texts({ requireSafeChunks: true });
+      // An unsealed fragment write cannot certify the fence boundary, so the page reads as unsafe until the next seal.
+      await engine.upsertChunks('notes/safe', [chunk(0, 'a fragment.')]);
+      const fragment = { safe: await texts({ includeUnsealed: true, requireSafeChunks: true }), unsealed: await texts({ includeUnsealed: true }) };
+      await engine.sealChunks('notes/safe', [chunk(0, 'resealed.')]);
+      const resealed = await texts({ requireSafeChunks: true });
+      const missing = await engine.getChunks('notes/nobody', { requireSafeChunks: true });
+      expect({ restored, fragment, resealed, missing }).toEqual({ restored: ['safe zero.', 'safe one.'], fragment: { safe: [], unsealed: ['a fragment.'] }, resealed: ['resealed.'], missing: [] });
+      return { reuse, sealedSafe, oldVersion, restored, fragment, resealed, missing };
+    },
+  );
 });
+

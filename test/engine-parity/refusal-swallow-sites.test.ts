@@ -190,4 +190,72 @@ describe('refusal-swallow swap blockers (lane 14)', () => {
       });
     } finally { rmSync(home, { recursive: true, force: true }); }
   };
+
+  parityTest(
+    'migrate-embeddings.ts --status --json with no migration prints the same answer on every arm',
+    { methods: ['putPage', 'upsertChunks', 'insertFacts', 'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts',
+      'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts'] },
+    async (engine) => {
+      await engine.putPage('notes/a', page('A'));
+      await engine.putPage('notes/skipped', page('Skipped', { frontmatter: { embed_skip: true } }));
+      await engine.upsertChunks('notes/skipped', [{ chunk_index: 0, chunk_text: 'skipped text', chunk_source: 'compiled_truth' }]);
+      await engine.insertFacts([{ fact: 'Alice-example likes tea', entity_slug: null, kind: 'fact', visibility: 'world', source: 'test:status', embedding: null } as never], { source_id: 'default' });
+      const out = await status(engine);
+      const parsed = JSON.parse(out) as Record<string, unknown>;
+      expect({ marker: parsed.marker, embed_skip_null_chunks: parsed.embed_skip_null_chunks, synopsis_tier_pages: parsed.synopsis_tier_pages })
+        .toEqual({ marker: { kind: 'none' }, embed_skip_null_chunks: 1, synopsis_tier_pages: 0 });
+      return out;
+    },
+  );
+
+  parityTest(
+    'migrate-embeddings.ts --status --json counts a page stamped with the target but embedded by another model, the same on every arm',
+    { methods: ['putPage', 'setPageEmbeddingSignature', 'readEmbeddingSignatureCensus', 'readFalseStampedChunkCounts'] },
+    async (engine) => {
+      // #4305: the page's signature says the target model, but its chunk's vector came from another model.
+      const vector = new Float32Array(1536).map((_, i) => Math.sin(i) * 0.01 + 0.001);
+      await engine.putPage('notes/stamped', page('Stamped'));
+      await installFixtureChunks(engine, 'notes/stamped', [{ chunk_index: 0, chunk_text: 'stamped text', chunk_source: 'compiled_truth', embedding: vector, model: 'voyage:voyage-4' }]);
+      await engine.putPage('notes/honest', page('Honest'));
+      await installFixtureChunks(engine, 'notes/honest', [{ chunk_index: 0, chunk_text: 'honest text', chunk_source: 'compiled_truth', embedding: vector, model: 'openai:text-embedding-3-large' }]);
+      for (const slug of ['notes/stamped', 'notes/honest']) await engine.setPageEmbeddingSignature(slug, { signature: 'openai:text-embedding-3-large:1536' });
+      const out = await status(engine);
+      const parsed = JSON.parse(out) as { stale_vs_target: { false_stamped: number | null }; signature_census: unknown };
+      expect(parsed.stale_vs_target.false_stamped).toBe(1);
+      expect(parsed.signature_census).toEqual([{ signature: 'openai:text-embedding-3-large:1536', pages: 2 }]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'migrate-embeddings.ts --status --json with a live retargeted marker prints the same answer and resume command on every arm',
+    { methods: ['putPage', 'setConfig', 'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'readFalseStampedChunkCounts'] },
+    async (engine) => {
+      // A marker only a migration writes; a Rust brain never runs one (the migration refuses there), but the status read
+      // answers the same for the same stored config row.
+      await engine.putPage('notes/a', page('A'));
+      await engine.setConfig('embedding_migration.state', JSON.stringify({ version: 2, to_model: 'openai:text-embedding-3-small', to_dims: 768,
+        from_model: 'openai:text-embedding-3-large', from_dims: 1536, started_at: '2026-11-01T00:00:00.000Z', retargeted_at: '2026-11-02T00:00:00.000Z',
+        superseded: [{ to_model: 'voyage:voyage-4', to_dims: 1024, started_at: '2026-10-30T00:00:00.000Z' }] }));
+      const out = await status(engine);
+      const parsed = JSON.parse(out) as { marker: { kind: string }; resume_command: string | null };
+      expect(parsed.marker.kind).toBe('live');
+      expect(parsed.resume_command).toContain('--to openai:text-embedding-3-small --dim 768');
+      return out;
+    },
+  );
+
+  parityTest(
+    'migrate-embeddings.ts --status --json after a completed migration prints the same answer on every arm',
+    { methods: ['putPage', 'setConfig', 'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts'] },
+    async (engine) => {
+      await engine.putPage('notes/a', page('A'));
+      await engine.setConfig('embedding_migration.completed', JSON.stringify({ to_model: 'openai:text-embedding-3-large', to_dims: 1536,
+        completed_at: '2026-11-01T00:00:00.000Z', verify_search: true }));
+      const out = await status(engine);
+      expect((JSON.parse(out) as { completed: unknown }).completed).toEqual({ to_model: 'openai:text-embedding-3-large', to_dims: 1536,
+        completed_at: '2026-11-01T00:00:00.000Z', verify_search: true });
+      return out;
+    },
+  );
 });

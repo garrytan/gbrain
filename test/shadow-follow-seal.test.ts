@@ -42,7 +42,7 @@ const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'state
 const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
 const store = (): FollowStore => ({
   replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-  relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+  relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
   seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never,
   // A store that holds no settings: the commit compares them with the digest the serving process's check read (`NO_HELD`).
   brain: { listConfigKeys: async () => [], getConfigValues: async () => [] } as never,
@@ -527,7 +527,7 @@ type Rows = Record<string, unknown>;
 interface FakeOptions { config?: Array<[key: string, value: string]>; facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
 /**
  * A fake Postgres read source: answers the seal's queries by what they ask (server facts, activity, relations), the
- * writer evidence read (five parameters) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
+ * writer evidence read (the statement that names uncovered_roles) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
  * `failFrom` makes every read from that many reads on fail. Each check is two reads (the check, then its own settings
  * read, opened after the activity read), so 2 is the second check of a confirmation.
  */
@@ -537,11 +537,13 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
   let reads = 0;
   const tables = o.tables ?? ['pages', 'tags'];
   const tx = {
+    // The writer evidence read is the one statement that names uncovered_roles (writer-observations.ts EVIDENCE_SQL).
     executeRaw: async (q: string, params: unknown[]) => params?.[0] === 'config'
       ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
       : q.includes('FROM "config"') ? (o.config ?? []).map(([key, value]) => ({ k0: key, c0: key, c1: value })) // the settings rows (none unless given)
-      : params?.length === 5
-      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]
+      : q.includes('AS uncovered_roles')
+      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0,
+        old_counter_last_seen: null, unclaimed_writer_last_seen: null, coverage_gap_last_seen: null }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
   };
   const answer = (q: string, p: unknown[] = []): Rows[] => {
@@ -1405,14 +1407,17 @@ describe('the settings check compares the settings the store holds', () => {
       return st;
     }
 
+    // The trunk's open names the strategy the SQL schema seeds (`chunk_strategy`, store.ts SEED_CHUNK_STRATEGY), so a new
+    // store holds it at once and a database that lacks it refuses; every real database holds it, so the rows below do too.
+    const SEEDED: Setting[] = [['chunk_strategy', 'semantic']];
     withAddon('a new store holds only its version and the rows the check excuses when the database lacks them', async () => {
       const st = await realStore([]);
-      expect(await st.brain.listConfigKeys('')).toEqual(['trust.backfill_completed_at', 'version', 'write_gate.scan_baseline']);
-      expect(await check(DB, await realStore(DB))).toEqual({ seal: { token: mark }, since: { ok: true } });
+      expect(await st.brain.listConfigKeys('')).toEqual(['chunk_strategy', 'trust.backfill_completed_at', 'version', 'write_gate.scan_baseline']);
+      expect(await check([...DB, ...SEEDED], await realStore([...DB, ...SEEDED]))).toEqual({ seal: { token: mark }, since: { ok: true } });
     });
 
     withAddon('a setting named __proto__ that the store and the database both hold seals', async () => {
-      const db: Setting[] = [['__proto__', 'both'], ['access.owner_member', 'alice']];
+      const db: Setting[] = [['__proto__', 'both'], ['access.owner_member', 'alice'], ...SEEDED];
       expect(await check(db, await realStore(db))).toEqual({ seal: { token: mark }, since: { ok: true } });
     });
 

@@ -37,6 +37,7 @@ import { withEngineScope } from '../src/core/engine-scope.ts';
 import { chunk, seedPage } from './engine-parity/chunk-fixtures.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
+import { withSeededStore } from '../src/core/rust-engine/seeded-store.ts';
 import { ALICE } from './helpers/shadow-checks-scenarios.ts';
 import { seedInto } from './helpers/shadow-seed-fixture.ts';
 import { startRig } from './helpers/shadow-stable-harness.ts';
@@ -93,7 +94,9 @@ beforeAll(async () => {
   await primary.addTimelineEntry(ALICE_ONLY, { date: '2026-03-03', source: 'meeting', summary: 'alice only event canaryaliceevent' });
   const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
   const { storePath } = await seedInto(primary, addon, dir, 'pglite');
-  rust = openRustEngine({ addon, databasePath: storePath });
+  // The store is a shadow seed's copy (seedInto), so it is opened as one: the members refuse what the seed leaves behind
+  // (rust-engine/seeded-store.ts). A store that holds its brain serves those reads (test/engine-parity's Rust arm).
+  rust = openRustEngine({ addon, databasePath: storePath, seeded: true });
   await rust.connect({ engine: 'pglite', database_path: storePath } as never);
 }, 180_000);
 
@@ -146,7 +149,7 @@ describe('the page, link, timeline and keyword-count reads under excludePrivate 
     }
   });
 
-  withAddon('a caller whose policy is wider than the store\'s, top-level minTrust and suppressFlagged, and link paging still refuse', async () => {
+  withAddon('a caller whose policy is wider than the store\'s and top-level minTrust and suppressFlagged still refuse; link paging and temporal reads serve', async () => {
     const refusal = async (run: () => Promise<unknown>) => {
       const error = await (async () => run())().then(() => null, (e: unknown) => e as { code?: string; message?: string });
       return { code: error?.code, message: error?.message };
@@ -164,13 +167,21 @@ describe('the page, link, timeline and keyword-count reads under excludePrivate 
     const refused: Array<[string, () => Promise<unknown>, string]> = [
       ['getTimeline', () => rust.getTimeline(OPEN, { minTrust: 'unknown' } as never), 'minTrust'],
       ['getTimeline', () => rust.getTimeline(OPEN, { suppressFlagged: true } as never), 'suppressFlagged'],
-      ['getLinks', () => rust.getLinks(HUB, { page: { limit: 1 } } as never), 'page'],
-      ['getBacklinks', () => rust.getBacklinks(OPEN, { temporal: { mode: 'present' } } as never), 'temporal'],
     ];
     for (const [op, run, option] of refused) {
       const got = await refusal(run);
       expect({ op, option, code: got.code, message: got.message })
         .toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining(`option ${option}`) });
+    }
+    // Master's Rust store had no keyset page or temporal match for the link reads, so it refused both. This store has
+    // them (links.ts readLinks; test/engine-parity/link-read-options.test.ts holds them to PGLite), so they serve here
+    // and must give PGLite's bytes.
+    const served: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
+      ['getLinks page', (e) => e.getLinks(HUB, { page: { limit: 1 } } as never)],
+      ['getBacklinks temporal', (e) => e.getBacklinks(OPEN, { temporal: {} } as never)],
+    ];
+    for (const [what, run] of served) {
+      expect({ what, rust: bytes(await run(rust as unknown as BrainEngine)) }).toEqual({ what, rust: bytes(await run(primary)) });
     }
   });
 });
@@ -283,14 +294,19 @@ describe('a read with no private-page policy sends the store what it sent before
   };
   const members = STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>;
   const LOCAL = { excludePrivate: false, requireSafeChunks: false };
-  const CASES: Array<[string, unknown[], unknown[]]> = [
+  // The page members (pages.ts pageScope) send a policy that is asked for and turns out off as `excludePrivate: null`,
+  // as they did before this file; the store reads null and a missing key alike (`Option<PrivacyPolicy>` in pages.rs),
+  // so for getPage and listPages the local caller's call carries that one extra null key and nothing else.
+  const CASES: Array<[string, unknown[], unknown[], unknown[]?]> = [
     ['getLinks', [HUB, { sourceId: 'default' }], [['getLinks', HUB, { sourceId: 'default' }]]],
     ['getBacklinks', [OPEN, { sourceIds: ['default', 'other'] }], [['getBacklinks', OPEN, { sourceIds: ['default', 'other'] }]]],
     ['getTimeline', [OPEN, { limit: 5, sourceId: 'default' }], [['getTimeline', OPEN, { limit: 5, sourceId: 'default' }]]],
-    ['getPage', [OPEN, { sourceId: 'default' }], [['readPageSnapshot', OPEN, { sourceId: 'default' }]]],
-    ['listPages', [{ limit: 10, sort: 'slug' }], [['listPages', { limit: 10, sort: 'slug' }]]],
+    ['getPage', [OPEN, { sourceId: 'default' }], [['readPageSnapshot', OPEN, { sourceId: 'default' }]],
+      [['readPageSnapshot', OPEN, { sourceId: 'default', excludePrivate: null }]]],
+    ['listPages', [{ limit: 10, sort: 'slug' }], [['listPages', { limit: 10, sort: 'slug' }]],
+      [['listPages', { limit: 10, sort: 'slug', excludePrivate: null }]]],
   ];
-  for (const [member, args, expected] of CASES) {
+  for (const [member, args, expected, localExpected] of CASES) {
     test(`${member}: the same store call with no policy and with a local caller's policy`, async () => {
       const bare = recording();
       await members[member]!(bare.brain, ...args);
@@ -298,7 +314,7 @@ describe('a read with no private-page policy sends the store what it sent before
       const local = recording();
       const last = args.length - 1;
       await members[member]!(local.brain, ...args.slice(0, last), { ...(args[last] as object), ...LOCAL });
-      expect(local.calls).toEqual(expected);
+      expect(local.calls).toEqual(localExpected ?? expected);
     });
   }
   test('countKeywordPages: the same store call with no policy and with a local caller\'s policy', async () => {
@@ -405,7 +421,7 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
     await put(VAULT, 'vault');
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(primary2, addon, dir2, 'pglite');
-    rust2 = openRustEngine({ addon, databasePath: storePath });
+    rust2 = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
     await rust2.connect({ engine: 'pglite', database_path: storePath } as never);
   }, 180_000);
   afterAll(async () => {
@@ -494,9 +510,10 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
   });
 });
 
-describe('a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses', () => {
-  // PGLite overlays a page's withdrawals and the source's `*` purges on the text getPage returns (page-state/snapshot.ts);
-  // the store reports them in the snapshot but returns the stored text.
+describe('a page with a withdrawal or a purge: a private read refuses, and a read without the policy reads the overlaid text', () => {
+  // PGLite overlays a page's withdrawals and the source's `*` purges on the text getPage returns (page-state/snapshot.ts).
+  // The store reports them in the snapshot and the Rust member overlays them the same way (snapshot-overlay.ts); a read
+  // under excludePrivate still refuses (pages.ts getPage, `withdrawal_overlay`).
   const WITHDRAWN = 'people/dana-example';
   const PURGED = 'people/erin-example';
   const body = (gone: string, kept: string) => `Prose.\n\n${renderFactsTable([
@@ -518,7 +535,7 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
     await primary3.executeRaw("INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1), gen_random_uuid(), 'test', 'test')", ['Globally purged claim']);
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(primary3, addon, dir3, 'pglite');
-    rust3 = openRustEngine({ addon, databasePath: storePath });
+    rust3 = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
     await rust3.connect({ engine: 'pglite', database_path: storePath } as never);
   }, 180_000);
   afterAll(async () => {
@@ -546,19 +563,24 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
     } finally { rig.cleanup(); }
   });
 
-  // The probe for the read without excludePrivate (served on master too): the overlay changes the primary's text and not
-  // the store's, so the two answers differ and the sample is never a match. The gap shows as a difference, never as a
-  // false match.
-  for (const slug of [WITHDRAWN, PURGED]) {
-    withAddon(`a sample without excludePrivate of ${slug} differs, never a match`, async () => {
-      expect((await primary3.getPage(slug))!.compiled_truth).not.toBe((await rust3.getPage(slug))!.compiled_truth);
+  // The read without excludePrivate. Master's store returned the stored text, so its sample differed (never a false
+  // match). This trunk's Rust member overlays the withdrawals and purges as PGLite does (snapshot-overlay.ts; held to
+  // PGLite by test/engine-parity/page-withdrawal-overlay.test.ts), so the text is the same and the sample is a match.
+  for (const [slug, gone] of [[WITHDRAWN, 'Withdrawn world claim'], [PURGED, 'Globally purged claim']] as const) {
+    withAddon(`a sample without excludePrivate of ${slug} reads the same overlaid text on both engines (match)`, async () => {
+      const overlaid = (await primary3.getPage(slug))!.compiled_truth;
+      expect(overlaid).not.toContain(`| ${gone} |`); // the primary did overlay it: struck (withdrawal) or removed (purge)
+      // A withdrawal keeps its row struck out ("~~claim~~ ... forgotten: memory withdrawn"); a purge drops the row; the rest of the table stays.
+      if (slug === WITHDRAWN) expect(overlaid).toContain(`~~${gone}~~`);
+      else expect(overlaid).not.toContain(gone);
+      expect(overlaid).toContain(slug === WITHDRAWN ? 'Kept world claim' : 'Kept claim two');
+      expect((await rust3.getPage(slug))!.compiled_truth).toBe(overlaid);
       const rig = await startRig({ primary: primary3, isolatedChild: true });
       try {
         rig.rust.getPage = (...args: unknown[]) => (rust3.getPage as (...a: unknown[]) => unknown)(...args);
         await rig.engine.getPage(slug);
         const [row] = await rig.finish(1);
-        expect(row).toMatchObject({ op: 'getPage', mismatch: 'diff' });
-        expect(row!.outcome).not.toBe('match');
+        expect(row).toMatchObject({ op: 'getPage', outcome: 'match' });
       } finally { rig.cleanup(); }
     });
   }
@@ -594,7 +616,7 @@ describe('owner-only marks the store does not judge: a private read under the li
     if (marks.length) await p.executeRaw('SELECT gbrain_owner_only_hold()');
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(p, addon, d, 'pglite');
-    const r = openRustEngine({ addon, databasePath: storePath });
+    const r = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
     await r.connect({ engine: 'pglite', database_path: storePath } as never);
     return { dir: d, primary: p, rust: r };
   }
@@ -652,7 +674,10 @@ describe('owner-only marks the store does not judge: a private read under the li
 });
 
 describe('caller records the store cannot judge refuse by name (no addon)', () => {
-  // A recording brain stands in for the store: the refusal comes before any store read.
+  // A recording brain stands in for the store: the refusal comes before any store read. The refusals are a seeded
+  // store's (seeded-store.ts: the seed copies no folder rules), so each call runs as RustEngine runs a member of a store
+  // opened with `seeded: true`. Master's store was only ever a seed; on this line a store that holds its brain has its
+  // own folder rules and serves the same record, which test/engine-parity holds to PGLite's bytes on the Rust arm.
   const recording = () => {
     const calls: string[] = [];
     const brain = new Proxy({}, { get: (_t, prop) => async () => {
@@ -667,6 +692,7 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     return fn().then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
   };
   const RECORD = { identity: ['member:bob-example'], hidePrivate: true, applyRemoteReadPolicy: true };
+  const seeded = <T,>(fn: () => T): T => withSeededStore(fn);
   const CALLS: Array<[string, unknown[]]> = [
     ['getPage', [OPEN, { excludePrivate: true }]],
     ['listPages', [{ limit: 10, sort: 'slug', excludePrivate: true }]],
@@ -678,26 +704,32 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
   for (const [member, args] of CALLS) {
     test(`${member}: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store`, async () => {
       const restricted = recording();
-      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(restricted.brain, ...args))))
+      expect(await refusalOf(() => seeded(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(restricted.brain, ...args)))))
         .toBe('engine_capability_missing:folder_rules_unseeded');
       expect(restricted.calls).toEqual([]);
       const open = recording();
-      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(open.brain, ...args)))).toBe('served');
+      expect(await refusalOf(() => seeded(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(open.brain, ...args))))).toBe('served');
       expect(open.calls.length).toBeGreaterThan(0);
+      // A store that holds its brain (not seeded) reads the store for the same record on the restricted brain.
+      const primaryStore = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(primaryStore.brain, ...args)))).toBe('served');
+      expect(primaryStore.calls.length).toBeGreaterThan(0);
     });
   }
   for (const [member, args] of CALLS.slice(0, 2)) {
     test(`${member}: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak`, async () => {
       const brain = recording();
-      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args))))
+      expect(await refusalOf(() => seeded(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))))
         .toBe('engine_capability_missing:private_grant');
       expect(brain.calls).toEqual([]);
+      const primaryStore = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(primaryStore.brain, ...args)))).toBe('served');
     });
   }
   for (const [member, args] of CALLS.slice(2)) {
     test(`${member}: a caller with a private-readable grant reads the store (no page rows to misjudge)`, async () => {
       const brain = recording();
-      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))).toBe('served');
+      expect(await refusalOf(() => seeded(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args))))).toBe('served');
     });
   }
 });

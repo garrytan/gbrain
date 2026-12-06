@@ -719,7 +719,7 @@ describe('shadow state and evidence files', () => {
     mkdirSync(dir);
     rmSync(dir, { recursive: true, force: true });
     appendFault(dir, { ts: '2026-11-17T00:00:00Z', kind: 'child_exit', detail: 'late' });
-    appendLedgerRows(dir, [{ ts: '2026-11-17T00:00:00Z', op: 'getPage', outcome: 'match', primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 }]);
+    expect(() => appendLedgerRows(dir, [{ ts: '2026-11-17T00:00:00Z', op: 'getPage', outcome: 'match', primary_ms: 1, rust_ms: 1, primary_rows: 1, rust_rows: 1 }])).toThrow(/shadow directory is gone/); // the loss is reported to the caller, never silent
     writeSummaryFile(dir, { version: 1, child_id: 'late', started_at: '', updated_at: '', first_event_at: null, last_event_at: null, by_op: {}, child_shed: 0, primary: newMirrorCounters() });
     expect(existsSync(dir)).toBe(false);
   });
@@ -1359,7 +1359,7 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
         expect(existsSync(join(h.dir, `write-owed.${s0}.json`))).toBe(false); // no record yet
         expect(statSync(join(h.dir, `write-pending.${s0}.json`)).ino).toBe(statSync(join(h.dir, 'child.log')).ino); // linked to child.log
         expect(h.status()).toMatchObject({ state: 'capability_missing', unresolved_replays: 1, pending_markers: [join(h.dir, `write-pending.${s0}.json`)] });
-        await wait(30); expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(true); // nothing cleared it
+        await wait(30); expect(existsSync(join(h.dir, `write-pending.${s0}.json`))).toBe(true); // nothing cleared it // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
         // no child.log: the chain falls to state.json
         rmSync(join(h.dir, `write-pending.${s0}.json`)); rmSync(join(h.dir, 'child.log')); writeFileSync(join(h.dir, 'state.json'), '{}');
         expect((h.sup as unknown as { markPending(s: string): boolean }).markPending(s0)).toBe(true);

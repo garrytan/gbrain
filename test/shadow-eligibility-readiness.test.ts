@@ -267,10 +267,13 @@ describe('criterion 11 counts writers of an older build (write_protocol)', () =>
     rmSync(d, { recursive: true, force: true });
   });
 
-  test('M1: a row with a lower write_protocol is the same, and a row of this build (write_protocol 2) passes', async () => {
+  test('M1: a row with a lower write_protocol is the same, and a row of this build (write_protocol 3) or of protocol 2 passes', async () => {
     const d = epochDir(Date.now() - 3_600_000);
-    await observe(HOST, 'gbrain cli:1:aaaaaaaa'); // written by this build: protocol 2
-    expect((await primary.executeRaw<{ write_protocol: number }>('SELECT write_protocol FROM engine_writer_observations'))[0]!.write_protocol).toBe(2);
+    await observe(HOST, 'gbrain cli:1:aaaaaaaa'); // written by this build: protocol 3
+    expect((await primary.executeRaw<{ write_protocol: number }>('SELECT write_protocol FROM engine_writer_observations'))[0]!.write_protocol).toBe(3);
+    expect((await criterion11({ engine: primary, dir: d })).row.state).toBe('pass');
+    await insertRow('gbrain cli:2:proto200', 2, new Date().toISOString()); // keeps the write-sample obligation: not a legacy writer for criterion 11
+    expect((await criterion11({ engine: primary, dir: d })).out.eligibility.legacy_write_writers).toBe(0);
     expect((await criterion11({ engine: primary, dir: d })).row.state).toBe('pass');
     await insertRow('gbrain cli:3:lower000', 1, new Date().toISOString());
     const { out, row } = await criterion11({ engine: primary, dir: d });
@@ -364,5 +367,35 @@ describe('criterion 11 counts writers of an older build (write_protocol)', () =>
       expect(out.eligibility_evidence).toMatchObject({ state: 'read_failed' });
       expect(row.state).toBe('missing');
     } finally { await primary.executeRaw('ALTER TABLE engine_writer_observations ADD COLUMN IF NOT EXISTS write_protocol INTEGER'); }
+  });
+});
+
+describe('criterion 5 sees a writer whose write meter missed the warm transaction (write_protocol below 3)', () => {
+  const HOST = '11111111-1111-4111-8111-111111111111';
+  const insertRow = (app: string, protocol: number | null, lastSeen: string): Promise<unknown> =>
+    primary.executeRaw(`INSERT INTO engine_writer_observations (host_id, application_name, process_kind, gbrain_version, write_protocol, last_seen) VALUES ($1, $2, 'cli', 'old', $3, $4::timestamptz)`, [HOST, app, protocol, lastSeen]);
+
+  test('the producer names the last time such a writer was seen, null when only this build writes, and ignores rows older than the write history', async () => {
+    await observe(HOST, 'gbrain cli:1:modern000');
+    expect((await criterion11({ engine: primary })).out.eligibility.old_counter_last_seen).toBeNull();
+    const seen = new Date(Date.now() - 3_600_000).toISOString();
+    await insertRow('gbrain cli:2:proto200', 2, seen);
+    await insertRow('gbrain cli:3:noproto0', null, new Date(Date.now() - 7_200_000).toISOString());
+    await insertRow('gbrain cli:4:ancient0', 2, new Date(Date.now() - 15 * 86_400_000).toISOString());
+    expect((await criterion11({ engine: primary })).out.eligibility.old_counter_last_seen).toBe(seen);
+  });
+
+  test('a writer seen up to one observation refresh before the write history still counts: its unrefreshed writes may fall inside it', async () => {
+    await observe(HOST, 'gbrain cli:1:modern000');
+    const edge = new Date(Date.now() - 14 * 86_400_000 - 5 * 60_000).toISOString();
+    await insertRow('gbrain cli:2:edge0000', 2, edge);
+    expect((await criterion11({ engine: primary })).out.eligibility.old_counter_last_seen).toBe(edge);
+  });
+
+  test('the read refuses a time it cannot parse rather than reading it as no old writer', async () => {
+    const bad = { executeRaw: async () => [{ hosts: 1, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: 0, legacy_write_writers: 0, old_counter_last_seen: 'not a time' }] } as unknown as BrainEngine;
+    const out = await buildEligibilityStatus({ dir, state: null, engine: bad, source: { name: 'test', unknownPaths: () => 0 }, brainId: () => 'host', addonTarget: () => 'linux-x64-glibc' });
+    expect(out.eligibility_evidence).toEqual({ state: 'read_failed', code: 'writer_evidence_malformed' });
+    expect(out.eligibility.old_counter_last_seen).toBeUndefined();
   });
 });

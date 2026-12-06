@@ -1,6 +1,4 @@
 import type { BrainEngine, TakeBatchInput } from '../core/engine.ts';
-import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
-import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.ts';
 
 /**
  * Copies the `needs_rederive` marks to the target after every page, timeline row and fact has landed, so a row a purge
@@ -11,40 +9,8 @@ import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.t
  * `derived_id` that is not a row id never reaches a bigint cast. Returns the marks written.
  */
 export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine): Promise<number> {
-  let rows: Array<{
-    derived_table: string; derived_id: string; source_id: string | null;
-    request_id: string | null; reason: string; marked_at: string;
-    page_slug: string | null; page_source_id: string | null;
-    tl_page_slug: string | null; tl_page_source_id: string | null;
-    tl_date: string | null; tl_summary: string | null; tl_source: string | null; tl_detail: string | null;
-    take_page_slug: string | null; take_page_source_id: string | null; take_row_num: number | null;
-    take_claim: string | null; take_kind: string | null; take_holder: string | null;
-    take_weight: number | string | null; take_since_date: string | null; take_until_date: string | null;
-    take_source: string | null; take_active: boolean | null;
-  }>;
-  try {
-    rows = await source.executeRaw(
-      `SELECT n.derived_table, n.derived_id, COALESCE(n.owner_source_id, n.source_id) AS source_id, n.request_id::text AS request_id, n.reason, n.marked_at::text AS marked_at,
-              p.slug AS page_slug, p.source_id AS page_source_id,
-              tep.slug AS tl_page_slug, tep.source_id AS tl_page_source_id,
-              te.date::text AS tl_date, te.summary AS tl_summary, te.source AS tl_source, te.detail AS tl_detail,
-              tp.slug AS take_page_slug, tp.source_id AS take_page_source_id, t.row_num AS take_row_num,
-              t.claim AS take_claim, t.kind AS take_kind, t.holder AS take_holder,
-              t.weight AS take_weight, t.since_date AS take_since_date, t.until_date AS take_until_date,
-              t.source AS take_source, t.active AS take_active
-         FROM (SELECT nr.*, ${rederiveRowIdSql('nr')} AS row_id, ${rederiveOwnerSql('nr')} AS owner_source_id FROM needs_rederive nr) n
-         LEFT JOIN pages p ON n.derived_table = 'pages' AND p.id = n.row_id
-         LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND te.id = n.row_id
-         LEFT JOIN pages tep ON tep.id = te.page_id
-         LEFT JOIN takes t ON n.derived_table = 'takes' AND t.id = n.row_id
-         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL`,
-    );
-  } catch (err) { // silent-read-ok: older pre-needs_rederive schema has no table to copy; real read errors still throw
-    rethrowCapabilityRefusal(err);
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/relation ["']?(?:[^"'\s.]+\.)?needs_rederive["']? does not exist/i.test(msg)) return 0;
-    throw err;
-  }
+  // The marks come through the typed member (a Rust brain answers it too); a schema before needs_rederive has none.
+  const rows = (await source.readMigrationRederiveState()).marks;
   if (rows.length === 0) return 0;
   const writeTarget = async (tx: BrainEngine): Promise<number> => {
     // Seed marked take rows on the target inside the same transaction so the hold binds to their target take id
@@ -147,16 +113,7 @@ function makeManifestKey(sourceId: string, slug: string): string {
  * plain event rows left by older copiers (including soft-deleted or hard-purged events) before inserting.
  */
 export async function copyMigrationEventTimeline(source: BrainEngine, target: BrainEngine, failedKeys: ReadonlySet<string> = new Set()): Promise<number> {
-  const scanned = await source.executeRaw<{
-    page_slug: string; page_source_id: string; event_slug: string | null; event_source_id: string | null;
-    date: string; source: string; summary: string; detail: string | null; is_event: boolean; event_deleted: boolean;
-  }>(
-    `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
-            te.date::text AS date, te.source, te.summary, te.detail,
-            (te.event_page_id IS NOT NULL) AS is_event, (ep.deleted_at IS NOT NULL) AS event_deleted
-       FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages ep ON ep.id = te.event_page_id
-      WHERE p.deleted_at IS NULL AND (te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%')
-      ORDER BY te.id`);
+  const scanned = (await source.readMigrationRederiveState()).events;
   const allEvents = scanned.filter(r => r.is_event && r.event_slug != null && r.event_source_id != null);
   const liveEvents = allEvents.filter(
     r => !r.event_deleted

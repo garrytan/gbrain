@@ -20,12 +20,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine, TransactionOptions } from './engine.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
+import type { GBrainConfig } from './config.ts';
 import { capabilityMissing } from './rust-engine/errors.ts';
 import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
-import { openRustStore, storedSeedIdAt } from './rust-engine/store.ts';
-import type { RustStore, StoreBrain } from './rust-engine/store.ts';
+import { openRustStore, seedEmbeddingIdentity, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
 import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { mapStoreError } from './rust-engine/store-errors.ts';
@@ -35,10 +35,10 @@ import { withSeededStore } from './rust-engine/seeded-store.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { RECEIPT_STOP_OWNERS } from './rust-engine/receipt-stops.ts';
 import { QUESTION_STOP_OWNERS } from './rust-engine/question-stops.ts';
-import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
-import { electOwner } from './rust-engine/owner-ipc/election.ts';
-import type { OwnerRole } from './rust-engine/owner-ipc/election.ts';
+import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
 import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/owner-ipc/client.ts';
+import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
+import { OWNER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/whole-op.ts';
 import type { OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
 
 /**
@@ -353,17 +353,81 @@ export class RustEngine implements BrainEngine {
 
   private async _openAdmitted(generation: number): Promise<void> {
     const abandoned = () => mapStoreError({ code: 'store_closed' }, { member: 'connect' });
-    const role = await electOwner(this as unknown as BrainEngine, this.databasePath, {
-      wholeOperations: ownerWholeOperations(),
-      writerGate: { waitFor: (member) => this._writeWouldWait(member) },
-      ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),
-    });
-    if (generation !== this._generation) { await leaveRole(role); throw abandoned(); }
+    let opened: RustStore | null = null;
+    // Set when the store open under the owner lock failed or was abandoned: the election then ends with that error and
+    // this engine no longer reaches the owner it had.
+    let storeFailure: { error: unknown } | null = null;
+    let role: OwnerRole;
+    try {
+      role = await electOwner(this as unknown as BrainEngine, this.databasePath, {
+        wholeOperations: ownerWholeOperations({ config: (this._savedConfig ?? undefined) as GBrainConfig | undefined }),
+        writerGate: { waitFor: (member) => this._writeWouldWait(member) },
+        forwardedOperations: [...OWNER_FORWARDED_OPERATIONS],
+        ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),
+        ...(this._createStore ? {} : { createStore: false }),
+        // Holding the owner lock: open the store before the socket serves, so no client call reaches this engine
+        // without it. A call this process makes meanwhile waits for the open (`storeFor`), and ends at once when its
+        // caller cancels or its deadline passes.
+        onLock: async () => {
+          let storeSettled!: () => void;
+          const storeReady = new Promise<void>(resolve => { storeSettled = resolve; });
+          this._storeReady = storeReady;
+          this._claiming = true;
+          let store: RustStore;
+          try {
+            // Holding the owner lock: a store that must be there is checked again, so one moved during the election is
+            // refused, not recreated (the store's open refuses too, `createMissing`).
+            if (!this._createStore) await refuseMissingStore(this.databasePath);
+            store = await this._openVerified(await seedEmbeddingIdentity(this), this._createStore);
+            if (generation !== this._generation) {
+              await store.close().catch(() => undefined);
+              throw abandoned();
+            }
+            opened = store;
+            this._store = store;
+          } catch (error) {
+            storeFailure = { error };
+            throw error;
+          } finally {
+            storeSettled();
+            if (this._storeReady === storeReady) this._storeReady = null;
+          }
+          return async () => {
+            opened = null;
+            this._claiming = false;
+            if (this._store === store) this._store = null;
+            await store.close().catch(() => undefined);
+          };
+        },
+      });
+    } catch (error) {
+      this._claiming = false;
+      const failure = storeFailure as { error: unknown } | null;
+      if (failure && this._owner?.role === 'client') {
+        // A takeover whose store would not open: the engine ends disconnected, as an open that fails does, and its calls
+        // see the store's own error.
+        this._owner = null;
+        this._connected = false;
+        this._leaveClient();
+      }
+      throw error;
+    }
+    this._claiming = false;
+    if (generation !== this._generation) {
+      if (role.role === 'owner') {
+        await role.server.close().catch(() => undefined);
+        const store = opened as RustStore | null;
+        if (store && this._store === store) this._store = null;
+        await store?.close().catch(() => undefined);
+        await role.lock.release().catch(() => undefined);
+      } else role.connection.close();
+      throw abandoned();
+    }
     if (role.role === 'client' && this._verifyStore) {
       // The owner's store is not this engine's to read, so nothing here shows it is the right one: the join is refused before
       // the engine takes the connection, and a takeover that is refused keeps the members it had.
       try { await this._verifyStore(null); } catch (refusal) {
-        await leaveRole(role);
+        role.connection.close();
         throw refusal;
       }
     }
@@ -378,41 +442,14 @@ export class RustEngine implements BrainEngine {
       this._connected = true;
       return;
     }
-    // The owner socket already answers; a call that reaches it before the store is open waits for it (`storeFor`).
-    let storeSettled!: () => void;
-    const storeReady = new Promise<void>(resolve => { storeSettled = resolve; });
-    this._storeReady = storeReady;
     this._owner = role;
     if (prior) {
-      // The members of the owner that went away give way to this engine's own, which wait for the store (`storeFor`).
+      // The members of the owner that went away give way to this engine's own, which run on the store opened above.
       prior();
       for (const capability of servedCapabilities()) (this.capabilities as Set<Capability>).add(capability);
     }
-    try {
-      let store: RustStore;
-      try {
-        store = await this._openVerified();
-      } catch (error) {
-        if (this._owner === role) this._owner = null;
-        this._connected = false;
-        storeSettled();
-        await leaveRole(role);
-        throw error;
-      }
-      if (generation !== this._generation) {
-        storeSettled();
-        await store.close().catch(() => undefined);
-        if (this._owner === role) this._owner = null;
-        await leaveRole(role);
-        throw abandoned();
-      }
-      this._store = store;
-      this._gateClosed = false;
-      this._connected = true;
-    } finally {
-      storeSettled();
-      if (this._storeReady === storeReady) this._storeReady = null;
-    }
+    this._gateClosed = false;
+    this._connected = true;
   }
 
   /** Stops forwarding to an owner; this engine reports what its own store serves again. */
@@ -434,9 +471,10 @@ export class RustEngine implements BrainEngine {
    * its format stays. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
    * same admission still holds the lock and the store directory.
    */
-  private async _openVerified(): Promise<RustStore> {
+  private async _openVerified(embedding: { model: string; dimensions: number }, createMissing: boolean): Promise<RustStore> {
+    const usual = { embedding, createMissing };
     const verify = this._verifyStore;
-    if (!verify) return openRustStore(this.addon, this.databasePath);
+    if (!verify) return openRustStore(this.addon, this.databasePath, usual);
     const opened = (store: RustStore): Promise<RustStore> => verify(store).then(() => store, async (refusal) => {
       // silent-read-ok: a failed close of the refused store must not hide the refusal that is rethrown next
       await store.close().catch(() => undefined);
@@ -444,8 +482,8 @@ export class RustEngine implements BrainEngine {
     });
     const held = await storedSeedIdAt(this.addon, this.databasePath);
     if (held.read) await verify({ storedSeedId: async () => held.seedId });
-    else await (await opened(await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }))).close();
-    return opened(await openRustStore(this.addon, this.databasePath));
+    else await (await opened(await openRustStore(this.addon, this.databasePath, { ...usual, keepSeedFormat: true }))).close();
+    return opened(await openRustStore(this.addon, this.databasePath, usual));
   }
 
   async disconnect(): Promise<void> {
@@ -880,13 +918,6 @@ export class RustEngine implements BrainEngine {
     this._beforeDisconnect.add(stop);
     return () => { this._beforeDisconnect.delete(stop); };
   }
-}
-
-/** Gives up an owner role: the owner stops serving and releases the lock; a client closes its connection. */
-async function leaveRole(role: OwnerRole): Promise<void> {
-  if (role.role === 'client') { role.connection.close(); return; }
-  await role.server.close().catch(() => undefined);
-  await role.lock.release().catch(() => undefined);
 }
 
 /** The capability a BrainEngine member needs on Rust, or null when the shell implements it. */
