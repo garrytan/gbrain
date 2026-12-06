@@ -60,7 +60,9 @@ export function agentContractCheck(events: readonly Event[], now = Date.now()): 
   const since = now - AGENT_CONTRACT_WINDOW_DAYS * 86_400_000;
   const recent = events.filter((e) => Date.parse(e.ts) >= since);
   const faults = recent.filter((e) => e.code === 'internal_error' || e.code === 'internal' || e.has_suggestion === false);
-  const refused = recent.filter((e) => e.code === 'confirmation_required' && (e.outcome === 'refused' || e.outcome === 'declined'));
+  // #10647: a destructive refusal that a later run of the same command confirmed is settled, not a dead end.
+  const refused = recent.filter((e, i) => e.code === 'confirmation_required' && (e.outcome === 'refused' || e.outcome === 'declined')
+    && !(e.effects?.includes('destructive') && recent.some((l, j) => j > i && l.command === e.command && l.code === 'confirmation_required' && l.outcome === 'confirmed' && l.ts >= e.ts)));
   const paidRefused = refused.filter((e) => e.effects?.includes('paid'));
   const installRefused = refused.filter((e) => e.effects?.includes('persistent_install') && !e.effects.includes('paid'));
   const capped = recent.filter((e) => e.code === 'derived_cap_exhausted');
