@@ -1,0 +1,214 @@
+{
+ "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+ "attestation": {
+  "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+  "preregistration_commit": "2b6ea4e84623e41b311e298aa99ae241fb09c70d",
+  "runner_commit": "2b6ea4e84623e41b311e298aa99ae241fb09c70d",
+  "worktree_clean_for_preregistration": true,
+  "on_origin": true,
+  "attested_at": "2026-12-06T01:34:50.168Z"
+ },
+ "window": {
+  "unit": "row1-v060806-stage3-panel"
+ },
+ "keyless": false,
+ "source_fingerprint": "2e05b8d97570a040ce580b313575d913297551aca9967d4c10afcd9322cbb77a",
+ "judge": "gemini:gemini-4-neon",
+ "voters": [
+  "openai:gpt-6.2-astra",
+  "anthropic:claude-opus-5-5",
+  "xai:grok-4.7"
+ ],
+ "voter_sources": {
+  "openai:gpt-6.2-astra": "api",
+  "anthropic:claude-opus-5-5": "api",
+  "xai:grok-4.7": "external"
+ },
+ "external_votes": {
+  "sha256": "d57e2517aba39f298ccb2b96a7186b3a8257437adef2c630df2f2dba3fbe4fe4",
+  "models": [
+   "xai:grok-4.7"
+  ]
+ },
+ "scorecards": [
+  {
+   "ref": "local:scorecard.json",
+   "sha256": "2830e90e6d5d1c1b99f385f218fee20df6b4f75559b39e2f929085d3a4bf0d80"
+  }
+ ],
+ "min_families": 3,
+ "seed": 4259,
+ "eligible": {
+  "gpt-6.2-sol": 289
+ },
+ "items": 120,
+ "failed_votes": {
+  "openai:gpt-6.2-astra": 0,
+  "anthropic:claude-opus-5-5": 0,
+  "xai:grok-4.7": 0
+ },
+ "votes_sent_this_run": 220,
+ "usage": {
+  "openai:gpt-6.2-astra": {
+   "votes": 120,
+   "prompt_tokens": 37218,
+   "completion_tokens": 4690,
+   "total_tokens": 41908
+  },
+  "anthropic:claude-opus-5-5": {
+   "votes": 120,
+   "input_tokens": 56267,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "output_tokens": 13625
+  }
+ },
+ "check": {
+  "judge": "gemini:gemini-4-neon",
+  "voters": [
+   "openai:gpt-6.2-astra",
+   "anthropic:claude-opus-5-5",
+   "xai:grok-4.7"
+  ],
+  "items": 120,
+  "counted": 120,
+  "cant_tell": 0,
+  "drop_rate": 0,
+  "no_verdict": 0,
+  "failed_votes": {
+   "openai:gpt-6.2-astra": 0,
+   "anthropic:claude-opus-5-5": 0,
+   "xai:grok-4.7": 0
+  },
+  "kappa": {
+   "n": 120,
+   "kappa": 0.8303167420814479,
+   "ci95": [
+    0.7296252426705032,
+    0.9310082414923926
+   ],
+   "po": 0.9166666666666666,
+   "counts": [
+    {
+     "label": "correct",
+     "a": 68,
+     "b": 68
+    },
+    {
+     "label": "not_correct",
+     "a": 52,
+     "b": 52
+    }
+   ],
+   "refusal": null
+  },
+  "passes": true,
+  "failures": []
+ },
+ "agreement": {
+  "panel_correct__judge_correct": 63,
+  "panel_correct__judge_not_correct": 5,
+  "panel_not_correct__judge_correct": 5,
+  "panel_not_correct__judge_not_correct": 47
+ },
+ "per_answering_model": {
+  "gpt-6.2-sol": {
+   "n": 120,
+   "kappa": 0.8303167420814479,
+   "ci95": [
+    0.7296252426705032,
+    0.9310082414923926
+   ],
+   "counts": [
+    {
+     "label": "correct",
+     "a": 68,
+     "b": 68
+    },
+    {
+     "label": "not_correct",
+     "a": 52,
+     "b": 52
+    }
+   ],
+   "refusal": null
+  }
+ },
+ "per_arm": {
+  "A": {
+   "n": 36,
+   "agree": 36,
+   "judge_false_pos": 0,
+   "judge_false_neg": 0,
+   "error_rate": 0,
+   "kappa": 1,
+   "ci95": [
+    1,
+    1
+   ],
+   "counts": [
+    {
+     "label": "correct",
+     "a": 3,
+     "b": 3
+    },
+    {
+     "label": "not_correct",
+     "a": 33,
+     "b": 33
+    }
+   ],
+   "refusal": null
+  },
+  "B": {
+   "n": 40,
+   "agree": 36,
+   "judge_false_pos": 1,
+   "judge_false_neg": 3,
+   "error_rate": 0.1,
+   "kappa": 0.7500000000000001,
+   "ci95": [
+    0.5175768610524655,
+    0.9824231389475347
+   ],
+   "counts": [
+    {
+     "label": "correct",
+     "a": 30,
+     "b": 28
+    },
+    {
+     "label": "not_correct",
+     "a": 10,
+     "b": 12
+    }
+   ],
+   "refusal": null
+  },
+  "grep": {
+   "n": 44,
+   "agree": 38,
+   "judge_false_pos": 4,
+   "judge_false_neg": 2,
+   "error_rate": 0.1364,
+   "kappa": 0.5432525951557093,
+   "ci95": [
+    0.20361636026780683,
+    0.8828888300436118
+   ],
+   "counts": [
+    {
+     "label": "correct",
+     "a": 35,
+     "b": 37
+    },
+    {
+     "label": "not_correct",
+     "a": 9,
+     "b": 7
+    }
+   ],
+   "refusal": null
+  }
+ }
+}

@@ -1,0 +1,1691 @@
+{
+  "schema": "live-recall-task-scorecard/v1",
+  "status": "complete",
+  "stop": null,
+  "run": {
+    "started_at": "2026-12-05T21:58:10.527Z",
+    "finished_at": "2026-12-05T23:58:26.346Z",
+    "runner_commit": "2b6ea4e84623e41b311e298aa99ae241fb09c70d",
+    "runner_dirty": false,
+    "harness_digest": "1a5b4a102bbf8be0fc057b4deff26968681a3a9d196340ff7a2f85f6a336a100",
+    "gbrain_pin_version": "0.60.807.0",
+    "gbrain_pin_commit": "deb2571b0a55e39a657da73c90bb92e1af15aafd",
+    "gbrain_loaded_version": "0.60.806.0",
+    "gbrain_loaded_commit": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+    "gbrain_overlay": true,
+    "schema_version": 348,
+    "engine": "postgres",
+    "barrier": "no_write_privilege",
+    "connection": "transaction_pooler_rewritten",
+    "control": false,
+    "search_mode": "tokenmax",
+    "reranker_enabled": true,
+    "reranker_model": "voyage:rerank-2.5",
+    "embedding_model": "voyage:voyage-4",
+    "source_scope_default": true,
+    "privacy_posture": "remote",
+    "remote_private_pages": false,
+    "crag_escalation": false,
+    "crag_think": false,
+    "result_cache": false,
+    "tool_defs_digest": "60a8e7d015d06d09f016b1bba256ccc7229c018eb8b2a50a36b666dc63bf689b",
+    "models": [
+      "claude-opus-5-5",
+      "gpt-6.2-sol",
+      "gemini-4-neon"
+    ],
+    "arms": [
+      "A",
+      "B",
+      "grep"
+    ],
+    "forms": [
+      "paraphrase"
+    ],
+    "judges": {
+      "claude-opus-5-5": "gpt-6.2-astra",
+      "gpt-6.2-sol": "gemini-4-neon",
+      "gemini-4-neon": "gpt-6.2-astra"
+    },
+    "second_judge_model": null,
+    "judge_profile": "r138",
+    "count_keyword_timeouts": true,
+    "labellers": null,
+    "label_effort": null,
+    "effort": "medium",
+    "max_output_tokens": 8192,
+    "max_turns": 12,
+    "tool_result_chars": 16000,
+    "paste_pages": 5,
+    "paste_chars": 8000,
+    "window_note": "row1-v060806-stage2a-frontier",
+    "concurrency": 4,
+    "openai_store": false,
+    "truncation_waivers": []
+  },
+  "tasks": {
+    "submitted": 100,
+    "kept_at_freeze": 99,
+    "dropped_unreachable": 1,
+    "gold_missing_at_run": 1,
+    "sha_prefix": "0b849b89178b",
+    "n_frozen": 99,
+    "kept_at_run": 98,
+    "by_type": {
+      "identifier": 18,
+      "error_string": 20,
+      "time_window": 20,
+      "cross_source": 20,
+      "topic": 20
+    },
+    "gold_found_by": {
+      "page_first": 77,
+      "memory": 0,
+      "gbrain_search": 0,
+      "other_search": 21,
+      "unknown": 0
+    },
+    "gold_clusters": {
+      "n": 86,
+      "shared": [
+        3,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ]
+    },
+    "mdd_primaries": {
+      "pd10": {
+        "alpha_05": 0.0955,
+        "holm_0125": 0.1139
+      },
+      "pd20": {
+        "alpha_05": 0.1351,
+        "holm_0125": 0.161
+      },
+      "pd30": {
+        "alpha_05": 0.1655,
+        "holm_0125": 0.1972
+      }
+    }
+  },
+  "cells": {
+    "paraphrase": {
+      "A": {
+        "claude-opus-5-5": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 14,
+              "n": 98,
+              "point": 0.1429,
+              "ci95": [
+                0.0784,
+                0.2165
+              ]
+            },
+            "correct_grounded": null,
+            "partial": {
+              "k": 13,
+              "n": 98,
+              "point": 0.1327,
+              "ci95": [
+                0.0707,
+                0.2019
+              ]
+            },
+            "abstained": {
+              "k": 80,
+              "n": 98,
+              "point": 0.8163,
+              "ci95": [
+                0.7347,
+                0.8878
+              ]
+            },
+            "no_answer": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "confidently_wrong": {
+              "k": 4,
+              "n": 98,
+              "point": 0.0408,
+              "ci95": [
+                0.0098,
+                0.0842
+              ]
+            },
+            "contradicted": {
+              "k": 3,
+              "n": 98,
+              "point": 0.0306,
+              "ci95": [
+                0,
+                0.07
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 0,
+            "supported_share": null
+          },
+          "exposure": {
+            "searched": null,
+            "gold_seen": null,
+            "gold_opened": null,
+            "gold_cited": null,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 1,
+          "tool_calls_mean": 0,
+          "latency_ms": {
+            "p50": 4067,
+            "p95": 9575
+          },
+          "tokens": {
+            "input": 392,
+            "output": 39030,
+            "cache_read": 52608,
+            "cache_write": 11795
+          },
+          "answer_cost_per_correct_usd": 0.0608
+        },
+        "gpt-6.2-sol": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 10,
+              "n": 98,
+              "point": 0.102,
+              "ci95": [
+                0.0481,
+                0.1649
+              ]
+            },
+            "correct_grounded": null,
+            "partial": {
+              "k": 10,
+              "n": 98,
+              "point": 0.102,
+              "ci95": [
+                0.0495,
+                0.1633
+              ]
+            },
+            "abstained": {
+              "k": 78,
+              "n": 98,
+              "point": 0.7959,
+              "ci95": [
+                0.7157,
+                0.8713
+              ]
+            },
+            "no_answer": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "confidently_wrong": {
+              "k": 10,
+              "n": 98,
+              "point": 0.102,
+              "ci95": [
+                0.049,
+                0.1633
+              ]
+            },
+            "contradicted": {
+              "k": 2,
+              "n": 98,
+              "point": 0.0204,
+              "ci95": [
+                0,
+                0.0515
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 0,
+            "supported_share": null
+          },
+          "exposure": {
+            "searched": null,
+            "gold_seen": null,
+            "gold_opened": null,
+            "gold_cited": null,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 1.0204,
+          "tool_calls_mean": 0,
+          "latency_ms": {
+            "p50": 2396,
+            "p95": 8193
+          },
+          "tokens": {
+            "input": 23318,
+            "output": 16119,
+            "cache_read": 0,
+            "cache_write": 0
+          },
+          "answer_cost_per_correct_usd": 0.0208
+        },
+        "gemini-4-neon": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 8,
+              "n": 98,
+              "point": 0.0816,
+              "ci95": [
+                0.0306,
+                0.1414
+              ]
+            },
+            "correct_grounded": null,
+            "partial": {
+              "k": 15,
+              "n": 98,
+              "point": 0.1531,
+              "ci95": [
+                0.0816,
+                0.2323
+              ]
+            },
+            "abstained": {
+              "k": 86,
+              "n": 98,
+              "point": 0.8776,
+              "ci95": [
+                0.8085,
+                0.9388
+              ]
+            },
+            "no_answer": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "confidently_wrong": {
+              "k": 4,
+              "n": 98,
+              "point": 0.0408,
+              "ci95": [
+                0.0098,
+                0.0842
+              ]
+            },
+            "contradicted": {
+              "k": 2,
+              "n": 98,
+              "point": 0.0204,
+              "ci95": [
+                0,
+                0.0521
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 0,
+            "supported_share": null
+          },
+          "exposure": {
+            "searched": null,
+            "gold_seen": null,
+            "gold_opened": null,
+            "gold_cited": null,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 1,
+          "tool_calls_mean": 0,
+          "latency_ms": {
+            "p50": 5427,
+            "p95": 12395
+          },
+          "tokens": {
+            "input": 29995,
+            "output": 54167,
+            "cache_read": 0,
+            "cache_write": 0
+          },
+          "answer_cost_per_correct_usd": 0.1128
+        }
+      },
+      "B": {
+        "claude-opus-5-5": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 85,
+              "n": 98,
+              "point": 0.8673,
+              "ci95": [
+                0.8019,
+                0.9278
+              ]
+            },
+            "correct_grounded": {
+              "k": 75,
+              "n": 98,
+              "point": 0.7653,
+              "ci95": [
+                0.6863,
+                0.8421
+              ]
+            },
+            "partial": {
+              "k": 11,
+              "n": 98,
+              "point": 0.1122,
+              "ci95": [
+                0.0532,
+                0.1789
+              ]
+            },
+            "abstained": {
+              "k": 2,
+              "n": 98,
+              "point": 0.0204,
+              "ci95": [
+                0,
+                0.0521
+              ]
+            },
+            "no_answer": {
+              "k": 1,
+              "n": 98,
+              "point": 0.0102,
+              "ci95": [
+                0,
+                0.0303
+              ]
+            },
+            "confidently_wrong": {
+              "k": 10,
+              "n": 98,
+              "point": 0.102,
+              "ci95": [
+                0.0481,
+                0.163
+              ]
+            },
+            "contradicted": {
+              "k": 3,
+              "n": 98,
+              "point": 0.0306,
+              "ci95": [
+                0,
+                0.0673
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 2.1134,
+            "supported_share": 0.9171
+          },
+          "exposure": {
+            "searched": 1,
+            "gold_seen": 0.8776,
+            "gold_opened": 0.2245,
+            "gold_cited": 0.8061,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 3.9388,
+          "tool_calls_mean": 3.2857,
+          "latency_ms": {
+            "p50": 23889,
+            "p95": 86540
+          },
+          "tokens": {
+            "input": 990,
+            "output": 105268,
+            "cache_read": 5297684,
+            "cache_write": 1568782
+          },
+          "answer_cost_per_correct_usd": 0.1296
+        },
+        "gpt-6.2-sol": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 1,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 66,
+              "n": 98,
+              "point": 0.6735,
+              "ci95": [
+                0.5789,
+                0.766
+              ]
+            },
+            "correct_grounded": {
+              "k": 60,
+              "n": 98,
+              "point": 0.6122,
+              "ci95": [
+                0.5155,
+                0.7097
+              ]
+            },
+            "partial": {
+              "k": 23,
+              "n": 98,
+              "point": 0.2347,
+              "ci95": [
+                0.1546,
+                0.3163
+              ]
+            },
+            "abstained": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "no_answer": {
+              "k": 5,
+              "n": 98,
+              "point": 0.051,
+              "ci95": [
+                0.0105,
+                0.0968
+              ]
+            },
+            "confidently_wrong": {
+              "k": 27,
+              "n": 98,
+              "point": 0.2755,
+              "ci95": [
+                0.1881,
+                0.3663
+              ]
+            },
+            "contradicted": {
+              "k": 2,
+              "n": 98,
+              "point": 0.0204,
+              "ci95": [
+                0,
+                0.0625
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 1.3871,
+            "supported_share": 0.9225
+          },
+          "exposure": {
+            "searched": 1,
+            "gold_seen": 0.898,
+            "gold_opened": 0.449,
+            "gold_cited": 0.6633,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 4.0816,
+          "tool_calls_mean": 5.3265,
+          "latency_ms": {
+            "p50": 20850,
+            "p95": 77312
+          },
+          "tokens": {
+            "input": 48678,
+            "output": 34393,
+            "cache_read": 3756728,
+            "cache_write": 1470866
+          },
+          "answer_cost_per_correct_usd": 0.0681
+        },
+        "gemini-4-neon": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 79,
+              "n": 98,
+              "point": 0.8061,
+              "ci95": [
+                0.7234,
+                0.8835
+              ]
+            },
+            "correct_grounded": {
+              "k": 67,
+              "n": 98,
+              "point": 0.6837,
+              "ci95": [
+                0.598,
+                0.7677
+              ]
+            },
+            "partial": {
+              "k": 14,
+              "n": 98,
+              "point": 0.1429,
+              "ci95": [
+                0.0787,
+                0.2151
+              ]
+            },
+            "abstained": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "no_answer": {
+              "k": 4,
+              "n": 98,
+              "point": 0.0408,
+              "ci95": [
+                0.0098,
+                0.0842
+              ]
+            },
+            "confidently_wrong": {
+              "k": 15,
+              "n": 98,
+              "point": 0.1531,
+              "ci95": [
+                0.0865,
+                0.2258
+              ]
+            },
+            "contradicted": {
+              "k": 1,
+              "n": 98,
+              "point": 0.0102,
+              "ci95": [
+                0,
+                0.0313
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 2.0426,
+            "supported_share": 0.9219
+          },
+          "exposure": {
+            "searched": 1,
+            "gold_seen": 0.9388,
+            "gold_opened": 0.8367,
+            "gold_cited": 0.8163,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 4.5816,
+          "tool_calls_mean": 8.6633,
+          "latency_ms": {
+            "p50": 47223,
+            "p95": 145704
+          },
+          "tokens": {
+            "input": 3531019,
+            "output": 143670,
+            "cache_read": 8933651,
+            "cache_write": 0
+          },
+          "answer_cost_per_correct_usd": 0.1783
+        }
+      },
+      "grep": {
+        "claude-opus-5-5": {
+          "n_tasks": 98,
+          "counted": 97,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 1,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 75,
+              "n": 97,
+              "point": 0.7732,
+              "ci95": [
+                0.6939,
+                0.8495
+              ]
+            },
+            "correct_grounded": {
+              "k": 62,
+              "n": 97,
+              "point": 0.6392,
+              "ci95": [
+                0.5446,
+                0.734
+              ]
+            },
+            "partial": {
+              "k": 11,
+              "n": 97,
+              "point": 0.1134,
+              "ci95": [
+                0.0543,
+                0.1771
+              ]
+            },
+            "abstained": {
+              "k": 0,
+              "n": 97,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "no_answer": {
+              "k": 9,
+              "n": 97,
+              "point": 0.0928,
+              "ci95": [
+                0.0408,
+                0.1531
+              ]
+            },
+            "confidently_wrong": {
+              "k": 13,
+              "n": 97,
+              "point": 0.134,
+              "ci95": [
+                0.0722,
+                0.2
+              ]
+            },
+            "contradicted": {
+              "k": 5,
+              "n": 97,
+              "point": 0.0515,
+              "ci95": [
+                0.0108,
+                0.0952
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 1.9318,
+            "supported_share": 0.8294
+          },
+          "exposure": {
+            "searched": null,
+            "gold_seen": null,
+            "gold_opened": null,
+            "gold_cited": 0.7551,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 6.9796,
+          "tool_calls_mean": 7.5918,
+          "latency_ms": {
+            "p50": 26656,
+            "p95": 47547
+          },
+          "tokens": {
+            "input": 1578,
+            "output": 130154,
+            "cache_read": 8229709,
+            "cache_write": 2057930
+          },
+          "answer_cost_per_correct_usd": 0.1939
+        },
+        "gpt-6.2-sol": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 73,
+              "n": 98,
+              "point": 0.7449,
+              "ci95": [
+                0.6569,
+                0.8283
+              ]
+            },
+            "correct_grounded": {
+              "k": 64,
+              "n": 98,
+              "point": 0.6531,
+              "ci95": [
+                0.5657,
+                0.7447
+              ]
+            },
+            "partial": {
+              "k": 22,
+              "n": 98,
+              "point": 0.2245,
+              "ci95": [
+                0.1429,
+                0.3118
+              ]
+            },
+            "abstained": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "no_answer": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "confidently_wrong": {
+              "k": 25,
+              "n": 98,
+              "point": 0.2551,
+              "ci95": [
+                0.1717,
+                0.3431
+              ]
+            },
+            "contradicted": {
+              "k": 1,
+              "n": 98,
+              "point": 0.0102,
+              "ci95": [
+                0,
+                0.0313
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 1.4388,
+            "supported_share": 0.9007
+          },
+          "exposure": {
+            "searched": null,
+            "gold_seen": null,
+            "gold_opened": null,
+            "gold_cited": 0.6939,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 5.1327,
+          "tool_calls_mean": 7.2347,
+          "latency_ms": {
+            "p50": 16523,
+            "p95": 59810
+          },
+          "tokens": {
+            "input": 143464,
+            "output": 41633,
+            "cache_read": 3135162,
+            "cache_write": 1226456
+          },
+          "answer_cost_per_correct_usd": 0.0559
+        },
+        "gemini-4-neon": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 74,
+              "n": 98,
+              "point": 0.7551,
+              "ci95": [
+                0.67,
+                0.8367
+              ]
+            },
+            "correct_grounded": {
+              "k": 66,
+              "n": 98,
+              "point": 0.6735,
+              "ci95": [
+                0.5784,
+                0.7684
+              ]
+            },
+            "partial": {
+              "k": 9,
+              "n": 98,
+              "point": 0.0918,
+              "ci95": [
+                0.0392,
+                0.1563
+              ]
+            },
+            "abstained": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "no_answer": {
+              "k": 14,
+              "n": 98,
+              "point": 0.1429,
+              "ci95": [
+                0.0825,
+                0.2079
+              ]
+            },
+            "confidently_wrong": {
+              "k": 10,
+              "n": 98,
+              "point": 0.102,
+              "ci95": [
+                0.0435,
+                0.1683
+              ]
+            },
+            "contradicted": {
+              "k": 1,
+              "n": 98,
+              "point": 0.0102,
+              "ci95": [
+                0,
+                0.0313
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 2.1548,
+            "supported_share": 0.8895
+          },
+          "exposure": {
+            "searched": null,
+            "gold_seen": null,
+            "gold_opened": null,
+            "gold_cited": 0.7143,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 7.6735,
+          "tool_calls_mean": 15.3265,
+          "latency_ms": {
+            "p50": 49685,
+            "p95": 95500
+          },
+          "tokens": {
+            "input": 4504288,
+            "output": 178568,
+            "cache_read": 15664615,
+            "cache_write": 0
+          },
+          "answer_cost_per_correct_usd": 0.2506
+        }
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "id": "p1_b_vs_a_opus",
+      "primary": "P1",
+      "form": "paraphrase",
+      "model": "claude-opus-5-5",
+      "a": "A",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.1429,
+      "mean_b": 0.8673,
+      "delta": 0.7245,
+      "ci95": [
+        0.6392,
+        0.8039
+      ],
+      "worse_tasks": 0,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 71,
+        "losses": 0,
+        "discordant": 71,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": 0,
+      "mde": 0.119
+    },
+    {
+      "id": "b_vs_a_correct_paraphrase_opus",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "claude-opus-5-5",
+      "a": "A",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.1429,
+      "mean_b": 0.8673,
+      "delta": 0.7245,
+      "ci95": [
+        0.6392,
+        0.8039
+      ],
+      "worse_tasks": 0,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 71,
+        "losses": 0,
+        "discordant": 71,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": null,
+      "mde": 0.119
+    },
+    {
+      "id": "b_vs_grep_correct_paraphrase_opus",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "claude-opus-5-5",
+      "a": "grep",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 97,
+      "mean_a": 0.7732,
+      "mean_b": 0.866,
+      "delta": 0.0928,
+      "ci95": [
+        0.0206,
+        0.1685
+      ],
+      "worse_tasks": 4,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 13,
+        "losses": 4,
+        "discordant": 17,
+        "p_two_sided": 0.049
+      },
+      "p_two_sided": 0.0352,
+      "p_holm": null,
+      "mde": 0.108
+    },
+    {
+      "id": "b_vs_grep_correct_grounded_paraphrase_opus",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "claude-opus-5-5",
+      "a": "grep",
+      "b": "B",
+      "metric": "correct_grounded",
+      "untested": false,
+      "n_pairs": 97,
+      "mean_a": 0.6392,
+      "mean_b": 0.7629,
+      "delta": 0.1237,
+      "ci95": [
+        0.0417,
+        0.2088
+      ],
+      "worse_tasks": 6,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 18,
+        "losses": 6,
+        "discordant": 24,
+        "p_two_sided": 0.0227
+      },
+      "p_two_sided": 0.0118,
+      "p_holm": null,
+      "mde": 0.122
+    },
+    {
+      "id": "grep_vs_a_correct_paraphrase_opus",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "claude-opus-5-5",
+      "a": "A",
+      "b": "grep",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 97,
+      "mean_a": 0.1443,
+      "mean_b": 0.7732,
+      "delta": 0.6289,
+      "ci95": [
+        0.53,
+        0.7216
+      ],
+      "worse_tasks": 1,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 62,
+        "losses": 1,
+        "discordant": 63,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": null,
+      "mde": 0.1379
+    },
+    {
+      "id": "b_vs_a_correct_paraphrase_sol62",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "gpt-6.2-sol",
+      "a": "A",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.102,
+      "mean_b": 0.6735,
+      "delta": 0.5714,
+      "ci95": [
+        0.4752,
+        0.6667
+      ],
+      "worse_tasks": 0,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 56,
+        "losses": 0,
+        "discordant": 56,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": null,
+      "mde": 0.1389
+    },
+    {
+      "id": "b_vs_grep_correct_paraphrase_sol62",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "gpt-6.2-sol",
+      "a": "grep",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.7449,
+      "mean_b": 0.6735,
+      "delta": -0.0714,
+      "ci95": [
+        -0.15,
+        0.0102
+      ],
+      "worse_tasks": 11,
+      "reading": "no_measurable_difference",
+      "mcnemar": {
+        "wins": 4,
+        "losses": 11,
+        "discordant": 15,
+        "p_two_sided": 0.1185
+      },
+      "p_two_sided": 0.1447,
+      "p_holm": null,
+      "mde": 0.1158
+    },
+    {
+      "id": "b_vs_grep_correct_grounded_paraphrase_sol62",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "gpt-6.2-sol",
+      "a": "grep",
+      "b": "B",
+      "metric": "correct_grounded",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.6531,
+      "mean_b": 0.6122,
+      "delta": -0.0408,
+      "ci95": [
+        -0.1304,
+        0.0495
+      ],
+      "worse_tasks": 12,
+      "reading": "no_measurable_difference",
+      "mcnemar": {
+        "wins": 8,
+        "losses": 12,
+        "discordant": 20,
+        "p_two_sided": 0.5034
+      },
+      "p_two_sided": 0.5069,
+      "p_holm": null,
+      "mde": 0.129
+    },
+    {
+      "id": "grep_vs_a_correct_paraphrase_sol62",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "gpt-6.2-sol",
+      "a": "A",
+      "b": "grep",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.102,
+      "mean_b": 0.7449,
+      "delta": 0.6429,
+      "ci95": [
+        0.5484,
+        0.7353
+      ],
+      "worse_tasks": 0,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 63,
+        "losses": 0,
+        "discordant": 63,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": null,
+      "mde": 0.1352
+    },
+    {
+      "id": "b_vs_a_correct_paraphrase_neon",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "gemini-4-neon",
+      "a": "A",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.0816,
+      "mean_b": 0.8061,
+      "delta": 0.7245,
+      "ci95": [
+        0.6316,
+        0.8119
+      ],
+      "worse_tasks": 0,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 71,
+        "losses": 0,
+        "discordant": 71,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": null,
+      "mde": 0.1293
+    },
+    {
+      "id": "b_vs_grep_correct_paraphrase_neon",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "gemini-4-neon",
+      "a": "grep",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.7551,
+      "mean_b": 0.8061,
+      "delta": 0.051,
+      "ci95": [
+        -0.0204,
+        0.1224
+      ],
+      "worse_tasks": 5,
+      "reading": "no_measurable_difference",
+      "mcnemar": {
+        "wins": 10,
+        "losses": 5,
+        "discordant": 15,
+        "p_two_sided": 0.3018
+      },
+      "p_two_sided": 0.2668,
+      "p_holm": null,
+      "mde": 0.1013
+    },
+    {
+      "id": "b_vs_grep_correct_grounded_paraphrase_neon",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "gemini-4-neon",
+      "a": "grep",
+      "b": "B",
+      "metric": "correct_grounded",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.6735,
+      "mean_b": 0.6837,
+      "delta": 0.0102,
+      "ci95": [
+        -0.0619,
+        0.0818
+      ],
+      "worse_tasks": 8,
+      "reading": "no_measurable_difference",
+      "mcnemar": {
+        "wins": 9,
+        "losses": 8,
+        "discordant": 17,
+        "p_two_sided": 1
+      },
+      "p_two_sided": 1,
+      "p_holm": null,
+      "mde": 0.1035
+    },
+    {
+      "id": "grep_vs_a_correct_paraphrase_neon",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "gemini-4-neon",
+      "a": "A",
+      "b": "grep",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.0816,
+      "mean_b": 0.7551,
+      "delta": 0.6735,
+      "ci95": [
+        0.5773,
+        0.7634
+      ],
+      "worse_tasks": 1,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 67,
+        "losses": 1,
+        "discordant": 68,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": null,
+      "mde": 0.1342
+    }
+  ],
+  "by_origin": {
+    "original": {
+      "n_tasks": 36,
+      "by_type": {
+        "identifier": 12,
+        "error_string": 19,
+        "time_window": 2,
+        "cross_source": 0,
+        "topic": 3
+      },
+      "comparisons": [
+        {
+          "id": "p1_b_vs_a_opus",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "claude-opus-5-5",
+          "a": "A",
+          "b": "B",
+          "metric": "correct",
+          "untested": false,
+          "n_pairs": 36,
+          "mean_a": 0.1111,
+          "mean_b": 0.8611,
+          "delta": 0.75,
+          "ci95": [
+            0.6,
+            0.8857
+          ],
+          "worse_tasks": 0,
+          "reading": "b_higher",
+          "mcnemar": {
+            "wins": 27,
+            "losses": 0,
+            "discordant": 27,
+            "p_two_sided": 0
+          },
+          "p_two_sided": 0,
+          "p_holm": null,
+          "mde": 0.2014
+        },
+        {
+          "id": "p1_b_vs_a_particle",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "particle-1",
+          "a": "A",
+          "b": "B",
+          "metric": "correct",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        },
+        {
+          "id": "p2_c_vs_b_opus",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "claude-opus-5-5",
+          "a": "B",
+          "b": "C",
+          "metric": "correct_grounded",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        },
+        {
+          "id": "p2_c_vs_b_particle",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "particle-1",
+          "a": "B",
+          "b": "C",
+          "metric": "correct_grounded",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        }
+      ]
+    },
+    "replacement": {
+      "n_tasks": 62,
+      "by_type": {
+        "identifier": 6,
+        "error_string": 1,
+        "time_window": 18,
+        "cross_source": 20,
+        "topic": 17
+      },
+      "comparisons": [
+        {
+          "id": "p1_b_vs_a_opus",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "claude-opus-5-5",
+          "a": "A",
+          "b": "B",
+          "metric": "correct",
+          "untested": false,
+          "n_pairs": 62,
+          "mean_a": 0.1613,
+          "mean_b": 0.871,
+          "delta": 0.7097,
+          "ci95": [
+            0.6061,
+            0.8103
+          ],
+          "worse_tasks": 0,
+          "reading": "b_higher",
+          "mcnemar": {
+            "wins": 44,
+            "losses": 0,
+            "discordant": 44,
+            "p_two_sided": 0
+          },
+          "p_two_sided": 0,
+          "p_holm": null,
+          "mde": 0.1483
+        },
+        {
+          "id": "p1_b_vs_a_particle",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "particle-1",
+          "a": "A",
+          "b": "B",
+          "metric": "correct",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        },
+        {
+          "id": "p2_c_vs_b_opus",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "claude-opus-5-5",
+          "a": "B",
+          "b": "C",
+          "metric": "correct_grounded",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        },
+        {
+          "id": "p2_c_vs_b_particle",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "particle-1",
+          "a": "B",
+          "b": "C",
+          "metric": "correct_grounded",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        }
+      ]
+    }
+  },
+  "judge_agreement": {
+    "second_judge_correct": {
+      "n": 0,
+      "agree": 0,
+      "kappa": null
+    },
+    "audit": null
+  },
+  "judges": {
+    "gemini-4-neon": {
+      "rows": 289,
+      "truncated": 0,
+      "versions": [
+        "gemini-4-neon"
+      ]
+    },
+    "gpt-6.2-astra": {
+      "rows": 561,
+      "truncated": 0,
+      "versions": [
+        "gpt-6.2-astra"
+      ]
+    }
+  },
+  "judge_check": {
+    "mode": "r138-panel",
+    "passed": false,
+    "waiver": "readme-refresh-v060806"
+  },
+  "custody": {
+    "readonly_verified_start": true,
+    "readonly_verified_end": true,
+    "guard_refusals": {
+      "insert": 2658,
+      "other": 1225,
+      "telemetry_write": 235,
+      "set_session": 1,
+      "delete": 1
+    },
+    "export_deleted": true,
+    "ai_refusals": {},
+    "degraded_stages": {
+      "keyword_arm_timeout": 165,
+      "safe_index_pending": 1040,
+      "projection_pending": 1040,
+      "vector_candidates_incomplete": 43,
+      "keyword_relaxed_carried": 31,
+      "keyword_count_unavailable": 14,
+      "keyword_candidates_incomplete": 233,
+      "keyword_arm_timeout_episodes": 124
+    }
+  }
+}

@@ -1,0 +1,834 @@
+{
+  "schema": "live-recall-task-scorecard/v1",
+  "status": "complete",
+  "stop": null,
+  "run": {
+    "started_at": "2026-12-06T00:04:47.340Z",
+    "finished_at": "2026-12-06T01:15:31.030Z",
+    "runner_commit": "2b6ea4e84623e41b311e298aa99ae241fb09c70d",
+    "runner_dirty": false,
+    "harness_digest": "1a5b4a102bbf8be0fc057b4deff26968681a3a9d196340ff7a2f85f6a336a100",
+    "gbrain_pin_version": "0.60.807.0",
+    "gbrain_pin_commit": "deb2571b0a55e39a657da73c90bb92e1af15aafd",
+    "gbrain_loaded_version": "0.60.806.0",
+    "gbrain_loaded_commit": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+    "gbrain_overlay": true,
+    "schema_version": 348,
+    "engine": "postgres",
+    "barrier": "no_write_privilege",
+    "connection": "transaction_pooler_rewritten",
+    "control": false,
+    "search_mode": "tokenmax",
+    "reranker_enabled": true,
+    "reranker_model": "voyage:rerank-2.5",
+    "embedding_model": "voyage:voyage-4",
+    "source_scope_default": true,
+    "privacy_posture": "remote",
+    "remote_private_pages": false,
+    "crag_escalation": false,
+    "crag_think": false,
+    "result_cache": false,
+    "tool_defs_digest": "60a8e7d015d06d09f016b1bba256ccc7229c018eb8b2a50a36b666dc63bf689b",
+    "models": [
+      "particle-1"
+    ],
+    "arms": [
+      "A",
+      "B",
+      "grep"
+    ],
+    "forms": [
+      "paraphrase"
+    ],
+    "judges": {
+      "particle-1": "gpt-6.2-astra"
+    },
+    "second_judge_model": null,
+    "judge_profile": "r138",
+    "count_keyword_timeouts": true,
+    "labellers": null,
+    "label_effort": null,
+    "effort": "medium",
+    "max_output_tokens": 8192,
+    "max_turns": 12,
+    "tool_result_chars": 16000,
+    "paste_pages": 5,
+    "paste_chars": 8000,
+    "window_note": "row1-v060806-stage2b-particle",
+    "concurrency": 2,
+    "openai_store": false,
+    "truncation_waivers": []
+  },
+  "tasks": {
+    "submitted": 100,
+    "kept_at_freeze": 99,
+    "dropped_unreachable": 1,
+    "gold_missing_at_run": 1,
+    "sha_prefix": "0b849b89178b",
+    "n_frozen": 99,
+    "kept_at_run": 98,
+    "by_type": {
+      "identifier": 18,
+      "error_string": 20,
+      "time_window": 20,
+      "cross_source": 20,
+      "topic": 20
+    },
+    "gold_found_by": {
+      "page_first": 77,
+      "memory": 0,
+      "gbrain_search": 0,
+      "other_search": 21,
+      "unknown": 0
+    },
+    "gold_clusters": {
+      "n": 86,
+      "shared": [
+        3,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ]
+    },
+    "mdd_primaries": {
+      "pd10": {
+        "alpha_05": 0.0955,
+        "holm_0125": 0.1139
+      },
+      "pd20": {
+        "alpha_05": 0.1351,
+        "holm_0125": 0.161
+      },
+      "pd30": {
+        "alpha_05": 0.1655,
+        "holm_0125": 0.1972
+      }
+    }
+  },
+  "cells": {
+    "paraphrase": {
+      "A": {
+        "particle-1": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 10,
+              "n": 98,
+              "point": 0.102,
+              "ci95": [
+                0.049,
+                0.1667
+              ]
+            },
+            "correct_grounded": null,
+            "partial": {
+              "k": 10,
+              "n": 98,
+              "point": 0.102,
+              "ci95": [
+                0.0495,
+                0.1649
+              ]
+            },
+            "abstained": {
+              "k": 86,
+              "n": 98,
+              "point": 0.8776,
+              "ci95": [
+                0.8065,
+                0.9381
+              ]
+            },
+            "no_answer": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "confidently_wrong": {
+              "k": 2,
+              "n": 98,
+              "point": 0.0204,
+              "ci95": [
+                0,
+                0.0521
+              ]
+            },
+            "contradicted": {
+              "k": 4,
+              "n": 98,
+              "point": 0.0408,
+              "ci95": [
+                0.0097,
+                0.0842
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 0,
+            "supported_share": null
+          },
+          "exposure": {
+            "searched": null,
+            "gold_seen": null,
+            "gold_opened": null,
+            "gold_cited": null,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 1.0102,
+          "tool_calls_mean": 0,
+          "latency_ms": {
+            "p50": 963,
+            "p95": 7680
+          },
+          "tokens": {
+            "input": 29183,
+            "output": 65183,
+            "cache_read": 25344,
+            "cache_write": 0
+          },
+          "answer_cost_per_correct_usd": 0.0073
+        }
+      },
+      "B": {
+        "particle-1": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 63,
+              "n": 98,
+              "point": 0.6429,
+              "ci95": [
+                0.5446,
+                0.7426
+              ]
+            },
+            "correct_grounded": {
+              "k": 48,
+              "n": 98,
+              "point": 0.4898,
+              "ci95": [
+                0.3878,
+                0.5914
+              ]
+            },
+            "partial": {
+              "k": 14,
+              "n": 98,
+              "point": 0.1429,
+              "ci95": [
+                0.0729,
+                0.22
+              ]
+            },
+            "abstained": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "no_answer": {
+              "k": 19,
+              "n": 98,
+              "point": 0.1939,
+              "ci95": [
+                0.1158,
+                0.2766
+              ]
+            },
+            "confidently_wrong": {
+              "k": 16,
+              "n": 98,
+              "point": 0.1633,
+              "ci95": [
+                0.0909,
+                0.2424
+              ]
+            },
+            "contradicted": {
+              "k": 2,
+              "n": 98,
+              "point": 0.0204,
+              "ci95": [
+                0,
+                0.0515
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 2.2911,
+            "supported_share": 0.8122
+          },
+          "exposure": {
+            "searched": 1,
+            "gold_seen": 0.8673,
+            "gold_opened": 0.6837,
+            "gold_cited": 0.6531,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 6.5612,
+          "tool_calls_mean": 10.2551,
+          "latency_ms": {
+            "p50": 34866,
+            "p95": 98759
+          },
+          "tokens": {
+            "input": 3393500,
+            "output": 169407,
+            "cache_read": 13455360,
+            "cache_write": 0
+          },
+          "answer_cost_per_correct_usd": 0.0226
+        }
+      },
+      "grep": {
+        "particle-1": {
+          "n_tasks": 98,
+          "counted": 98,
+          "model_errors": 0,
+          "excluded": {
+            "harness_error": 0,
+            "timed_out": 0,
+            "degraded": 0,
+            "judge_error": 0,
+            "unjudged": 0,
+            "not_run": 0
+          },
+          "invalid": false,
+          "invalid_reason": null,
+          "rates": {
+            "correct": {
+              "k": 47,
+              "n": 98,
+              "point": 0.4796,
+              "ci95": [
+                0.3871,
+                0.5729
+              ]
+            },
+            "correct_grounded": {
+              "k": 34,
+              "n": 98,
+              "point": 0.3469,
+              "ci95": [
+                0.2526,
+                0.4433
+              ]
+            },
+            "partial": {
+              "k": 5,
+              "n": 98,
+              "point": 0.051,
+              "ci95": [
+                0.0103,
+                0.0989
+              ]
+            },
+            "abstained": {
+              "k": 0,
+              "n": 98,
+              "point": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "no_answer": {
+              "k": 45,
+              "n": 98,
+              "point": 0.4592,
+              "ci95": [
+                0.3646,
+                0.5545
+              ]
+            },
+            "confidently_wrong": {
+              "k": 6,
+              "n": 98,
+              "point": 0.0612,
+              "ci95": [
+                0.0198,
+                0.1111
+              ]
+            },
+            "contradicted": {
+              "k": 1,
+              "n": 98,
+              "point": 0.0102,
+              "ci95": [
+                0,
+                0.0313
+              ]
+            }
+          },
+          "citations": {
+            "mean_per_answer": 2.2642,
+            "supported_share": 0.825
+          },
+          "exposure": {
+            "searched": null,
+            "gold_seen": null,
+            "gold_opened": null,
+            "gold_cited": 0.4898,
+            "summary_gold_cited": null,
+            "pasted_gold": null
+          },
+          "turns_mean": 9.4184,
+          "tool_calls_mean": 15.7449,
+          "latency_ms": {
+            "p50": 24361,
+            "p95": 51250
+          },
+          "tokens": {
+            "input": 3700632,
+            "output": 217131,
+            "cache_read": 16901376,
+            "cache_write": 0
+          },
+          "answer_cost_per_correct_usd": 0.0351
+        }
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "id": "p1_b_vs_a_particle",
+      "primary": "P1",
+      "form": "paraphrase",
+      "model": "particle-1",
+      "a": "A",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.102,
+      "mean_b": 0.6429,
+      "delta": 0.5408,
+      "ci95": [
+        0.4421,
+        0.6421
+      ],
+      "worse_tasks": 0,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 53,
+        "losses": 0,
+        "discordant": 53,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": 0,
+      "mde": 0.1441
+    },
+    {
+      "id": "b_vs_a_correct_paraphrase_particle",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "particle-1",
+      "a": "A",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.102,
+      "mean_b": 0.6429,
+      "delta": 0.5408,
+      "ci95": [
+        0.4421,
+        0.6421
+      ],
+      "worse_tasks": 0,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 53,
+        "losses": 0,
+        "discordant": 53,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": null,
+      "mde": 0.1441
+    },
+    {
+      "id": "b_vs_grep_correct_paraphrase_particle",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "particle-1",
+      "a": "grep",
+      "b": "B",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.4796,
+      "mean_b": 0.6429,
+      "delta": 0.1633,
+      "ci95": [
+        0.0495,
+        0.28
+      ],
+      "worse_tasks": 10,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 26,
+        "losses": 10,
+        "discordant": 36,
+        "p_two_sided": 0.0113
+      },
+      "p_two_sided": 0.0131,
+      "p_holm": null,
+      "mde": 0.1712
+    },
+    {
+      "id": "b_vs_grep_correct_grounded_paraphrase_particle",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "particle-1",
+      "a": "grep",
+      "b": "B",
+      "metric": "correct_grounded",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.3469,
+      "mean_b": 0.4898,
+      "delta": 0.1429,
+      "ci95": [
+        0.0278,
+        0.2604
+      ],
+      "worse_tasks": 10,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 24,
+        "losses": 10,
+        "discordant": 34,
+        "p_two_sided": 0.0243
+      },
+      "p_two_sided": 0.0331,
+      "p_holm": null,
+      "mde": 0.1704
+    },
+    {
+      "id": "grep_vs_a_correct_paraphrase_particle",
+      "primary": null,
+      "form": "paraphrase",
+      "model": "particle-1",
+      "a": "A",
+      "b": "grep",
+      "metric": "correct",
+      "untested": false,
+      "n_pairs": 98,
+      "mean_a": 0.102,
+      "mean_b": 0.4796,
+      "delta": 0.3776,
+      "ci95": [
+        0.28,
+        0.4752
+      ],
+      "worse_tasks": 2,
+      "reading": "b_higher",
+      "mcnemar": {
+        "wins": 39,
+        "losses": 2,
+        "discordant": 41,
+        "p_two_sided": 0
+      },
+      "p_two_sided": 0,
+      "p_holm": null,
+      "mde": 0.1429
+    }
+  ],
+  "by_origin": {
+    "original": {
+      "n_tasks": 36,
+      "by_type": {
+        "identifier": 12,
+        "error_string": 19,
+        "time_window": 2,
+        "cross_source": 0,
+        "topic": 3
+      },
+      "comparisons": [
+        {
+          "id": "p1_b_vs_a_opus",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "claude-opus-5-5",
+          "a": "A",
+          "b": "B",
+          "metric": "correct",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        },
+        {
+          "id": "p1_b_vs_a_particle",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "particle-1",
+          "a": "A",
+          "b": "B",
+          "metric": "correct",
+          "untested": false,
+          "n_pairs": 36,
+          "mean_a": 0.0556,
+          "mean_b": 0.7222,
+          "delta": 0.6667,
+          "ci95": [
+            0.5,
+            0.8235
+          ],
+          "worse_tasks": 0,
+          "reading": "b_higher",
+          "mcnemar": {
+            "wins": 24,
+            "losses": 0,
+            "discordant": 24,
+            "p_two_sided": 0
+          },
+          "p_two_sided": 0,
+          "p_holm": null,
+          "mde": 0.2295
+        },
+        {
+          "id": "p2_c_vs_b_opus",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "claude-opus-5-5",
+          "a": "B",
+          "b": "C",
+          "metric": "correct_grounded",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        },
+        {
+          "id": "p2_c_vs_b_particle",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "particle-1",
+          "a": "B",
+          "b": "C",
+          "metric": "correct_grounded",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        }
+      ]
+    },
+    "replacement": {
+      "n_tasks": 62,
+      "by_type": {
+        "identifier": 6,
+        "error_string": 1,
+        "time_window": 18,
+        "cross_source": 20,
+        "topic": 17
+      },
+      "comparisons": [
+        {
+          "id": "p1_b_vs_a_opus",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "claude-opus-5-5",
+          "a": "A",
+          "b": "B",
+          "metric": "correct",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        },
+        {
+          "id": "p1_b_vs_a_particle",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "particle-1",
+          "a": "A",
+          "b": "B",
+          "metric": "correct",
+          "untested": false,
+          "n_pairs": 62,
+          "mean_a": 0.129,
+          "mean_b": 0.5968,
+          "delta": 0.4677,
+          "ci95": [
+            0.3433,
+            0.5932
+          ],
+          "worse_tasks": 0,
+          "reading": "b_higher",
+          "mcnemar": {
+            "wins": 29,
+            "losses": 0,
+            "discordant": 29,
+            "p_two_sided": 0
+          },
+          "p_two_sided": 0,
+          "p_holm": null,
+          "mde": 0.1815
+        },
+        {
+          "id": "p2_c_vs_b_opus",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "claude-opus-5-5",
+          "a": "B",
+          "b": "C",
+          "metric": "correct_grounded",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        },
+        {
+          "id": "p2_c_vs_b_particle",
+          "primary": null,
+          "form": "paraphrase",
+          "model": "particle-1",
+          "a": "B",
+          "b": "C",
+          "metric": "correct_grounded",
+          "untested": true,
+          "n_pairs": 0,
+          "mean_a": null,
+          "mean_b": null,
+          "delta": null,
+          "ci95": null,
+          "worse_tasks": null,
+          "reading": null,
+          "mcnemar": null,
+          "p_two_sided": null,
+          "p_holm": null,
+          "mde": null
+        }
+      ]
+    }
+  },
+  "judge_agreement": {
+    "second_judge_correct": {
+      "n": 0,
+      "agree": 0,
+      "kappa": null
+    },
+    "audit": null
+  },
+  "judges": {
+    "gpt-6.2-astra": {
+      "rows": 230,
+      "truncated": 0,
+      "versions": [
+        "gpt-6.2-astra"
+      ]
+    }
+  },
+  "judge_check": {
+    "mode": "r138-panel",
+    "passed": false,
+    "waiver": "readme-refresh-v060806"
+  },
+  "custody": {
+    "readonly_verified_start": true,
+    "readonly_verified_end": true,
+    "guard_refusals": {
+      "insert": 1468,
+      "other": 706,
+      "telemetry_write": 131,
+      "set_session": 1,
+      "delete": 3
+    },
+    "export_deleted": true,
+    "ai_refusals": {},
+    "degraded_stages": {
+      "keyword_arm_timeout": 117,
+      "safe_index_pending": 682,
+      "projection_pending": 682,
+      "keyword_candidates_incomplete": 127,
+      "vector_candidates_incomplete": 13,
+      "keyword_relaxed_carried": 12,
+      "keyword_count_unavailable": 1,
+      "keyword_arm_timeout_episodes": 68
+    }
+  }
+}
