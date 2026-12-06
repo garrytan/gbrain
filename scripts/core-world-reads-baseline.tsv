@@ -367,9 +367,10 @@ src/core/embedding-input-limit.ts	process_env	1	W6: settings plane out of the co
 src/core/embedding-migration-worst-case.ts	process_env	2	W6: settings plane out of the core
 src/core/embedding-migration.ts	process_env	3	W6: settings plane out of the core
 src/core/embedding-state.ts	load_config	1	W6: settings plane out of the core
+src/core/engine-connect.ts	fs_import	1	GST-5239 (#10975): reads local harness MCP configs (Claude Code, Codex, opencode) when no local brain exists to omit auto-init on MCP-only machines; no brain or engine is open; stays
 src/core/engine-connect.ts	load_config	1	W6: settings plane out of the core
 src/core/engine-connect.ts	module_collection	1	W6: per-engine state, or mark as a constant table
-src/core/engine-connect.ts	process_env	2	W6: settings plane out of the core
+src/core/engine-connect.ts	process_env	3	W6: settings plane out of the core (GST-5239 adds 1 default env parameter for CODEX_HOME/HOME on MCP-only no_brain detection)
 src/core/engine-open.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/engine-scope-store.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/entities/evidence/collapse.ts	fs_import	1	W7: filesystem boundary moves to the local app (the two person files a C7 collapse edits in a git source, read under the commit lock; same door as identity-decisions.ts)
