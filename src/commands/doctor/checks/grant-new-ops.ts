@@ -110,9 +110,11 @@ export async function checkGrantNewOps(engine: BrainEngine, opts: { cfg?: GBrain
       if (!gaps.snapshotExcluded.length && !gaps.pinExcluded.length) continue;
       const provenance = gaps.snapshotExcluded.length && grant.allowedOperations
         ? await readClientCatalogProvenance(engine, grant.clientId, grant.allowedOperations) : null;
+      const age = grantAge(gaps.snapshotExcluded, grant.allowedOperations !== null, provenance);
+      // Every excluded operation already existed when the snapshot was written and was left out of it: a deliberate narrowing, not a lagging grant.
+      if (age.state === 'provenance_recorded' && age.predates_count === 0 && !gaps.pinExcluded.length) continue;
       findings.push(finding('oauth_client', grant.clientId, grant.clientName, grant.profile, gaps, { kind: 'oauth_client', id: grant.clientId },
-        grant.allowedOperations, grantAge(gaps.snapshotExcluded, grant.allowedOperations !== null, provenance),
-        { client, clientSetBy: grant.surfaceSetBy, server }));
+        grant.allowedOperations, age, { client, clientSetBy: grant.surfaceSetBy, server }));
     }
 
     const tokens = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY created_at, id');
