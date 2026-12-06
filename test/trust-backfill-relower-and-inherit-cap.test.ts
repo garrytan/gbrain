@@ -14,8 +14,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { countClaimLiftedRows } from '../src/core/engine-sql/doctor-facts-trust.ts';
-import { liftClaimedSources, recordSourceClaims } from '../src/core/trust/claim.ts';
+import { countClaimLiftedRows, countLegacyUnknownBySource } from '../src/core/engine-sql/doctor-facts-trust.ts';
+import { hasUnclaimedLegacySources, liftClaimedSources, listClaimSources, recordSourceClaims } from '../src/core/trust/claim.ts';
 import { relowerClaimedRows, runTrustBackfill } from '../src/core/trust/backfill.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { trustRaiseRefusal } from '../src/core/trust/confirm.ts';
@@ -543,6 +543,20 @@ for (const backend of testBackends()) {
         `SELECT slug FROM page_projection_jobs WHERE slug = ANY($1::text[]) ORDER BY slug`,
         [['notes/closure-derived', 'notes/closure-root']]);
       expect(jobs.map(j => j.slug)).toEqual(['notes/closure-derived', 'notes/closure-root']);
+
+      // Unclaimed source holding only an explicitly lowered unknown row (non-null write_origin) is NOT advertised as claimable.
+      await repolessSource('recorded-unknown-only');
+      const recPage = await insertPage('recorded-unknown-only', 'notes/already-lowered');
+      await engine.executeRaw(
+        `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"trust_relower"}'::jsonb WHERE id = $1`, [recPage]);
+      const rawRead = <T>(sql: string, params?: unknown[]) => engine.executeRaw<T>(sql, params);
+      expect(await countLegacyUnknownBySource(rawRead, null, ['recorded-unknown-only'])).toEqual([]);
+      const listing = await listClaimSources(engine);
+      const recEntry = listing.sources.find(s => s.id === 'recorded-unknown-only')!;
+      expect(recEntry.legacy_unknown).toBe(0);
+      expect(recEntry.claimable).toBe(false);
+      expect(recEntry.blocker).toBe('no_legacy_rows');
+      expect(typeof await hasUnclaimedLegacySources({ executeRaw: (sql, params) => engine.executeRaw(sql, params) })).toBe('boolean');
     }, 120_000);
 
     test('#11023: trust_raise_refused database trigger errors surface as consent error trust_raise_refused (exit 3), never internal_error', async () => {
@@ -566,6 +580,7 @@ for (const backend of testBackends()) {
       expect(envelope.error).toBe('trust_raise_refused');
       expect(envelope.class).toBe('consent');
       expect(envelope.retryable).toBe(false);
+      expect(envelope.suggestion).toContain('trust confirm');
 
       const rendered = renderCliError(rawError, { json: false, command: 'trust', tty: true });
       expect(rendered.exitCode).toBe(3);

@@ -236,7 +236,12 @@ impl Store {
                     .as_ref()
                     .is_none_or(|ids| ids.contains(&row.source_id));
                 let legacy = ceiling.is_none_or(|c| i128::from(row.id) <= i128::from(c));
-                if row.live && row.tier == TrustTier::Unknown && in_scope && legacy {
+                if row.live
+                    && row.tier == TrustTier::Unknown
+                    && row.origin.is_none()
+                    && in_scope
+                    && legacy
+                {
                     *per_source.entry(row.source_id).or_default() += 1;
                 }
             }

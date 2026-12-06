@@ -608,7 +608,12 @@ const ROWS: Row[] = [
     match: e => databaseRefusal(e)?.code === 'trust_raise_refused',
     map: (e: unknown) => {
       const refusal = databaseRefusal(e)!;
-      return { error: 'trust_raise_refused', code: 'trust_raise_refused', message: refusal.message };
+      return {
+        error: 'trust_raise_refused',
+        code: 'trust_raise_refused',
+        message: refusal.message,
+        suggestion: 'Only the brain owner can raise a trust tier; confirm the row at a terminal with gbrain trust confirm.',
+      };
     },
   },
   {

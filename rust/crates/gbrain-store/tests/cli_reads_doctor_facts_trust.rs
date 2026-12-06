@@ -364,6 +364,26 @@ fn legacy_unknown_rows_count_per_source_within_the_ceilings_and_scope() {
         rows(json!({ "ceilings": { "pages": 0, "facts": 0, "takes": 0, "timeline_entries": 0 } })),
         Vec::<Value>::new()
     );
+    // An unknown-tier row with a recorded write_origin (e.g. explicitly lowered) is not unclassified legacy.
+    stamped(
+        &s,
+        Some(("unknown", json!({ "channel": "trust_relower" }))),
+        |tx| {
+            let input: PageInput = args(
+                json!({ "type": "note", "title": "Lowered", "compiled_truth": "b", "timeline": "" }),
+            );
+            tx.put_page(
+                "legacy/recorded-unknown",
+                &input,
+                &PutPageOptions::default(),
+            )
+            .unwrap();
+        },
+    );
+    assert_eq!(
+        rows(json!({ "ceilings": null, "sourceIds": ["default"] })),
+        [json!({ "source_id": "default", "n": 8 })]
+    );
 }
 
 #[test]

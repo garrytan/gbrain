@@ -19,7 +19,7 @@ A deferral row is covered when a completed `facts-absorb` job for the same page 
 | --- | --- | --- |
 | `brain.countRowTrustTiers(table)` | per stored `trust_tier` (a missing one reads `unknown`) the live rows of `facts`, `takes` or `timeline_entries` | `readTrustTierCounts` |
 | `brain.countClaimLiftedRows(table)` | the rows whose `write_origin.channel` is `trust_claim`, `trust_backfill`, or `trust_relower` with no `owner_decision` | the Rust/TS parity counter for relowerable rows |
-| `brain.countLegacyUnknownBySource({ceilings, sourceIds})` | per source, the rows at tier `unknown` at or below the per-table id ceilings (pages, facts, takes, timeline entries), in the optional source scope | `legacyUnknownBySource` |
+| `brain.countLegacyUnknownBySource({ceilings, sourceIds})` | per source, the unclassified rows at tier `unknown` (`write_origin IS NULL`) at or below the per-table id ceilings (pages, facts, takes, timeline entries), in the optional source scope | `legacyUnknownBySource` |
 | `brain.countDerivedFactTaint()` | the fact half of the derived taint share (already a store read; now reached by the doctor; the other tables are `countDerivedRowTaint`, docs/store/trust.md) | `readDerivedTaintShare` |
 
 Every table name is checked against the four modelled tables; any other (`links`, an injected name) is a typed `invalid_argument`. A soft-deleted page leaves the page count only: its facts, takes and timeline entries still count, as on PGLite and Postgres.
