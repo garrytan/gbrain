@@ -438,6 +438,58 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       .toEqual({ changed: true, outcome: { code: 'source_changed' }, page: null });
   }, 120_000);
 
+  test('a client\'s stub is never written into a source replaced while its import runs, even when a soft-deleted page held the slug', async () => {
+    const slug = 'people/fin-example';
+    const side = 'side-two-example';
+    const addSource = () => engine.executeRaw(`INSERT INTO sources(id, name) VALUES('${side}', '${side}')`);
+    await addSource();
+    await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id) VALUES('replaced-two-example','Synthetic client','read write','${side}')`);
+    await engine.putPage(slug, { type: 'person' as never, title: 'Fin Example', compiled_truth: 'Fin Example old notes', timeline: '', frontmatter: {} }, { sourceId: side } as never);
+    await engine.softDeletePage(slug, { sourceId: side });
+    // The source is removed (its soft-deleted page with it) and created again under the same id once the import reads the slug.
+    const race = duringImport(slug, async () => {
+      await engine.executeRaw(`UPDATE oauth_clients SET source_id=NULL WHERE client_id='replaced-two-example'`);
+      await engine.executeRaw(`DELETE FROM sources WHERE id='${side}'`);
+      await addSource();
+      await engine.executeRaw(`UPDATE oauth_clients SET source_id='${side}' WHERE client_id='replaced-two-example'`);
+    });
+    const ctx = { ...clientCtx('replaced-two-example'), sourceId: side } as OperationContext;
+    (ctx as { auth: { sourceId: string } }).auth = { ...(ctx.auth as object), sourceId: side } as never;
+    let outcome: unknown;
+    try { outcome = await extractOutcome(ctx, 'Lunch with Fin Example went well.'); } finally { race.restore(); }
+    expect({ changed: race.state.changed, outcome, page: await engine.getPage(slug, { sourceId: side, includeDeleted: true } as never) })
+      .toEqual({ changed: true, outcome: { actions: ['skipped'] }, page: null });
+  }, 120_000);
+
+  test('a client whose grant is revoked while a page appears at its stub slug adds no timeline entry or backlink to that page', async () => {
+    const slug = 'people/hux-example';
+    const text = 'Hux Example notes everyone reads';
+    await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id) VALUES('race-revoked-example','Synthetic client','read write','default')`);
+    const race = duringImport(slug, async () => {
+      await engine.executeRaw(`UPDATE oauth_clients SET deleted_at=now() WHERE client_id='race-revoked-example'`);
+      await put(engine, slug, {}, { title: 'Hux Example', text });
+    });
+    let outcome: unknown;
+    try { outcome = await extractOutcome(clientCtx('race-revoked-example'), 'Lunch with Hux Example went well.'); } finally { race.restore(); }
+    const page = await engine.getPage(slug);
+    const links = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM links l JOIN pages p ON p.id = l.to_page_id WHERE p.slug = $1`, [slug]);
+    expect({ changed: race.state.changed, outcome, text: page?.compiled_truth, timeline: (await engine.getTimeline(slug)).length, backlinks: links[0].n })
+      .toEqual({ changed: true, outcome: { actions: ['skipped'] }, text, timeline: 0, backlinks: 0 });
+  }, 120_000);
+
+  test('a member\'s stub whose folder rule is removed while it is imported is refused, never stored with no reader limit', async () => {
+    const slug = 'people/gia-example';
+    await engine.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING`);
+    await engine.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ('default', 'gia-rule', $1, $2::text[], 1, true)`, [slug, [STAMP]]);
+    const race = duringImport(slug, () => engine.executeRaw(`DELETE FROM access_rules WHERE source_id = 'default' AND rule_id = 'gia-rule'`));
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Gia Example went well.', source_slug: OPEN });
+      expect({ changed: race.state.changed, ok: reply.ok, code: reply.code, page: await stored(engine, slug) })
+        .toEqual({ changed: true, ok: false, code: 'revision_conflict', page: null });
+    } finally { race.restore(); await live.close(); await engine.executeRaw(`DELETE FROM access_rules WHERE source_id = 'default' AND rule_id = 'gia-rule'`); }
+  }, 120_000);
+
   // Runs last: it leaves the member labelled-only.
   test('a labelled-only member\'s stub names it, and the member reads it back', async () => {
     const slug = 'people/yan-example';
