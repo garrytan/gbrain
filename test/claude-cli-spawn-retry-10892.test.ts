@@ -11,6 +11,7 @@ import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import type { ChildProcess } from 'node:child_process';
 import type { LanguageModelV2CallOptions } from '@ai-sdk/provider';
 import {
@@ -41,9 +42,16 @@ const SUCCESS_ENVELOPE = {
 
 const PROMPT = [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }];
 
-function errnoError(message: string, code?: string): NodeJS.ErrnoException {
-  const err = new Error(message) as NodeJS.ErrnoException;
+function errnoError(
+  message: string,
+  code?: string,
+  extra?: { errno?: number; syscall?: string; spawnargs?: string[] },
+): NodeJS.ErrnoException & { spawnargs?: string[] } {
+  const err = new Error(message) as NodeJS.ErrnoException & { spawnargs?: string[] };
   if (code !== undefined) err.code = code;
+  if (extra?.errno !== undefined) err.errno = extra.errno;
+  if (extra?.syscall !== undefined) err.syscall = extra.syscall;
+  if (extra?.spawnargs !== undefined) err.spawnargs = extra.spawnargs;
   return err;
 }
 
@@ -100,12 +108,12 @@ function fakeProcessFailureChild(exitCode: number, stdout: string, stderr = ''):
   });
 }
 
-function installStubClaude(exitCode = 0): void {
+function installStubClaude(exitCode = 0, version = '2.1.334 (Claude Code)'): void {
   writeFileSync(
     bin,
     [
       '#!/bin/sh',
-      'if [ "$1" = "--version" ]; then echo "2.1.334 (Claude Code)"; exit 0; fi',
+      `if [ "$1" = "--version" ]; then echo "${version}"; exit 0; fi`,
       `echo run >> "${runsPath}"`,
       `: > "${argvPath}"`,
       `for a in "$@"; do printf '[%s]\n' "$a" >> "${argvPath}"; done`,
@@ -228,10 +236,15 @@ describe('claude-cli spawn retry — deterministic unit cases (#10892)', () => {
     expect(attempts).toBe(3);
   });
 
-  test('exhausted ENOENT retries reject with ClaudeCliSpawnError carrying code and cause', async () => {
+  test('exhausted ENOENT retries reject with ClaudeCliSpawnError carrying errno/syscall without leaking spawnargs', async () => {
     claudeCliSpawnRetry.delaysMs = [1, 1];
     let attempts = 0;
-    const raw = errnoError('Executable not found in $PATH: "claude"', 'ENOENT');
+    const canary = 'SYSTEM_PROMPT_CANARY_10892_DO_NOT_LEAK';
+    const raw = errnoError('Executable not found in $PATH: "claude"', 'ENOENT', {
+      errno: -2,
+      syscall: 'posix_spawn',
+      spawnargs: ['claude', '--system-prompt', canary],
+    });
     claudeCliSpawnRetry.spawn = (() => {
       attempts++;
       return fakeAsyncErrorChild(raw);
@@ -239,7 +252,10 @@ describe('claude-cli spawn retry — deterministic unit cases (#10892)', () => {
 
     let caught: unknown;
     try {
-      await generate();
+      await withEnv({ GBRAIN_CLAUDE_CLI_BIN: bin, GBRAIN_CLAUDE_CLI_USER_SETTINGS: '1' }, () =>
+        new ClaudeCliLanguageModel('claude-sonnet-5-5').doGenerate({
+          prompt: [{ role: 'system', content: canary }, ...PROMPT],
+        } as LanguageModelV2CallOptions));
     } catch (err) {
       caught = err;
     }
@@ -247,14 +263,22 @@ describe('claude-cli spawn retry — deterministic unit cases (#10892)', () => {
     expect(caught).toBeInstanceOf(ClaudeCliSpawnError);
     const spawnErr = caught as ClaudeCliSpawnError;
     expect(spawnErr.code).toBe('ENOENT');
+    expect(spawnErr.errno).toBe(-2);
+    expect(spawnErr.syscall).toBe('posix_spawn');
     expect(spawnErr.message).toContain('claude-cli spawn failed:');
-    expect(spawnErr.cause).toBe(raw);
+    expect(spawnErr.cause).toBeUndefined();
+    expect(inspect(spawnErr, { depth: 5, showHidden: true })).not.toContain(canary);
   });
 
-  test('exhausted sync ENOEXEC retries reject with ClaudeCliSpawnError carrying code and cause', async () => {
+  test('exhausted sync ENOEXEC retries reject with ClaudeCliSpawnError carrying errno/syscall without cause leak', async () => {
     claudeCliSpawnRetry.delaysMs = [1, 1];
     let attempts = 0;
-    const raw = errnoError("ENOEXEC: unknown error, posix_spawn 'claude'", 'ENOEXEC');
+    const canary = 'SYNC_SYSTEM_PROMPT_CANARY_10892';
+    const raw = errnoError("ENOEXEC: unknown error, posix_spawn 'claude'", 'ENOEXEC', {
+      errno: -8,
+      syscall: 'posix_spawn',
+      spawnargs: ['claude', '--system-prompt', canary],
+    });
     claudeCliSpawnRetry.spawn = (() => {
       attempts++;
       throw raw;
@@ -270,8 +294,11 @@ describe('claude-cli spawn retry — deterministic unit cases (#10892)', () => {
     expect(caught).toBeInstanceOf(ClaudeCliSpawnError);
     const spawnErr = caught as ClaudeCliSpawnError;
     expect(spawnErr.code).toBe('ENOEXEC');
+    expect(spawnErr.errno).toBe(-8);
+    expect(spawnErr.syscall).toBe('posix_spawn');
     expect(spawnErr.message).toContain('claude-cli spawn failed:');
-    expect(spawnErr.cause).toBe(raw);
+    expect(spawnErr.cause).toBeUndefined();
+    expect(inspect(spawnErr, { depth: 5, showHidden: true })).not.toContain(canary);
   });
 
   test('non-transient EACCES (async and sync) fails immediately without retrying', async () => {
@@ -413,7 +440,7 @@ describe('claude-cli spawn retry — deterministic unit cases (#10892)', () => {
   });
 });
 
-describe('claude-cli spawn retry — real POSIX spawn path (#10892)', () => {
+describe.skipIf(process.platform === 'win32')('claude-cli spawn retry — real POSIX spawn path (#10892)', () => {
   test('real ENOENT recovers once binary is installed and probes --setting-sources cleanly', async () => {
     claudeCliSpawnRetry.delaysMs = [10, 10];
     let attempts = 0;
@@ -490,5 +517,64 @@ describe('claude-cli spawn retry — real POSIX spawn path (#10892)', () => {
     installStubClaude(1);
     await expect(generate()).rejects.toThrow(/claude-cli exited 1/);
     expect(stubRuns()).toBe(1);
+  });
+
+  test('real ENOENT and EACCES errors never leak --system-prompt via util.inspect', async () => {
+    claudeCliSpawnRetry.delaysMs = [];
+    const canary = 'REAL_BUN_SPAWNARGS_CANARY_10892';
+    const callWithSystemPrompt = () =>
+      withEnv({ GBRAIN_CLAUDE_CLI_BIN: bin, GBRAIN_CLAUDE_CLI_USER_SETTINGS: '1' }, () =>
+        new ClaudeCliLanguageModel('claude-sonnet-5-5').doGenerate({
+          prompt: [{ role: 'system', content: canary }, ...PROMPT],
+        } as LanguageModelV2CallOptions));
+
+    let enoentErr: unknown;
+    try {
+      await callWithSystemPrompt();
+    } catch (err) {
+      enoentErr = err;
+    }
+    expect(enoentErr).toBeInstanceOf(ClaudeCliSpawnError);
+    expect((enoentErr as ClaudeCliSpawnError).code).toBe('ENOENT');
+    expect(inspect(enoentErr, { depth: 5, showHidden: true })).not.toContain(canary);
+
+    writeFileSync(bin, '#!/bin/sh\necho hi\n');
+    chmodSync(bin, 0o644);
+    let eaccesErr: unknown;
+    try {
+      await callWithSystemPrompt();
+    } catch (err) {
+      eaccesErr = err;
+    }
+    expect(eaccesErr).toBeInstanceOf(ClaudeCliSpawnError);
+    expect((eaccesErr as ClaudeCliSpawnError).code).toBe('EACCES');
+    expect(inspect(eaccesErr, { depth: 5, showHidden: true })).not.toContain(canary);
+  });
+
+  test('warm version cache from pre-2.1.314 CLI is invalidated when npm self-update triggers spawn retry', async () => {
+    // 1. Warm the capability cache with an older CLI (< 2.1.314) -> no --setting-sources flag.
+    installStubClaude(0, '2.1.313 (Claude Code)');
+    await generate(undefined, { GBRAIN_CLAUDE_CLI_BIN: bin, GBRAIN_CLAUDE_CLI_USER_SETTINGS: undefined });
+    const oldArgv = readFileSync(argvPath, 'utf8').trimEnd().split('\n').map(l => l.slice(1, -1));
+    expect(oldArgv).not.toContain('--setting-sources');
+
+    // 2. Simulate npm self-update: binary vanishes briefly (ENOENT) and comes back as 2.1.334.
+    rmSync(bin, { force: true });
+    claudeCliSpawnRetry.delaysMs = [10, 10];
+    let attempts = 0;
+    claudeCliSpawnRetry.spawn = ((command: string, args: readonly string[], options: Parameters<typeof realSpawn>[2]) => {
+      attempts++;
+      const child = realSpawn(command, args, options);
+      if (attempts === 1) {
+        child.once('error', () => installStubClaude(0, '2.1.334 (Claude Code)'));
+      }
+      return child;
+    }) as typeof realSpawn;
+
+    const out = await generate(undefined, { GBRAIN_CLAUDE_CLI_BIN: bin, GBRAIN_CLAUDE_CLI_USER_SETTINGS: undefined });
+    expect(out.content).toEqual([{ type: 'text', text: 'ok' }]);
+    expect(attempts).toBe(2);
+    const newArgv = readFileSync(argvPath, 'utf8').trimEnd().split('\n').map(l => l.slice(1, -1));
+    expect(newArgv).toContain('--setting-sources');
   });
 });

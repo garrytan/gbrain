@@ -147,12 +147,19 @@ export class ClaudeCliProcessError extends Error {
 
 export class ClaudeCliSpawnError extends Error {
   readonly code: string | undefined;
+  readonly errno: number | undefined;
+  readonly syscall: string | undefined;
 
   constructor(cause: unknown) {
-    super(`claude-cli spawn failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    // Do not attach the raw spawn error as Error.cause: Bun/Node attach
+    // spawnargs (including --system-prompt) onto spawn ErrnoExceptions, which
+    // would leak caller instructions when errors are logged or inspected.
+    super(`claude-cli spawn failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     this.name = 'ClaudeCliSpawnError';
-    const rawCode = (cause as NodeJS.ErrnoException | null | undefined)?.code;
-    this.code = typeof rawCode === 'string' ? rawCode : undefined;
+    const raw = cause as NodeJS.ErrnoException | null | undefined;
+    this.code = typeof raw?.code === 'string' ? raw.code : undefined;
+    this.errno = typeof raw?.errno === 'number' ? raw.errno : undefined;
+    this.syscall = typeof raw?.syscall === 'string' ? raw.syscall : undefined;
   }
 }
 
@@ -671,6 +678,7 @@ async function runClaudeWithSpawnRetry(...args: Parameters<typeof runClaude>): P
     } catch (err) {
       if (!isRetryableSpawnError(err) || attempt >= delays.length) throw err;
       if (signal?.aborted) throw abortError(signal);
+      settingSourcesByBin.delete(claudeBin());
       const rawDelay = delays[attempt]!;
       const delay = Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
       process.stderr.write(
