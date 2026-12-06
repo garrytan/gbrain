@@ -131,7 +131,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-brain.ts", "e0140c759122cc1ae5de40ac0f4c1989918800f50acead7bf962d7b56a6fda8c"],
 
-  ["store-members/doctor-checkpoints.ts", "89bb183a9f92e2b5d3c8748a0eacb5b2f640920cb51b19ac11cfc50be9c5ecac"],
+  ["store-members/doctor-checkpoints.ts", "bc3053420ec84259c3fe90009a579987e889a05c42f3cb066612c49940db4dc4"],
 
   ["store-members/doctor-derived.ts", "82c3dbb53b46396cc4dd72157fb5e2ebd88f9f9eea1a489f97829752f9b84a54"],
 
