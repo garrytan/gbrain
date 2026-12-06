@@ -141,18 +141,17 @@ describe('sql-move-check', () => {
   });
 });
 
-// The eleven statements copied into engine-sql, each found by the text it starts with, and the file whose inline text
+// The eight statements copied into engine-sql, each found by the text it starts with, and the file whose inline text
 // it must equal byte for byte. The callers still hold their own copy until the cut that switches them over; that cut
 // moves each row's origin to the engine-sql text it now calls, or drops the row with the inline statement.
+// The three wanted-links rows are dropped: wanted-links-store.ts now calls replaceWantedLinkRows and
+// lockRegisteredSourceIds, so engine-sql/wanted-links.ts is the only home of those statements.
 const REPO = resolve(import.meta.dir, '..', '..');
 const COPIED: { module: string; start: string; origin: string }[] = [
   { module: 'code-traversal-cache', start: 'SELECT response_json, computed_at', origin: 'code-intel/traversal-cache.ts' },
   { module: 'code-traversal-cache', start: 'INSERT INTO code_traversal_cache', origin: 'code-intel/traversal-cache.ts' },
   { module: 'code-traversal-cache', start: 'WITH deleted AS (DELETE FROM code_traversal_cache RETURNING 1)', origin: 'code-intel/traversal-cache.ts' },
   { module: 'code-traversal-cache', start: 'WITH deleted AS (\n       DELETE FROM code_traversal_cache WHERE source_id', origin: 'code-intel/traversal-cache.ts' },
-  { module: 'wanted-links', start: 'SELECT id FROM sources WHERE id = ANY', origin: 'wanted-links-store.ts' },
-  { module: 'wanted-links', start: 'DELETE FROM wanted_links w', origin: 'wanted-links-store.ts' },
-  { module: 'wanted-links', start: 'INSERT INTO wanted_links\n', origin: 'wanted-links-store.ts' },
   { module: 'takes', start: 'SELECT k.row_num FROM takes k', origin: 'persistence/canonical-projections.ts' },
   { module: 'takes', start: 'DELETE FROM takes WHERE page_id=$1 AND row_num=ANY', origin: 'persistence/canonical-projections.ts' },
   { module: 'timeline', start: 'DELETE FROM timeline_entries t USING jsonb_to_recordset', origin: 'persistence/canonical-projections.ts' },
@@ -174,8 +173,8 @@ describe('sql-move-check: the real engine-sql copies', () => {
   // test-reads-source-ok[structural]: the claim under test is that two source texts are byte-identical, so the text itself is the subject.
   const read = (rel: string) => readFileSync(join(REPO, 'src/core', rel), 'utf8');
 
-  it('lists eleven statements', () => {
-    expect(COPIED.length).toBe(11);
+  it('lists eight statements', () => {
+    expect(COPIED.length).toBe(8);
   });
 
   for (const { module, start, origin } of COPIED) {
