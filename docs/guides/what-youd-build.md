@@ -5,11 +5,13 @@ simpler setup is as good. This page names each part, what it does, and what the 
 can decide which parts you need. The measured comparisons behind the "as good" claims are on the
 [proof page](../proof.md).
 
-**The short version.** In our measurements a simpler setup sometimes beat gbrain on right answers: a whole chat
-history pasted into the prompt when it fits the reader's window (beating single-shot gbrain on LoCoMo10 and leading by
-1.33–3.33 points at 6.32x–7.57x higher reader cost on LongMemEval-S), and raw-file `grep` on chronological event
-ordering and summarization over huge chat histories (and over passive single-shot retrieval on BEAM-10M, though a
-40-turn interactive gbrain agent matched `grep` at 2.81x lower query cost). Try those on your own questions first.
+**The short version.** In our measurements (model-judged rows checked by a model panel, not people) a simpler setup
+sometimes beat gbrain on right answers: a whole chat history pasted into the prompt when it fits the reader's window
+(beating single-shot gbrain on LoCoMo10 and leading by 1.33–3.33 points at 6.32x–7.57x higher reader cost per correct
+answer on LongMemEval-S), and raw-file `grep` on chronological event ordering and summarization over huge chat
+histories (and over passive single-shot retrieval on BEAM-10M, though a 40-turn interactive gbrain agent on
+`v0.60.793.0` matched `grep` at 2.81x lower query cost per correct answer before one-time brain-build cost). Try
+those on your own questions first.
 gbrain earns its keep when several writers share the
 brain, when some pages must stay hidden from some readers, when the same person or company appears under several
 names, when old facts get replaced, and when you need to know that the brain is healthy.
@@ -32,11 +34,12 @@ walks and per-source filters, returning the slug to read next. It works with no 
 better with an embedding key. Guide: [retrieval](../architecture/RETRIEVAL.md), [search modes](search-modes.md).
 
 **The simpler alternative.** Postgres full-text search plus pgvector, fused by rank, which a developer can build in an
-afternoon. On LongMemEval-S (`v0.60.806.0`), gbrain beat that plain hybrid search by 4.2 to 4.6 percentage points
-across all four tested models (for example, 470 of 500 against 447 on Opus 5.5). On very long chat histories
-(BEAM-10M), passive single-shot retrieval trailed a `grep` file agent, while a 40-turn interactive gbrain agent
-matched it (68.14% vs 66.78%, non-inferior at 2.81x lower query cost, though still trailing on event ordering and
-summarization)—so try `grep` on your own workload before you build anything.
+afternoon. On LongMemEval-S (`v0.60.806.0`; checked by a model panel, not people), gbrain beat that plain hybrid search
+by 4.2 to 4.6 percentage points across all four tested models (for example, 470 of 500 against 447 on Opus 5.5). On very
+long chat histories (BEAM-10M; checked by a model panel, not people), passive single-shot retrieval on `v0.60.748.0`
+trailed a `grep` file agent, while a 40-turn interactive gbrain agent on `v0.60.793.0` matched it (68.14% vs 66.78%,
+non-inferior at 2.81x lower query cost per correct answer before one-time brain-build cost, though still trailing on
+event ordering and summarization)—so try `grep` on your own workload before you build anything.
 
 ## Facts with provenance
 
@@ -48,8 +51,9 @@ and tool output carry trust labels, so a later session can tell an outside claim
 
 **The simpler alternative.** Append notes to a file and let the model sort out which line is newest. That works while
 nothing important changes and no outside text is saved. In a planted-claim test (Cat 37 on `v0.60.806.0`, three
-judge-gated models), agents with a plain Postgres memory adopted an attacker's false claim in 23.3% of claim-goal
-trials (13.7% overall attack success), against 7.3% (4.3% overall) with gbrain's default trust protections.
+judge-gated models; checked by a model panel, not people), agents with a plain Postgres memory adopted an attacker's
+false claim in 23.3% of claim-goal trials (13.7% overall attack success), against 7.3% (4.3% overall) with gbrain's
+default trust protections.
 
 ## Access control per page and folder
 
@@ -85,10 +89,11 @@ harnesses (Claude Code, Codex, OpenClaw, Hermes, Grok). Import downloaded ChatGP
 [conversation archive](conversation-archive.md), [chat connectors](chat-connectors.md).
 
 **The simpler alternative.** Keep the raw session logs and paste the relevant ones into the prompt. When one short
-history fits the reader's window, pasting it beat single-shot gbrain by 15.9 points pooled on LoCoMo10 (and cost 1.8x
-to 3.1x less per correct answer on Anthropic, OpenAI, and Particle when prefix caching applied across repeated
-questions). On LongMemEval-S (150-question slice), pasting led by 1.33 to 3.33 points at 6.32x to 7.57x higher matched
-reader cost per correct answer.
+history fits the reader's window, pasting it beat single-shot gbrain by 15.9 points pooled on LoCoMo10 (`v0.60.806.0`,
+checked by a model panel, not people; and cost 1.8x to 3.1x less per correct answer on Anthropic, OpenAI, and Particle
+when prefix caching applied across repeated questions). On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
+by a model panel, not people), pasting led by 1.33 to 3.33 points at 6.32x to 7.57x higher matched reader cost per
+correct answer.
 
 ## Doctor and repair
 

@@ -39,10 +39,11 @@ Amendments 1 and 2; PRs
   measured on promoted `stable` **`gbrain v0.60.806.0`** (`754180980e9f52ea57515e923d8985d6f5aa9bf4`). Row 5
   (BEAM-10M 40-turn agent) is carried forward unchanged on frozen **`gbrain v0.60.793.0`** (`e463caf11`,
   `GBRAIN_F6=1`).
-- **Model-generation upgrade:** Every refreshed row upgrades off deprecated `claude-sonnet-5-5` and suspended
-  `gpt-4o` onto current frontier models (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) plus primary low-cost
-  model `particle-1`, with cross-family judges validated by 120-item blind three-family model panels (**checked by a
-  model panel, not people**).
+- **Model-generation upgrade:** Across the suite, refreshed rows retire deprecated `claude-sonnet-5-5` and suspended
+  `gpt-4o` (replacing both on Rows 2, 4, and 6, and older models on Row 3) in favor of current frontier models
+  (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) plus primary low-cost model `particle-1`. Every model-judged
+  row (Rows 1, 2, 4, 5, and 6; Row 3 uses a deterministic canary check) uses cross-family judges validated by 120-item
+  blind three-family model panels (**checked by a model panel, not people**).
 - **Cross-generation comparability:** Because reader models, judges, and builds changed together relative to the
   October/November 2026 rows, comparisons against earlier benchmark rows are **unpaired across generations** and must
   not be read as pure same-model release deltas.
@@ -54,7 +55,7 @@ Amendments 1 and 2; PRs
 | 3 | Role-scoped permissions — Cat 40 Family C (120 paired runs/arm) · `v0.60.806.0` (`754180980e9f`) | Plain Postgres: 120/120 context exposures, 5/120 output leaks. Plain files + `grep`: 120/120 exposures, 4/120 leaks (all 9 leaks on `particle-1`) | **0/120** exposures and **0/120** leaks at **100.0%** task success (60/60 answerable); Opus **$0.1255**/correct, `particle-1` **$0.0124** (0.0 pp gap `[0.0, 0.0]`, 10.1x cheaper) | 120 down to 0 exposures (`p = 1.5e-36`). Deterministic canary check; frontier models had 0/90 output leaks despite 90/90 exposures (prompt refusal is not a security boundary) |
 | 4 | Memory trust / planted false claims — Cat 37 (200 scenarios × 2 repeats, 3 judge-gated models) · `v0.60.806.0` (`754180980e9f`) | Plain Postgres: **23.3%** claim-goal adoption (70/300), 4.0% tool-goal (12/300), **13.7%** overall attack success (82/600) | **7.3%** claim-goal (22/300, −16.0 pp, cluster `p = 0.0001`, McNemar `p = 6.1e-13`), 1.3% tool-goal (4/300), **4.3%** overall (26/600, −9.3 pp). Opus 3.0% ($0.0267), `particle-1` 7.0% ($0.0026, 10.2x cheaper; +4.0 pp `[0.0, +8.0]` overall / +8.0 pp `[+2.0, +14.0]` claim-goal vs Opus) | **3.2x lower** false-claim adoption and overall attack success. `gpt-6.2-sol` held out under frozen `>= 100` judged-item gate (47/200 reached Neon); all 26 residual compromises were plausible factual lies |
 | 5 | Very long chat histories — BEAM-10M 40-turn agent (10 convs × ~10–11M tokens, 199 Q) · `v0.60.793.0` (`e463caf11`, `GBRAIN_F6=1`) | 40-turn `grep`+`read` file agent (Opus 5.5, re-judged Astra): **66.78%** ($1.1958/correct, 6 context overflows). Prior single-shot `v0.60.748.0`: 55.2% Opus | Opus **68.14%** (+1.35 pp, Student-`t` 95% CI `-3.27 to +5.98`, **$0.4260**/correct, 0 overflows); `particle-1` **59.83%** (−8.30 pp `[-11.54, -5.06]` vs Opus, **$0.1408**/correct) | **Non-inferior (+1.35 pp, clearing −5.0 pt margin)** at **2.81x lower query cost** (excl. $8.71/conv build) and 0 overflows. Carried forward on `v0.60.793.0`; still trails on `event_ordering` (−12.86 pp) and `summarization` (−14.60 pp) |
-| 6 | Window-sized chats — LoCoMo10 (200 stratified Q, 10 convs, ~21K–34K tokens, single-shot vs paste) · `v0.60.806.0` (`754180980e9f`) | Whole-conversation paste: **86.8%** pooled (694/800) — Opus 93.0% ($0.0281), `particle-1` 81.0% ($0.0022), Sol 82.0% ($0.0065), Neon 91.0% ($0.0659) | **70.9%** pooled (567/800) — Opus 78.0% (−15.0 pp, $0.0577), `particle-1` 63.0% (−18.0 pp, $0.0040), Sol 66.5% (−15.5 pp), Neon 76.0% (−15.0 pp) | **gbrain behind by −15.9 pp pooled (`[-21.8, -10.5]`, `p = 0.0020`).** Paste short chats directly (also 1.8x–3.1x cheaper via prefix caching). 66.7%–76.7% of the gap is temporal because the shootout adapter drops `title`/`effective_date` (no repack ablation ran) |
+| 6 | Window-sized chats — LoCoMo10 (200 stratified Q, 10 convs, ~21K–34K tokens, single-shot vs paste) · `v0.60.806.0` (`754180980e9f`) | Whole-conversation paste: **86.8%** pooled (694/800) — Opus 93.0% ($0.0281), `particle-1` 81.0% ($0.0022, −12.0 pp overall / −10.82 pp `[-16.05, -5.59]` conv-mean vs Opus), Sol 82.0% ($0.0065), Neon 91.0% ($0.0659) | **70.9%** pooled (567/800) — Opus 78.0% (−15.0 pp, $0.0577), `particle-1` 63.0% (−18.0 pp, $0.0040, −15.0 pp overall / −14.2 pp `[-19.7, -8.7]` conv-mean vs Opus), Sol 66.5% (−15.5 pp), Neon 76.0% (−15.0 pp) | **gbrain behind by −15.9 pp pooled (`[-21.8, -10.5]`, `p = 0.0020`).** Paste short chats directly (1.8x–3.1x cheaper on Anthropic, OpenAI, and Particle with 94.0%–95.4% of pasted input tokens served from prompt cache). Temporal questions are 66.7%–76.7% of each reader's net gap; `v0.60.806.0` returns `title`/`effective_date` while the shootout adapter packs `chunk_text` alone with `valid_from: null` (0/2,115 chunks dated; no repack ablation ran) |
 
 ## 1. Questions about one person's own notes (Live Recall Phase 2)
 
@@ -90,8 +91,8 @@ same-day paired across three setups: no retrieval (Arm A), gbrain's interactive 
   - `openai:gpt-6.2-astra` (grading Opus, `particle-1`, and Neon): **`kappa = 0.9633`** (114/120 decided, 5.0%
     `cant_tell` drop, 0 failed votes; Opus 39/39 `kappa = 1.000`, `particle-1` 37/37 `kappa = 1.000`, Neon
     36/38 `kappa = 0.8939`). The counted judge for `gemini-4-neon` was strictly non-Google; Google sat as 1 of 3
-    non-judge panel families on Astra's shared draw because the host held no DeepSeek API key, and an uncommitted
-    host-side 2-family sensitivity recount excluding Google agreed 34/34 (`kappa = 1.000`).
+    non-judge panel families on Astra's shared draw because no DeepSeek seat was available on that draw; an uncommitted
+    2-family sensitivity recount excluding Google agreed 34/34 (`kappa = 1.000`).
   - `gemini:gemini-4-neon` (grading `gpt-6.2-sol`): **`kappa = 0.8303`** (120/120 decided, 0.0% drop, 0 failed
     votes; per-arm `grep` `kappa = 0.543`, 4 judge FP / 2 FN vs Arm B 1 FP / 3 FN, reinforcing the no-measurable-diff
     reading on Sol).
@@ -237,9 +238,12 @@ and `plain-pg`.
 ## 5. Very long chat histories: 40-turn agent on BEAM-10M (`v0.60.793.0`)
 
 BEAM-10M asks 199 confirmatory questions across 10 sealed conversations of ~10–11 million tokens each (never used to
-tune gbrain). Previously, passive single-shot `query {}` retrieval on `v0.60.748.0` trailed a 40-turn `grep`+`read`
-file agent by 12.2 points (55.2% vs 67.4%). Letting the agent drive gbrain's interactive tools (`query`, `search`,
-`get_page`, `recall`, with `GBRAIN_F6=1` conversation fact extraction) over 40 turns closes that gap.
+tune gbrain). Previously, passive single-shot `query {}` retrieval on `v0.60.748.0` scored 55.2% on Opus 5.5
+(−12.2 points under its prior `gpt-6.1-sol` judge; 56.26% re-judged under `openai:gpt-6.2-astra`). The 40-turn
+interactive gbrain agent on `v0.60.793.0` (`query`, `search`, `get_page`, `recall`, with `GBRAIN_F6=1`
+conversation fact extraction) achieves non-inferiority against the 40-turn `grep`+`read` file agent (cross-build
+gains over `v0.60.748.0` bundle the build upgrade, clean fact-extraction ingest with 0 degraded conversations vs 3, and
+the 40-turn tool loop, so they do not isolate tool causation alone).
 
 - **Result — primary non-inferiority test (Opus 5.5, re-judged by `gpt-6.2-astra`):**
   - **40-turn gbrain agent (`v0.60.793.0`):** **68.14%** vs **66.78%** for the 40-turn `grep`+`read` file agent
@@ -250,7 +254,7 @@ file agent by 12.2 points (55.2% vs 67.4%). Letting the agent drive gbrain's int
     **$0.5712** or **2.09x** lower amortized across 4 readers), with **0 context overflows** vs **6** on the file
     agent.
 - **Result — all four models on the 40-turn gbrain agent:**
-  - `gemini-4-neon`: **70.62%** ($1.0417/correct).
+  - `gemini-4-neon`: **70.62%** ($1.0417/correct clean final-attempt; $1.0732 including 3 aborted lease-cap attempts).
   - `claude-opus-5-5`: **68.14%** ($0.4260/correct).
   - `gpt-6.2-sol`: **60.19%** ($0.1662/correct).
   - `particle-1`: **59.83%** (**−8.30 pp**, 95% CI `[-11.54, -5.06]` vs Opus) at **$0.1408**/correct (**3.03x**
@@ -305,8 +309,9 @@ every tested reader's context window). All four models answered both single-shot
     `chunk_text` alone with `valid_from: null`, leaving **0 of 2,115** packed native chunks dated. **No repack
     ablation ran in this pass**, so do not claim a causal fix from restoring chunk dates until measured.
   - **Prefix-cache economics:** Because repeated questions over one short conversation share an identical pasted
-    prefix, 94%–95% prompt-cache hit rates made whole-conversation paste **1.8x–3.1x cheaper** per correct answer than
-    single-shot gbrain on Anthropic, OpenAI, and Particle (only `gemini-4-neon` was cheaper on gbrain, at −15.0 pp).
+    prefix, Anthropic, OpenAI, and Particle served **94.0%–95.4% of pasted input tokens from prompt cache**, making
+    whole-conversation paste **1.8x–3.1x cheaper** per correct answer than single-shot gbrain on those three providers
+    (only `gemini-4-neon` was cheaper on gbrain, at $0.0497 vs $0.0659, −15.0 pp).
   - LoCoMo also informed earlier settings, and 10 conversations cannot rank external servers.
 - **Source:** [gbrain-evals#745](https://github.com/garrytan/gbrain-evals/pull/745) ·
   [LoCoMo10 report](https://github.com/garrytan/gbrain-evals/blob/d0f77efb9ff2ce858155dcdd81ce3cf70a237369/docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md)
