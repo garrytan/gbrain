@@ -42,10 +42,13 @@ export function readSmokes(dir: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const f of readdirSync(dir).filter((f) => f.endsWith('.ts')).sort()) {
     const t = readFileSync(join(dir, f), 'utf8');
+    // `// smoke-format: verbatim` keeps each entry byte for byte (a trailing blank line inside the markers stays), so a
+    // set taken as cutter input from a part session reproduces its file exactly; other files are trimmed.
+    const verbatim = /^\/\/ smoke-format: verbatim$/m.test(t);
     for (const m of t.matchAll(/^\/\/ smoke: (\w+)\n([\s\S]*?)^\/\/ end smoke: (\w+)$/gm)) {
       if (m[1] !== m[3]) throw new Error(`${f}: smoke ${m[1]} closed as ${m[3]}`);
       if (out.has(m[1])) throw new Error(`${f}: smoke ${m[1]} defined twice`);
-      out.set(m[1], m[2].replace(/\s+$/, ''));
+      out.set(m[1], verbatim ? m[2].replace(/\n$/, '') : m[2].replace(/\s+$/, ''));
     }
   }
   return out;
