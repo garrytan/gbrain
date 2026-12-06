@@ -641,3 +641,298 @@ fn daily_counts_bucket_the_days_before_the_last_one() {
     assert_eq!(all["d2"], 5, "ended one to two days ago");
     assert_eq!(all["d3"], 0);
 }
+
+#[test]
+fn supersession_index_covers_all_branches_and_scales_on_hot_slugs() {
+    let (s, _clock) = brain("supersession-branches");
+    let mut seed = Seed { n: 0 };
+
+    // Branch 1: same digest followed by failed (resolved=true, settled=false) vs committed (resolved=true, settled=true).
+    let (df1, _) = seed.admit(
+        &s,
+        "default",
+        "s/df",
+        "remember",
+        "df",
+        json!({}),
+        "0.60.300.0",
+    );
+    seed.end(
+        &s,
+        &df1,
+        "failed",
+        Some("storage_error"),
+        Some("x"),
+        Value::Null,
+    );
+    let (df2, _) = seed.admit(
+        &s,
+        "default",
+        "s/df",
+        "remember",
+        "df",
+        json!({}),
+        "0.60.300.0",
+    );
+    seed.end(
+        &s,
+        &df2,
+        "failed",
+        Some("storage_error"),
+        Some("x"),
+        Value::Null,
+    );
+
+    let (dc1, _) = seed.admit(
+        &s,
+        "default",
+        "s/dc",
+        "remember",
+        "dc",
+        json!({}),
+        "0.60.300.0",
+    );
+    seed.end(
+        &s,
+        &dc1,
+        "failed",
+        Some("storage_error"),
+        Some("x"),
+        Value::Null,
+    );
+    let (dc2, _) = seed.admit(
+        &s,
+        "default",
+        "s/dc",
+        "remember",
+        "dc",
+        json!({}),
+        "0.60.300.0",
+    );
+    seed.end(&s, &dc2, "committed", None, None, Value::Null);
+
+    // Branch 3: __managed_sync_checkpoint__ superseded by later committed checkpoint, non-checkpoint stays open.
+    let (cp1, _) = seed.admit(
+        &s,
+        "default",
+        "__managed_sync_checkpoint__",
+        "submit_job",
+        "cp1",
+        json!({ "kind": "managed_sync_checkpoint" }),
+        "0.60.300.0",
+    );
+    seed.end(
+        &s,
+        &cp1,
+        "failed",
+        Some("revision_conflict"),
+        None,
+        Value::Null,
+    );
+    let (cp2, _) = seed.admit(
+        &s,
+        "default",
+        "__managed_sync_checkpoint__",
+        "submit_job",
+        "cp2",
+        json!({ "kind": "other_job" }),
+        "0.60.300.0",
+    );
+    seed.end(
+        &s,
+        &cp2,
+        "failed",
+        Some("revision_conflict"),
+        None,
+        Value::Null,
+    );
+    let (cp3, _) = seed.admit(
+        &s,
+        "default",
+        "__managed_sync_checkpoint__",
+        "submit_job",
+        "cp3",
+        json!({ "kind": "managed_sync_checkpoint" }),
+        "0.60.300.0",
+    );
+    seed.end(&s, &cp3, "committed", None, None, Value::Null);
+
+    // Branch 4: failed owner put_page (has kind) does not resolve an earlier put_page.
+    let (po1, _) = seed.admit(
+        &s,
+        "default",
+        "s/po",
+        "put_page",
+        "po1",
+        json!({}),
+        "0.60.300.0",
+    );
+    seed.end(
+        &s,
+        &po1,
+        "failed",
+        Some("revision_conflict"),
+        None,
+        Value::Null,
+    );
+    let (po2, _) = seed.admit(
+        &s,
+        "default",
+        "s/po",
+        "put_page",
+        "po2",
+        json!({ "kind": "managed_repair" }),
+        "0.60.300.0",
+    );
+    seed.end(
+        &s,
+        &po2,
+        "failed",
+        Some("revision_conflict"),
+        None,
+        Value::Null,
+    );
+
+    // Branch 5: managed_sync_import settled by committed put_page, not by committed add_tag.
+    let (sp1, _) = seed.admit(
+        &s,
+        "default",
+        "s/sp",
+        "submit_job",
+        "sp1",
+        json!({ "kind": "managed_sync_import" }),
+        "0.60.300.0",
+    );
+    seed.end(&s, &sp1, "failed", Some("storage_error"), None, Value::Null);
+    let (sp2, _) = seed.admit(
+        &s,
+        "default",
+        "s/sp",
+        "put_page",
+        "sp2",
+        json!({}),
+        "0.60.300.0",
+    );
+    seed.end(&s, &sp2, "committed", None, None, Value::Null);
+
+    let (st1, _) = seed.admit(
+        &s,
+        "default",
+        "s/st",
+        "submit_job",
+        "st1",
+        json!({ "kind": "managed_sync_import" }),
+        "0.60.300.0",
+    );
+    seed.end(&s, &st1, "failed", Some("storage_error"), None, Value::Null);
+    let (st2, _) = seed.admit(
+        &s,
+        "default",
+        "s/st",
+        "add_tag",
+        "st2",
+        json!({}),
+        "0.60.300.0",
+    );
+    seed.end(&s, &st2, "committed", None, None, Value::Null);
+
+    // Branch 6: connector retry chain depth 33 -> top 32 resolve & settle, 33rd stays unresolved.
+    let (c0_id, mut prev_req) = seed.admit(
+        &s,
+        "default",
+        "s/conn",
+        "submit_job",
+        "c0",
+        json!({ "kind": "connector_v2_import" }),
+        "0.60.300.0",
+    );
+    seed.end(
+        &s,
+        &c0_id,
+        "failed",
+        Some("storage_error"),
+        None,
+        Value::Null,
+    );
+    for i in 1..=32 {
+        let (cid, req) = seed.admit(
+            &s,
+            "default",
+            "s/conn",
+            "submit_job",
+            &format!("c{i}"),
+            json!({ "kind": "connector_v2_import", "retryOf": prev_req }),
+            "0.60.300.0",
+        );
+        seed.end(&s, &cid, "failed", Some("storage_error"), None, Value::Null);
+        prev_req = req;
+    }
+    let (cend, _) = seed.admit(
+        &s,
+        "default",
+        "s/conn",
+        "submit_job",
+        "cend",
+        json!({ "kind": "connector_v2_import", "retryOf": prev_req }),
+        "0.60.300.0",
+    );
+    seed.end(&s, &cend, "committed", None, None, Value::Null);
+
+    let rows = s.read_terminal_failure_groups(&groups_query(None)).unwrap();
+    let conn_resolved = group(&rows, "default", |r| {
+        r["intent_kind"] == "connector_v2_import" && r["resolved"] == true
+    });
+    assert_eq!(conn_resolved["rows"], 32);
+    assert_eq!(conn_resolved["n_24h"], 0);
+    let conn_open = group(&rows, "default", |r| {
+        r["intent_kind"] == "connector_v2_import" && r["resolved"] == false
+    });
+    assert_eq!(conn_open["rows"], 1);
+    assert_eq!(conn_open["n_24h"], 1);
+
+    // s/df#1 is resolved by s/df#2 (failed) so resolved=true, settled=false -> still counts in n_24h!
+    let rem_resolved = group(&rows, "default", |r| {
+        r["operation"] == "remember" && r["resolved"] == true
+    });
+    assert_eq!(rem_resolved["rows"], 2);
+    assert_eq!(rem_resolved["n_24h"], 1);
+
+    // Hot-slug scale check: 2,000 failed + 400 committed on one slug finishes in linear time.
+    let (s2, _) = brain("hot-slug-scale");
+    let mut seed2 = Seed { n: 0 };
+    for i in 0..2000 {
+        let (id, _) = seed2.admit(
+            &s2,
+            "default",
+            "notes/hot",
+            "remember",
+            &format!("f-{i}"),
+            json!({}),
+            "0.60.300.0",
+        );
+        seed2.end(&s2, &id, "failed", Some("storage_error"), None, Value::Null);
+    }
+    for i in 0..400 {
+        let (id, _) = seed2.admit(
+            &s2,
+            "default",
+            "notes/hot",
+            "remember",
+            &format!("c-{i}"),
+            json!({}),
+            "0.60.300.0",
+        );
+        seed2.end(&s2, &id, "committed", None, None, Value::Null);
+    }
+    let started = std::time::Instant::now();
+    let hot_rows = s2
+        .read_terminal_failure_groups(&groups_query(None))
+        .unwrap();
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "O(N) aggregate took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(total(&hot_rows, "default")["rows"], 2000);
+    assert_eq!(total(&hot_rows, "default")["distinct_slugs"], 1);
+}
