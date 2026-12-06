@@ -217,6 +217,27 @@ describe('code, wanted-page and identity reads sort text keys by byte', () => {
 });
 
 describe('entity resolver reads sort candidate slugs by byte', () => {
+  parityTest('sibling, similarity, prefix and named-slug candidates tie-break and cut by byte slug', {
+    methods: ['putPage', 'readIdentitySiblingCandidates', 'readTrigramCandidates', 'readPrefixCandidates', 'readNamedEntitySlugs'],
+  }, async (engine) => {
+    // Equal titles tie on similarity and on connection count (none), so the slug order alone decides every cut.
+    for (const key of SEVEN) await engine.putPage(`people/${key}`, { type: 'person' as never, title: 'Zed', compiled_truth: 'Zed body', timeline: '' });
+    const slugs = (rows: Array<{ slug: string }>) => rows.map((r) => r.slug);
+    const out = {
+      siblings: slugs(await engine.readIdentitySiblingCandidates('default', { types: ['person'], subject: 'zed', limit: 3 })),
+      fuzzy: slugs(await engine.readTrigramCandidates('default', { arm: 'fuzzy', titleLc: 'zed', slugFragment: 'people/' })),
+      sameName: slugs(await engine.readTrigramCandidates('default', { arm: 'same_name', titleLc: 'zed', slugFragment: 'people/', privacy: 'none' })),
+      near: slugs(await engine.readTrigramCandidates('default', { arm: 'near', titleLc: 'zed', slugFragment: 'people/', privacy: 'none' })),
+      prefixAny: slugs(await engine.readPrefixCandidates('default', { patterns: ['people/%'] })),
+      prefixOne: slugs(await engine.readPrefixCandidates('default', { pattern: 'people/%' })),
+      named: await engine.readNamedEntitySlugs('default', SEVEN.map((k) => `people/${k}`), 'none'),
+    };
+    const bytes = SEVEN_BYTES.map((k) => `people/${k}`);
+    expect(out).toEqual({
+      siblings: bytes.slice(0, 3), fuzzy: bytes.slice(0, 5), sameName: bytes.slice(0, 5), near: bytes, prefixAny: bytes, prefixOne: bytes.slice(0, 5), named: bytes.slice(0, 5),
+    });
+    return out;
+  });
 });
 
 describe('fact reads sort source ids, slugs and subjects by byte', () => {
@@ -247,6 +268,16 @@ describe('fact reads sort source ids, slugs and subjects by byte', () => {
     const out = rows.map((r) => r.source_id);
     expect(out).toEqual(['a-z', 'ab']);
     return out;
+  });
+
+  parityTest('listFactWithdrawalKeys lists the keys of one claim by byte subject, and cuts by that order', {
+    methods: ['insertFactWithdrawal', 'listFactWithdrawalKeys'],
+  }, async (engine) => {
+    for (const subject of TEXT) await engine.insertFactWithdrawal('default', 'private', 'Same claim', subject, null);
+    const all = (await engine.listFactWithdrawalKeys('default', 100)).map((k) => k.subject);
+    const cut = (await engine.listFactWithdrawalKeys('default', 2)).map((k) => k.subject);
+    expect({ all, cut }).toEqual({ all: BYTES, cut: BYTES.slice(0, 2) });
+    return { all, cut };
   });
 });
 
@@ -329,6 +360,18 @@ describe('page listings sort and page by byte slug and source id', () => {
     return { asc, desc, walked };
   });
 
+  parityTest('listAllPageRefs and listLinkPageMetadata list by byte source id then slug', {
+    methods: ['putPage', 'listAllPageRefs', 'listLinkPageMetadata'],
+  }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    for (const source of SOURCES) await putAll(engine, TEXT.map((k) => `r/${k}`), source);
+    const want = ['a-z', 'ab'].flatMap((s) => BYTES.map((k) => `${s}:r/${k}`));
+    const refs = (await engine.listAllPageRefs()).map((r) => `${r.source_id}:${r.slug}`);
+    const meta = (await engine.listLinkPageMetadata()).map((r) => `${r.source_id}:${r.slug}`);
+    expect({ refs, meta }).toEqual({ refs: want, meta: want });
+    return { refs, meta };
+  });
+
   parityTest('purgeDeletedPages previews the pages of one deletion time by byte slug', {
     methods: ['putPage', 'transaction', 'softDeletePage', 'purgeDeletedPages'],
   }, async (engine) => {
@@ -372,6 +415,36 @@ describe('page listings sort and page by byte slug and source id', () => {
 });
 
 describe('entity, graph, salience and enrich reads sort by byte', () => {
+  parityTest('listPagesTitledIn lists matches by byte source id then slug', { methods: ['putPage', 'listPagesTitledIn'] }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    for (const source of SOURCES) for (const k of TEXT) await engine.putPage(`t/${k}`, { ...note('Quartz Falcon'), title: 'Quartz Falcon' }, { sourceId: source });
+    const out = (await engine.listPagesTitledIn('news about quartz falcon', {})).map((p) => `${p.source_id}:${p.slug}`);
+    expect(out).toEqual(['a-z', 'ab'].flatMap((s) => BYTES.map((k) => `${s}:t/${k}`)));
+    return out;
+  });
+
+  parityTest('listJunkEntityHubs names the byte-first source as the canonical twin when none is default', {
+    methods: ['putPage', 'addLink', 'listJunkEntityHubs'],
+  }, async (engine, backend) => {
+    for (const source of [...SOURCES, 'zz']) await createSource(engine, backend, source);
+    for (const source of [...SOURCES, 'zz']) await engine.putPage('x/hub', note('hub'), { sourceId: source });
+    for (const k of ['one', 'two']) await engine.putPage(`x/${k}`, note(k), { sourceId: 'zz' });
+    for (const k of ['one', 'two']) await engine.addLink('x/hub', `x/${k}`, 'to', 'mentions', 'manual', undefined, undefined, { fromSourceId: 'zz', toSourceId: 'zz' });
+    const rows = await engine.listJunkEntityHubs({ edgeThreshold: 1, maxChunks: 5, limit: 10 });
+    const out = rows.filter((r) => r.slug === 'x/hub').map((r) => `${r.source_id}->${r.canonical_twin_source}`);
+    expect(out).toEqual(['zz->a-z']);
+    return out;
+  });
+
+  parityTest('listRecordMetadataRows lists the pages a record amends by byte slug', { methods: ['putPage', 'getPage', 'addLink', 'listRecordMetadataRows'] }, async (engine) => {
+    await putAll(engine, ['m/root', ...TEXT.map((k) => `m/${k}`)]);
+    for (const k of TEXT) await engine.addLink('m/root', `m/${k}`, 'amends it', 'amends', 'manual');
+    const root = (await engine.getPage('m/root'))!;
+    const { links } = await engine.listRecordMetadataRows([root.id], { referrerSources: ['default'], excludePrivate: false });
+    const out = links.map((l) => l.slug);
+    expect(out).toEqual(BYTES.map((k) => `m/${k}`));
+    return out;
+  });
 
   parityTest('listEnrichCandidates cuts equal-ranked pages by byte source id and slug for the inbound-links and salience orders', {
     methods: ['putPage', 'listEnrichCandidates'],

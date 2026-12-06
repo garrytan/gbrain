@@ -5,7 +5,9 @@
 import type * as AccessGrantsSql from '../engine-sql/access-grants.ts';
 import type * as DerivationTrustSql from '../engine-sql/derivation-trust.ts';
 import type { DurablePersistenceSettings } from '../engine-sql/persistence-declaration.ts';
+import type { FactRelinkAttempt, FactRelinkUpsertOpts } from '../engine-sql/fact-relink-attempts.ts';
 import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
+import type * as FactsDoctorSql from '../engine-sql/facts-doctor.ts';
 import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
 import type * as FactsRepairSql from '../engine-sql/facts-repair.ts';
 import type * as RepairAppliesSql from '../engine-sql/repair-applies.ts';
@@ -21,6 +23,7 @@ import type * as OriginHoldsSql from '../engine-sql/origin-holds.ts';
 import type * as RetentionPurgeSql from '../engine-sql/retention-purge.ts';
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 import type * as PagePurgeSql from '../engine-sql/page-purge.ts';
+import type { PagePurgeTombstoneScope } from '../engine-sql/page-purge.ts';
 import type * as PagePurgeSweepSql from '../engine-sql/page-purge-sweep.ts';
 import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
 import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
@@ -30,14 +33,53 @@ import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 
 export interface FactsStatementMembers {
+  // Facts statements, doctor checks (engine-sql/facts-doctor.ts). Each runs the statement its caller ran through executeRaw.
+  /** conversation_outcomes_stale: the newest unexpired extraction-outcome rows of `sourceIds`, newest id first, at most `limit`. */
+  listConversationFactRows(sourceIds: string[], limit: number): Promise<FactsDoctorSql.ConversationFactRow[]>;
+  /** facts_redaction_marker: active facts holding a redaction marker in live sources (only `sourceIds` when given). */
+  countRedactedFacts(sourceIds?: string[]): Promise<number>;
+  /** outside_content_fences: per imported page a third party wrote, its fence-indexed fact, take and link counts, by source id and slug. */
+  listOutsideContentFenceCounts(): Promise<FactsDoctorSql.OutsideContentFenceRow[]>;
+  /** facts_health: unexpired facts naming an `atoms/` page, in every source. */
+  countAtomFacts(): Promise<number>;
+  /** trust_release_unpreviewed_fields: current user_confirmed facts a trust release raised without previewing their fence fields, by id, at most `limit`, each with the total. */
+  listUnpreviewedTrustFacts(limit: number): Promise<FactsDoctorSql.UnpreviewedTrustFactRow[]>;
+  /** unlinked_facts: per source and origin, counts over each source's newest `windowPerSource` active facts; `hasAttempts` says the brain has `fact_relink_attempts`. */
+  countUnlinkedFactsByOrigin(opts: { sourceIds: string[]; auditSources: string[]; windowPerSource: number; hasAttempts: boolean }): Promise<FactsDoctorSql.UnlinkedOriginRow[]>;
+  /** unlinked_facts: the 7-day counts of active facts (unlinked share, relink judgments, inference tiers); null when no row comes back. */
+  countUnlinkedFactStats(opts: { sourceIds: string[]; auditSources: string[]; hasAttempts: boolean }): Promise<FactsDoctorSql.UnlinkedFactStatsRow | null>;
+  /** unlinked_facts: relink attempt outcomes (every no_subject, the linked ones of the last 7 days) by outcome and tier. */
+  countFactRelinkOutcomes(sourceIds: string[]): Promise<FactsDoctorSql.FactRelinkOutcomeRow[]>;
+  /** unlinked_facts: the pages holding the targeted unlinked conversation rows of one source, most rows first. */
+  listUnlinkedConversationSlugs(opts: { sourceId: string; auditSources: string[]; windowPerSource: number; fix: FactsDoctorSql.ConversationFixKind; hasAttempts: boolean }): Promise<Array<{ slug: string }>>;
+  /** fact_take_vectors: per source, the embeddable facts with no vector, with a vector not current for `model` and `dims` or the text, and the partially embedded ones. */
+  countFactEmbeddingCoverage(opts: { sourceId?: string | null; model: string; dims: number }): Promise<FactsDoctorSql.FactEmbeddingCoverageRow[]>;
+  /** The embeddable facts whose vector is not current for `model` and `dims` or the text, over every source or `sourceId`, with the sum of their lengths in characters. */
+  countStaleFactEmbeddings(opts: { model: string; dims: number; sourceId?: string | null }): Promise<{ count: number; chars: number }>;
+  /** fence_integrity: live markdown pages of these sources stored in segments with no checkout file walked; null when no row answers. */
+  countSegmentedCensusPages(sourceIds: string[], checkedOutSourceIds: string[]): Promise<{ n: number } | null>;
+  /** unlinked_facts: the `facts` and `fact_relink_attempts` table names the brain has (null for one it lacks). */
+  readFactTableCatalog(): Promise<{ facts: string | null; attempts: string | null } | null>;
+
+  // Facts relink attempts (engine-sql/fact-relink-attempts.ts): the `fact_relink_attempts` writes and reads relink ran through executeRaw.
+  /** Records a fact's latest relink attempt (`attempted_at` now), replacing its stored one; `keepModelAndRun` keeps the stored `model` and `run_id` on a conflict. */
+  upsertFactRelinkAttempt(sourceId: string, attempt: FactRelinkAttempt, opts?: FactRelinkUpsertOpts): Promise<void>;
+  /** Deletes the source's relink attempts of `tier` that name `targetSlug`. */
+  deleteFactRelinkMemos(sourceId: string, tier: string, targetSlug: string): Promise<void>;
 
   // Facts statements, command, cycle and fence reads (engine-sql/facts-cycle.ts). Each runs the statement its caller ran through executeRaw.
   /** enrich's grounding read: an entity's unexpired, unlapsed facts, highest confidence first (newest id breaks a tie), at most `limit`. */
   listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
+  /** The source and page slug (the row's page, else its entity) of fact `id`, or null for no such row. */
+  readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
   /** The consolidate phase's (source, entity) buckets of at least `minPerBucket` active unconsolidated facts. No set order. */
   countUnconsolidatedFactsBySource(opts: { sourceId?: string; worldOnly: boolean; minPerBucket: number }): Promise<FactsCycleSql.UnconsolidatedBucketRow[]>;
   /** The largest `row_num` of a page coordinate's facts, 0 for none. */
   maxFenceRowNum(sourceId: string, slug: string): Promise<number>;
+  /** The page coordinate's facts that hold a row number, oldest id first. */
+  listStoredFenceFactRows(sourceId: string, slug: string): Promise<FactsCycleSql.StoredFenceFactRow[]>;
+  /** The entity card's exact active-fact count under its visibility, privacy and read eligibility. */
+  countWorldFacts(opts: FactsCycleSql.EntityFactCountOpts): Promise<number>;
   // Facts cycle, phantom redirect, fence and file-guard statements (engine-sql/facts-cycle.ts). Each runs the statement its caller ran through executeRaw.
   /** Every facts row of a page coordinate (the phantom's rows to move), with its row number, no set order. */
   listPhantomFactRows(sourceId: string, slug: string): Promise<FactsCycleSql.PhantomFactRow[]>;
@@ -74,6 +116,8 @@ export interface FactsStatementMembers {
   loadPurgeTarget(id: number, sourceId: string): Promise<FactsPurgeSql.PurgeTargetRow | null>;
   planFactPurgeIds(sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>>;
   listSimilarActiveFacts(opts: { sourceId: string; factId: number; remote: boolean; excludePrivate: boolean; minCosine: number; limit: number }): Promise<FactsPurgeSql.SimilarActiveFacts>;
+  findActiveSingleFact(opts: { sourceId: string; entitySlug: string | null; visibility: string; fact: string; attributedTo: string | null; pageSlug: string | null; remoteFloor: boolean; newest?: boolean }): Promise<FactsPurgeSql.ExactFactRow | null>;
+  listSingleFactMetadata(opts: { sourceId: string; ids: number[]; remoteFloor: boolean }): Promise<FactsPurgeSql.SingleFactMetadataRow[]>;
   /** Stores a fact purge tombstone; false when the same (source, visibility, subject, fingerprint) one exists. */
   insertFactPurge(row: FactsPurgeSql.FactPurgeInsert): Promise<boolean>;
   /** The one writer of take purge tombstones: stores one for `claimHash`, or one per distinct take claim of the page for `pageId`, under the subject; false when none was new (each exists, or the page has no takes). Write; run it in the purge transaction. */
@@ -145,6 +189,16 @@ export interface FactsStatementMembers {
   countPageCascadeRows(pageId: number): Promise<PagePurgeSql.PageCascadeCounts>;
   /** The distinct source paths of the page's saved versions, up to 64, sorted. Reads page_versions. */
   listPageVersionSourcePaths(pageId: number): Promise<string[]>;
+  /** The source's page tombstones (content hash, slug), newest first, up to `limit`. Reads page_purges. */
+  listPagePurgeTombstones(sourceId: string, limit: number): Promise<Array<{ content_hash: string; slug: string }>>;
+  /** The page tombstones of one source, or of every source for null, newest first, up to `limit`. Reads page_purges. */
+  listPagePurgeRows(sourceId: string | null, limit: number): Promise<PagePurgeSql.PagePurgeListRow[]>;
+  /** Removes the source's page tombstones under the slug; each one's request id (null for none). Writes page_purges; run it in a transaction that holds `lockSourceRow`. */
+  deletePagePurgeTombstones(sourceId: string, slug: string, scope?: PagePurgeTombstoneScope): Promise<Array<string | null>>;
+  /** Removes the source's fact tombstones of these purge requests; how many. Writes fact_purges. */
+  deleteFactPurgesByRequests(sourceId: string, requestIds: readonly string[]): Promise<number>;
+  /** Removes the source's take tombstones of these purge requests; how many. Writes take_purges. */
+  deleteTakePurgesByRequests(sourceId: string, requestIds: readonly string[]): Promise<number>;
   // The deletes and reads of a page purge's sweep and of its segment storage (engine-sql/page-purge-sweep.ts; persistence/page-purge.ts).
   /** The trust proposals that name the page, one of its facts or one of its takes as target or related row; how many. Writes trust_proposals; run it in the purge transaction. */
   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
@@ -164,6 +218,8 @@ export interface FactsStatementMembers {
   countPageManifestRows(pageId: number): Promise<number>;
   /** The source's stagings of the slug or of the page, with the texts and parts they recorded; how many stagings. Writes page_body_stagings; run it in the purge transaction. */
   deletePageStagings(sourceId: string, slug: string, pageId: number): Promise<number>;
+  /** The source's segment texts among `shas` (hex) that no manifest row names and no live staging recorded; how many. Writes page_segment_texts; run it in the purge transaction. */
+  deletePageSegmentTexts(sourceId: string, shas: readonly string[]): Promise<number>;
   /** One claim-sweep statement (#9743): the unreferenced texts of the source after `cursor` (a sha256 as hex) in sha order, `chunkBytes` of them at most, and those that hold a claim form deleted. Writes page_segment_texts; run it in the purge transaction. */
   sweepPageTextsForClaims(sourceId: string, cursor: string, forms: readonly string[], chunkBytes: number): Promise<PagePurgeSweepSql.ClaimTextSweep>;
   // The journal statements of a page purge's sweep and intent redaction (engine-sql/page-purge-journal.ts; persistence/intent-redaction.ts).
@@ -409,6 +465,8 @@ export interface FactsStatementMembers {
   loopFactDrift(sourceIds: string[], loopId: number | null): Promise<FactsRepairSql.LoopFactDriftRow[]>;
   /** A loop already closed whose commitment fact is still active (the retry path of `loops_close`); `sourceId` null is unscoped. Reads open_loops. */
   closedLoopWithActiveFact(sourceId: string | null, loopId: number): Promise<FactsRepairSql.ClosedLoopRow | null>;
+  /** Whole fact rows of a source as comparable snapshots, by id; `lock` takes FOR UPDATE (a SQL transaction only). Backs the approved-set digests of the maintenance repairs. */
+  readFactSnapshots(sourceId: string, ids: number[], lock: boolean): Promise<FactsRepairSql.FactSnapshotRow[]>;
   /** The live synthesized concepts of these sources (only `conceptIds` when given) with their stored visibility and size, by id, under a `timeoutMs` statement bound. Backs `gbrain repair visibility`'s lineage class. */
   listConceptLineageRows(sourceIds: string[], conceptIds: number[] | null, timeoutMs: number): Promise<FactsRepairSql.VisibilityPageRow[]>;
   /** Each (concept, atom) input of these concepts: from a concept-provenance link (`linked`) or only from the atom's `concepts:` list. Backs `gbrain repair visibility`'s lineage class. */
@@ -452,6 +510,22 @@ export interface FactsStatementMembers {
   countDerivedRowTaint(table: DerivationTrustSql.DerivedTaintTable): Promise<{ derived: number; external: number }>;
   /** One fixed frontmatter stamp: the retirement stamp on soft-deleted pages, or an atom generation's `source_hash` on its live atoms. */
   stampPageFrontmatter(stamp: DerivationTrustSql.PageFrontmatterStamp): Promise<void>;
+  /** The `entity_slug` a stored fact has; null when it has none or no fact has the id. */
+  readFactEntitySlugById(id: number): Promise<string | null>;
+  /** The slug and title of each named live page of the source. */
+  listLivePageTitles(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>>;
+  /** The fingerprint of each text, in order (`gbrain_fact_fingerprint`). */
+  computeFactFingerprints(texts: string[]): Promise<string[]>;
+
+  // Facts statements, conversation fact publication and relink (engine-sql/facts-conversation.ts). Each runs the statement its caller ran through executeRaw.
+  /** The newest extractor fact id of a page (null when it has none): the next generation's seed. */
+  readNewestConversationFactId(sourceId: string, slug: string): Promise<number | string | null>;
+  /** Whether the brain has the `fact_relink_attempts` table. */
+  factRelinkAttemptsTableExists(): Promise<boolean>;
+  /** The page's newest active terminal outcome row and the content hash of its live page (null when it has none). */
+  readReextractOutcomeRow(sourceId: string, slug: string): Promise<{ id: number | string; hash: string } | null>;
+  /** The stale, embeddable facts for `model` and `dims` longer than `maxTokens` bytes, in id order. */
+  listOversizedStaleFacts(opts: { sourceId?: string; model: string; dims: number; maxTokens: number }): Promise<FactsTrustSql.OversizedStaleFactRow[]>;
   /** Records every input of one derived row (idempotent), in the transaction that writes the row. */
   recordDerivationEdges(derived: FactsTrustSql.DerivationEdgeRef, sourceId: string | null, edges: readonly FactsTrustSql.DerivationEdgeRef[]): Promise<void>;
   /** Expires these facts of the source; returns how many rows it touched. */
@@ -462,6 +536,8 @@ export interface FactsStatementMembers {
   softDeleteDerivedPages(ids: number[], sourceId: string): Promise<Array<{ id: number; now: boolean }>>;
   /** Marks each derived row of `table` as needing re-derivation; `hiddenNow` names the pages this call just hid (#9653). */
   markNeedsRederive(table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]): Promise<void>;
+  /** The remember consumer's supersede: expires the old fact now, links it to the new one, ends it at `until` when given; the row count. */
+  retireSupersededFact(q: { oldId: number | string; sourceId: string; newId: number; until: Date | null }): Promise<number>;
   /** Expires an active fact for a supersession or retirement (`validUntil` or now ends it). */
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
   /** Ends an active fact on `today` and expires it. The day text is session-zone midnight on PGLite, UTC midnight on Postgres (postgres.js) and Rust. */
@@ -482,6 +558,8 @@ export interface FactsStatementMembers {
   listCallOffCueFacts(scope: FactsTrustSql.FactPoolScope, pairs: ReadonlyArray<{ source_id: string; entity_slug: string }>): Promise<FactsRecallSql.CueFactRow[]>;
   /** The distinct (source, entity) pairs with a fact in the authorized, filtered pool. */
   listPoolEntityPairs(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>>;
+  /** The facts among `ids` in `sourceId` that are private facts on the current caller's own member page (`memberFactAdmitSql`): memory_recall's `own_page`. */
+  readOwnMemberFactIds(sourceId: string, ids: readonly number[]): Promise<FactsRecallSql.OwnMemberFactIdRow[]>;
   /** The whole fact rows of these ids read again under the pool's read policy and filters, so a fact narrowed since the pool read is not returned (recall, #10225). */
   listPooledFactRows(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters | undefined, ids: readonly number[]): Promise<FactsRecallSql.FactRowSqlShape[]>;
   /** The provenance slug of each open non-conversation stint of an entity's (normalised) dimension, each once, sorted. */
@@ -531,6 +609,8 @@ export interface FactsStatementMembers {
   readFactLiveVisibility(factId: number): Promise<{ visibility: string; live: boolean } | undefined>;
   /** visibility: makes the named world fact at fence row `rowNum` private when unexpired; the ids it changed. Writes facts. */
   tightenFencedFactVisibility(sourceId: string, factId: number, rowNum: number): Promise<number[]>;
+  /** moved-pages: each named page's access key (derived readers, folder rule ids, readable_by, world snapshot). Reads pages. */
+  listPageAccessKeys(pageIds: readonly number[]): Promise<RepairAppliesSql.PageAccessKey[]>;
   /** The open-twins scan: the twins of the changed pages some outside identity can read, by (source, slug), at most 50. Reads pages. */
   listOpenTwinRows(pages: ReadonlyArray<{ source_id: string; slug: string }>, outside: readonly OpenTwinsSql.OpenTwinReader[]): Promise<OpenTwinsSql.OpenTwinRow[]>;
   /** open-facts: one keyset window of eligible private facts of the selection, by id. Reads facts, pages, fact_withdrawals, fact_purges and trust_proposals. */

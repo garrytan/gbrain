@@ -10,6 +10,7 @@ import type { LedgerScrubCounts } from '../../engine-sql/generation-ledger.ts';
 import { checkGenerationPageRowsQuery, type GenerationPageRow, type GenerationPageRowsQuery } from '../../engine-sql/generation-page-rows.ts';
 import { checkGenerationVersionProducer, type AtomOriginInputRow, type AtomWriteReceiptRow, type GenerationVersionProducer, type ProducerVersionRow }
   from '../../engine-sql/generation-atom-reads.ts';
+import type { GenerationFenceBlockRow, GenerationOwnedItemRow } from '../../engine-sql/generation-fence-restore.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 /** The live generation of `key` with its owned items, or null. */
@@ -33,6 +34,18 @@ export const scrubGenerationPageRows: StoreMember<[sourceId: string, fenceKinds:
 /** The fact purge scrub: every preimage, held proposal, held context and fence block that carries a lowercase needle. */
 export const scrubGenerationTextRows: StoreMember<[sourceId: string, needles: readonly string[]], LedgerScrubCounts> = async (brain, sourceId, needles) =>
   storeCall({ member: 'scrubGenerationTextRows', sourceId }, () => brain.scrubGenerationTextRows(sourceId, [...needles]));
+
+/** The recorded fence block of each generation of `generationIds`, in id order. */
+export const readGenerationFenceBlocks: StoreMember<[generationIds: readonly number[]], GenerationFenceBlockRow[]> = async (brain, generationIds) =>
+  storeCall({ member: 'readGenerationFenceBlocks' }, () => brain.readGenerationFenceBlocks([...generationIds]));
+
+/** The item keys the generations `generationIds` still own, in id and key order. */
+export const listOwnedGenerationItems: StoreMember<[generationIds: readonly number[]], GenerationOwnedItemRow[]> = async (brain, generationIds) =>
+  storeCall({ member: 'listOwnedGenerationItems' }, () => brain.listOwnedGenerationItems([...generationIds]));
+
+/** The id of the live generation of `key`, or null. */
+export const readLiveGenerationId: StoreMember<[key: GenerationRowKey], { id: number | string } | null> = async (brain, key) =>
+  storeCall({ member: 'readLiveGenerationId', sourceId: key.sourceId }, () => brain.readLiveGenerationId(key));
 
 /** The page rows a page generation adapter reads, deleted rows included, by slug (`generations/page_rows.rs`). */
 export const readGenerationPageRows: StoreMember<[query: GenerationPageRowsQuery], GenerationPageRow[]> = async (brain, query) => {

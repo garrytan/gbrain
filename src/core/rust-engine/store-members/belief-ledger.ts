@@ -14,3 +14,7 @@ export const readBeliefTombstones: Member<'readBeliefTombstones'> = async (brain
 
 // A Rust brain holds no pre-v353 Postgres fingerprint (header), so there is nothing to alias.
 export const readLegacyClaimFingerprints: Member<'readLegacyClaimFingerprints'> = async () => [];
+
+export const readBeliefRedactions: Member<'readBeliefRedactions'> = (brain, sourceId, subjectKeys, fieldHashes) =>
+  storeCall({ member: 'readBeliefRedactions', sourceId },
+    () => brain.readBeliefRedactions({ sourceId, subjectKeys: [...subjectKeys], fieldHashes: [...fieldHashes] }));

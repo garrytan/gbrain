@@ -10,7 +10,7 @@ import type {
   SearchTelemetryBucket,
   SearchTelemetryRow, PendingWriteHealth,
 } from '../../engine-sql/telemetry.ts';
-import type { ChatUsageAggregateRow, ChatUsageWindow } from '../../engine-sql/chat-usage.ts';
+import type { ChatUsageAggregateRow, ChatUsageLogRow, ChatUsageWindow } from '../../engine-sql/chat-usage.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type StoreRow = Record<string, unknown>;
@@ -63,6 +63,12 @@ export const readMcpLifetimeUsage: StoreMember<[tokenNames: readonly string[]], 
   const rows: StoreRow[] = await storeCall({ member: 'readMcpLifetimeUsage' },
     () => brain.readMcpLifetimeUsage(tokenNames === null || tokenNames === undefined ? null : [...tokenNames]));
   return rows.map((r) => ({ token_name: String(r.token_name), requests: Number(r.requests), last_used_at: toDate(r.last_used_at) }));
+};
+
+/** Appends one chat usage ledger row; `created_at` crosses as ISO text (a Date) or the caller's text, null for now. */
+export const logChatUsage: StoreMember<[row: ChatUsageLogRow], void> = async (brain, row) => {
+  const created = row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at ?? null;
+  await storeCall({ member: 'logChatUsage' }, () => brain.logChatUsage({ ...row, created_at: created }));
 };
 
 /** The ledger sums per `(model, phase)` over the last `days` in cost order, and the first logged time as timestamp text. */

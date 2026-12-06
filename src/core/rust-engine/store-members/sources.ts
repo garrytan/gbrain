@@ -1,6 +1,7 @@
 /** Source members (BrainEngine listAllSources, updateSourceConfig, replaceSourceConfig, renameSource, markSourceSynced, advanceSyncCheckpoint, readLiveSlugAliases, readSourceSlugProbe, readStoredSlugSpellings, getSource, listSourceLocalPaths, countRepoBoundSources, getSourceStrictness). */
 import type { SourceDetailRow, SourceRow } from '../../engine.ts';
-import type { ImportOriginDirRow, SlugSampleRow, SyncCheckpointAdvance } from '../../engine-sql/sources.ts';
+import type { ImportOriginDirRow, SlugSampleRow, SourceSyncStampOptions, SyncCheckpointAdvance } from '../../engine-sql/sources.ts';
+import type { LiveSlugAliasRow, SourceSlugProbe } from '../../engine-sql/link-slug-reads.ts';
 import type { StoredSpellingScope } from '../../engine-sql/slug-spellings.ts';
 import type { FederationExposedRow } from '../../engine-sql/federation-exposure.ts';
 import { privacyAliasSql, privateSnapshotFilterFragment } from '../../search/private-visibility.ts';
@@ -29,14 +30,22 @@ export const readFederationExposedPages: StoreMember<[sourceId: string, hidePriv
   return storeCall({ member: 'readFederationExposedPages', sourceId }, () => brain.readFederationExposedPages(sourceId, hidePrivate, honorAliases)) as Promise<FederationExposedRow[]>;
 };
 
+/** Link preparation's live alias targets; the store answers in alias byte order (the SQL states no order). */
+export const readLiveSlugAliases: StoreMember<[sourceId: string, targets: readonly string[]], LiveSlugAliasRow[]> = async (brain, sourceId, targets) =>
+  targets.length ? storeCall({ member: 'readLiveSlugAliases', sourceId }, () => brain.readLiveSlugAliases(sourceId, [...targets])) as Promise<LiveSlugAliasRow[]> : [];
+
+/** Link preparation's slug fingerprint; the store's hash is its own (a sum of per-slug FNV-1a hashes), as the caller only compares it with itself. */
+export const readSourceSlugProbe: StoreMember<[sourceId: string, afterId: number], SourceSlugProbe> = (brain, sourceId, afterId) =>
+  storeCall({ member: 'readSourceSlugProbe', sourceId }, () => brain.readSourceSlugProbe(sourceId, afterId)) as Promise<SourceSlugProbe>;
+
 /** A scalar slug read's stored-spelling scan; the store keys each stored slug as `SPELLING_KEY_SQL` does (slug_spellings.rs). */
 export const readStoredSlugSpellings: StoreMember<[key: string, scope: StoredSpellingScope, after: string], string[]> = (brain, key, scope, after) =>
   storeCall({ member: 'readStoredSlugSpellings', ...(scope.sourceId !== undefined ? { sourceId: scope.sourceId } : {}) }, () =>
     brain.readStoredSlugSpellings(key, scope.sourceId ?? null, scope.sourceIds ? [...scope.sourceIds] : null, after)) as Promise<string[]>;
 
 /** Sets the source's last sync time to the store clock; false for an unknown source (or another incarnation), which changes nothing. */
-export const markSourceSynced: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
-  storeCall({ member: 'markSourceSynced', sourceId }, () => brain.markSourceSynced(sourceId, {}));
+export const markSourceSynced: StoreMember<[sourceId: string, opts?: SourceSyncStampOptions], boolean> = (brain, sourceId, opts) =>
+  storeCall({ member: 'markSourceSynced', sourceId }, () => brain.markSourceSynced(sourceId, takeOptions('markSourceSynced', opts, ['incarnation', 'newestContentAt'])));
 
 /** The managed sync checkpoint; the store reads the source record and its live pages in one write transaction. */
 export const advanceSyncCheckpoint: StoreMember<[input: SyncCheckpointAdvance], { advanced: boolean; pinnedSlugMode: string | null }> = (brain, input) =>

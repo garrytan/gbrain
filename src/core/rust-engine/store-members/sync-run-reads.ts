@@ -4,6 +4,7 @@
  * differs: rust/docs/store/persistence.md, "Sync run reads".
  */
 import type { WriteRequest } from '../../persistence/model.ts';
+import type { PageRevisionWriter, RevisionWriterRequest } from '../../engine-sql/sync-run-reads.ts';
 import type { SyncAdmissionEffectsInput } from '../../engine-sql/sync-admission.ts';
 import { requestRow } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -14,6 +15,14 @@ export const readAdmittedWriteRequests: StoreMember<[principalKind: string, prin
     const rows = await storeCall({ member: 'readAdmittedWriteRequests' }, () => brain.readAdmittedWriteRequests({ kind, id }, [...requestIds], committedOnly)) as unknown[];
     return rows.map(row => requestRow<WriteRequest>(row)!);
   };
+
+/** The page's live revision and the request row id that wrote it, or null. */
+export const readPageRevisionWriter: StoreMember<[pageId: number, sourceId: string], PageRevisionWriter | null> = (brain, pageId, sourceId) =>
+  storeCall({ member: 'readPageRevisionWriter' }, () => brain.readPageRevisionWriter(pageId, sourceId));
+
+/** The request with row id `id`, projected to the `concurrent_write` proof's columns, or null. */
+export const readRevisionWriterRequest: StoreMember<[id: string], RevisionWriterRequest | null> = (brain, id) =>
+  storeCall({ member: 'readRevisionWriterRequest' }, () => brain.readRevisionWriterRequest(id));
 
 /** The `sync.admission` dating row written with the store clock; returns `set_at` as stored. */
 export const writeSyncAdmissionStamp: StoreMember<[op: string, fingerprint: string, value: string], string> = (brain, op, fingerprint, value) =>

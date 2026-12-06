@@ -35,4 +35,22 @@ describe('a limit over tied sort keys cuts the same rows on every engine', () =>
     expect(listed).toEqual([...SLUGS].reverse().slice(0, 5));
     return listed;
   });
+
+  parityTest('listJunkEntityHubs breaks an edge-count tie by the lowest page id', {
+    methods: ['putPage', 'addLink', 'listJunkEntityHubs'],
+  }, async (engine) => {
+    await engine.putPage('src/one', note('one'));
+    await engine.putPage('src/two', note('two'));
+    for (const slug of SLUGS) await engine.putPage(slug, note(slug));
+    // Links go in last page first, so the edge rows do not arrive in page id order.
+    for (const slug of [...SLUGS].reverse()) {
+      await engine.addLink('src/one', slug, `to ${slug}`, 'mentions', 'manual');
+      await engine.addLink('src/two', slug, `to ${slug}`, 'mentions', 'manual');
+    }
+    const hubs = (await engine.listJunkEntityHubs({ edgeThreshold: 1, maxChunks: 1000, limit: 7 }))
+      .filter(h => h.slug.startsWith('tie/'))
+      .map(h => h.slug);
+    expect(hubs).toEqual(SLUGS.slice(0, 5));
+    return hubs;
+  });
 });

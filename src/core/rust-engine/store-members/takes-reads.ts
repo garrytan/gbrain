@@ -11,14 +11,36 @@
  * The reads and the delete of `gbrain extract takes` (readLivePageIdBySlug through findTakeId) and stampTakeResolvedAt refuse a page, take or
  * row id that is not an integer, as the SQL's integer casts refuse it.
  */
-import type { AbandonedTakeRow, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakesLeavingFence } from '../../engine-sql/takes-reads.ts';
+import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakesLeavingFence } from '../../engine-sql/takes-reads.ts';
 import { storedTrustTier } from '../../trust/tier.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+
+export const countOffGridTakeWeights: StoreMember<[], { off_grid: number; total: number }> = (brain) =>
+  storeCall({ member: 'countOffGridTakeWeights' }, () => brain.countOffGridTakeWeights());
 
 export const planFactPurgeTakes: StoreMember<[spec: PurgeTakesSpec], Array<{ id: number; page_id: number }>> = (brain, spec) =>
   storeCall({ member: 'planFactPurgeTakes' }, () => brain.planFactPurgeTakes({
     sourceId: spec.sourceId, factIds: [...spec.factIds], factHash: spec.factHash, subject: spec.subject,
   }));
+
+export const listTakeRowsForPage: StoreMember<[pageId: number], Array<{ row_num: number; claim: string }>> = (brain, pageId) =>
+  storeCall({ member: 'listTakeRowsForPage' }, () => brain.listTakeRowsForPage(pageId));
+
+/**
+ * The page's takes by row number while its take_fence generation is held `fence_absent` in the store's generation
+ * ledger (`derived_generations`), none otherwise. `resolved_at` comes back as a Date, as the SQL engines read it.
+ */
+export const listHeldFenceTakeRows: StoreMember<[spec: HeldFenceTakeSpec], HeldFenceTakeRow[]> = async (brain, spec) => {
+  const rows = await storeCall<HeldFenceTakeRow[]>({ member: 'listHeldFenceTakeRows', sourceId: spec.sourceId }, () => brain.listHeldFenceTakeRows({
+    sourceId: spec.sourceId, kind: spec.kind, ownerKey: spec.ownerKey, pageId: spec.pageId }));
+  return rows.map(row => ({ ...row, resolved_at: row.resolved_at == null ? null : new Date(row.resolved_at) }));
+};
+
+export const readTakeRowTrust: StoreMember<[pageId: number, rowNum: number], { id: number; claim: string; trust_tier: string } | null> =
+  (brain, pageId, rowNum) => storeCall({ member: 'readTakeRowTrust' }, () => brain.readTakeRowTrust(pageId, rowNum));
+
+export const countZeroWeightWithTakes: StoreMember<[], { zero_weight_with_takes: number; nonzero_weight: number }> = (brain) =>
+  storeCall({ member: 'countZeroWeightWithTakes' }, () => brain.countZeroWeightWithTakes());
 
 export const hasCodeEdgesSymbol: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasCodeEdgesSymbol' }, () => brain.hasCodeEdgesSymbol(sourceId));
@@ -89,4 +111,16 @@ export const deleteTakesByIds: StoreMember<[ids: readonly number[]], void> = asy
 export const listTakeHoldersAtRows: StoreMember<[pageId: number, rowNums: readonly number[]], string[]> = async (brain, pageId, rowNums) => {
   ints('listTakeHoldersAtRows', [pageId, ...rowNums]);
   return await storeCall({ member: 'listTakeHoldersAtRows' }, () => brain.listTakeHoldersAtRows(pageId, [...rowNums])) as string[];
+};
+
+/** The takes publication's prepare step: `resolved_at` of the take at a row number (carried from 098c048ad6). */
+export const stampTakeResolvedAt: StoreMember<[pageId: number, rowNum: number, resolvedAt: string], void> =
+  async (brain, pageId, rowNum, resolvedAt) => {
+    ints('stampTakeResolvedAt', [pageId, rowNum]);
+    await storeCall({ member: 'stampTakeResolvedAt' }, () => brain.stampTakeResolvedAt(pageId, rowNum, resolvedAt));
+  };
+
+/** The takes publication's prepare step: the holders a request used, kept in its authority. */
+export const recordTakeHoldersUsed: StoreMember<[requestId: string, holders: readonly string[]], void> = async (brain, requestId, holders) => {
+  await storeCall({ member: 'recordTakeHoldersUsed' }, () => brain.recordTakeHoldersUsed(requestId, [...holders]));
 };

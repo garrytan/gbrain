@@ -81,3 +81,49 @@ export const readDoctorSources: Member<'readDoctorSources'> = async (brain, vari
   const rows = await storeCall({ member: 'readDoctorSources' }, () => brain.listDoctorSources()) as StoreSource[];
   return project(rows, scope) as never;
 };
+
+/** No guest_sources table: only a config marks a guest source, and there is no writer list or ceiling. */
+export const listGuestSourceRows: Member<'listGuestSourceRows'> = async (brain) => {
+  const rows = await storeCall({ member: 'listGuestSourceRows' }, () => brain.listDoctorSources()) as StoreSource[];
+  return rows.filter((s) => sourceConfigText(s.config, 'guest') === 'true').map((s) => ({ id: s.id, local_path: s.local_path, config: s.config, writers: null, ceiling: null }));
+};
+
+/** No worktree binding exists, so only live sources' own paths are roots. */
+export const listCheckoutRoots: Member<'listCheckoutRoots'> = async (brain) => {
+  const rows = await storeCall({ member: 'listCheckoutRoots' }, () => brain.listDoctorSources()) as StoreSource[];
+  return rows.filter((s) => live(s) && hasPath(s)).map((s) => ({ root: s.local_path as string, source_id: s.id }));
+};
+
+/** A brain on this engine is unmanaged: no source is bound, its root is its own path, and no commit is recorded. */
+export const listPendingRoster: Member<'listPendingRoster'> = async (brain, sourceIds) => {
+  const rows = await storeCall({ member: 'listPendingRoster' }, () => brain.listDoctorSources()) as StoreSource[];
+  return rows.filter((s) => live(s) && hasPath(s) && (!sourceIds || sourceIds.includes(s.id)))
+    .map((s) => ({ id: s.id, last_commit: null, config: s.config, managed: false, root: s.local_path }));
+};
+
+export const countDefaultSourceFiles: Member<'countDefaultSourceFiles'> = async (brain) => {
+  const counts = await storeCall({ member: 'countDefaultSourceFiles' }, () => brain.countDefaultSourceFiles()) as { live: number; file_backed: number };
+  return { live: Number(counts.live), file_backed: Number(counts.file_backed) };
+};
+
+/** Every head of a pack: the store takes the limit as an i64, and a JS number past 2^31 reaches it as a float. */
+const HEAD_SCAN_LIMIT = 2_147_483_647;
+
+/**
+ * A non-default source counts when the store keeps a pack for its current incarnation (one pack per incarnation) and
+ * that pack has a head that is not deleted. Archived sources count as on the SQL engines: the statement reads them too.
+ */
+export const listAdoptedSkillPackSourceIds: Member<'listAdoptedSkillPackSourceIds'> = async (brain) => {
+  const member = { member: 'listAdoptedSkillPackSourceIds' };
+  const rows = await storeCall(member, () => brain.listDoctorSources()) as StoreSource[];
+  const ids: string[] = [];
+  for (const s of rows) {
+    if (s.id === 'default') continue;
+    const pack = await storeCall(member, () => brain.readSharedSkillPack({ sourceId: s.id, incarnation: s.incarnation })) as { pack_id: string } | null;
+    if (!pack) continue;
+    const heads = await storeCall(member, () => brain.listSharedSkillHeadKeys({ sourceId: s.id, incarnation: s.incarnation, packId: pack.pack_id,
+      limit: HEAD_SCAN_LIMIT, names: [] })) as Array<{ deleted: boolean }>;
+    if (heads.some((h) => !h.deleted)) ids.push(s.id);
+  }
+  return ids;
+};

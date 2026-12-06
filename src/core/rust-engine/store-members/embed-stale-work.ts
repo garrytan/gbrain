@@ -41,6 +41,9 @@ export const listEmbedProjectionRepairPages: Member<'listEmbedProjectionRepairPa
 export const readPageIsSegmented: Member<'readPageIsSegmented'> = async (brain, pageId) =>
   (await storeCall({ member: 'readPageIsSegmented' }, () => brain.readPageIsSegmented(pageId))) === true;
 
+export const lockContentDriftState: Member<'lockContentDriftState'> = async (brain, key, initial) =>
+  storeCall({ member: 'lockContentDriftState' }, () => brain.ensureConfig(key, initial));
+
 export const invalidateContentDriftChunks: Member<'invalidateContentDriftChunks'> = async (brain, window) => {
   storeColumn('invalidateContentDriftChunks', window.column);
   const after = Math.trunc(window.afterChunkId);

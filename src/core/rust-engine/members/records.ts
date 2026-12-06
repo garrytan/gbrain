@@ -18,6 +18,8 @@ export const RECORDS_MEMBERS = {
   listActiveTakesForPages: 'takes',
   matchTakeRows: 'takes',
   deleteTakeRows: 'takes',
+  stampTakeResolvedAt: 'takes',
+  recordTakeHoldersUsed: 'takes',
   // files
   upsertFile: 'files',
   getFile: 'files',
@@ -32,8 +34,11 @@ export const RECORDS_MEMBERS = {
   getCallersOf: 'code_edges',
   getCalleesOf: 'code_edges',
   getEdgesByChunk: 'code_edges',
+  // salience
+  getSalienceScores: 'salience',
   batchLoadEmotionalInputs: 'salience',
   setEmotionalWeightBatch: 'salience',
+  getRecentSalience: 'salience',
   // health
   countOnboardSignal: 'health',
   countBrainLivePages: 'health',
@@ -82,6 +87,7 @@ export const RECORDS_MEMBERS = {
   logMcpRequest: 'telemetry',
   readMcpLogPruneCutoff: 'telemetry',
   pruneMcpRequestLogBatch: 'telemetry',
+  logChatUsage: 'telemetry',
   insertAccessReadLogRows: 'telemetry',
   pruneAccessReadLog: 'telemetry',
   readAccessReadLog: 'telemetry',

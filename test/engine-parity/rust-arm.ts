@@ -93,14 +93,6 @@ export async function archiveRustSource(engine: unknown, id: string): Promise<vo
   await (engine as RustEngine).openStore('archiveSource').brain.setSourceArchived(id, true);
 }
 
-/**
- * Fixture: record a page's file origin on the Rust brain. The Rust engine's `refreshPageOrigin` member is not served yet
- * (it refuses with the pages capability), so the fixture reaches the store's own write, as `createRustSource` does.
- */
-export async function refreshRustPageOrigin(engine: unknown, slug: string, refresh: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
-  await (engine as RustEngine).openStore('refreshPageOrigin').brain.refreshPageOrigin(slug, refresh);
-}
-
 /** Fixture: put a whole op checkpoint row on the Rust brain (the identity-downgrade recorder writes it through executeRaw). */
 export async function putRustOpCheckpointRow(engine: unknown, op: string, fingerprint: string, completedKeys: unknown[]): Promise<void> {
   await (engine as RustEngine).openStore('putOpCheckpointRow').brain.putOpCheckpointRow(op, fingerprint, completedKeys);

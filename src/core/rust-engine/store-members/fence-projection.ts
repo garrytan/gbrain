@@ -82,3 +82,9 @@ export const listFactsAboveWriter: Member<'listFactsAboveWriter'> = async (brain
 
 export const readTierProjectionPage: Member<'readTierProjectionPage'> = (brain, table, id) =>
   storeCall({ member: 'readTierProjectionPage' }, () => brain.readTierProjectionPage(table, id));
+
+export const readPageInlineBody: Member<'readPageInlineBody'> = async (brain, pageId) => {
+  const row: { id: number; compiled_truth: string | null; timeline: string | null; body_storage: string | null } | null =
+    await storeCall({ member: 'readPageInlineBody' }, () => brain.readPageInlineBody(Number(pageId)));
+  return row && { id: Number(row.id), compiled_truth: row.compiled_truth ?? null, timeline: row.timeline ?? null, body_storage: row.body_storage ?? null };
+};

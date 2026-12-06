@@ -11,6 +11,8 @@ import { CONNECTOR_KIND_LIST_SQL } from '../persistence/connector-kinds.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
+export type { EngineRawRead } from './cli-reads-ops.ts';
+
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).
@@ -100,7 +102,7 @@ export async function countLegacyUnknownBySource(raw: EngineRawRead, ceilings: L
 /** A column of one of the tables the trust backfill classifies. */
 export interface TrustColumnRow { table_name: string; column_name: string }
 
-const TRUST_COLUMN_TABLES = ['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests'];
+const TRUST_COLUMN_TABLES = ['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs'];
 
 const LIST_TRUST_COLUMNS_SQL = `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`;
@@ -137,13 +139,16 @@ export async function listTrustClaimTargets(raw: EngineRawRead, mode: TrustClaim
 export type ClaimLiftTable = 'pages' | 'facts' | 'takes' | 'timeline_entries';
 
 const CLAIM_LIFTED_SQL = {
-  pages: "SELECT count(*) AS n FROM pages WHERE write_origin->>'channel' = 'trust_claim'",
-  facts: "SELECT count(*) AS n FROM facts WHERE write_origin->>'channel' = 'trust_claim'",
-  takes: "SELECT count(*) AS n FROM takes WHERE write_origin->>'channel' = 'trust_claim'",
-  timeline_entries: "SELECT count(*) AS n FROM timeline_entries WHERE write_origin->>'channel' = 'trust_claim'",
+  pages: "SELECT count(*) AS n FROM pages WHERE write_origin->>'channel' = 'trust_claim' AND write_origin->'owner_decision' IS NULL",
+  facts: "SELECT count(*) AS n FROM facts WHERE write_origin->>'channel' = 'trust_claim' AND write_origin->'owner_decision' IS NULL",
+  takes: "SELECT count(*) AS n FROM takes WHERE write_origin->>'channel' = 'trust_claim' AND write_origin->'owner_decision' IS NULL",
+  timeline_entries: "SELECT count(*) AS n FROM timeline_entries WHERE write_origin->>'channel' = 'trust_claim' AND write_origin->'owner_decision' IS NULL",
 } as const;
 
-/** Rows of `table` whose write origin names a source claim (`trust_claim`), whatever their source. */
+/**
+ * Rows of `table` a source claim lifted (`write_origin.channel` `trust_claim`) that no owner decision (`trust confirm`,
+ * `trust lower`) has settled since, whatever their source: the rows `trust claim-sources --relower` may lower (#10178).
+ */
 export async function countClaimLiftedRows(raw: EngineRawRead, table: ClaimLiftTable): Promise<number> {
   const [row] = await raw<{ n: number | string }>(CLAIM_LIFTED_SQL[table]);
   return Number(row?.n ?? 0);

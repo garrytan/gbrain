@@ -2,7 +2,7 @@
  * The persistence statements of BrainEngine: the write journal, sync holds, claims, housekeeping, effect worker and connect gate.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
  */
-import type { AccessTokenWriteGrant, AdmissionRate, ClaimedWriteRow, CompletedWriteRow, CounterRow, OAuthClientWriteGrant, OutstandingBySource, PublicationEffectsSpec, WithdrawalEffectsSpec, WriteCancelResult, WriteCancellation, WriteCompletion, WriteRequestInsert, WriteRequestListFilter, WriteRequestProgress } from '../engine-sql/persistence-journal.ts';
+import type { AccessTokenWriteGrant, AdmissionRate, ClaimedWriteRow, CompletedWriteRow, CounterRow, HeldCoverageRow, OAuthClientWriteGrant, OutstandingBySource, PublicationEffectsSpec, WithdrawalEffectsSpec, WriteCancelResult, WriteCancellation, WriteCompletion, WriteRequestInsert, WriteRequestListFilter, WriteRequestProgress, HeldHitQuery, HeldHitRow } from '../engine-sql/persistence-journal.ts';
 import type { AtomOriginInputRow, AtomWriteReceiptRow, GenerationVersionProducer, ProducerVersionRow } from '../engine-sql/generation-atom-reads.ts';
 import type { CapacityForecastInputs, HousekeepingTurnClaim, PendingSegmentedProjection, ProjectionJobRef, ProjectionPageRef, ProjectionWindowRow, ReceiptBudget, SegmentedProjectionClaimOutcome, SegmentedProjectionFilter, TrueUpReservation } from '../engine-sql/persistence-housekeeping.ts';
 import type * as ChronicleEventsSql from '../engine-sql/chronicle-events.ts';
@@ -12,11 +12,13 @@ import type { GitEffectStore } from '../engine-sql/git-effects.ts';
 import type { TopologyStore } from '../engine-sql/topology-store.ts';
 import type { RefreshStore } from '../engine-sql/refresh-store.ts';
 import type { GroupPublishStore } from '../engine-sql/group-publish-store.ts';
+import type { ManualLinkStore } from '../engine-sql/manual-links.ts';
 import type { SyncStatementName, SyncStatementOptions } from '../engine-sql/managed-sync-store.ts';
 import type { CoalescedGitClaim, EffectClaim, EffectClaimRef, EffectWorktreeOwner, MirrorGateRow } from '../engine-sql/persistence-effect-worker.ts';
 import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
 import type { GatedMirrorRequest, RequestEffectState } from '../engine-sql/persistence-effect-scans.ts';
 import type { GenerationRowKey, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
+import type { GenerationFenceBlockRow, GenerationOwnedItemRow } from '../engine-sql/generation-fence-restore.ts';
 import type { GenerationPageRow, GenerationPageRowsQuery } from '../engine-sql/generation-page-rows.ts';
 import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
 import type { GitHoldSummaryWeights, SyncConversion, SyncPassRowRead, SyncPassRowWrite } from '../engine-sql/sync-hold-store.ts';
@@ -30,12 +32,13 @@ import type { PersistenceUpkeepStore } from '../engine-sql/persistence-upkeep.ts
 import type { ProjectionScanCursor } from '../page-state/projection-window.ts';
 import type { RecentWriterVersionRow, WriterVersionRow } from '../engine-sql/writer-versions.ts';
 import type { ReservedConnection } from '../engine.ts';
-import type { SourceCheckoutRoot, UnembeddedPageSummary, WriteWatermarkRow } from '../engine-sql/applied-watermark-reads.ts';
+import type { SourceCheckoutRoot, SourceMovementBinding, SourceMovementRows, UnembeddedPageSummary, WriteWatermarkRow } from '../engine-sql/applied-watermark-reads.ts';
 import type { WriteContextInput, WriteContextResult } from '../engine-sql/transaction-settings.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { CounterColumn } from '../engine-sql/writer-release.ts';
+import type { EmbeddingCandidate } from '../engine-sql/persistence-effect-scans.ts';
 import type { GitHoldListingRow } from '../engine-sql/sync-hold-store.ts';
-import type { IdentityDowngradeCarry, IdentityDowngradeOldPage, IdentityRemedySideRow, SyncStatusSourceRow } from '../engine-sql/sync-status-reads.ts';
+import type { IdentityDowngradeCarry, IdentityDowngradeOldPage, IdentityRemedySideRow, ManagedSyncFailureRow, SyncHeadRequestRow, SyncRecoveryProbeRow, SyncStatusCommittedRow, SyncStatusProbeOptions, SyncStatusSourceRow } from '../engine-sql/sync-status-reads.ts';
 import type { ReceiptCompactionCandidate, ReceiptCompactionWindow } from '../engine-sql/persistence-housekeeping.ts';
 import type { RefreshTiming, WorktreeAdmission, WorktreeAdmissionKey } from '../engine-sql/persistence-admission.ts';
 import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts';
@@ -43,9 +46,19 @@ import type { TerminalIntentCompaction, WriteRequestGroupInsert } from '../engin
 import type { IncompleteSyncReceiptRow, IncompleteSyncReceiptSpec, OpenPassWorkSpec } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  /** The atom generation a page's content keys on (engine-sql/atom-generation.ts): the kept content's, else the current one, 0 with none. Reads op_checkpoints. */
+  readAtomGeneration(pageId: number, contentHash: string): Promise<number>;
+  /** Bumps a page's atom generation and drops the extraction state and completed managed-atoms runs of its other content. Writes op_checkpoints and extract_atoms_page_state. */
+  recordAtomGenerationBump(sourceId: string, incarnation: string, pageId: number, keepContentHash: string | null, keepGeneration: number | null): Promise<void>;
   // Write-journal statements (engine-sql/persistence-journal.ts): the text journal.ts, limits.ts and held-reads.ts sent through executeRaw.
   /** The journal limit config rows, then one row with a null key: the largest page stored in segments, or 'unindexed'. */
   readJournalLimitRows(): Promise<Array<{ key: string | null; value: string | null }>>;
+  /** The current-incarnation hold rows (`record`, page `revision`) naming these page ids, in fingerprint order. */
+  readHeldPageRows<R = Record<string, unknown>>(pageIds: string[]): Promise<Array<{ record: R; revision: string | null }>>;
+  /** The holds naming a read's hit pages (`record`, page `revision`) in fingerprint order, then one row with how many held files could affect the read (stampHeldHits). */
+  readHeldHitRows<R = Record<string, unknown>>(query: HeldHitQuery): Promise<Array<HeldHitRow<R>>>;
+  /** The held-file summary rows of live sources with at least one held file, in source order; null reads every source. */
+  readHeldCoverageRows(sourceIds: string[] | null): Promise<HeldCoverageRow[]>;
   /** The held fence results of `kinds` in `sourceIds` (one owner with `ownerKey`), oldest first (`listFenceHolds`, engine-sql/fence-holds.ts). */
   listFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string): Promise<FenceHoldRow[]>;
   lockGenerationKey(lockKey: string): Promise<void>;
@@ -92,6 +105,22 @@ export interface PersistenceMembers {
   writeSyncPassRow(sourceId: string, incarnation: string, value: { lease_token?: unknown }, opts?: SyncPassRowWrite): Promise<boolean>;
   /** `sync status`'s source read of one live source: the row, its pass row and withheld record, the admission setting and probes (SQL in engine-sql/sync-status-reads.ts). */
   readSyncStatusSourceRow<P = Record<string, unknown>, W = Record<string, unknown>, F = Record<string, unknown>>(sourceId: string): Promise<SyncStatusSourceRow<P, W, F> | null>;
+  /** `sync status`'s committed read: managed-sync pages committed in the last ten minutes, the push and fence hold probes and the newest managed-sync commit. */
+  readSyncStatusCommittedRow(sourceId: string): Promise<SyncStatusCommittedRow>;
+  /** The newest managed-sync cursor of a source incarnation, the one keyed `failedKey` first; null when none. */
+  readManagedSyncCursorHeader<H = Record<string, unknown>>(sourceId: string, incarnation: string, failedKey: string): Promise<{ header: H; key: string } | null>;
+  /** The oldest unfinished managed-sync cursor of the source under another incarnation; null when none. */
+  readRetiredManagedSyncCursor(sourceId: string, incarnation: string): Promise<{ first_seen: string } | null>;
+  /** The unfinished managed-sync cursors of the listed sources (null: every source) with their receipts, failures and paths. */
+  readManagedSyncFailureRows<V = Record<string, unknown>, R = Record<string, unknown>, F = Record<string, unknown>>(sourceIds: readonly string[] | null): Promise<Array<ManagedSyncFailureRow<V, R, F>>>;
+  /** The commit targets of a worktree's freshness samples (committed managed-sync imports in the window), newest first, at most `limit`. */
+  listFreshnessTargets(worktreeId: string, incarnation: string, windowHours: number, limit: number): Promise<string[]>;
+  /** The recorded managed-sync failures of the listed sources (null: every source) whose cursor row is gone. */
+  readOrphanedManagedSyncFailureRows<F = Record<string, unknown>>(sourceIds: readonly string[] | null): Promise<Array<{ failure: F }>>;
+  /** The drain's head probe: the source binding's head unfinished request, or null. */
+  readSyncHeadRequestRow(sourceId: string, opts?: SyncStatusProbeOptions): Promise<SyncHeadRequestRow | null>;
+  /** How many of the source's requests hold a publication recovery record, and the first. */
+  readSyncRecoveryProbeRow(sourceId: string, opts?: SyncStatusProbeOptions): Promise<SyncRecoveryProbeRow>;
   /** The open identity-downgrade records of the listed sources (null: every source), oldest first, with the live slugs at each new path. */
   readIdentityDowngradeRows<D = Record<string, unknown>>(sourceIds: readonly string[] | null): Promise<Array<{ record: D | string; new_slugs: string[] | null }>>;
   /** The soft-deleted page an identity-downgrade record names (by recorded path, else slug), most recently deleted first, or null. */
@@ -102,6 +131,10 @@ export interface PersistenceMembers {
   readIdentityRemedySide(sourceId: string, by: { pageId: number } | { slug: string }): Promise<IdentityRemedySideRow | null>;
   /** A source's sync point and pending write requests, for the applied watermark (SQL in engine-sql/applied-watermark-reads.ts). */
   readWriteWatermarkRow(sourceId: string): Promise<WriteWatermarkRow>;
+  /** One source binding's movement rows for readSourceMovement: the managed-sync watermark, the head request and the hold summary. */
+  readSourceMovementRows(binding: SourceMovementBinding): Promise<SourceMovementRows>;
+  /** The id of the active `sync` job with a live lock that drains the source, or null. */
+  readLiveSyncJobId(sourceId: string): Promise<number | null>;
   /** A source's incarnation and its checkout on host `hostId` (else the source's path); null when absent. */
   readSourceCheckoutRoot(sourceId: string, hostId: string | null): Promise<SourceCheckoutRoot | null>;
   /** The source's pages still waiting for an embedding in `column`: count, oldest edit, budget-held count. */
@@ -112,6 +145,10 @@ export interface PersistenceMembers {
   /** The purge scrub of the generation ledger (generations/ledger-scrub.ts, engine-sql/generation-ledger.ts): one page's rows, or every row whose text carries a needle. */
   scrubGenerationPageRows(sourceId: string, fenceKinds: readonly string[], slug: string): Promise<LedgerScrubCounts>;
   scrubGenerationTextRows(sourceId: string, needles: readonly string[]): Promise<LedgerScrubCounts>;
+  /** The fence restore reads of generations/fence-restore.ts (engine-sql/generation-fence-restore.ts). */
+  readGenerationFenceBlocks(generationIds: readonly number[]): Promise<GenerationFenceBlockRow[]>;
+  listOwnedGenerationItems(generationIds: readonly number[]): Promise<GenerationOwnedItemRow[]>;
+  readLiveGenerationId(key: GenerationRowKey): Promise<{ id: number | string } | null>;
   /** The page rows a page generation adapter reads, deleted rows included, by slug (engine-sql/generation-page-rows.ts). */
   readGenerationPageRows(query: GenerationPageRowsQuery): Promise<GenerationPageRow[]>;
   /**
@@ -227,6 +264,8 @@ export interface PersistenceMembers {
   insertOpCheckpointIfAbsent(op: string, fingerprint: string, completedKeys: readonly unknown[]): Promise<boolean>;
   /** Stores the sync run's fence trend row, or rewrites it keeping the `day` of its first write (the sync run's total counts once). */
   upsertFenceTrendRunRecord(op: string, fingerprint: string, record: unknown): Promise<void>;
+  /** Adds `n` to soak counter `kind` of day `day`'s `op` row, creating it (persistence/soak-counters.ts recordSoakEvent; engine-sql/soak-counters.ts). */
+  addSoakCounterEvent(op: string, day: string, kind: string, n: number): Promise<void>;
   /** The daily budget ledger (budget/daily-ledger.ts): releases expired held reservations and settles expired dispatched ones at their estimate (engine-sql/budget-ledger-writes.ts). */
   reclaimBudgetReservations(key: import('../engine-sql/budget-ledger-writes.ts').BudgetLedgerKey, nowIso: string): Promise<{ released: number; uncertain: number }>;
   /** Holds a reservation when the day stays within its cap; true when held. */
@@ -299,8 +338,16 @@ export interface PersistenceMembers {
   setRawDataValue(pageId: number, id: number, data: unknown): Promise<void>;
   /** Rewrites one text column of a timeline, fact, take or link row (a fact or take loses its embedding). */
   setRedactedRowText(pageId: number, store: import('../engine-sql/secret-spans-rows.ts').RedactedRowStore, id: number, column: string, text: string): Promise<void>;
+  /** The twin merge: drops the twin's colliding derived links and transitions and moves the rest onto the survivor, with the relationship keys before and after (engine-sql/twin-merge-moves.ts). Run it in the merge's transaction. */
+  moveTwinRelationships(ids: import('../engine-sql/twin-merge-moves.ts').TwinMergeIds): Promise<import('../engine-sql/twin-merge-moves.ts').TwinRelationshipMoves>;
+  /** The twin merge: moves the twin's timeline rows and events, raw data, user-added tags, files and free-text aliases to the survivor; the tags moved. */
+  moveTwinPageChildren(move: import('../engine-sql/twin-merge-moves.ts').TwinPageChildrenMove): Promise<string[]>;
+  /** The twin merge: rekeys the facts other pages assert about the twin's slug to the survivor's; the moved fact ids. */
+  moveTwinFacts(sourceId: string, twinSlug: string, survivorSlug: string): Promise<number[]>;
   /** Records `oldSlug -> newSlug` in the rename history and the slug aliases for a page renamed or merged into another (engine-sql/rename-alias-rows.ts; page-state/rename-alias.ts is the wrapper). Run it in the caller's transaction; the same slug records nothing. */
   recordRenameAlias(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
+  /** The moved-pages fold: moves every page version of `fromPageId` to `toPageId`; the moved version ids in id order. */
+  movePageVersions(fromPageId: number, toPageId: number): Promise<number[]>;
   // Write-claim statements (engine-sql/persistence-claims.ts): the text journal.ts, authority.ts and consumer.ts sent through executeRaw.
   /** A source's incarnation and archive flag, or null; `lock` reads it FOR SHARE (`'update'`: FOR UPDATE) until the transaction ends. */
   readSourceMembership(sourceId: string, opts?: { lock?: boolean | 'update' }): Promise<SourceMembership | null>;
@@ -396,6 +443,19 @@ export interface PersistenceMembers {
    * is open), in kind order, or only its Git effect when `kind` is `'git'`. A non-uuid request id refuses.
    */
   readRequestEffects(requestId: string, kind?: 'git'): Promise<RequestEffectState[]>;
+  /** Request row `id` of `sourceId` (`SELECT *`), or null (retryParkedEffects). A non-uuid id refuses. */
+  readSourceRequestById<R = Record<string, unknown>>(sourceId: string, id: string): Promise<R | null>;
+  /** At most two request rows of `sourceId` admitted under client request id `requestId`; two mean it is ambiguous. A non-uuid id refuses. */
+  listSourceRequestsByRequestId<R = Record<string, unknown>>(sourceId: string, requestId: string): Promise<R[]>;
+  /** The effects of request row `requestRowId` that a parked-effect retry tracks, by kind in byte order (`SELECT *`). */
+  listRetryTrackedEffects<R = Record<string, unknown>>(requestRowId: string, parkedOnly: boolean, failedCodes: readonly string[]): Promise<R[]>;
+  /** Effect `id` (`SELECT *`) locked FOR UPDATE until the transaction ends, or null. */
+  lockEffectRow<R = Record<string, unknown>>(id: string | number): Promise<R | null>;
+  /**
+   * The stale queued and failed embedding effects of committed writes on `sourceIds` (or on a removed or replaced source
+   * incarnation), in effect id order, leaving out a failed effect whose code is in `neverRetried`.
+   */
+  listEmbeddingCandidates(sourceIds: readonly string[], neverRetried: readonly string[]): Promise<EmbeddingCandidate[]>;
 
   // Owner scans (engine-sql/persistence-owner-scans.ts): the reads the write owner's housekeeping sent through executeRaw.
   /**
@@ -427,6 +487,8 @@ export interface PersistenceMembers {
   // `token` (a null token matches none), so a claim that moved changes nothing.
   /** Claims effect `id` under `token` (running, a 2-minute lease, one more attempt): the claimed row, or null when no effect has the id. */
   stampEffectClaim<R = Record<string, unknown>>(claim: EffectClaim): Promise<R | null>;
+  /** Claims effect `id` for its recovery: the claimed row, or null when it holds no recovery record (`claimAndRecoverEffect`). */
+  claimEffectRecovery<R = Record<string, unknown>>(claim: EffectClaim): Promise<R | null>;
   /**
    * Claims up to `limit` more ready single-file Git effects of one worktree for its owner host, each under a fresh
    * token, under `selectClaimableEffect`'s rules (#5530): the claimed rows. A non-uuid host or worktree id refuses.
@@ -453,6 +515,11 @@ export interface PersistenceMembers {
   refreshStore(): Promise<RefreshStore>;
   /** The statements of a grouped publication: the group's claims, its completion and the import path check (engine-sql/group-publish-store.ts). */
   groupPublishStore(): Promise<GroupPublishStore>;
+  /**
+   * The managed link-edit and links-fence projection statements (engine-sql/manual-links.ts). Called on a transaction
+   * engine, every store call runs in that transaction.
+   */
+  manualLinkStore(): Promise<ManualLinkStore>;
   /**
    * One named statement of the managed sync (engine-sql/managed-sync-store.ts): the rows `gbrain sync` of a managed source reads and
    * writes. PGLite and Postgres run its text on their own `executeRaw`; a Rust brain answers by name from its records. Called on a

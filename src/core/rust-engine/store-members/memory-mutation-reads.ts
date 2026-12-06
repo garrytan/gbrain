@@ -23,13 +23,46 @@
  *    compares (a caller context that changes it, or an identity or satisfied rule the text dropped as invalid).
  */
 import type { BrainEngine } from '../../engine.ts';
-import { storeCall } from './common.ts';
-import type { StoreMember } from './common.ts';
+import { storeVisibility } from './fact-visibility.ts';
+import { privateProvenanceFilterUnderPolicy } from '../../search/private-visibility.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storePrivacyPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+
+function requireInteger(member: string, value: number): void {
+  if (!Number.isSafeInteger(value)) refuseMember(member, 'a fact id that is not an integer');
+}
 
 export const readSourceWriteRow: Member<'readSourceWriteRow'> = (brain, sourceId) =>
   storeCall({ member: 'readSourceWriteRow' }, () => brain.readSourceWriteRow(sourceId));
 
 export const readSourceLocalPath: Member<'readSourceLocalPath'> = (brain, sourceId) =>
   storeCall({ member: 'readSourceLocalPath' }, () => brain.readSourceLocalPath(sourceId));
+
+export const readFactEntitySlug: Member<'readFactEntitySlug'> = (brain, id, sourceId) => {
+  requireInteger('readFactEntitySlug', id);
+  return storeCall({ member: 'readFactEntitySlug' }, () => brain.readFactEntitySlug(id, sourceId));
+};
+
+export const hasLiveFileBackedPage: Member<'hasLiveFileBackedPage'> = (brain, sourceId, slugs) =>
+  storeCall({ member: 'hasLiveFileBackedPage' }, () => brain.hasLiveFileBackedPage(sourceId, [...slugs]));
+
+export const factReadableUnder: Member<'factReadableUnder'> = (brain, spec) => {
+  const member = 'factReadableUnder';
+  requireInteger(member, spec.id);
+  // The world-only rule, widened by the caller's own member page or private-facts grant (`storeVisibility` refuses a widening it
+  // does not model); the brain owner's any-visibility check has no rule to widen.
+  const { widen } = spec.anyVisibility ? { widen: undefined } : storeVisibility(member, ['world']);
+  const excludePrivate = storePrivacyPolicy(member, spec.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
+  const e = spec.eligibility;
+  return storeCall({ member }, () => brain.factReadableUnder({
+    id: spec.id,
+    sourceId: spec.sourceId,
+    anyVisibility: spec.anyVisibility,
+    minTrust: e?.floor || null,
+    suppressFlagged: e?.suppressFlagged === true,
+    ...(widen ? { widen } : {}),
+    ...(excludePrivate ? { excludePrivate } : {}),
+  }));
+};

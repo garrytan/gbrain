@@ -8,14 +8,17 @@ import type { AccessMigrationRow, LiveAccessTokenRow, MemberKeyReadingRow, OpenP
 import type { AccessTokenGrantWrite, AccessTokenPrivateAxis, ActiveTokenGrantField, ActiveTokenTarget, DeletedOAuthClient, LegacyTokenGrantColumns, OauthClientGrantInsert, OauthClientProbe, OauthCodeInsert, OauthCodeRow, OauthTokenInsert, OauthTokenRow, OauthTokenRung, ScopeSourceLock, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
 import type * as BeliefLedgerSql from '../engine-sql/belief-ledger.ts';
 import type { DeltaSessionRow, SessionCursorRow, SessionStateWrite } from '../engine-sql/session-state.ts';
+import type { FactsFencePagesQuery, SweepDeferredPageRow, SweepDeferredPagesQuery, SweepPageRefRow, SweepStalePageRow, SweepStalePagesQuery } from '../engine-sql/sweep-reads.ts';
 import type { OauthClientGrantPersist, OauthGrantAuditRow } from '../engine-sql/client-grants.ts';
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
 import type { OauthGrantAuditInsert } from '../engine-sql/oauth-revocation.ts';
 import type { ListLoopsOpts as OpenLoopListOpts, LoopStatus as OpenLoopStatus, OpenLoopUpsert as OpenLoopUpsertInput } from '../loops/loops-store.ts';
 import type * as OpenLoopsSql from '../engine-sql/open-loops.ts';
+import type * as BeliefPurgeSql from '../engine-sql/belief-purge.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as ReadSharedSourcesSql from '../engine-sql/read-shared-sources.ts';
+import type * as VolunteerEventsSql from '../engine-sql/volunteer-events.ts';
 import type * as ChronicleLedgerSql from '../engine-sql/chronicle-ledger.ts';
 import type * as RetrievalFeedbackSql from '../engine-sql/retrieval-feedback.ts';
 
@@ -25,6 +28,8 @@ export interface LedgerMembers {
   readBeliefTombstones(sourceId: string, factFps: readonly string[], takeFps: readonly string[]): Promise<string[]>;
   /** Of `claims`, each one the ledger recorded under its pre-v353 Postgres fingerprint, with that fingerprint (belief/legacy-fingerprint.ts). A claim with none is absent; the Rust store never held one, so it answers none. */
   readLegacyClaimFingerprints(sourceId: string, claims: readonly string[]): Promise<BeliefLedgerSql.LegacyClaimFingerprintRow[]>;
+  /** The source's suppressions on any of `subjectKeys` or on a field whose text hashes to one of `fieldHashes`. No set order. */
+  readBeliefRedactions(sourceId: string, subjectKeys: readonly string[], fieldHashes: readonly string[]): Promise<BeliefLedgerSql.BeliefSuppression[]>;
   /** Inserts the event rows in `ord` order, skipping an event key already recorded; returns how many were inserted. */
   insertBeliefEvents(rows: readonly BeliefLedgerSql.BeliefEventInsertRow[]): Promise<number>;
   /** The post-commit mark of each publication with a committed event: one observation time, never below its newest event, never replaced. */
@@ -42,6 +47,10 @@ export interface LedgerMembers {
   bumpSourcePurgeEpoch(sourceId: string): Promise<number | null>;
   /** Whether the source has any belief event, of any incarnation. */
   hasBeliefEvents(sourceId: string): Promise<boolean>;
+  /** Records a purge suppression unless the same (source, subject, field, request, hash) is recorded. Write. */
+  registerPurgeRedaction(row: BeliefPurgeSql.PurgeRedactionInsert): Promise<void>;
+  /** Releases one field's suppressions on a subject to the hash of its current text; the purge request of each released row, no set order. Write. */
+  releasePurgeRedactionsForField(row: BeliefPurgeSql.PurgeRedactionRelease): Promise<string[]>;
   // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts). Each runs the statement belief/purge.ts or belief/preimages.ts ran through executeRaw.
   /** The stream slug of each derived row of the source, as `facts:<id>`, `takes:<id>` and `pages:<id>` refs. No set order. */
   listDerivedStreamSlugs(sourceId: string, factIds: readonly number[], takeIds: readonly number[], pageIds: readonly number[]): Promise<Array<{ ref: string; slug: string }>>;
@@ -170,6 +179,14 @@ export interface LedgerMembers {
   switchAccessMigration(id: string, receipts: Record<string, unknown>): Promise<void>;
   listAccessPolicySources(): Promise<string[]>;
   countPeopleFolderPages(): Promise<PeopleFolderCount[]>;
+  /** The maintenance sweep's facts-fence pages (engine-sql/sweep-reads.ts): newest `scanCap` recent pages, those holding a fence. */
+  listFactsFencePages(q: FactsFencePagesQuery): Promise<string[]>;
+  /** The sweep's links and timeline pages: recent pages whose links watermark is stale, less `exclude`, newest first. */
+  listSweepStalePages(q: SweepStalePagesQuery): Promise<SweepStalePageRow[]>;
+  /** Of the sweep's deferred segmented `slugs`, those still recent and stale. */
+  listSweepDeferredPages(q: SweepDeferredPagesQuery): Promise<SweepDeferredPageRow[]>;
+  /** The live pages of any source whose slug is in `slugs` (the links pass's refs), in no set order. */
+  listPageRefsForSlugs(slugs: readonly string[]): Promise<SweepPageRefRow[]>;
   /**
    * The open pages of `sources` less each excluded prefix (access/open-pages.ts): live pages the empty-identity
    * member-access floor admits, grouped by source, top-level folder, type and whether the privacy part admits them.
@@ -184,6 +201,12 @@ export interface LedgerMembers {
   readAccessCredentials(by: AccessCredentialLookup): Promise<AccessCredentialRow[]>;
   /** The live credentials bound to `memberId` with their grant rows, by byte order of kind, name and id (guests/owner-credentials.ts). */
   listOwnerCredentialRows(memberId: string): Promise<OwnerCredentialRow[]>;
+  /** Logs the volunteered pages whose page still exists, in one statement (context/volunteer-events.ts). */
+  insertVolunteerEvents(rows: readonly VolunteerEventsSql.VolunteerEventInsert[]): Promise<void>;
+  /** The volunteered and later-retrieved counts per match arm and channel over the last `days` days, by byte of arm then channel. */
+  readVolunteerUsage(sourceIds: readonly string[], days: number): Promise<VolunteerEventsSql.VolunteerUsageRow[]>;
+  /** The retention delete: removes the volunteered-page log rows older than `ttlDays` days; how many went (context/volunteer-events.ts purgeStaleVolunteerEvents). */
+  deleteVolunteerEventsOlderThan(ttlDays: number): Promise<number>;
   /** Records a chronicle decision for a page revision; false when the ledger guards keep the existing row (chronicle/ledger.ts). */
   upsertChronicleRow(w: ChronicleLedgerSql.ChronicleRowUpsert): Promise<boolean>;
   /** Takes one automatic chronicle judge slot when fewer than `limit` were taken in the last 24 hours; false otherwise. */
@@ -275,10 +298,14 @@ export interface LedgerMembers {
   touchAccessTokenLastUsed(id: string, unified: boolean): Promise<void>;
   /** Delete the OAuth tokens and codes that expired before `nowEpochSeconds`; the count of both (a store that keeps none deletes none). */
   deleteExpiredOauthCredentials(nowEpochSeconds: number): Promise<number>;
+  /** Set `expires_at = 0` on every OAuth token and code (the shared-skill restore quarantine): no archived grant is honored. */
+  expireAllOauthCredentials(): Promise<void>;
   /** OAuth access tokens expiring from `from` to `to` (epoch seconds, inclusive), or after `from` when `to` is null. */
   countOauthAccessTokens(from: number, to: number | null): Promise<number>;
   /** Convert an access token still on the legacy shape to its grant columns on first read; the converted row, or null when none converted. */
   convertLegacyAccessTokenGrant(id: string, columns: LegacyTokenGrantColumns): Promise<Record<string, unknown> | null>;
+  /** Insert one OAuth token (the INSERTs of `OAuthGrants.issue`); a repeated hash is 23505, a client with no row 23503. */
+  insertOauthToken(row: OauthTokenInsert): Promise<void>;
   /** Insert one authorization code (OAuthGrants.decide); a repeated hash is 23505, a client with no row 23503. */
   insertOauthCode(row: OauthCodeInsert): Promise<void>;
   /** The code of this hash and client taken FOR UPDATE, or null (the caller checks expiry). */

@@ -4,7 +4,7 @@
  * page trust) and what each member answers for it: rust/docs/store/cli-reads-import.md. readSyncDispatchRow builds the
  * sync routing row from readSourceState and hasCompanyBrainReceipt.
  */
-import type { GuestSourceLookupRow, SourceIncarnationRow, SourceRecordRow, StoredTimelineRow } from '../../engine.ts';
+import type { GuestSourceLookupRow, LinkPageMetadataRow, SourceIncarnationRow, SourceRecordRow, StoredTimelineRow } from '../../engine.ts';
 import type { SyncDispatchRow } from '../../engine-sql/sync-dispatch.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import { withDates } from '../store-codec.ts';
@@ -55,6 +55,17 @@ export const hasGuestSource: StoreMember<[], boolean> = (brain) =>
 
 export const readDatabaseClock: StoreMember<[], string> = (brain) =>
   storeCall({ member: 'readDatabaseClock' }, () => brain.readDatabaseClock());
+
+export const listLinkPageMetadata: StoreMember<[sourceId?: string], LinkPageMetadataRow[]> = (brain, sourceId) =>
+  storeCall({ member: 'listLinkPageMetadata', sourceId }, () => brain.listLinkPageMetadata(sourceId));
+
+export const listLinkPageMetadataForSlugs: StoreMember<[sourceId: string, slugs: readonly string[]], LinkPageMetadataRow[]> =
+  (brain, sourceId, slugs) => storeCall({ member: 'listLinkPageMetadataForSlugs', sourceId },
+    () => brain.readLinkPageMetadataForSlugs(sourceId, [...slugs]));
+
+export const listAttendedOriginSlugs: StoreMember<[sourceId: string, slugs?: readonly string[]], string[]> =
+  (brain, sourceId, slugs) => storeCall({ member: 'listAttendedOriginSlugs', sourceId },
+    () => brain.listAttendedOriginSlugs(sourceId, slugs ? [...slugs] : null));
 
 export const listStoredTimelineRows: StoreMember<[sourceId: string, slug: string], StoredTimelineRow[]> = (brain, sourceId, slug) =>
   storeCall({ member: 'listStoredTimelineRows', sourceId, slug }, () => brain.listStoredTimelineRows(sourceId, slug));

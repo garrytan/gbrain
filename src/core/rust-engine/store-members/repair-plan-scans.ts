@@ -6,8 +6,10 @@
  * (private-provenance.ts `storePageTextPolicy`, the caller's reader identity included); any other caller policy refuses.
  */
 import { untiledPageOf } from '../../engine-sql/repair-plan-scans.ts';
-import type { OriginPathPageRow, SourceHoldQuery, SourceHoldRecordRow, UntiledPage, UntiledPageQuery, UntiledPageRow } from '../../engine-sql/repair-plan-scans.ts';
+import type { DriftConflictBounds, DriftConflictDetails, DriftConflictGroups, DriftConflictQuery, OriginPathPageRow, SourceHoldQuery, SourceHoldRecordRow, UntiledPage, UntiledPageQuery, UntiledPageRow } from '../../engine-sql/repair-plan-scans.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { storePageTextPolicy } from './private-provenance.ts';
+import { remoteReadFloorSql } from '../../search/private-visibility.ts';
 
 export const listPagesByOriginPath: StoreMember<[sourceId: string], OriginPathPageRow[]> = async (brain, sourceId) =>
   await storeCall({ member: 'listPagesByOriginPath', sourceId }, () => brain.listPagesByOriginPath(sourceId)) as OriginPathPageRow[];
@@ -26,3 +28,23 @@ export const listUntiledSegmentedPages: StoreMember<[opts?: UntiledPageQuery], U
 export const listSourceHoldRecords: StoreMember<[op: string, opts?: SourceHoldQuery], SourceHoldRecordRow[]> = async (brain, op, opts = {}) =>
   await storeCall({ member: 'listSourceHoldRecords' }, () =>
     brain.listSourceHoldRecords(op, opts.sourceIds ? [...opts.sourceIds] : null, opts.runId ?? null)) as SourceHoldRecordRow[];
+
+export const readDriftConflictBounds: StoreMember<[sourceId: string], DriftConflictBounds | null> = async (brain, sourceId) =>
+  await storeCall({ member: 'readDriftConflictBounds', sourceId }, () => brain.readDriftConflictBounds(sourceId)) as DriftConflictBounds | null;
+
+export const listDriftConflictGroups: StoreMember<[sourceId: string, query: DriftConflictQuery], DriftConflictGroups> = async (brain, sourceId, query) => {
+  const excludePrivate = query.excludePrivate
+    ? storePageTextPolicy('listDriftConflictGroups', () => remoteReadFloorSql('p'), { callerReaders: true }) : null;
+  const groups = await storeCall({ member: 'listDriftConflictGroups', sourceId }, () => brain.listDriftConflictGroups(sourceId, {
+    incarnation: query.incarnation, floor: query.floor, through: query.through, slug_prefixes: query.slugPrefixes ? [...query.slugPrefixes] : null,
+    require_live_page: query.requireLivePage, exclude_private: excludePrivate, after: query.after, limit: query.limit, drift_message: query.driftMessage,
+  })) as DriftConflictGroups;
+  return { slugs: Number(groups.slugs), receipts: Number(groups.receipts), rows: groups.rows };
+};
+
+export const readDriftConflictDetails: StoreMember<[sourceId: string, slugs: readonly string[], opts: { paths: boolean }], DriftConflictDetails> =
+  async (brain, sourceId, slugs, opts) => {
+    if (!slugs.length) return { committed: [], recorded: [] };
+    return await storeCall({ member: 'readDriftConflictDetails', sourceId }, () =>
+      brain.readDriftConflictDetails(sourceId, [...slugs], opts.paths)) as DriftConflictDetails;
+  };

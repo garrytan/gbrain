@@ -54,3 +54,19 @@ export const countPageCascadeRows: Member<'countPageCascadeRows'> = (brain, page
 
 export const listPageVersionSourcePaths: Member<'listPageVersionSourcePaths'> = async (brain, pageId) =>
   ((await storeCall({ member: 'listPageVersionSourcePaths' }, () => brain.listPageVersionSourcePaths(pageId))) as string[]).sort(byText);
+
+export const listPagePurgeTombstones: Member<'listPagePurgeTombstones'> = (brain, sourceId, limit) =>
+  storeCall({ member: 'listPagePurgeTombstones', sourceId }, () => brain.listPagePurgeTombstones(sourceId, limit));
+
+export const listPagePurgeRows: Member<'listPagePurgeRows'> = (brain, sourceId, limit) =>
+  storeCall({ member: 'listPagePurgeRows', ...(sourceId === null ? {} : { sourceId }) }, () => brain.listPagePurgeRows(sourceId, limit));
+
+export const deletePagePurgeTombstones: Member<'deletePagePurgeTombstones'> = (brain, sourceId, slug, scope) =>
+  storeCall({ member: 'deletePagePurgeTombstones', sourceId }, () =>
+    brain.deletePagePurgeTombstones(sourceId, slug, scope !== undefined, scope?.requestId ?? null, scope?.contentHashes?.length ? [...scope.contentHashes] : null));
+
+export const deleteFactPurgesByRequests: Member<'deleteFactPurgesByRequests'> = (brain, sourceId, requestIds) =>
+  storeCall({ member: 'deleteFactPurgesByRequests', sourceId }, () => brain.deleteFactPurgesByRequests(sourceId, [...requestIds]));
+
+export const deleteTakePurgesByRequests: Member<'deleteTakePurgesByRequests'> = (brain, sourceId, requestIds) =>
+  storeCall({ member: 'deleteTakePurgesByRequests', sourceId }, () => brain.deleteTakePurgesByRequests(sourceId, [...requestIds]));

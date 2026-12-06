@@ -3,7 +3,12 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  // Group D (takes, salience and code-edge reads)
+  countOffGridTakeWeights: 'takes',
   planFactPurgeTakes: 'takes',
+  listTakeRowsForPage: 'takes',
+  listHeldFenceTakeRows: 'takes',
+  readTakeRowTrust: 'takes',
   readLivePageIdBySlug: 'pages',
   readPageTierRef: 'pages',
   readPageTierRows: 'pages',
@@ -19,21 +24,42 @@ export const LEDGER_MEMBERS = {
   clearChangedTakeResolutions: 'takes',
   writeFenceTakeResolutions: 'takes',
   hasFenceAbsentHold: 'takes',
+  upsertExtractRollupDay: 'pages',
   deletePurgedSlugStoreRows: 'pages',
   listPageSecretOccurrences: 'pages',
   deletePurgedSlugHolds: 'pages',
   // the held-concept rebuild's reads and link carry (engine-sql/concept-rebuild.ts)
   readHeldConcept: 'pages',
+  isConceptStillHeld: 'pages',
+  lockHeldConcept: 'pages',
+  lockLiveConceptMembers: 'pages',
+  listLiveConceptMemberRevisions: 'pages',
+  listConceptIncomingLinks: 'pages',
+  carryConceptIncomingLinks: 'pages',
+  readTombstoneWindow: 'pages',
+  readConceptStatedKinds: 'pages',
+  readRebuildAccess: 'pages',
   readHeldConceptRows: 'pages',
   // the engine graduation inventory's catalog reads (engine-sql/graduation-catalog.ts)
   listCatalogRelations: 'schema',
+  readCatalogSchemaVersion: 'schema',
+  listCatalogForeignKeys: 'raw_sql',
+  // the engine graduation drain's blocker reads (engine-sql/graduation-drain.ts; graduation_blockers.rs)
+  listGraduationPendingRequests: 'persistence_journal',
+  listGraduationTopologyRecoveries: 'persistence_journal',
+  listGraduationEffectRecoveries: 'persistence_journal',
+  listForeignHostBindings: 'persistence_journal',
+  hasOAuthBoundSourceColumn: 'access_control',
+  listDanglingOAuthClients: 'access_control',
   listTopResolvedTakesForHolder: 'takes',
   listAbandonedTakes: 'takes',
+  countZeroWeightWithTakes: 'salience',
   hasCodeEdgesSymbol: 'code_edges',
   // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).
   getLatestCalibrationProfile: 'eval_capture',
   isCalibrationProfileUnchanged: 'eval_capture',
   insertCalibrationProfile: 'eval_capture',
+  readVoiceGateHealth: 'eval_capture',
   purgeCalibrationProfilesByWave: 'eval_capture',
   // Decide proposals, review queue and sweep retries (group C; rust/docs/store/decide-proposals.md). All use the eval_capture
   // capability, whose key tag holds the records. getDecideProposal and getDecideReviewProposal ignore `lock`: the Rust store
@@ -98,6 +124,7 @@ export const LEDGER_MEMBERS = {
   // the cycle's changed-page window (engine-sql/cycle-reads.ts)
   readCycleListingInstant: 'pages',
   listSourceChangedPagesAfter: 'pages',
+  readBeliefRedactions: 'belief_ledger',
   insertBeliefEvents: 'belief_ledger',
   markBeliefCommits: 'belief_ledger',
   readOpenBeliefLifetimes: 'belief_ledger',
@@ -106,6 +133,7 @@ export const LEDGER_MEMBERS = {
   readBeliefFactsById: 'belief_ledger',
   bumpSourcePurgeEpoch: 'facts',
   hasBeliefEvents: 'belief_ledger',
+  registerPurgeRedaction: 'belief_ledger',
   // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts; store-members/belief-purge-ledger.ts).
   listDerivedStreamSlugs: 'belief_ledger',
   listMissingPreimages: 'belief_ledger',
@@ -121,6 +149,7 @@ export const LEDGER_MEMBERS = {
   listLifetimeClaimEvents: 'belief_ledger',
   listPurgeCarrierVersions: 'belief_ledger',
   listKnownBeliefSubjectKeys: 'belief_ledger',
+  releasePurgeRedactionsForField: 'belief_ledger',
   listVersionTrustTiers: 'page_versions',
   listVersionReasonWriters: 'page_versions',
   listPageRefsByIds: 'pages',
@@ -135,6 +164,9 @@ export const LEDGER_MEMBERS = {
   pageAwaitsRederive: 'pages',
   readSourceWriteRow: 'sources',
   readSourceLocalPath: 'sources',
+  readFactEntitySlug: 'facts',
+  hasLiveFileBackedPage: 'pages',
+  factReadableUnder: 'facts',
   readWithdrawalDiscovery: 'facts',
   hasWithdrawnFenceClaim: 'facts',
   // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).

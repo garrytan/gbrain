@@ -22,12 +22,37 @@ export const listDerivedOriginParks: Member<'listDerivedOriginParks'> = async (b
   ((await storeCall({ member: 'listDerivedOriginParks' }, () => brain.listDerivedOriginParks(op))) as Array<{ park: unknown }>)
     .map(row => row.park) as Awaited<ReturnType<BrainEngine['listDerivedOriginParks']>>;
 export const listPurgeParks: Member<'listPurgeParks'> = async () => [];
+/** The soak counter record of each named day (`completed_keys->0` of each found row; a day with none is absent), from the checkpoint records `addSoakCounterEvent` writes. */
+export const readSoakCounterRows: Member<'readSoakCounterRows'> = async (brain, op, days) =>
+  await storeCall({ member: 'readSoakCounterRows' }, () => brain.readOpCheckpointRecords(op, [...days])) as Array<Record<string, unknown>>;
+export const listUnfinishedManagedSyncCursors: Member<'listUnfinishedManagedSyncCursors'> = async () => [];
+export const listManagedSyncPassStops: Member<'listManagedSyncPassStops'> = async () => [];
+export const listManagedSyncBacklogHeaders: Member<'listManagedSyncBacklogHeaders'> = async () => [];
+export const readManagedSyncPassRow: Member<'readManagedSyncPassRow'> = async () => null;
+export const listLiveManagedSyncPassRows: Member<'listLiveManagedSyncPassRows'> = async () => [];
+export const listCheckpointBlockedSources: Member<'listCheckpointBlockedSources'> = async () => [];
+export const listOpenIdentityDowngrades: Member<'listOpenIdentityDowngrades'> = async () => [];
+export const listHeldManagedAtomRows: Member<'listHeldManagedAtomRows'> = async () => [];
 export const listCredentialResealHoldRows: Member<'listCredentialResealHoldRows'> = async () => [];
 
 /** The candidate parts the census wrote (`upsertFenceCandidatePart`), of live source incarnations, by fingerprint. */
 export const listFenceCandidateRecords: Member<'listFenceCandidateRecords'> = (brain, op, sourceIds) =>
   storeCall({ member: 'listFenceCandidateRecords' }, () => brain.listFenceCandidateRecords({ op, sourceIds: sourceIds ? [...sourceIds] : null }));
 
+export const readDoctorLastKnown: Member<'readDoctorLastKnown'> = (brain, op) =>
+  storeCall({ member: 'readDoctorLastKnown' }, () => brain.readDoctorLastKnown(op));
+
+export const writeDoctorLastKnown: Member<'writeDoctorLastKnown'> = async (brain, op, rows) => {
+  if (!rows.length) return;
+  await storeCall({ member: 'writeDoctorLastKnown' }, () => brain.writeDoctorLastKnown({ op, rows }));
+};
+
 /** The store keeps the config value; the dating row is an `op_checkpoints` row only `writeSyncAdmission` writes (through `executeRaw`), so none exists. */
 export const readSyncAdmissionSettingRow: Member<'readSyncAdmissionSettingRow'> = async (brain, key) =>
   ({ stored: (await storeCall({ member: 'getConfig' }, () => brain.getConfig(key))) ?? null, row_value: null, set_at: null });
+
+export const readLatestConnectorReceipt: Member<'readLatestConnectorReceipt'> = async (brain) =>
+  (await storeCall({ member: 'readLatestConnectorReceipt' }, () => brain.readLatestConnectorReceipt())) ?? null;
+
+export const listFactsAbsorbFailureGroups: Member<'listFactsAbsorbFailureGroups'> = (brain) =>
+  storeCall({ member: 'listFactsAbsorbFailureGroups' }, () => brain.listFactsAbsorbFailureGroups());

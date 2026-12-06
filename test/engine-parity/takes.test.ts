@@ -842,6 +842,43 @@ describe('engine parity: takes reads (group D)', () => {
   const NOTE = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `Page ${slug}.`, timeline: '' });
 
   parityTest(
+    'listTakeRowsForPage returns the page takes by row number, active or not, and nothing for another page or an unknown id',
+    { methods: ['putPage', 'addTakesBatch', 'listTakeRowsForPage'] },
+    async (engine) => {
+      const a = await page(engine, 'notes/rows-a');
+      const b = await page(engine, 'notes/rows-b');
+      await engine.addTakesBatch([
+        take(a.id, 3, 'third'),
+        take(a.id, 1, 'first', { active: false }),
+        take(a.id, 2, 'second'),
+        take(b.id, 1, 'elsewhere'),
+      ]);
+      const rows = await engine.listTakeRowsForPage(a.id);
+      const other = await engine.listTakeRowsForPage(b.id);
+      const unknown = await engine.listTakeRowsForPage(999_999);
+      expect(rows.map((r) => [r.row_num, r.claim])).toEqual([[1, 'first'], [2, 'second'], [3, 'third']]);
+      expect(other).toEqual([{ row_num: 1, claim: 'elsewhere' }]);
+      expect(unknown).toEqual([]);
+      return { rows, other, unknown };
+    },
+  );
+
+  parityTest(
+    'listHeldFenceTakeRows returns nothing for a page whose take fence generation is not held, takes or not',
+    { methods: ['putPage', 'addTakesBatch', 'listHeldFenceTakeRows'] },
+    async (engine) => {
+      const a = await page(engine, 'notes/held-a');
+      await engine.addTakesBatch([take(a.id, 1, 'first'), take(a.id, 2, 'second', { active: false })]);
+      const spec = { sourceId: 'default', kind: 'take_fence', ownerKey: 'page:notes/held-a' };
+      const withTakes = await engine.listHeldFenceTakeRows({ ...spec, pageId: a.id });
+      const unknown = await engine.listHeldFenceTakeRows({ ...spec, pageId: 999_999 });
+      expect(withTakes).toEqual([]);
+      expect(unknown).toEqual([]);
+      return { withTakes, unknown };
+    },
+  );
+
+  parityTest(
     'planFactPurgeTakes plans the takes a purged fact consolidated into and the takes echoing its claim, within one source',
     { methods: ['putPage', 'addTakesBatch', 'insertFact', 'loadPurgeTarget', 'consolidateFact', 'planFactPurgeTakes'] },
     async (engine, backend) => {
