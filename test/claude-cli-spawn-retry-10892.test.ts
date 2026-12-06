@@ -439,6 +439,29 @@ describe('claude-cli spawn retry — deterministic unit cases (#10892)', () => {
     expect(killed).toEqual(['SIGTERM']);
   });
 
+  test('exhausted code-less ENOEXEC error reports ENOEXEC rather than ENOENT', async () => {
+    claudeCliSpawnRetry.delaysMs = [1];
+    let attempts = 0;
+    claudeCliSpawnRetry.spawn = (() => {
+      attempts++;
+      return fakeAsyncErrorChild(errnoError("ENOEXEC: unknown error, posix_spawn 'claude'"));
+    }) as typeof realSpawn;
+
+    let caught: unknown;
+    try {
+      await generate();
+    } catch (err) {
+      caught = err;
+    }
+    expect(attempts).toBe(2);
+    expect(caught).toBeInstanceOf(ClaudeCliSpawnError);
+    const spawnErr = caught as ClaudeCliSpawnError;
+    expect(spawnErr.code).toBeUndefined();
+    expect(spawnErr.retryable).toBe(true);
+    expect(spawnErr.message).toContain('ENOEXEC');
+    expect(spawnErr.message).not.toContain('ENOENT');
+  });
+
   test('ERR_INVALID_ARG_VALUE with prompt text in raw message never leaks prompt and does not retry', async () => {
     claudeCliSpawnRetry.delaysMs = [1, 1];
     let attempts = 0;
@@ -671,6 +694,43 @@ describe.skipIf(process.platform === 'win32')('claude-cli spawn retry — real P
       }
     } finally {
       rmSync(isoBin, { force: true });
+    }
+  });
+
+  test('inconclusive --version probe (unparseable exit 0) during retry never overwrites a cached >=2.1.314 capability', async () => {
+    const keepBin = join(dir, 'claude-keep-isolation');
+    try {
+      // 1. Warm the cache with 2.1.334 -> --setting-sources is passed.
+      installStubClaude(0, '2.1.334 (Claude Code)', keepBin);
+      await generate(undefined, { GBRAIN_CLAUDE_CLI_BIN: keepBin, GBRAIN_CLAUDE_CLI_USER_SETTINGS: undefined });
+      expect(readFileSync(argvPath, 'utf8')).toContain('--setting-sources');
+
+      // 2. Simulate spawn ENOENT followed by a retry where --version prints garbled output
+      // (exit 0, version === null) mid-update, then verify both the retried call AND a later
+      // call keep --setting-sources instead of permanently caching takes=false.
+      rmSync(keepBin, { force: true });
+      claudeCliSpawnRetry.delaysMs = [10, 10];
+      let attempts = 0;
+      claudeCliSpawnRetry.spawn = ((command: string, args: readonly string[], options: Parameters<typeof realSpawn>[2]) => {
+        attempts++;
+        const child = realSpawn(command, args, options);
+        if (attempts === 1) {
+          child.once('error', () => installStubClaude(0, 'partial-update-garbage', keepBin));
+        }
+        return child;
+      }) as typeof realSpawn;
+
+      const retried = await generate(undefined, { GBRAIN_CLAUDE_CLI_BIN: keepBin, GBRAIN_CLAUDE_CLI_USER_SETTINGS: undefined });
+      expect(retried.content).toEqual([{ type: 'text', text: 'ok' }]);
+      expect(attempts).toBe(2);
+      expect(readFileSync(argvPath, 'utf8')).toContain('--setting-sources');
+
+      // 3. Subsequent call after cache survived must still pass --setting-sources.
+      claudeCliSpawnRetry.spawn = undefined;
+      await generate(undefined, { GBRAIN_CLAUDE_CLI_BIN: keepBin, GBRAIN_CLAUDE_CLI_USER_SETTINGS: undefined });
+      expect(readFileSync(argvPath, 'utf8')).toContain('--setting-sources');
+    } finally {
+      rmSync(keepBin, { force: true });
     }
   });
 });

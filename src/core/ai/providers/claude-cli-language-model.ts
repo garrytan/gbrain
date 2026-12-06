@@ -145,14 +145,14 @@ export class ClaudeCliProcessError extends Error {
   }
 }
 
-const RETRYABLE_RAW_SPAWN_MESSAGE_RE = /^(?:Executable not found in \$PATH:|ENOENT\b|ENOEXEC\b)/;
+const RETRYABLE_RAW_ENOEXEC_RE = /^ENOEXEC\b/;
+const RETRYABLE_RAW_ENOENT_RE = /^(?:Executable not found in \$PATH:|ENOENT\b)/;
 const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const SAFE_SYSCALL_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
 
 function safeSpawnFailureDetail(
   code: string | undefined,
   syscall: string | undefined,
-  retryable: boolean,
 ): string {
   const where = syscall ? ` (${syscall})` : '';
   if (code === 'ENOENT') return `ENOENT${where}: claude binary not found`;
@@ -160,7 +160,6 @@ function safeSpawnFailureDetail(
   if (code === 'EACCES') return `EACCES${where}: permission denied executing claude binary`;
   if (code === 'ERR_INVALID_ARG_VALUE') return `ERR_INVALID_ARG_VALUE${where}: invalid spawn argument`;
   if (code) return `${code}${where}`;
-  if (retryable) return 'ENOENT: claude binary not found in PATH';
   return 'subprocess could not be started';
 }
 
@@ -176,14 +175,17 @@ export class ClaudeCliSpawnError extends Error {
     const errno = typeof raw?.errno === 'number' ? raw.errno : undefined;
     const syscall = typeof raw?.syscall === 'string' && SAFE_SYSCALL_RE.test(raw.syscall) ? raw.syscall : undefined;
     const rawMessage = cause instanceof Error ? cause.message : String(cause);
+    const inferredCode = code === undefined
+      ? (RETRYABLE_RAW_ENOEXEC_RE.test(rawMessage) ? 'ENOEXEC' : RETRYABLE_RAW_ENOENT_RE.test(rawMessage) ? 'ENOENT' : undefined)
+      : undefined;
     const retryable = code !== undefined
       ? code === 'ENOENT' || code === 'ENOEXEC'
-      : RETRYABLE_RAW_SPAWN_MESSAGE_RE.test(rawMessage);
+      : inferredCode !== undefined;
     // Construct the public message strictly from safe scalar fields and never
     // attach the raw Error as cause: Bun/Node include spawnargs (containing
     // --system-prompt) on ErrnoExceptions and quote argument text in
     // ERR_INVALID_ARG_VALUE messages (e.g. NUL bytes).
-    super(`claude-cli spawn failed: ${safeSpawnFailureDetail(code, syscall, retryable)}`);
+    super(`claude-cli spawn failed: ${safeSpawnFailureDetail(code ?? inferredCode, syscall)}`);
     this.name = 'ClaudeCliSpawnError';
     this.code = code;
     this.errno = errno;
@@ -472,7 +474,7 @@ function takesNoSettingSources(env: NodeJS.ProcessEnv, forceProbe = false): bool
   const found = version?.split('.').map(Number);
   const min = SETTING_SOURCES_MIN_VERSION.split('.').map(Number);
   const takes = !!found && (found[0]! - min[0]! || found[1]! - min[1]! || found[2]! - min[2]!) >= 0;
-  if (settled) {
+  if (settled && (!known || version !== null)) {
     settingSourcesByBin.set(bin, { takes, timedOut });
     return takes;
   }
