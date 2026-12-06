@@ -27,7 +27,7 @@ FU_OUT=$PWD/../fu-out FU_TARGET=/var/tmp/trunk-target \
 Results go to `$FU_OUT/<cut>/`:
 
 - `summary.txt` gives the suite totals and the number of failing files.
-- `failing.tsv` lists each failing file and its count of failing tests.
+- `failing.tsv` lists each failing file and its count of failing tests. A file that fails to load (bun prints `# Unhandled error between tests` and no `(fail)` line) counts as one failing test. The parse check accepts a count between the shards' fail total and fail plus errors, because bun counts a load error under `errors` and on some files also as a fail.
 - `verdicts.tsv` has one row per failing file: `cut=`, `gcopy=`, `G=` and `master=`. Each value is `rc/pass/fail`, `absent`, or `-`.
 - `shards/<i>.log` holds the raw shard output.
 
@@ -56,6 +56,7 @@ Each setting is an environment variable with a default.
 | `FU_NODE_MODULES` | unset | link this node_modules instead of running `bun install` in each tree |
 | `FU_TMP` | `/tmp` | TMPDIR for every test process (anything else fails trap 3's check) |
 | `FU_GIT_DIR` | unset | a directory with a newer git, put first on PATH |
+| `FU_SOLO_P` | `FU_P` | failing files rerun alone at once (each slot runs its files one at a time) |
 | `FU_SHARD_LIST` | all | for example `"1 2"`: a smoke run of those shards only |
 
 ## What run.sh does
@@ -65,9 +66,9 @@ Each setting is an environment variable with a default.
    - On 5.1a-5.1c, addb2fe8c0 is applied: the `seeded: true` line at src/shadow/child.ts:246 and the seeding hunks of test/rust-engine-private-reads.test.ts. Without them that file is 51/20; with them it is 71/0.
    - 4fb868192f is checked, not applied. On plan p15 the cut already carries its change in the cut's own form, because the typed member tables land with their members. Four markers prove it is there. A literal apply would conflict.
 3. **Install packages** with `bun install --frozen-lockfile`.
-4. **Build the napi addon from this cut's own rust/ tree.** The build is cached by a hash of the Rust sources, so cuts with the same Rust share one build. The addon goes to `rust/target/addon/`.
+4. **Build the napi addon from this cut's own rust/ tree.** The build is cached by a hash of the Rust sources, so cuts with the same Rust share one build. The cache is checked inside that hash's lock, so two cuts that run at once build it once. The addon goes to `rust/target/addon/`.
 5. **Run all 64 shards** under a clean environment: no DATABASE_URL, and no addon, arm or signing overrides.
-6. **Rerun each failing file alone** on the four trees listed at the top.
+6. **Rerun each failing file alone** on the four trees listed at the top, `FU_SOLO_P` files at once. The gcopy run puts the merged head's test file into the slot's own copy of the cut tree (`$FU_OUT/w-<cut>-gc<k>`, made fresh each run and removed after), never into the cut tree itself. A killed run cannot leave G's copy in the cut.
 
 ## Machine traps
 
