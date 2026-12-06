@@ -123,3 +123,23 @@ shadow-rechunk-chunk-ids	2
 engine-swap-store-fence-owner	2
 rust-engine-snapshot-overlay	2
 rust-engine-spend-rollback	2
+# Multi-user trunk lanes: no macOS run exists for them (the trunk holds macOS CI), so each carries the default weight
+# (30 s) that scripts/rust-engine-pool-split.ts already gave it. Replace with measured times after a macOS run.
+managed-mu-locks	30
+managed-mu-managed-claims-on-rust	30
+managed-mu-managed-recovery-on-rust	30
+managed-mu-managed-refresh-on-rust	30
+managed-mu-managed-sync-on-rust	30
+managed-mu-managed-sync-pass-on-rust	30
+managed-mu-managed-sync-run-on-rust	30
+managed-mu-sync-stamp	30
+parity-group-51	30
+parity-group-52	30
+parity-group-53	30
+parity-group-54	30
+parity-group-55	30
+owner-client-http-gate	30
+served-http-owner-gate	30
+mcp-http-transport	30
+principal-session	30
+principal-session-writes	30
