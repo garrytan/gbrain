@@ -246,6 +246,35 @@ export function OAUTH_TOKEN_HOST_STOP(): NonNullable<ParityCaseOpts['rustMultius
 }
 
 /**
+ * The network server's refusal of the twin read a remote get_page makes for a key that reads two or more sources
+ * (ops/get-page-twin.ts `readPageTwinCandidates`, kept in OWNER_IPC_REMOTE_DENY until a server guard narrows it to what the
+ * caller may read): the served client refuses it before anything is sent, so even the brain owner's own key stops there.
+ * Armed on the served arm only, while the store is multi-user.
+ */
+export const TWIN_READ_SERVED_CODE = 'engine_capability_missing';
+export const TWIN_READ_SERVED_MESSAGE = "readPageTwinCandidates cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.";
+
+/** The pin for a served get_page that stops on the twin-read refusal (armed on the served arm only); a read, so nothing to check for no effect. */
+export function TWIN_READ_SERVED_STOP(): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
+  return { code: TWIN_READ_SERVED_CODE, message: TWIN_READ_SERVED_MESSAGE, owner: 'served twin reads: a server guard for readPageTwinCandidates', due: '2026-12-31', served: true };
+}
+
+/**
+ * Call where a scenario sees a served get_page reply. While the store runs multi-user on the served arm and the reply carries
+ * exactly the twin-read refusal (code and message), throw `MultiuserStopError`; `mustNotContain` as in `stopOnMemberKeyRefusal`.
+ * Anything else, and any other arm, returns and changes nothing.
+ */
+export function stopOnTwinReadRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser(),
+  served = rustServedRequested()): void {
+  if (mode === 'off' || !served) return;
+  const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
+  if (!text.includes(TWIN_READ_SERVED_CODE) || !text.includes(TWIN_READ_SERVED_MESSAGE)) return;
+  const leaked = mustNotContain.filter((needle) => text.includes(needle));
+  if (leaked.length > 0) throw new Error(`the twin read was refused, yet the reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
+  throw new MultiuserStopError(TWIN_READ_SERVED_CODE, `${TWIN_READ_SERVED_CODE}: ${TWIN_READ_SERVED_MESSAGE}`);
+}
+
+/**
  * The `detail` fields a refusal reply's text carries, each read as a JSON string field named `detail` (an envelope, a JSON-RPC
  * `data`, or an object `error`, so a reply with trailing text still reads). The gate is named by this field only, never by the
  * reply's whole text: another field that quotes another gate's detail is an escaped string inside that field and does not match.
