@@ -45,7 +45,8 @@ import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { confinedRepairTarget, prepareRepairPublication, repairScreenConfig, submitManagedFileRepair } from '../persistence/file-repair.ts';
 import { clearGitHold, readGitHold, type GitHoldRecord } from '../persistence/sync-holds.ts';
-import { submitPageMutation } from '../persistence/page-mutations.ts';
+import { submitPageMutation, requestPrincipalForContext } from '../persistence/page-mutations.ts';
+import { getWriteRequest } from '../persistence/journal.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { repairRequestId } from '../repair/core.ts';
 import { clearCandidateParts } from './census-store.ts';
@@ -225,6 +226,19 @@ export type WriteOutcome =
 /** The receipt fields the writer completes (hashes) from what the caller decided (tier, classes, model, spend). */
 export type ReceiptParts = Omit<FenceRepairReceipt, 'before_sha256' | 'after_sha256'>;
 
+/**
+ * The revision a fence repair's request id binds. A committed id is replayed, so the page revision the write expects is part
+ * of it: a later repair of the same bytes on a newer revision is a new call, not a conflicting reuse of the committed id.
+ */
+export const fenceRequestRevision = (receipt: Pick<FenceRepairReceipt, 'before_sha256' | 'after_sha256'>, target: Pick<FenceTarget, 'snapshot'>): string =>
+  `${receipt.before_sha256}:${receipt.after_sha256}:${target.snapshot?.revision ?? ''}`;
+
+/** True when this exact repair (same revision and hashes) already committed under its request id: the work is done, not a new write. */
+async function repairAlreadyCommitted(local: OperationContext, requestId: string): Promise<boolean> {
+  const principal = await requestPrincipalForContext(local);
+  return (await getWriteRequest(local.engine, principal, requestId))?.state === 'committed';
+}
+
 /** Writes one repaired candidate through its mode's path. Trusted local callers only (the caller checks `ctx.remote === false`). */
 export async function writeFenceRepair(ctx: OperationContext, src: FenceSource, target: FenceTarget, after: FencePage, parts: ReceiptParts, opts: { embed: boolean }): Promise<WriteOutcome> {
   const engine = ctx.engine;
@@ -248,7 +262,7 @@ export async function writeFenceRepair(ctx: OperationContext, src: FenceSource, 
       message: `Importing the repaired ${target.path} would keep page data the file does not carry (tags added outside the file, a withdrawal or sanitized text), so nothing was written. Edit the fence in the file by hand.` };
     try {
       const outcome = await submitManagedFileRepair(local, { sourceId: src.id,
-        requestId: await repairRequestId(local, 'fences', { source_id: src.id, slug: target.slug }, `${receipt.before_sha256}:${receipt.after_sha256}`),
+        requestId: await repairRequestId(local, 'fences', { source_id: src.id, slug: target.slug }, fenceRequestRevision(receipt, target)),
         slug: target.slug, path: target.path!, sourcePath: target.sourcePath!, content: fileContent!, beforeHash: target.before, resultDigest: publication.digest,
         ...(target.snapshot && !target.snapshot.page.deleted_at ? { expected_revision: target.snapshot.revision } : {}), noEmbed: !opts.embed, fenceRepair: receipt });
       await clearCensus();
@@ -292,9 +306,12 @@ export async function writeFenceRepair(ctx: OperationContext, src: FenceSource, 
   if (content === null) return { ok: false, reason: 'changed_since_read', message: `${target.slug} is gone.` };
   const receipt: FenceRepairReceipt = { ...parts, before_sha256: target.before, after_sha256: fileContent !== null ? sha256(Buffer.from(fileContent, 'utf8')) : pageSha(after) };
   try {
-    const outcome = await submitPageMutation(local, { operation: 'put_page', params: { slug: target.slug, source_id: src.id, content,
+    const requestId = await repairRequestId(local, 'fences', { source_id: src.id, slug: target.slug }, fenceRequestRevision(receipt, target));
+    const alreadyApplied = await repairAlreadyCommitted(local, requestId);
+    const outcome = alreadyApplied ? { status: 'already_applied' } : await submitPageMutation(local, { operation: 'put_page', params: { slug: target.slug, source_id: src.id, content,
       ...(snapshot && !snapshot.page.deleted_at ? { expected_revision: snapshot.revision } : {}),
-      request_id: await repairRequestId(local, 'fences', { source_id: src.id, slug: target.slug }, `${receipt.before_sha256}:${receipt.after_sha256}`), fence_repair: receipt } });
+      request_id: requestId, fence_repair: receipt } });
+    // Replay also clears the hold: the write may have committed while an earlier run's cleanup failed.
     if (target.mode === 'mirror' && target.hold) await clearGitHold(engine, { sourceId: src.id, incarnation: src.incarnation, path: target.hold.path, observedAt: new Date().toISOString() });
     await clearCensus();
     return { ok: true, after_sha256: receipt.after_sha256, detail: { mode: target.mode, slug: target.slug, ...(target.path ? { path: target.path } : {}), status: outcome.status,
