@@ -3,7 +3,10 @@
  * submits the stub as a put_page instead, which runs every check below itself.
  *
  *  - Readers: a remote member's stub takes the readers put_page gives a page it creates (defaultSourceWriterReaders) and
- *    passes put_page's readers and labelled-only checks (remoteLabelsChecked), so its writer can read it back.
+ *    passes put_page's readers and labelled-only checks (remoteLabelsChecked), so its writer can read it back. A stdio
+ *    caller passes the same checks under the member its serve binds.
+ *  - Read back or nothing: a saved row the write transaction cannot read back throws there, so nothing is stored.
+ *  - Kept history: the direct-write fallback saves a soft-deleted page's last text as a version before it takes the slug.
  *  - Create only: the write names the base it expects (no page, or the soft-deleted page's revision) at the storage write
  *    itself, so a page that appeared after the call looked is never replaced, even one the caller's own reads cannot see.
  *  - A truthful result: an import that refused the stub stops here with its refusal; it never reports a stub it did not write.
@@ -69,7 +72,9 @@ export async function stubPlanSource(engine: BrainEngine, ctx: OperationContext 
   return (await engine.readSourceIncarnationArchived(sourceId))?.incarnation ?? null;
 }
 
-const checksWriter = (ctx: OperationContext | undefined): ctx is OperationContext => !!ctx && ctx.remote !== false && !!ctx.auth?.principal;
+/** A remote caller with a credential, or a stdio caller (its member is the one its serve binds, as put_page reads it). */
+const checksWriter = (ctx: OperationContext | undefined): ctx is OperationContext =>
+  !!ctx && ctx.remote !== false && (!!ctx.auth?.principal || (!ctx.auth && ctx.transport === 'stdio'));
 
 /** The operator's junk refusal as the content_rejected code put_page answers it with, never an internal error. */
 function junkRefusal(error: ContentSanityBlockError): OperationError {
@@ -98,22 +103,27 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
   try { writer = await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter, tombstone, w.plannedIncarnation); }
   // A page the caller cannot see appeared since the call looked (put_page's own refusal): it reads as missing.
   catch (error) { throw codeOf(error) === 'page_not_found' ? new EntityCreateRaced(error) : error; }
-  // A refusal at the write stays terminal: it never reaches the direct-write fallback.
+  // A refusal at the write, or a saved row the write cannot read back, stays terminal: it never reaches the direct-write
+  // fallback, and the transaction it was thrown in stores nothing.
   let refusedAtWrite: unknown = null;
   const recheck = writer ? async (tx: BrainEngine) => {
     try { await authorityStillHolds(tx, writer!, slug); } catch (error) { refusedAtWrite = error; throw error; }
   } : undefined;
   let written: WrittenStub | null = null;
-  // In the write transaction, after the page row is saved: the row this call saved is the one at the slug.
-  const lowerSaved = async (tx: BrainEngine, id: number) => {
-    await lowerToDerivedTier(tx, 'pages', [id], derivation.trust);
-    await recordTaintEdges(tx, { table: 'pages', id, sourceId }, derivation.inputs);
-    written = await writtenAt(tx, sourceId, slug, id);
+  // In the write transaction, after the page row is saved: the row this call saved is the one at the slug. A row it
+  // cannot read back there throws in that transaction, so nothing is stored rather than a stub reported as failed.
+  const lowerSaved = async (tx: BrainEngine, id: number | null) => {
+    if (id !== null) {
+      await lowerToDerivedTier(tx, 'pages', [id], derivation.trust);
+      await recordTaintEdges(tx, { table: 'pages', id, sourceId }, derivation.inputs);
+      written = await writtenAt(tx, sourceId, slug, id);
+    }
+    if (!written) { refusedAtWrite = unreadable(slug); throw refusedAtWrite; }
   };
   const beforeCommit = async (tx: BrainEngine) => {
     await recheck?.(tx);
     const saved = await tx.readPageSnapshot(slug, { sourceId });
-    if (saved) await lowerSaved(tx, Number(saved.page.id));
+    await lowerSaved(tx, saved ? Number(saved.page.id) : null);
   };
   if (base && !tombstone) throw new EntityCreateRaced(null);
   const expectedRevision = base ? base.revision : null;
@@ -146,6 +156,8 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
         // is saved in this transaction, so the page is stored with its quarantine or flag record or not at all.
         const parsed: ParsedMarkdown = { frontmatter: { ...frontmatter }, compiled_truth: content, timeline: '', slug, type, title, tags: [] };
         const disposition = await settleContentDisposition(tx, parsed, { slug, sourceId, stripped: true, writeGate });
+        // A soft-deleted page at the slug keeps its last text as a saved version first, as the import keeps it.
+        if (tombstone) await tx.createVersion(slug, { sourceId });
         const page = await tx.putPage(slug, { title, type, compiled_truth: content, timeline: '', frontmatter: parsed.frontmatter }, { sourceId, expectedRevision });
         await disposition.persistReceipt(tx, { existed: tombstone !== null });
         await lowerSaved(tx, Number(page.id));
@@ -154,10 +166,12 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
       if (error instanceof ContentSanityBlockError) throw junkRefusal(error);
       throw raced(error) && !refusedAtWrite ? new EntityCreateRaced(error) : error;
     }
-    return stubSaved(written, slug);
+    return written!;
   }
   if (!importWrote(result, slug)) throw importRefusal(slug, result);
-  return stubSaved(written, slug);
+  // An import that reported the stub written without running its write transaction's read-back never stored it here.
+  if (!written) throw unreadable(slug);
+  return written;
 }
 
 /** The saved row's id and its revision now, read in the caller's transaction. */
@@ -166,10 +180,9 @@ async function writtenAt(tx: BrainEngine, sourceId: string, slug: string, id: nu
   return now && Number(now.page.id) === id ? { sourceId, slug, id, revision: now.revision } : null;
 }
 
-/** The row a write that reported success saved; a write that never reached the saved row is a defect, never a silent success. */
-function stubSaved(written: WrittenStub | null, slug: string): WrittenStub {
-  if (written) return written;
-  throw opError('internal_error', `extract_entities saved the stub page ${slug} but could not read the saved row back in the same transaction.`,
+/** A write that cannot read back the row it saved: a defect, never a silent success, and thrown before it commits. */
+function unreadable(slug: string): OperationError {
+  return opError('internal_error', `extract_entities could not read back the stub page ${slug} in its write transaction, so it stored nothing.`,
     'Run extract_entities again; if it fails again, report this with gbrain doctor --json.');
 }
 
@@ -206,9 +219,10 @@ function importRefusal(slug: string, result: ImportResult): OperationError {
 
 /**
  * The readers put_page gives a page a remote member creates, and its readers and labelled-only checks (page-prepare.ts
- * runs the same three steps for put_page). A local caller, and a remote caller with no credential of its own (stdio),
- * are left as before: put_page stamps no reader for them either. Returns the caller's write authority, which the write
- * checks again (null for a caller left as before).
+ * runs the same three steps for put_page). A stdio caller is checked as put_page checks it: under the member its serve
+ * binds, whose new pages put_page stamps no reader on but still refuses a labelled-only member's unlabelled page. A
+ * local caller, and a remote caller with neither a credential nor stdio, are left as before. Returns the caller's write
+ * authority, which the write checks again (null for a caller left as before).
  */
 async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string, slug: string,
   frontmatter: Record<string, unknown>, stored: { frontmatter?: unknown; deleted_at?: unknown } | null,

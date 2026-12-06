@@ -23,6 +23,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { enrichEntity } from '../src/core/enrichment-service.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
 import { FIXTURE_MEMBER } from './engine-parity/bound-key.ts';
 import { OPEN, put, memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
@@ -503,6 +504,38 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     } finally { race.restore(); await live.close(); await engine.executeRaw(`DELETE FROM access_rules WHERE source_id = 'default' AND rule_id = 'gia-rule'`); }
   }, 120_000);
 
+  test('the direct-write fallback that takes a soft-deleted page\'s slug keeps that page\'s last text as a saved version first', async () => {
+    const slug = 'people/ivo-example';
+    await put(engine, slug, {}, { title: 'Ivo Example', text: 'Ivo Example notes kept only here' });
+    await engine.softDeletePage(slug);
+    const race = duringImport(slug, async () => { throw new Error('injected import pipeline failure'); });
+    let outcome: unknown;
+    try {
+      const result = await enrichEntity(engine, { entityName: 'Ivo Example', entityType: 'person', context: 'Lunch with Ivo Example went well.', sourceSlug: OPEN }, { trusted: true });
+      outcome = { action: result.action };
+    } catch (e) { outcome = { code: (e as { code?: string }).code }; } finally { race.restore(); }
+    const versions = await engine.executeRaw<{ compiled_truth: string }>(
+      `SELECT v.compiled_truth FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.source_id = 'default' AND p.slug = $1`, [slug]);
+    expect({ changed: race.state.changed, outcome, kept: versions.some(v => v.compiled_truth.includes('notes kept only here')) })
+      .toEqual({ changed: true, outcome: { action: 'created' }, kept: true });
+  }, 120_000);
+
+  test('a stub whose saved row cannot be read back in its write transaction is not stored, and the call reports the failure', async () => {
+    const slug = 'people/ren-example';
+    const original = engine.readPageSnapshot;
+    // Every read of the slug made inside a transaction (the write's own read-back) finds no row.
+    const spy = spyOn(engine, 'readPageSnapshot').mockImplementation(async function (this: unknown, s: string, opts?: any) {
+      if (this !== engine && s === slug && opts?.includeDeleted !== true) return null;
+      return original.call(this, s, opts);
+    });
+    let outcome: unknown;
+    try {
+      const result = await enrichEntity(engine, { entityName: 'Ren Example', entityType: 'person', context: 'Lunch with Ren Example went well.', sourceSlug: OPEN }, { trusted: true });
+      outcome = { action: result.action };
+    } catch (e) { outcome = { code: (e as { code?: string }).code }; } finally { spy.mockRestore(); }
+    expect({ outcome, page: await stored(engine, slug) }).toEqual({ outcome: { code: 'internal_error' }, page: null });
+  }, 120_000);
+
   // Runs last: it leaves the member labelled-only.
   test('a labelled-only member\'s stub names it, and the member reads it back', async () => {
     const slug = 'people/yan-example';
@@ -514,5 +547,19 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       expect({ ok: reply.ok, reply: entitiesOf(reply), readers: (await stored(engine, slug))?.readers ?? null, readBack: back.ok && back.text.includes('Yan Example') })
         .toEqual({ ok: true, reply: [{ slug, action: 'created', skipped: null }], readers: [STAMP], readBack: true });
     } finally { await live.close(); }
+  }, 120_000);
+
+  // After the labelled-only test: the member is labelled-only here.
+  test('a labelled-only member bound to a stdio server gets the refusal put_page gives it for a new unlabelled page, and no stub is stored', async () => {
+    const slug = 'people/ola-example';
+    const stdio = (op: string, params: Record<string, unknown>) => dispatchToolCall(engine, op, params,
+      { remote: true, transport: 'stdio', stdioMember: FIXTURE_MEMBER, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+    const codeOf = (out: { content: Array<{ text: string }>; isError?: boolean }) => {
+      if (!out.isError) return null;
+      try { return (JSON.parse(out.content.map(c => c.text).join('\n')) as { code?: string }).code ?? 'unknown'; } catch { return 'unparsed'; }
+    };
+    const putCode = codeOf(await stdio('put_page', { slug: 'people/ola-control-example', content: '---\ntitle: Ola Control Example\n---\nOla Control Example notes.' }));
+    const extractCode = codeOf(await stdio('extract_entities', { text: 'Lunch with Ola Example went well.', source_slug: OPEN }));
+    expect({ putCode, extractCode, page: await stored(engine, slug) }).toEqual({ putCode: 'access_labelled_only_unnamed', extractCode: putCode, page: null });
   }, 120_000);
 });

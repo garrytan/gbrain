@@ -15,6 +15,9 @@
 - A folder rule can decide who reads a new page that a member saves with put_page or name extraction. If that rule is removed while the page is saved, the save now refuses and saves nothing. A labelled-only member gets `access_labelled_only_unnamed`. A member whose page the rule left without its own reader label gets `revision_conflict`. Before, the page could be saved with no reader limit, so every member of the source could read it.
 - After name extraction saves a new page, its later steps (the lower trust level, the source links, the timeline entry and the backlink) now apply only to the page it saved. If the owner or another writer saves over that page before those steps run, the other page keeps its trust level and gets no timeline entry or backlink from the call. Before, those steps found the page again by its name and changed the other writer's page.
 - Name extraction no longer brings back a deleted page that named readers as a page with no readers line. If a member's key would do that, the call is refused with `readable_by_invalid`, as put_page refuses removing the readers line, and the deleted page stays as it was.
+- A labelled-only member whose agent uses a stdio server bound to that member now gets the same `access_labelled_only_unnamed` refusal from name extraction that put_page gives it. Before, name extraction saved the new page with no reader limit.
+- If the normal save of a new page from name extraction fails and a deleted page holds that name, the plain save now keeps the deleted page's last text as a saved version first. Before, that text could be lost.
+- If name extraction cannot read back the new page in the same save, it now saves nothing and reports the error. Before, it kept the page and still reported the error.
 
 ### Known limit
 - On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.
