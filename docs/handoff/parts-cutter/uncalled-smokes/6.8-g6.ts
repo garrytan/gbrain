@@ -1600,7 +1600,8 @@
       const want = [{ id: atom.id, source_id: src, slug: 'smoke-p6-g6/pgo-atom' }, { id: hidden.id, source_id: src, slug: 'smoke-p6-g6/pgo-hidden' }].sort((a, b) => a.id - b.id);
       expect(await engine.listPurgeOrigins([], true)).toEqual([]);
       expect(await engine.listPurgeOrigins(ids, false)).toEqual(want);
-      await engine.upsertDerivedOriginPark(atom.id, { source_id: src, slug: 'smoke-p6-g6/pgo-atom', page_id: atom.id, blocking_slug: null, code: null, reason: 'parked', parked_at: '2026-01-01T00:00:00.000Z' });
+      await engine.executeRaw(`INSERT INTO op_checkpoints(op, fingerprint, completed_keys) VALUES ('derived-origin-park', $1, $2::text::jsonb)`,
+        [String(atom.id), JSON.stringify([{ source_id: src, slug: 'smoke-p6-g6/pgo-atom', page_id: atom.id, blocking_slug: null, code: null, reason: 'parked', parked_at: '2026-01-01T00:00:00.000Z' }])]);
       expect(await engine.listPurgeOrigins(ids, false)).toEqual(want.filter((r) => r.id !== atom.id));
       expect(await engine.listPurgeOrigins(ids, true)).toEqual(want);
     } finally {

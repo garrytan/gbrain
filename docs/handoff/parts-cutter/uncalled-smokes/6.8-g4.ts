@@ -816,7 +816,7 @@
     // Joins the persistence brain id with the shared-skill token secret and serving epoch: the brain id is the persistence brain's, and a repeat read answers the same identity.
     const identity = await engine.readSharedSkillCatalogIdentity();
     expect(identity).toBeDefined();
-    const brainId = await engine.readPersistenceBrainIdText();
+    const brainId = await engine.readPersistenceBrainId();
     expect(brainId).toBeTruthy();
     expect(identity?.brain_id).toBe(brainId ?? undefined);
     expect(typeof identity?.token_secret).toBe('string');
@@ -1074,16 +1074,17 @@
     await engine.executeRaw(`INSERT INTO sources(id, name) VALUES ($1, $1)`, [src]);
     try {
       const page = await engine.putPage('smoke-p6-g4/guard', { type: 'note', title: 'Guard', compiled_truth: 'guard body' }, { sourceId: src });
+      const tier = async () => (await engine.executeRaw<{ tier: string }>(`SELECT tier FROM page_label_guards WHERE page_id = $1`, [page.id]))[0]?.tier ?? null;
       await engine.writePageLabelGuard(page.id, 'operator_curated');
-      expect((await engine.readLabelGuardTiers(page.id)).owner_set).toBe('operator_curated');
+      expect(await tier()).toBe('operator_curated');
       await engine.writePageLabelGuard(page.id, 'tool_observed');
-      expect((await engine.readLabelGuardTiers(page.id)).owner_set).toBe('tool_observed');
+      expect(await tier()).toBe('tool_observed');
       const rows = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM page_label_guards WHERE page_id = $1`, [page.id]);
       expect(rows[0].n).toBe(1);
       await expect(engine.writePageLabelGuard(page.id, 'not_a_tier' as 'unknown')).rejects.toThrow('page_label_guards_tier_check');
-      expect((await engine.readLabelGuardTiers(page.id)).owner_set).toBe('tool_observed');
+      expect(await tier()).toBe('tool_observed');
       await engine.writePageLabelGuard(page.id, null);
-      expect((await engine.readLabelGuardTiers(page.id)).owner_set).toBeNull();
+      expect(await tier()).toBeNull();
       // Clearing a guard that is not there is a no-op.
       await engine.writePageLabelGuard(page.id, null);
     } finally {
@@ -2005,6 +2006,8 @@
     // Counts a source's private facts by class and by the reason each stays private ('eligible' when none), ordered by class then reason; the cut, the id list and the source scope the count.
     const src = 'smoke-p6-g4-cofr';
     const slug = 'smoke-p6-g4/cofr-pub';
+    // The 'default' source count is read before seeding: seeding another source must not change it.
+    const defaultBefore = await engine.countOpenFactReasons({ sourceId: 'default', createdBefore: '2100-01-01T00:00:00Z', ids: null }, 30000);
     await engine.executeRaw(`INSERT INTO sources(id, name) VALUES ($1, $1)`, [src]);
     try {
       await engine.putPage(slug, { type: 'note', title: 'Public', compiled_truth: 'public' }, { sourceId: src });
@@ -2059,7 +2062,7 @@
       expect(await engine.countOpenFactReasons({ ...sel, ids: [id[3], id[7]] }, 30000)).toEqual([
         { cls: 'fenced', reason: 'expired', n: 1 }, { cls: 'unfenced', reason: 'eligible', n: 1 },
       ]);
-      expect(await engine.countOpenFactReasons({ ...sel, sourceId: 'default' }, 30000)).toEqual([]);
+      expect(await engine.countOpenFactReasons({ ...sel, sourceId: 'default' }, 30000)).toEqual(defaultBefore);
     } finally {
       await engine.executeRaw(`DELETE FROM fact_purges WHERE source_id = $1`, [src]);
       await engine.executeRaw(`DELETE FROM trust_proposals WHERE source_id = $1`, [src]);
