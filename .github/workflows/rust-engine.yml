@@ -4,8 +4,11 @@ name: Rust engine
 # gbrain: the last job proves that by removing Rust from PATH and building the normal binary.
 #
 # Jobs:
-#   checks     formatting, clippy, unit tests, and cargo-deny (licenses, sources, advisories).
-#              The advisory check downloads the RustSec database, so it needs network access.
+#   checks     the store boundary check, formatting, clippy, unit tests, and cargo-deny (licenses, sources,
+#              advisories). The advisory check downloads the RustSec database, so it needs network access.
+#              The boundary check (rust/scripts/check-store-boundaries.mjs, plain Node, under a second, no Rust
+#              needed) fails when a gbrain-store file adds an import across the planned crate boundaries that
+#              rust/scripts/store-boundaries/allowlist.tsv does not list (docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
 #   linux-addon  builds the Linux x64 addon once per run (`bun run rust:build`) and hands it to every Linux job
 #              that loads it as a seven-day artifact, so no other Linux job installs Rust or builds the addon.
 #   addon      runs the Bun smoke test (rust/smoke/run.ts, including a `bun build --compile` executable) on
@@ -204,6 +207,11 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
+      # Runs first and needs only the runner's Node, so a boundary failure shows before the Rust build.
+      - name: Store crate boundaries (no new cross-domain imports)
+        run: |
+          node rust/scripts/check-store-boundaries.mjs --self-test
+          node rust/scripts/check-store-boundaries.mjs
       # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
       # uses ships rustup; a runner without it fails here rather than piping an installer into sh.
       - name: Install the pinned Rust toolchain
