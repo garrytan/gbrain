@@ -33,7 +33,7 @@
  *       --budget-ledger <path> --budget-run-id <id>
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   COMMITTED_DATASET_SHA256,
@@ -149,7 +149,24 @@ export function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
-const SAFE_ERROR_TOKEN_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const SAFE_ERROR_CODE_RE = /^[a-z][a-z0-9_]{1,47}$/;
+const CREDENTIAL_PREFIX_RE = /^(?:sk|pk|rk|ak|pa|ghp|gho|ghu|ghs|xox|bearer|token|secret|apikey|api_key)(?:[-_]|$)/i;
+const LONG_DIGITS_RE = /\d{10,}/;
+
+/**
+ * Allowlists only short lowercase snake_case upstream error/fallback code tokens
+ * (e.g. `upstream_unavailable`, `invalid_api_key`), dropping free-form messages,
+ * whitespace, hyphenated/mixed-case blobs, and credential-shaped tokens so secrets
+ * echoed by an upstream can never land in stderr, receipt.json, or summary.md.
+ */
+export function sanitizeErrorCodeToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!SAFE_ERROR_CODE_RE.test(trimmed)) return null;
+  if (CREDENTIAL_PREFIX_RE.test(trimmed) || LONG_DIGITS_RE.test(trimmed)) return null;
+  return trimmed;
+}
 
 /**
  * Extracts only non-sensitive HTTP failure metadata (status, request ID, and structured
@@ -159,7 +176,7 @@ const SAFE_ERROR_TOKEN_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 export async function summarizeHttpErrorSafely(resp: Response): Promise<string> {
   const parts: string[] = [`HTTP ${resp.status}`];
   const reqId = (resp.headers.get('x-request-id') ?? resp.headers.get('request-id') ?? '').trim();
-  if (reqId && SAFE_ERROR_TOKEN_RE.test(reqId)) {
+  if (reqId && SAFE_REQUEST_ID_RE.test(reqId) && !CREDENTIAL_PREFIX_RE.test(reqId)) {
     parts.push(`request_id=${reqId}`);
   }
   try {
@@ -167,8 +184,8 @@ export async function summarizeHttpErrorSafely(resp: Response): Promise<string> 
     const parsed = JSON.parse(raw) as { error?: { code?: unknown; type?: unknown } | string; code?: unknown; type?: unknown } | null;
     if (parsed && typeof parsed === 'object') {
       const errObj = parsed.error && typeof parsed.error === 'object' ? parsed.error : parsed;
-      const code = typeof errObj.code === 'string' && SAFE_ERROR_TOKEN_RE.test(errObj.code) ? errObj.code : null;
-      const type = typeof errObj.type === 'string' && SAFE_ERROR_TOKEN_RE.test(errObj.type) ? errObj.type : null;
+      const code = sanitizeErrorCodeToken(errObj.code);
+      const type = sanitizeErrorCodeToken(errObj.type);
       if (type) parts.push(`type=${type}`);
       if (code) parts.push(`code=${code}`);
     }
@@ -326,17 +343,32 @@ export interface S9BandEvaluation {
   all_distractor_fp: number;
   all_distractor_total: number;
   all_distractor_fpr: number;
+  /** Primary LIMIT-5-aligned selector precision (equals s9_limit5_precision, counting all non-partner same-entity FPs surviving LIMIT 5 + band). */
   precision: number;
+  /** Primary LIMIT-5-aligned selector F1 (equals s9_limit5_f1). */
   f1: number;
+  /** Primary LIMIT-5-aligned selector F2 (equals s9_limit5_f2, objective optimized by recommended_f2). */
   f2: number;
+  /** Pairwise-only diagnostic (contradiction_tp vs hard_distractor_fp without LIMIT 5 or other same-entity non-partners). */
+  pairwise_precision: number;
+  pairwise_f1: number;
+  pairwise_f2: number;
   /** Exact pinned proposals-store.ts:97-105 behavior: nearest LIMIT 5 same-entity neighbors first, then cosine-band screen. */
   s9_limit5_partner_hits: number;
   s9_limit5_partner_total: number;
   s9_limit5_partner_recall: number;
+  s9_limit5_non_partner_fp: number;
+  s9_limit5_precision: number;
+  s9_limit5_f1: number;
+  s9_limit5_f2: number;
   /** Proposed SQL-pushed band variant: screen same-entity neighbors by band BEFORE applying LIMIT 5 (backfills past out-of-band neighbors). */
   s9_limit5_sql_band_partner_hits: number;
   s9_limit5_sql_band_partner_total: number;
   s9_limit5_sql_band_partner_recall: number;
+  s9_limit5_sql_band_non_partner_fp: number;
+  s9_limit5_sql_band_precision: number;
+  s9_limit5_sql_band_f1: number;
+  s9_limit5_sql_band_f2: number;
   /** Corpus-wide stress diagnostic: nearest LIMIT 5 across all 114 other documents first, then cosine-band screen. */
   s9_limit5_corpus_partner_hits: number;
   s9_limit5_corpus_partner_total: number;
@@ -350,6 +382,7 @@ export interface S9BandCalibrationReport {
   doobidoo_proposed: S9BandEvaluation;
   recommended_f1: S9BandEvaluation;
   recommended_f2: S9BandEvaluation;
+  recommended_sql_band_f2: S9BandEvaluation;
   recommended_high_recall: S9BandEvaluation;
   top_bands: S9BandEvaluation[];
 }
@@ -484,10 +517,14 @@ export interface BenchmarkRunReport {
   decision_summary: Array<{
     embedding_model: EmbeddingModelId;
     recommended_s9_band_f2: CosineBand;
+    recommended_s9_band_sql_f2?: CosineBand;
     recommended_s9_band_f1: CosineBand;
     shipped_default_recall: number;
     doobidoo_proposed_recall: number;
     recommended_f2_recall: number;
+    recommended_f2_limit5_recall?: number;
+    recommended_f2_limit5_precision?: number;
+    recommended_f2_limit5_f2?: number;
     recommended_f2_hard_distractor_fpr: number;
     raw_cosine_accuracy: number;
     rrf_accuracy: number;
@@ -527,7 +564,9 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
     normA += x * x;
     normB += y * y;
   }
-  if (normA === 0 || normB === 0) return 0;
+  if (normA === 0 || normB === 0) {
+    throw new Error('cosineSimilarity received an all-zero embedding vector (norm === 0)');
+  }
   const raw = dot / (Math.sqrt(normA) * Math.sqrt(normB));
   return Math.max(-1, Math.min(1, raw));
 }
@@ -639,27 +678,37 @@ export function scoreBm25Corpus(
   return scored.map((item, idx) => ({ ...item, rank: idx + 1 }));
 }
 
-/** Fuse vector and BM25 rankings via Reciprocal Rank Fusion (k=60), matching gbrain's hybrid search. */
+/**
+ * Fuse vector and BM25 rankings via Reciprocal Rank Fusion (k=60), matching pinned
+ * gbrain `src/core/search/rrf-page-fusion.ts:78-80` (`accumulateRrf`), which sums
+ * `1 / (k + rank0)` using 0-based list ranks (so rank #1 contributes `1 / (k + 0)`).
+ */
 export function computeRrfRanking(
   vectorRanked: readonly RankedDoc[],
   bm25Ranked: readonly RankedDoc[],
   k = RRF_K,
 ): RankedDoc[] {
-  const vecRank = new Map<string, number>();
+  const vecRank0 = new Map<string, number>();
   const vecScore = new Map<string, number>();
   for (const r of vectorRanked) {
-    vecRank.set(r.doc_id, r.rank);
+    if (!Number.isInteger(r.rank) || r.rank < 1) {
+      throw new Error(`computeRrfRanking expects 1-based integer ranks (vector doc ${r.doc_id} has rank ${r.rank})`);
+    }
+    vecRank0.set(r.doc_id, r.rank - 1);
     vecScore.set(r.doc_id, r.score);
   }
-  const lexRank = new Map<string, number>();
+  const lexRank0 = new Map<string, number>();
   for (const r of bm25Ranked) {
-    if (r.score > 0) lexRank.set(r.doc_id, r.rank);
+    if (!Number.isInteger(r.rank) || r.rank < 1) {
+      throw new Error(`computeRrfRanking expects 1-based integer ranks (bm25 doc ${r.doc_id} has rank ${r.rank})`);
+    }
+    if (r.score > 0) lexRank0.set(r.doc_id, r.rank - 1);
   }
 
   const fused = vectorRanked.map(r => {
-    const vr = vecRank.get(r.doc_id)!;
-    const lr = lexRank.get(r.doc_id);
-    const score = 1 / (k + vr) + (lr !== undefined ? 1 / (k + lr) : 0);
+    const vr0 = vecRank0.get(r.doc_id)!;
+    const lr0 = lexRank0.get(r.doc_id);
+    const score = 1 / (k + vr0) + (lr0 !== undefined ? 1 / (k + lr0) : 0);
     return { doc_id: r.doc_id, score };
   });
 
@@ -752,23 +801,28 @@ export function evaluateS9Band(params: {
   const allFp = allDistractorSims.filter(s => inCosineBand(s, band)).length;
 
   const recall = contradictionTotal > 0 ? contradictionTp / contradictionTotal : 0;
-  const precision = contradictionTp + hardFp > 0 ? contradictionTp / (contradictionTp + hardFp) : 0;
-  const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
-  const f2 = 4 * precision + recall > 0 ? (5 * precision * recall) / (4 * precision + recall) : 0;
+  const pairwisePrecision = contradictionTp + hardFp > 0 ? contradictionTp / (contradictionTp + hardFp) : 0;
+  const pairwiseF1 = pairwisePrecision + recall > 0 ? (2 * pairwisePrecision * recall) / (pairwisePrecision + recall) : 0;
+  const pairwiseF2 = 4 * pairwisePrecision + recall > 0 ? (5 * pairwisePrecision * recall) / (4 * pairwisePrecision + recall) : 0;
 
   // Simulate pinned `proposals-store.ts:97-105`: take the nearest `LIMIT 5` same-entity
   // neighbors FIRST, then apply application-level cosine-band screening, while also reporting
   // the SQL-pushed-band backfilling variant and corpus-wide nearest-5 stress diagnostic.
+  // Both selectors count ALL non-partner same-entity false positives surviving into S9's judge.
   const neighbors = params.precomputedNeighbors ?? precomputeS9Neighbors(corpusDocs, docVectors, pairs);
   const partnerTotal = neighbors.length;
   let sameEntityPartnerHits = 0;
+  let sameEntityNonPartnerFp = 0;
   let sameEntitySqlBandHits = 0;
+  let sameEntitySqlBandNonPartnerFp = 0;
   let corpusPartnerHits = 0;
 
   for (const item of neighbors) {
     // 1. Exact pinned proposals-store.ts:103-105: nearest LIMIT 5 same-entity neighbors, then band filter
-    if (item.sameEntitySorted.slice(0, limitK).some(c => c.id === item.partnerId && inCosineBand(c.sim, band))) {
-      sameEntityPartnerHits++;
+    for (const c of item.sameEntitySorted.slice(0, limitK)) {
+      if (!inCosineBand(c.sim, band)) continue;
+      if (c.id === item.partnerId) sameEntityPartnerHits++;
+      else sameEntityNonPartnerFp++;
     }
 
     // 2. Proposed SQL-pushed band variant: band filter BEFORE LIMIT 5 (allows backfilling past out-of-band neighbors)
@@ -776,10 +830,8 @@ export function evaluateS9Band(params: {
     for (const c of item.sameEntitySorted) {
       if (!inCosineBand(c.sim, band)) continue;
       seenSameEntityBand++;
-      if (c.id === item.partnerId) {
-        sameEntitySqlBandHits++;
-        break;
-      }
+      if (c.id === item.partnerId) sameEntitySqlBandHits++;
+      else sameEntitySqlBandNonPartnerFp++;
       if (seenSameEntityBand >= limitK) break;
     }
 
@@ -788,6 +840,30 @@ export function evaluateS9Band(params: {
       corpusPartnerHits++;
     }
   }
+
+  const limit5Recall = partnerTotal > 0 ? sameEntityPartnerHits / partnerTotal : 0;
+  const limit5Precision =
+    sameEntityPartnerHits + sameEntityNonPartnerFp > 0
+      ? sameEntityPartnerHits / (sameEntityPartnerHits + sameEntityNonPartnerFp)
+      : 0;
+  const limit5F1 =
+    limit5Precision + limit5Recall > 0 ? (2 * limit5Precision * limit5Recall) / (limit5Precision + limit5Recall) : 0;
+  const limit5F2 =
+    4 * limit5Precision + limit5Recall > 0
+      ? (5 * limit5Precision * limit5Recall) / (4 * limit5Precision + limit5Recall)
+      : 0;
+
+  const sqlBandRecall = partnerTotal > 0 ? sameEntitySqlBandHits / partnerTotal : 0;
+  const sqlBandPrecision =
+    sameEntitySqlBandHits + sameEntitySqlBandNonPartnerFp > 0
+      ? sameEntitySqlBandHits / (sameEntitySqlBandHits + sameEntitySqlBandNonPartnerFp)
+      : 0;
+  const sqlBandF1 =
+    sqlBandPrecision + sqlBandRecall > 0 ? (2 * sqlBandPrecision * sqlBandRecall) / (sqlBandPrecision + sqlBandRecall) : 0;
+  const sqlBandF2 =
+    4 * sqlBandPrecision + sqlBandRecall > 0
+      ? (5 * sqlBandPrecision * sqlBandRecall) / (4 * sqlBandPrecision + sqlBandRecall)
+      : 0;
 
   return {
     band: { min: band.min, max: band.max },
@@ -806,27 +882,44 @@ export function evaluateS9Band(params: {
     all_distractor_fp: allFp,
     all_distractor_total: allDistractorSims.length,
     all_distractor_fpr: round6(allDistractorSims.length > 0 ? allFp / allDistractorSims.length : 0),
-    precision: round6(precision),
-    f1: round6(f1),
-    f2: round6(f2),
+    precision: round6(limit5Precision),
+    f1: round6(limit5F1),
+    f2: round6(limit5F2),
+    pairwise_precision: round6(pairwisePrecision),
+    pairwise_f1: round6(pairwiseF1),
+    pairwise_f2: round6(pairwiseF2),
     s9_limit5_partner_hits: sameEntityPartnerHits,
     s9_limit5_partner_total: partnerTotal,
-    s9_limit5_partner_recall: round6(partnerTotal > 0 ? sameEntityPartnerHits / partnerTotal : 0),
+    s9_limit5_partner_recall: round6(limit5Recall),
+    s9_limit5_non_partner_fp: sameEntityNonPartnerFp,
+    s9_limit5_precision: round6(limit5Precision),
+    s9_limit5_f1: round6(limit5F1),
+    s9_limit5_f2: round6(limit5F2),
     s9_limit5_sql_band_partner_hits: sameEntitySqlBandHits,
     s9_limit5_sql_band_partner_total: partnerTotal,
-    s9_limit5_sql_band_partner_recall: round6(partnerTotal > 0 ? sameEntitySqlBandHits / partnerTotal : 0),
+    s9_limit5_sql_band_partner_recall: round6(sqlBandRecall),
+    s9_limit5_sql_band_non_partner_fp: sameEntitySqlBandNonPartnerFp,
+    s9_limit5_sql_band_precision: round6(sqlBandPrecision),
+    s9_limit5_sql_band_f1: round6(sqlBandF1),
+    s9_limit5_sql_band_f2: round6(sqlBandF2),
     s9_limit5_corpus_partner_hits: corpusPartnerHits,
     s9_limit5_corpus_partner_total: partnerTotal,
     s9_limit5_corpus_partner_recall: round6(partnerTotal > 0 ? corpusPartnerHits / partnerTotal : 0),
   };
 }
 
-function compareBandMetric(a: S9BandEvaluation, b: S9BandEvaluation, primary: 'f1' | 'f2'): number {
+function compareBandMetric(
+  a: S9BandEvaluation,
+  b: S9BandEvaluation,
+  primary: 's9_limit5_f1' | 's9_limit5_f2' | 's9_limit5_sql_band_f2',
+): number {
   const scoreA = a[primary];
   const scoreB = b[primary];
   if (Math.abs(scoreB - scoreA) > 1e-9) return scoreB - scoreA;
+  const recallKey =
+    primary === 's9_limit5_sql_band_f2' ? 's9_limit5_sql_band_partner_recall' : 's9_limit5_partner_recall';
+  if (Math.abs(b[recallKey] - a[recallKey]) > 1e-9) return b[recallKey] - a[recallKey];
   if (Math.abs(b.contradiction_recall - a.contradiction_recall) > 1e-9) return b.contradiction_recall - a.contradiction_recall;
-  if (Math.abs(b.s9_limit5_partner_recall - a.s9_limit5_partner_recall) > 1e-9) return b.s9_limit5_partner_recall - a.s9_limit5_partner_recall;
   if ((a.band.max === null) !== (b.band.max === null)) return a.band.max === null ? -1 : 1;
   if (Math.abs(b.band.min - a.band.min) > 1e-9) return b.band.min - a.band.min;
   return (b.band.max ?? Infinity) - (a.band.max ?? Infinity);
@@ -863,16 +956,17 @@ export function sweepS9Bands(params: {
   }
   if (grid.length === 0) throw new Error('S9 band sweep produced an empty candidate grid');
 
-  const byF1 = [...grid].sort((a, b) => compareBandMetric(a, b, 'f1'));
-  const byF2 = [...grid].sort((a, b) => compareBandMetric(a, b, 'f2'));
+  const byF1 = [...grid].sort((a, b) => compareBandMetric(a, b, 's9_limit5_f1'));
+  const byF2 = [...grid].sort((a, b) => compareBandMetric(a, b, 's9_limit5_f2'));
+  const bySqlBandF2 = [...grid].sort((a, b) => compareBandMetric(a, b, 's9_limit5_sql_band_f2'));
 
-  const highRecallPool = grid.filter(g => g.contradiction_recall >= 0.90);
+  const highRecallPool = grid.filter(g => g.s9_limit5_partner_recall >= 0.90);
   const highRecallSorted = (highRecallPool.length > 0 ? highRecallPool : grid).slice().sort((a, b) => {
-    if (highRecallPool.length === 0 && Math.abs(b.contradiction_recall - a.contradiction_recall) > 1e-9) {
-      return b.contradiction_recall - a.contradiction_recall;
+    if (highRecallPool.length === 0 && Math.abs(b.s9_limit5_partner_recall - a.s9_limit5_partner_recall) > 1e-9) {
+      return b.s9_limit5_partner_recall - a.s9_limit5_partner_recall;
     }
-    if (Math.abs(b.precision - a.precision) > 1e-9) return b.precision - a.precision;
-    return compareBandMetric(a, b, 'f2');
+    if (Math.abs(b.s9_limit5_precision - a.s9_limit5_precision) > 1e-9) return b.s9_limit5_precision - a.s9_limit5_precision;
+    return compareBandMetric(a, b, 's9_limit5_f2');
   });
 
   return {
@@ -882,6 +976,7 @@ export function sweepS9Bands(params: {
     doobidoo_proposed,
     recommended_f1: byF1[0]!,
     recommended_f2: byF2[0]!,
+    recommended_sql_band_f2: bySqlBandF2[0]!,
     recommended_high_recall: highRecallSorted[0]!,
     top_bands: byF2.slice(0, 10),
   };
@@ -993,10 +1088,11 @@ export async function runStrictRerank(
       raw.skipped && 'skipped',
       hasFallbackReason && !raw.fallback && 'fallbackReason',
     ].filter(Boolean).join(',');
+    const safeReason = hasFallbackReason ? (sanitizeErrorCodeToken(raw.fallbackReason) ?? '[redacted]') : null;
     throw new RerankerFailOpenAbortError(
       'fallback_signaled',
       queryId,
-      `reranker signaled fail-open degradation (${flags}${raw.fallbackReason ? `: ${raw.fallbackReason}` : ''})`,
+      `reranker signaled fail-open degradation (${flags}${safeReason ? `: ${safeReason}` : ''})`,
     );
   }
   if (!Array.isArray(raw.results)) {
@@ -1200,7 +1296,7 @@ export function createLiveEmbedder(
   const baseUrl = rawBaseUrl.replace(/\/+$/, '');
   const batchSize = options.batchSize ?? 64;
   const timeoutMs = options.timeoutMs ?? 60_000;
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const customFetch = options.fetchImpl;
 
   return {
     spec,
@@ -1214,6 +1310,9 @@ export function createLiveEmbedder(
             ? { model: spec.model, input: batch, output_dimension: spec.dimensions, input_type: inputType }
             : { model: spec.model, input: batch, dimensions: spec.dimensions };
 
+        // Resolve globalThis.fetch at call time when no custom fetch is injected so programmatic
+        // callers constructing clients before startPaidRun stay metered behind the paid guard.
+        const fetchFn = customFetch ?? globalThis.fetch;
         const resp = await fetchFn(`${baseUrl}/embeddings`, {
           method: 'POST',
           headers: {
@@ -1270,10 +1369,16 @@ export function createLiveEmbedder(
             );
           }
           const vec = item.embedding as number[];
+          let normSq = 0;
           for (let j = 0; j < vec.length; j++) {
-            if (typeof vec[j] !== 'number' || !Number.isFinite(vec[j])) {
+            const v = vec[j];
+            if (typeof v !== 'number' || !Number.isFinite(v)) {
               throw new Error(`${spec.id} embeddings vector at index ${idx}[${j}] is non-finite`);
             }
+            normSq += v * v;
+          }
+          if (normSq === 0) {
+            throw new Error(`${spec.id} embeddings vector at index ${idx} is an all-zero vector`);
           }
           ordered[idx] = vec;
         }
@@ -1307,7 +1412,7 @@ export function createLiveVoyageReranker(options: {
   assertSecureProviderBaseUrl(rawBaseUrl, `${fullModel} reranker base URL`);
   const baseUrl = rawBaseUrl.replace(/\/+$/, '');
   const timeoutMs = options.timeoutMs ?? 30_000;
-  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const customFetch = options.fetchImpl;
 
   return {
     model: fullModel,
@@ -1318,6 +1423,7 @@ export function createLiveVoyageReranker(options: {
       }
       let resp: Response;
       try {
+        const fetchFn = customFetch ?? globalThis.fetch;
         resp = await fetchFn(`${baseUrl}/rerank`, {
           method: 'POST',
           headers: {
@@ -1387,7 +1493,8 @@ export function createLiveVoyageReranker(options: {
             : undefined;
 
       const hasFallbackReason = fallbackReason !== undefined && fallbackReason.trim().length > 0;
-      // Preserve upstream fail-open metadata directly so runStrictRerank always rejects it.
+      const safeFallbackReason = hasFallbackReason ? (sanitizeErrorCodeToken(fallbackReason) ?? '[redacted]') : undefined;
+      // Preserve upstream fail-open metadata (with scrubbed fallbackReason) so runStrictRerank always rejects it safely.
       if (fallbackFlag || degradedFlag || passThroughFlag || skippedFlag || hasFallbackReason) {
         return {
           model: typeof parsed.model === 'string' ? parsed.model : fullModel,
@@ -1400,7 +1507,7 @@ export function createLiveVoyageReranker(options: {
           degraded: degradedFlag,
           passThrough: passThroughFlag,
           skipped: skippedFlag,
-          ...(fallbackReason ? { fallbackReason } : {}),
+          ...(safeFallbackReason ? { fallbackReason: safeFallbackReason } : {}),
         };
       }
 
@@ -1536,7 +1643,225 @@ function computeStratifiedContrast(
   };
 }
 
+// ─── Per-Model Checkpoint Persistence (Multi-Model Paid Runs) ────────
+
+export const EMBEDDINGS_CHECKPOINT_SCHEMA_VERSION = 'negation-pairs-embeddings-checkpoint/v1' as const;
+export const MODEL_REPORT_CHECKPOINT_SCHEMA_VERSION = 'negation-pairs-model-checkpoint/v1' as const;
+
+export interface EmbeddingsCheckpoint {
+  schema_version: typeof EMBEDDINGS_CHECKPOINT_SCHEMA_VERSION;
+  saved_at: string;
+  benchmark_version: string;
+  gbrain_pin: string;
+  source_run_id?: string;
+  dataset_sha256: string;
+  embedding_model: EmbeddingModelId;
+  embedding_dimensions: number;
+  embedder_mode: 'keyless' | 'live';
+  provider_origin?: string;
+  provenance_blockers?: string[];
+  doc_ids: string[];
+  query_ids: string[];
+  doc_embeddings: number[][];
+  query_embeddings: number[][];
+}
+
+export interface ModelReportCheckpoint {
+  schema_version: typeof MODEL_REPORT_CHECKPOINT_SCHEMA_VERSION;
+  saved_at: string;
+  benchmark_version: string;
+  gbrain_pin: string;
+  source_run_id?: string;
+  mode: 'keyless' | 'paid';
+  dataset_sha256: string;
+  embedding_model: EmbeddingModelId;
+  embedding_dimensions: number;
+  embedder_mode: 'keyless' | 'live';
+  reranker_model: string;
+  reranker_mode: 'keyless' | 'live';
+  pool_k: number;
+  bootstrap_seed: number;
+  bootstrap_draws: number;
+  embed_provider_origin?: string;
+  rerank_provider_origin?: string;
+  provider_origins?: Record<string, string>;
+  provenance_blockers?: string[];
+  model_report: ModelEvaluationReport;
+}
+
+export function checkpointModelSlug(modelId: EmbeddingModelId): string {
+  return modelId.replace(/[^A-Za-z0-9._-]+/g, '_');
+}
+
+function writeAtomicCheckpoint(dir: string, filename: string, payload: unknown): string {
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, filename);
+  const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, JSON.stringify(payload) + '\n', 'utf8');
+  renameSync(tmp, target);
+  return target;
+}
+
+function validateEmbeddingMatrix(
+  matrix: unknown,
+  expectedRows: number,
+  expectedDims: number,
+  label: string,
+): number[][] {
+  if (!Array.isArray(matrix) || matrix.length !== expectedRows) {
+    throw new Error(`${label} has ${Array.isArray(matrix) ? matrix.length : 'non-array'} rows (expected ${expectedRows})`);
+  }
+  for (let i = 0; i < matrix.length; i++) {
+    const row = matrix[i];
+    if (!Array.isArray(row) || row.length !== expectedDims) {
+      throw new Error(`${label}[${i}] has length ${Array.isArray(row) ? row.length : 'non-array'} (expected ${expectedDims})`);
+    }
+    let normSq = 0;
+    for (let j = 0; j < row.length; j++) {
+      const v = row[j];
+      if (typeof v !== 'number' || !Number.isFinite(v)) {
+        throw new Error(`${label}[${i}][${j}] is non-finite`);
+      }
+      normSq += v * v;
+    }
+    if (normSq === 0) {
+      throw new Error(`${label}[${i}] is an all-zero vector`);
+    }
+  }
+  return matrix as number[][];
+}
+
+function loadEmbeddingsCheckpoint(params: {
+  dir: string;
+  dataset: NegationPairsDataset;
+  spec: EmbeddingModelSpec;
+  embedderMode: 'keyless' | 'live';
+  benchmarkVersion: string;
+  gbrainPin: string;
+  docIds: readonly string[];
+  queryIds: readonly string[];
+}): EmbeddingsCheckpoint | null {
+  const filePath = join(params.dir, `${checkpointModelSlug(params.spec.id)}.embeddings.json`);
+  if (!existsSync(filePath)) return null;
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<EmbeddingsCheckpoint> | null;
+  if (!parsed || typeof parsed !== 'object' || parsed.schema_version !== EMBEDDINGS_CHECKPOINT_SCHEMA_VERSION) {
+    throw new Error(`invalid embeddings checkpoint schema at ${filePath}`);
+  }
+  if (parsed.benchmark_version !== params.benchmarkVersion) {
+    throw new Error(`embeddings checkpoint benchmark_version mismatch at ${filePath} (expected ${params.benchmarkVersion}, got ${String(parsed.benchmark_version)})`);
+  }
+  if (parsed.gbrain_pin !== params.gbrainPin) {
+    throw new Error(`embeddings checkpoint gbrain_pin mismatch at ${filePath} (expected ${params.gbrainPin}, got ${String(parsed.gbrain_pin)})`);
+  }
+  if (parsed.dataset_sha256 !== params.dataset.dataset_sha256) {
+    throw new Error(`embeddings checkpoint dataset_sha256 mismatch at ${filePath}`);
+  }
+  if (parsed.embedding_model !== params.spec.id || parsed.embedding_dimensions !== params.spec.dimensions) {
+    throw new Error(`embeddings checkpoint model/dimensions mismatch at ${filePath}`);
+  }
+  if (parsed.embedder_mode !== params.embedderMode) {
+    throw new Error(`embeddings checkpoint mode mismatch at ${filePath} (expected ${params.embedderMode}, got ${String(parsed.embedder_mode)})`);
+  }
+  if (
+    !Array.isArray(parsed.doc_ids) ||
+    parsed.doc_ids.length !== params.docIds.length ||
+    parsed.doc_ids.some((id, i) => id !== params.docIds[i])
+  ) {
+    throw new Error(`embeddings checkpoint doc_ids mismatch at ${filePath}`);
+  }
+  if (
+    !Array.isArray(parsed.query_ids) ||
+    parsed.query_ids.length !== params.queryIds.length ||
+    parsed.query_ids.some((id, i) => id !== params.queryIds[i])
+  ) {
+    throw new Error(`embeddings checkpoint query_ids mismatch at ${filePath}`);
+  }
+  validateEmbeddingMatrix(parsed.doc_embeddings, params.docIds.length, params.spec.dimensions, `${filePath} doc_embeddings`);
+  validateEmbeddingMatrix(parsed.query_embeddings, params.queryIds.length, params.spec.dimensions, `${filePath} query_embeddings`);
+  return parsed as EmbeddingsCheckpoint;
+}
+
+function loadModelReportCheckpoint(params: {
+  dir: string;
+  mode: 'keyless' | 'paid';
+  dataset: NegationPairsDataset;
+  spec: EmbeddingModelSpec;
+  embedderMode: 'keyless' | 'live';
+  reranker: Reranker;
+  poolK: number;
+  bootstrapSeed: number;
+  bootstrapDraws: number;
+  benchmarkVersion: string;
+  gbrainPin: string;
+}): ModelReportCheckpoint | null {
+  const filePath = join(params.dir, `${checkpointModelSlug(params.spec.id)}.model-report.json`);
+  if (!existsSync(filePath)) return null;
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<ModelReportCheckpoint> | null;
+  if (!parsed || typeof parsed !== 'object' || parsed.schema_version !== MODEL_REPORT_CHECKPOINT_SCHEMA_VERSION) {
+    throw new Error(`invalid model-report checkpoint schema at ${filePath}`);
+  }
+  if (parsed.benchmark_version !== params.benchmarkVersion) {
+    throw new Error(`model-report checkpoint benchmark_version mismatch at ${filePath} (expected ${params.benchmarkVersion}, got ${String(parsed.benchmark_version)})`);
+  }
+  if (parsed.gbrain_pin !== params.gbrainPin) {
+    throw new Error(`model-report checkpoint gbrain_pin mismatch at ${filePath} (expected ${params.gbrainPin}, got ${String(parsed.gbrain_pin)})`);
+  }
+  if (parsed.mode !== params.mode) {
+    throw new Error(`model-report checkpoint mode mismatch at ${filePath} (expected ${params.mode}, got ${String(parsed.mode)})`);
+  }
+  if (parsed.dataset_sha256 !== params.dataset.dataset_sha256) {
+    throw new Error(`model-report checkpoint dataset_sha256 mismatch at ${filePath}`);
+  }
+  if (parsed.embedding_model !== params.spec.id || parsed.embedding_dimensions !== params.spec.dimensions) {
+    throw new Error(`model-report checkpoint model/dimensions mismatch at ${filePath}`);
+  }
+  if (parsed.embedder_mode !== params.embedderMode) {
+    throw new Error(`model-report checkpoint embedder_mode mismatch at ${filePath}`);
+  }
+  if (parsed.reranker_model !== params.reranker.model || parsed.reranker_mode !== params.reranker.mode) {
+    throw new Error(`model-report checkpoint reranker mismatch at ${filePath}`);
+  }
+  if (
+    parsed.pool_k !== params.poolK ||
+    parsed.bootstrap_seed !== params.bootstrapSeed ||
+    parsed.bootstrap_draws !== params.bootstrapDraws
+  ) {
+    throw new Error(`model-report checkpoint hyperparameters mismatch at ${filePath}`);
+  }
+  const rep = parsed.model_report;
+  if (
+    !rep ||
+    typeof rep !== 'object' ||
+    rep.embedding_model !== params.spec.id ||
+    rep.pre_rerank_coverage?.measured_stage !== 'pre_rerank' ||
+    !Array.isArray(rep.decisions) ||
+    rep.decisions.length !== params.dataset.counts.pairwise_decisions
+  ) {
+    throw new Error(`model-report checkpoint payload incomplete at ${filePath}`);
+  }
+  return parsed as ModelReportCheckpoint;
+}
+
+function checkOriginBlocker(origin: string | undefined, expectedProvider: 'voyage' | 'openai', label: string): string | null {
+  if (!origin) return `missing_checkpoint_${label}_origin`;
+  try {
+    const parsed = new URL(origin);
+    if (isLoopbackHostname(parsed.hostname)) return `loopback_checkpoint_${label}_origin`;
+    if (paidProvider(parsed.hostname) !== expectedProvider) return `unmetered_checkpoint_${label}_origin`;
+    return null;
+  } catch {
+    return `invalid_checkpoint_${label}_origin`;
+  }
+}
+
 // ─── Core Model Evaluation Pipeline ──────────────────────────────────
+
+export interface EmbeddingsProvenance {
+  resumed: boolean;
+  origin?: string;
+  blockers: string[];
+  sourceRunId?: string;
+}
 
 export async function evaluateNegationPairsModel(params: {
   dataset: NegationPairsDataset;
@@ -1545,6 +1870,19 @@ export async function evaluateNegationPairsModel(params: {
   poolK?: number;
   bootstrapSeed?: number;
   bootstrapDraws?: number;
+  benchmarkVersion?: string;
+  gbrainPin?: string;
+  sourceRunId?: string;
+  /** Directory to atomically persist this model's embeddings before reranking starts. */
+  checkpointDir?: string;
+  /** Optional directory to resume previously completed embeddings for this model. */
+  resumeCheckpointsDir?: string;
+  /** Recorded provider origin for embedding checkpoint provenance checks. */
+  providerOrigin?: string;
+  /** Optional callback fired if a resumed embeddings checkpoint carries non-publishable provenance. */
+  onCheckpointBlocker?: (blocker: string) => void;
+  /** Optional callback receiving the exact embeddings origin, blockers, and source run id used by this model. */
+  onEmbeddingsProvenance?: (provenance: EmbeddingsProvenance) => void;
   /** Optional lifecycle hook fired strictly after pre-rerank coverage is computed and before any reranker call. */
   onPreRerankCoverage?: (coverage: PreRerankPoolCoverage) => void;
 }): Promise<ModelEvaluationReport> {
@@ -1554,15 +1892,95 @@ export async function evaluateNegationPairsModel(params: {
   const poolK = Math.min(params.poolK ?? DEFAULT_POOL_K, corpusDocs.length);
   const bootstrapSeed = params.bootstrapSeed ?? DEFAULT_BOOTSTRAP_SEED;
   const bootstrapDraws = params.bootstrapDraws ?? DEFAULT_BOOTSTRAP_DRAWS;
+  const benchmarkVersion = params.benchmarkVersion ?? BENCHMARK_VERSION;
+  const gbrainPin = params.gbrainPin ?? 'unknown';
 
-  // 1. Embed all 115 corpus documents and 100 queries
-  const docEmbeddings = await embedder.embed(corpusDocs.map(d => d.text), 'document');
-  if (docEmbeddings.length !== corpusDocs.length) {
-    throw new Error(`embedder returned ${docEmbeddings.length} doc vectors for ${corpusDocs.length} documents`);
+  // 1. Embed all 115 corpus documents and 100 queries (or resume validated embeddings checkpoint)
+  const docIds = corpusDocs.map(d => d.id);
+  const queryIds = queries.map(q => q.id);
+  let docEmbeddings: number[][];
+  let queryEmbeddings: number[][];
+  let effectiveEmbOrigin: string | undefined;
+  let effectiveSourceRunId: string | undefined;
+  const embProvenanceBlockers = new Set<string>();
+
+  const existingEmb = params.resumeCheckpointsDir
+    ? loadEmbeddingsCheckpoint({
+        dir: params.resumeCheckpointsDir,
+        dataset,
+        spec: embedder.spec,
+        embedderMode: embedder.mode,
+        benchmarkVersion,
+        gbrainPin,
+        docIds,
+        queryIds,
+      })
+    : null;
+
+  if (existingEmb) {
+    docEmbeddings = existingEmb.doc_embeddings;
+    queryEmbeddings = existingEmb.query_embeddings;
+    // Preserve exact resumed origin (including undefined when missing) — never overwrite with current origin.
+    effectiveEmbOrigin = existingEmb.provider_origin;
+    effectiveSourceRunId = existingEmb.source_run_id;
+    for (const prior of existingEmb.provenance_blockers ?? []) {
+      embProvenanceBlockers.add(prior);
+    }
+    if (embedder.mode === 'live') {
+      const originBlocker = checkOriginBlocker(existingEmb.provider_origin, embedder.spec.provider, `${embedder.spec.provider}_embed`);
+      if (originBlocker) embProvenanceBlockers.add(originBlocker);
+    }
+    for (const blocker of embProvenanceBlockers) {
+      params.onCheckpointBlocker?.(blocker);
+    }
+  } else {
+    docEmbeddings = await embedder.embed(corpusDocs.map(d => d.text), 'document');
+    if (docEmbeddings.length !== corpusDocs.length) {
+      throw new Error(`embedder returned ${docEmbeddings.length} doc vectors for ${corpusDocs.length} documents`);
+    }
+    queryEmbeddings = await embedder.embed(queries.map(q => q.query), 'query');
+    if (queryEmbeddings.length !== queries.length) {
+      throw new Error(`embedder returned ${queryEmbeddings.length} query vectors for ${queries.length} queries`);
+    }
+    // Validate non-zero finite vectors before checkpointing or scoring
+    validateEmbeddingMatrix(docEmbeddings, corpusDocs.length, embedder.spec.dimensions, `${embedder.spec.id} doc_embeddings`);
+    validateEmbeddingMatrix(queryEmbeddings, queries.length, embedder.spec.dimensions, `${embedder.spec.id} query_embeddings`);
+    effectiveEmbOrigin = params.providerOrigin;
+    effectiveSourceRunId = params.sourceRunId;
+    if (embedder.mode === 'live') {
+      const originBlocker = checkOriginBlocker(effectiveEmbOrigin, embedder.spec.provider, `${embedder.spec.provider}_embed`);
+      if (originBlocker) embProvenanceBlockers.add(originBlocker);
+    }
   }
-  const queryEmbeddings = await embedder.embed(queries.map(q => q.query), 'query');
-  if (queryEmbeddings.length !== queries.length) {
-    throw new Error(`embedder returned ${queryEmbeddings.length} query vectors for ${queries.length} queries`);
+
+  params.onEmbeddingsProvenance?.({
+    resumed: existingEmb !== null,
+    ...(effectiveEmbOrigin !== undefined ? { origin: effectiveEmbOrigin } : {}),
+    blockers: [...embProvenanceBlockers],
+    ...(effectiveSourceRunId !== undefined ? { sourceRunId: effectiveSourceRunId } : {}),
+  });
+
+  // Persist embeddings checkpoint atomically before any reranker call so a reranker/later-model
+  // failure never discards completed embeddings.
+  if (params.checkpointDir) {
+    const embCheckpoint: EmbeddingsCheckpoint = {
+      schema_version: EMBEDDINGS_CHECKPOINT_SCHEMA_VERSION,
+      saved_at: new Date().toISOString(),
+      benchmark_version: benchmarkVersion,
+      gbrain_pin: gbrainPin,
+      ...(effectiveSourceRunId ? { source_run_id: effectiveSourceRunId } : {}),
+      dataset_sha256: dataset.dataset_sha256,
+      embedding_model: embedder.spec.id,
+      embedding_dimensions: embedder.spec.dimensions,
+      embedder_mode: embedder.mode,
+      ...(effectiveEmbOrigin !== undefined ? { provider_origin: effectiveEmbOrigin } : {}),
+      ...(embProvenanceBlockers.size > 0 ? { provenance_blockers: [...embProvenanceBlockers] } : {}),
+      doc_ids: docIds,
+      query_ids: queryIds,
+      doc_embeddings: docEmbeddings,
+      query_embeddings: queryEmbeddings,
+    };
+    writeAtomicCheckpoint(params.checkpointDir, `${checkpointModelSlug(embedder.spec.id)}.embeddings.json`, embCheckpoint);
   }
 
   const docById = new Map(corpusDocs.map(d => [d.id, d]));
@@ -1803,11 +2221,26 @@ export async function runNegationPairsBenchmark(params: {
   poolK?: number;
   bootstrapSeed?: number;
   bootstrapDraws?: number;
+  benchmarkVersion?: string;
+  gbrainPin?: string;
+  sourceRunId?: string;
+  /** Optional directory where per-model embeddings & model-report checkpoints are atomically persisted. */
+  checkpointDir?: string;
+  /** Optional directory to resume previously completed model checkpoints from. */
+  resumeCheckpointsDir?: string;
+  /** Provider base origins for checkpoint provenance validation in paid mode. */
+  providerOrigins?: Readonly<Record<string, string>>;
+  /** Optional callback fired whenever a resumed checkpoint carries non-publishable provenance. */
+  onCheckpointBlocker?: (blocker: string) => void;
+  onModelResumed?: (modelId: EmbeddingModelId, sourceRunId?: string) => void;
+  onEmbeddingsResumed?: (modelId: EmbeddingModelId, sourceRunId?: string) => void;
   onPreRerankCoverage?: (modelId: EmbeddingModelId, coverage: PreRerankPoolCoverage) => void;
 }): Promise<BenchmarkRunReport> {
   const poolK = params.poolK ?? DEFAULT_POOL_K;
   const bootstrapSeed = params.bootstrapSeed ?? DEFAULT_BOOTSTRAP_SEED;
   const bootstrapDraws = params.bootstrapDraws ?? DEFAULT_BOOTSTRAP_DRAWS;
+  const benchmarkVersion = params.benchmarkVersion ?? BENCHMARK_VERSION;
+  const gbrainPin = params.gbrainPin ?? 'unknown';
 
   const models: Record<string, ModelEvaluationReport> = {};
   const decisionSummary: BenchmarkRunReport['decision_summary'] = [];
@@ -1816,28 +2249,147 @@ export async function runNegationPairsBenchmark(params: {
   const rerankerFallbacksObserved = 0;
 
   for (const embedder of params.embedders) {
-    const modelReport = await evaluateNegationPairsModel({
-      dataset: params.dataset,
-      embedder,
-      reranker: params.reranker,
-      poolK,
-      bootstrapSeed,
-      bootstrapDraws,
-      onPreRerankCoverage: cov => {
-        preRerankCoverageCount++;
-        params.onPreRerankCoverage?.(embedder.spec.id, cov);
-      },
-    });
+    let modelReport: ModelEvaluationReport;
+    const resumedReport = params.resumeCheckpointsDir
+      ? loadModelReportCheckpoint({
+          dir: params.resumeCheckpointsDir,
+          mode: params.mode,
+          dataset: params.dataset,
+          spec: embedder.spec,
+          embedderMode: embedder.mode,
+          reranker: params.reranker,
+          poolK,
+          bootstrapSeed,
+          bootstrapDraws,
+          benchmarkVersion,
+          gbrainPin,
+        })
+      : null;
+
+    if (resumedReport) {
+      modelReport = resumedReport.model_report;
+      preRerankCoverageCount++;
+      params.onPreRerankCoverage?.(embedder.spec.id, modelReport.pre_rerank_coverage);
+      params.onModelResumed?.(embedder.spec.id, resumedReport.source_run_id);
+      const carriedBlockers = new Set<string>(resumedReport.provenance_blockers ?? []);
+      if (params.mode === 'paid') {
+        const embedOriginToCheck =
+          'embed_provider_origin' in resumedReport
+            ? resumedReport.embed_provider_origin
+            : resumedReport.provider_origins?.[embedder.spec.provider];
+        const embBlocker = checkOriginBlocker(
+          embedOriginToCheck,
+          embedder.spec.provider,
+          `${embedder.spec.provider}_model`,
+        );
+        if (embBlocker) carriedBlockers.add(embBlocker);
+        const rerankOriginToCheck =
+          'rerank_provider_origin' in resumedReport
+            ? resumedReport.rerank_provider_origin
+            : resumedReport.provider_origins?.voyage;
+        const rerankBlocker = checkOriginBlocker(rerankOriginToCheck, 'voyage', 'voyage_rerank');
+        if (rerankBlocker) carriedBlockers.add(rerankBlocker);
+      }
+      for (const blocker of carriedBlockers) {
+        params.onCheckpointBlocker?.(blocker);
+      }
+      if (params.checkpointDir) {
+        const forwarded: ModelReportCheckpoint = {
+          ...resumedReport,
+          ...(carriedBlockers.size > 0 ? { provenance_blockers: [...carriedBlockers] } : {}),
+        };
+        writeAtomicCheckpoint(
+          params.checkpointDir,
+          `${checkpointModelSlug(embedder.spec.id)}.model-report.json`,
+          forwarded,
+        );
+      }
+    } else {
+      let embProvenance: EmbeddingsProvenance | undefined;
+      modelReport = await evaluateNegationPairsModel({
+        dataset: params.dataset,
+        embedder,
+        reranker: params.reranker,
+        poolK,
+        bootstrapSeed,
+        bootstrapDraws,
+        benchmarkVersion,
+        gbrainPin,
+        sourceRunId: params.sourceRunId,
+        checkpointDir: params.checkpointDir,
+        resumeCheckpointsDir: params.resumeCheckpointsDir,
+        providerOrigin: params.providerOrigins?.[embedder.spec.provider],
+        onCheckpointBlocker: params.onCheckpointBlocker,
+        onEmbeddingsProvenance: prov => {
+          embProvenance = prov;
+          if (prov.resumed) {
+            params.onEmbeddingsResumed?.(embedder.spec.id, prov.sourceRunId);
+          }
+        },
+        onPreRerankCoverage: cov => {
+          preRerankCoverageCount++;
+          params.onPreRerankCoverage?.(embedder.spec.id, cov);
+        },
+      });
+      if (params.checkpointDir) {
+        const actualEmbedOrigin = embProvenance?.resumed
+          ? embProvenance.origin
+          : params.providerOrigins?.[embedder.spec.provider];
+        const actualRerankOrigin = params.providerOrigins?.voyage;
+        const modelBlockers = new Set<string>(embProvenance?.blockers ?? []);
+        if (params.mode === 'paid') {
+          const eb = checkOriginBlocker(actualEmbedOrigin, embedder.spec.provider, `${embedder.spec.provider}_embed`);
+          if (eb) modelBlockers.add(eb);
+          const rb = checkOriginBlocker(actualRerankOrigin, 'voyage', 'voyage_rerank');
+          if (rb) modelBlockers.add(rb);
+        }
+        const recordedOrigins: Record<string, string> = {};
+        if (actualEmbedOrigin !== undefined) recordedOrigins[embedder.spec.provider] = actualEmbedOrigin;
+        if (actualRerankOrigin !== undefined && embedder.spec.provider !== 'voyage') {
+          recordedOrigins.voyage = actualRerankOrigin;
+        }
+        const ckpt: ModelReportCheckpoint = {
+          schema_version: MODEL_REPORT_CHECKPOINT_SCHEMA_VERSION,
+          saved_at: new Date().toISOString(),
+          benchmark_version: benchmarkVersion,
+          gbrain_pin: gbrainPin,
+          ...(embProvenance?.sourceRunId ?? params.sourceRunId
+            ? { source_run_id: embProvenance?.sourceRunId ?? params.sourceRunId }
+            : {}),
+          mode: params.mode,
+          dataset_sha256: params.dataset.dataset_sha256,
+          embedding_model: embedder.spec.id,
+          embedding_dimensions: embedder.spec.dimensions,
+          embedder_mode: embedder.mode,
+          reranker_model: params.reranker.model,
+          reranker_mode: params.reranker.mode,
+          pool_k: poolK,
+          bootstrap_seed: bootstrapSeed,
+          bootstrap_draws: bootstrapDraws,
+          ...(actualEmbedOrigin !== undefined ? { embed_provider_origin: actualEmbedOrigin } : {}),
+          ...(actualRerankOrigin !== undefined ? { rerank_provider_origin: actualRerankOrigin } : {}),
+          ...(Object.keys(recordedOrigins).length > 0 ? { provider_origins: recordedOrigins } : {}),
+          ...(modelBlockers.size > 0 ? { provenance_blockers: [...modelBlockers] } : {}),
+          model_report: modelReport,
+        };
+        writeAtomicCheckpoint(params.checkpointDir, `${checkpointModelSlug(embedder.spec.id)}.model-report.json`, ckpt);
+      }
+    }
+
     models[embedder.spec.id] = modelReport;
     totalRerankerCalls += modelReport.reranker_calls_succeeded;
 
     decisionSummary.push({
       embedding_model: embedder.spec.id,
       recommended_s9_band_f2: modelReport.s9_band_calibration.recommended_f2.band,
+      recommended_s9_band_sql_f2: modelReport.s9_band_calibration.recommended_sql_band_f2.band,
       recommended_s9_band_f1: modelReport.s9_band_calibration.recommended_f1.band,
       shipped_default_recall: modelReport.s9_band_calibration.shipped_default.contradiction_recall,
       doobidoo_proposed_recall: modelReport.s9_band_calibration.doobidoo_proposed.contradiction_recall,
       recommended_f2_recall: modelReport.s9_band_calibration.recommended_f2.contradiction_recall,
+      recommended_f2_limit5_recall: modelReport.s9_band_calibration.recommended_f2.s9_limit5_partner_recall,
+      recommended_f2_limit5_precision: modelReport.s9_band_calibration.recommended_f2.s9_limit5_precision,
+      recommended_f2_limit5_f2: modelReport.s9_band_calibration.recommended_f2.s9_limit5_f2,
       recommended_f2_hard_distractor_fpr: modelReport.s9_band_calibration.recommended_f2.hard_distractor_fpr,
       raw_cosine_accuracy: modelReport.pairwise_ranking.raw_cosine.overall.accuracy,
       rrf_accuracy: modelReport.pairwise_ranking.rrf.overall.accuracy,
@@ -1902,15 +2454,15 @@ export function renderSummaryMarkdown(report: BenchmarkRunReport): string {
     '',
     '## S9 Conflict Band Calibration Summary',
     '',
-    '| Embedding Model | Shipped `[0.80, ∞)` Recall | External `[0.40, 0.75)` Recall | Recommended F2 Band | F2 Contradiction Recall | F2 Hard-Distractor FPR | S9 Limit-5 Recall (Same-Entity / Corpus) |',
-    '|---|---:|---:|---|---:|---:|---:|',
+    '| Embedding Model | Shipped `[0.80, ∞)` Recall | External `[0.40, 0.75)` Recall | Recommended S9 LIMIT-5 F2 Band | LIMIT-5 Recall at Band (Pinned / SQL-Band) | LIMIT-5 Precision | LIMIT-5 F2 | Hard-Distractor FPR |',
+    '|---|---:|---:|---|---:|---:|---:|---:|',
   ];
 
   for (const row of report.decision_summary) {
     const m = report.models[row.embedding_model]!;
     const f2 = m.s9_band_calibration.recommended_f2;
     lines.push(
-      `| \`${row.embedding_model}\` | ${fmtPct(row.shipped_default_recall)} | ${fmtPct(row.doobidoo_proposed_recall)} | \`${fmtBand(row.recommended_s9_band_f2)}\` | ${fmtPct(row.recommended_f2_recall)} | ${fmtPct(row.recommended_f2_hard_distractor_fpr)} | ${fmtPct(f2.s9_limit5_partner_recall)} / ${fmtPct(f2.s9_limit5_corpus_partner_recall)} |`,
+      `| \`${row.embedding_model}\` | ${fmtPct(row.shipped_default_recall)} | ${fmtPct(row.doobidoo_proposed_recall)} | \`${fmtBand(row.recommended_s9_band_f2)}\` | ${fmtPct(f2.s9_limit5_partner_recall)} / ${fmtPct(f2.s9_limit5_sql_band_partner_recall)} | ${fmtPct(f2.s9_limit5_precision)} | ${f2.s9_limit5_f2.toFixed(3)} | ${fmtPct(row.recommended_f2_hard_distractor_fpr)} |`,
     );
   }
 
@@ -1952,6 +2504,7 @@ export interface NegationPairsCliOptions {
   keyless: boolean;
   datasetPath: string;
   outputDir: string;
+  resumeCheckpointsDir: string | null;
   models: EmbeddingModelId[];
   rerankerModel: string;
   poolK: number;
@@ -1971,6 +2524,7 @@ function readFlag(argv: readonly string[], name: string): string | undefined {
 const KNOWN_VALUE_FLAGS = new Set([
   '--dataset',
   '--output',
+  '--resume-checkpoints',
   '--models',
   '--reranker',
   '--pool-k',
@@ -2017,6 +2571,8 @@ export function parseNegationPairsCli(argv: readonly string[]): NegationPairsCli
   const datasetPath = readFlag(argv, '--dataset') ?? DEFAULT_DATASET_PATH;
   const defaultOutDir = keyless ? DEFAULT_KEYLESS_OUTPUT_DIR : DEFAULT_OUTPUT_DIR;
   const outputDir = resolve(readFlag(argv, '--output') ?? defaultOutDir);
+  const rawResumeCheckpoints = readFlag(argv, '--resume-checkpoints');
+  const resumeCheckpointsDir = rawResumeCheckpoints ? resolve(rawResumeCheckpoints) : null;
 
   const rawModels = readFlag(argv, '--models');
   const models: EmbeddingModelId[] = rawModels
@@ -2079,6 +2635,7 @@ export function parseNegationPairsCli(argv: readonly string[]): NegationPairsCli
     keyless,
     datasetPath,
     outputDir,
+    resumeCheckpointsDir,
     models,
     rerankerModel,
     poolK,
@@ -2094,6 +2651,7 @@ export const USAGE = `usage: bun eval/runner/negation-pairs.ts [options]
   --keyless                             deterministic offline dry-run (zero network calls, zero API keys)
   --dataset <path>                      dataset JSON path (default: eval/benchmarks/negation-pairs/dataset.json)
   --output <dir>                        output directory for receipt.json, report.json, summary.md
+  --resume-checkpoints <dir>            optional checkpoint directory from a prior partial run to resume completed models/embeddings
   --models <id1,id2>                    embedding models (default: voyage-4@1024,text-embedding-3-large@1536)
   --reranker <provider:model>           reranker model (default: voyage:rerank-3-lite)
   --pool-k <n>                          pre-rerank candidate pool size (default: 20)
@@ -2131,6 +2689,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     return 0;
   }
 
+  if (opts.resumeCheckpointsDir && !existsSync(opts.resumeCheckpointsDir)) {
+    process.stderr.write(`ERROR: --resume-checkpoints directory does not exist: ${opts.resumeCheckpointsDir}\n`);
+    return 2;
+  }
+
   const startedAt = new Date().toISOString();
   const product = productIdentity('gbrain');
 
@@ -2144,20 +2707,72 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   const providerOrigins: Record<string, string> = {};
   const publishableBlockers: string[] = [];
 
-  const isExistingPaidDir = (dir: string): boolean => {
-    const existingReceipt = join(dir, 'receipt.json');
-    if (!existsSync(existingReceipt)) return false;
+  const hasExistingCheckpoints = (dir: string): boolean => {
+    const ckptDir = join(dir, 'checkpoints');
+    if (!existsSync(ckptDir)) return false;
     try {
-      const parsed = JSON.parse(readFileSync(existingReceipt, 'utf8')) as {
-        category?: unknown;
-        data?: { mode?: unknown };
-        publishable?: unknown;
-      };
-      return parsed?.category === 'negation-pairs' || parsed?.data?.mode === 'paid' || parsed?.publishable === true;
+      return readdirSync(ckptDir).sort().some(name => name.endsWith('.json'));
     } catch {
       return true;
     }
   };
+
+  const isExistingPaidDir = (dir: string): boolean => {
+    const existingReceipt = join(dir, 'receipt.json');
+    if (existsSync(existingReceipt)) {
+      try {
+        const parsed = JSON.parse(readFileSync(existingReceipt, 'utf8')) as {
+          category?: unknown;
+          data?: { mode?: unknown };
+          publishable?: unknown;
+        };
+        if (parsed?.category === 'negation-pairs' || parsed?.data?.mode === 'paid' || parsed?.publishable === true) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    }
+    const existingReport = join(dir, 'report.json');
+    if (existsSync(existingReport)) {
+      try {
+        const parsed = JSON.parse(readFileSync(existingReport, 'utf8')) as {
+          mode?: unknown;
+          publishable?: unknown;
+        };
+        if (parsed?.mode === 'paid' || parsed?.publishable === true) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    }
+    if (hasExistingCheckpoints(dir)) return true;
+    return false;
+  };
+
+  const acquireOutputLock = (dir: string, lockPayload: Record<string, unknown>): void => {
+    mkdirSync(dir, { recursive: true });
+    const candidateLock = join(dir, '.negation-pairs.lock');
+    try {
+      writeFileSync(candidateLock, JSON.stringify(lockPayload) + '\n', { encoding: 'utf8', flag: 'wx' });
+      lockFilePath = candidateLock;
+    } catch (lockErr) {
+      const code = (lockErr as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') {
+        throw new PaidArmRefusal(
+          `output directory ${dir} is already claimed by another active run (${candidateLock}); pass a fresh --output directory`,
+        );
+      }
+      throw lockErr;
+    }
+  };
+
+  const resumedModels: EmbeddingModelId[] = [];
+  const resumedSourceRunIds: Record<string, string> = {};
+  let anyResumedCheckpoint = false;
+  let explicitRunId: string | undefined;
+  const checkpointBlockers = new Set<string>();
 
   const closePaidOnce = () => {
     if (!paidSession || paidClosed) return null;
@@ -2169,8 +2784,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     dataset = loadNegationPairsDataset(opts.datasetPath);
     const datasetMatchesCommitted = dataset.dataset_sha256 === COMMITTED_DATASET_SHA256;
 
-    // Protect existing paid directories even from accidental --keyless runs.
+    // Protect existing paid directories AND active paid writers even from concurrent --keyless runs.
     if (opts.keyless) {
+      if (isExistingPaidDir(opts.outputDir)) {
+        throw new PaidArmRefusal(
+          `refusing to overwrite existing paid artifacts in ${opts.outputDir} from --keyless mode; pass a fresh --output directory`,
+        );
+      }
+      acquireOutputLock(opts.outputDir, { pid: process.pid, started_at: startedAt, mode: 'keyless' });
+      // Re-check after acquiring lock to close the TOCTOU window if a paid writer just finished.
       if (isExistingPaidDir(opts.outputDir)) {
         throw new PaidArmRefusal(
           `refusing to overwrite existing paid artifacts in ${opts.outputDir} from --keyless mode; pass a fresh --output directory`,
@@ -2179,7 +2801,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       publishableBlockers.push('keyless_mode');
       claimedOutputDir = true;
     } else {
-      const explicitRunId = readFlag(argv, '--budget-run-id');
+      explicitRunId = readFlag(argv, '--budget-run-id');
       if (!explicitRunId) {
         throw new PaidArmRefusal(
           'negation-pairs live mode requires explicit --budget-run-id <id> alongside --paid-window <unit> --window-cap-usd <n>',
@@ -2195,28 +2817,20 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
       // Atomically claim the destination directory before any provider calls so concurrent runs
       // cannot race or delete each other's completed paid evidence.
-      mkdirSync(opts.outputDir, { recursive: true });
-      const candidateLock = join(opts.outputDir, '.negation-pairs.lock');
-      try {
-        writeFileSync(
-          candidateLock,
-          JSON.stringify({ pid: process.pid, started_at: startedAt, run_id: explicitRunId }) + '\n',
-          { encoding: 'utf8', flag: 'wx' },
-        );
-        lockFilePath = candidateLock;
-      } catch (lockErr) {
-        const code = (lockErr as NodeJS.ErrnoException)?.code;
-        if (code === 'EEXIST') {
-          throw new PaidArmRefusal(
-            `output directory ${opts.outputDir} is already claimed by another active run (${candidateLock}); pass a fresh --output directory`,
-          );
-        }
-        throw lockErr;
-      }
+      acquireOutputLock(opts.outputDir, {
+        pid: process.pid,
+        started_at: startedAt,
+        mode: 'paid',
+        run_id: explicitRunId,
+      });
 
-      if (existsSync(join(opts.outputDir, 'receipt.json')) || existsSync(join(opts.outputDir, 'report.json'))) {
+      if (
+        existsSync(join(opts.outputDir, 'receipt.json')) ||
+        existsSync(join(opts.outputDir, 'report.json')) ||
+        hasExistingCheckpoints(opts.outputDir)
+      ) {
         throw new PaidArmRefusal(
-          `refusing to overwrite existing paid artifacts in ${opts.outputDir}; pass a fresh --output directory`,
+          `refusing to overwrite existing paid artifacts in ${opts.outputDir}; pass a fresh --output directory (use --resume-checkpoints to resume)`,
         );
       }
       claimedOutputDir = true;
@@ -2283,6 +2897,24 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       poolK: opts.poolK,
       bootstrapSeed: opts.bootstrapSeed,
       bootstrapDraws: opts.bootstrapDraws,
+      benchmarkVersion: BENCHMARK_VERSION,
+      gbrainPin: product.declared_pin ?? 'unknown',
+      ...(explicitRunId ? { sourceRunId: explicitRunId } : {}),
+      ...(opts.keyless ? {} : { checkpointDir: join(opts.outputDir, 'checkpoints') }),
+      ...(opts.resumeCheckpointsDir ? { resumeCheckpointsDir: opts.resumeCheckpointsDir } : {}),
+      ...(Object.keys(providerOrigins).length > 0 ? { providerOrigins } : {}),
+      onCheckpointBlocker: blocker => {
+        checkpointBlockers.add(blocker);
+      },
+      onModelResumed: (modelId, sourceRunId) => {
+        resumedModels.push(modelId);
+        anyResumedCheckpoint = true;
+        if (sourceRunId) resumedSourceRunIds[modelId] = sourceRunId;
+      },
+      onEmbeddingsResumed: (modelId, sourceRunId) => {
+        anyResumedCheckpoint = true;
+        if (sourceRunId && !resumedSourceRunIds[modelId]) resumedSourceRunIds[modelId] = sourceRunId;
+      },
       onPreRerankCoverage: () => {
         preRerankCoverageMeasured = true;
       },
@@ -2292,7 +2924,11 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     // Finalize paid ledger & provenance decision BEFORE writing report.json, summary.md, and receipt.json
     // so every artifact agrees on publishable status and blockers.
     const paidSummary = closePaidOnce();
-    if (!opts.keyless && (!paidSummary || paidSummary.requests <= 0)) {
+    for (const b of checkpointBlockers) publishableBlockers.push(b);
+    if (!opts.keyless && anyResumedCheckpoint) {
+      publishableBlockers.push('cost_from_resumed_runs_not_included');
+    }
+    if (!opts.keyless && (!paidSummary || paidSummary.requests <= 0) && resumedModels.length === 0) {
       publishableBlockers.push('zero_paid_ledger_requests');
     }
     const publishable = !opts.keyless && publishableBlockers.length === 0;
@@ -2329,6 +2965,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         bootstrap_draws: opts.bootstrapDraws,
         dataset_matches_committed: datasetMatchesCommitted,
         ...(Object.keys(providerOrigins).length > 0 ? { provider_origins: providerOrigins } : {}),
+        ...(resumedModels.length > 0 ? { resumed_models: resumedModels } : {}),
+        ...(Object.keys(resumedSourceRunIds).length > 0 ? { resumed_source_run_ids: resumedSourceRunIds } : {}),
         ...(publishableBlockers.length > 0 ? { publishable_blockers: publishableBlockers } : {}),
         ...(paidWindowUnit ? { paid_window: paidWindowUnit } : {}),
       },

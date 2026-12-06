@@ -597,3 +597,6 @@ docs/benchmarks/predictive-measures/g6/episodes.jsonl.gz
 docs/benchmarks/predictive-measures/g6/scorecard.json
 docs/benchmarks/predictive-measures/verdicts/G2-batch2.json
 docs/benchmarks/predictive-measures/verdicts/G2-batch4.json
+docs/benchmarks/2026-12-06-negation-pairs-s9/calibration-results.json
+docs/benchmarks/2026-12-06-negation-pairs-s9/receipt-public.json
+docs/benchmarks/2026-12-06-negation-pairs-s9/report.json

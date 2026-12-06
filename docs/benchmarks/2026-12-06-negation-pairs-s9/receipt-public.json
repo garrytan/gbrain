@@ -1,0 +1,163 @@
+{
+  "schema_version": 2,
+  "benchmark_version": "0.5.0",
+  "category": "negation-pairs",
+  "run_status": "completed",
+  "verdict": "pass",
+  "n_total": 200,
+  "n_scored": 200,
+  "completion_rate": 1,
+  "errors": [],
+  "publishable": true,
+  "gbrain_version": "0.60.809.0",
+  "gbrain_pin": "github:garrytan/gbrain#2006bf8fa90e10c44f173e8a0519f7d5f7966708",
+  "resolved_config": {
+    "mode": "paid",
+    "models": [
+      "voyage-4@1024",
+      "text-embedding-3-large@1536"
+    ],
+    "reranker": "voyage:rerank-3-lite",
+    "pool_k": 20,
+    "bootstrap_seed": 20261206,
+    "bootstrap_draws": 5000,
+    "dataset_matches_committed": true,
+    "provider_origins": {
+      "voyage": "https://api.voyageai.com",
+      "openai": "https://api.openai.com"
+    }
+  },
+  "hashes": {
+    "dataset_sha256": "64f04f91082ac31ddc8e77009f7a2ce3e2a20b7853cb61618de9fb6fcac16c28",
+    "report_sha256": "5499ac1bf3ecd6fe9d3598fcccfb984f9f6285a9340451d6aed3d70930852ee6",
+    "raw_receipt_sha256": "21c2ede0cc83b269968debfd540d4ef10f2ffe34f4e43667687ba359ae4967ae"
+  },
+  "started_at": "2026-12-06T21:39:10.510Z",
+  "finished_at": "2026-12-06T21:39:34.853Z",
+  "usage_tokens": {
+    "run_id": "negation-pairs-2026-12-06T21-39-03-634Z-acf0c6d5",
+    "paid_requests": 208,
+    "input_tokens": 123973,
+    "output_tokens": 0,
+    "usage_unavailable_reservations": 0
+  },
+  "public_redaction_note": "Spend totals, cap fields, and local ledger path from the raw receipt are omitted for public repository hygiene; the unredacted receipt is archived privately with matching raw_receipt_sha256.",
+  "data": {
+    "mode": "paid",
+    "reranker_model": "voyage:rerank-3-lite",
+    "dataset_sha256": "64f04f91082ac31ddc8e77009f7a2ce3e2a20b7853cb61618de9fb6fcac16c28",
+    "dataset_matches_committed": true,
+    "dataset_counts": {
+      "pairs_total": 50,
+      "explicit_negation_pairs": 25,
+      "implicit_contradiction_pairs": 25,
+      "distractors": 15,
+      "corpus_items": 115,
+      "pairwise_decisions": 100
+    },
+    "invariants": {
+      "pre_rerank_coverage_measured": true,
+      "reranker_fail_open_aborted": false,
+      "reranker_calls_succeeded": 200,
+      "reranker_fallbacks_observed": 0
+    },
+    "decision_summary": [
+      {
+        "embedding_model": "voyage-4@1024",
+        "recommended_s9_band_f2": {
+          "min": 0.7,
+          "max": null
+        },
+        "recommended_s9_band_sql_f2": {
+          "min": 0.7,
+          "max": null
+        },
+        "recommended_s9_band_f1": {
+          "min": 0.75,
+          "max": null
+        },
+        "shipped_default_recall": 0.86,
+        "doobidoo_proposed_recall": 0.04,
+        "recommended_f2_recall": 1,
+        "recommended_f2_limit5_recall": 1,
+        "recommended_f2_limit5_precision": 0.869565,
+        "recommended_f2_limit5_f2": 0.970874,
+        "recommended_f2_hard_distractor_fpr": 0.07,
+        "raw_cosine_accuracy": 0.99,
+        "rrf_accuracy": 0.99,
+        "rerank_accuracy": 0.99,
+        "raw_cosine_ties": 0,
+        "rrf_ties": 5,
+        "rerank_ties": 0,
+        "rerank_vs_raw_cosine_delta": 0,
+        "rerank_vs_raw_cosine_p_sign_flip": 1,
+        "rerank_vs_raw_cosine_mcnemar_p_unadjusted": 1,
+        "rerank_vs_rrf_delta": 0,
+        "rerank_vs_rrf_p_sign_flip": 1,
+        "rerank_vs_rrf_mcnemar_p_unadjusted": 1,
+        "pre_rerank_both_in_pool_rate": 1
+      },
+      {
+        "embedding_model": "text-embedding-3-large@1536",
+        "recommended_s9_band_f2": {
+          "min": 0.65,
+          "max": null
+        },
+        "recommended_s9_band_sql_f2": {
+          "min": 0.65,
+          "max": null
+        },
+        "recommended_s9_band_f1": {
+          "min": 0.65,
+          "max": null
+        },
+        "shipped_default_recall": 0.62,
+        "doobidoo_proposed_recall": 0.18,
+        "recommended_f2_recall": 1,
+        "recommended_f2_limit5_recall": 1,
+        "recommended_f2_limit5_precision": 0.952381,
+        "recommended_f2_limit5_f2": 0.990099,
+        "recommended_f2_hard_distractor_fpr": 0.03,
+        "raw_cosine_accuracy": 1,
+        "rrf_accuracy": 1,
+        "rerank_accuracy": 0.99,
+        "raw_cosine_ties": 0,
+        "rrf_ties": 4,
+        "rerank_ties": 0,
+        "rerank_vs_raw_cosine_delta": -0.01,
+        "rerank_vs_raw_cosine_p_sign_flip": 1,
+        "rerank_vs_raw_cosine_mcnemar_p_unadjusted": 1,
+        "rerank_vs_rrf_delta": -0.01,
+        "rerank_vs_rrf_p_sign_flip": 1,
+        "rerank_vs_rrf_mcnemar_p_unadjusted": 1,
+        "pre_rerank_both_in_pool_rate": 1
+      }
+    ]
+  },
+  "accounting": {
+    "planned": 200,
+    "attempted": 200,
+    "scored": 200,
+    "errors": 0,
+    "misses": null,
+    "source": "derived"
+  },
+  "latency_ms": null,
+  "execution": {
+    "source_tree": {
+      "sha256": "79ee55b847f5a873b39cc382226a29659b2138f67a14d71f4b7b60b805837f4e",
+      "scheme": "git-index-blob-v1",
+      "files": 18374,
+      "git_head": "64d57b05c815579a33dd787ee5bf21f5ff61dd09",
+      "dirty": false
+    },
+    "product": {
+      "package": "gbrain",
+      "declared_pin": "github:garrytan/gbrain#2006bf8fa90e10c44f173e8a0519f7d5f7966708",
+      "declared_sha": "2006bf8fa90e10c44f173e8a0519f7d5f7966708",
+      "version": "0.60.809.0",
+      "package_sha256": "4bc25f085b78d9c6d914126a0733e780b6f0848dce0d08e00d3c38b999c6d584",
+      "loaded_git_head": null
+    }
+  }
+}

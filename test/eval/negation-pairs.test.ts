@@ -6,6 +6,7 @@
  * a local loopback stub upstream with dummy tokens.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,10 +42,14 @@ import {
   SHIPPED_S9_BAND,
   MAX_BOOTSTRAP_DRAWS,
   assertSecureProviderBaseUrl,
+  checkpointModelSlug,
   computePairedContrast,
+  computeRrfRanking,
   isLoopbackHostname,
   computePreRerankCoverage,
   cosineSimilarity,
+  runNegationPairsBenchmark,
+  sanitizeErrorCodeToken,
   createKeylessEmbedder,
   createKeylessMockReranker,
   createLiveEmbedder,
@@ -59,6 +64,7 @@ import {
   summarizeCosineDistribution,
   sweepS9Bands,
   wilsonInterval,
+  type Embedder,
   type PairwiseDecisionRecord,
   type RankedDoc,
   type Reranker,
@@ -1214,5 +1220,859 @@ describe('Round 2 hardening regressions', () => {
     } finally {
       lockRun.close();
     }
+  });
+});
+
+describe('Pass 3 hardening regressions (Ex 14)', () => {
+  test('outside-voice#1: live embedder and reranker resolve globalThis.fetch at call time when fetchImpl is omitted', async () => {
+    const dim = EMBEDDING_MODEL_SPECS['voyage-4@1024'].dimensions;
+    const embedder = createLiveEmbedder(EMBEDDING_MODEL_SPECS['voyage-4@1024'], {
+      env: { VOYAGE_API_KEY: 'dummy-voyage-token' },
+      baseUrl: 'http://127.0.0.1:19998/v1',
+    });
+    const reranker = createLiveVoyageReranker({
+      env: { VOYAGE_API_KEY: 'dummy-voyage-token' },
+      baseUrl: 'http://127.0.0.1:19998/v1',
+    });
+
+    const interceptedUrls: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      interceptedUrls.push(url);
+      if (url.endsWith('/embeddings')) {
+        return new Response(
+          JSON.stringify({
+            model: 'voyage-4',
+            data: [{ index: 0, embedding: Array.from({ length: dim }, (_, i) => (i === 0 ? 1 : 0)) }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'rerank-3-lite',
+          data: [{ index: 0, relevance_score: 0.9 }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const vecs = await embedder.embed(['hello'], 'document');
+      expect(vecs).toHaveLength(1);
+      const rr = await reranker.rerank('hello', ['doc a']);
+      expect(rr.results).toHaveLength(1);
+      expect(interceptedUrls).toEqual([
+        'http://127.0.0.1:19998/v1/embeddings',
+        'http://127.0.0.1:19998/v1/rerank',
+      ]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  test('outside-voice#2 & red-team#1: keyless mode acquires .negation-pairs.lock and refuses locked or partial paid directories', async () => {
+    // 1. Active lockfile blocks concurrent keyless run without deleting the existing lock
+    const lockedDir = join(tmpRoot, 'keyless-blocked-by-lock');
+    mkdirSync(lockedDir, { recursive: true });
+    const lockPath = join(lockedDir, '.negation-pairs.lock');
+    const lockContent = '{"pid":888888,"mode":"paid"}\n';
+    writeFileSync(lockPath, lockContent, 'utf8');
+    const lockCode = await runCli(['--keyless', '--output', lockedDir]);
+    expect(lockCode).toBe(2);
+    expect(existsSync(lockPath)).toBe(true);
+    expect(readFileSync(lockPath, 'utf8')).toBe(lockContent);
+    expect(existsSync(join(lockedDir, 'receipt.json'))).toBe(false);
+
+    // 2. Partial paid report.json (before receipt.json lands) blocks keyless overwrite
+    const partialPaidDir = join(tmpRoot, 'keyless-blocked-by-report');
+    mkdirSync(partialPaidDir, { recursive: true });
+    writeFileSync(join(partialPaidDir, 'report.json'), JSON.stringify({ mode: 'paid', publishable: false }), 'utf8');
+    const partialCode = await runCli(['--keyless', '--output', partialPaidDir]);
+    expect(partialCode).toBe(2);
+    expect(existsSync(join(partialPaidDir, 'receipt.json'))).toBe(false);
+
+    // 3. Existing checkpoints/ directory blocks keyless overwrite
+    const ckptPaidDir = join(tmpRoot, 'keyless-blocked-by-checkpoints');
+    mkdirSync(join(ckptPaidDir, 'checkpoints'), { recursive: true });
+    writeFileSync(join(ckptPaidDir, 'checkpoints', 'voyage-4_1024.embeddings.json'), '{}', 'utf8');
+    const ckptCode = await runCli(['--keyless', '--output', ckptPaidDir]);
+    expect(ckptCode).toBe(2);
+    expect(existsSync(join(ckptPaidDir, 'checkpoints', 'voyage-4_1024.embeddings.json'))).toBe(true);
+  });
+
+  test('outside-voice#3: HTTP 200 fallbackReason strings pass through shared secret scrubber', async () => {
+    const canary = ['canary', 'fallback', 'echo', 'marker'].join('-');
+    const credLike = ['sk', 'synthetic', 'canary'].join('_');
+    expect(sanitizeErrorCodeToken('upstream_unavailable')).toBe('upstream_unavailable');
+    expect(sanitizeErrorCodeToken('invalid_api_key')).toBe('invalid_api_key');
+    expect(sanitizeErrorCodeToken(`Rejected header: ${canary}`)).toBeNull();
+    expect(sanitizeErrorCodeToken(canary)).toBeNull();
+    expect(sanitizeErrorCodeToken(credLike)).toBeNull();
+    expect(sanitizeErrorCodeToken('err_1234567890')).toBeNull();
+
+    // HTTP 200 response carrying sensitive text in fallback_reason still aborts fail-closed and scrubs the secret
+    for (const rawReason of [`Rejected header: ${canary}`, canary, credLike]) {
+      const fetchWithCanary = (async () =>
+        new Response(
+          JSON.stringify({
+            model: 'rerank-3-lite',
+            fallback_reason: rawReason,
+            data: [{ index: 0, relevance_score: 0.9 }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )) as unknown as typeof fetch;
+      const rr = createLiveVoyageReranker({
+        env: { VOYAGE_API_KEY: canary },
+        baseUrl: 'http://127.0.0.1:19997/v1',
+        fetchImpl: fetchWithCanary,
+      });
+      let errMsg = '';
+      try {
+        await runStrictRerank('q-scrub', 'query', ['doc a'], rr);
+      } catch (err) {
+        expect(err).toBeInstanceOf(RerankerFailOpenAbortError);
+        errMsg = (err as Error).message;
+      }
+      expect(errMsg).toContain('[redacted]');
+      expect(errMsg).not.toContain(canary);
+      expect(errMsg).not.toContain(credLike);
+    }
+
+    // Direct runStrictRerank call (bypassing createLiveVoyageReranker) also scrubs freeform fallbackReason
+    const customReranker: Reranker = {
+      model: DEFAULT_RERANKER_MODEL,
+      mode: 'keyless',
+      async rerank() {
+        return {
+          model: DEFAULT_RERANKER_MODEL,
+          results: [{ index: 0, relevance_score: 0.5 }],
+          fallback: true,
+          fallbackReason: `Authorization rejected: ${canary}`,
+        };
+      },
+    };
+    let directErr = '';
+    try {
+      await runStrictRerank('q-direct', 'query', ['doc a'], customReranker);
+    } catch (err) {
+      expect(err).toBeInstanceOf(RerankerFailOpenAbortError);
+      directErr = (err as Error).message;
+    }
+    expect(directErr).toContain('[redacted]');
+    expect(directErr).not.toContain(canary);
+
+    // Safe snake_case code token is preserved for diagnostics
+    const safeReranker: Reranker = {
+      model: DEFAULT_RERANKER_MODEL,
+      mode: 'keyless',
+      async rerank() {
+        return {
+          model: DEFAULT_RERANKER_MODEL,
+          results: [{ index: 0, relevance_score: 0.5 }],
+          fallbackReason: 'upstream_unavailable',
+        };
+      },
+    };
+    await expect(runStrictRerank('q-safe', 'query', ['doc a'], safeReranker)).rejects.toThrow(/upstream_unavailable/);
+  });
+
+  test('outside-voice#4: S9 band F2 objective optimizes LIMIT-5 + SQL-band candidate selection including same-entity non-partner FPs', () => {
+    const pair1: NegationMinimalPair = {
+      id: 'np-01', kind: 'explicit_negation', domain: 'infra', entity: 'SharedEnt',
+      affirmative_doc_id: 'np-01-pos', affirmative_doc: 'SharedEnt enables cache.',
+      negated_doc_id: 'np-01-neg', negated_doc: 'SharedEnt does not enable cache.',
+      affirmative_query_id: 'np-01-q-pos', affirmative_query: 'Note stating SharedEnt enables cache.',
+      negated_query_id: 'np-01-q-neg', negated_query: 'Note stating SharedEnt does not enable cache.',
+      contrast_cue: 'enables vs does not enable',
+    };
+    const pair2: NegationMinimalPair = {
+      id: 'np-02', kind: 'explicit_negation', domain: 'infra', entity: 'SharedEnt',
+      affirmative_doc_id: 'np-02-pos', affirmative_doc: 'SharedEnt uses TLS.',
+      negated_doc_id: 'np-02-neg', negated_doc: 'SharedEnt does not use TLS.',
+      affirmative_query_id: 'np-02-q-pos', affirmative_query: 'Note stating SharedEnt uses TLS.',
+      negated_query_id: 'np-02-q-neg', negated_query: 'Note stating SharedEnt does not use TLS.',
+      contrast_cue: 'uses vs does not use',
+    };
+    const docs: CorpusDocument[] = [
+      { id: 'np-01-pos', text: pair1.affirmative_doc, role: 'affirmative', pair_id: 'np-01', pair_kind: 'explicit_negation', domain: 'infra', entity: 'SharedEnt' },
+      { id: 'np-01-neg', text: pair1.negated_doc, role: 'negated', pair_id: 'np-01', pair_kind: 'explicit_negation', domain: 'infra', entity: 'SharedEnt' },
+      { id: 'np-02-pos', text: pair2.affirmative_doc, role: 'affirmative', pair_id: 'np-02', pair_kind: 'explicit_negation', domain: 'infra', entity: 'SharedEnt' },
+      { id: 'np-02-neg', text: pair2.negated_doc, role: 'negated', pair_id: 'np-02', pair_kind: 'explicit_negation', domain: 'infra', entity: 'SharedEnt' },
+    ];
+    // Partners have cos ~0.85, while cross-pair same-entity docs have cos ~0.65.
+    // Even with zero hardDistractorSims, [0.60, null) admits 2 non-partner FPs per swept doc (8 total),
+    // whereas [0.80, null) admits 0 non-partner FPs and keeps 4/4 partner hits!
+    const vectors = new Map<string, readonly number[]>([
+      ['np-01-pos', [1, 0, 0]],
+      ['np-01-neg', [0.85, Math.sqrt(1 - 0.85 ** 2), 0]],
+      ['np-02-pos', [0.65, 0, Math.sqrt(1 - 0.65 ** 2)]],
+      ['np-02-neg', [0.65, 0.35, Math.sqrt(1 - 0.65 ** 2 - 0.35 ** 2)]],
+    ]);
+    const sim1 = cosineSimilarity(vectors.get('np-01-pos')!, vectors.get('np-01-neg')!);
+    const sim2 = cosineSimilarity(vectors.get('np-02-pos')!, vectors.get('np-02-neg')!);
+
+    const broad = evaluateS9Band({
+      band: { min: 0.60, max: null },
+      explicitSims: [sim1, sim2],
+      implicitSims: [],
+      hardDistractorSims: [],
+      allDistractorSims: [],
+      corpusDocs: docs,
+      docVectors: vectors,
+      pairs: [pair1, pair2],
+    });
+    expect(broad.pairwise_f2).toBe(1);
+    expect(broad.s9_limit5_non_partner_fp).toBeGreaterThan(0);
+    expect(broad.s9_limit5_sql_band_non_partner_fp).toBe(broad.s9_limit5_non_partner_fp);
+    expect(broad.s9_limit5_precision).toBeLessThan(1);
+    expect(broad.f2).toBe(broad.s9_limit5_f2);
+    expect(broad.f2).toBeLessThan(1);
+
+    const sweep = sweepS9Bands({
+      explicitSims: [sim1, sim2],
+      implicitSims: [],
+      hardDistractorSims: [],
+      allDistractorSims: [],
+      corpusDocs: docs,
+      docVectors: vectors,
+      pairs: [pair1, pair2],
+    });
+    expect(sweep.recommended_f2.band).toEqual({ min: 0.85, max: null });
+    expect(sweep.recommended_f2.s9_limit5_partner_recall).toBe(1);
+    expect(sweep.recommended_f2.s9_limit5_non_partner_fp).toBe(0);
+    expect(sweep.recommended_f2.s9_limit5_f2).toBe(1);
+    expect(sweep.recommended_sql_band_f2.band).toEqual({ min: 0.85, max: null });
+    // Even when the partner ranks #1 in SQL-band, non-partner FPs at ranks #2..#limitK must still be counted
+    expect(broad.s9_limit5_sql_band_partner_hits).toBe(4);
+    expect(broad.s9_limit5_sql_band_non_partner_fp).toBeGreaterThanOrEqual(4);
+  });
+
+  test('outside-voice#5: computeRrfRanking uses 0-based list ranks matching pinned gbrain rrf-page-fusion.ts:80', () => {
+    const vecRanked: RankedDoc[] = [
+      { doc_id: 'doc-a', score: 0.9, rank: 1 },
+      { doc_id: 'doc-b', score: 0.8, rank: 2 },
+      { doc_id: 'doc-c', score: 0.7, rank: 3 },
+    ];
+    const bm25Ranked: RankedDoc[] = [
+      { doc_id: 'doc-b', score: 4.0, rank: 1 },
+      { doc_id: 'doc-a', score: 2.0, rank: 2 },
+      { doc_id: 'doc-c', score: 0, rank: 3 },
+    ];
+    const fused = computeRrfRanking(vecRanked, bm25Ranked, 60);
+    const byId = new Map(fused.map(r => [r.doc_id, r]));
+    // 0-based formula 1/(60+rank0): rank 1 -> 1/60, rank 2 -> 1/61, rank 3 -> 1/62
+    expect(byId.get('doc-a')!.score).toBeCloseTo(1 / 60 + 1 / 61, 12);
+    expect(byId.get('doc-b')!.score).toBeCloseTo(1 / 61 + 1 / 60, 12);
+    expect(byId.get('doc-c')!.score).toBeCloseTo(1 / 62, 12);
+    // Exact tie on RRF score breaks by higher vector score -> doc-a rank 1, doc-b rank 2
+    expect(fused.map(r => r.doc_id)).toEqual(['doc-a', 'doc-b', 'doc-c']);
+
+    expect(() =>
+      computeRrfRanking([{ doc_id: 'bad', score: 1, rank: 0 }], [], 60),
+    ).toThrow(/1-based integer ranks/);
+  });
+
+  test('outside-voice#6: rejects all-zero embedding vectors in cosineSimilarity and createLiveEmbedder', async () => {
+    expect(() => cosineSimilarity([0, 0, 0], [1, 0, 0])).toThrow(/all-zero/i);
+    expect(() => cosineSimilarity([1, 0, 0], [0, 0, 0])).toThrow(/all-zero/i);
+
+    const dim = EMBEDDING_MODEL_SPECS['voyage-4@1024'].dimensions;
+    const zeroVecFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          model: 'voyage-4',
+          data: [{ index: 0, embedding: new Array<number>(dim).fill(0) }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as unknown as typeof fetch;
+    const embedder = createLiveEmbedder(EMBEDDING_MODEL_SPECS['voyage-4@1024'], {
+      env: { VOYAGE_API_KEY: 'dummy-key' },
+      baseUrl: 'http://127.0.0.1:19996/v1',
+      fetchImpl: zeroVecFetch,
+    });
+    await expect(embedder.embed(['hello'], 'document')).rejects.toThrow(/all-zero/i);
+  });
+
+  test('outside-voice#7: per-model checkpoints persist completed embeddings/reports across failure and resume cleanly', async () => {
+    const dataset = loadNegationPairsDataset();
+    const ckptDir = join(tmpRoot, 'multi-model-checkpoints');
+    const baseVoyage = createKeylessEmbedder(EMBEDDING_MODEL_SPECS['voyage-4@1024']);
+    const baseOpenAi = createKeylessEmbedder(EMBEDDING_MODEL_SPECS['text-embedding-3-large@1536']);
+    const baseReranker = createKeylessMockReranker();
+
+    // Run 1: model 1 succeeds; model 2 fails during embedding -> model 1 checkpoints MUST remain on disk
+    const failingOpenAi = {
+      spec: baseOpenAi.spec,
+      mode: 'keyless' as const,
+      async embed(): Promise<number[][]> {
+        throw new Error('simulated model-2 failure');
+      },
+    };
+    await expect(
+      runNegationPairsBenchmark({
+        dataset,
+        embedders: [baseVoyage, failingOpenAi],
+        reranker: baseReranker,
+        mode: 'keyless',
+        bootstrapDraws: 1000,
+        checkpointDir: ckptDir,
+      }),
+    ).rejects.toThrow(/simulated model-2 failure/);
+
+    const m1Slug = checkpointModelSlug('voyage-4@1024');
+    const m2Slug = checkpointModelSlug('text-embedding-3-large@1536');
+    expect(existsSync(join(ckptDir, `${m1Slug}.embeddings.json`))).toBe(true);
+    expect(existsSync(join(ckptDir, `${m1Slug}.model-report.json`))).toBe(true);
+    expect(existsSync(join(ckptDir, `${m2Slug}.model-report.json`))).toBe(false);
+
+    // Run 2: resume from ckptDir -> model 1 makes 0 embed & 0 rerank calls; model 2 completes normally
+    let m1EmbedCalls = 0;
+    let m2EmbedCalls = 0;
+    let rerankCalls = 0;
+    const resumedModels: string[] = [];
+    const resumedReport = await runNegationPairsBenchmark({
+      dataset,
+      embedders: [
+        {
+          spec: baseVoyage.spec,
+          mode: 'keyless',
+          async embed(texts, inputType) {
+            m1EmbedCalls++;
+            return baseVoyage.embed(texts, inputType);
+          },
+        },
+        {
+          spec: baseOpenAi.spec,
+          mode: 'keyless',
+          async embed(texts, inputType) {
+            m2EmbedCalls++;
+            return baseOpenAi.embed(texts, inputType);
+          },
+        },
+      ],
+      reranker: {
+        model: baseReranker.model,
+        mode: 'keyless',
+        async rerank(q, docs) {
+          rerankCalls++;
+          return baseReranker.rerank(q, docs);
+        },
+      },
+      mode: 'keyless',
+      bootstrapDraws: 1000,
+      resumeCheckpointsDir: ckptDir,
+      onModelResumed: id => resumedModels.push(id),
+    });
+    expect(resumedModels).toEqual(['voyage-4@1024']);
+    expect(m1EmbedCalls).toBe(0);
+    expect(m2EmbedCalls).toBe(2); // docs + queries for model 2 only
+    expect(rerankCalls).toBe(100); // reranks for model 2 only
+    expect(Object.keys(resumedReport.models)).toEqual(['voyage-4@1024', 'text-embedding-3-large@1536']);
+    expect(resumedReport.invariants.pre_rerank_coverage_measured).toBe(true);
+
+    // Embeddings-only checkpoint: fail during rerank on query #1, then resume -> 0 embed calls, 100 rerank calls
+    const embOnlyDir = join(tmpRoot, 'embeddings-only-checkpoints');
+    await expect(
+      runNegationPairsBenchmark({
+        dataset,
+        embedders: [baseVoyage],
+        reranker: createKeylessMockReranker({ simulateFallback: 'http_error' }),
+        mode: 'keyless',
+        bootstrapDraws: 1000,
+        checkpointDir: embOnlyDir,
+      }),
+    ).rejects.toBeInstanceOf(RerankerFailOpenAbortError);
+    expect(existsSync(join(embOnlyDir, `${m1Slug}.embeddings.json`))).toBe(true);
+    expect(existsSync(join(embOnlyDir, `${m1Slug}.model-report.json`))).toBe(false);
+
+    let embOnlyCalls = 0;
+    let embOnlyReranks = 0;
+    await runNegationPairsBenchmark({
+      dataset,
+      embedders: [
+        {
+          spec: baseVoyage.spec,
+          mode: 'keyless',
+          async embed(texts, inputType) {
+            embOnlyCalls++;
+            return baseVoyage.embed(texts, inputType);
+          },
+        },
+      ],
+      reranker: {
+        model: baseReranker.model,
+        mode: 'keyless',
+        async rerank(q, docs) {
+          embOnlyReranks++;
+          return baseReranker.rerank(q, docs);
+        },
+      },
+      mode: 'keyless',
+      bootstrapDraws: 1000,
+      resumeCheckpointsDir: embOnlyDir,
+    });
+    expect(embOnlyCalls).toBe(0);
+    expect(embOnlyReranks).toBe(100);
+
+    // Tampered checkpoint dataset_sha256 fails closed
+    const badCkptDir = join(tmpRoot, 'tampered-checkpoints');
+    mkdirSync(badCkptDir, { recursive: true });
+    const rawCkpt = JSON.parse(readFileSync(join(ckptDir, `${m1Slug}.model-report.json`), 'utf8')) as Record<string, unknown>;
+    rawCkpt.dataset_sha256 = '0'.repeat(64);
+    writeFileSync(join(badCkptDir, `${m1Slug}.model-report.json`), JSON.stringify(rawCkpt), 'utf8');
+    await expect(
+      runNegationPairsBenchmark({
+        dataset,
+        embedders: [baseVoyage],
+        reranker: baseReranker,
+        mode: 'keyless',
+        bootstrapDraws: 1000,
+        resumeCheckpointsDir: badCkptDir,
+      }),
+    ).rejects.toThrow(/dataset_sha256 mismatch/);
+
+    // Missing --resume-checkpoints directory fails closed with exit code 2
+    const missingResumeCode = await runCli([
+      '--keyless',
+      '--output', join(tmpRoot, 'missing-resume-out'),
+      '--resume-checkpoints', join(tmpRoot, 'no-such-ckpt-dir'),
+    ]);
+    expect(missingResumeCode).toBe(2);
+  }, 30_000);
+
+  test('multi-hop checkpoint resume preserves loopback, missing, and voyage reranker provenance blockers across 2+ hops', async () => {
+    const dataset = loadNegationPairsDataset();
+    const baseOpenAi = createKeylessEmbedder(EMBEDDING_MODEL_SPECS['text-embedding-3-large@1536']);
+    const baseVoyage = createKeylessEmbedder(EMBEDDING_MODEL_SPECS['voyage-4@1024']);
+    const baseReranker = createKeylessMockReranker();
+    const liveOpenAi: Embedder = { spec: baseOpenAi.spec, mode: 'live', embed: (t, k) => baseOpenAi.embed(t, k) };
+    const liveVoyage: Embedder = { spec: baseVoyage.spec, mode: 'live', embed: (t, k) => baseVoyage.embed(t, k) };
+    const liveReranker: Reranker = { model: baseReranker.model, mode: 'live', rerank: (q, d) => baseReranker.rerank(q, d) };
+    const cleanOrigins = { openai: 'https://api.openai.com', voyage: 'https://api.voyageai.com' };
+    const pin = 'github:garrytan/gbrain#testpin';
+
+    // Hop A: paid run writes OpenAI embeddings checkpoint with loopback origin, then fails during reranking
+    const dirA = join(tmpRoot, 'hop-a-loopback');
+    await expect(
+      runNegationPairsBenchmark({
+        dataset,
+        embedders: [liveOpenAi],
+        reranker: { model: baseReranker.model, mode: 'live', async rerank() { throw new Error('boom-rerank'); } },
+        mode: 'paid',
+        bootstrapDraws: 1000,
+        gbrainPin: pin,
+        sourceRunId: 'run-a-loopback',
+        checkpointDir: dirA,
+        providerOrigins: { openai: 'http://127.0.0.1:18888', voyage: 'https://api.voyageai.com' },
+      }),
+    ).rejects.toThrow(/boom-rerank/);
+
+    // Hop B: resumes Hop A with CLEAN origins -> raises loopback_checkpoint_openai_embed_origin AND must persist it into B's model-report checkpoint
+    const dirB = join(tmpRoot, 'hop-b-clean');
+    const blockersB: string[] = [];
+    await runNegationPairsBenchmark({
+      dataset,
+      embedders: [liveOpenAi],
+      reranker: liveReranker,
+      mode: 'paid',
+      bootstrapDraws: 1000,
+      gbrainPin: pin,
+      sourceRunId: 'run-b-clean',
+      checkpointDir: dirB,
+      resumeCheckpointsDir: dirA,
+      providerOrigins: cleanOrigins,
+      onCheckpointBlocker: b => blockersB.push(b),
+    });
+    expect(blockersB).toContain('loopback_checkpoint_openai_embed_origin');
+
+    // Hop C: resumes Hop B with CLEAN origins -> MUST STILL raise loopback blockers (zero provenance laundering)
+    const blockersC: string[] = [];
+    const resumedRunIdsC: Record<string, string | undefined> = {};
+    await runNegationPairsBenchmark({
+      dataset,
+      embedders: [liveOpenAi],
+      reranker: liveReranker,
+      mode: 'paid',
+      bootstrapDraws: 1000,
+      gbrainPin: pin,
+      sourceRunId: 'run-c-clean',
+      resumeCheckpointsDir: dirB,
+      providerOrigins: cleanOrigins,
+      onCheckpointBlocker: b => blockersC.push(b),
+      onModelResumed: (id, src) => { resumedRunIdsC[id] = src; },
+    });
+    expect(blockersC).toContain('loopback_checkpoint_openai_embed_origin');
+    expect(blockersC).toContain('loopback_checkpoint_openai_model_origin');
+    expect(resumedRunIdsC['text-embedding-3-large@1536']).toBe('run-a-loopback');
+
+    // Missing embeddings origin must also survive 2 hops (never replaced by Hop B's current clean origin)
+    const dirMissingA = join(tmpRoot, 'hop-missing-a');
+    mkdirSync(dirMissingA, { recursive: true });
+    const oaiSlug = checkpointModelSlug('text-embedding-3-large@1536');
+    const rawEmb = JSON.parse(readFileSync(join(dirA, `${oaiSlug}.embeddings.json`), 'utf8')) as Record<string, unknown>;
+    delete rawEmb.provider_origin;
+    delete rawEmb.provenance_blockers;
+    writeFileSync(join(dirMissingA, `${oaiSlug}.embeddings.json`), JSON.stringify(rawEmb), 'utf8');
+
+    const dirMissingB = join(tmpRoot, 'hop-missing-b');
+    const missingBlockersB: string[] = [];
+    await runNegationPairsBenchmark({
+      dataset,
+      embedders: [liveOpenAi],
+      reranker: liveReranker,
+      mode: 'paid',
+      bootstrapDraws: 1000,
+      gbrainPin: pin,
+      checkpointDir: dirMissingB,
+      resumeCheckpointsDir: dirMissingA,
+      providerOrigins: cleanOrigins,
+      onCheckpointBlocker: b => missingBlockersB.push(b),
+    });
+    expect(missingBlockersB).toContain('missing_checkpoint_openai_embed_origin');
+
+    const missingBlockersC: string[] = [];
+    await runNegationPairsBenchmark({
+      dataset,
+      embedders: [liveOpenAi],
+      reranker: liveReranker,
+      mode: 'paid',
+      bootstrapDraws: 1000,
+      gbrainPin: pin,
+      resumeCheckpointsDir: dirMissingB,
+      providerOrigins: cleanOrigins,
+      onCheckpointBlocker: b => missingBlockersC.push(b),
+    });
+    expect(missingBlockersC).toContain('missing_checkpoint_openai_embed_origin');
+    expect(missingBlockersC).toContain('missing_checkpoint_openai_model_origin');
+
+    // Voyage clean embeddings + loopback reranker on Hop B must NOT be masked by clean embed origin on Hop C
+    const dirVoyA = join(tmpRoot, 'hop-voy-a');
+    await expect(
+      runNegationPairsBenchmark({
+        dataset,
+        embedders: [liveVoyage],
+        reranker: { model: baseReranker.model, mode: 'live', async rerank() { throw new Error('voy-rerank-fail'); } },
+        mode: 'paid',
+        bootstrapDraws: 1000,
+        gbrainPin: pin,
+        checkpointDir: dirVoyA,
+        providerOrigins: cleanOrigins,
+      }),
+    ).rejects.toThrow(/voy-rerank-fail/);
+
+    const dirVoyB = join(tmpRoot, 'hop-voy-b');
+    await runNegationPairsBenchmark({
+      dataset,
+      embedders: [liveVoyage],
+      reranker: liveReranker,
+      mode: 'paid',
+      bootstrapDraws: 1000,
+      gbrainPin: pin,
+      checkpointDir: dirVoyB,
+      resumeCheckpointsDir: dirVoyA,
+      providerOrigins: { voyage: 'http://127.0.0.1:18889' },
+    });
+
+    const voyBlockersC: string[] = [];
+    await runNegationPairsBenchmark({
+      dataset,
+      embedders: [liveVoyage],
+      reranker: liveReranker,
+      mode: 'paid',
+      bootstrapDraws: 1000,
+      gbrainPin: pin,
+      resumeCheckpointsDir: dirVoyB,
+      providerOrigins: cleanOrigins,
+      onCheckpointBlocker: b => voyBlockersC.push(b),
+    });
+    expect(voyBlockersC).toContain('loopback_checkpoint_voyage_rerank_origin');
+  }, 30_000);
+
+  test('checkpoint resume rejects benchmark_version/gbrain_pin mismatches and flags resumed paid receipts with cost_from_resumed_runs_not_included', async () => {
+    const dataset = loadNegationPairsDataset();
+    const baseVoyage = createKeylessEmbedder(EMBEDDING_MODEL_SPECS['voyage-4@1024']);
+    const baseReranker = createKeylessMockReranker();
+    const mSlug = checkpointModelSlug('voyage-4@1024');
+
+    const srcDir = join(tmpRoot, 'ver-pin-src');
+    await runNegationPairsBenchmark({
+      dataset,
+      embedders: [baseVoyage],
+      reranker: baseReranker,
+      mode: 'keyless',
+      bootstrapDraws: 1000,
+      benchmarkVersion: '0.5.0',
+      gbrainPin: 'github:garrytan/gbrain#pinA',
+      checkpointDir: srcDir,
+    });
+
+    // Wrong benchmark_version fails closed on both model-report and embeddings checkpoints
+    await expect(
+      runNegationPairsBenchmark({
+        dataset,
+        embedders: [baseVoyage],
+        reranker: baseReranker,
+        mode: 'keyless',
+        bootstrapDraws: 1000,
+        benchmarkVersion: '0.6.0',
+        gbrainPin: 'github:garrytan/gbrain#pinA',
+        resumeCheckpointsDir: srcDir,
+      }),
+    ).rejects.toThrow(/benchmark_version mismatch/);
+
+    // Wrong gbrain_pin fails closed
+    await expect(
+      runNegationPairsBenchmark({
+        dataset,
+        embedders: [baseVoyage],
+        reranker: baseReranker,
+        mode: 'keyless',
+        bootstrapDraws: 1000,
+        benchmarkVersion: '0.5.0',
+        gbrainPin: 'github:garrytan/gbrain#pinB',
+        resumeCheckpointsDir: srcDir,
+      }),
+    ).rejects.toThrow(/gbrain_pin mismatch/);
+
+    // Embeddings-only wrong gbrain_pin fails closed too
+    const embOnlyBadDir = join(tmpRoot, 'ver-pin-emb-only');
+    mkdirSync(embOnlyBadDir, { recursive: true });
+    writeFileSync(
+      join(embOnlyBadDir, `${mSlug}.embeddings.json`),
+      readFileSync(join(srcDir, `${mSlug}.embeddings.json`), 'utf8'),
+      'utf8',
+    );
+    await expect(
+      runNegationPairsBenchmark({
+        dataset,
+        embedders: [baseVoyage],
+        reranker: baseReranker,
+        mode: 'keyless',
+        bootstrapDraws: 1000,
+        benchmarkVersion: '0.5.0',
+        gbrainPin: 'github:garrytan/gbrain#pinB',
+        resumeCheckpointsDir: embOnlyBadDir,
+      }),
+    ).rejects.toThrow(/embeddings checkpoint gbrain_pin mismatch/);
+
+    // End-to-end paid CLI resume flags cost_from_resumed_runs_not_included and records resumed_source_run_ids
+    const stub = await startStubUpstream();
+    const ledgerPath = join(tmpRoot, 'resumed-cost-ledger.sqlite');
+    initLedger({ ledgerPath, programCapUsd: 10, reason: 'resumed cost blocker test' });
+    const run1 = BudgetRun.open({ runner: 'negation-pairs-r1', budgetUsd: 5, estimateUsd: 1, ledgerPath });
+    const run2 = BudgetRun.open({ runner: 'negation-pairs-r2', budgetUsd: 5, estimateUsd: 1, ledgerPath });
+    const savedVoyageKey = process.env.VOYAGE_API_KEY;
+    const savedVoyageUrl = process.env.VOYAGE_BASE_URL;
+    try {
+      process.env.VOYAGE_API_KEY = 'dummy-loopback-key';
+      process.env.VOYAGE_BASE_URL = `${stub.upstreams.voyage}/v1`;
+      const out1 = join(tmpRoot, 'paid-resume-1');
+      const out2 = join(tmpRoot, 'paid-resume-2');
+      expect(
+        await runCli([
+          '--models', 'voyage-4@1024',
+          '--output', out1,
+          '--bootstrap-draws', '1000',
+          '--paid-window', 'np-resumed-cost-unit',
+          '--window-cap-usd', '10',
+          '--budget-ledger', ledgerPath,
+          '--budget-run-id', run1.runId,
+        ]),
+      ).toBe(0);
+      expect(
+        await runCli([
+          '--models', 'voyage-4@1024',
+          '--output', out2,
+          '--bootstrap-draws', '1000',
+          '--resume-checkpoints', join(out1, 'checkpoints'),
+          '--paid-window', 'np-resumed-cost-unit',
+          '--window-cap-usd', '10',
+          '--budget-ledger', ledgerPath,
+          '--budget-run-id', run2.runId,
+        ]),
+      ).toBe(0);
+      const receipt2 = loadReceipt(join(out2, 'receipt.json'));
+      expect(receipt2.publishable).toBe(false);
+      const cfg2 = receipt2.resolved_config as Record<string, unknown>;
+      expect(cfg2.publishable_blockers).toContain('cost_from_resumed_runs_not_included');
+      expect(cfg2.resumed_source_run_ids).toEqual({ 'voyage-4@1024': run1.runId });
+    } finally {
+      if (savedVoyageKey !== undefined) process.env.VOYAGE_API_KEY = savedVoyageKey;
+      else delete process.env.VOYAGE_API_KEY;
+      if (savedVoyageUrl !== undefined) process.env.VOYAGE_BASE_URL = savedVoyageUrl;
+      else delete process.env.VOYAGE_BASE_URL;
+      run1.close();
+      run2.close();
+      await stub.close();
+    }
+  }, 30_000);
+
+  test('published 2026-12-06 S9 calibration artifacts recount cleanly from committed report.json and satisfy R79 hygiene', () => {
+    const pubDir = join(import.meta.dir, '../../docs/benchmarks/2026-12-06-negation-pairs-s9');
+    const reportRaw = readFileSync(join(pubDir, 'report.json'), 'utf8');
+    const receiptRaw = readFileSync(join(pubDir, 'receipt-public.json'), 'utf8');
+    const calRaw = readFileSync(join(pubDir, 'calibration-results.json'), 'utf8');
+    const mdRaw = readFileSync(join(pubDir, 'summary.md'), 'utf8');
+
+    // R79 spend-free & machine-path-free hygiene across all 4 committed artifacts
+    for (const content of [reportRaw, receiptRaw, calRaw, mdRaw]) {
+      expect(/\$\s?\d/.test(content)).toBe(false);
+      expect(/\b(?:usd|budget)\b/i.test(content)).toBe(false);
+      expect(/\/(?:home|workspace|Users)\//.test(content)).toBe(false);
+      expect(/\.capy\//.test(content)).toBe(false);
+    }
+
+    const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+    const reportSha = sha256(reportRaw);
+    const receiptSha = sha256(receiptRaw);
+
+    const report = JSON.parse(reportRaw) as {
+      mode: string;
+      publishable: boolean;
+      publishable_blockers: string[];
+      dataset_sha256: string;
+      invariants: { pre_rerank_coverage_measured: boolean; reranker_fallbacks_observed: number; reranker_calls_succeeded: number; reranker_fail_open_aborted: boolean };
+      models: Record<string, {
+        cosine_distributions: Record<string, Record<string, number>>;
+        decisions: Array<{
+          pair_kind: string;
+          raw_cosine_correct: 0 | 1;
+          rrf_correct: 0 | 1;
+          rerank_correct: 0 | 1;
+          raw_cosine_tied: boolean;
+          rrf_tied: boolean;
+          rerank_tied: boolean;
+        }>;
+        pre_rerank_coverage: { rrf_pool: { both_rate: number; target_rate: number; foil_rate: number } };
+        s9_band_calibration: {
+          recommended_f2: { band: { min: number; max: number | null }; s9_limit5_partner_recall: number; s9_limit5_sql_band_partner_recall: number; s9_limit5_non_partner_fp: number; s9_limit5_precision: number; s9_limit5_f2: number; hard_distractor_fpr: number };
+          recommended_sql_band_f2: { band: { min: number; max: number | null } };
+          recommended_f1: { band: { min: number; max: number | null } };
+          shipped_default: { band: { min: number; max: number | null }; s9_limit5_partner_recall: number; s9_limit5_non_partner_fp: number; s9_limit5_precision: number; s9_limit5_f2: number; hard_distractor_fpr: number };
+          doobidoo_proposed: { band: { min: number; max: number | null }; s9_limit5_partner_recall: number; s9_limit5_non_partner_fp: number; s9_limit5_precision: number; s9_limit5_f2: number; hard_distractor_fpr: number };
+          top_bands: Array<{ band: { min: number; max: number | null }; s9_limit5_partner_recall: number; s9_limit5_non_partner_fp: number; s9_limit5_precision: number; s9_limit5_f2: number; hard_distractor_fpr: number }>;
+        };
+      }>;
+    };
+    const pubReceipt = JSON.parse(receiptRaw) as {
+      publishable: boolean;
+      verdict: string;
+      n_total: number;
+      n_scored: number;
+      hashes: { dataset_sha256: string; report_sha256: string; raw_receipt_sha256: string };
+      usage_tokens: { run_id: string; paid_requests: number; input_tokens: number; output_tokens: number };
+    };
+    const cal = JSON.parse(calRaw) as {
+      run_id: string;
+      report_sha256: string;
+      public_receipt_sha256: string;
+      raw_receipt_sha256: string;
+      dataset_sha256: string;
+      publishable: boolean;
+      invariants: { pre_rerank_coverage_measured: boolean; reranker_fallbacks_observed: number; reranker_calls_succeeded: number };
+      embedders: Record<string, {
+        recommended_band: { min: number; max: number | null };
+        recommended_sql_band: { min: number; max: number | null };
+        recommended_f1_band: { min: number; max: number | null };
+        limit5_partner_recall: number;
+        limit5_sql_band_partner_recall: number;
+        limit5_non_partner_fp: number;
+        limit5_precision: number;
+        limit5_f2: number;
+        hard_distractor_fpr: number;
+        baseline_comparisons: Record<string, { band: { min: number; max: number | null }; explicit_recall: number; implicit_recall: number; contradiction_recall: number; limit5_partner_recall: number; limit5_non_partner_fp: number; limit5_precision: number; limit5_f2: number; hard_distractor_fpr: number }>;
+        cosine_quantiles: Record<string, Record<string, number>>;
+        pairwise_ranking: {
+          raw_cosine: { correct: number; total: number; accuracy: number; ties: number };
+          rrf: { correct: number; total: number; accuracy: number; ties: number };
+          'voyage:rerank-3-lite': { correct: number; total: number; accuracy: number; ties: number };
+        };
+      }>;
+    };
+
+    // Hash & metadata integrity across report.json, receipt-public.json, calibration-results.json, and summary.md
+    expect(report.mode).toBe('paid');
+    expect(report.publishable).toBe(true);
+    expect(report.publishable_blockers).toEqual([]);
+    expect(report.dataset_sha256).toBe(COMMITTED_DATASET_SHA256);
+    expect(pubReceipt.publishable).toBe(true);
+    expect(pubReceipt.verdict).toBe('pass');
+    expect(pubReceipt.n_total).toBe(200);
+    expect(pubReceipt.n_scored).toBe(200);
+    expect(pubReceipt.hashes.dataset_sha256).toBe(COMMITTED_DATASET_SHA256);
+    expect(pubReceipt.hashes.report_sha256).toBe(reportSha);
+    expect(cal.report_sha256).toBe(reportSha);
+    expect(cal.public_receipt_sha256).toBe(receiptSha);
+    expect(cal.raw_receipt_sha256).toBe(pubReceipt.hashes.raw_receipt_sha256);
+    expect(cal.run_id).toBe(pubReceipt.usage_tokens.run_id);
+
+    // Independent recount of every headline number directly from report.json's 200 per-decision rows and S9 sweep
+    for (const modelId of ['voyage-4@1024', 'text-embedding-3-large@1536'] as const) {
+      const repM = report.models[modelId]!;
+      const calM = cal.embedders[modelId]!;
+      expect(repM.decisions).toHaveLength(100);
+
+      const recount = (key: 'raw_cosine' | 'rrf' | 'rerank') => ({
+        correct: repM.decisions.reduce((acc, d) => acc + d[`${key}_correct`], 0),
+        ties: repM.decisions.filter(d => d[`${key}_tied`]).length,
+        total: repM.decisions.length,
+      });
+      for (const [repArm, calArm] of [
+        ['raw_cosine', 'raw_cosine'],
+        ['rrf', 'rrf'],
+        ['rerank', 'voyage:rerank-3-lite'],
+      ] as const) {
+        const rc = recount(repArm);
+        expect(calM.pairwise_ranking[calArm].correct).toBe(rc.correct);
+        expect(calM.pairwise_ranking[calArm].total).toBe(rc.total);
+        expect(calM.pairwise_ranking[calArm].accuracy).toBeCloseTo(rc.correct / rc.total, 6);
+        expect(calM.pairwise_ranking[calArm].ties).toBe(rc.ties);
+      }
+
+      const rec = repM.s9_band_calibration.recommended_f2;
+      expect(calM.recommended_band).toEqual(rec.band);
+      expect(calM.recommended_sql_band).toEqual(repM.s9_band_calibration.recommended_sql_band_f2.band);
+      expect(calM.recommended_f1_band).toEqual(repM.s9_band_calibration.recommended_f1.band);
+      expect(calM.limit5_partner_recall).toBe(rec.s9_limit5_partner_recall);
+      expect(calM.limit5_sql_band_partner_recall).toBe(rec.s9_limit5_sql_band_partner_recall);
+      expect(calM.limit5_non_partner_fp).toBe(rec.s9_limit5_non_partner_fp);
+      expect(calM.limit5_precision).toBe(rec.s9_limit5_precision);
+      expect(calM.limit5_f2).toBe(rec.s9_limit5_f2);
+      expect(calM.hard_distractor_fpr).toBe(rec.hard_distractor_fpr);
+
+      // EVERY baseline band and EVERY cosine distribution slice in calibration-results.json must recount verbatim from report.json
+      const reportBands = [
+        repM.s9_band_calibration.shipped_default,
+        repM.s9_band_calibration.doobidoo_proposed,
+        ...repM.s9_band_calibration.top_bands,
+      ];
+      for (const entry of Object.values(calM.baseline_comparisons)) {
+        const match = reportBands.find(s => s.band.min === entry.band.min && s.band.max === entry.band.max);
+        expect(match).toBeDefined();
+        expect(entry.limit5_partner_recall).toBe(match!.s9_limit5_partner_recall);
+        expect(entry.limit5_non_partner_fp).toBe(match!.s9_limit5_non_partner_fp);
+        expect(entry.limit5_precision).toBe(match!.s9_limit5_precision);
+        expect(entry.limit5_f2).toBe(match!.s9_limit5_f2);
+        expect(entry.hard_distractor_fpr).toBe(match!.hard_distractor_fpr);
+      }
+      expect(calM.cosine_quantiles).toEqual(repM.cosine_distributions);
+    }
+
+    expect(cal.embedders['voyage-4@1024']!.recommended_band).toEqual({ min: 0.70, max: null });
+    expect(cal.embedders['text-embedding-3-large@1536']!.recommended_band).toEqual({ min: 0.65, max: null });
+
+    // Summary markdown cites the exact dataset/report/receipt SHAs, recommended bands, and exact disclosures
+    expect(mdRaw).toContain(COMMITTED_DATASET_SHA256);
+    expect(mdRaw).toContain(reportSha);
+    expect(mdRaw).toContain(receiptSha);
+    expect(mdRaw).toContain('[0.70, ∞)');
+    expect(mdRaw).toContain('[0.65, ∞)');
+    expect(mdRaw).toContain('## Disclosures');
+    expect(mdRaw).toContain("gbrain is Garry Tan's own project.");
+    expect(mdRaw).toContain(
+      'Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a former president of Y Combinator. Garry Tan runs Y Combinator.',
+    );
   });
 });
