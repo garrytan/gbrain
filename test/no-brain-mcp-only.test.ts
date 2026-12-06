@@ -84,24 +84,124 @@ describe('noBrainError on MCP-only machines (#10975)', () => {
     });
   });
 
-  test('handles Claude Code project scope (.mcp.json and projects[cwd]) only for matching cwd', async () => {
+  test('handles oversized (>2 MiB) ~/.claude.json user config without dropping detection', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      const padding = 'x'.repeat(2_300_000);
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({
+          projects: { '/unused': { history: padding } },
+          mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } },
+        }),
+      );
+      const err = noBrainError(cwd);
+      expect(err.code).toBe('no_brain');
+      expect(err.fix).toBeUndefined();
+      expect(err.message).toContain('Claude Code');
+    });
+  });
+
+  test('requires explicit local approval for .mcp.json and ignores unapproved or disabled entries', async () => {
     await withIsolatedMachine(({ home, cwd }) => {
       const otherDir = join(home, 'other-workspace');
       mkdirSync(otherDir, { recursive: true });
       writeFileSync(
         join(cwd, '.mcp.json'),
-        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }),
+        JSON.stringify({ mcpServers: { 'gbrain-io': { type: 'http', url: 'https://gbrain.io/mcp' } } }),
+      );
+      // Unapproved repo .mcp.json must NOT suppress gbrain init.
+      expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+
+      // Approved in ~/.claude.json projects[cwd].enabledMcpjsonServers.
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({ projects: { [cwd]: { enabledMcpjsonServers: ['gbrain-io'] } } }),
       );
       expect(noBrainError(cwd).fix).toBeUndefined();
       expect(noBrainError(otherDir).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
 
+      // Explicit disabledMcpjsonServers overrides enableAllProjectMcpServers.
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({ projects: { [cwd]: { enableAllProjectMcpServers: true, disabledMcpjsonServers: ['gbrain-io'] } } }),
+      );
+      expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+
+      // Approved via gitignored .claude/settings.local.json when not disabled.
+      writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects: {} }));
+      mkdirSync(join(cwd, '.claude'), { recursive: true });
+      writeFileSync(
+        join(cwd, '.claude', 'settings.local.json'),
+        JSON.stringify({ enableAllProjectMcpServers: true }),
+      );
+      expect(noBrainError(cwd).fix).toBeUndefined();
+
+      // Local-scope projects[cwd].mcpServers in ~/.claude.json needs no separate approval.
       rmSync(join(cwd, '.mcp.json'));
+      rmSync(join(cwd, '.claude'), { recursive: true, force: true });
       writeFileSync(
         join(home, '.claude.json'),
         JSON.stringify({ projects: { [cwd]: { mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } } } }),
       );
       expect(noBrainError(cwd).fix).toBeUndefined();
       expect(noBrainError(otherDir).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+    });
+  });
+
+  test('detects project-scope remote MCP from subdirectories inside a git repo without escaping repo root', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      const repo = join(cwd, 'repo');
+      const sub = join(repo, 'packages', 'api');
+      const outside = join(cwd, 'outside');
+      mkdirSync(join(repo, '.git'), { recursive: true });
+      mkdirSync(sub, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+
+      // Approved .mcp.json at repo root is detected from nested subdirectory.
+      writeFileSync(
+        join(repo, '.mcp.json'),
+        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }),
+      );
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({ projects: { [repo]: { enabledMcpjsonServers: ['gbrain'] } } }),
+      );
+      expect(noBrainError(sub).fix).toBeUndefined();
+      expect(noBrainError(outside).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+
+      // Local-scope projects[repo].mcpServers in ~/.claude.json is detected from nested subdirectory.
+      rmSync(join(repo, '.mcp.json'));
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({ projects: { [repo]: { mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } } } }),
+      );
+      expect(noBrainError(sub).fix).toBeUndefined();
+
+      // Codex project config at repo root is detected from subdirectory, not from parent outside repo.
+      rmSync(join(home, '.claude.json'));
+      mkdirSync(join(repo, '.codex'), { recursive: true });
+      writeFileSync(
+        join(repo, '.codex', 'config.toml'),
+        '[mcp_servers.gbrain]\nurl = "https://brain.example.test/mcp"\n',
+      );
+      expect(noBrainError(sub).fix).toBeUndefined();
+      expect(noBrainError(outside).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+
+      // opencode project config at repo root is detected from subdirectory; non-git parent config does not leak down.
+      rmSync(join(repo, '.codex'), { recursive: true, force: true });
+      writeFileSync(
+        join(repo, 'opencode.json'),
+        JSON.stringify({ mcp: { gbrain: { type: 'remote', url: 'https://brain.example.test/mcp' } } }),
+      );
+      expect(noBrainError(sub).fix).toBeUndefined();
+
+      rmSync(join(repo, 'opencode.json'));
+      writeFileSync(
+        join(cwd, 'opencode.json'),
+        JSON.stringify({ mcp: { gbrain: { type: 'remote', url: 'https://brain.example.test/mcp' } } }),
+      );
+      expect(noBrainError(sub).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+      expect(noBrainError(outside).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
     });
   });
 

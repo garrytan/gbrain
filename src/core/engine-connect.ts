@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import type { BrainEngine } from './engine.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
@@ -72,6 +72,8 @@ const REMOTE_MCP_HARNESS_LABEL: Record<DetectedRemoteMcpHarness['harness'], stri
 };
 
 const MAX_HARNESS_CONFIG_BYTES = 2 * 1024 * 1024;
+const MAX_CLAUDE_USER_CONFIG_BYTES = 32 * 1024 * 1024;
+const MAX_PROJECT_ANCESTOR_DEPTH = 64;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -106,19 +108,24 @@ function isRemoteGbrainEntry(name: string, entry: unknown): boolean {
   return name === 'gbrain' || isHostedGbrainHost(url.hostname);
 }
 
-function hasRemoteGbrainServer(servers: unknown): boolean {
-  if (!isRecord(servers)) return false;
+function remoteGbrainServerNames(servers: unknown): string[] {
+  if (!isRecord(servers)) return [];
+  const names: string[] = [];
   for (const [name, entry] of Object.entries(servers)) {
-    if (isRemoteGbrainEntry(name, entry)) return true;
+    if (isRemoteGbrainEntry(name, entry)) names.push(name);
   }
-  return false;
+  return names;
 }
 
-function readBoundedText(path: string): string | null {
+function hasRemoteGbrainServer(servers: unknown): boolean {
+  return remoteGbrainServerNames(servers).length > 0;
+}
+
+function readBoundedText(path: string, maxBytes = MAX_HARNESS_CONFIG_BYTES): string | null {
   if (!existsSync(path)) return null;
   try {
     const st = statSync(path);
-    if (!st.isFile() || st.size > MAX_HARNESS_CONFIG_BYTES) return null;
+    if (!st.isFile() || st.size > maxBytes) return null;
     return readFileSync(path, 'utf8');
   } catch { // silent-read-ok: unreadable harness config falls back to normal no_brain guidance
     return null;
@@ -167,6 +174,60 @@ function cwdAliases(cwd: string | null): string[] {
   }
 }
 
+function ancestorDirs(cwd: string | null): string[] {
+  if (!cwd) return [];
+  const dirs: string[] = [];
+  let cur = cwd;
+  for (let i = 0; i < MAX_PROJECT_ANCESTOR_DEPTH; i++) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    dirs.push(cur);
+    cur = parent;
+  }
+  return dirs;
+}
+
+function repoProjectDirs(cwd: string | null): string[] {
+  if (!cwd) return [];
+  const ancestors = ancestorDirs(cwd);
+  for (let i = 0; i < ancestors.length; i++) {
+    if (existsSync(join(ancestors[i]!, '.git'))) {
+      return ancestors.slice(0, i + 1);
+    }
+  }
+  return [cwd];
+}
+
+function lookupProjectRecord(projects: Record<string, unknown>, dir: string): Record<string, unknown> | null {
+  for (const alias of cwdAliases(dir)) {
+    const entry = projects[alias];
+    if (isRecord(entry)) return entry;
+  }
+  return null;
+}
+
+function collectStringSet(value: unknown, target: Set<string>): void {
+  if (!Array.isArray(value)) return;
+  for (const item of value) {
+    if (typeof item === 'string') target.add(item);
+  }
+}
+
+function isClaudeMcpjsonApproved(
+  serverNames: string[],
+  projectRecord: Record<string, unknown> | null,
+  localSettings: Record<string, unknown> | null,
+): boolean {
+  const disabled = new Set<string>();
+  const enabled = new Set<string>();
+  collectStringSet(projectRecord?.disabledMcpjsonServers, disabled);
+  collectStringSet(localSettings?.disabledMcpjsonServers, disabled);
+  collectStringSet(projectRecord?.enabledMcpjsonServers, enabled);
+  collectStringSet(localSettings?.enabledMcpjsonServers, enabled);
+  const enableAll = projectRecord?.enableAllProjectMcpServers === true || localSettings?.enableAllProjectMcpServers === true;
+  return serverNames.some((name) => !disabled.has(name) && (enableAll || enabled.has(name)));
+}
+
 function codexUserConfigPath(env: NodeJS.ProcessEnv): string {
   const codexHome = env.CODEX_HOME?.trim();
   if (codexHome) return join(codexHome, 'config.toml');
@@ -175,19 +236,27 @@ function codexUserConfigPath(env: NodeJS.ProcessEnv): string {
 }
 
 function detectClaudeRemoteMcp(cwd: string | null): DetectedRemoteMcpHarness | null {
-  const userText = readBoundedText(claudeUserMcpConfigPath());
+  const userText = readBoundedText(claudeUserMcpConfigPath(), MAX_CLAUDE_USER_CONFIG_BYTES);
   const userCfg = userText ? parseJsonObject(userText) : null;
   if (userCfg && hasRemoteGbrainServer(userCfg.mcpServers)) return { harness: 'claude-code', scope: 'user' };
-  if (userCfg && isRecord(userCfg.projects)) {
-    for (const dir of cwdAliases(cwd)) {
-      const project = userCfg.projects[dir];
-      if (isRecord(project) && hasRemoteGbrainServer(project.mcpServers)) return { harness: 'claude-code', scope: 'project' };
+  const userProjects = userCfg && isRecord(userCfg.projects) ? userCfg.projects : null;
+  if (userProjects) {
+    for (const dir of ancestorDirs(cwd)) {
+      const project = lookupProjectRecord(userProjects, dir);
+      if (project && hasRemoteGbrainServer(project.mcpServers)) return { harness: 'claude-code', scope: 'project' };
     }
   }
-  if (cwd) {
-    const projectText = readBoundedText(join(cwd, '.mcp.json'));
+  for (const dir of repoProjectDirs(cwd)) {
+    const projectText = readBoundedText(join(dir, '.mcp.json'));
     const projectCfg = projectText ? parseJsonObject(projectText) : null;
-    if (projectCfg && hasRemoteGbrainServer(projectCfg.mcpServers)) return { harness: 'claude-code', scope: 'project' };
+    const matched = projectCfg ? remoteGbrainServerNames(projectCfg.mcpServers) : [];
+    if (matched.length === 0) continue;
+    const projectRecord = userProjects ? lookupProjectRecord(userProjects, dir) : null;
+    const localSettingsText = readBoundedText(join(dir, '.claude', 'settings.local.json'));
+    const localSettings = localSettingsText ? parseJsonObject(localSettingsText) : null;
+    if (isClaudeMcpjsonApproved(matched, projectRecord, localSettings)) {
+      return { harness: 'claude-code', scope: 'project' };
+    }
   }
   return null;
 }
@@ -196,8 +265,11 @@ function detectCodexRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): Detec
   const userText = readBoundedText(codexUserConfigPath(env));
   const userCfg = userText ? parseTomlObject(userText) : null;
   if (userCfg && hasRemoteGbrainServer(userCfg.mcp_servers)) return { harness: 'codex', scope: 'user' };
-  if (cwd) {
-    const projectText = readBoundedText(join(cwd, '.codex', 'config.toml'));
+  const userProjects = userCfg && isRecord(userCfg.projects) ? userCfg.projects : null;
+  for (const dir of repoProjectDirs(cwd)) {
+    const projectRecord = userProjects ? lookupProjectRecord(userProjects, dir) : null;
+    if (projectRecord?.trust_level === 'untrusted') continue;
+    const projectText = readBoundedText(join(dir, '.codex', 'config.toml'));
     const projectCfg = projectText ? parseTomlObject(projectText) : null;
     if (projectCfg && hasRemoteGbrainServer(projectCfg.mcp_servers)) return { harness: 'codex', scope: 'project' };
   }
@@ -211,8 +283,8 @@ function detectOpencodeRemoteMcp(cwd: string | null): DetectedRemoteMcpHarness |
     const cfg = text ? parseJsoncObject(text) : null;
     if (cfg && hasRemoteGbrainServer(cfg.mcp)) return { harness: 'opencode', scope: 'user' };
   }
-  if (cwd) {
-    for (const file of [join(cwd, 'opencode.jsonc'), join(cwd, 'opencode.json')]) {
+  for (const dir of repoProjectDirs(cwd)) {
+    for (const file of [join(dir, 'opencode.jsonc'), join(dir, 'opencode.json')]) {
       const text = readBoundedText(file);
       const cfg = text ? parseJsoncObject(text) : null;
       if (cfg && hasRemoteGbrainServer(cfg.mcp)) return { harness: 'opencode', scope: 'project' };
