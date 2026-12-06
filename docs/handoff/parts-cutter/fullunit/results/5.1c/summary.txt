@@ -1,0 +1,18 @@
+Sun 17:13:48 start 5.1c plan dbd2951e87 repo 61414c28fa bun 1.4.5 git 2.51.0
+Sun 17:13:54 cut: blob check 5.1c: 2167 of 2167 copied files match their source blob; 78 rebuilt hub files; 1540 absent
+Sun 17:13:54 addition addb2fe8c0 (src/shadow/child.ts,test/rust-engine-private-reads.test.ts) applied
+Sun 17:13:54 addition 4fb868192f covered by the cut (4 markers)
+Sun 17:17:36 addon 5.1c built ca01c84b9456e1eb
+Sun 17:17:36 addon 5.1c ca01c84b9456e1eb
+Sun 18:32:52 shards done in 4516s; rc!=0: 46
+Sun 18:37:43 parse: local fix to the driver awk (stop at bun's 'N tests failed:' recap; the driver counted that recap against each shard's last file); solo phase run by /var/tmp/fu2/post.sh
+Sun 18:37:43 suite: 67428 pass / 131 fail / 353 skip; failing files 70
+Sun 19:16:16 solo done
+Sun 19:16:16 done 5.1c
+notes (added by the runner after the driver finished):
+- driver: vorflux/fullunit-driver 61414c28fa; FU_P=8 FU_J=2 (16 shards at once, 32 cores, 123 GB); TMPDIR=/fut; bun 1.4.5; git 2.51.0
+- parse: driver awk counted bun's end-of-shard recap against each shard's last file. failing.raw.tsv = driver awk (115 files, 262 fails); failing.tsv = stop at /^[0-9]+ tests? failed:$/ (70 files, 131 fails = suite fail total)
+- verdicts.raw.tsv = solo reruns of the corrected list; verdicts.tsv adds class=: env (TMPDIR=/fut not redacted: doctor-remote-parity, owner-refusal), load (passes alone on the cut), test-copy (cut fails, passes with G's copy of the test), cut-caused (cut fails, G passes), G-and-cut (cut and G fail, master passes)
+- classes: G-and-cut 1, cut-caused 40, env 2, load 1, test-copy 26
+- fail on the cut, pass on G: 66 files; fail on the cut, pass on master: 66 files
+- OOM: none. dmesg has no oom/killed-process lines; all 64 shards rc 0 or 123 and each log has its 'Ran N tests' line; no 'terminated by signal'
