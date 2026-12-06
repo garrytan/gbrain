@@ -19,7 +19,7 @@ import { admitAcrossCliCalls, processNoticeLedger, mutedNoticeCodes } from '../c
 import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { loadConfig } from '../core/config.ts';
-import type { RetrievalCoverage } from '../core/search/retrieval-coverage.ts';
+import { isPendingProjectionCappedZero, type RetrievalCoverage } from '../core/search/retrieval-coverage.ts';
 import { degradedStampFor, degradedStampLine, type DegradedStamp } from '../core/degraded-stamp.ts';
 
 let pending: Notice[] = [];
@@ -130,7 +130,7 @@ const INCOMPLETE_STAGES: ReadonlySet<string> = new Set(['vector_candidates_incom
 export function retrievalIncompleteLine(meta: Record<string, unknown> | null | undefined): string {
   const coverage = meta?.coverage as RetrievalCoverage | undefined;
   const total = coverage?.pending_projection, could = coverage?.could_affect?.pending_projection;
-  const counted = typeof total === 'number' && typeof could === 'number';
+  const counted = typeof total === 'number' && typeof could === 'number' && !isPendingProjectionCappedZero(coverage);
   const stages = (Array.isArray(meta?.degraded) ? [...new Set((meta.degraded as Array<{ stage?: string }>).map(d => d?.stage))] : [])
     .filter((s): s is string => typeof s === 'string' && INCOMPLETE_STAGES.has(s))
     .filter(s => s !== 'projection_pending' || !counted || (could > 0 && admitAcrossCliCalls(`${cliBrainKey()}|projection_pending`, total)));

@@ -64,6 +64,18 @@ export interface RetrievalCoverage {
 
 export interface ProjectionRebuildProgress { done: number; total: number; pages_per_second: number | null }
 
+/**
+ * Whether a pending-projection zero is inconclusive because the scan hit `COVERAGE_COUNT_CAP`
+ * before inspecting later pages in index order (unless an uncapped exact-top-hit check already
+ * ruled out impact). Checks `pending_projection >= COVERAGE_COUNT_CAP` when present so a cap
+ * tripped only by `embedding_held` does not mask an uncapped pending count.
+ */
+export function isPendingProjectionCappedZero(coverage: RetrievalCoverage | undefined): boolean {
+  if (!coverage || coverage.capped !== true || coverage.top_hit_exact === true) return false;
+  if (coverage.could_affect?.pending_projection !== 0) return false;
+  return coverage.pending_projection === undefined || coverage.pending_projection >= COVERAGE_COUNT_CAP;
+}
+
 export interface ScopedCount {
   total: number; could_affect: number; capped: boolean;
   /** With an exact top hit: whether that page is itself counted. */
