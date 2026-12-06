@@ -691,7 +691,7 @@ insertFacts	facts	yes	357	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	104	no	yes	yes	serves
 listFactsByEntity	facts	yes	74	yes	yes	yes	serves
-listFactsSince	facts	yes	61	yes	yes	yes	serves
+listFactsSince	facts	yes	62	yes	yes	yes	serves
 listFactsKeyset	facts	yes	12	no	yes	yes	serves
 listFactsBySession	facts	yes	14	yes	yes	yes	serves
 listSupersessions	facts	yes	8	yes	yes	yes	serves
@@ -1957,7 +1957,7 @@ readTrustScanCursor	trust_tier_reads	yes	3	no	yes	yes	serves
 writeTrustScanCursor	trust_tier_reads	yes	2	no	yes	yes	serves
 listClaimPendingSourceIds	trust_tier_reads	yes	3	no	yes	yes	serves
 readTrustScanCeilings	trust_tier_reads	yes	2	no	yes	yes	serves
-readBeliefHistoryRows	trust_tier_reads	yes	11	no	yes	yes	serves
+readBeliefHistoryRows	trust_tier_reads	yes	12	no	yes	yes	serves
 listVisibleBeliefLifetimes	trust_tier_reads	yes	2	no	yes	yes	serves
 listVersionTrustTiers	trust_tier_reads	yes	3	no	yes	yes	serves
 listVersionReasonWriters	trust_tier_reads	yes	1	no	yes	yes	serves
