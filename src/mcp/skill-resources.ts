@@ -12,14 +12,16 @@ export const SKILLS_RESOURCE_URI = 'gbrain://skills';
 
 export interface SkillResources {
   list(): Promise<Array<{ uri: string; name: string; description: string; mimeType: string }>>;
-  read(uri: string): Promise<{ contents: Array<{ uri: string; mimeType: string; text?: string; blob?: string }> }>;
+  /** `requestMeta` is the request's `_meta`: its identity declarations (on_behalf_of, room, guest) reach dispatch as a tool call's do. */
+  read(uri: string, requestMeta?: unknown): Promise<{ contents: Array<{ uri: string; mimeType: string; text?: string; blob?: string }> }>;
 }
 
 export function sharedSkillResourceUri(qualifiedId: string, revision: string, path = 'SKILL.md'): string {
   return `${SKILLS_RESOURCE_URI}/${encodeURIComponent(qualifiedId)}/${encodeURIComponent(revision)}/${encodeURIComponent(path)}`;
 }
 
-export function createSkillResources(engine: BrainEngine, context: () => Promise<DispatchOpts>): SkillResources {
+/** `context` receives the read request's `_meta`, so a transport threads the same identity channels a tool call carries. */
+export function createSkillResources(engine: BrainEngine, context: (requestMeta?: unknown) => Promise<DispatchOpts>): SkillResources {
   async function permitted(name: string, opts: DispatchOpts): Promise<boolean> {
     const op = OPERATION_MANIFEST.find(candidate => candidate.name === name);
     if (!op || (opts.allowedOps && !opts.allowedOps.has(name))) return false;
@@ -42,14 +44,14 @@ export function createSkillResources(engine: BrainEngine, context: () => Promise
       return await permitted('list_skills', opts) ? [{ uri: SKILLS_RESOURCE_URI, name: 'Shared brain skills',
         description: 'Authorized, versioned skills and revision-bound resource links. Published content does not grant execution permissions.', mimeType: 'application/json' }] : [];
     },
-    async read(uri) {
+    async read(uri, requestMeta) {
       if (typeof uri !== 'string' || uri.length > 8192) throw new McpError(ErrorCode.InvalidParams, 'Invalid skill resource');
       let url: URL;
       try { url = new URL(uri); } catch { throw new McpError(ErrorCode.InvalidParams, 'Invalid skill resource'); }
       if (url.protocol !== 'gbrain:' || url.hostname !== 'skills' || url.username || url.password || url.port || url.hash) {
         throw new McpError(ErrorCode.InvalidParams, 'Unknown skill resource');
       }
-      const opts = await context();
+      const opts = await context(requestMeta);
       if (url.pathname === '' || url.pathname === '/') {
         if ([...url.searchParams.keys()].some(key => key !== 'cursor') || url.searchParams.getAll('cursor').length > 1) {
           throw new McpError(ErrorCode.InvalidParams, 'Invalid skill catalog query');

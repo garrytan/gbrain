@@ -504,14 +504,16 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       }
 
       if (method === 'resources/list' || method === 'resources/read') {
-        const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http',
-          auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));
+        const resources = createSkillResources(engine, async requestMeta => ({ remote: true, transport: 'http',
+          auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig,
+          onBehalfOf: { header: req.headers.get(ON_BEHALF_OF_HEADER) ?? undefined, requestMeta }, room: { header: req.headers.get(ROOM_HEADER) ?? undefined, requestMeta },
+          guest: { header: req.headers.get(GUEST_HEADER) ?? undefined, requestMeta } }));
         try {
           const result = method === 'resources/list'
             ? { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] }
             : params?.uri === CAPABILITIES_URI
               ? { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth.auth!, engine, fileConfig ?? { engine: engine.kind }, { surfaceCeiling: surface })) }] }
-              : await resources.read(params?.uri);
+              : await resources.read(params?.uri, params?._meta);
           logRequest(auth.tokenName!, method, 'success', Date.now() - startedMs);
           return Response.json({ jsonrpc: '2.0', id, result }, { headers: corsHeaders(origin) });
         } catch {
