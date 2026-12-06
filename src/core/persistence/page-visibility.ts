@@ -1,6 +1,6 @@
 import { OperationError, opError } from '../ops/contract.ts';
 import { withLiveConfigRead } from '../config-snapshot.ts';
-import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, OWNER_MEMBER_KEY, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, OWNER_MEMBER_KEY, privatePagesFilterForCaller, readHonorAliases, readRemotePolicyNow, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -59,8 +59,6 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   // The grant probe rides on the empty-identity read, so a write on a brain with no labelled-only member costs no extra
   // statement; an unreadable probe counts as yes, as anyLabelledOnlyMember does.
   const excludePrivate = authority.excludePrivate ?? true;
-  const hiddenSql = `SELECT (page_readers IS NOT NULL OR folder_rule_ids IS NOT NULL) FROM pages
-      WHERE source_id=$1 AND slug=$2 AND NOT (${readPolicyFragment('pages', [], true)}) LIMIT 1`;
   // The owner-only tests (access/owner-only.ts) ride on the same read, so a write on a brain with no owner-only source
   // costs no extra statement; an unreadable probe reads them live, and an unreadable live read counts as owner-only.
   let probe: { any_labelled?: boolean; identity_may_open: boolean | null; owner_only_source?: boolean; owner_only_any?: boolean } | undefined;
@@ -88,10 +86,12 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   if (!labelled && excludePrivate) {
     // Privacy is hidden whatever the policy says, and an empty identity is the strictest reading (an identity only
     // opens a page that names readers or sits under a folder rule), so a page visible with none needs no policy read
-    // or member lookup.
-    probe ??= (await engine.executeRaw<{ identity_may_open: boolean | null }>(`SELECT (${hiddenSql}) AS identity_may_open`, [authority.sourceId, slug]))[0];
-    if (probe?.identity_may_open == null) return;
-    if (!probe.identity_may_open && !(owner = await ownerOnLivePage())) throw pageNotVisibleError();
+    // or member lookup. An unreadable probe skips the shortcut: the typed policy read below decides the page alone, with
+    // the same answers (a page any caller reads passes, one no identity opens is the owner's live page or refused).
+    if (probe) {
+      if (probe.identity_may_open == null) return;
+      if (!probe.identity_may_open && !(owner = await ownerOnLivePage())) throw pageNotVisibleError();
+    }
   }
   const policy = await readRemotePolicyNow(engine);
   const hidePrivate = excludePrivate || !policy.privacyRelaxed;

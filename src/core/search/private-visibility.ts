@@ -808,10 +808,29 @@ export function privateSnapshotFilterFragment(alias: string): string {
 /** The schema version (migration v311) that creates gbrain_concept_inputs_private; a literal so the CLI dispatcher never loads a migration module. */
 export const CONCEPT_INPUTS_PRIVATE_SINCE = 311;
 
-/** The read's schema version: the one its remote, scope or attested caller record carries, else the one the engine in scope recorded (schemaVersionSeen); undefined when neither. */
+/**
+ * Server mode's own schema version (rust-engine/access-self-check.ts registers the reader): the version the store pinned
+ * for the call it serves, null when it pinned none, undefined outside server mode. The store derives the owner-only form
+ * from that version alone (audit row A12), also for work a call started that runs without its caller record (a
+ * persistence consumer's tick), so a read with no remote policy renders by it too.
+ */
+let serverSchemaVersion: () => number | null | undefined = () => undefined;
+
+/** Registers the reader of server mode's pinned store schema version (see serverSchemaVersion). */
+export function registerServerSchemaVersion(read: () => number | null | undefined): void {
+  serverSchemaVersion = read;
+}
+
+/**
+ * The read's schema version: the one its remote, scope or attested caller record carries; with no remote policy, in server
+ * mode the store's pinned one (undefined, the `closed` form, when it pinned none), else the one the engine in scope
+ * recorded (schemaVersionSeen); undefined when none applies.
+ */
 function readSchemaVersion(): number | undefined {
   const { remotePolicy } = currentCallerAccess();
-  return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
+  if (remotePolicy) return remotePolicy.schemaVersion;
+  const pinned = serverSchemaVersion();
+  return pinned === undefined ? scopedSchemaVersion() : pinned ?? undefined;
 }
 
 /** The schema version a read with no remote policy renders by: its engine scope's, else undefined (the `closed` owner-only form). */

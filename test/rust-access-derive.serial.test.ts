@@ -21,7 +21,7 @@ import { storeVisibility } from '../src/core/rust-engine/store-members/fact-visi
 import { readPageHiddenFromCaller, readPagePrivacyHidden } from '../src/core/rust-engine/store-members/page-visibility.ts';
 import {
   __resetPrivateVisibilityCacheForTests, privateFactFilterForCaller, privateFactFilterForReader, privatePagesFilterForCaller,
-  privatePagesFilterFragment, privateProvenanceFilterUnderPolicy, readHonorAliases, callerAccessRecord, currentCallerAccess, remoteReadFloorSql, withCallerAccess,
+  privatePagesFilterFragment, privateProvenanceFilterUnderPolicy, readHonorAliases, callerAccessRecord, currentCallerAccess, remoteReadFloorSql, withCallerAccess, withoutCallerAccess,
   type CallerAccess,
 } from '../src/core/search/private-visibility.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -480,6 +480,24 @@ describe('the self-check refuses before the store is called', () => {
       expect(mislabelled).toThrow(/\$fragment/);
       const unlabelled = () => served(derive, () => storePrivacyPolicy('m', true, FACT_THUNKS.for_caller, { callerReaders: true }));
       expect(unlabelled).toThrow(/\$fragment/);
+    } finally { off(); }
+  });
+
+  // Background work a principal session's call starts (a persistence consumer's tick) runs without the caller record but
+  // still in server mode, outside any engine scope that recorded a schema version: the store derives the owner-only form
+  // from its pinned schema version (A12), so the TypeScript rendering it is compared with must use that version too.
+  test('server mode without a caller record renders the owner-only form by the store\'s pinned schema version, so the self-check agrees', () => {
+    on();
+    try {
+      const writer = { identities: [['group:household-adults', 'member:member-example']], satisfiedRuleIds: [], folderCoverage: [], owner: false, labelledOnly: false };
+      const pinned = (storeSchemaVersion: number | null, fn: () => unknown) => withAccessStore({}, { deriveAccessPolicy: derive }, () => withoutCallerAccess(fn), { server: true, storeSchemaVersion });
+      const outcome = (fn: () => unknown) => { try { return (fn() as { ownerOnly?: unknown }).ownerOnly; } catch (e) { return String((e as { code?: unknown }).code ?? e); } };
+      const forms = (version: number | null) => ({
+        writer: outcome(() => pinned(version, () => writerPolicy(writer as never))),
+        pageText: outcome(() => pinned(version, () => withCallerAccess({ restricted: true }, () => storePageTextPolicy('readWriteVisibilityProbe', PAGE_THUNKS.plain, { callerReaders: true, fragment: 'plain' })))),
+      });
+      // A store at a schema with read modes renders the function form; a store that pinned no version, the closed one.
+      expect({ current: forms(354), none: forms(null) }).toEqual({ current: { writer: 'fn', pageText: 'fn' }, none: { writer: 'closed', pageText: 'closed' } });
     } finally { off(); }
   });
 
