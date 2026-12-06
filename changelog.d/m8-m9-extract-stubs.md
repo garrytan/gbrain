@@ -7,6 +7,7 @@
 - When the import refuses a new page from name extraction (for example, text over the page size limit), extract_entities now returns that refusal. Before, it reported the page as created although nothing was saved.
 - A labelled-only member can now read back the new page that name extraction creates for it. On a source where no reader label applies, a labelled-only member gets the same `access_labelled_only_unnamed` refusal that put_page gives.
 - A key limited to some slug prefixes or sources is now refused for a new page from name extraction outside its grant, as put_page refuses it.
+- Name extraction no longer brings back a deleted page without the readers it named. If a member's key would revive such a page with no readers, the call is refused with `readable_by_invalid`, as put_page refuses removing readers, and the deleted page stays as it was.
 
 ### Known limit
 - On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.

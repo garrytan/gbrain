@@ -225,7 +225,7 @@ async function planEntity(engine: BrainEngine, request: EnrichmentRequest, opts?
   try { return await planEntityOnce(engine, request, opts); } catch (e) {
     if (!(e instanceof EntityCreateRaced)) throw e;
     if (opts?.ctx && opts.ctx.remote !== false && e.skip) return e.skip as EnrichmentResult;
-    throw e.original ?? opError('revision_conflict', `A page appeared at ${request.entityName}'s slug twice while extract_entities ran; nothing was written for it.`,
+    throw opError('revision_conflict', `A page appeared at ${request.entityName}'s slug twice while extract_entities ran; nothing was written for it.`,
       'Read the page that holds the slug now, then run extract_entities again.');
   }
 }

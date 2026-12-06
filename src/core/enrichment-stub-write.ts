@@ -46,14 +46,15 @@ export interface StubWrite {
 export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promise<void> {
   const { slug, sourceId, scope, derivation } = w;
   const { frontmatter, content, type, title } = w.stub;
-  try { await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter); }
-  // A page the caller cannot see appeared since the call looked (put_page's own refusal): planned again, so it reads as missing.
-  catch (error) { throw codeOf(error) === 'page_not_found' ? new EntityCreateRaced(error) : error; }
   // The base this create may replace: none, or a soft-deleted page at its revision. The storage write re-checks it
   // against the stored row, so a page the caller's reads hide still refuses there.
   const base = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   if (base && base.page.deleted_at == null) throw new EntityCreateRaced(null);
   const expectedRevision = base ? base.revision : null;
+  // The readers checks see the soft-deleted page as put_page does, so reviving it never drops the readers it names.
+  try { await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter, base?.page ?? null); }
+  // A page the caller cannot see appeared since the call looked (put_page's own refusal): planned again, so it reads as missing.
+  catch (error) { throw codeOf(error) === 'page_not_found' ? new EntityCreateRaced(error) : error; }
   let result: ImportResult;
   try {
     // #3994: canonical import pipeline so the stub is chunked (+ embedded when a provider is configured) and reachable by the recall arms.
@@ -102,13 +103,13 @@ function importRefusal(slug: string, result: ImportResult): OperationError {
  * are left as before: put_page stamps no reader for them either.
  */
 async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string, slug: string,
-  frontmatter: Record<string, unknown>): Promise<void> {
+  frontmatter: Record<string, unknown>, stored: { frontmatter?: unknown; deleted_at?: unknown } | null): Promise<void> {
   if (!ctx || ctx.remote === false || !ctx.auth?.principal) return;
   const source = await engine.readSourceIncarnationArchived(sourceId);
   if (!source || source.archived) return; // the write itself refuses an inactive source, as before
   const authority = await submissionAuthority(ctx, 'extract_entities', sourceId, source.incarnation, slug);
   const writer = await defaultSourceMemberWriter(engine, authority);
   const owner = await defaultSourceWriterIsOwner(engine, writer) || await defaultSourceWriterFolderShared(engine, authority, sourceId, slug, writer);
-  defaultSourceWriterReaders(writer, frontmatter, null, owner);
-  await remoteLabelsChecked(engine, authority, slug, null, { parsedPage: { frontmatter } });
+  defaultSourceWriterReaders(writer, frontmatter, stored, owner);
+  await remoteLabelsChecked(engine, authority, slug, stored, { parsedPage: { frontmatter } });
 }
