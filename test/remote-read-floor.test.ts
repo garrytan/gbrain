@@ -32,10 +32,13 @@ const PLAIN: Record<string, string> = {
   'src/core/link-relationships.ts refreshRelationships privatePagesFilterFragment': 'write-side: records whether a link origin is public',
   'src/core/ops/valid-time-read.ts resolveIdentity privatePagesFilterFragment': 'the world flag of the page; the read itself is gated by privatePagesFilterForCaller',
   'src/core/persistence/change-reason.ts pageWorldVisible privatePagesFilterFragment': 'write-side: whether a change reason may be published',
+  'src/core/engine-sql/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'write-side: whether a change reason may be published (persistence/change-reason.ts), judged as world',
+  'src/core/rust-engine/store-members/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'write-side: the Rust store form of the world-visibility read a change reason is published under',
   'src/core/persistence/concept-rebuild.ts ACCESS_SQL privatePagesFilterFragment': 'maintenance: compares a hidden concept\'s access with its rebuild\'s, to refuse a wider one',
   'src/core/persistence/concept-rebuild.ts readHeldConceptRows privatePagesFilterFragment': 'maintenance: classifies a held concept\'s members as private for the purge preview; callers get a count or the local CLI',
   'src/core/persistence/origin-twins.ts readOriginClaimants privatePagesFilterFragment': 'maintenance: classifies twin pages as private',
   'src/core/persistence/rows-behind.ts scanRowsBehind privatePagesFilterFragment': 'maintenance: lineage privacy of rows behind the projection',
+  'src/core/rust-engine/store-members/private-provenance.ts storePageTextPolicy privatePagesFilterFragment': 'classification: renders the remote read floor text so the store judges it as a record with no readers; the text is only compared, and no read uses this call',
 };
 
 const DECL = /^(?:export )?(?:async )?function\*?\s+(\w+)|^(?:export )?(?:const|let)\s+(\w+)\s*[=:]/;

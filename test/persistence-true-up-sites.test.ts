@@ -58,6 +58,7 @@ test('the effect-journal settle helpers are called only under the effect runner'
 /** The statements that complete a request: file -> how many. Each sizes terminal_reservation down when no effect is unfinished. */
 const COMPLETIONS: Record<string, number> = {
   'src/core/persistence/group-publish.ts': 1, // completeGroup: committed
+  'src/core/engine-sql/group-publish-store.ts': 1, // completeGroup: committed (groupPublishStore, moved unchanged from persistence/group-publish.ts)
   // The held copies of completeWrite (committed, conflict, failed, cancelled): the plain completion and the one that also probes purges.
   'src/core/engine-sql/persistence-journal.ts': 2,
 };
