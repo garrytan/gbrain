@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, SESSION_REFUSAL_MESSAGE, MEMBER_KEY_SERVED_DETAIL, MEMBER_KEY_SERVED_STOP, OAUTH_TOKEN_DETAIL, OAUTH_TOKEN_SERVED_DETAIL, OAUTH_TOKEN_HOST_STOP, stopOnOauthTokenRefusal, stopOnMemberKeyRefusal, type MwArmHandle, type ParityCaseOpts, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
+import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, SESSION_REFUSAL_MESSAGE, MEMBER_KEY_SERVED_DETAIL, MEMBER_KEY_SERVED_STOP, OAUTH_TOKEN_DETAIL, OAUTH_TOKEN_SERVED_DETAIL, OAUTH_TOKEN_HOST_STOP, stopOnOauthTokenRefusal, stopOnMemberKeyRefusal, stopOnTwinReadRefusal, TWIN_READ_SERVED_CODE, TWIN_READ_SERVED_MESSAGE, type MwArmHandle, type ParityCaseOpts, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
 import { checkRustTally } from './engine-parity/rust-tally.ts';
 import { MW_ARMS, type MwArm, type MwCase, type MwCell } from './engine-parity/multi-writer-cases.ts';
 import { type LedgerLine } from './engine-parity/multi-writer-ledger.ts';
@@ -737,6 +737,28 @@ describe('rustMultiuserStop: a case pinned to a refusal the multi-user store giv
       const t = tally();
       await checkRustArm({ ...kase({ run: async () => { stopOnMemberKeyRefusal(refusalText, [], 'env'); }, pin: { ...MEMBER_KEY_SERVED_STOP(), due: '2999-01-01' } }), served: true }, t); // dated far out: this checks the matching, never the pin's own due date
       expect([t.compared, t.multiuserStops]).toEqual([0, ['a case']]);
+    });
+  });
+
+  describe('TWIN_READ_SERVED_STOP: the served twin-read refusal (stopOnTwinReadRefusal)', () => {
+    const envelope = (fields: Record<string, unknown>) => JSON.stringify({ code: TWIN_READ_SERVED_CODE, error: TWIN_READ_SERVED_CODE, message: TWIN_READ_SERVED_MESSAGE, ...fields });
+    const reply = (result: unknown) => JSON.stringify({ jsonrpc: '2.0', id: 1, result });
+    const toolError = (text: string, isError: unknown = true) => reply({ isError, content: [{ type: 'text', text }] });
+    const refusal = toolError(envelope({}));
+
+    test('the matcher takes only a tool error whose envelope is exactly the refusal, on the served multi-user arm', () => {
+      expect(() => stopOnTwinReadRefusal(refusal, ['a page body'], 'env', true)).toThrow(MultiuserStopError);
+      expect(() => stopOnTwinReadRefusal(`event: message\ndata: ${refusal}\n\n`, [], 'config', true)).toThrow(MultiuserStopError);
+      expect(() => stopOnTwinReadRefusal(refusal, [], 'off', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(refusal, [], 'env', false)).not.toThrow(); // the in-process arm reads the twins
+      // A reply that only carries the refusal's words somewhere else is not the refusal.
+      expect(() => stopOnTwinReadRefusal(`${TWIN_READ_SERVED_CODE} ${TWIN_READ_SERVED_MESSAGE}`, [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(toolError(envelope({}), false), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(reply({ content: [{ type: 'text', text: `a page that quotes ${envelope({})}` }] }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(toolError(envelope({ message: `${TWIN_READ_SERVED_MESSAGE} and more` })), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(toolError(envelope({ code: 'permission_denied', error: 'permission_denied' })), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(reply({ isError: true, content: [{ type: 'text', text: envelope({}) }, { type: 'text', text: 'a page body' }] }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32603, message: envelope({}) } }), [], 'env', true)).not.toThrow();
     });
   });
 

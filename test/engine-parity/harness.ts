@@ -260,6 +260,22 @@ export function TWIN_READ_SERVED_STOP(): NonNullable<ParityCaseOpts['rustMultius
 }
 
 /**
+ * Whether `text` is a JSON-RPC tool reply (plain or one SSE `data:` line) whose result is a tool error (`isError: true`) and
+ * whose content is the twin-read refusal envelope: its `code` (or `error`) and `message` equal the refusal's, exactly. Any
+ * other reply, a reply that only quotes the refusal in some other field included, is not.
+ */
+function isTwinReadRefusal(text: string): boolean {
+  let body: { result?: { isError?: unknown; content?: Array<{ type?: unknown; text?: unknown }> } };
+  try { body = JSON.parse(text.startsWith('event:') ? (/^data: (.*)$/m.exec(text)?.[1] ?? '') : text); } catch { return false; }
+  if (body?.result?.isError !== true || !Array.isArray(body.result.content) || body.result.content.length !== 1) return false;
+  const only = body.result.content[0]!;
+  if (only.type !== 'text' || typeof only.text !== 'string') return false;
+  let envelope: { code?: unknown; error?: unknown; message?: unknown };
+  try { envelope = JSON.parse(only.text); } catch { return false; }
+  return (envelope?.code ?? envelope?.error) === TWIN_READ_SERVED_CODE && envelope?.message === TWIN_READ_SERVED_MESSAGE;
+}
+
+/**
  * Call where a scenario sees a served get_page reply. While the store runs multi-user on the served arm and the reply carries
  * exactly the twin-read refusal (code and message), throw `MultiuserStopError`; `mustNotContain` as in `stopOnMemberKeyRefusal`.
  * Anything else, and any other arm, returns and changes nothing.
@@ -268,7 +284,7 @@ export function stopOnTwinReadRefusal(reply: unknown, mustNotContain: readonly s
   served = rustServedRequested()): void {
   if (mode === 'off' || !served) return;
   const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
-  if (!text.includes(TWIN_READ_SERVED_CODE) || !text.includes(TWIN_READ_SERVED_MESSAGE)) return;
+  if (!isTwinReadRefusal(text)) return;
   const leaked = mustNotContain.filter((needle) => text.includes(needle));
   if (leaked.length > 0) throw new Error(`the twin read was refused, yet the reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
   throw new MultiuserStopError(TWIN_READ_SERVED_CODE, `${TWIN_READ_SERVED_CODE}: ${TWIN_READ_SERVED_MESSAGE}`);
