@@ -7,8 +7,8 @@
  * src/core/rust-engine.ts, on a Brain whose pool has TRANSACTION_POOL_THREADS = 1 worker. The multi-user trunk adds one
  * more, the optimistic attempt in src/core/rust-engine/optimistic-transaction.ts, which builds its Brain on a fresh
  * one-worker pool (`new Pool(1)`) right before it begins. Its session writes first probe, once per loaded addon, whether
- * the addon checks a session handle (`requireScopedTransactions`): a read-only begin on that same one-worker pool, always
- * closed, never committed. On the Rust side only the
+ * the addon checks a session handle (`requireScopedTransactions`): a read-only optimistic begin on that same one-worker
+ * pool, bounded by the attempt's deadline, always closed, never committed. On the Rust side only the
  * napi binding (families/transactions.rs) begins a transaction for JavaScript. A change that adds a second begin path,
  * gives the transaction pool more workers or lets another pool reach the begin fails here, so it cannot widen the
  * known limit without notice.
@@ -75,7 +75,7 @@ describe('the Rust transaction pool has one worker on every shipped path', () =>
     expect(count(optimistic, /new Pool\(/)).toBe(1);
     const pool = optimistic.indexOf('const pool = new Pool(1);');
     const brain = optimistic.indexOf('new Brain(pool)');
-    const probed = optimistic.indexOf('await requireScopedTransactions(engine.addon as unknown as Executor, pool, rootBrain);');
+    const probed = optimistic.indexOf('await requireScopedTransactions(engine.addon as unknown as Executor, pool, rootBrain, deadlineAt);');
     const begin = optimistic.indexOf('await brain.beginTransaction(rootBrain,');
     expect(pool).toBeGreaterThan(-1);
     expect(brain).toBeGreaterThan(pool);
@@ -84,15 +84,17 @@ describe('the Rust transaction pool has one worker on every shipped path', () =>
     expect(count(optimistic, /requireScopedTransactions\(/)).toBe(2);
   });
 
-  test('the addon probe begins read-only on the attempt\'s pool, and always closes', () => {
+  test('the addon probe begins read-only and optimistic on the attempt\'s pool, bounded by the attempt\'s deadline, and always closes', () => {
     const optimistic = readFileSync(join(ROOT, OPTIMISTIC), 'utf8');
-    const start = optimistic.indexOf('async function requireScopedTransactions(addon: Executor, pool: unknown, root: StoreBrain)');
+    const start = optimistic.indexOf('async function requireScopedTransactions(addon: Executor, pool: unknown, root: StoreBrain, deadlineAt: number | undefined)');
     expect(start).toBeGreaterThan(-1);
     const body = optimistic.slice(start, optimistic.indexOf('\n}\n', start));
     expect(count(body, /\.beginTransaction\s*\(/)).toBe(1);
     expect(count(body, /new [A-Za-z.]*Brain\(/)).toBe(1);
     const brain = body.indexOf('const probe = new addon.Brain(pool);');
-    const begin = body.indexOf("await probe.beginTransaction(root, true, { scopeHandle: 'probe' });");
+    // Optimistic with the attempt's deadline, as the attempt's own begin: a probe that waits on a writer past the caller's
+    // deadline, or holds a serialized transaction, fails here.
+    const begin = body.indexOf("await probe.beginTransaction(root, true, { mode: 'optimistic', ...(deadlineAt !== undefined ? { deadlineAtMs: deadlineAt } : {}), scopeHandle: 'probe' });");
     const close = body.indexOf('} finally { await settle(probe.close()); }');
     expect(brain).toBeGreaterThan(-1);
     expect(begin).toBeGreaterThan(brain);

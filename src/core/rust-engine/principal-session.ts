@@ -29,6 +29,13 @@ import { remotePrivacyHatch, withCallerAccess, withoutCallerAccess, type CallerA
 
 export { denied };
 
+/**
+ * The member a caller passes to `run` to ask only whether the key is still live, bound and admitted to this session (the
+ * store's check), with no scope of its own: an MCP resource request (served/http-session.ts), whose reads each keep their
+ * own scope check. Not an operation name.
+ */
+export const SESSION_CHECK_MEMBER = 'session_check';
+
 /** One authenticated connection's session. */
 export interface PrincipalSession {
   /** The store-minted handle (opaque). */
@@ -107,6 +114,7 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
     if (released) throw denied('reason=released');
     try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asDenied(error, `reason=revalidate member=${member}`); }
     // An operation by its own declared scope (never anything the client sent); a store member by whether it only reads.
+    if (member === SESSION_CHECK_MEMBER) return;
     const op = Object.hasOwn(operationsByName, member) ? operationsByName[member] : undefined;
     if (op ? !operationScopesAllowed(grant.scopes, op) : !ownerMemberOnlyReads(member) && !writes) {
       throw denied(`reason=${op ? 'operation_scope' : 'read_only_grant'} member=${member}`);

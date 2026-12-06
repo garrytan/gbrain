@@ -25,6 +25,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { countSessions, sessionDelta, sessionMark, type SessionCounter } from './helpers/store-session-counter.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
@@ -77,6 +79,8 @@ describeAddon('the legacy HTTP MCP transport on a multi-user Rust brain', () => 
     await token('owner-key', 'secret-owner', 'owner-example', ['read', 'write']);
     await token('alice-key', 'secret-alice', 'alice-example', ['read', 'write']);
     await token('unbound-key', 'secret-unbound', null, ['read', 'write']);
+    // A live key bound to a member whose only scope is sources_admin: no read scope (scope.ts keeps the axes apart).
+    await token('sources-admin-key', 'secret-sources-admin', 'alice-example', ['sources_admin']);
     await engine.putPage('notes/hello', { type: 'note', title: 'Hello', compiled_truth: 'Hello from the owner.', timeline: '' } as never);
     await engine.disconnect();
     process.env.GBRAIN_RUST_MULTIUSER = '1';
@@ -161,6 +165,41 @@ describeAddon('the legacy HTTP MCP transport on a multi-user Rust brain', () => 
       }
     } finally {
       starter.stop(true);
+    }
+  });
+
+  // The member gate confirms only that the key is live, bound and admitted to a session; what a resource needs is each
+  // resource read's own check. A key with no read scope still discovers the resources and reads its capabilities, with the
+  // answer PGLite gives the same key (PGLite has no member gate).
+  test('resources: a live, bound key with only sources_admin lists and reads its capabilities as it does on PGLite', async () => {
+    const pglite = new PGLiteEngine();
+    await pglite.connect({});
+    await pglite.initSchema();
+    const twin = await startHttpTransport({ port: 0, engine: pglite as never }) as unknown as { port: number; stop(force?: boolean): unknown };
+    try {
+      await pglite.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person' as never, groups: [], bindTokenId: null });
+      await (pglite as unknown as { insertAccessToken(r: unknown): Promise<unknown> }).insertAccessToken({ name: 'sources-admin-key',
+        token_hash: hashToken('secret-sources-admin'), scopes: ['sources_admin'], permissions: {}, member_id: 'alice-example' });
+      const ask = (port: number, method: string, params: Record<string, unknown>) => fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST',
+        headers: { authorization: 'Bearer secret-sources-admin', 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then(r => r.json() as Promise<any>);
+      const answer = async (port: number) => {
+        const list = await ask(port, 'resources/list', {});
+        const read = await ask(port, 'resources/read', { uri: 'gbrain://capabilities' });
+        const caps = read.result ? JSON.parse(read.result.contents[0].text) : undefined;
+        return { list: list.result ?? list.error, scopes: caps?.scopes ?? read.error?.data?.code, issued: caps?.issued_scopes, surface: caps?.surface };
+      };
+      const before = sessionMark(sessions);
+      const rust = await answer(server!.port!);
+      // The list and the read each ran in one read-lane session, released after it.
+      const delta = await sessionDelta(sessions, before);
+      expect(rust).toEqual(await answer(twin.port));
+      expect({ list: rust.list.resources?.map((r: { uri: string }) => r.uri), scopes: rust.scopes }).toEqual({ list: ['gbrain://capabilities'], scopes: ['sources_admin'] });
+      expect(delta).toEqual({ read: { opened: 2, released: 2 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
+    } finally {
+      twin.stop(true);
+      await disposePersistenceConsumer(pglite as never).catch(() => undefined);
+      await pglite.disconnect();
     }
   });
 

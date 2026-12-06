@@ -123,13 +123,14 @@ async function settle(step: Promise<unknown>): Promise<void> {
  * session table issues is refused by an addon that checks it and begun by one that does not, whose session writes refuse.
  */
 const checksScopeHandle = new WeakMap<object, boolean>();
-async function requireScopedTransactions(addon: Executor, pool: unknown, root: StoreBrain): Promise<void> {
+async function requireScopedTransactions(addon: Executor, pool: unknown, root: StoreBrain, deadlineAt: number | undefined): Promise<void> {
   const begin = (addon.Brain as unknown as { prototype: { beginTransaction: object } }).prototype.beginTransaction;
   let checks = checksScopeHandle.get(begin);
   if (checks === undefined) {
     const probe = new addon.Brain(pool);
     try {
-      await probe.beginTransaction(root, true, { scopeHandle: 'probe' });
+      // Optimistic and bounded by the attempt's deadline, as the attempt's own begin: the probe never waits on a writer past it.
+      await probe.beginTransaction(root, true, { mode: 'optimistic', ...(deadlineAt !== undefined ? { deadlineAtMs: deadlineAt } : {}), scopeHandle: 'probe' });
       checks = false;
       await settle(probe.rollbackTransaction());
     } catch (error) {
@@ -309,7 +310,7 @@ async function runAttempt<T>(
   state.open.set(scope, new Promise<void>((resolve) => { finished = resolve; }));
   try {
     try {
-      if (scopeHandle !== undefined) await requireScopedTransactions(engine.addon as unknown as Executor, pool, rootBrain);
+      if (scopeHandle !== undefined) await requireScopedTransactions(engine.addon as unknown as Executor, pool, rootBrain, deadlineAt);
       await brain.beginTransaction(rootBrain, opts?.readOnly === true, {
         mode: 'optimistic', ...(deadlineAt !== undefined ? { deadlineAtMs: deadlineAt } : {}),
         ...(rerun.keys.length ? { retryKeys: rerun.keys } : {}),

@@ -96,7 +96,10 @@ export async function withHttpResourceSession<T>(engine: object, bearer: string 
   let readError: unknown;
   try {
     return await withHttpPrincipalSession(engine, bearer, async session => {
-      const check = () => session?.run('whoami', { readOnly: true }, async () => undefined);
+      // Only that the key is live, bound and admitted to the session: each resource read keeps its own scope check, so a
+      // key with no read scope still lists the resources and reads its capabilities, as on any other engine.
+      const { SESSION_CHECK_MEMBER } = await import('../principal-session.ts');
+      const check = () => session?.run(SESSION_CHECK_MEMBER, { readOnly: true }, async () => undefined);
       await check();
       let result: T;
       try { result = await fn(session); } catch (error) { readFailed = true; readError = error; throw error; }
