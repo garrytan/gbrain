@@ -472,6 +472,7 @@ test/engine-parity/sync-checkpoint-callers.test.ts	1	0
 test/engine-parity/sync-checkpoint.test.ts	2	0
 test/engine-parity/sync-import-provenance.test.ts	4	0
 test/engine-parity/sync-pass-pages.test.ts	4	0
+test/engine-parity/sync-pass-row-first-lease.test.ts	1	0
 test/engine-parity/sync-requests.test.ts	3	0
 test/engine-parity/sync-restored-file-holds.test.ts	0	1
 test/engine-parity/sync-route.test.ts	6	0
