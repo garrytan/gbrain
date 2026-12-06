@@ -46,4 +46,44 @@ describe('inline citations inside a callout or blockquote (#10831)', () => {
 
     expect(parseInlineCitationTimelineEntries(content)).toEqual([]);
   });
+
+  test('multiline HTML comment inside a blockquote never mints a timeline event', () => {
+    const content = [
+      '> <!--',
+      '> Internal draft note [Source: alice-example, draft, 2026-11-29]',
+      '> -->',
+    ].join('\n');
+
+    expect(parseInlineCitationTimelineEntries(content)).toEqual([]);
+  });
+
+  test('quoted claim with citation on the next quoted line preserves its timeline event', () => {
+    const content = [
+      '> Decided on option A after review',
+      '> [Source: alice-example, notes, 2026-11-29]',
+    ].join('\n');
+
+    expect(parseInlineCitationTimelineEntries(content)).toEqual([
+      { date: '2026-11-29', source: 'alice-example, notes', summary: 'Decided on option A after review' },
+    ]);
+    // Only the old stray-'>' reading is superseded; the clean row replaces it.
+    expect(supersededInlineCitationEntries(content)).toEqual([
+      { date: '2026-11-29', source: 'alice-example, notes', summary: 'Decided on option A after review >' },
+    ]);
+  });
+
+  test('quoted citation wrapped across two quoted lines preserves its timeline event', () => {
+    const content = [
+      '> Decided on option A [Source: alice-example,',
+      '> notes, 2026-11-29]',
+    ].join('\n');
+
+    expect(parseInlineCitationTimelineEntries(content)).toEqual([
+      { date: '2026-11-29', source: 'alice-example, notes', summary: 'Decided on option A' },
+    ]);
+    // Only the old stray-'>' source reading is superseded; the clean row replaces it.
+    expect(supersededInlineCitationEntries(content)).toEqual([
+      { date: '2026-11-29', source: 'alice-example, > notes', summary: 'Decided on option A' },
+    ]);
+  });
 });

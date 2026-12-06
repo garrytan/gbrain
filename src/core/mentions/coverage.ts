@@ -139,6 +139,7 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
       consent: [], actor: 'user', requires_exclusive: false, why: 'Makes this page type linkable; the next `gbrain extract --stale` links pages that name it.',
       verify: { argv: ['gbrain', 'config', 'get', 'mentions.entity_types'] } } };
   }
+  const MAX_CHAINED_SOURCES = 8;
   const sources = [...new Set((coverage.pending_sources ?? []).filter((id): id is string => typeof id === 'string' && id.length > 0))];
   const catchUp = (id?: string): string[] => ['gbrain', 'extract', '--stale', '--catch-up', ...(id ? ['--source-id', id] : [])];
   const fixBase = {
@@ -147,9 +148,14 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
     requires_exclusive: false,
     why: 'Scans the pending pages for entity names and links them; free (no model calls). Then call entity again.',
   };
-  const chain = (ids: string[]): Pick<Action, 'argv' | 'then'> => ({
-    argv: catchUp(ids[0]),
-    ...(ids.length > 1 ? { then: { ...fixBase, ...chain(ids.slice(1)) } } : {}),
+  const argvs: string[][] = sources.length === 0
+    ? [catchUp()]
+    : sources.length <= MAX_CHAINED_SOURCES
+      ? sources.map(id => catchUp(id))
+      : [...sources.slice(0, MAX_CHAINED_SOURCES).map(id => catchUp(id)), catchUp()];
+  const chain = (steps: string[][]): Pick<Action, 'argv' | 'then'> => ({
+    argv: steps[0],
+    ...(steps.length > 1 ? { then: { ...fixBase, ...chain(steps.slice(1)) } } : {}),
   });
   return {
     code: 'mention_index',
@@ -157,7 +163,7 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
     why,
     fix: {
       ...fixBase,
-      ...(sources.length > 0 ? chain(sources) : { argv: catchUp() }),
+      ...chain(argvs),
       verify: { argv: ['gbrain', 'doctor', '--only', 'links_extraction_lag', '--json'] },
     },
   };

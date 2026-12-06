@@ -67,4 +67,16 @@ describe('sync_freshness ignores uncommitted tracked edits that sync never impor
     expect(result.status).toBe('warn');
     expect(result.details?.stale_count).toBe(1);
   });
+
+  test('failed sync.include_working_tree config read never falsely marks an attached dirty source unchanged', async () => {
+    const { dir, head } = repoWithTrackedEdit(false);
+    const base = stubEngine(dir, head) as Record<string, unknown>;
+    const failingEngine = {
+      ...base,
+      getConfig: async () => { throw new Error('simulated db error'); },
+    } as never;
+    const result = await checkSyncFreshness(failingEngine, { localOnly: true });
+    expect(result.status).toBe('warn');
+    expect(result.details?.stale_count).toBe(1);
+  });
 });

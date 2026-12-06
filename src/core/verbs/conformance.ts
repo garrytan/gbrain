@@ -36,7 +36,7 @@ export interface ConformanceReport {
   failed: number;
   skipped: number;
   ok: boolean;
-  cleanup: { page: 'deleted' | 'not_seeded' | 'failed'; facts_forgotten: number; detail: string };
+  cleanup: { page: 'deleted' | 'not_seeded' | 'pending' | 'skipped' | 'failed'; facts_forgotten: number; detail: string };
 }
 
 /**
@@ -161,14 +161,15 @@ export async function runConformance(
   const seedSlug = `people/conformance-${marker}`;
   let seededEntity = false;
   let lastRevision: string | undefined;
+  const createdFacts = new Map<string, { private: boolean; onSeed: boolean }>();
   try {
     const seed = await client.callTool('put_page', {
       request_id: randomUUID(),
       slug: seedSlug,
       content: `---\ntitle: Conformance ${marker}\ntype: person\n---\n\n# Conformance ${marker}\n\nSynthetic entity for a MEMORY_VERBS conformance run.\n`,
     });
-    const result = JSON.parse(seed.text) as { state?: string; revision?: string };
-    seededEntity = !seed.isError && (result.state === undefined || result.state === 'committed');
+    const result = JSON.parse(seed.text) as { state?: string; status?: string; revision?: string };
+    seededEntity = !seed.isError && (result.state === undefined || result.state === 'committed') && result.status !== 'pending';
     if (seededEntity && typeof result.revision === 'string') lastRevision = result.revision;
   } catch {
     seededEntity = false;
@@ -275,10 +276,20 @@ export async function runConformance(
           if (typeof v === 'string') ids.set(c.saveAs.key, v);
           else problems.push(`saveAs ${c.saveAs.path}: expected string id, got ${describe(v)}`);
         }
-        if ((c.verb === 'remember' || c.verb === 'forget') && body && typeof body === 'object') {
+        if (c.verb === 'remember' && body && typeof body === 'object') {
+          const rec = body as { id?: unknown; revision?: unknown; entity_slug?: unknown; page?: unknown };
+          const onSeed = params.entity === seedSlug || rec.entity_slug === seedSlug || rec.page === seedSlug;
+          if (typeof rec.id === 'string') {
+            createdFacts.set(rec.id, { private: params.visibility === 'private', onSeed });
+          }
+          if (onSeed && typeof rec.revision === 'string') lastRevision = rec.revision;
+        } else if (c.verb === 'forget' && body && typeof body === 'object') {
           const rec = body as { revision?: unknown; entity_slug?: unknown; page?: unknown };
-          const touchesSeed = c.verb === 'forget' || rec.entity_slug === seedSlug || rec.page === seedSlug || (rec.entity_slug === undefined && rec.page === undefined);
-          if (touchesSeed && typeof rec.revision === 'string') lastRevision = rec.revision;
+          const targetId = typeof params.id === 'string' ? params.id : typeof params.fact_id === 'string' ? params.fact_id : undefined;
+          const entry = targetId ? createdFacts.get(targetId) : undefined;
+          const onSeed = rec.entity_slug === seedSlug || rec.page === seedSlug || entry?.onSeed === true;
+          if (onSeed && typeof rec.revision === 'string') lastRevision = rec.revision;
+          if (targetId) createdFacts.delete(targetId);
         }
       }
     }
@@ -290,7 +301,7 @@ export async function runConformance(
     );
   }
 
-  const cleanup = await cleanUpRun(client, seedSlug, ids, seededEntity, lastRevision);
+  const cleanup = await cleanUpRun(client, seedSlug, createdFacts, seededEntity, lastRevision);
 
   const passed = results.filter(r => r.status === 'pass').length;
   const failed = results.filter(r => r.status === 'fail').length;
@@ -298,18 +309,58 @@ export async function runConformance(
   return { protocol_version: MEMORY_VERBS_VERSION, results, passed, failed, skipped, ok: failed === 0, cleanup };
 }
 
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch (e) {
+    return e instanceof Error ? null : null;
+  }
+}
+
 async function cleanUpRun(
   client: ConformanceClient,
   slug: string,
-  ids: Map<string, string>,
+  createdFacts: Map<string, { private: boolean; onSeed: boolean }>,
   seededEntity: boolean,
   trackedRevision: string | undefined,
 ): Promise<ConformanceReport['cleanup']> {
+  let page: ConformanceReport['cleanup']['page'] = 'not_seeded';
+  const notes: string[] = [];
+  if (seededEntity) {
+    if (!trackedRevision) {
+      page = 'skipped';
+      notes.push('no tracked revision; skipped delete_page');
+    } else {
+      try {
+        const res = await client.callTool('delete_page', {
+          request_id: randomUUID(),
+          slug,
+          expected_revision: trackedRevision,
+        });
+        if (res.isError) {
+          page = 'failed';
+          notes.push(res.text.slice(0, 160));
+        } else {
+          const parsed = parseJsonObject(res.text);
+          if (parsed?.status === 'pending') {
+            page = 'pending';
+            notes.push(typeof parsed.request_id === 'string' ? `delete_page pending (${parsed.request_id})` : 'delete_page pending');
+          } else {
+            page = 'deleted';
+          }
+        }
+      } catch (e) {
+        page = 'failed';
+        notes.push(e instanceof Error ? e.message : String(e));
+      }
+    }
+  }
+
   let factsForgotten = 0;
-  let revision = trackedRevision;
-  for (const key of ['fact1']) {
-    const id = ids.get(key);
-    if (!id) continue;
+  for (const [id, meta] of createdFacts) {
     try {
       const res = await client.callTool('forget', {
         id,
@@ -317,31 +368,19 @@ async function cleanUpRun(
         ...(isPersistenceIpcMutation('forget') ? { request_id: randomUUID() } : {}),
       });
       if (!res.isError) {
-        factsForgotten++;
-        try {
-          const parsed = JSON.parse(res.text) as { revision?: unknown };
-          if (typeof parsed.revision === 'string') revision = parsed.revision;
-        // silent-read-ok: non-JSON forget response keeps the revision tracked from earlier writes
-        } catch {
-          // keep tracked revision
+        const parsed = parseJsonObject(res.text);
+        if (parsed?.status === 'pending') {
+          notes.push(typeof parsed.request_id === 'string' ? `forget #${id} pending (${parsed.request_id})` : `forget #${id} pending`);
+        } else {
+          factsForgotten++;
         }
+      } else if (!meta.private) {
+        notes.push(`forget #${id}: ${res.text.slice(0, 120)}`);
       }
-    // silent-read-ok: best-effort conformance teardown never turns a certification verdict into a throw
-    } catch {
-      // best-effort
+    } catch (e) {
+      if (!meta.private) notes.push(`forget #${id}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  if (!seededEntity) return { page: 'not_seeded', facts_forgotten: factsForgotten, detail: '' };
-  try {
-    const res = await client.callTool('delete_page', {
-      request_id: randomUUID(),
-      slug,
-      ...(revision ? { expected_revision: revision } : {}),
-    });
-    return res.isError
-      ? { page: 'failed', facts_forgotten: factsForgotten, detail: res.text.slice(0, 160) }
-      : { page: 'deleted', facts_forgotten: factsForgotten, detail: '' };
-  } catch (e) {
-    return { page: 'failed', facts_forgotten: factsForgotten, detail: e instanceof Error ? e.message : String(e) };
-  }
+
+  return { page, facts_forgotten: factsForgotten, detail: notes.join('; ') };
 }

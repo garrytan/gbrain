@@ -41,6 +41,8 @@ import { observationDateLine, observationDateRule, resolveObservationDate, type 
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { BaseCyclePhase, CYCLE_DEADLINE_RESERVE_MS, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
+import { locateOutsideCode } from '../fence-scan.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { defaultTimeoutMsFor } from '../minions/handler-timeouts.ts';
 import {
   PROPOSE_TAKES_CALL_TIMEOUT_KEY, PROPOSE_TAKES_CALL_TIMEOUT_MAX_MS, PROPOSE_TAKES_CALL_TIMEOUT_MIN_MS, readPhaseConfigNumber,
@@ -379,7 +381,18 @@ export function contentHash(pageBody: string): string {
 }
 
 export function proposalKey(pageBody: string): string {
-  return contentHash(publicBody(pageBody).trim());
+  let text = pageBody;
+  const { beginIdx, endIdx } = locateOutsideCode(text, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
+  if (beginIdx !== -1 && endIdx !== -1) {
+    const before = text.slice(0, beginIdx);
+    const after = text.slice(endIdx + TAKES_FENCE_END.length);
+    const trimmedBefore = before.replace(/\n*## Takes[ \t]*\n+$/, '');
+    if (trimmedBefore !== before) {
+      const trimmedAfter = after.replace(/^\n+/, trimmedBefore.length > 0 && after.trim().length > 0 ? '\n\n' : '');
+      text = trimmedBefore + trimmedAfter;
+    }
+  }
+  return contentHash(publicBody(text).trim());
 }
 
 /**

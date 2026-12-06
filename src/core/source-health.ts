@@ -492,12 +492,12 @@ export async function loadSyncFreshnessSources(engine: BrainEngine, sourceIds?: 
   return sources.filter((source) => !isSyncDisabledConfig(source.config));
 }
 
-export async function syncIncludesWorkingTree(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
+export async function syncIncludesWorkingTree(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean | 'unknown'> {
+  if (typeof engine.getConfig !== 'function') return false;
   try {
     return (await engine.getConfig('sync.include_working_tree')) === 'true';
-  // silent-read-ok: config table may be absent on a stub or pre-init engine; commit-driven default applies
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    return false;
+    return 'unknown';
   }
 }

@@ -325,12 +325,23 @@ function renderedStep(fix: RenderedAction): string | undefined {
   return fix.command;
 }
 
+export function actionSteps(fix: RenderedAction, maxDepth = 16): string[] {
+  const steps: string[] = [];
+  let cur: RenderedAction | undefined = fix;
+  for (let depth = 0; cur && depth < maxDepth; depth++, cur = cur.then) {
+    const step = renderedStep(cur);
+    if (step) steps.push(step);
+  }
+  return steps;
+}
+
 /** The MCP extra text block for one notice. First line is the fixed prefix clients key on. */
 export function noticeBlock(n: RenderedNotice): string {
   const lines = [`${NOTICE_PREFIX}${n.code} kind=${n.kind}]`, `why: ${n.why}`];
   if (n.fix) {
-    const step = renderedStep(n.fix);
-    if (step) lines.push(`fix: ${step}`);
+    const steps = actionSteps(n.fix);
+    if (steps.length > 0) lines.push(`fix: ${steps[0]}`);
+    for (let i = 1; i < steps.length; i++) lines.push(`then: ${steps[i]}`);
     lines.push(`next: ${n.fix.next}`);
   }
   if (n.user_message) lines.push(`user_message: ${n.user_message}`);

@@ -6,6 +6,7 @@ import {
   runPhaseProposeTakes,
   type ProposeTakesExtractor,
 } from '../src/core/cycle/propose-takes.ts';
+import { upsertTakeRow } from '../src/core/takes-fence.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 
 const SLUG = 'wiki/essays/fence-only-example';
@@ -88,5 +89,33 @@ describe('propose_takes cache key ignores takes-fence-only writes (#10763)', () 
     const run = await runPhaseProposeTakes(ctx(), { extractor, promptVersion: 'v1' });
     expect((run.details as Record<string, unknown>).cache_hits).toBe(1);
     expect(calls).toBe(0);
+  });
+
+  test('accepting the first take via upsertTakeRow (which appends a ## Takes heading) still hits the cache', async () => {
+    let calls = 0;
+    const extractor: ProposeTakesExtractor = async () => {
+      calls++;
+      return [{ claim_text: 'Acme Example ships weekly.', kind: 'take', holder: 'brain', weight: 0.6 }];
+    };
+
+    await put(PROSE);
+    await runPhaseProposeTakes(ctx(), { extractor });
+    expect(calls).toBe(1);
+
+    const { body: accepted } = upsertTakeRow(PROSE, {
+      claim: 'Acme Example ships weekly.',
+      kind: 'take',
+      holder: 'brain',
+      weight: 0.6,
+      sinceDate: '2026-01',
+      source: 'test',
+      active: true,
+    });
+    expect(accepted).toContain('## Takes');
+    await put(accepted);
+
+    const second = await runPhaseProposeTakes(ctx(), { extractor });
+    expect((second.details as Record<string, unknown>).cache_hits).toBe(1);
+    expect(calls).toBe(1);
   });
 });

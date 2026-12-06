@@ -846,6 +846,72 @@ describe('conformance runner — negative self-test [F3]', () => {
     });
     expect(live.isError).not.toBe(true);
   }, 20_000);
+
+  it('cleanup preserves a concurrent edit appended immediately before cleanup starts (before cleanup forget)', async () => {
+    let tampered = false;
+    let forgetCalls = 0;
+    const baseClient = lyingClient((_v, b) => b);
+    const racedBeforeCleanup: ConformanceClient = {
+      listTools: () => baseClient.listTools(),
+      callTool: async (name, params) => {
+        if (name === 'forget') forgetCalls++;
+        // Inject the concurrent edit right before cleanup runs (after the 3 fixture forget calls complete).
+        const isCleanupCall = (name === 'delete_page' || (name === 'forget' && forgetCalls > 3));
+        if (isCleanupCall && !tampered) {
+          tampered = true;
+          const got = await dispatchToolCall(engine, 'get_page', { slug: 'people/conformance-cleanup3' }, {
+            remote: true, takesHoldersAllowList: ['world'], sourceId: 'default',
+          });
+          const rev = (JSON.parse(got.content[0].text) as { revision: string }).revision;
+          await dispatchToolCall(engine, 'put_page', {
+            request_id: crypto.randomUUID(),
+            slug: 'people/conformance-cleanup3',
+            expected_revision: rev,
+            content: '---\ntitle: Concurrent Pre-Cleanup Edit\ntype: person\n---\n# Concurrent Pre-Cleanup Edit\nImportant user note.\n',
+          }, { remote: true, takesHoldersAllowList: ['world'], sourceId: 'default' });
+        }
+        return baseClient.callTool(name, params);
+      },
+    };
+    const report = await withNoEmbeddingProvider(() =>
+      runConformance(racedBeforeCleanup, { marker: 'cleanup3' }),
+    );
+    expect(report.ok).toBe(true);
+    expect(report.cleanup.page).toBe('failed');
+    const live = await dispatchToolCall(engine, 'get_page', { slug: 'people/conformance-cleanup3' }, {
+      remote: true, takesHoldersAllowList: ['world'], sourceId: 'default',
+    });
+    expect(live.isError).not.toBe(true);
+    expect(live.content[0].text).toContain('Important user note.');
+  }, 20_000);
+
+  it('cleanup reports pending when delete_page or forget is deferred behind a refresh', async () => {
+    const baseClient = lyingClient((_v, b) => b);
+    let seenDelete = false;
+    let forgetCalls = 0;
+    const pendingClient: ConformanceClient = {
+      listTools: () => baseClient.listTools(),
+      callTool: async (name, params) => {
+        if (name === 'forget') forgetCalls++;
+        if (name === 'delete_page') {
+          seenDelete = true;
+          return { isError: false, text: JSON.stringify({ status: 'pending', request_id: 'req-del-1' }) };
+        }
+        if (name === 'forget' && (seenDelete || forgetCalls > 3)) {
+          return { isError: false, text: JSON.stringify({ status: 'pending', request_id: 'req-fgt-1' }) };
+        }
+        return baseClient.callTool(name, params);
+      },
+    };
+    const report = await withNoEmbeddingProvider(() =>
+      runConformance(pendingClient, { marker: 'cleanup4' }),
+    );
+    expect(report.ok).toBe(true);
+    expect(report.cleanup.page).toBe('pending');
+    expect(report.cleanup.facts_forgotten).toBe(0);
+    expect(report.cleanup.detail).toContain('req-del-1');
+    expect(report.cleanup.detail).toContain('req-fgt-1');
+  }, 20_000);
   // the default 5s budget flakes under the parallel shard runner (red-team F6).
 
   it('[B6] keyless self-cert with --synthesize passes via the unavailable error arm (cases run, never skip)', async () => {

@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { INDEX_VERSION_STAMP } from '../src/core/mentions/pass.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../src/core/mentions/coverage.ts';
-import { cliRenderContext, renderAction } from '../src/core/agent-output.ts';
+import { cliRenderContext, noticeBlock, renderAction, renderNotice } from '../src/core/agent-output.ts';
+import { renderCliNotices } from '../src/core/agent-markers.ts';
 
 const row = (source_id: string, state: string, pending: number) => ({
   source_id,
@@ -57,5 +58,35 @@ describe('mention_index notice names every degraded source (#10919)', () => {
     const argvs = collectArgvs(rendered);
     const sources = argvs.map(v => v[v.indexOf('--source-id') + 1]);
     expect(sources.sort()).toEqual(['notes', 'wiki']);
+  });
+
+  test('renders every pending source command on CLI TTY, CLI non-TTY [AGENT], and MCP noticeBlock surfaces', async () => {
+    const coverage = await readMentionCoverage(
+      fakeEngine([row('default', 'pending', 2), row('wiki', 'pending', 4)]),
+      ['default', 'wiki'],
+    );
+    const notice = mentionCoverageNotice(coverage)!;
+    const rendered = renderNotice(notice, cliRenderContext({ routing: { source: 'default' } }));
+
+    const tty = renderCliNotices([rendered], { json: false, tty: true }).stderr ?? '';
+    const nonTty = renderCliNotices([rendered], { json: false, tty: false }).stdout ?? '';
+    const mcp = noticeBlock(rendered);
+
+    for (const surface of [tty, nonTty, mcp]) {
+      expect(surface).toContain('--source-id default');
+      expect(surface).toContain('--source-id wiki');
+    }
+  });
+
+  test('bounds deep multi-source chains with a final catch-all catch-up step', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => 'src-' + String(i + 1).padStart(2, '0'));
+    const coverage = await readMentionCoverage(
+      fakeEngine(many.map(id => row(id, 'pending', 1))),
+      many,
+    );
+    const rendered = renderAction(mentionCoverageNotice(coverage)!.fix!, cliRenderContext({}));
+    const argvs = collectArgvs(rendered);
+    expect(argvs.length).toBeLessThanOrEqual(10);
+    expect(argvs[argvs.length - 1]).toEqual(['gbrain', 'extract', '--stale', '--catch-up']);
   });
 });
