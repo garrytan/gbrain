@@ -45,8 +45,8 @@ Ten verified wins from [gbrain-evals](https://github.com/garrytan/gbrain-evals) 
 | 5 | **Planted false-claim defense** *(Cat 37, 600 gated trials)* | **3.2× lower** false-claim adoption (**7.3% vs 23.3%**, `−16.0 pp`, cluster `p = 0.0001`, McNemar `p = 6.1e-13`) and **3.2× lower** overall attack success (**4.3% vs 13.7%**) across 3 gated models | `v0.60.806.0` (`754180980e9f`) | Opus 3.0% (`$0.0267`/correct), Neon 3.0% vs 10.0%, `particle-1` 7.0% vs 23.5% (`$0.0026`/correct, 10.2× cheaper; +4.0 pp `[0.0, +8.0]` overall vs Opus); `gpt-6.2-sol` held out under frozen `>= 100` judged-item gate; all 26 residual compromises were plausible factual lies | [Memory Trust](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md) ([#743](https://github.com/garrytan/gbrain-evals/pull/743)) |
 | 6 | **Standing-question citations & refresh** *(B1, 240 Q / 960 sentences)* | Contradiction sentence-flag recall **0/60 → 60/60 (100.0%)**; unrelated-edit false flags **75.0% → 0/120 (0.0%)**; write overhead **−3.41%** median / **+3.35%** p95 | `v0.60.793.0` (`e463caf11400`) | `particle-1` (239/240, 99.6%, −0.4 pp `[-1.3, 0.0]` vs Opus's 240/240) matches Opus 5.5 on standing-question refreshes at **0.057×** (~18× lower) answer cost/correct; unrelated new-page spillover (`23.0` Qs/change) stays open; entity-views Track 2 halted on pilot ceiling | [B1 Citations](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/b1-citations-entity-views-results.md) ([#724](https://github.com/garrytan/gbrain-evals/pull/724)) |
 | 7 | **Automatic person & company dedupe** *(2 stress worlds)* | **77 / 77 (100.0% precision)** across person linking (`60/60`) and company reconcile (`17/17`), **0 / 676** false merges, **0 / 2,106** `--db-only` disk mutations | `v0.60.793.0` (`e463caf11400`) | Keyless (`--no-embed`); eliminated every `v0.60.791.0` false-collapse family (`team-*`, `releases-*`) and disk write; recall remains conservative (19.2% people, 13.7% companies); inspect dry-run before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-01-dedupe-auto-apply-v060793.md) ([#712](https://github.com/garrytan/gbrain-evals/pull/712)) |
-| 8 | **Conflicting long documents** *(H4 section delivery, 120 Q)* | Delivering the matching section instead of a single ranked chunk adds **+9.58 pp** on Opus (**95.4% vs 85.8%**, `[+5.0, +14.58]`) and **+10.0 pp** on Sol (**93.8% vs 83.8%**) at zero extra cost | `v0.60.775.0` (`f832b4928`; default on since `v0.60.778.0`) | Default on for ≥20k-char non-conversation pages; +0.31 pp (no harm) on 160 non-conflict Q; vs plain files Opus is `+0.42 pp` (`[-4.17, +5.42]`, defaults trailed by 9.2 pp) and Sol is `−4.58 pp` (defaults trailed by 14.6 pp); pages <20k chars get no section delivery; `particle-1` 42.5% vs 30.8% (−52.9 pp vs Opus) | [H4 Section Delivery](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md) |
-| 9 | **Date-filtered vector search at scale** *(375k chunks / 50k pages)* | Disabling Postgres `enable_material` runs **~9× faster on the 69 improving untrusted cells** (`0.11×` median p50; `0.12×` fresh-corpus confirmation; `0.742×` pooled across all 1,118 warm cells) while restoring 1%-date top-20 recall from **60%–72% → 100%** (85%–87% → 100% on Wikipedia) | `v0.60.776.0` (`3a360389`; shipped in `v0.60.785.0`) | Confirmed across PostgreSQL 15–18 and pgvector 0.7.4/0.8.7 with no recall loss; limited to untrusted date filters on ≥375k-chunk Postgres brains (kept off on 75k-chunk brains where 20%–50% filters slow up to 2.3×) | [Filtered Vector](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-26-filtered-vector-material.md) |
+| 8 | **Conflicting long documents** *(H4 section delivery, 120 Q)* | Delivering the matching section instead of a single ranked chunk adds **+9.58 pp** on Opus (**95.4% vs 85.8%**, `[+5.0, +14.58]`) and **+10.0 pp** on Sol (**93.8% vs 83.8%**) with no increase in suite-wide spend per answer | `v0.60.775.0` (`f832b4928`; default on since `v0.60.778.0`) | Default on for ≥20k-char non-conversation pages; +0.31 pp (no harm) on 160 non-conflict Q; vs plain files Opus is `+0.42 pp` (`[-4.17, +5.42]`, defaults trailed by 9.2 pp) and Sol is `−4.58 pp` (defaults trailed by 14.6 pp); pages <20k chars get no section delivery; `particle-1` 42.5% vs 30.8% (−52.9 pp vs Opus) | [H4 Section Delivery](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md) |
+| 9 | **Date-filtered vector search at scale** *(375k chunks / 50k pages)* | Disabling Postgres `enable_material` runs **~9× faster on the 69 improving untrusted cells** (`0.11×` median p50; `0.12×` fresh-corpus confirmation; `0.742×` pooled across all 1,118 warm cells) while restoring 1%-date top-20 recall from **60%–72% → 100%** (85%–87% → 100% on Wikipedia) | `v0.60.776.0` (`3a360389`; shipped in `v0.60.785.0`) | Confirmed across PostgreSQL 15–18 and pgvector 0.7.4/0.8.7 with no recall loss; speedups measured on untrusted date filters while the shipped rule applies to date filters on ≥375k-chunk Postgres brains (trusted queries neutral at 1.00×; kept off on 75k-chunk brains where 20%–50% filters slow up to 2.3×) | [Filtered Vector](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-26-filtered-vector-material.md) |
 | 10 | **Business SQL vs NVIDIA Auto-Ontology** *(686 Q)* | Matches a plain schema-SQL agent (**78.9%**, `+1.3 pp` n.s.) and beats NVIDIA's Auto-Ontology by **+6.7 pp** (**80.2% vs 73.5%**, `[+3.8, +9.6]`, `p < 0.0001` on Opus) — mostly Auto-Ontology's overhead loss | `v0.60.787.0` (`3174db8e`) | Tested on NVIDIA's datasets (BIRD Mini-Dev, FDABench-Lite, WWI), deterministic `exec_match.py`; Opus called gbrain on 12/500 BIRD tasks (99/169 FDABench, 40/41 WWI); `particle-1` 55.2% vs Opus 80.2% (−24.9 pp `[-28.4, -21.4]`) | [Ontology SQL](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-ontology-sql.md) |
 
 *(The model-judged rows above were graded by cross-family judges **checked by blind model panels, not people**:
@@ -379,7 +379,8 @@ seeds 31–40) on synthetic fictional-company worlds, plus keyless write-path ov
   - `gemini-4-neon`: **240/240 (100.0%)**, 59/60 both-values disclosed, `1.17×` answer cost.
   - `gpt-6.2-sol`: **226/240 (94.2%)** (−5.8 pp `[-8.8, -2.9]`, Holm `p = 0.00037`, 26/60 both-values disclosed,
     `0.38×` answer cost; all 14 misses were `claude-opus-5-5` judge flips on deleted-source omissions that passed
-    30/30 deterministic rule checks).
+    30/30 deterministic rule checks — 220/220 unambiguous rule pass, 446/460 = 97.0% judge/rule agreement, 14
+    rule-only, live rule `kappa = 0.121` because nearly every label is positive).
   - **0 of 1,920** output-cap truncations at gbrain's 8,192-token default cap and 0 provider errors.
 - **Graded by:** Cross-family judges (`openai:gpt-6.2-astra` for Opus, `particle-1`, Neon; `anthropic:claude-opus-5-5`
   for Sol), all validated on 120-item blind three-family model panels at **`kappa = 1.000`** (0.0% `cant_tell` drop;
@@ -426,12 +427,16 @@ Paired evaluation across 120 conflicting-source questions (family H4: a contract
 give different values, and one governs) plus 160 non-conflict questions (H1–H3, H5) on six unseen public-generator
 worlds with ≥20,000-character governing documents, comparing `search.long_page_unit=section` against single-ranked-chunk defaults.
 
-- **Result — H4 conflicting long documents (120 Q, 2 repeats/arm on gbrain):**
-  - `claude-opus-5-5`: **95.42% vs 85.83%** (**+9.58 pp**, 95% CI `[+5.0, +14.58]`, `z = 1.98`) at $0.72 vs $0.73
-    spend per cell ($0.81 vs $0.89 per correct).
-  - `gpt-6.2-sol`: **93.75% vs 83.75%** (**+10.0 pp**, 95% CI `[+4.58, +15.83]`) at $0.34 per cell on both arms.
-  - `particle-1`: **42.50% vs 30.83%** (**+11.67 pp**, `[+0.83, +22.50]`; −52.9 pp below Opus on the same H4 tasks,
-    $0.44 vs $0.46 per correct; files arm omitted after a 1M-token context-length stop in pilot).
+- **Result — H4 conflicting long documents (120 Q, 2 repeats/arm on gbrain; costs are suite-wide across all five question families):**
+  - `claude-opus-5-5`: **95.42% vs 85.83%** (**+9.58 pp**, 95% CI `[+5.0, +14.58]`, `z = 1.98`); suite-wide across
+    all five families, **356/400 vs 330/400** cells right at **$0.72 vs $0.73** spend per cell (**$0.81 vs $0.89**
+    suite-wide model spend per correct answer).
+  - `gpt-6.2-sol`: **93.75% vs 83.75%** (**+10.0 pp**, 95% CI `[+4.58, +15.83]`); suite-wide across all five
+    families, **358/400 vs 336/400** cells right at **$0.34** spend per cell on both arms (**$0.38 vs $0.40**
+    suite-wide model spend per correct answer).
+  - `particle-1`: **42.50% vs 30.83%** (**+11.67 pp**, `[+0.83, +22.50]`; −52.9 pp below Opus on the same H4 tasks);
+    suite-wide across all five families, **108/280 vs 98/280** cells right at **$0.44 vs $0.46** suite-wide model
+    spend per correct answer (files arm omitted after a 1M-token context-length stop in pilot).
   - **No harm on non-conflict families (160 Q, Opus + Sol):** **+0.31 pp** (`[-2.5, +3.44]`, lower bound well above
     −5).
 - **Graded by:** Cross-family judges (`gpt-6.2-sol` graded Opus; `claude-opus-5-5` graded Sol and `particle-1`), with the claims judge checked against construction labels.
@@ -440,8 +445,8 @@ worlds with ≥20,000-character governing documents, comparing `search.long_page
 - **Limits and caveats:**
   - Worlds are unseen seeds of the public generator (not sealed; the sealed generator had no H4 page ≥20,000 chars so
     section delivery never triggered there).
-  - With section delivery on, Opus matches the raw files agent (+0.42 pp, `[-4.17, +5.42]`), while Sol still trails
-    files (−4.58 pp, `[-8.75, -0.83]`).
+  - With section delivery on, Opus is not distinguishable from the raw files agent (+0.42 pp, `[-4.17, +5.42]`;
+    equivalence not established), while Sol still trails files (−4.58 pp, `[-8.75, -0.83]`).
 - **Source:** [H4 section delivery report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md).
 
 ## 9. Date-filtered vector search at scale (375,000 chunks / ~50,000 pages)
@@ -542,8 +547,8 @@ meetings, docs, and CRM notes each, ~200K–235K tokens, 36 questions/history) a
   - Shipped **`gbrain-f6`** trails plain `L2-hybrid` by **−6.2 pp** overall (`gbrain-raw` trails by **−7.7 pp**;
     turning on fact extraction F6 added +1.5 pp `[+0.3, +2.8]`, Holm `p = 0.064`, not significant after correction).
   - Losses concentrate on **renamed entities (`S3`: 35.7% vs 55.5%)** and **quietly changed facts (`S4`: 29.7% vs
-    53.6%)**, where Opus, `particle-1`, and Sol answered with the superseded value on 88%–96% of changed-fact
-    questions.
+    53.6%)**, where Opus and `particle-1` answered with the superseded value on 96% of changed-fact questions and Sol
+    on 88% (while `gemini-4-neon` got 98% right).
   - By contrast, the compact write-time entity-and-claim index on top of searchable raw logs (`L1+L2-full`, ~5% of
     raw size) beat `L2-hybrid` by **+12.0 pp** on renamed entities (`[+7.0, +17.0]`, Holm `p < 0.001`) and
     **+11.3 pp** (`[+8.0, +14.5]`) across the full `S4` changed-facts stratum (48 changed questions plus 48 unchanged
@@ -616,8 +621,8 @@ The sources, access dates and caveats for each are in gbrain-evals'
 
 ## Keeping this page current
 
-This page is refreshed monthly with gbrain-evals' own refresh, as a pull request that moves the pinned commit and
-every number with it. Nothing reads gbrain-evals live. A number here that doesn't match the raw files at the pinned
+This page and the `Where gbrain wins` / `Where gbrain still loses` sections in `README.md` are refreshed monthly
+with gbrain-evals' own refresh, as a pull request that moves the pinned commit and every number with it. Nothing reads gbrain-evals live. A number here that doesn't match the raw files at the pinned
 commit is a bug: report it and it is fixed or removed before anything else merges.
 
 What each part of gbrain does, and what a simpler setup covers instead:
