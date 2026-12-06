@@ -1216,6 +1216,7 @@ src/core/sync-upstream-rewrite.ts	spawn_import	1	W7: process-wide effects move t
 src/core/sync-upstream.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/sync-upstream.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/sync.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/sync.ts	module_collection	1	#11092: bounded (4096) pure glob-to-RegExp memoization cache; deterministic pure function of pattern string with no per-brain state
 src/core/sync.ts	process_env	1	W6: settings plane out of the core
 src/core/tailscale.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/tailscale.ts	process_env	2	W6: settings plane out of the core

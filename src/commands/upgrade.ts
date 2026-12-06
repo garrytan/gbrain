@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from '../core/spawn.ts';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, realpathSync } from 'fs';
 import { basename, join, dirname, resolve, win32 } from 'path';
 import { isNewerVersion, parseSemver, semverGt } from '../core/semver.ts';
-import { cliChildStdio, jsonRequested, setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
+import { cliChildStdio, currentExitCode, jsonRequested, setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { VERSION } from '../version.ts';
@@ -174,6 +174,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
     // that still reads the old version proves nothing was installed.
     const observed = verifyUpgrade(method);
     if (observed && observed === oldVersion) writeSwapReceipt({ outcome: 'not_installed', from: oldVersion, installed: observed });
+    if (currentExitCode() === 0) setCliExitVerdict(1);
     return;
   }
   const newVersion = verifyUpgrade(method);

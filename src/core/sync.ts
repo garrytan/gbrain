@@ -316,7 +316,12 @@ function isAllowedByStrategy(path: string, strategy: SyncStrategy): boolean {
   );
 }
 
+const GLOB_REGEX_CACHE_MAX = 4096;
+const globRegexCache = new Map<string, RegExp>();
+
 function globToRegex(pattern: string): RegExp {
+  const cached = globRegexCache.get(pattern);
+  if (cached) return cached;
   let regex = '^';
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
@@ -343,7 +348,13 @@ function globToRegex(pattern: string): RegExp {
     regex += ch;
   }
   regex += '$';
-  return new RegExp(regex);
+  const compiled = new RegExp(regex);
+  if (globRegexCache.size >= GLOB_REGEX_CACHE_MAX) {
+    const oldest = globRegexCache.keys().next().value;
+    if (oldest !== undefined) globRegexCache.delete(oldest);
+  }
+  globRegexCache.set(pattern, compiled);
+  return compiled;
 }
 
 export function matchesAnyGlob(path: string, patterns?: string[]): boolean {

@@ -304,7 +304,6 @@ src/commands/doctor/checks/strict-facts-outside-git.ts#runStrictFactsOutsideGit	
 src/commands/doctor/checks/supersession-calibration.ts#runSupersessionCalibration	catch_empty	2
 src/commands/doctor/checks/supervisor-health.ts#runSupervisor	capability_refusal_swallowed	1
 src/commands/doctor/checks/supervisor-health.ts#runSupervisor	catch_empty	3
-src/commands/doctor/checks/sync-config-keys.ts#runSyncConfigKeys>stored	promise_catch_empty	1
 src/commands/doctor/checks/sync-failures.ts#checkRecordedSyncFailures	catch_empty	1
 src/commands/doctor/checks/timeline-history.ts#loadState	catch_empty	1
 src/commands/doctor/checks/timeline-history.ts#timelineHistoryCheck	capability_refusal_swallowed	1

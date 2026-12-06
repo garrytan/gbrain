@@ -642,4 +642,55 @@ process.exitCode = currentExitCode();
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test('failed bun upgrade prints Binary: upgrade failed and exits non-zero (GBRA-1142)', async () => {
+    const { home, exitCode, stdout, stderr } = await runUpgradeAgainstFakeInstall({
+      observedVersion: OLD,
+      setup: (h) => {
+        writeFileSync(join(h, 'bin', 'bun'), '#!/bin/sh\nexit 1\n');
+        chmodSync(join(h, 'bin', 'bun'), 0o755);
+      },
+    });
+    try {
+      expect(stdout).toContain('Binary: upgrade failed');
+      expect(stderr).toContain('Upgrade failed.');
+      expect(exitCode).toBe(1);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('failed bun-link upgrade prints Binary: upgrade failed and exits non-zero (GBRA-1142)', async () => {
+    const { home, exitCode, stdout, stderr } = await runUpgradeAgainstFakeInstall({
+      observedVersion: OLD,
+      driverDir: join('clone', 'src'),
+      setup: (h) => {
+        mkdirSync(join(h, 'clone', '.git'), { recursive: true });
+        writeFileSync(join(h, 'clone', '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/garrytan/gbrain.git\n');
+        writeFileSync(join(h, 'bin', 'git'), '#!/bin/sh\nexit 1\n');
+        chmodSync(join(h, 'bin', 'git'), 0o755);
+      },
+    });
+    try {
+      expect(stdout).toContain('Binary: upgrade failed');
+      expect(stderr).toContain('Auto-upgrade failed.');
+      expect(exitCode).toBe(1);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('undetected install method prints Binary: upgrade failed and exits non-zero (GBRA-1142)', async () => {
+    const { home, exitCode, stdout, stderr } = await runUpgradeAgainstFakeInstall({
+      observedVersion: OLD,
+      execName: 'gbrain-linux-x64',
+    });
+    try {
+      expect(stdout).toContain('Binary: upgrade failed');
+      expect(stderr).toContain('Could not detect installation method.');
+      expect(exitCode).toBe(1);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
