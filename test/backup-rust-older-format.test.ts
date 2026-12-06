@@ -55,7 +55,9 @@ test('the fixture pins at least one archive, and each file is the one the manife
     const fresh = join(temporary, 'fresh');
     const store = await openRustStore(addon, brainDir(fresh));
     await store.close();
-    current = (await verifyStoreDir(addon, brainDir(fresh))).engine_format_version;
+    const written = (await verifyStoreDir(addon, brainDir(fresh))).engine_format_version;
+    if (written === null) throw new Error('a fresh Rust store reported no format');
+    current = written;
   });
   afterAll(() => { rmSync(temporary, { recursive: true, force: true }); });
 
