@@ -1,0 +1,76 @@
+cut	path	blob	source	why
+PR-A	test/backup-rust-roundtrip.test.ts	1160828cd6b58ad600d9a3e72606a08e07e362b6	p15 plan	p15 override (named commit PR-A)
+PR-A	test/helpers/rust-reopen.ts	ed74eed6cfa4899bffd016b69c4eae54f46be70f	p15 plan	p15 override (named commit PR-A)
+5.1a	test/scripts/sql-move-check.test.ts	c8b00cbf2d2032a44e96ff38124a8a77a0b20b98	/var/tmp/trunk2/p16/work-C/smc.5.1c.ts	C: sql-move-check text per origin cut (a hub cannot split its for-loop); files cut stays 9.4 (G text)
+5.1g	test/scripts/sql-move-check.test.ts	1966a83da7a20029b73b8a54ec727f94ce73dfa6	/var/tmp/trunk2/p16/work-C/smc.5.1g.ts	C: sql-move-check text per origin cut (a hub cannot split its for-loop); files cut stays 9.4 (G text)
+8.3	test/scripts/sql-move-check.test.ts	1966a83da7a20029b73b8a54ec727f94ce73dfa6	/var/tmp/trunk2/p16/work-C/smc.8.3.ts	C: sql-move-check text per origin cut (a hub cannot split its for-loop); files cut stays 9.4 (G text)
+5.1a	test/sync-fence-trend-open-9646.test.ts	cf2f647999018fe61d9a3fee0ccb66cb460bab24	/var/tmp/trunk2/p16/work-C/sync-fence-trend-open-9646.test.5.1a-6.7.ts	C: G text without the two wrappers typed from 6.8 members; files cut stays 7.4
+5.1a	test/engine-parity/import-command.test.ts	56fdf6fb937d7ebb70e44a49fecf43bcdeecf3e7	/var/tmp/trunk2/p16/work-C/import-command.test.5.1a-5.1h.ts	C: KNOWN_STOPS = replaceDerivedAliases, writeTextProjectionSeal until 5.1h
+5.1a	test/fixtures/fold-hook-noop-6712.json	e8ba94302fbdf8b3417a4f304ea10052a2a6ebb9	/var/tmp/trunk2/p16/work-C/fold.5.1c.json	C: golden for the 5.1a-5.1c statement text
+5.1a	test/fixtures/goldens/doctor/content-pglite-json.json	020476453d6b42c3191fa6464a6231ef4a59f325	/var/tmp/trunk2/p16/dbg-D/test/fixtures/goldens/doctor/content-pglite-json.json	D: doctor golden for the 5.1a-5.1c tree
+5.1a	test/fixtures/goldens/doctor/hot-checks-pglite-json.json	59f82e678f20c2bc2e9fc83b916fe26dc87cee9d	/var/tmp/trunk2/p16/dbg-D/test/fixtures/goldens/doctor/hot-checks-pglite-json.json	D: doctor golden for the 5.1a-5.1c tree
+5.1a	test/fixtures/goldens/doctor/hot-checks-postgres-json.json	9ab079eef4c0431ff5d15a342b587102c08c65d6	/var/tmp/trunk2/p16/dbg-D/test/fixtures/goldens/doctor/hot-checks-postgres-json.json	D: doctor golden for the 5.1a-5.1c tree
+5.1a	test/fixtures/goldens/doctor/json-pglite-degraded.json	37748cc2d28c39db02477d1b28f07d20c3e09dfb	/var/tmp/trunk2/p16/dbg-D/test/fixtures/goldens/doctor/json-pglite-degraded.json	D: doctor golden for the 5.1a-5.1c tree
+5.1a	test/fixtures/goldens/doctor/json-pglite-fresh.json	f19d71394794954d8fcf0de7c21e44b9cfe89545	/var/tmp/trunk2/p16/dbg-D/test/fixtures/goldens/doctor/json-pglite-fresh.json	D: doctor golden for the 5.1a-5.1c tree
+5.1a	test/fixtures/goldens/doctor/json-postgres-fresh.json	479ea43831e30e29b32af88903b52f82f0fb2b61	/var/tmp/trunk2/p16/dbg-D/test/fixtures/goldens/doctor/json-postgres-fresh.json	D: doctor golden for the 5.1a-5.1c tree
+5.1a	test/fixtures/goldens/rls-scope-inventory.json	4acfab3308adbbf63b6cf7eae5efd4552e4c95dd	/var/tmp/trunk2/p16/dbg-D/test/fixtures/goldens/rls-scope-inventory.json	D (supersedes B): rls inventory regenerated at 5.1c
+5.1a	test/hybrid-arm-rethrow.test.ts	ab1bc108d1fae207d92c1a98249df4cdca9dc055	/var/tmp/trunk2/p16/dbg-B/test/hybrid-arm-rethrow.test.ts	B: named addition for 5.1a-5.1c
+5.1a	scripts/page-body-readers-baseline.tsv	eae0c5c6abb3245e0ad9008250abb2c15e10c000	/var/tmp/trunk2/p16/dbg-B/scripts/page-body-readers-baseline.tsv	B: named addition for 5.1a-5.1c
+5.1a	docs/contracts/public-surface.json	bb4596882a1869e811ea41c03fc94ed9e2671ad3	/var/tmp/trunk2/p16/dbg-B/docs/contracts/public-surface.json	B: named addition for 5.1a-5.1c
+5.1a	docs/guides/engine-swap.md	b65fe347ec885b274e7446fa1eb053a285260eee	/var/tmp/trunk2/p16/dbg-B/docs/guides/engine-swap.md	B: named addition for 5.1a-5.1c
+5.1a	docs/guides/error-codes.md	d5dedcd820c86f72d61472dbb649aa46c6089b83	/var/tmp/trunk2/p16/dbg-B/docs/guides/error-codes.md	B: named addition for 5.1a-5.1c
+5.1a	docs/reference/error-codes-catalog.md	599e0700e5e7716d397283aba6bb73370bfc4ce5	/var/tmp/trunk2/p16/dbg-B/docs/reference/error-codes-catalog.md	B: named addition for 5.1a-5.1c
+5.1a	test/helpers/shadow-write-compare-scenarios.ts	eb5b7f6a0f8e3389948b9e9c4e6a5e2f8e059d19	/var/tmp/trunk2/p16/SC-work/scen-5.1c-override.ts	SC: master helper with G's 18 journal keys (line 1962)
+5.1c	test/fixtures/goldens/migrations/records.json	47cbef554c3c7488eba5278c558bc41cde5759bf	/var/tmp/trunk2/p16/dbg-A/test/fixtures/goldens/migrations/records.json	A: named addition for 5.1c
+5.1c	docs/architecture/system-of-record.md	33ff2e22b085f595c5b641d03a8026f63bebed56	/var/tmp/trunk2/p16/dbg-A/docs/architecture/system-of-record.md	A: named addition for 5.1c
+5.1c	docs/architecture/canonical-writers.tsv	4b675b45bcdfa6438716a32089506943b4b05370	/var/tmp/trunk2/p16/dbg-A/docs/architecture/canonical-writers.tsv	A: named addition for 5.1c
+5.1a	test/postgres-unit-arms.txt	76b6b27d05d92cd38bb5d445139a68da5266316e	/var/tmp/trunk2/p16/dbg-A/test/postgres-unit-arms.txt	A: guard row for the belief-ledger-fingerprint-v3 postgres arm
+PR-B	.github/workflows/rust-engine.yml	1221219ce9dca3a8af7997d40510eb5d8748d313	/var/tmp/trunk2/p16/int/ov-src/rust-engine.yml	p16int/B: masterOnly rust-engine.yml scope step carries the inert "part":"1/1" field on the linux cell (ci-runner-routing); macOS cells and all jobs unchanged
+5.1a	test/fixtures/goldens/exports/runtime.json	bfe45f9625952ee14386b955d78d28ad51ce96ca	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/exports/runtime.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1a	test/fixtures/goldens/exports/error-codes.json	09ee3a9484a3a3e22d90b0b85ac7e0e74ec6dc8d	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/exports/error-codes.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1a	test/fixtures/goldens/exports/types.json	94d8a856e6a774ff8e091938c63fd2a2e9c405eb	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/exports/types.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1a	test/fixtures/goldens/sql-text/_classification.json	845f565813d35a57fe9ea2edb5e3efd9f5c2b689	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/sql-text/_classification.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1a	test/fixtures/goldens/sql-text/_driver.json	03422a71bcd1cfb824e52342ea261d705c4425ae	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/sql-text/_driver.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1a	test/fixtures/goldens/sql-text/facts.json	7ca63c25f5d61b8cb1191b228532ad1af890cb53	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/sql-text/facts.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1a	test/fixtures/goldens/sql-text/sources.json	aa57961129fe8d46c3d16b1bc125477a32d39c48	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/fixtures/goldens/sql-text/sources.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1a	src/shadow/adapter-digests.generated.ts	acfd20225a4f2327aacb6828f0e9ae95bb59d38d	/var/tmp/trunk2/p16/int/regen/5.1a/files/src/shadow/adapter-digests.generated.ts	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1a	test/engine-parity/coverage.tsv	f344deded2682272195853f0f05c5f80f128e946	/var/tmp/trunk2/p16/int/regen/5.1a/files/test/engine-parity/coverage.tsv	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1a tree
+5.1c	test/fixtures/goldens/exports/runtime.json	3ae56be182cbe66c900e02aef521f063854a89e0	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/fixtures/goldens/exports/runtime.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	test/fixtures/goldens/exports/error-codes.json	09ee3a9484a3a3e22d90b0b85ac7e0e74ec6dc8d	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/fixtures/goldens/exports/error-codes.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	test/fixtures/goldens/exports/types.json	dccbf60e4cea5815a9fd0e56ba1aba50e5c419d6	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/fixtures/goldens/exports/types.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	test/fixtures/goldens/sql-text/_classification.json	845f565813d35a57fe9ea2edb5e3efd9f5c2b689	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/fixtures/goldens/sql-text/_classification.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	test/fixtures/goldens/sql-text/_driver.json	03422a71bcd1cfb824e52342ea261d705c4425ae	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/fixtures/goldens/sql-text/_driver.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	test/fixtures/goldens/sql-text/facts.json	7ca63c25f5d61b8cb1191b228532ad1af890cb53	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/fixtures/goldens/sql-text/facts.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	test/fixtures/goldens/sql-text/sources.json	aa57961129fe8d46c3d16b1bc125477a32d39c48	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/fixtures/goldens/sql-text/sources.json	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	src/shadow/adapter-digests.generated.ts	acfd20225a4f2327aacb6828f0e9ae95bb59d38d	/var/tmp/trunk2/p16/int/regen/5.1c/files/src/shadow/adapter-digests.generated.ts	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	test/engine-surface-coverage.test.ts	29ce85e7f3cdf9762d32e61775ddb1d69330e1df	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/engine-surface-coverage.test.ts	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1c	test/engine-parity/coverage.tsv	0958889d5970f071c55ad49ad1f8af8121820c50	/var/tmp/trunk2/p16/int/regen/5.1c/files/test/engine-parity/coverage.tsv	regen: bun run regen:all --goldens (+ uncalled.ts) on the 5.1c tree
+5.1d	docs/architecture/canonical-writers.tsv	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	docs/architecture/system-of-record.md	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	docs/contracts/public-surface.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	docs/guides/engine-swap.md	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	docs/guides/error-codes.md	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	docs/reference/error-codes-catalog.md	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	scripts/page-body-readers-baseline.tsv	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	src/shadow/adapter-digests.generated.ts	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/engine-parity/coverage.tsv	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/engine-surface-coverage.test.ts	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/fold-hook-noop-6712.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/doctor/content-pglite-json.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/doctor/hot-checks-pglite-json.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/doctor/hot-checks-postgres-json.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/doctor/json-pglite-degraded.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/doctor/json-pglite-fresh.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/doctor/json-postgres-fresh.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/exports/error-codes.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/exports/runtime.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/exports/types.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/migrations/records.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/rls-scope-inventory.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/sql-text/_classification.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/sql-text/_driver.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/sql-text/facts.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/fixtures/goldens/sql-text/sources.json	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/helpers/shadow-write-compare-scenarios.ts	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/hybrid-arm-rethrow.test.ts	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1d	test/postgres-unit-arms.txt	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again

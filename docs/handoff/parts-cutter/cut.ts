@@ -42,7 +42,8 @@ if (plan.mergeOf) {
   if (r.exitCode !== 0 || tree !== plan.merged) { console.error(`merge of ${plan.mergeOf.join(' and ')} gave ${tree || r.stderr.toString()}, expected tree ${plan.merged}`); process.exit(2); }
 }
 // read every gap path at both commits with one cat-file
-const paths = [...new Set([...Object.keys(plan.files), ...Object.keys(plan.hubs), ...plan.masterOnly])].sort();
+// p16: a path that only an override names (master's copy elsewhere) is a gap path too, so the override can write it
+const paths = [...new Set([...Object.keys(plan.files), ...Object.keys(plan.hubs), ...plan.masterOnly, ...Object.values(plan.overrides ?? {}).flatMap(o => Object.keys(o))])].sort();
 function readAll(sha: string): Map<string, string | null> {
   const buf = git(['cat-file', '--batch'], paths.map(p => `${sha}:${p}`).join('\n') + '\n');
   const res = new Map<string, string | null>(); let at = 0;
@@ -56,17 +57,38 @@ function readAll(sha: string): Map<string, string | null> {
   return res;
 }
 const M = readAll(plan.master), G = readAll(plan.merged);
-// master PRs cut from a named commit (PR-A): the file blobs of that commit (its base equals master's copy)
-const patched = new Map<string, { pr: string; text: string }>();
+// Overrides: plan.overrides[<cut>][<path>] = blob text that path has FROM that cut on. For one path the latest entry at or
+// before the cut being built is the active one; a null entry ends the override (the default rules apply again: master's
+// copy, G's copy, hub or masterOnly). A text that is not G's or master's copy is written as a blob with `git hash-object -w`.
+// Where an override is active it wins over masterOnly, over a hub rebuild and over master's copy. It never wins once the
+// path's own `files` cut has landed G's copy (that is how a single PR-A override always behaved).
+// (p16: several entries per path, a null entry, and the override beating masterOnly and hubs are new; plans with one
+// non-null entry per path and no masterOnly/hub path behave exactly as before.)
+const ovByPath = new Map<string, { idx: number; blob: string | null }[]>();
 for (const [pr, ov] of Object.entries(plan.overrides ?? {})) for (const [p, blob] of Object.entries(ov)) {
-  if (!blob) continue;
-  patched.set(p, { pr, text: git(['cat-file', 'blob', blob]).toString('utf8') });
+  const idx = plan.prs.indexOf(pr);
+  if (idx < 0) { console.error(`overrides: unknown PR ${pr} for ${p}`); process.exit(2); }
+  (ovByPath.get(p) ?? ovByPath.set(p, []).get(p)!).push({ idx, blob: blob || null });
 }
-const gapSet = new Set(paths);
+for (const l of ovByPath.values()) l.sort((a, b) => a.idx - b.idx);
+const ovText = new Map<string, string>();
+function ovFor(p: string, upto: number): { blob: string; text: string } | null {
+  const l = ovByPath.get(p); if (!l) return null;
+  let act: { idx: number; blob: string | null } | null = null;
+  for (const e of l) if (e.idx <= upto) act = e;
+  if (!act || !act.blob) return null;
+  const fp = plan.files[p];
+  if (fp !== undefined && plan.prs.indexOf(fp) <= upto) return null;
+  if (!ovText.has(act.blob)) ovText.set(act.blob, git(['cat-file', 'blob', act.blob]).toString('utf8'));
+  return { blob: act.blob, text: ovText.get(act.blob)! };
+}
+const gapSet = new Set([...Object.keys(plan.files), ...Object.keys(plan.hubs), ...plan.masterOnly]); // not the override-only paths: a module an override alone names is master's copy
 const filePr = (p: string) => plan.files[p];
 const has = (p: string) => (M.get(p) ?? G.get(p)) != null || existsSync(join(repo, p));
 
 function contentAt(p: string, upto: number): string | null {
+  const ov = ovFor(p, upto);
+  if (ov) return ov.text;
   if (plan.masterOnly.includes(p)) return M.get(p) ?? null;
   const hub = plan.hubs[p];
   if (hub) {
@@ -82,8 +104,6 @@ function contentAt(p: string, upto: number): string | null {
   }
   const pr = filePr(p);
   if (pr !== undefined && plan.prs.indexOf(pr) <= upto) return G.get(p) ?? null;
-  const pt = patched.get(p);
-  if (pt && plan.prs.indexOf(pt.pr) <= upto) return pt.text;
   return M.get(p) ?? null;
 }
 
@@ -110,12 +130,12 @@ for (const p of paths) {
 {
   const lsTree = (sha: string) => { const m = new Map<string, string>(); for (const l of git(['ls-tree', '-r', '-z', sha]).toString().split('\0')) { if (!l) continue; const t = l.indexOf('\t'); m.set(l.slice(t + 1), l.slice(0, t).split(' ')[2]); } return m; };
   const gBlob = lsTree(plan.merged), mBlob = lsTree(plan.master);
-  const ovBlob = new Map<string, string>(); for (const ov of Object.values(plan.overrides ?? {})) for (const [p, b] of Object.entries(ov)) if (b) ovBlob.set(p, b);
   const want: [string, string][] = []; let rebuilt = 0, absent = 0;
   for (const p of paths) {
     const c = contentAt(p, k);
     if (c == null) { if (existsSync(join(out!, p))) { console.error(`blob check: ${p} should be absent`); process.exit(3); } absent++; continue; }
-    const sha = c === G.get(p) ? gBlob.get(p) : c === M.get(p) ? mBlob.get(p) : ovBlob.get(p);
+    const ov = ovFor(p, k);
+    const sha = ov ? ov.blob : c === G.get(p) ? gBlob.get(p) : c === M.get(p) ? mBlob.get(p) : undefined;
     if (sha) want.push([p, sha]); else rebuilt++;
   }
   const got = want.length ? git(['hash-object', '--no-filters', '--stdin-paths'], want.map(([p]) => join(out!, p)).join('\n') + '\n').toString().trim().split('\n') : [];

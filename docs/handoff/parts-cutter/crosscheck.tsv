@@ -22,7 +22,7 @@ source	src/core/engine-sql/git-effects.ts	6.5	5.1	5.1g	agree	earliest user F:src
 source	src/core/engine-sql/concept-rebuild.ts	6.7	5.1	5.1f	agree	earliest user B:readHeldConcept in 5.1g (import readHeldConcept from src/core/engine-sql/concept-rebuild.ts)
 source	src/core/engine-sql/retention-purge.ts	7.2	5.1	5.1e	agree	earliest user B:releaseStaleOriginParkHolds in 5.1f (import releaseStaleOriginParkHolds from src/core/engine-sql/retention-purge.ts)
 source	src/core/engine-sql/dream-cycle.ts	5.7	5.1	5.1a	agree	earliest user F:src/core/rust-engine/store-members/persistence.ts in 5.1a (cut 5.1e: TS2307 src/core/rust-engine/store-members/persistence.ts:29)
-source	src/core/engine-sql/op-checkpoint.ts	6.5	5.1	5.1a	agree	earliest user B:readOpCheckpointRecords in 5.1a (import readOpCheckpointRecords from src/core/engine-sql/op-checkpoint.ts)
+source	src/core/engine-sql/op-checkpoint.ts	6.5	5.1	5.1a	agree	earliest user F:src/shadow/write-capture.ts in 5.1a (import WRITE_OP_CHECKPOINT_RECORDS_SQL from src/core/engine-sql/op-checkpoint.ts)
 source	src/core/engine-sql/write-guards.ts	5.6	5.1	5.1a	agree	earliest user B:listRevivalPages in 5.1a (import RevivalPageRow from src/core/engine-sql/write-guards.ts)
 source	src/core/engine-sql/generation-ledger.ts	6.5	5.1	5.1g	agree	earliest user B:scrubGenerationPageRows in 5.1h (import LedgerScrubCounts from src/core/engine-sql/generation-ledger.ts)
 source	src/core/engine-sql/write-misc.ts	5.5	5.1	5.1a,5.1g,5.1h	split	cut by unit/case across 5.1a, 5.1g, 5.1h
@@ -52,7 +52,7 @@ source	src/core/engine-sql/doctor-acc.ts	5.8	5.5	5.1d	agree	earliest user B:isAc
 source	src/core/engine-sql/page-view-digests.ts	5.6	5.5	5.6	differ	differs: earliest user B:readPageViewDigest in 5.6 (import PageViewDigestKey from src/core/engine-sql/page-view-digests.ts)
 source	src/core/engine-sql/reflex-reads.ts	5.6	5.1	5.6	differ	differs: earliest user F:src/core/rust-engine/store-members/reflex-reads.ts in 5.6 (import BriefEntityPageOpts from src/core/engine-sql/reflex-reads.ts)
 source	src/core/engine-sql/admin-reads.ts	5.6	5.5	5.6	differ	differs: earliest user B:readPagesForVersionHistory in 5.6 (import VersionPageRow from src/core/engine-sql/admin-reads.ts)
-source	src/core/engine-sql/facts-cycle.ts	7.1	5.5	5.1a,5.1d,5.1e	split	cut by unit/case across 5.1a, 5.1d, 5.1e
+source	src/core/engine-sql/facts-cycle.ts	7.1	5.5	5.1a,5.1e	split	cut by unit/case across 5.1a, 5.1e
 source	src/core/engine-sql/synopsis-tier.ts	5.8	5.5	5.6	differ	differs: earliest user F:src/core/rust-engine/store-members/synopsis-tier.ts in 5.6 (import SynopsisTierSources from src/core/engine-sql/synopsis-tier.ts)
 source	src/core/engine-sql/slug-spelling-repair.ts	6.8	5.5	5.6	differ	differs: earliest user B:readRowSecurityTables in 5.6 (import readRowSecurityTables from src/core/engine-sql/slug-spelling-repair.ts)
 source	src/core/engine-sql/handover-reads.ts	6.5	5.7	5.1d	agree	earliest user U:src/core/engine-members/handover-reads.ts#interface:HandoverReadMembers / #shell in 5.1d (import HandoverReaderPage from src/core/engine-sql/handover-reads.ts)
@@ -84,7 +84,7 @@ source	src/core/engine-sql/sweep-reads.ts	5.9	5.7	5.9	differ	differs: earliest u
 source	src/core/engine-sql/search-vector.ts	8.2	6.1	6.1	agree	earliest user B:replaceSearchVectorTriggerFunction in 6.1 (import replaceSearchVectorTriggerFunction from src/core/engine-sql/search-vector)
 source	src/core/engine-sql/manual-links.ts	6.2	5.7	6.1	differ	differs: earliest user F:src/core/rust-engine/store-members/manual-links.ts in 6.1 (import ManualLinkStore from src/core/engine-sql/manual-links.ts)
 source	src/core/engine-sql/segment-derive-store.ts	5.6	5.7	5.6	agree	earliest user B:readSegmentedPageSealed in 6.2 (import readSegmentedPageSealed from src/core/engine-sql/segment-derive-store.ts)
-source	src/core/engine-sql/timeline.ts	6.2	5.7	5.1e	agree	earliest user F:src/core/rust-engine/store-members/timeline-queries.ts in 5.1f (import CanonicalTimelineRow from src/core/engine-sql/timeline.ts)
+source	src/core/engine-sql/timeline.ts	6.2	5.7	5.1e	agree	earliest user F:src/shadow/write-capture.ts in 5.1a (import REMOVE_TIMELINE_ROWS_SQL from src/core/engine-sql/timeline.ts)
 source	src/core/engine-sql/atom-generation.ts	8.1	6.5	6.5	agree	earliest user B:readAtomGeneration in 6.5 (import readAtomGeneration from src/core/engine-sql/atom-generation.ts)
 source	src/core/engine-sql/connector-db-cursor.ts	8.3	6.7	8.3	differ	differs: earliest user F:src/core/connectors/db-cursor.ts in 8.3 (import CONNECTOR_DB_CURSOR_OP from src/core/engine-sql/connector-db-cursor.ts)
 source	src/core/engine-sql/takes-reads.ts	8.6	5.9	5.1g	agree	earliest user B:listTakeHoldersAtRows in 5.1h (import listTakeHoldersAtRows from src/core/engine-sql/takes-reads.ts)
@@ -97,7 +97,7 @@ source	src/core/engine-sql/facts-trust.ts	7.1	6.7	5.1h	agree	earliest user B:lis
 source	src/core/engine-sql/sync-admission.ts	8.4	6.7	5.1a	agree	earliest user B:writeSyncAdmissionStamp in 5.1a (import writeSyncAdmissionStamp from src/core/engine-sql/sync-admission.ts)
 source	src/core/engine-sql/sync-run-reads.ts	8.4	6.7	5.1a	agree	earliest user B:readAdmittedWriteRequests in 5.1a (import readAdmittedWriteRequests from src/core/engine-sql/sync-run-reads.ts)
 source	src/core/engine-sql/trust-proposals.ts	8.5	6.7	5.4	agree	earliest user B:listUnreadablePrivacyHoldIds in 5.4 (import listUnreadablePrivacyHoldIds from src/core/engine-sql/trust-proposals.ts)
-source	src/core/engine-sql/doctor-search.ts	PR-8	6.8	PR-8	agree	earliest user U:test/doctor.test.ts#call:describe:issue #972 — link_resolution_opportunity check / call: in PR-8 (import DOCTOR_SEARCH_SQL from src/core/engine-sql/doctor-search.ts)
+source	src/core/engine-sql/doctor-search.ts	PR-8	6.8	PR-8	agree	earliest user B:listAtomBacklogSourceIds in 6.8 (import listAtomBacklogSourceIds from src/core/engine-sql/doctor-search.ts)
 source	src/core/engine-sql/repair-fence-scans.ts	7.5	6.8	7.5	differ	differs: earliest user B:listContactRowPages in 7.5 (import ContactRowQuery from src/core/engine-sql/repair-fence-scans.ts)
 source	src/core/engine-sql/facts-conversation.ts	7.1	6.8	6.8	agree	earliest user B:readNewestConversationFactId in 6.8 (import readNewestConversationFactId from src/core/engine-sql/facts-conversation.)
 source	src/core/engine-sql/fact-relink-attempts.ts	7.1	6.8	6.8	agree	earliest user B:upsertFactRelinkAttempt in 6.8 (import FactRelinkAttempt from src/core/engine-sql/fact-relink-attempts.ts)
@@ -116,7 +116,7 @@ source	src/core/engine-sql/contradictions-cycle.ts	8.5	8.2	8.2	agree	earliest us
 source	src/core/engine-sql/frontmatter-ids.ts	5.4	8.2	5.4	agree	earliest user B:filterPageIdsByFrontmatter in 8.2 (import FrontmatterWhere from src/core/engine-sql/frontmatter-ids.ts)
 source	src/core/engine-sql/sync-dispatch.ts	8.3	7.1	5.1g	agree	earliest user B:readSyncDispatchRow in 5.1h (import SyncDispatchRow from src/core/engine-sql/sync-dispatch.ts)
 source	src/core/engine-sql/source-cr-mode.ts	8.4	8.2	5.1e	agree	earliest user B:setSourceContextualMode in 5.1g (import setSourceContextualMode from src/core/engine-sql/source-cr-mode.ts)
-source	src/core/engine-sql/trust-write-gate.ts	8.5	8.2	6.7	agree	earliest user B:deleteStalePageWriteGateReceipts in 6.7 (import deleteStalePageWriteGateReceipts from src/core/engine-sql/trust-write-gat)
+source	src/core/engine-sql/trust-write-gate.ts	8.5	8.2	6.7	agree	earliest user F:src/shadow/write-capture.ts in 5.1a (import DELETE_STALE_PAGE_WRITE_GATE_RECEIPTS_SQL from src/core/engine-sql/trust-)
 source	src/core/engine-sql/shared-skill-members.ts	8.5	8.2	5.1f	agree	earliest user B:readSharedSkillCatalogIdentity in 5.1g (import SharedSkillCatalogIdentity from src/core/engine-sql/shared-skill-members.)
 source	src/core/page-state/credential-reseal-hold.ts	5.5	5.1	5.1e	agree	earliest user F:src/core/engine-sql/repair-page-scans.ts in 5.1f (import CREDENTIAL_RESEAL_HELD from src/core/page-state/credential-reseal-hold.ts)
 source	src/core/repair/dependents-sql.ts	5.8	5.1	5.1d	agree	earliest user F:src/core/engine-sql/label-door.ts in 5.1d (import dependentsSql from src/core/repair/dependents-sql.ts)
@@ -137,7 +137,7 @@ source	src/core/engine-sql/sync-hold-store.ts	5.8	5.1	5.1a	agree	earliest user F
 source	src/core/engine-sql/sync-hold-op.ts	5.5	5.1	5.1a	agree	earliest user F:src/core/engine-sql/persistence-journal.ts in 5.1a (import MANAGED_SYNC_PASS_OP from src/core/engine-sql/sync-hold-op.ts)
 source	src/core/engine-sql/persistence-journal.ts	5.5	5.1	5.1a	agree	earliest user F:src/core/engine-sql/sync-hold-reads.ts in 5.1a (import GIT_HOLD_OP from src/core/engine-sql/persistence-journal.ts)
 test-no-pr	test/scripts/rust-engine-addon-shards-workflow.test.ts	PR-B	NONE (split by case; each case lands with the latest PR whose members it needs)	PR-B,5.1i	split	cut by unit/case across PR-B, 5.1i
-test	test/doctor.test.ts	PR-8	8.1	PR-8,5.1i,6.8	split	cut by unit/case across PR-8, 5.1i, 6.8
+test	test/doctor.test.ts	PR-8	8.1	5.1i,6.8	split	cut by unit/case across 5.1i, 6.8
 test	test/engine-parity/doctor-search.test.ts	PR-8	8.1	8.1	agree	latest need B:recordHeldGenerationRow in 8.1 (member recordHeldGenerationRow)
 test	test/engine-parity/checkpoint-validation.test.ts	5.1	6.5	8.7	agree	latest need U:test/engine-parity/harness.ts#function:parityArms in 5.1i (import parityArms from test/engine-parity/harness.ts)
 test	test/engine-parity/migrate-engine-source.test.ts	5.1	6.1	6.1	agree	latest need B:writeManualLinkTransitions in 6.1 (member writeManualLinkTransitions (named in a string))
@@ -160,7 +160,7 @@ test	test/engine-parity/surfaced-reads.test.ts	5.3	5.7	8.7	agree	latest need F:s
 test	test/mcp-instructions-writeback.test.ts	5.3	5.5	5.5	agree	no gap need
 test	test/n3-typed-read-guards.test.ts	5.3	6.7	6.7	agree	latest need B:hasPendingFactsExtraction in 6.7 (member hasPendingFactsExtraction)
 test	test/owner-flip-typed-reads.test.ts	5.3	5.8	5.8	agree	no gap need
-test-no-pr	test/page-row-deleters-guard-6712.test.ts	5.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
+test-no-pr	test/page-row-deleters-guard-6712.test.ts	5.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1a,5.1i	split	cut by unit/case across 5.1a, 5.1i
 test	test/postgres-write-read-only-retry.test.ts	5.3	5.10	8.3	agree	latest need B:writeSourceSyncHeartbeat in 8.3 (member writeSourceSyncHeartbeat)
 test-no-pr	test/pregate-allowlist-cache-keys.test.ts	5.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test	test/scripts/rust-raw-reads.test.ts	5.3	5.4	5.4	agree	no gap need
@@ -169,7 +169,7 @@ test	test/typed-preparation-read-members.test.ts	5.3	6.7	6.7	agree	latest need B
 test-no-pr	test/engine-parity/segmented-callers.test.ts	5.6	NONE (split by case; each case lands with the latest PR whose members it needs)	9.3	split	cut by unit/case across 9.3
 test-no-pr	test/engine-parity/segmented-rewrite.test.ts	5.6	NONE (split by case; each case lands with the latest PR whose members it needs)	7.2	split	cut by unit/case across 7.2
 test-no-pr	test/engine-parity/write-attribution.test.ts	5.6	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i,5.4	split	cut by unit/case across 5.1i, 5.4
-test-no-pr	test/write-attribution-legacy.test.ts	5.6	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
+test-no-pr	test/write-attribution-legacy.test.ts	5.6	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1c	split	cut by unit/case across 5.1c
 test-no-pr	test/backup-restore-sql-steps.test.ts	5.7	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test	test/engine-parity/access-member-reads.test.ts	5.7	7.1	7.1	agree	latest need F:src/core/access/caller.ts in 5.7 (parity: test/engine-parity/access-member-reads.test.ts declares executeRaw-remov)
 test	test/engine-parity/access-sort-order.test.ts	5.7	7.1	7.1	agree	latest need F:src/commands/doctor/checks/access-lineage.ts in 6.8 (parity: test/engine-parity/access-sort-order.test.ts declares executeRaw-removed)
@@ -193,15 +193,15 @@ test	test/typed-preparation-reads-sweep.test.ts	6.3	6.7	6.7	agree	latest need B:
 test	test/engine-parity/persistence.test.ts	6.5	7.1	8.3	agree	latest need B:insertReasonPurgeTombstones in 8.3 (member insertReasonPurgeTombstones)
 test	test/engine-parity/sync-status-reads.test.ts	6.5	7.1	7.1	agree	latest need B:readSyncStatusCommittedRow in 6.7 (member readSyncStatusCommittedRow)
 test	test/persistence-mode-reader-guard.test.ts	6.5	7.1	7.1	agree	no gap need
-test	test/persistence-request-indexes.test.ts	6.5	9.2	9.2	agree	latest need F:src/core/persistence/schema.ts in 5.1a (import PERSISTENCE_SCHEMA_STATEMENTS from src/core/persistence/schema.ts)
-test	test/persistence-sync-holds.test.ts	6.5	6.7	6.7	agree	latest need F:test/helpers/persistence-postgres.ts in 5.1i (import isolatedPersistencePostgres from test/helpers/persistence-postgres.ts)
-test-no-pr	test/persistence-true-up-sites.test.ts	6.5	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
+test	test/persistence-request-indexes.test.ts	6.5	9.2	5.1c	differ	differs: latest need F:src/core/persistence/schema.ts in 5.1a (import PERSISTENCE_SCHEMA_STATEMENTS from src/core/persistence/schema.ts)
+test	test/persistence-sync-holds.test.ts	6.5	6.7	5.1c	differ	differs: latest need F:test/helpers/persistence-postgres.ts in 5.1i (import isolatedPersistencePostgres from test/helpers/persistence-postgres.ts)
+test-no-pr	test/persistence-true-up-sites.test.ts	6.5	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1a,5.1i	split	cut by unit/case across 5.1a, 5.1i
 test	test/doctor-sync-freshness-skill-pack-6076.test.ts	6.7	6.8	6.8	agree	latest need B:listAdoptedSkillPackSourceIds in 6.8 (member listAdoptedSkillPackSourceIds (named in a string))
 test	test/engine-parity/shared-skill-adoption.test.ts	6.7	8.2	8.7	agree	latest need F:src/core/shared-skills/catalog.ts in 8.7 (parity: test/engine-parity/shared-skill-adoption.test.ts declares executeRaw-rem)
 test	test/refresh-barrier-state-audit.test.ts	6.7	8.7	8.7	agree	no gap need
 test-no-pr	test/shadow-adapter-identity.test.ts	6.7	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test	test/doctor-status-set.test.ts	6.8	9.4	9.4	agree	no gap need
-test-no-pr	test/helpers/config-reader-registry.ts	6.8	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
+test-no-pr	test/helpers/config-reader-registry.ts	6.8	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1a,5.1i	split	cut by unit/case across 5.1a, 5.1i
 test	test/engine-parity/fence-overlay.test.ts	7.1	8.2	8.5	agree	latest need B:decideWriteGateHold in 8.5 (member decideWriteGateHold)
 test-no-pr	test/trust-write-gate-drift.test.ts	7.1	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test	test/engine-parity/unfenced-facts.test.ts	7.2	9.2	9.2	agree	latest need B:listFenceRowClaims in 7.2 (member listFenceRowClaims)
@@ -210,7 +210,7 @@ test	test/engine-parity/page-purges.test.ts	7.3	9.2	9.2	agree	latest need B:list
 test	test/engine-parity/facts-repair.test.ts	7.4	9.2	9.2	agree	latest need U:test/engine-parity/harness.ts#var:recordFenceRetirement in 8.1 (import recordFenceRetirement from test/engine-parity/harness.ts)
 test	test/engine-parity/repair-facts-previews-4.test.ts	7.4	8.5	8.5	agree	latest need F:src/core/repair/core.ts in 7.5 (parity: test/engine-parity/repair-facts-previews-4.test.ts declares writeOpCheck)
 test-no-pr	test/archived-source-scoping.test.ts	8.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
-test-no-pr	test/eval-contradictions/no-valid-until-write.test.ts	8.5	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
+test-no-pr	test/eval-contradictions/no-valid-until-write.test.ts	8.5	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1a,5.1i	split	cut by unit/case across 5.1a, 5.1i
 test-no-pr	test/receipt-coverage.test.ts	8.5	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test	test/engine-parity/extract-takes-reads.test.ts	8.6	9.2	9.2	agree	latest need B:listTakePreimages in 8.6 (member listTakePreimages)
 test	test/engine-parity/take-held-rows.test.ts	8.6	9.2	9.2	agree	latest need B:transitionTrustProposal in 8.5 (member transitionTrustProposal)
@@ -221,7 +221,7 @@ test-no-pr	test/scripts/capability-refusal-rule.test.ts	9.1	NONE (split by case;
 test	test/shadow-follow-producer.test.ts	9.1	9.3	9.3	agree	latest need B:installFactEmbeddings in 7.1 (member installFactEmbeddings)
 test	test/shadow-seed.test.ts	9.1	9.3	9.3	agree	latest need F:test/helpers/shadow-seed-fixture.ts in 6.7 (import seedAllowRules from test/helpers/shadow-seed-fixture.ts)
 test	test/telemetry-capability-refusal.test.ts	9.1	9.3	9.3	agree	latest need B:readSearchStats in 5.1d (member readSearchStats (named in a string))
-test-no-pr	test/engine-swap-cli.test.ts	9.2	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i,9.1	split	cut by unit/case across 5.1i, 9.1
+test-no-pr	test/engine-swap-cli.test.ts	9.2	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1c,5.1i,9.1	split	cut by unit/case across 5.1c, 5.1i, 9.1
 test-no-pr	test/doctor-rust-owner-client.serial.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test-no-pr	test/openclaw-compact-node-loadable.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test-no-pr	test/rust-owner-forwarded-writes.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i,5.4	split	cut by unit/case across 5.1i, 5.4
