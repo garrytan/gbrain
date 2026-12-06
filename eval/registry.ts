@@ -1648,6 +1648,8 @@ export const RUNNER_HELPERS: Readonly<Record<string, RunnerHelper>> = {
   'receipt.ts': { role: 'receipt schema, writer and validator' },
   'usage-receipt.ts': { role: 'provider-normalized usage and answer receipt (usage-receipt/v1) shared by the reading lanes (docs/usage-receipt.md)' },
   'recorder.ts': { role: 'flight-recorder bundle emitter' },
+  'retrieval-3mode.ts': { role: '3-mode temporal retrieval diagnostics (no-retrieval, cutoff, oracle) with paired clustered CIs and historical web date-filter guards (R149)' },
+  'vcr-replay.ts': { role: 'tamper-evident JSONL VCR tool-response recorder and strict fail-closed replayer for offline retrieval, reranking, and packing ablations (R149)' },
   'retrieval-pins.ts': { role: 'pinned retrieval config' },
   'runner-refusal.ts': { role: 'shared refusal codes (WORLD_DIR_USED, IMPORT_INCOMPLETE, LEDGER_UNRECONCILED) and the refusal exit for person-dedupe and the entity-dedupe head-to-head (eval/runner/entity-h2h/run.ts)' },
   'sealed-confirmation-lib.ts': { role: 'sealed-set contracts, commitments, access log and spend ledger', part_of: 'sealed-confirmation' },
