@@ -50,7 +50,7 @@ import { shellQuote, type Action, type Effect } from '../core/agent-output.ts';
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
-import { exitCliError, usageError, writeCliError } from '../cli/cli-error.ts';
+import { exitCliError, unknownFlagError, usageError, writeCliError } from '../cli/cli-error.ts';
 import {
   checkSchemaAfterOrchestrators,
   connectAtSchemaVersion,
@@ -87,8 +87,6 @@ interface ApplyMigrationsArgs {
   forceOrchestrator?: boolean;
   forceSchema?: boolean;
   forceAll?: boolean;
-  /** v0.30.1 (D6 / X3): bypass verify-hook drift detection on a single run. */
-  skipVerify?: boolean;
   /** #4364: exit 1 when the DB pre-flight probe fails instead of proceeding filesystem-only. */
   requireDb: boolean;
   /** #7108: operator-only statement budget (minutes, 0 = none) for this run's schema migrations. */
@@ -96,7 +94,29 @@ interface ApplyMigrationsArgs {
   help: boolean;
 }
 
+const APPLY_MIGRATIONS_VALUE_FLAGS = new Set([
+  '--mode', '--content-root', '--export-source', '--accept-reviewed-inventory',
+  '--migration', '--host-dir', '--force-retry', '--statement-timeout',
+]);
+const APPLY_MIGRATIONS_BOOLEAN_FLAGS = new Set([
+  '--list', '--dry-run', '--json', '--export-db-only', '--confirm-quiesced',
+  '--backup-confirmed', '--acknowledge-no-backup', '--yes', '--non-interactive',
+  '--no-autopilot-install', '--force-orchestrator', '--force-schema',
+  '--force-all', '--force', '--require-db', '--help', '-h',
+]);
+
 function parseArgs(args: string[]): ApplyMigrationsArgs {
+  const knownFlags = [...APPLY_MIGRATIONS_BOOLEAN_FLAGS, ...APPLY_MIGRATIONS_VALUE_FLAGS].filter(f => f.startsWith('--'));
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') break;
+    if (APPLY_MIGRATIONS_VALUE_FLAGS.has(arg)) { i += 1; continue; }
+    if (APPLY_MIGRATIONS_BOOLEAN_FLAGS.has(arg)) continue;
+    if (arg.startsWith('-')) {
+      const bare = arg.split('=', 1)[0]!;
+      exitCliError(unknownFlagError(COMMAND, bare, `unknown flag ${bare} for 'gbrain ${COMMAND}'`, knownFlags), COMMAND);
+    }
+  }
   const has = (flag: string) => args.includes(flag);
   const val = (flag: string): string | undefined => {
     const i = args.indexOf(flag);
@@ -143,7 +163,6 @@ function parseArgs(args: string[]): ApplyMigrationsArgs {
     forceOrchestrator: has('--force-orchestrator'),
     forceSchema: has('--force-schema'),
     forceAll: has('--force-all') || has('--force'),
-    skipVerify: has('--skip-verify'),
     requireDb: has('--require-db'),
     ...(budget !== undefined && has('--statement-timeout') ? { statementTimeoutMinutes: Number(budget) } : {}),
     help: has('--help') || has('-h'),
@@ -196,8 +215,6 @@ Usage:
                                          runMigrations from current config.version.
   gbrain apply-migrations --force        (alias --force-all) Apply both
                                          --force-orchestrator and --force-schema.
-  gbrain apply-migrations --skip-verify  Bypass post-condition verify hooks on
-                                         non-idempotent migrations (D6 escape hatch).
 
 Flags:
   --require-db                           Exit 1 when the database is unreachable

@@ -621,6 +621,106 @@ describe('phaseCVerify', () => {
     expect(r.status).toBe('failed');
     expect(r.detail).toBe(`1 pages drifted: ${SLUG} (fence=3, db=${indexed.length}; ${missing})`);
   });
+
+  // #10995: live cli:-origin fenced facts must compare like-for-like without
+  // breaking fence-less conversation-miner rows, all_expired (#6685), or
+  // cli:-only fenced pages.
+  async function seedIndexedFact(
+    slug: string,
+    opts: { rowNum: number; claim: string; source: string; expired?: boolean },
+  ): Promise<void> {
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability,
+                          valid_from, source, confidence, row_num, source_markdown_slug, expired_at)
+       VALUES ('default', $1, $2, 'fact', 'private', 'medium', now(), $3, 1.0, $4, $1,
+               CASE WHEN $5::boolean THEN now() ELSE NULL END)`,
+      [slug, opts.claim, opts.source, opts.rowNum, opts.expired ?? false],
+    );
+  }
+
+  test('mixed ordinary and live cli:-origin fenced rows verify in sync (#10995)', async () => {
+    const cliRow: ParsedFact = { ...fenceRow(2, 'Prefers morning standups'), source: 'cli:extract-conversation-facts' };
+    await writeFencedPage([fenceRow(1, 'Lives in Paris'), cliRow]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Lives in Paris', source: 'manual' });
+    await seedIndexedFact(SLUG, { rowNum: 2, claim: 'Prefers morning standups', source: 'cli:extract-conversation-facts' });
+
+    expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
+  });
+
+  test('mixed ordinary and cli: page still fails when a fenced row is absent from DB (#10995)', async () => {
+    const cliRow: ParsedFact = { ...fenceRow(2, 'Prefers morning standups'), source: 'cli:extract-conversation-facts' };
+    await writeFencedPage([fenceRow(1, 'Lives in Paris'), cliRow]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Lives in Paris', source: 'manual' });
+
+    const r = await __testing.phaseCVerify(engine, OPTS);
+    expect(r.status).toBe('failed');
+    expect(r.detail).toBe(`1 pages drifted: ${SLUG} (fence=2, db=1; not indexed: 2)`);
+  });
+
+  test('fence-less cli: conversation-miner rows (live or expired) do not trigger drift on a fenced page (#10995)', async () => {
+    await writeFencedPage([fenceRow(1, 'Lives in Paris')]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Lives in Paris', source: 'manual' });
+    await seedIndexedFact(SLUG, { rowNum: 7, claim: 'Chat snippet live', source: 'cli:extract-conversation-facts:seg', expired: false });
+    await seedIndexedFact(SLUG, { rowNum: 8, claim: 'Chat snippet expired', source: 'cli:extract-conversation-facts:seg', expired: true });
+
+    expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
+  });
+
+  test('mixed ordinary and struck/expired cli: fenced row verifies in sync (#10995)', async () => {
+    const struckCli: ParsedFact = {
+      ...fenceRow(2, 'Used to live in Rome'),
+      source: 'cli:extract-conversation-facts',
+      active: false,
+      forgotten: true,
+    };
+    await writeFencedPage([fenceRow(1, 'Lives in Paris'), struckCli]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Lives in Paris', source: 'manual' });
+    await seedIndexedFact(SLUG, { rowNum: 2, claim: 'Used to live in Rome', source: 'cli:extract-conversation-facts', expired: true });
+
+    expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
+  });
+
+  test('cli:-only fenced page passes when indexed and fails when a row is missing (#10995)', async () => {
+    const r1Fact: ParsedFact = { ...fenceRow(1, 'Prefers tea'), source: 'cli:extract-conversation-facts' };
+    const r2Fact: ParsedFact = { ...fenceRow(2, 'Works remotely'), source: 'cli:remember' };
+    await writeFencedPage([r1Fact, r2Fact]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Prefers tea', source: 'cli:extract-conversation-facts' });
+
+    const missing = await __testing.phaseCVerify(engine, OPTS);
+    expect(missing.status).toBe('failed');
+    expect(missing.detail).toBe(`1 pages drifted: ${SLUG} (fence=2, db=1; not indexed: 2)`);
+
+    await seedIndexedFact(SLUG, { rowNum: 2, claim: 'Works remotely', source: 'cli:remember' });
+    expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
+  });
+
+  test('cli:-only fenced page respects duplicate active row semantics (#10995, #5814)', async () => {
+    const r1Fact: ParsedFact = { ...fenceRow(1, 'Prefers tea'), source: 'cli:remember' };
+    const r2Fact: ParsedFact = { ...fenceRow(2, 'Prefers tea'), source: 'cli:remember' };
+    await writeFencedPage([r1Fact, r2Fact]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Prefers tea', source: 'cli:remember' });
+
+    expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
+  });
+
+  test('deleted page with expired ordinary rows and a live cli: row still skips as all_expired (#10995, #6685)', async () => {
+    await seedFencedRowOfDeletedPage('projects/gone-example', 1, true);
+    await seedIndexedFact('projects/gone-example', {
+      rowNum: 2, claim: 'Unrelated chat row', source: 'cli:extract-conversation-facts:seg', expired: false,
+    });
+
+    expect(await __testing.phaseCVerify(engine, OPTS))
+      .toMatchObject({ status: 'complete', detail: 'pages_checked=0 skipped_expired_no_page=1' });
+  });
+
+  test('deleted page with only cli: rows does not report missing-file drift (#10995)', async () => {
+    await seedIndexedFact('cursor-sessions/gone-chat-example', {
+      rowNum: 1, claim: 'Chat row', source: 'cli:extract-conversation-facts:seg', expired: false,
+    });
+
+    expect(await __testing.phaseCVerify(engine, OPTS))
+      .toMatchObject({ status: 'complete', detail: 'pages_checked=0' });
+  });
 });
 
 describe('orchestrator end-to-end', () => {

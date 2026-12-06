@@ -348,27 +348,37 @@ impl Store {
     }
 
     /// `listFenceRowGroups` (src/commands/migrations/v0_32_2.ts): per `(source_id, source_markdown_slug)` the rows
-    /// that hold a `row_num` and are not conversation-miner (`cli:`) rows, each group
-    /// `{ source_id, source_markdown_slug, row_nums, all_expired }` with the numbers sorted. By `(source, slug)`.
+    /// that hold a `row_num`, split into ordinary (`row_nums`) and `cli:` (`cli_row_nums`) row numbers, each group
+    /// `{ source_id, source_markdown_slug, row_nums, cli_row_nums, all_expired }` with both arrays sorted and
+    /// `all_expired` computed over ordinary non-`cli:` rows (`true` when none). By `(source, slug)`.
     pub fn list_fence_row_groups(&self) -> Result<Vec<Value>> {
         let read = self.read()?;
-        let rows = scan_rows(&*read, &mut |r| {
-            r.row_num.is_some() && !r.source.starts_with("cli:")
-        })?;
-        type Group = (Vec<i32>, bool);
+        let rows = scan_rows(&*read, &mut |r| r.row_num.is_some())?;
+        type Group = (Vec<i32>, Vec<i32>, bool);
         let mut groups: BTreeMap<(&str, Option<&str>), Group> = BTreeMap::new();
         for row in &rows {
             let group = groups
                 .entry((&row.source_id, row.source_markdown_slug.as_deref()))
-                .or_insert((Vec::new(), true));
-            group.0.extend(row.row_num);
-            group.1 &= row.expired_at_us.is_some();
+                .or_insert((Vec::new(), Vec::new(), true));
+            if row.source.starts_with("cli:") {
+                group.1.extend(row.row_num);
+            } else {
+                group.0.extend(row.row_num);
+                group.2 &= row.expired_at_us.is_some();
+            }
         }
         Ok(groups
             .into_iter()
-            .map(|((source_id, slug), (mut nums, expired))| {
+            .map(|((source_id, slug), (mut nums, mut cli_nums, expired))| {
                 nums.sort_unstable();
-                json!({ "source_id": source_id, "source_markdown_slug": slug, "row_nums": nums, "all_expired": expired })
+                cli_nums.sort_unstable();
+                json!({
+                    "source_id": source_id,
+                    "source_markdown_slug": slug,
+                    "row_nums": nums,
+                    "cli_row_nums": cli_nums,
+                    "all_expired": expired,
+                })
             })
             .collect())
     }

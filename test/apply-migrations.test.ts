@@ -7,7 +7,10 @@
  */
 
 import { describe, test, expect } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { __testing } from '../src/commands/apply-migrations.ts';
+import { help as applyMigrationsHelp } from '../src/cli/help/apply-migrations.ts';
+import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import type { CompletedMigrationEntry } from '../src/core/preferences.ts';
 
 const { parseArgs, indexCompleted, buildPlan, statusForVersion, resolveSchemaBehind } = __testing;
@@ -286,4 +289,54 @@ describe('resolveSchemaBehind (#1530)', () => {
 
   // The exit when the schema stays behind is pinned by behavior (#6089):
   // test/e2e/apply-migrations-schema-exit.test.ts and test/apply-migrations-schema-exit.test.ts.
+});
+
+describe('apply-migrations refuses unsupported --skip-verify (#10997)', () => {
+  test('CLI flag validator rejects --skip-verify on apply-migrations', () => {
+    expect(validateCommandFlags('apply-migrations', ['--skip-verify'])).toBe('--skip-verify');
+    expect(validateCommandFlags('apply-migrations', ['--yes', '--migration', '0.32.2'])).toBeNull();
+  });
+
+  test('curated help omits --skip-verify', () => {
+    expect(applyMigrationsHelp.flags.some(f => f.name === '--skip-verify')).toBe(false);
+  });
+
+  test.each([
+    [['--skip-verify']],
+    [['--skip-verify', '--yes']],
+    [['--skip-verify=true']],
+  ])('parseArgs refuses %j with exit code 2', (argv) => {
+    const realExit = process.exit;
+    const realErr = console.error;
+    const realWrite = process.stderr.write.bind(process.stderr);
+    let exitCode: number | undefined;
+    let parsed: unknown;
+    (process as { exit: (code?: number) => never }).exit = (code?: number) => {
+      exitCode = code;
+      throw new Error(`EXIT:${code}`);
+    };
+    console.error = () => {};
+    (process.stderr as { write: typeof process.stderr.write }).write = (() => true) as typeof process.stderr.write;
+    try {
+      expect(() => { parsed = parseArgs(argv); }).toThrow('EXIT:2');
+    } finally {
+      process.exit = realExit;
+      console.error = realErr;
+      process.stderr.write = realWrite;
+    }
+    expect(parsed).toBeUndefined();
+    expect(exitCode).toBe(2);
+  });
+
+  test('CLI subprocess refuses gbrain apply-migrations --skip-verify --yes --json with exit 2', () => {
+    const res = spawnSync(
+      process.execPath,
+      ['src/cli.ts', 'apply-migrations', '--skip-verify', '--yes', '--json'],
+      { encoding: 'utf8' },
+    );
+    expect(res.status).toBe(2);
+    const envelope = JSON.parse(res.stdout.trim()) as { code?: string; error?: string; message?: string };
+    expect(envelope.code ?? envelope.error).toBe('unknown_flag');
+    expect(envelope.message).toContain('--skip-verify');
+  });
 });
