@@ -10,9 +10,14 @@
  * Host brain only: mounts route through cli.ts's `connectMountEngine`, and
  * status-only serve applies to the host brain alone.
  */
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import type { BrainEngine } from './engine.ts';
 import { isThinClient, loadConfig, toEngineConfig, type GBrainConfig } from './config.ts';
 import { buildGatewayConfig } from './ai/build-gateway-config.ts';
+import { claudeUserMcpConfigPath, opencodeConfigDir } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
 import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
 
@@ -55,8 +60,183 @@ export interface EngineConnectOptions {
   oneShotRead?: boolean;
 }
 
-/** No config on this machine: the classified error with the keyless-init fix. */
-export function noBrainError() {
+export interface DetectedRemoteMcpHarness {
+  harness: 'claude-code' | 'codex' | 'opencode';
+  scope: 'user' | 'project';
+}
+
+const REMOTE_MCP_HARNESS_LABEL: Record<DetectedRemoteMcpHarness['harness'], string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  opencode: 'opencode',
+};
+
+const MAX_HARNESS_CONFIG_BYTES = 2 * 1024 * 1024;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseHttpUrl(value: unknown): URL | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function isHostedGbrainHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'gbrain.io' || lower.endsWith('.gbrain.io');
+}
+
+function isRemoteGbrainEntry(name: string, entry: unknown): boolean {
+  if (!isRecord(entry)) return false;
+  if (entry.disabled === true || entry.enabled === false) return false;
+  if (typeof entry.type === 'string') {
+    const type = entry.type.trim().toLowerCase();
+    if (type === 'stdio' || type === 'local') return false;
+  }
+  const url = parseHttpUrl(entry.url);
+  if (!url) return false;
+  return name === 'gbrain' || isHostedGbrainHost(url.hostname);
+}
+
+function hasRemoteGbrainServer(servers: unknown): boolean {
+  if (!isRecord(servers)) return false;
+  for (const [name, entry] of Object.entries(servers)) {
+    if (isRemoteGbrainEntry(name, entry)) return true;
+  }
+  return false;
+}
+
+function readBoundedText(path: string): string | null {
+  if (!existsSync(path)) return null;
+  try {
+    const st = statSync(path);
+    if (!st.isFile() || st.size > MAX_HARNESS_CONFIG_BYTES) return null;
+    return readFileSync(path, 'utf8');
+  } catch { // silent-read-ok: unreadable harness config falls back to normal no_brain guidance
+    return null;
+  }
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseJsoncObject(text: string): Record<string, unknown> | null {
+  const errors: ParseError[] = [];
+  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
+  return errors.length === 0 && isRecord(parsed) ? parsed : null;
+}
+
+function parseTomlObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed = (Bun as unknown as { TOML: { parse(t: string): unknown } }).TOML.parse(text);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeCwd(): string | null {
+  try {
+    return process.cwd();
+  } catch { // silent-read-ok: missing working directory skips project-scope harness lookup
+    return null;
+  }
+}
+
+function cwdAliases(cwd: string | null): string[] {
+  if (!cwd) return [];
+  try {
+    const real = realpathSync(cwd);
+    return real !== cwd ? [cwd, real] : [cwd];
+  } catch { // silent-read-ok: unresolvable cwd keeps literal path only
+    return [cwd];
+  }
+}
+
+function codexUserConfigPath(env: NodeJS.ProcessEnv): string {
+  const codexHome = env.CODEX_HOME?.trim();
+  if (codexHome) return join(codexHome, 'config.toml');
+  const home = env.HOME?.trim();
+  return join(home || homedir(), '.codex', 'config.toml');
+}
+
+function detectClaudeRemoteMcp(cwd: string | null): DetectedRemoteMcpHarness | null {
+  const userText = readBoundedText(claudeUserMcpConfigPath());
+  const userCfg = userText ? parseJsonObject(userText) : null;
+  if (userCfg && hasRemoteGbrainServer(userCfg.mcpServers)) return { harness: 'claude-code', scope: 'user' };
+  if (userCfg && isRecord(userCfg.projects)) {
+    for (const dir of cwdAliases(cwd)) {
+      const project = userCfg.projects[dir];
+      if (isRecord(project) && hasRemoteGbrainServer(project.mcpServers)) return { harness: 'claude-code', scope: 'project' };
+    }
+  }
+  if (cwd) {
+    const projectText = readBoundedText(join(cwd, '.mcp.json'));
+    const projectCfg = projectText ? parseJsonObject(projectText) : null;
+    if (projectCfg && hasRemoteGbrainServer(projectCfg.mcpServers)) return { harness: 'claude-code', scope: 'project' };
+  }
+  return null;
+}
+
+function detectCodexRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): DetectedRemoteMcpHarness | null {
+  const userText = readBoundedText(codexUserConfigPath(env));
+  const userCfg = userText ? parseTomlObject(userText) : null;
+  if (userCfg && hasRemoteGbrainServer(userCfg.mcp_servers)) return { harness: 'codex', scope: 'user' };
+  if (cwd) {
+    const projectText = readBoundedText(join(cwd, '.codex', 'config.toml'));
+    const projectCfg = projectText ? parseTomlObject(projectText) : null;
+    if (projectCfg && hasRemoteGbrainServer(projectCfg.mcp_servers)) return { harness: 'codex', scope: 'project' };
+  }
+  return null;
+}
+
+function detectOpencodeRemoteMcp(cwd: string | null): DetectedRemoteMcpHarness | null {
+  const ocDir = opencodeConfigDir();
+  for (const file of [join(ocDir, 'opencode.jsonc'), join(ocDir, 'opencode.json')]) {
+    const text = readBoundedText(file);
+    const cfg = text ? parseJsoncObject(text) : null;
+    if (cfg && hasRemoteGbrainServer(cfg.mcp)) return { harness: 'opencode', scope: 'user' };
+  }
+  if (cwd) {
+    for (const file of [join(cwd, 'opencode.jsonc'), join(cwd, 'opencode.json')]) {
+      const text = readBoundedText(file);
+      const cfg = text ? parseJsoncObject(text) : null;
+      if (cfg && hasRemoteGbrainServer(cfg.mcp)) return { harness: 'opencode', scope: 'project' };
+    }
+  }
+  return null;
+}
+
+/** Detect an enabled remote HTTP gbrain MCP registration across supported harnesses. */
+export function detectRemoteGbrainMcp(cwd: string | null = safeCwd(), env: NodeJS.ProcessEnv = process.env): DetectedRemoteMcpHarness | null {
+  return detectClaudeRemoteMcp(cwd) ?? detectCodexRemoteMcp(cwd, env) ?? detectOpencodeRemoteMcp(cwd);
+}
+
+/** No config on this machine: the classified error with the keyless-init fix (omitted when remote MCP is configured). */
+export function noBrainError(cwd: string | null = safeCwd()) {
+  const remoteMcp = detectRemoteGbrainMcp(cwd);
+  if (remoteMcp) {
+    const harnessLabel = REMOTE_MCP_HARNESS_LABEL[remoteMcp.harness];
+    return opError(
+      'no_brain',
+      `No local brain is configured; ${harnessLabel} is configured to reach gbrain over remote MCP.`,
+      'Use the gbrain MCP tools instead of local CLI brain commands, or configure a hosted/remote connection (`gbrain init --help`). Do not run `gbrain init`: it would create an empty local brain beside the remote one.',
+    );
+  }
   return opError('no_brain', 'No brain configured. Run: gbrain init', 'Run `gbrain init --pglite --no-embedding` for a local keyless brain, or `gbrain init --help` for hosted and Postgres options.', {
     fix: { argv: ['gbrain', 'init', '--pglite', '--no-embedding'], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Creates a local PGLite brain with no API keys; nothing leaves this machine.' },
