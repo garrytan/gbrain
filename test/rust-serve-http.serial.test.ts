@@ -97,6 +97,17 @@ async function callMcp(bearer: string | null, name: string, args: Record<string,
   return { status: response.status, isError: body.result?.isError === true, code, text: resultText };
 }
 
+/** A JSON-RPC request to /mcp: the result, or the error's code and message. */
+async function rpc(bearer: string, method: string, params: Record<string, unknown> = {}) {
+  const response = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST',
+    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const text = await response.text();
+  let body: { result?: Record<string, unknown>; error?: { message?: string; data?: { code?: string } } } = {};
+  try { body = JSON.parse(text.startsWith('event:') ? text.split('\ndata: ')[1]!.split('\n')[0]! : text); } catch { /* not JSON */ }
+  return { result: body.result, errorCode: body.error?.data?.code, message: body.error?.message ?? '' };
+}
+
 describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
   beforeAll(async () => {
     delete process.env.GBRAIN_RUST_MULTIUSER;
@@ -186,6 +197,20 @@ describeAddon('gbrain serve --http on a multi-user Rust brain', () => {
     expect({ isError: r.isError, code: r.code }).toEqual({ isError: true, code: 'permission_denied' });
     expect(r.text).not.toContain('Hello from the owner.');
     // Refused at the store's gate: no session was opened, so none is left open.
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
+  });
+
+  // MCP resources are reads too: resources/list and resources/read take the same member gate as a tool call.
+  test('resources/list and resources/read: the owner and a member get in; an unbound key is refused before anything is listed or read', async () => {
+    for (const bearer of ['secret-owner', 'secret-alice']) {
+      expect(JSON.stringify((await rpc(bearer, 'resources/list')).result)).toContain('gbrain://capabilities');
+      expect(JSON.stringify((await rpc(bearer, 'resources/read', { uri: 'gbrain://capabilities' })).result)).toContain('gbrain://capabilities');
+    }
+    const before = sessionMark(sessions);
+    for (const [method, params] of [['resources/list', {}], ['resources/read', { uri: 'gbrain://capabilities' }], ['resources/read', { uri: 'gbrain://skills' }]] as const) {
+      const r = await rpc('secret-unbound', method, params);
+      expect({ method, result: r.result, errorCode: r.errorCode }).toEqual({ method, result: undefined, errorCode: 'permission_denied' });
+    }
     expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
   });
 

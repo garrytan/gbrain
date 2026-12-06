@@ -29,8 +29,10 @@ import type { RustEngine, RustTransactionScope } from '../rust-engine.ts';
 import { callDeadline } from './owner-ipc/client.ts';
 import { setDeadlineTimer } from './owner-ipc/timer.ts';
 import { nativeCallDeadline, nativeDeadlineAt, noteNativeDeadlineInstalled } from './native-call-deadline.ts';
+import { accessScopeHandle } from './access-self-check.ts';
+import { denied } from './session-refusal.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
-import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
+import { carryFoldersUnseeded, readView, type StoreBrain } from './store.ts';
 
 /** What an optimistic engine keeps about its open attempts (`disconnect` ends them). */
 export interface OptimisticTransactions {
@@ -115,6 +117,32 @@ async function settle(step: Promise<unknown>): Promise<void> {
   await step.catch(() => undefined); // silent-read-ok: cleanup of an ended attempt, not a read
 }
 
+/**
+ * An addon built before session-checked transactions reports the same engine_abi and ignores `scopeHandle`, so a session's
+ * write would skip its in-transaction recheck. Once per loaded `beginTransaction`: a read-only begin with a handle no
+ * session table issues is refused by an addon that checks it and begun by one that does not, whose session writes refuse.
+ */
+const checksScopeHandle = new WeakMap<object, boolean>();
+async function requireScopedTransactions(addon: Executor, pool: unknown, root: StoreBrain, deadlineAt: number | undefined): Promise<void> {
+  const begin = (addon.Brain as unknown as { prototype: { beginTransaction: object } }).prototype.beginTransaction;
+  let checks = checksScopeHandle.get(begin);
+  if (checks === undefined) {
+    const probe = new addon.Brain(pool);
+    try {
+      // Optimistic and bounded by the attempt's deadline, as the attempt's own begin: the probe never waits on a writer past it.
+      await probe.beginTransaction(root, true, { mode: 'optimistic', ...(deadlineAt !== undefined ? { deadlineAtMs: deadlineAt } : {}), scopeHandle: 'probe' });
+      checks = false;
+      await settle(probe.rollbackTransaction());
+    } catch (error) {
+      const mapped = mapStoreError(error, { member: 'transaction' });
+      if (storeErrorCode(mapped) !== 'permission_denied') throw mapped;
+      checks = true;
+    } finally { await settle(probe.close()); }
+    checksScopeHandle.set(begin, checks);
+  }
+  if (!checks) throw opError('engine_capability_missing', 'The Rust engine addon in use was built before session-checked writes, so a multi-user session cannot write through it; nothing was written.', 'Rebuild the addon from this gbrain\'s source (bun run rust:build), or unset GBRAIN_RUST_ENGINE_ADDON.', { reason: 'scoped_transaction' });
+}
+
 /** How long an attempt's executor waits for its last call when the attempt ends (milliseconds). */
 const EXECUTOR_SHUTDOWN_WAIT_MS = 5_000;
 
@@ -154,6 +182,29 @@ function conflictKey(error: unknown): string | null {
   return flight ?? null;
 }
 
+/**
+ * Before a principal session's transaction gives up on contention, read-only or not: a key revoked (or an owner changed)
+ * during the last run is a refusal, not contention, so the caller gets `permission_denied` and not a retryable
+ * `revision_conflict`. The check only reads. Only a call with no session handle skips it.
+ */
+export async function refuseIfSessionLost(engine: RustEngine, handle: string | undefined, deadlineAt?: number): Promise<void> {
+  if (handle === undefined) return;
+  if (deadlineAt !== undefined && deadlineAt <= Date.now()) throw deadlineError('transaction');
+  // The store's open and the read are both bounded by what is left of the transaction's time, and past it the
+  // transaction's own deadline error. The read view, so the check never queues behind writes. The store's answer is taken
+  // out of the race so only a real deadline is the timer's.
+  const checked = (async (): Promise<{ error: unknown } | null> => {
+    const store = await engine.storeFor('transaction');
+    const brain = readView(store) as unknown as { checkScope(handle: string): Promise<unknown> };
+    return brain.checkScope(handle).then(() => null, (error: unknown) => ({ error }));
+  })();
+  const failed = await raceDeadline(checked, deadlineAt, () => undefined);
+  if (failed === null) return;
+  const mapped = mapStoreError(failed.error, { member: 'transaction' });
+  if (storeErrorCode(mapped) === 'permission_denied') throw denied('reason=transaction');
+  throw mapped;
+}
+
 function contentionExhausted(attempts: number, last: unknown): Error {
   const key = conflictKey(last);
   return opError('revision_conflict',
@@ -176,6 +227,12 @@ function isConflict(error: unknown): boolean {
 /** Runs `work` against `deadlineAt`: past it, `onTimeout` runs and the promise rejects with `deadlineError`. */
 function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTimeout: () => void): Promise<T> {
   if (deadlineAt === undefined) return work;
+  // A deadline already passed is the deadline error at once: no timer to lose a race to a read that settled already.
+  if (deadlineAt <= Date.now()) {
+    work.catch(() => undefined); // silent-read-ok: the deadline error is the answer; a late failure of the work is not
+    onTimeout();
+    return Promise.reject(deadlineError('transaction'));
+  }
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     // setDeadlineTimer, not setTimeout: a deadline more than 2^31 - 1 ms away must not fire at once (owner-ipc/timer.ts).
@@ -224,7 +281,10 @@ export async function runOptimisticTransaction<T>(
     if (outcome.kind === 'done') return outcome.value;
     const lost = conflictHex(outcome.error);
     if (lost) retryKeys.add(lost);
-    if (attempt > OPTIMISTIC_TRANSACTION_RETRIES) throw contentionExhausted(attempt, outcome.error);
+    if (attempt > OPTIMISTIC_TRANSACTION_RETRIES) {
+      await refuseIfSessionLost(engine, accessScopeHandle(), deadlineAt);
+      throw contentionExhausted(attempt, outcome.error);
+    }
     if (signal?.aborted) throw transactionAborted(signal);
   }
 }
@@ -240,6 +300,7 @@ async function runAttempt<T>(
 ): Promise<Attempt<T>> {
   const signal = opts?.signal;
   const rootBrain = (await engine.storeFor('transaction')).brain;
+  const scopeHandle = opts?.readOnly === true ? undefined : accessScopeHandle();
   const { Pool, Brain } = engine.addon as unknown as Executor;
   const pool = new Pool(1);
   // The attempt's handle reads as the root does: a shadow store's mark (store.ts markFoldersUnseeded) rides along.
@@ -249,14 +310,24 @@ async function runAttempt<T>(
   state.open.set(scope, new Promise<void>((resolve) => { finished = resolve; }));
   try {
     try {
+      if (scopeHandle !== undefined) await requireScopedTransactions(engine.addon as unknown as Executor, pool, rootBrain, deadlineAt);
       await brain.beginTransaction(rootBrain, opts?.readOnly === true, {
         mode: 'optimistic', ...(deadlineAt !== undefined ? { deadlineAtMs: deadlineAt } : {}),
         ...(rerun.keys.length ? { retryKeys: rerun.keys } : {}),
         ...(rerun.age.value !== undefined ? { age: rerun.age.value } : {}),
+        // A principal session's write transaction re-reads the session's token, member and owner records inside itself:
+        // a change since the gate refuses it `permission_denied` here, or its commit as a conflict (the rerun refuses).
+        ...(scopeHandle !== undefined ? { scopeHandle } : {}),
       });
       rerun.age.value ??= await brain.transactionAge() as number;
     } catch (error) {
-      throw mapStoreError(error, { member: 'transaction' });
+      // A begin that meets another run's key lock (the session recheck reads the token and owner rows) is a lost race like
+      // any other: the loop runs it again, queued for that key.
+      if (isConflict(error)) return { kind: 'conflict', error };
+      const mapped = mapStoreError(error, { member: 'transaction' });
+      // A session's refused begin is the session's own refusal, as every other one it gives (principal-session.ts).
+      if (scopeHandle !== undefined && storeErrorCode(mapped) === 'permission_denied') throw denied('reason=transaction');
+      throw mapped;
     }
     // An abort that landed while this attempt waited (a run again queues for the keys it lost on) ends it before the
     // callback runs: a cancelled call never runs its callback again, and never commits.

@@ -14,6 +14,7 @@ import { catalogueError } from '../error-catalogue.ts';
 import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PagePolicyPart } from '../engine-sql/page-visibility.ts';
+import type { SubjectHidden } from '../household/placement.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
 import { requireOauthClientColumns } from '../engine-sql/oauth-clients.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
@@ -105,6 +106,47 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   if (!await hiddenUnder(hidePrivate && owner !== true)) return;
   if (hidePrivate && owner === undefined && await ownerOnLivePage() && !await hiddenUnder(false)) return;
   throw pageNotVisibleError();
+}
+
+/**
+ * Whether a stored remote write's writer cannot read (source, slug): a live row its read policy fails, or a soft-deleted
+ * row that policy fails (readPageHiddenFromWriter). The owner is held to member access only, as its own page writes are,
+ * and so is the owner speaking for an audience of itself alone while its live may_act_for still covers that audience.
+ * Both read owner-only lineage, as their request-time reads did (the caller access owner flag), whether or not an
+ * owner-only source is still registered, and never when `ceiling`, the request's owner read, is false. No row reads as
+ * not hidden.
+ */
+export async function storedWriterCannotRead(engine: VisibilityEngine, authority: WriteAuthority, sourceId: string, slug: string, ceiling: boolean): Promise<boolean> {
+  if (!authority.remote) return false;
+  const policy = await readRemotePolicyNow(engine);
+  const held = await writerReadPolicy(engine, authority, policy.restricted);
+  // One resolution of the audience decides both the override and the identities the policy reads.
+  const identities = policy.restricted ? held.identities : await writerIdentities(engine, authority);
+  // The request's owner read is the ceiling: a write whose request did not read as the owner never does here.
+  const selfAudience = ceiling && Array.isArray(authority.actingFor) && await storedWriterReadsHeld(engine, authority)
+    && identities.every(identity => identity.length > 0);
+  const ownerWrite = ceiling && !selfAudience && await storedOwnerWrite(engine, authority);
+  const hide = ((authority.excludePrivate ?? true) || !policy.privacyRelaxed) && !(selfAudience || ownerWrite);
+  const ownerReads = ceiling && (selfAudience || ownerWrite || await storedOwnerSpeaksForItself(engine, authority));
+  const writer = held.owner !== ownerReads ? { ...held, owner: ownerReads } : held;
+  const [row] = await engine.readLinkTargetPages(sourceId, [slug], writer);
+  if (row) return !(row.readable && (!hide || row.visible));
+  return engine.readPageHiddenFromWriter(sourceId, slug, writer, hide);
+}
+
+/**
+ * The readings a stored household write judges its subjects by (storedWriterCannotRead): one for a local write, which
+ * no remote read policy judges; its request's recorded owner read; as the owner for a write admitted before that was recorded that is an owner page write (ownerWrite, recorded at
+ * admission: the request read the owner policy and spoke for the owner itself); and otherwise both, as the owner first.
+ * Placement holds a write with two readings for resubmission (write_resubmit_required) only when they place it differently.
+ */
+export function storedWriterSubjectReadings(engine: VisibilityEngine, authority: WriteAuthority, sourceId: string): SubjectHidden {
+  const reading = (ceiling: boolean) => (slug: string) => storedWriterCannotRead(engine, authority, sourceId, slug, ceiling);
+  // A local write is never judged by a remote reader (storedWriterCannotRead answers false either way), so one reading.
+  if (!authority.remote) return reading(true);
+  if (authority.ownerReads !== undefined) return reading(authority.ownerReads);
+  if (authority.ownerWrite) return reading(true);
+  return [reading(true), reading(false)];
 }
 
 /** The read policy a stored remote write's writer is held to, re-resolved live, as gathered inputs (renderWriterReadPolicy renders them): the writer's identities, folder access, owner record and labelled-only grant.

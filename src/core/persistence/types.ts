@@ -24,6 +24,8 @@ export const WRITE_ERROR_CODES = [
   // A member the brain's engine does not serve refused the write; it repeats on every attempt, so the write ended failed.
   'engine_capability_missing',
   'readers_noncanonical',
+  // A household record queued before requests recorded their owner read, whose placement depends on it; it repeats.
+  'write_resubmit_required',
 ] as const;
 
 export type WriteErrorCode = typeof WRITE_ERROR_CODES[number];

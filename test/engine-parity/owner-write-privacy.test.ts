@@ -17,7 +17,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { createSource, parityArms, resetArm, stopOnRemoteWriteRefusal, type ParityBackend, type RemoteWriteSite } from './harness.ts';
+import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
 import { servedOwnerOf } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
@@ -42,11 +42,13 @@ async function seed(engine: BrainEngine, backend: ParityBackend): Promise<void> 
 }
 
 /**
- * The outcome of the owner's own put_page: 'written', or the error code it was refused with. `pinned` (default) lets a multi-user
- * served run end the case on the served client's refusal of a remote write (stopOnRemoteWriteRefusal); a case that is not pinned to it
- * passes false and reads the refusal as a value.
+ * The served client's two old refusals of a remote write (served/client.ts `request`, owner-ipc/whole-op.ts `forwardOwnerOperation`).
+ * A remote put_page crosses as one whole operation, so neither may ever come back: a reply that carries one fails the case.
  */
-async function ownerPut(engine: BrainEngine, slug: string, content: string, expected_revision?: string, member = OWNER, pinned: RemoteWriteSite | false = 'member'): Promise<string> {
+const REMOTE_WRITE_REFUSED = ["a remote caller's write is not sent to the brain owner", "only the trusted local CLI's operations are sent to the brain owner"] as const;
+
+/** The outcome of the owner's own put_page: 'written', or the error code it was refused with. */
+async function ownerPut(engine: BrainEngine, slug: string, content: string, expected_revision?: string, member = OWNER): Promise<string> {
   const minted = await mintLegacyToken(engine, { name: `k-${slug}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [SRC] });
   await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
   const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
@@ -55,12 +57,15 @@ async function ownerPut(engine: BrainEngine, slug: string, content: string, expe
     .then(out => {
       if (!out.isError) return 'written';
       const text = out.content.map(c => c.text).join('');
-      if (pinned) stopOnRemoteWriteRefusal(text, pinned);
+      expect(REMOTE_WRITE_REFUSED.filter(t => text.includes(t)), `the remote put_page was refused as a write that is not sent to the owner: ${text.slice(0, 300)}`).toEqual([]);
       return String((JSON.parse(text) as { code?: unknown }).code);
-    }, (e: { code?: string }) => String(e.code));
+    }, (e: { code?: string; message?: string }) => {
+      expect(REMOTE_WRITE_REFUSED.filter(t => String(e.message ?? '').includes(t)), `the remote put_page was refused as a write that is not sent to the owner: ${String(e.message)}`).toEqual([]);
+      return String(e.code);
+    });
 }
 
-/** The pin's no-effect check: the page the case seeded is still as it was (a refused write changed nothing). */
+/** The no-effect check: the page the case seeded is still as it was (a refused write changed nothing). */
 const untouched = (slug: string, body: string) => async (engine: BrainEngine): Promise<void> => {
   expect((await engine.getPage(slug, { sourceId: SRC }))?.compiled_truth, `${slug} changed although the write was refused`).toBe(body);
 };
@@ -125,7 +130,7 @@ describe('engine parity: the brain owner\'s own remote put_page', () => {
         const input = (frontmatter: Record<string, unknown>) => ({ type: 'note' as const, title: 'Note', compiled_truth: 'First.', timeline: '', frontmatter });
         await engine.putPage('notes/open', input({}), { sourceId: SRC });
         await engine.putPage('notes/shared', input({ readable_by: ['bob-example'] }), { sourceId: SRC });
-        const rewrite = async (slug: string, readers = '') => ownerPut(engine, slug, `---\ntitle: Note\n${readers}---\nSecond.`, (await engine.getPage(slug, { sourceId: SRC }))?.knowledge_revision, 'bob-example', 'operation');
+        const rewrite = async (slug: string, readers = '') => ownerPut(engine, slug, `---\ntitle: Note\n${readers}---\nSecond.`, (await engine.getPage(slug, { sourceId: SRC }))?.knowledge_revision, 'bob-example');
         expect({ backend: arm.backend, open: await rewrite('notes/open'), shared: await rewrite('notes/shared', 'readable_by: [bob-example]\n') })
           .toEqual({ backend: arm.backend, open: 'written', shared: 'written' });
       }
@@ -158,7 +163,7 @@ describe('engine parity: the brain owner\'s own remote put_page', () => {
           engine[member] = function (this: unknown, ...args: unknown[]) { if (++calls !== from) return original.apply(this, args); thrown++; return Promise.reject(new Error('injected read failure')); };
           return () => { if (own) Object.defineProperty(engine, member, own); else delete engine[member]; };
         });
-        const out = await ownerPut(arm.engine, `notes/${slug}`, `---\ntitle: ${slug}\n${slug === 'vault' ? `readable_by: [${OWNER}, bob-example]\n` : ''}---\nSecond.`, before.page?.[2] as string, writer, 'operation').finally(() => { for (const undo of restore) undo(); });
+        const out = await ownerPut(arm.engine, `notes/${slug}`, `---\ntitle: ${slug}\n${slug === 'vault' ? `readable_by: [${OWNER}, bob-example]\n` : ''}---\nSecond.`, before.page?.[2] as string, writer).finally(() => { for (const undo of restore) undo(); });
         expect({ backend: arm.backend, site, fired: thrown > 0, failed: ['internal_error', 'storage_error'].includes(out), after: await snapshot() }).toEqual({ backend: arm.backend, site, fired: true, failed: true, after: before });
         void unchanged;
       }
@@ -204,7 +209,7 @@ describe('engine parity: the brain owner\'s own remote put_page', () => {
       await engine.softDeletePage('notes/gone', { sourceId: SRC });
       const snapshot = async () => { const row = await engine.getPage('notes/gone', { sourceId: SRC, includeDeleted: true }); return { live: await engine.getPage('notes/gone', { sourceId: SRC }), row: row && [row.deleted_at !== null, row.compiled_truth, row.frontmatter, row.knowledge_revision], pages: await engine.countSourcePages(SRC, { includeDeleted: true }), versions: (await engine.getVersions('notes/gone', { sourceId: SRC })).length }; };
       const before = await snapshot();
-      const out = await ownerPut(engine, 'notes/gone', '---\ntitle: Gone\n---\nSecond.', undefined, 'bob-example', false);
+      const out = await ownerPut(engine, 'notes/gone', '---\ntitle: Gone\n---\nSecond.', undefined, 'bob-example');
       const result = { out, after: await snapshot() };
       expect(result).toEqual({ out: 'page_not_found', after: before });
       expect(before).toMatchObject({ live: null, pages: 1, versions: 0 });

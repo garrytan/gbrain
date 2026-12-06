@@ -55,6 +55,7 @@ import { DEFAULT_PREPARATION_POLICY } from './preparation-budget.ts';
 import { consumerConnectionRoute, consumerOnDirectLane, consumerStatementEngine } from './consumer-lane.ts';
 import { readWriteSwitchSnapshot } from './switches.ts';
 import { processOrigin, rustMultiuserEngine, startHostRegistration, type HostRegistrationHandle } from './host-registration.ts';
+import { withoutSessionScope } from '../rust-engine/access-self-check.ts';
 
 export type ConsumerMode = 'probing' | 'full' | 'waiter_only' | 'promoted';
 /** Consecutive ticks a recovered owner must look healthy before a promoted consumer drains back. */
@@ -179,7 +180,8 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     if (this.stopping || this._mode === 'full') return;
     if (this.tickPromise) { if (ms === 0) this.wakeRequested = true; return; }
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.timer = undefined; void this.probeTick(); }, ms);
+    // A wake from inside a session call must not carry that call's session into the probe (access-self-check.ts).
+    this.timer = withoutSessionScope(() => setTimeout(() => { this.timer = undefined; void this.probeTick(); }, ms));
     this.timer.unref?.();
   }
   /** The full consumer's tick once this process consumes; a probe tick while it decides. */
@@ -189,7 +191,7 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
   /** One probe tick (single-flight); the timer calls it. */
   probeTick(): Promise<void> {
     if (this.tickPromise) return this.tickPromise;
-    this.tickPromise = this.doTick().catch(() => undefined).finally(() => {
+    this.tickPromise = withoutSessionScope(() => this.doTick()).catch(() => undefined).finally(() => {
       this.tickPromise = undefined;
       if (this.stopping || this._mode === 'full') return;
       const next = this.wakeRequested ? 0 : this.delayMs;

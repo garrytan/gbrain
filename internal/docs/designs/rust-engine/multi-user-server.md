@@ -1402,8 +1402,10 @@ rebound to another member after the request's bearer check (`permission_denied`,
 request that names another person, audience, guest or room in a header (an empty one included), its arguments or its
 request `_meta` (`session_identity_header`, `session_identity_argument`). A member's read is
 logged for `gbrain access who-read`; the owner's is not. A served client and an owner client on the brain host (a second server that reaches the owning process)
-admit only a key bound to `access.owner_member` (read through `readOwnerMemberId`; a fault reading it refuses with that
-fault) and refuse every other key with `permission_denied` before the operation runs. An owner client gates only when
+admit only the owner's own legacy access token, bound to `access.owner_member` (read through `readOwnerMemberId`; a fault reading it refuses with that
+fault), and re-read its row from the owner's store on every call: a key revoked, rebound or rescoped since the request's bearer check is refused, and an OAuth bearer
+never gets in. They refuse every other key with `permission_denied` before the operation runs. MCP `resources/list` and `resources/read` take the same gate as a tool call on every
+HTTP front (the stdio server is the trusted local pipe and has none). An owner client gates only when
 the owner's hello says its store is multi-user (`RustEngine.ownerStoreMultiuser`), never on its own environment switch. A request that arrives while the owning process takes the brain over
 waits for the store, then takes the same gate. On an owner client the owner's identity, audience and room headers are
 applied as the owner's own narrowing; the owning process refuses them.

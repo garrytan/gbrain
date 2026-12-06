@@ -209,6 +209,8 @@ export function writeFailureDiagnostic(code: string, message?: string | null): {
   if (code === 'page_body_segmented') return { reason: code, message: message ?? SEGMENTED_WRITE_MESSAGE, suggestion: message?.includes('24 MiB') ? SEGMENTED_WRITE_SUGGESTION : SEGMENTED_PATH_SUGGESTION };
   // #8522: a page whose segment rows readable here do not cover its body refuses every whole-body write the same way; the message names the page.
   if (code === 'page_body_rows_unreadable') return { reason: code, message: message ?? codeEntry(code)!.summary, suggestion: codeEntry(code)!.suggestion };
+  // A held household record names the subject role that may already be saved; the receipt keeps that, never 'nothing was saved'.
+  if (code === 'write_resubmit_required') return { reason: code, message: message ?? codeEntry(code)!.summary, suggestion: codeEntry(code)!.suggestion };
   // #5575: a purged claim or page content is refused for good; the owner alone can clear its tombstone.
   if (code === 'purged_content') return { reason: code, message: 'This content was purged from this source and cannot be saved again.',
     suggestion: PURGED_SUGGESTION };

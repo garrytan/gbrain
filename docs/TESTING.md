@@ -635,6 +635,10 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   normaliser from `DIVERGENCE_NORMALIZERS` in `test/engine-parity/rust-arm.ts`, reason). Rust must still return a value, both
   answers must be equal after the normaliser, and when the case starts to match PGLite the run fails until the row is
   removed. A thrown error never passes. `search.tsv` is empty today.
+- Future dates: a clock preload (`setSystemTime`) moves only the JavaScript clock; the Rust store and a served child
+  keep the real clock, so a case that compares their times fails for the wrong reason. Run a future-date pass under
+  libfaketime instead, which moves the whole process tree:
+  `faketime -f '@2026-12-10 12:00:00' env GBRAIN_TEST_RUST_ARM=1 bun test ./test/engine-parity/access-tokens.test.ts`.
 - Rules: `test/engine-parity/rust-arm.ts` header; what the engine serves and refuses: `docs/ENGINES.md` ("What a Rust
   brain serves now").
 - CLI parity: `test/rust-cli-parity.serial.test.ts` runs each read command through the real CLI on a PGLite brain and on

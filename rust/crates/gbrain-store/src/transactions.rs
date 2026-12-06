@@ -87,6 +87,7 @@ use crate::error::{
     STORE_CORRUPT, StoreError, WRITE_CONFLICT,
 };
 use crate::kv::{CounterCheck, CounterGuard, Kv, KvRead, KvWrite};
+use crate::scope::Scope;
 use crate::write_origin::WriteOrigin;
 use crate::{Store, keys, sources};
 
@@ -160,6 +161,12 @@ pub struct TxnOptions {
     /// younger one holds, a younger one that already holds a key is refused instead (wait-die). `None`
     /// takes a fresh age.
     pub age: Option<u64>,
+    /// A principal's scope (multi-user server): the transaction re-reads, inside itself, everything the scope was
+    /// admitted on (its token record and grant revision, its member, the brain owner; [`Scope::revalidate`]). The
+    /// begin refuses `permission_denied` and opens nothing when any of it changed since the gate, and, in optimistic
+    /// mode, those reads are in the transaction's read set: a change committed before this transaction commits
+    /// refuses its commit with `write_conflict`, and the rerun's begin then refuses `permission_denied`.
+    pub scope: Option<Scope>,
 }
 
 /// A key [`Store::single_flight`] holds: the exact source and slug, as `lockPageKeys` takes them.
@@ -1762,7 +1769,13 @@ impl Store {
             fencer: self.fencer(),
             statement_thread: AtomicU64::new(0),
         });
-        Ok(self.bound_to(tx))
+        let bound = self.bound_to(tx);
+        if let Some(scope) = &options.scope {
+            // Read through the transaction, so an optimistic one keeps the reads for its commit. A refusal drops the
+            // bound store, which rolls the transaction back (nothing was written).
+            scope.revalidate(&bound)?;
+        }
+        Ok(bound)
     }
 
     /// The single-flight age of the bound transaction: pass it as [`TxnOptions::age`] when the same
@@ -2337,6 +2350,9 @@ mod review_tests;
 
 #[cfg(test)]
 mod harness_review_tests;
+
+#[cfg(test)]
+mod scope_tests;
 
 #[cfg(test)]
 mod tests {

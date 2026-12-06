@@ -5,6 +5,9 @@
  * (or the file GBRAIN_TEST_RUST_ENGINE_ADDON names). With the flag set and no addon the run fails: an arm that was asked for never skips.
  * Without the flag nothing here runs and the parity files compare PGLite (and Postgres) exactly as before.
  *
+ * Future dates: the bun clock preload moves only the JavaScript clock; the Rust store and a served child read the real
+ * clock. Run a future-date pass under libfaketime (`faketime -f '@2026-12-10 12:00:00' bun test ...`) so they share it.
+ *
  * What the Rust arm owes each case:
  *  - A case that only calls members the store serves must return what PGLite returns, unless its row in
  *    `test/rust-expected-divergence/` names how it differs: Rust must still return a value, both answers must be equal

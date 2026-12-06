@@ -1057,6 +1057,7 @@ jobs:
           lane served-http-owner-gate "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store served-http-owner-gate -- $t test/rust-served-http-owner-gate.serial.test.ts"
           lane mcp-http-transport "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store mcp-http-transport -- $t test/rust-mcp-http-transport.serial.test.ts"
           lane principal-session "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store principal-session -- $t test/rust-principal-session.serial.test.ts"
+          lane principal-session-writes "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store principal-session-writes -- $t test/rust-principal-session-commit.serial.test.ts test/rust-session-background-consumer.serial.test.ts test/rust-principal-session-two-images.serial.test.ts"
           lane raw-read-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-raw-read-refusal.serial.test.ts"
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'

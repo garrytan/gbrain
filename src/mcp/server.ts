@@ -55,7 +55,7 @@ export const BOOT_WITHOUT_INITIALIZE_MS = 1000;
 
 /** Skill resource reads dispatch ops, so they wait for the deferred boot; listing does not. */
 function bootGatedReads(skills: SkillResources, awaitBoot: () => Promise<void>): SkillResources {
-  return { list: () => skills.list(), read: async (uri, requestMeta) => { await awaitBoot(); return skills.read(uri, requestMeta); } };
+  return { list: () => skills.list(), read: async (uri, requestMeta, session) => { await awaitBoot(); return skills.read(uri, requestMeta, session); } };
 }
 
 /**

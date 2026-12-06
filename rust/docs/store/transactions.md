@@ -202,6 +202,12 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   (`write_conflict`) keeps nothing; the engine runs the callback again (at most 8 more times, then `revision_conflict`
   with reason `transaction_contention`). A rerun first queues for the keys earlier runs lost on (`retryKeys`), as a
   retried single write does.
+- A principal session's write transaction re-checks the session inside itself (`TxnOptions::scope`, the binding's
+  `beginTransaction` option `scopeHandle`, set by `principal-session.ts` for every session call). Begin runs
+  `Scope::revalidate` through the transaction, so the reads of the token record, its member and the brain owner are
+  in its read set: a change since the gate refuses the begin `permission_denied` and opens nothing, and a change
+  committed while the callback runs makes its commit `write_conflict`; the rerun's begin then refuses
+  `permission_denied` and nothing was written. A transaction with no scope is unchanged.
 - Layers keep `add_i64`, `add_u64_be`, `add_i64_or_remove` and `raise_counter` as typed operations and `counter_below` admissions as checks of their own;
   they reach the base only when the layer merges into it, so blind counter updates never conflict and a dropped layer
   leaves nothing. An admission is decided on the exact value the base's writes and the layers' leave, and keeps that

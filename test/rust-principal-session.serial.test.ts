@@ -22,7 +22,8 @@ import { engineScopeStore } from '../src/core/engine-scope-store.ts';
 import { noteSchemaVersion, schemaVersionSeen } from '../src/core/migrate-pending.ts';
 import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
-if (!existsSync(rustArmAddonPath()) && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+const HAVE_ADDON = existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
 
 const SWITCHES = ['GBRAIN_RUST_MULTIUSER'] as const;
 const saved: Record<string, string | undefined> = {};
@@ -41,6 +42,7 @@ const code = async (p: Promise<unknown>) => { try { await p; return 'ok'; } catc
 const message = async (p: Promise<unknown>) => { try { await p; return 'ok'; } catch (e) { return (e as Error).message; } };
 
 beforeAll(async () => {
+  if (!HAVE_ADDON) return;
   for (const k of SWITCHES) { saved[k] = process.env[k]; delete process.env[k]; }
   dir = mkdtempSync(join(tmpdir(), 'gbrain-principal-session-'));
   addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: rustArmAddonPath() } });
@@ -67,6 +69,7 @@ async function reopenMultiuser(): Promise<void> {
 }
 
 afterAll(async () => {
+  if (!HAVE_ADDON) return;
   await engine?.disconnect();
   rmSync(dir, { recursive: true, force: true });
   for (const k of SWITCHES) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
@@ -74,7 +77,7 @@ afterAll(async () => {
 
 const store = () => engine.openStore('principal-session-test');
 
-describe('a multi-user session on a Rust store', () => {
+describe.skipIf(!HAVE_ADDON)('a multi-user session on a Rust store', () => {
   test('with multi-user mode off no session opens, even for the owner', async () => {
     expect(store().multiuser).toBe(false);
     expect(await code(openPrincipalSession(store(), 'secret-owner'))).toBe('permission_denied');

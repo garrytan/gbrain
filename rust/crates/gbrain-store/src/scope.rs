@@ -120,7 +120,7 @@ impl Store {
     fn live_owner_member(&self) -> Result<Option<String>> {
         let Some(owner) = self
             .get_config(OWNER_MEMBER_KEY)?
-            .map(|v| v.trim().to_string())
+            .map(|v| crate::access_record::js_trim(&v).to_string())
             .filter(|v| !v.is_empty())
         else {
             return Ok(None);

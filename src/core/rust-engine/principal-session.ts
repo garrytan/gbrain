@@ -24,8 +24,17 @@ import { operationsByName } from '../operations.ts';
 import { ownerMemberOnlyReads } from './owner-ipc/routes.ts';
 import { readView, type RustStore } from './store.ts';
 import { storeMultiuser, withAccessStore } from './access-self-check.ts';
+import { denied } from './session-refusal.ts';
 import { remotePrivacyHatch, withCallerAccess, withoutCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
 
+export { denied };
+
+/**
+ * The member a caller passes to `run` to ask only whether the key is still live, bound and admitted to this session (the
+ * store's check), with no scope of its own: an MCP resource request (served/http-session.ts), whose reads each keep their
+ * own scope check. Not an operation name.
+ */
+export const SESSION_CHECK_MEMBER = 'session_check';
 
 /** One authenticated connection's session. */
 export interface PrincipalSession {
@@ -54,19 +63,36 @@ export interface SessionCallOptions {
   privateFactSources?: readonly string[];
 }
 
-const DENIED = 'This credential cannot open a multi-user session on this brain.';
+/**
+ * The refusal for a call that ran to the end but whose key, member or brain owner changed while it ran (the store's own
+ * check, run again after the call): its result is withheld. A read wrote nothing; a write may already have committed
+ * before the change was seen, and this code cannot undo a commit (the store's transaction read set closes the write side).
+ */
+export function movedDuringCall(readOnly: boolean) {
+  return opError('permission_denied', readOnly
+    ? 'The key or the brain owner changed while this call ran, so its result is withheld. The call only read; nothing was written.'
+    : 'The key or the brain owner changed while this call ran, so its result is withheld. The call may already have written before the change was seen, and this server cannot undo a write that committed.',
+  readOnly ? 'Connect with a live key bound to an enabled member of this brain and repeat the call.'
+    : 'Read the brain to see whether the write landed before you repeat it, then connect with a live key bound to an enabled member of this brain.',
+  { detail: `reason=grant_moved_during_call written=${readOnly ? 'nothing' : 'maybe'}` });
+}
 
 /**
- * The one `permission_denied` every session refusal gives (also the served client's gate, served/http-session.ts): the
- * same words for an unknown, revoked or unbound key, a disabled or missing member and a brain with no owner member.
+ * Whether the store dropped the session when its check failed: only a refusal does (`settle_check` in the addon). A store
+ * fault (`store_io`, `store_corrupt`) leaves the session in the store's capped table, so `release()` must still free it.
  */
-export function denied(detail: string) {
-  return opError('permission_denied', DENIED, 'Connect with a live key bound to an enabled member of this brain, or run the call on the brain host.', { detail });
+function storeDropped(error: unknown): boolean {
+  try { return (error as { code?: unknown } | null)?.code === 'permission_denied'; } catch { return false; }
 }
 
 /** Maps the store's refusal to the one `permission_denied` every session refusal gives. */
 function asDenied(error: unknown, detail: string): never {
   if ((error as { code?: unknown } | null)?.code === 'permission_denied') throw denied(detail);
+  throw error;
+}
+
+function asMoved(error: unknown, readOnly: boolean): never {
+  if ((error as { code?: unknown } | null)?.code === 'permission_denied') throw movedDuringCall(readOnly);
   throw error;
 }
 
@@ -86,8 +112,9 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
   let released = false;
   const admit = async (member: string) => {
     if (released) throw denied('reason=released');
-    try { await brain.checkScope(handle); } catch (error) { released = true; asDenied(error, `reason=revalidate member=${member}`); }
+    try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asDenied(error, `reason=revalidate member=${member}`); }
     // An operation by its own declared scope (never anything the client sent); a store member by whether it only reads.
+    if (member === SESSION_CHECK_MEMBER) return;
     const op = Object.hasOwn(operationsByName, member) ? operationsByName[member] : undefined;
     if (op ? !operationScopesAllowed(grant.scopes, op) : !ownerMemberOnlyReads(member) && !writes) {
       throw denied(`reason=${op ? 'operation_scope' : 'read_only_grant'} member=${member}`);
@@ -111,8 +138,12 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
       // The owner-only form's schema version is the store's own: the one in the record it built (A12).
       const version = (record.remotePolicy as { schemaVersion?: unknown } | undefined)?.schemaVersion;
       const storeSchemaVersion = typeof version === 'number' && Number.isInteger(version) ? version : null;
-      return withoutCallerAccess(() => withCallerAccess(record as Partial<CallerAccess>,
-        () => withAccessStore(store, addon, fn, { server: true, storeSchemaVersion })));
+      const result = await withoutCallerAccess(() => withCallerAccess(record as Partial<CallerAccess>,
+        () => withAccessStore(store, addon, fn, { server: true, storeSchemaVersion, scopeHandle: handle })));
+      // The store's check again once the call ended: a key revoked or rescoped, a member disabled or an owner moved mid-call
+      // means the caller is not told it succeeded (an error the call itself raised passes unchanged above).
+      try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asMoved(error, opts.readOnly); }
+      return result;
     },
     release() {
       if (released) return;

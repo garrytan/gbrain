@@ -54,6 +54,8 @@ interface AccessStore {
    * the owner-only form is the store's decision).
    */
   readonly storeSchemaVersion?: number | null;
+  /** Server mode: the store-minted handle of the principal session this call runs in (principal-session.ts). */
+  readonly scopeHandle?: string;
 }
 const accessStore = new AsyncLocalStorage<AccessStore>();
 
@@ -70,7 +72,7 @@ export function storeMultiuser(store: object): boolean {
  * Runs `fn`, a served member on `store`, with the store's answer in context when the store is in multi-user mode;
  * otherwise just runs it. `addon` holds the pure `deriveAccessPolicy` export the self-check compares with.
  */
-export function withAccessStore<T>(store: object, addon: object, fn: () => T, opts: { server?: boolean; storeSchemaVersion?: number | null } = {}): T {
+export function withAccessStore<T>(store: object, addon: object, fn: () => T, opts: { server?: boolean; storeSchemaVersion?: number | null; scopeHandle?: string } = {}): T {
   if (!storeMultiuser(store)) return fn();
   const outer = accessStore.getStore();
   const own = (addon as { deriveAccessPolicy?: unknown }).deriveAccessPolicy;
@@ -79,8 +81,28 @@ export function withAccessStore<T>(store: object, addon: object, fn: () => T, op
   // Server mode, once set by a principal session (principal-session.ts), holds for every member call inside it.
   const server = opts.server === true || outer?.server === true;
   const pinned = opts.server === true ? opts.storeSchemaVersion : outer?.server === true ? outer.storeSchemaVersion : undefined;
+  const scopeHandle = opts.scopeHandle ?? outer?.scopeHandle;
   return accessStore.run({ multiuser: true, ...(derive ? { derive } : {}), ...(server ? { server } : {}),
-    ...(server ? { storeSchemaVersion: pinned ?? null } : {}) }, fn);
+    ...(server ? { storeSchemaVersion: pinned ?? null } : {}), ...(server && scopeHandle !== undefined ? { scopeHandle } : {}) }, fn);
+}
+
+/**
+ * The principal session a call runs in, for a write transaction that re-checks it inside itself: the store-minted handle
+ * while a session call runs (principal-session.ts `run`), else undefined (embedded callers and every other mode).
+ */
+export function accessScopeHandle(): string | undefined {
+  return accessStore.getStore()?.scopeHandle;
+}
+
+/**
+ * Runs `fn` outside the principal session the current call runs in, keeping the rest of its access context: background
+ * work a call starts (a persistence consumer's tick) belongs to no caller, and the session ends when the call replies.
+ */
+export function withoutSessionScope<T>(fn: () => T): T {
+  const store = accessStore.getStore();
+  if (store?.scopeHandle === undefined) return fn();
+  const { scopeHandle: _ended, ...rest } = store;
+  return accessStore.run(rest, fn);
 }
 
 /** Server mode: a principal session's call, whose every privacy policy is the store's derivation alone. */

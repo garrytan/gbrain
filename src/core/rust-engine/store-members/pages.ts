@@ -12,7 +12,7 @@ import { validateSlug } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { PAGE_ROWS_CALLER, pageReadOpts, refuseUnmodelledLineage, storeFoldersUnseeded, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
+import { PAGE_ROWS_CALLER, pageReadOpts, inNonOwnerMemberSession, refuseUnmodelledLineage, storeFoldersUnseeded, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
 const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted', 'excludePrivate', 'resolveAlias', 'requireUnambiguous',
   'requireLiveSource', 'preserveExactIdentity'] as const;
@@ -27,6 +27,8 @@ const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted', 'excludePrivate',
 function pageScope(member: string, opts: object | undefined, allowed: readonly string[], ignored: readonly string[] = [],
   policyOpts: PagePolicyOpts = { callerReaders: true }): Record<string, unknown> {
   const scope = takeOptions(member, opts, allowed, ignored);
+  // A non-owner member's session reads under the caller's page policy even when the call leaves `excludePrivate` out or sends false.
+  if (inNonOwnerMemberSession()) scope.excludePrivate = true;
   if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy(member, scope.excludePrivate, policyOpts) ?? null;
   return scope;
 }

@@ -342,6 +342,8 @@ async function classifySubjectPages(ctx: OperationContext, sourceId: string, abo
  */
 export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: string, about?: readonly string[], opts: { pin?: boolean } = {}): Promise<{ checked: number; replaced: string[] }> {
   const wanted = about?.length ? new Set(aboutOf(about)) : null;
+  // A remote caller's preview places each record as its write will: a subject page the caller cannot read classifies nothing.
+  const subjectHidden = ctx.remote !== false ? (slug: string) => remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug) : undefined;
   const replaced: string[] = [];
   let checked = 0;
   for (let after: string | undefined; ;) {
@@ -349,13 +351,17 @@ export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: s
     after = rows.at(-1)?.slug;
     for (const row of rows) {
       if (wanted && !aboutOf(row.frontmatter?.about).some(s => wanted.has(s))) continue;
+      // A remote role change re-places only the records its caller can read, so a record it cannot read is left as
+      // it is and the call answers as if it were not there. A pin (a subject now a child) still narrows every record.
+      if (subjectHidden && !opts.pin && await subjectHidden(row.slug)) continue;
       checked++;
       const snap = await ctx.engine.readPageSnapshot(row.slug, { sourceId });
       if (!snap) continue;
       const fm = { ...(snap.page.frontmatter ?? {}) };
       const before = JSON.stringify([fm.household_audience ?? null, fm.readable_by ?? null]);
       if (opts.pin && fm.household_audience !== 'adults') fm.audience = 'adults';
-      await placeHouseholdFrontmatter(ctx.engine, sourceId, fm, snap.tags, { slug: row.slug, type: snap.page.type, frontmatter: snap.page.frontmatter, deleted_at: snap.page.deleted_at });
+      await placeHouseholdFrontmatter(ctx.engine, sourceId, fm, snap.tags, { slug: row.slug, type: snap.page.type, frontmatter: snap.page.frontmatter, deleted_at: snap.page.deleted_at },
+        undefined, subjectHidden);
       if (JSON.stringify([fm.household_audience ?? null, fm.readable_by ?? null]) === before) continue;
       assertInlineBody(snap.page, 'household_replace');
       await submitPageMutation(ctx, { operation: 'put_page', params: { slug: row.slug, source_id: sourceId, expected_revision: snap.revision,
@@ -463,7 +469,7 @@ const household_add: Operation = {
       fm.gift_for = Number((assessHouseholdRecord(check.record, day, { windowDays: 366 }).next_due ?? day).slice(0, 4));
     }
     const sourceId = pageMutationSource(ctx, p, 'household_add');
-    const stored = [...(await classifySubjects(ctx.engine, sourceId, about)).values()];
+    const stored = [...(await classifySubjects(ctx.engine, sourceId, about, { hidden: slug => remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug) })).values()];
     const subjectClasses: SubjectClass[] = role ? about.map(() => (role === 'child' ? 'child' : 'not_child')) : stored;
     if (role === 'child' && stored.includes('not_child')) fm.audience = 'adults';
     const decision = placeRecord({ kind, school: p.school === true, subjects: subjectClasses, requested: fm.audience, team });
@@ -475,7 +481,8 @@ const household_add: Operation = {
     const prior = requestId ? await getWriteRequest(ctx.engine, await requestPrincipalForContext(ctx), requestId) : null;
     const replay = !!prior && prior.operation === 'put_page' && prior.slug === slug && prior.source_id === sourceId;
     if (prior && !replay) throw opError('idempotency_conflict', 'The request_id already belongs to a different write, so nothing was written.', 'Use a new request_id for a new household_add.');
-    if (existing && !replay && await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) throw pageNotVisibleError();
+    // A page the caller cannot read may read as no row here (a Rust brain's member read hides it), so the check does not wait for a row.
+    if (!replay && await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) throw pageNotVisibleError();
     if (existing && !existing.page.deleted_at && !replay) {
       throw opError('household_exists', `A page already exists at ${slug}, so nothing was written.`,
         'Record an event on the existing record with household_mark, or pass slug to name this one differently.',
@@ -490,7 +497,7 @@ const household_add: Operation = {
     if (placed) assertRemoteReadersValid({ readable_by: placed }, callerIdentities(), currentCallerAccess().audience);
     if (role) for (const subject of about) {
       const snap = await ctx.engine.readPageSnapshot(subject, { sourceId, includeDeleted: true });
-      if (snap && await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, subject)) throw opError('page_not_found', `Page not found: ${subject}`, 'Name a subject page this connection can read.');
+      if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, subject)) throw opError('page_not_found', `Page not found: ${subject}`, 'Name a subject page this connection can read.');
       const live = snap && !snap.page.deleted_at ? snap.page : null;
       if (live && String(live.frontmatter?.household_role ?? '') === role) continue;
       if (placed && !callerIsOwner()) throw nonOwnerRoleRefusal(subject, role);

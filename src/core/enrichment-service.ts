@@ -253,12 +253,13 @@ async function planEntity(
 
   // 3. Check if entity page exists
   // GBRA-431: a remote caller never writes onto, or learns anything from, an entity page it cannot read: the first
-  // such page met while resolving the slug skips this entity as not found, under the slug its name maps to.
-  const hidden = async (at: string, page: unknown) => page !== null && ctx !== undefined && await remoteTargetHidden(engine, ctx.remote, sourceId, at);
+  // such page met while resolving the slug skips this entity as not found, under the slug its name maps to. A Rust
+  // brain's member read answers no page for a page it hides, so the probe runs whether or not the read found a row.
+  const hidden = async (at: string) => ctx !== undefined && await remoteTargetHidden(engine, ctx.remote, sourceId, at);
   const notFound = (): EnrichmentResult => ({ slug: candidateSlug, action: 'skipped', skipped_reason: 'page_not_found', tier, backlinkCreated: false,
     timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated });
   let existingPage = await engine.getPage(slug, scope);
-  if (await hidden(slug, existingPage)) return notFound();
+  if (await hidden(slug)) return notFound();
   // F8: a page whose title maps to this slug base names this entity; any other page at the slug may name another one.
   const namesEntity = (title: string | undefined) => entitySlugBase(title ?? '') === base;
   if (!existingPage || !namesEntity(existingPage.title)) {
@@ -268,7 +269,7 @@ async function planEntity(
     if (legacy !== candidateSlug && !/^(people|companies)\/$/.test(legacy)) {
       const legacySlug = await engine.resolveSlugWithAlias(legacy, sourceId);
       const legacyPage = await engine.getPage(legacySlug, { sourceId });
-      if (await hidden(legacySlug, legacyPage)) return notFound();
+      if (await hidden(legacySlug)) return notFound();
       // The legacy slug is lossy (José -> people/jos), so only reuse a page that names this entity.
       const same = (t: string) => t.normalize('NFC').trim().toLowerCase();
       if (legacyPage && same(legacyPage.title ?? '') === same(request.entityName)) { slug = legacySlug; existingPage = legacyPage; legacyFound = true; }
@@ -278,7 +279,7 @@ async function planEntity(
     if (!legacyFound && !existingPage && untagged !== candidateSlug) {
       const untaggedSlug = await engine.resolveSlugWithAlias(untagged, sourceId);
       const untaggedPage = await engine.getPage(untaggedSlug, scope);
-      if (await hidden(untaggedSlug, untaggedPage)) return notFound();
+      if (await hidden(untaggedSlug)) return notFound();
       if (untaggedPage && namesEntity(untaggedPage.title)) { slug = untaggedSlug; existingPage = untaggedPage; legacyFound = true; }
     }
     // An escaped slug (Aux -> companies/aux-company) can be another entity's natural slug, and a natural slug can be
@@ -291,7 +292,7 @@ async function planEntity(
       const tagged = `${prefix}/${entitySegment(base, request.entityType, true)}`;
       const taggedSlug = tagged === candidateSlug ? null : await engine.resolveSlugWithAlias(tagged, sourceId);
       const taggedPage = taggedSlug === null ? null : await engine.getPage(taggedSlug, scope);
-      if (taggedSlug !== null && await hidden(taggedSlug, taggedPage)) return notFound();
+      if (taggedSlug !== null && await hidden(taggedSlug)) return notFound();
       if (taggedSlug === null || (taggedPage && !namesEntity(taggedPage.title))) {
         return { slug, action: 'skipped', skipped_reason: 'entity_slug_taken', tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated };
