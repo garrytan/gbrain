@@ -171,6 +171,28 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     expect({ outcome, page: await engine.getPage(slug, { includeDeleted: true } as never) }).toEqual({ outcome: { code: 'PAGE_JUNK_PATTERN' }, page: null });
   }, 120_000);
 
+  test('a member cannot read a private page\'s text or title through the timeline entry or backlink a call left on it', async () => {
+    // The end state of a call whose entity page turned private between its read check and its timeline and link writes:
+    // the owner's private page carries the member's timeline entry and a link to the member's page.
+    const slug = 'people/pia-example';
+    const title = 'Pia Example board file';
+    const text = 'pia-board-marker owner only text';
+    await put(engine, slug, { visibility: 'private' }, { title, text });
+    await engine.addTimelineEntry(slug, { date: '2026-12-06', source: OPEN, summary: 'Lunch with Pia Example', detail: 'Lunch with Pia Example went well.' });
+    await engine.addLink(slug, OPEN, `Entity mention from ${OPEN}`);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const reads = await Promise.all([
+        rawCall(live.base, 'get_backlinks', { slug: OPEN }), rawCall(live.base, 'get_links', { slug: OPEN }),
+        rawCall(live.base, 'get_timeline', { slug }), rawCall(live.base, 'get_links', { slug }),
+        rawCall(live.base, 'get_page', { slug }), rawCall(live.base, 'search', { query: 'pia-board-marker' }),
+      ]);
+      const seen = reads.map(r => r.text).join('\n');
+      expect({ title: seen.includes('board file'), text: seen.includes('pia-board-marker owner only'), backlink: JSON.stringify(reads[0].body).includes(slug) })
+        .toEqual({ title: false, text: false, backlink: false });
+    } finally { await live.close(); }
+  }, 120_000);
+
   test('a key fenced to other slugs is refused for a new stub even when a page it reads appears there meanwhile, and that page is unchanged', async () => {
     const slug = 'people/kip-example';
     const text = 'Kip Example notes everyone reads';
@@ -266,6 +288,50 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       expect({ archived, ok: reply.ok, code: reply.code, page: await stored(engine, slug) })
         .toEqual({ archived: true, ok: false, code: 'source_changed', page: null });
     } finally { spy.mockRestore(); hiddenSpy.mockRestore(); await live.close(); }
+  }, 120_000);
+
+  /** Runs `change` once, when the stub's import reads its slug (after the call's own grant and source checks passed). */
+  function duringImport(slug: string, change: () => Promise<unknown>) {
+    const original = engine.getPage;
+    const state = { changed: false };
+    const spy = spyOn(engine, 'getPage').mockImplementation(async function (this: unknown, s: string, opts?: any) {
+      if (!state.changed && this === engine && s === slug && opts?.includeDeleted === true && new Error().stack?.includes('importFromContent')) {
+        state.changed = true;
+        await change();
+      }
+      return original.call(this, s, opts);
+    });
+    return { state, restore: () => spy.mockRestore() };
+  }
+  const clientCtx = (id: string) => ({ engine, config: { engine: 'pglite', embedding_disabled: true }, sourceId: 'default', remote: true, dryRun: false,
+    logger: { info() {}, warn() {}, error() {} },
+    auth: { token: 'synthetic', clientId: id, principal: { kind: 'oauth_client', id }, scopes: ['read', 'write'], sourceId: 'default' } }) as unknown as OperationContext;
+  async function extractOutcome(ctx: OperationContext, text: string) {
+    try {
+      const out = await operations.find(o => o.name === 'extract_entities')!.handler(ctx, { text, source_slug: OPEN }) as { entities?: Array<{ action: string }> };
+      return { actions: (out.entities ?? []).map(e => e.action) };
+    } catch (e) { return { code: (e as { code?: string }).code }; }
+  }
+
+  test('a client whose grant is revoked while its stub is imported is refused with permission_denied and writes nothing', async () => {
+    const slug = 'people/bea-example';
+    await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id) VALUES('revoked-example','Synthetic revoked client','read write','default')`);
+    const race = duringImport(slug, () => engine.executeRaw(`UPDATE oauth_clients SET deleted_at=now() WHERE client_id='revoked-example'`));
+    let outcome: unknown;
+    try { outcome = await extractOutcome(clientCtx('revoked-example'), 'Lunch with Bea Example went well.'); } finally { race.restore(); }
+    expect({ changed: race.state.changed, outcome, page: await stored(engine, slug) })
+      .toEqual({ changed: true, outcome: { code: 'permission_denied' }, page: null });
+  }, 120_000);
+
+  test('a client\'s stub on a source archived while it is imported is refused with source_changed and writes nothing', async () => {
+    const slug = 'people/cal-example';
+    await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id) VALUES('archive-race-example','Synthetic client','read write','default')`);
+    const race = duringImport(slug, () => engine.executeRaw(`UPDATE sources SET archived=true WHERE id='default'`));
+    let outcome: unknown;
+    try { outcome = await extractOutcome(clientCtx('archive-race-example'), 'Lunch with Cal Example went well.'); }
+    finally { race.restore(); await engine.executeRaw(`UPDATE sources SET archived=false WHERE id='default'`); }
+    expect({ changed: race.state.changed, outcome, page: await stored(engine, slug) })
+      .toEqual({ changed: true, outcome: { code: 'source_changed' }, page: null });
   }, 120_000);
 
   // Runs last: it leaves the member labelled-only.
