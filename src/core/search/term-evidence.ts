@@ -132,7 +132,7 @@ const EMBEDDED_PHONE_RE = /(?<![\p{L}\p{N}])\+?\(?\d[\d\s().-]{5,20}\d(?![\p{L}\
 const OUTER_PUNCT_START_RE = /^["'`([{<「」『』（）【】《》“”‘’,;:!?。，、？！；：…]+/u;
 const OUTER_PUNCT_END_RE = /["'`)\]}>「」『』（）【】《》“”‘’,;:!?。，、？！；：….]+$/u;
 const REDACTED_MARKER_RE = /<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/g;
-const URL_SPAN_RE = /(?:[a-z][a-z0-9+.-]{1,15}:\/\/|(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}|localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])(?::\d{1,5})?(?=[/?#]))[^\s"'<>]+/gi;
+const HOST_WITH_OPTIONAL_PORT_RE = /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\]|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})(?::\d{1,5})?$/i;
 const DOUBLED_FINAL_CONSONANT_RE = /([bcdfghjklmnpqrstvwxyz])\1$/;
 const FLOSS_DOUBLED_RE = /(?:ff|ll|ss|zz)$/;
 const SINGLE_SYLLABLE_CVC_RE = /^[^aeiouy]*[aeiou][bcdfghjklmnpqrstvz]$/;
@@ -147,6 +147,37 @@ function stripSnippetMarkerSuffix(text: string): string {
   const cutBody = tail.endsWith('\n\n[…]') ? tail.slice(0, -5) : tail.endsWith('[…]') ? tail.slice(0, -3) : '';
   if (cutBody && !cutBody.includes('\n') && /^… \[truncated \d+ chars — /.test(cutBody)) return text.slice(0, idx);
   return text;
+}
+
+/** O(1)-bounded check for a whitespace token carrying a URL (scheme:// or scheme-less host[:port][/|?|#]) so unparsed/ambiguous URL tokens are discarded whole. */
+function isUrlLikeToken(tok: string): boolean {
+  if (tok.includes('://')) return true;
+  const sep = tok.search(/[/?#]/);
+  if (sep <= 0 || sep > 260) return false;
+  const host = tok.slice(0, sep).replace(/^.*[([<@]/, '');
+  return host.length > 0 && host.length <= 260 && HOST_WITH_OPTIONAL_PORT_RE.test(host);
+}
+
+/** Canonical URL key: folds scheme and host to lowercase while preserving path, query, and fragment case. */
+function urlCaseSensitiveKey(rawUrl: string): string {
+  const noScheme = rawUrl.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '');
+  const sep = noScheme.search(/[/?#]/);
+  return sep < 0 ? noScheme.toLowerCase() : noScheme.slice(0, sep).toLowerCase() + noScheme.slice(sep);
+}
+
+/** Fit a disambiguated label + suffix within both MAX_TERM_EVIDENCE_TERM_CHARS and an exact UTF-8 byte ceiling. */
+function fitLabelToBytes(base: string, suffix: string, maxBytes: number): string {
+  const suffixBytes = utf8ByteLength(suffix);
+  if (suffixBytes >= maxBytes) return suffix;
+  const targetBaseBytes = maxBytes - suffixBytes;
+  const chars = Array.from(base);
+  let hi = Math.min(chars.length, Math.max(1, MAX_TERM_EVIDENCE_TERM_CHARS - Array.from(suffix).length));
+  let trimmed = chars.slice(0, hi).join('');
+  while (hi > 1 && utf8ByteLength(trimmed) > targetBaseBytes) {
+    hi--;
+    trimmed = chars.slice(0, hi).join('');
+  }
+  return trimmed + suffix;
 }
 
 /** Display label for a URL identifier: keeps scheme/host while stripping paths, queries, fragments, and credentials so sign-in or reset links cannot be reproduced. */
@@ -349,16 +380,17 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
   const wholeId = parseIdentifier(trimmed);
   if (wholeId) {
     const display = wholeId.kind === 'url' ? safeUrlDisplayLabel(wholeId.raw) : wholeId.raw;
+    const idKey = wholeId.kind === 'url' ? urlCaseSensitiveKey(wholeId.raw) : wholeId.needle;
     return [{
       term: truncateDisplayTerm(display),
-      key: 'id:' + wholeId.kind + ':' + wholeId.needle,
-      normalized: wholeId.needle,
-      matchKeys: [wholeId.needle],
+      key: 'id:' + wholeId.kind + ':' + idKey,
+      normalized: idKey,
+      matchKeys: [idKey],
       isCjk: false,
       identifier: wholeId,
     }];
   }
-  if (!/\s/.test(trimmed) && trimmed.replace(URL_SPAN_RE, '').trim() === '') return [];
+  if (!/\s/.test(trimmed) && isUrlLikeToken(trimmed)) return [];
 
   const out: QueryContentTerm[] = [];
   const rawTerms: string[] = [];
@@ -376,60 +408,77 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
     out.push(displayTerm === item.term ? item : { ...item, term: displayTerm });
     return out.length < MAX_TERM_EVIDENCE_TERMS && usedBytes < MAX_TERM_EVIDENCE_BYTES;
   };
-  const pushIdentifier = (id: Identifier): boolean => push({
-    term: id.kind === 'url' ? safeUrlDisplayLabel(id.raw) : id.raw,
-    key: 'id:' + id.kind + ':' + id.needle,
-    normalized: id.needle,
-    matchKeys: [id.needle],
-    isCjk: false,
-    identifier: id,
-  });
+  const pushIdentifier = (id: Identifier): boolean => {
+    const idKey = id.kind === 'url' ? urlCaseSensitiveKey(id.raw) : id.needle;
+    return push({
+      term: id.kind === 'url' ? safeUrlDisplayLabel(id.raw) : id.raw,
+      key: 'id:' + id.kind + ':' + idKey,
+      normalized: idKey,
+      matchKeys: [idKey],
+      isCjk: false,
+      identifier: id,
+    });
+  };
   const pushWordsFromText = (text: string): boolean => {
     for (const rawToken of text.split(/\s+/)) {
       if (!rawToken) continue;
       const stripped = rawToken.replace(OUTER_PUNCT_START_RE, '').replace(OUTER_PUNCT_END_RE, '');
       if (!stripped) continue;
 
-      const id = parseIdentifier(stripped);
-      if (id) {
-        if (!pushIdentifier(id)) return false;
+      const wholeTokId = parseIdentifier(stripped);
+      if (wholeTokId) {
+        if (!pushIdentifier(wholeTokId)) return false;
         continue;
       }
-      // Omit any URL-shaped span rejected by parseIdentifier (e.g. >200 chars, explicit port, or markdown-wrapped) so opaque link paths/tokens never fall through to word tokenization.
-      const withoutUrls = (stripped.includes('/') || stripped.includes('?') || stripped.includes('#')) ? stripped.replace(URL_SPAN_RE, ' ').trim() : stripped;
-      if (!withoutUrls) continue;
+      // Discard any entire URL-bearing token rejected by parseIdentifier so ambiguous boundaries (apostrophes, ports, long paths) never leak into word extraction.
+      if (isUrlLikeToken(stripped)) continue;
 
-      const apostropheNormalized = withoutUrls.replace(/’/g, "'").toLowerCase();
-      if (ENGLISH_CONTRACTIONS.has(apostropheNormalized)) continue;
-      const withoutPossessive = withoutUrls.replace(/['’]s$/i, '');
-
-      for (const match of withoutPossessive.matchAll(SCRIPT_SEGMENTS_RE)) {
-        const seg = match[0];
-        if (!seg) continue;
-        if (CJK_ANY_RE.test(seg)) {
-          for (const cjkTerm of extractCjkTerms(seg)) {
-            const norm = cjkTerm.normalize('NFKC').toLowerCase();
-            if (!push({ term: cjkTerm, key: 'cjk:' + norm, normalized: norm, matchKeys: [norm], isCjk: true })) return false;
+      const parts = /[,;]/.test(stripped) ? stripped.split(/[,;]+/) : [stripped];
+      for (const partRaw of parts) {
+        const sub = partRaw.replace(OUTER_PUNCT_START_RE, '').replace(OUTER_PUNCT_END_RE, '');
+        if (!sub) continue;
+        if (parts.length > 1) {
+          const subId = parseIdentifier(sub);
+          if (subId) {
+            if (!pushIdentifier(subId)) return false;
+            continue;
           }
-        } else {
-          const folded = foldNonCjkWord(seg);
-          if (!folded || ENGLISH_STOPWORDS.has(folded)) continue;
-          if (!push({ term: folded, key: 'w:' + folded, normalized: folded, matchKeys: inflectionKeys(folded), isCjk: false })) return false;
+          if (isUrlLikeToken(sub)) continue;
+        }
+
+        const apostropheNormalized = sub.replace(/’/g, "'").toLowerCase();
+        if (ENGLISH_CONTRACTIONS.has(apostropheNormalized)) continue;
+        const withoutPossessive = sub.replace(/['’]s$/i, '');
+
+        for (const match of withoutPossessive.matchAll(SCRIPT_SEGMENTS_RE)) {
+          const seg = match[0];
+          if (!seg) continue;
+          if (CJK_ANY_RE.test(seg)) {
+            for (const cjkTerm of extractCjkTerms(seg)) {
+              const norm = cjkTerm.normalize('NFKC').toLowerCase();
+              if (!push({ term: cjkTerm, key: 'cjk:' + norm, normalized: norm, matchKeys: [norm], isCjk: true })) return false;
+            }
+          } else {
+            const folded = foldNonCjkWord(seg);
+            if (!folded || ENGLISH_STOPWORDS.has(folded)) continue;
+            if (!push({ term: folded, key: 'w:' + folded, normalized: folded, matchKeys: inflectionKeys(folded), isCjk: false })) return false;
+          }
         }
       }
     }
     return true;
   };
 
-  // Protect whole non-phone identifiers and URL-shaped spans (including >200-char or explicit-port URLs) from the phone pre-pass.
+  // Single linear pass over whitespace tokens to protect URL-bearing tokens and non-phone identifiers from the phone pre-pass.
   const protectedSpans: Array<[number, number]> = [];
-  for (const um of trimmed.matchAll(URL_SPAN_RE)) {
-    const s = um.index ?? 0;
-    protectedSpans.push([s, s + um[0].length]);
-  }
   for (const tm of trimmed.matchAll(/\S+/g)) {
     const tok = tm[0].replace(OUTER_PUNCT_START_RE, '').replace(OUTER_PUNCT_END_RE, '');
     if (!tok) continue;
+    if (isUrlLikeToken(tok)) {
+      const s = tm.index ?? 0;
+      protectedSpans.push([s, s + tm[0].length]);
+      continue;
+    }
     const tokId = parseIdentifier(tok);
     if (tokId && tokId.kind !== 'phone') {
       const s = tm.index ?? 0;
@@ -473,16 +522,18 @@ function disambiguateDisplayLabels(terms: QueryContentTerm[], rawTerms: Readonly
     if (indices.some(idx => result[idx]!.identifier?.kind === 'url')) {
       for (let rank = 0; rank < indices.length; rank++) {
         const idx = indices[rank]!;
-        const prevBytes = utf8ByteLength(result[idx]!.term);
+        const curLabel = result[idx]!.term;
+        const prevBytes = utf8ByteLength(curLabel);
+        const availBytes = MAX_TERM_EVIDENCE_BYTES - (totalBytes - prevBytes);
         const suffix = `#${rank + 1}`;
-        const baseArr = Array.from(result[idx]!.term);
-        const candidate = baseArr.slice(0, MAX_TERM_EVIDENCE_TERM_CHARS - suffix.length).join('') + suffix;
-        const nextBytes = utf8ByteLength(candidate);
-        if (totalBytes - prevBytes + nextBytes <= MAX_TERM_EVIDENCE_BYTES) {
-          totalBytes = totalBytes - prevBytes + nextBytes;
-          result[idx]!.term = candidate;
-          usedLabels.add(candidate);
+        let candidate = fitLabelToBytes(curLabel, suffix, availBytes);
+        if (utf8ByteLength(curLabel + suffix) > availBytes && curLabel.endsWith('/…')) {
+          candidate = fitLabelToBytes(curLabel.slice(0, -2), `…${suffix}`, availBytes);
         }
+        const nextBytes = utf8ByteLength(candidate);
+        totalBytes = totalBytes - prevBytes + nextBytes;
+        result[idx]!.term = candidate;
+        usedLabels.add(candidate);
       }
       continue;
     }
@@ -560,8 +611,36 @@ function indexRowText(row: TermEvidenceRow): RowTextIndex {
   return { fields, nfkcLowerFields, wordKeys };
 }
 
+/** Match a URL identifier with case-insensitive scheme/host and case-sensitive path/query/fragment. */
+function fieldContainsUrl(field: string, id: Identifier): boolean {
+  if (!textContainsIdentifier(field, id)) return false;
+  const expected = urlCaseSensitiveKey(id.raw);
+  const sep = expected.search(/[/?#]/);
+  if (sep < 0) return true;
+  const hostNeedle = expected.slice(0, sep);
+  const exactSuffix = expected.slice(sep);
+  let pos = field.indexOf(exactSuffix);
+  while (pos >= 0) {
+    const hostStart = pos - hostNeedle.length;
+    if (hostStart >= 0 && field.slice(hostStart, pos).toLowerCase() === hostNeedle) {
+      const prev = hostStart > 0 ? field[hostStart - 1]! : '';
+      const hostLeftOk = !prev || (prev === '.' ? hostStart >= 4 && field.slice(hostStart - 4, hostStart).toLowerCase() === 'www.' && (hostStart === 4 || !/[a-z0-9.-]/i.test(field[hostStart - 5]!)) : !/[a-z0-9.-]/i.test(prev));
+      const endPos = pos + exactSuffix.length;
+      const nextCh = endPos < field.length ? field[endPos]! : '';
+      const rightOk = !nextCh || (nextCh === '/' && (endPos + 1 >= field.length || !/[a-z0-9_?#-]/i.test(field[endPos + 1]!))) || !/[a-z0-9_/?#-]/i.test(nextCh);
+      if (hostLeftOk && rightOk) return true;
+    }
+    pos = field.indexOf(exactSuffix, pos + 1);
+  }
+  return false;
+}
+
 function termMatchesRow(term: QueryContentTerm, row: RowTextIndex): boolean {
-  if (term.identifier) return row.fields.some(f => textContainsIdentifier(f, term.identifier!));
+  if (term.identifier) {
+    return term.identifier.kind === 'url'
+      ? row.fields.some(f => fieldContainsUrl(f, term.identifier!))
+      : row.fields.some(f => textContainsIdentifier(f, term.identifier!));
+  }
   if (term.isCjk) return row.nfkcLowerFields.some(f => f.includes(term.normalized));
   for (const k of term.matchKeys) {
     if (row.wordKeys.has(k)) return true;
