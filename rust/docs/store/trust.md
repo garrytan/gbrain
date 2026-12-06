@@ -57,7 +57,13 @@ The `fact_withdrawals` ledger (src/core/facts/withdrawal-schema.ts). One record 
 `fact_hash` is `gbrain_fact_fingerprint(claim)` (`trust::fingerprint::fact_fingerprint`). Rows written before v174
 hold `gbrain_fact_fingerprint_v1(claim)`, and every read matches both. Postgres rows written before v341 can hold
 `gbrain_fact_fingerprint_v2(claim)` (whitespace by the database locale); the SQL reads match that hash too. The store
-never wrote one: it folds the explicit `is_pg_space` list, which `gbrain_fact_fingerprint` folds on every engine. Deleting a source removes its rows (the table's
+never wrote one: it folds the explicit `is_pg_space` list, which `gbrain_fact_fingerprint` folds on every engine.
+A Postgres primary on glibc `en_US.utf8` hashes a claim holding U+0085, U+1680 or one of a few letters its `lower()` maps
+(for example U+24B6) by the locale, and a shadow seed copies those ledger hashes as they are. `trust::fingerprint::withdrawal_fingerprints`
+lists every hash that names a claim: the current and v1 fingerprints and those `en_US.utf8` hashes (of both forms), once each. The
+write-time guard (`withdrawals_of`), `withdrawn_claim` (repair, label repair, open facts), the doctor embedding check and
+`listUnwithdrawnFacts` match a ledger row on any of them. The other reads here and in facts.md (`hasCoveringFactWithdrawal`,
+`isFactWithdrawn`, `readWithdrawalAnchor` and the remember reads) still match the current and v1 hashes only. Deleting a source removes its rows (the table's
 `ON DELETE CASCADE`, through `cascade::remove_source_rows`). A slug rename (`updateSlug`) moves them in its own
 transaction (`move_subject_in`, the same move `moveFactWithdrawalSubject` makes).
 
@@ -150,7 +156,7 @@ Not built (they still run through `executeRaw`, which the Rust engine refuses): 
 the ambiguous-fence check, the export snapshot), the reads that join `facts` (the effect-target
 request, the single-fact prepare, the repair and review lanes) and the meta-hook watermark. The `facts` guard
 `gbrain_preserve_fact_withdrawal` is built (`facts/withdrawal_guard.rs`): every fact write (`write_fact`) saves a row
-that is not expired and matches a withdrawal of its claim as expired at the earliest such withdrawal, with
+that is not expired and matches a withdrawal of its claim (under any of its `withdrawal_fingerprints`) as expired at the earliest such withdrawal, with
 `valid_until` no later than it (`facts::purge::earliest_withdrawal`; a member-page row matches only its page's
 withdrawals, an unbacked name key any subject but an owned memory page). Every update member that sets a watched
 column on a row it can leave active runs it too (facts.md, "Captured-facts and rehome repair").
