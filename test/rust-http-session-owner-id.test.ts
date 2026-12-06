@@ -18,6 +18,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { withHttpPrincipalSession } from '../src/core/rust-engine/served/http-session.ts';
+import { openPrincipalSession } from '../src/core/rust-engine/principal-session.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { RustEngine } from '../src/core/rust-engine.ts';
@@ -228,4 +229,37 @@ describe('the owner-only front re-reads the owner\'s key at admission', () => {
       expect(await run(engine, 'owner-example')).toBe('owner_unavailable');
     });
   }
+});
+
+// The store drops a session only when its check refuses (permission_denied). A store fault (store_io) leaves the session in
+// the store's capped table, so release() must still free it; otherwise each transient fault leaks one slot.
+describe('a store fault in a session check leaves the session for release() to free', () => {
+  function faultyStore(code: string, failOnCheck: number) {
+    const released: string[] = [];
+    let checks = 0;
+    const brain = {
+      mintScope: async () => ({ handle: '7' }),
+      scopeGrant: async () => ({ id: 'tok-1', member_id: 'alice-example', grant_revision: 1, scopes: ['read'] }),
+      checkScope: async () => { if (++checks === failOnCheck) throw Object.assign(new Error('check failed'), { code }); },
+      scopeCallerRecord: async () => ({}),
+      releaseScope: (handle: string) => { released.push(handle); },
+    };
+    return { store: { multiuser: true, brain }, released };
+  }
+
+  test('a fault before the call or after it: the call fails with that fault and release() frees the handle once; a refusal: the store already dropped it', async () => {
+    const out: Record<string, unknown> = {};
+    for (const [code, failOnCheck] of [['store_io', 1], ['store_io', 2], ['permission_denied', 1], ['permission_denied', 2]] as const) {
+      const { store, released } = faultyStore(code, failOnCheck);
+      const session = await openPrincipalSession(store as never, 'bearer-example');
+      const error = await session.run('whoami', { readOnly: true }, async () => 'read').then(() => null, (e: { code?: unknown }) => e);
+      session.release();
+      session.release();
+      out[`${code}@${failOnCheck}`] = { code: error?.code, released };
+    }
+    expect(out).toEqual({
+      'store_io@1': { code: 'store_io', released: ['7'] }, 'store_io@2': { code: 'store_io', released: ['7'] },
+      'permission_denied@1': { code: 'permission_denied', released: [] }, 'permission_denied@2': { code: 'permission_denied', released: [] },
+    });
+  });
 });

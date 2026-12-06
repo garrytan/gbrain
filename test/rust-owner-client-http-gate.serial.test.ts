@@ -178,7 +178,7 @@ describeAddon('the owner-only gate on an HTTP server that is the owner\'s client
           const r = await rpc(port(), 'secret-owner', method, params);
           const body = JSON.parse(r.text.startsWith('event:') ? r.text.split('\ndata: ')[1]!.split('\n')[0]! : r.text) as { error?: { code?: number; message?: string; data?: unknown } };
           expect({ method, status: r.status, result: r.result, error: body.error }).toEqual({ method, status: 200, result: undefined,
-            error: { code: -32603, message: expect.stringMatching(/^(MCP error -32603: )?Internal error: the request could not be checked, so nothing was read\.$/), data: { code: 'store_busy' } } });
+            error: { code: -32603, message: expect.stringMatching(/^(MCP error -32603: )?Internal error: the request could not be checked, so no resource result was returned\.$/), data: { code: 'store_busy' } } });
           expect(r.text).not.toContain('pw-example-canary');
           expect(r.text).not.toContain('brain-example');
         }

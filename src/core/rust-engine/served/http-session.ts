@@ -92,19 +92,20 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
  */
 export async function withHttpResourceSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
   member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null): Promise<T> {
-  let readFailed: { error: unknown } | null = null;
+  let readFailed = false;
+  let readError: unknown;
   try {
     return await withHttpPrincipalSession(engine, bearer, async session => {
       const check = () => session?.run('whoami', { readOnly: true }, async () => undefined);
       await check();
       let result: T;
-      try { result = await fn(session); } catch (error) { readFailed = { error }; throw error; }
+      try { result = await fn(session); } catch (error) { readFailed = true; readError = error; throw error; }
       // The key moved while the read ran: the refusal a tool call's own after-call check gives, for a read.
       try { await check(); } catch (error) { throw resourceRefusal(error) ? (await import('../principal-session.ts')).movedDuringCall(true) : error; }
       return result;
     }, member, grantRevision, credential, true);
   } catch (error) {
-    if ((readFailed as { error: unknown } | null)?.error === error || resourceRefusal(error)) throw error;
+    if ((readFailed && Object.is(readError, error)) || resourceRefusal(error)) throw error;
     throw new ResourceGateFault(error);
   }
 }
@@ -120,16 +121,21 @@ export class ResourceGateFault extends Error {
  * `code`, such as a retryable one) and a fixed message; the fault's message and stack stay on the server.
  */
 export function resourceFault(error: ResourceGateFault): { code: number; message: string; data?: { code: string } } {
-  const code = (error.fault as { code?: unknown } | null)?.code;
-  const named = typeof code === 'string' && /^[a-z][a-z0-9_]*$/.test(code) ? code : null;
-  console.error(`[gbrain] a resource request's gate failed (${named ?? 'no code'}); nothing was read`);
-  return { code: -32603, message: 'Internal error: the request could not be checked, so nothing was read.', ...(named ? { data: { code: named } } : {}) };
+  const code = codeOf(error.fault);
+  const named = typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : null;
+  console.error(`[gbrain] a resource request's gate failed (${named ?? 'no code'}); no resource result was returned`);
+  return { code: -32603, message: 'Internal error: the request could not be checked, so no resource result was returned.', ...(named ? { data: { code: named } } : {}) };
+}
+
+/** An error's `code`, read so that a throwing getter or a proxy reads as no code. */
+function codeOf(error: unknown): unknown {
+  try { return (error as { code?: unknown } | null)?.code; } catch { return undefined; }
 }
 
 /** The JSON-RPC error a resource request answers when the gate refused it (the shape the other refusals of a resource request use), or null for any other error. */
 export function resourceRefusal(error: unknown): { code: number; message: string; data: Record<string, unknown> } | null {
-  const e = error as { code?: unknown; message?: unknown; detail?: unknown } | null;
-  if (e?.code !== 'permission_denied') return null;
+  if (codeOf(error) !== 'permission_denied') return null;
+  const e = error as { code?: unknown; message?: unknown; detail?: unknown };
   return { code: -32600, message: `permission_denied: ${String(e.message)}`, data: { code: 'permission_denied', message: e.message, ...(e.detail ? { detail: e.detail } : {}) } };
 }
 

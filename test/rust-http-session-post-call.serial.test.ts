@@ -165,7 +165,14 @@ describe('a call whose owner changed while it ran, on a front with no store of i
     const got = await withHttpResourceSession(broken as never, 'bearer', async () => { read = true; return { contents: [] }; }, { id: OWNER }, 3, KEY).then(() => null, (e: unknown) => e);
     expect({ read, isFault: got instanceof ResourceGateFault }).toEqual({ read: false, isFault: true });
     const reply = resourceFault(got as InstanceType<typeof ResourceGateFault>);
-    expect(reply).toEqual({ code: -32603, message: 'Internal error: the request could not be checked, so nothing was read.', data: { code: 'store_busy' } });
+    expect(reply).toEqual({ code: -32603, message: 'Internal error: the request could not be checked, so no resource result was returned.', data: { code: 'store_busy' } });
+    // A code that is not a plain identifier, or one behind a throwing getter, is left out; the reply never throws.
+    const odd = [{ code: 'Store IO at /srv/brain-example' }, { get code(): string { throw new Error('getter-example'); } }, undefined];
+    expect(odd.map(f => resourceFault(new ResourceGateFault(f)))).toEqual(odd.map(() => ({ code: -32603, message: 'Internal error: the request could not be checked, so no resource result was returned.' })));
+    // A gate that rejects with no value is still a gate fault; a read that rejects with no value passes unchanged.
+    const silent = { ...front('served'), getConfig: async () => { throw undefined; } };
+    expect(await withHttpResourceSession(silent as never, 'bearer', async () => ({ contents: [] }), { id: OWNER }, 3, KEY).then(() => 'answered', (e: unknown) => e instanceof ResourceGateFault)).toBe(true);
+    expect(await withHttpResourceSession(front('served') as never, 'bearer', async () => { throw undefined; }, { id: OWNER }, 3, KEY).then(() => 'answered', (e: unknown) => e)).toBeUndefined();
     // The read's own error passes unchanged (an unknown resource is still the resource's answer).
     const own = new Error('unknown resource');
     expect(await withHttpResourceSession(front('served') as never, 'bearer', async () => { throw own; }, { id: OWNER }, 3, KEY).then(() => null, (e: unknown) => e)).toBe(own);

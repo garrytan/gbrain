@@ -70,6 +70,14 @@ export function movedDuringCall(readOnly: boolean) {
   { detail: `reason=grant_moved_during_call written=${readOnly ? 'nothing' : 'maybe'}` });
 }
 
+/**
+ * Whether the store dropped the session when its check failed: only a refusal does (`settle_check` in the addon). A store
+ * fault (`store_io`, `store_corrupt`) leaves the session in the store's capped table, so `release()` must still free it.
+ */
+function storeDropped(error: unknown): boolean {
+  try { return (error as { code?: unknown } | null)?.code === 'permission_denied'; } catch { return false; }
+}
+
 /** Maps the store's refusal to the one `permission_denied` every session refusal gives. */
 function asDenied(error: unknown, detail: string): never {
   if ((error as { code?: unknown } | null)?.code === 'permission_denied') throw denied(detail);
@@ -97,7 +105,7 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
   let released = false;
   const admit = async (member: string) => {
     if (released) throw denied('reason=released');
-    try { await brain.checkScope(handle); } catch (error) { released = true; asDenied(error, `reason=revalidate member=${member}`); }
+    try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asDenied(error, `reason=revalidate member=${member}`); }
     // An operation by its own declared scope (never anything the client sent); a store member by whether it only reads.
     const op = Object.hasOwn(operationsByName, member) ? operationsByName[member] : undefined;
     if (op ? !operationScopesAllowed(grant.scopes, op) : !ownerMemberOnlyReads(member) && !writes) {
@@ -126,7 +134,7 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
         () => withAccessStore(store, addon, fn, { server: true, storeSchemaVersion, scopeHandle: handle })));
       // The store's check again once the call ended: a key revoked or rescoped, a member disabled or an owner moved mid-call
       // means the caller is not told it succeeded (an error the call itself raised passes unchanged above).
-      try { await brain.checkScope(handle); } catch (error) { released = true; asMoved(error, opts.readOnly); }
+      try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asMoved(error, opts.readOnly); }
       return result;
     },
     release() {
