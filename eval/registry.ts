@@ -1729,6 +1729,8 @@ export const RUNNER_HELPERS: Readonly<Record<string, RunnerHelper>> = {
   'types.ts': { role: 'shared types' },
   'lanes.ts': { role: 'Regression (>=95%) vs Capability (40-70%) lane registry validator, graduation checker and per-slice regression comparator (R149)' },
   'slice-matrix.ts': { role: 'reusable per-slice capability x cost x latency matrix emitter (JSON and Markdown, with pass@1, pass^3 and regression flags; R149)' },
+  'transcript-context-metrics.ts': { role: 'pure stream-json transcript parser for Residual Context Occupancy (RCO), Explore Sufficiency, and Allocation Efficiency with deterministic JSON/Markdown formatters (R149)' },
+  'eval-hygiene.ts': { role: 'eval hygiene gates: fail-closed gbrain memory-probe pre-warm, no-gbrain control-arm CLI blocking preserving grep+read (R44), and ab-new-vs-baseline vs with-vs-without harness split guard (R149)' },
   'validate-data.ts': { role: 'committed data integrity validator' },
   'world-v1-gold.ts': { role: 'world-v1 link-typing gold and scorer without a gbrain import, shared by type-accuracy and line-grammar-typing', part_of: 'link-type-accuracy' },
 };
