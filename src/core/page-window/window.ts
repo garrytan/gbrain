@@ -253,7 +253,8 @@ export function pageOutline(buf: Buffer, from = 0, limit = DEFAULT_OUTLINE_LIMIT
     while (k < end && k - at < 3 && buf[k] === 0x20) k++;
     const lead = buf[k];
     if (lead === 0x23 || lead === 0x60 || lead === 0x7e) {
-      const text = buf.subarray(at, nl === -1 ? end : nl).toString('utf8');
+      const rawText = buf.subarray(at, nl === -1 ? end : nl).toString('utf8');
+      const text = rawText.endsWith('\r') ? rawText.slice(0, -1) : rawText;
       const step = stepCodeFence(text, codeFence);
       codeFence = step.open;
       if (!step.isFenceLine && codeFence === null) {

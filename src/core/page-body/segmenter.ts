@@ -578,7 +578,8 @@ export class Segmenter {
       const nl = text.indexOf('\n', at);
       const end = nl === -1 ? text.length : nl;
       if (!skip) {
-        const line = text.slice(at, end);
+        const rawLine = text.slice(at, end);
+        const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
         const step = stepCodeFence(line, open);
         open = step.open;
         if (!step.isFenceLine && open === null && outline.length < OUTLINE_MAX_HEADINGS) {

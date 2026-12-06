@@ -262,14 +262,61 @@ async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<
  * that `splitBody` would peel off on reimport unless guarded by a trailing empty `<!-- timeline -->` sentinel.
  */
 class StreamedTruthSentinelTracker {
-  private static readonly MAX_LINE_BYTES = 64 * 1024;
+  private static readonly PREFIX_BYTES = 512;
   private carry: Buffer[] = [];
   private carryBytes = 0;
   private oversized = false;
+  private sawNonWs = false;
   private inFence = false;
   private sawContent = false;
   private candidate: { datedBullets: number } | null = null;
   private foundBareSection = false;
+
+  private appendPiece(piece: Buffer): void {
+    if (piece.length === 0) return;
+    if (!this.oversized) {
+      const room = StreamedTruthSentinelTracker.PREFIX_BYTES - this.carryBytes;
+      if (piece.length <= room) {
+        this.carry.push(piece);
+        this.carryBytes += piece.length;
+        return;
+      }
+      if (room > 0) {
+        this.carry.push(piece.subarray(0, room));
+        this.carryBytes += room;
+      }
+      this.oversized = true;
+      this.scanNonWs(piece.subarray(room));
+      return;
+    }
+    if (!this.sawNonWs) this.scanNonWs(piece);
+  }
+
+  private scanNonWs(tail: Buffer): void {
+    for (let i = 0; i < tail.length; i++) {
+      const b = tail[i]!;
+      if (b !== 0x20 && b !== 0x09 && b !== 0x0d) { this.sawNonWs = true; return; }
+    }
+  }
+
+  private flushLine(): void {
+    const raw = this.carry.length === 1 ? this.carry[0]! : this.carry.length > 1 ? Buffer.concat(this.carry) : Buffer.alloc(0);
+    let end = raw.length;
+    if (this.oversized && end > 0) {
+      // Avoid splitting a multi-byte UTF-8 sequence at the 512-byte prefix cut.
+      let cut = end;
+      while (cut > 0 && (raw[cut - 1]! & 0xc0) === 0x80) cut--;
+      if (cut > 0 && raw[cut - 1]! >= 0xc0) cut--;
+      end = cut;
+    }
+    const prefix = raw.subarray(0, end).toString('utf8');
+    const line = this.oversized && this.sawNonWs && prefix.trim().length === 0 ? 'x' : prefix;
+    this.carry = [];
+    this.carryBytes = 0;
+    this.oversized = false;
+    this.sawNonWs = false;
+    this.onLine(line);
+  }
 
   push(chunk: Uint8Array): void {
     if (this.foundBareSection || chunk.length === 0) return;
@@ -278,28 +325,11 @@ class StreamedTruthSentinelTracker {
     while (at < buf.length && !this.foundBareSection) {
       const nl = buf.indexOf(0x0a, at);
       if (nl !== -1) {
-        if (this.oversized) {
-          this.onLine('x');
-          this.oversized = false;
-        } else {
-          const piece = buf.subarray(at, nl);
-          const raw = this.carry.length ? Buffer.concat([...this.carry, piece]) : piece;
-          this.carry = [];
-          this.carryBytes = 0;
-          this.onLine(raw.toString('utf8'));
-        }
+        this.appendPiece(buf.subarray(at, nl));
+        this.flushLine();
         at = nl + 1;
       } else {
-        const rest = buf.subarray(at);
-        if (!this.oversized) {
-          this.carry.push(rest);
-          this.carryBytes += rest.length;
-          if (this.carryBytes > StreamedTruthSentinelTracker.MAX_LINE_BYTES) {
-            this.carry = [];
-            this.carryBytes = 0;
-            this.oversized = true;
-          }
-        }
+        this.appendPiece(buf.subarray(at));
         at = buf.length;
       }
     }
@@ -307,8 +337,7 @@ class StreamedTruthSentinelTracker {
 
   finish(): boolean {
     if (!this.foundBareSection) {
-      if (this.oversized) this.onLine('x');
-      else if (this.carryBytes > 0) this.onLine(Buffer.concat(this.carry).toString('utf8'));
+      if (this.carryBytes > 0 || this.oversized) this.flushLine();
       if (this.candidate && this.candidate.datedBullets > 0) this.foundBareSection = true;
     }
     return this.foundBareSection;

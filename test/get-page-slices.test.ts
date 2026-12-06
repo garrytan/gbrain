@@ -376,11 +376,12 @@ for (const kind of testBackends()) {
           expect(unique.duplicate_headings_count).toBeUndefined();
           expect(unique.edit_target).toMatchObject({ revision: unique.revision });
         }
-        // Privacy invariant: remote section read past hidden takes/facts fences withholds edit_target
+        // Privacy & precision invariant: section read withholds edit_target whenever projected != stored
+        // (remote past hidden fences, AND local inline pages where editTarget would otherwise widen to whole truth).
         const privRemote = await get({ slug: 'notes/private-bits', section: 'Closing' }, true);
         expect(privRemote.edit_target).toBeUndefined();
         const privLocal = await get({ slug: 'notes/private-bits', section: 'Closing' }, false);
-        expect(privLocal.edit_target).toMatchObject({ revision: privLocal.revision });
+        expect(privLocal.edit_target).toBeUndefined();
 
         // Segmented page with duplicate headings reports duplicate_headings_count without reading all segments
         await engine.setConfig('pages.segmented_storage', 'on');
@@ -463,6 +464,17 @@ for (const kind of testBackends()) {
         expect(segTl.section.heading_path).toEqual(['Timeline']);
         expect(segTl.section.text).toContain('Segmented timeline event.');
         expect(segTl.edit_target).toBeUndefined();
+
+        // CRLF headings on a segmented page match between live scanner and manifest outline
+        const segCrlf = [
+          '---\r\ntitle: CRLF Seg\r\ntype: note\r\n---',
+          '## Recap\r\n\r\nFirst CRLF recap.\r\n',
+          ...Array.from({ length: 240 }, (_, d) => `## Part ${d}\r\n\r\n` + Array.from({ length: 100 }, (_, i) => `- ${d}.${i} alice-example crlf padding line for segmenting`).join('\r\n') + '\r\n'),
+          '## Recap\r\n\r\nSecond CRLF recap.\r\n',
+        ].join('\r\n');
+        await importSegmented(engine, 'logs/crlf-seg', segCrlf);
+        const crlfRead = await get({ slug: 'logs/crlf-seg', section: 'Recap' }, true);
+        expect(crlfRead.duplicate_headings_count).toBe(2);
       });
     });
   });

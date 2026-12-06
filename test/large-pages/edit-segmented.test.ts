@@ -658,7 +658,7 @@ for (const kind of testBackends()) {
           '',
           '## History',
           '',
-          '- 2024-01-01: Founded acme-example.',
+          '- 2024-01-01: Founded acme-example. ' + 'historical detail '.repeat(4000),
           '- 2025-06-01: Shipped v1.',
           '',
           '## Archive',

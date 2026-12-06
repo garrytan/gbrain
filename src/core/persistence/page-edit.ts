@@ -511,11 +511,15 @@ function resolveSectionReplacement(
         `occurrence=${section.occurrence} match_count=0`);
     }
     if (section.create_if_missing !== true) {
-      const more = totalHeadings > listedHeadings.length ? ` (first ${listedHeadings.length} of ${totalHeadings})` : '';
+      // Redact stored heading text before embedding in error message/detail persisted on failed write receipts.
+      const safeHeadings = listedHeadings.length
+        ? redactRetrievalOutput(listedHeadings.map(text => ({ text })), {}).results.map(r => r.text)
+        : [];
+      const more = totalHeadings > safeHeadings.length ? ` (first ${safeHeadings.length} of ${totalHeadings})` : '';
       throw editError('edit_no_match',
-        `Section ${JSON.stringify(clip(section.heading, HEADING_MAX_CHARS))} was not found on page ${slug}. ${totalHeadings ? `Headings${more}: ${listedHeadings.map(t => JSON.stringify(t)).join(', ')}.` : 'The page has no headings.'}`,
+        `Section ${JSON.stringify(clip(section.heading, HEADING_MAX_CHARS))} was not found on page ${slug}. ${totalHeadings ? `Headings${more}: ${safeHeadings.map(t => JSON.stringify(t)).join(', ')}.` : 'The page has no headings.'}`,
         'Pass section.heading as one of the listed headings (case-insensitive), or set create_if_missing: true to append a new section.',
-        JSON.stringify({ headings: listedHeadings, total_headings: totalHeadings }));
+        JSON.stringify({ headings: safeHeadings, total_headings: totalHeadings }));
     }
     const explicitHash = /^\s*(#{1,6})[ \t]+(.+)$/.exec(section.heading.trim());
     const headingLine = explicitHash ? `${explicitHash[1]} ${explicitHash[2]!.trim()}` : `## ${stripLeadingHeadingHashes(section.heading)}`;
@@ -1057,7 +1061,8 @@ export async function locateSegmentedEdits(engine: BrainEngine, input: { sourceI
   const guarded = protectedSpans(rows);
   const regions = [{ lo: 0, hi: page.truthBytes, rows: rows.filter(r => r.region === 'truth') },
     { lo: page.truthBytes, hi: page.bodyBytes, rows: rows.filter(r => r.region === 'timeline') }];
-  const scanBudget = { scanned: 0, maxScanBytes };
+  const explicitScanLimit = input.limits?.maxScanBytes;
+  const sharedScanBudget = explicitScanLimit !== undefined ? { scanned: 0, maxScanBytes: explicitScanLimit } : null;
   let reps: BodyReplacement[] = [];
   let cumulativeNetGrowth = 0;
   for (const [index, edit] of input.edits.entries()) {
@@ -1066,6 +1071,9 @@ export async function locateSegmentedEdits(engine: BrainEngine, input: { sourceI
     const expected = edit.expect_matches ?? 1;
     const limit = expected + 1;
     const nonOverlapping = edit.expect_matches !== undefined;
+    // Enforce default scan ceiling per expect_matches edit (or across the call when an explicit limit is supplied)
+    // so legacy multi-edit batches without expect_matches on multi-MiB segmented pages never regress.
+    const editScanBudget = sharedScanBudget ?? { scanned: 0, maxScanBytes: edit.expect_matches !== undefined ? maxScanBytes : Number.POSITIVE_INFINITY };
     // A match into protected text is never kept (a remote caller's view hides it: absent); expected + 1 kept matches settle mismatch, so the scan stops there.
     let protectedHit = false;
     const keep = (m: Match) => {
@@ -1078,7 +1086,7 @@ export async function locateSegmentedEdits(engine: BrainEngine, input: { sourceI
       const from = within ? Math.max(region.lo, within.byte_start) : region.lo;
       const to = within ? Math.min(region.hi, within.byte_end) : region.hi;
       if (from >= to || allowed.length >= limit) continue;
-      for (const m of await regionMatches(engine, src, region.rows, reps, from, to, needle, keep, limit - allowed.length, nonOverlapping, scanBudget)) allowed.push(m);
+      for (const m of await regionMatches(engine, src, region.rows, reps, from, to, needle, keep, limit - allowed.length, nonOverlapping, editScanBudget)) allowed.push(m);
     }
     if (allowed.length === 0 && protectedHit) {
       throw editError('edit_protected_span', `Edit ${index}'s old_text touches a protected takes or facts section.`,
@@ -1199,6 +1207,20 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
   const first = scoped[0]!;
   const isTruth = first.start === first.end ? first.start <= regions[0]!.hi : first.start < regions[0]!.hi;
   const region = isTruth ? regions[0]! : (regions[1] ?? regions[0]!);
+  // Cap single oversized replacement (e.g. replacing a multi-MiB section) to DIFF_SCOPE_MAX_BYTES so the 8 KiB diff preview never materializes the whole old section.
+  let previewClipped = false;
+  if (scoped.length === 1 && first.end - first.start > DIFF_SCOPE_MAX_BYTES) {
+    previewClipped = true;
+    const clippedBytes = first.bytes.length > DIFF_SCOPE_MAX_BYTES
+      ? (() => {
+        let cut = DIFF_SCOPE_MAX_BYTES;
+        while (cut > 0 && (first.bytes[cut - 1]! & 0xc0) === 0x80) cut--;
+        if (cut > 0 && first.bytes[cut - 1]! >= 0xc0) cut--;
+        return first.bytes.subarray(0, cut);
+      })()
+      : first.bytes;
+    scoped = [{ start: first.start, end: first.start + DIFF_SCOPE_MAX_BYTES, bytes: clippedBytes }];
+  }
   let from = Math.max(region.lo, scoped[0]!.start - DIFF_CONTEXT_BYTES), to = Math.min(region.hi, scoped[scoped.length - 1]!.end + DIFF_CONTEXT_BYTES);
   // Context never starts at or inside hidden text, nor ends inside it: line rounding would cut a fence's marker off, and a slice of a fence is not sanitized as the fence is.
   for (const run of hiddenRuns(rows)) {
@@ -1234,7 +1256,7 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
   raw = raw.subarray(a, b);
   const view = (bytes: Buffer) => { const text = bytes.toString('utf8'); return input.remote ? sanitizeRemoteBody(text, { ...SEGMENTED_REMOTE_VIEW, omitRows: input.omitRows }) : text; };
   const lineOffset = await viewNewlinesBefore(engine, input, rows, region !== regions[0], storedAt(a));
-  return { ...editDiff(input.slug, view(raw), view(Buffer.concat(after)), lineOffset), ...(scoped.length < reps.length ? { diff_truncated: true as const } : {}),
+  return { ...editDiff(input.slug, view(raw), view(Buffer.concat(after)), lineOffset), ...(scoped.length < reps.length || previewClipped ? { diff_truncated: true as const } : {}),
     ...(input.remote ? {} : { diff_scope: { byte_start: storedAt(a), byte_end: storedAt(b) } }) };
 }
 

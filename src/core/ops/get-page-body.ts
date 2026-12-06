@@ -465,26 +465,32 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
  * range always covers the window. A remote caller gets it only while nothing hidden precedes the window's end: stored
  * offsets would otherwise measure the hidden text.
  */
-async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument, win: WindowSlice, revision: string):
+async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument, win: WindowSlice, revision: string, exactOnly = false):
   Promise<{ revision: string; byte_start: number; byte_end: number } | undefined> {
   const remote = ctx.remote !== false;
   if (doc.segments) {
     const seg = doc.segments;
     const { rows, truthBytes, bodyBytes } = seg.body;
     /** Stored offset of read-view byte `p`: a window start (the unit holding p) or end (the unit holding p - 1). */
-    const map = (p: number, side: 'start' | 'end') => {
-      if (p >= seg.total) return bodyBytes;
+    const map = (p: number, side: 'start' | 'end'): number | undefined => {
+      if (p >= seg.total) {
+        if (exactOnly && seg.timelineByte < 0 && bodyBytes > truthBytes) return undefined;
+        return bodyBytes;
+      }
       const u = seg.units[seg.unitAt(side === 'end' ? Math.max(0, p - 1) : p)];
       if (!u) return 0;
-      if (u.row < 0) return truthBytes;
+      if (u.row < 0) return exactOnly ? undefined : truthBytes;
       const row = rows[u.row]!;
       if (u.bytes === row.byteLen && !row.hasFacts) return row.byteStart + Math.min(row.byteLen, p - u.start);
+      if (exactOnly) return undefined;
       const last = rows[u.last ?? u.row]!;
       return side === 'start' ? row.byteStart : last.byteStart + last.byteLen;
     };
     if (remote && await hiddenBefore(ctx.engine, seg.body, win.byte_end, 'projected')) return undefined;
     const start = map(win.byte_start, 'start');
-    return { revision, byte_start: start, byte_end: Math.max(start, map(win.byte_end, 'end')) };
+    const end = map(win.byte_end, 'end');
+    if (start === undefined || end === undefined) return undefined;
+    return { revision, byte_start: start, byte_end: Math.max(start, end) };
   }
   const { truth, timeline } = await inlineRegions(ctx.engine, page.id);
   const truthBytes = Buffer.byteLength(truth, 'utf8'), bodyBytes = truthBytes + Buffer.byteLength(timeline, 'utf8');
@@ -494,7 +500,7 @@ async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument
     const at = (p: number) => p <= truthBytes ? p : p < truthBytes + Buffer.byteLength(TIMELINE_SEPARATOR) ? truthBytes : p - Buffer.byteLength(TIMELINE_SEPARATOR);
     return { revision, byte_start: at(win.byte_start), byte_end: at(win.byte_end) };
   }
-  if (remote) return undefined;
+  if (remote || exactOnly) return undefined;
   const timelineAt = doc.inline!.timelineByte;
   const inTruth = timelineAt < 0 || win.byte_end <= timelineAt - Buffer.byteLength(TIMELINE_SEPARATOR);
   const inTimeline = timelineAt >= 0 && win.byte_start >= timelineAt;
@@ -631,7 +637,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
     );
     const target = hit.inTimeline ? undefined : await editTarget(ctx, page, doc, {
       text: '', byte_start: hit.byteStart, byte_end: hit.byteEnd, line_start: hit.lineStart, line_end: hit.lineEnd,
-    }, revision);
+    }, revision, true);
     let totalMatches = matchCount;
     if (doc.segments) {
       totalMatches = await countSegmentedSectionMatches(

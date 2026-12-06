@@ -624,6 +624,19 @@ describe('edit_page section edits and expect_matches guard (ossgb-1206 A1)', () 
     expect({ isError: explicit1.isError, text: explicit1.text }).toMatchObject({ isError: false });
     expect((await read('notes/em-overlap')).content).toContain('Value: Xa.');
   });
+
+  test('missing-section refusal redacts credential-like tokens in stored headings before persisting error details', async () => {
+    const fakeTok = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+    await seed('notes/sec-redact', `---\ntitle: Redact Headings\ntype: note\n---\n\n## Token ${fakeTok}\n\nBody.\n`);
+    const rev = (await read('notes/sec-redact')).revision;
+    const miss = await call('edit_page', {
+      slug: 'notes/sec-redact', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'Missing', mode: 'replace', content: 'x' },
+    });
+    expect(miss.isError).toBe(true);
+    expect(miss.text).toContain('edit_no_match');
+    expect(miss.text).not.toContain(fakeTok);
+  });
 });
 
 describe('repo-less keyless PGLite parity for get_page section + edit_page section & expect_matches', () => {
