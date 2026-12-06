@@ -1,5 +1,6 @@
 
 import type { DurablePersistenceSettings } from '../engine-sql/persistence-declaration.ts';
+import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
 import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
@@ -56,6 +57,11 @@ export interface FactsStatementMembers {
   readPurgeReceiptSourcePath(sourceId: string): Promise<string | null>;
   /** How many tombstones the page purge left for the slug. Reads page_purges. */
   countPagePurgeTombstones(sourceId: string, slug: string): Promise<number>;
+  // The journal statements of a page purge's sweep and intent redaction (engine-sql/page-purge-journal.ts; persistence/intent-redaction.ts).
+  /** The source's requests under one of the slugs that are not compacted and still hold an intent, with a sequence past `after`, in sequence order, up to `limit`. Reads persistence_requests. */
+  listRequestsForSlugs(sourceId: string, slugs: readonly string[], limit: number, after: string): Promise<PagePurgeJournalSql.SlugRequestRow[]>;
+  /** Lowers a counter's terminal bytes by `bytes`, never below zero. Writes persistence_counters; run it in the purge transaction. */
+  releaseTerminalBytes(key: string, bytes: number): Promise<void>;
   /** The newest delete_page request of the source with this request id, null for none. Reads persistence_requests. */
   readDeletePageRequest(sourceId: string, requestId: string): Promise<FactsPurgeSql.DeletePageRequestRow | null>;
   /** The request's effects in kind order, each with whether any target is parked. Reads persistence_effects. */
@@ -102,7 +108,7 @@ export interface FactsStatementMembers {
   listRequestsHoldingStagings(sourceId: string, stagingIds: readonly string[]): Promise<FactsPurgePlanSql.PurgeRequestTarget[]>;
   /** The rows a purge verification probe finds, at most `rows + 1`. */
   countPurgeProbe(probe: FactsPurgePlanSql.PurgeProbe, rows: number): Promise<number>;
-  /** The first 20 rows a named purge probe lists (link, timeline and raw data rows still carrying the claim). */
+  /** The first 20 rows a named or effect-payload purge probe lists (link, timeline and raw data rows, or effects, still carrying the claim). */
   listPurgeProbeItems(probe: FactsPurgePlanSql.PurgeProbe & { kind: 'named' }): Promise<string[]>;
   /** Each chunk of the page with its recorded embedding input and whether its vector in `column` is current under `provenanceModel`. */
   readChunkKeepState(pageId: number, provenanceModel: string | null, column: ProjectionRebuildSql.KeepColumn): Promise<ProjectionRebuildSql.ChunkKeepState[]>;
@@ -142,8 +148,16 @@ export interface FactsStatementMembers {
   softDeleteDerivedPages(ids: number[], sourceId: string): Promise<Array<{ id: number; now: boolean }>>;
   /** Marks each derived row of `table` as needing re-derivation; `hiddenNow` names the pages this call just hid (#9653). */
   markNeedsRederive(table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]): Promise<void>;
+  /** Expires an active fact for a supersession or retirement (`validUntil` or now ends it). */
+  expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
+  /** Ends an active fact on `today` and expires it. The day text is session-zone midnight on PGLite, UTC midnight on Postgres (postgres.js) and Rust. */
+  expireFactAtDate(factId: number, today: string): Promise<void>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
   listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<FactsRecallSql.SlotFactRow[]>;
+
+
+  /** True when the source's `config.canonical` is `git` (a git-canonical source); false for anything else, including an unknown id. */
+  getSourceStrictness(sourceId: string): Promise<boolean>;
 
   /**
    * Declares persistence protocol 2 for the current transaction (`gbrain.persistence_protocol`), with the durable-write

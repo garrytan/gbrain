@@ -4,6 +4,8 @@
  * `implemented` members run on the Rust engine. Every other member names the capability it belongs to; until the Rust
  * engine implements it, a call rejects with `engine_capability_missing` naming that capability, before any work, so
  * nothing is written. The `satisfies` clause makes a new BrainEngine member fail to compile until it is classified here.
+ * The rows live in the family files under ./members/ (a new member goes in the file of its family); this file composes
+ * them, so the exhaustiveness check below still covers every member.
  */
 import type { Capability } from '../engine-capabilities.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -11,6 +13,8 @@ import { FOUNDATION_MEMBERS } from './members/foundation.ts';
 import { PAGES_MEMBERS } from './members/pages.ts';
 import { CONTENT_MEMBERS } from './members/content.ts';
 import { FACTS_MEMBERS } from './members/facts.ts';
+import { DOCTOR_MEMBERS } from './members/doctor.ts';
+import { RECORDS_MEMBERS } from './members/records.ts';
 import { CYCLE_MEMBERS } from './members/cycle.ts';
 import { PERSISTENCE_MEMBERS } from './members/persistence.ts';
 import { ACCESS_MEMBERS } from './members/access.ts';
@@ -20,8 +24,6 @@ import { LEDGER_MEMBERS } from './members/ledgers.ts';
 export type MemberClass = 'implemented' | Capability;
 
 export const RUST_ENGINE_MEMBERS = {
-  // implemented
-  kind: 'implemented',
   capabilities: 'implemented',
   connect: 'implemented',
   disconnect: 'implemented',
@@ -29,7 +31,6 @@ export const RUST_ENGINE_MEMBERS = {
   registerBeforeDisconnect: 'implemented',
   // raw_sql
   withReservedConnection: 'raw_sql',
-  executeRaw: 'raw_sql',
   executeRawDirect: 'raw_sql',
   keywordBoundedRead: 'raw_sql',
   runMigration: 'raw_sql',
@@ -42,9 +43,6 @@ export const RUST_ENGINE_MEMBERS = {
   // triggers and no owner-only sources, and every caller reaches it through a migration run or a raw-SQL source write,
   // so it refuses with raw_sql and `schema` stays served.
   ownerOnlyMarkTriggers: 'raw_sql',
-  // transactions
-  readTransactionSettings: 'transactions',
-  applyTransactionSettings: 'transactions',
   transaction: 'transactions',
   transactionDirect: 'transactions',
   lockPageKeys: 'transactions',
@@ -122,12 +120,9 @@ export const RUST_ENGINE_MEMBERS = {
   readSourceIncarnation: 'sources',
   hasCompanyBrainReceipt: 'sources',
   readGuestSourceRow: 'sources',
-  getSourceStrictness: 'sources',
   listAllSources: 'sources',
   updateSourceConfig: 'sources',
   markSourceSynced: 'sources',
-  // config
-  getConfigValues: 'config',
   getConfig: 'config',
   setConfig: 'config',
   unsetConfig: 'config',
@@ -326,8 +321,6 @@ export const RUST_ENGINE_MEMBERS = {
   insertLocalWriterRow: 'persistence_journal',
   ownsSchemaTables: 'persistence_journal',
   readLedgerSource: 'persistence_journal',
-  // access_control
-  isFolderRestricted: 'access_control',
   // minion_queue (the Rust plan ships cycle locks with the minion queue: docs/designs/RUST_ENGINE.md, "Cycle locks")
   acquireCycleLock: 'minion_queue',
   refreshCycleLock: 'minion_queue',
@@ -439,6 +432,8 @@ export const RUST_ENGINE_MEMBERS = {
   ...PAGES_MEMBERS,
   ...CONTENT_MEMBERS,
   ...FACTS_MEMBERS,
+  ...DOCTOR_MEMBERS,
+  ...RECORDS_MEMBERS,
   ...CYCLE_MEMBERS,
   ...PERSISTENCE_MEMBERS,
   ...ACCESS_MEMBERS,

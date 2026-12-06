@@ -3,30 +3,62 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PAGES_MEMBERS = {
+  nextLivePageAfter: 'pages',
   readSegmentedPageHead: 'pages',
   readPageOrigin: 'pages',
+  listRevivalPages: 'pages',
   sealImportedPage: 'pages',
   readPageIndexingState: 'pages',
+  readPageHiddenFromCaller: 'pages',
+  readPageWorldVisible: 'pages',
+  readCallerPageAccess: 'pages',
   readWriteVisibilityProbe: 'pages',
+  recordRenameAlias: 'pages',
   listSlugAliases: 'pages',
   readPageTrustRows: 'pages',
-  readOwnerOnlySourcesPresent: 'pages', // held: no Rust store member yet; served later as 'sources'
-  readOwnerOnlySourceConfig: 'pages', // held: no Rust store member yet; served later as 'sources'
-  lockSourceRow: 'pages', // held: no Rust store member yet; served later as 'sources'
-  listGuestSourceIds: 'pages', // held: no Rust store member yet; served later as 'sources'
-  readSourceState: 'pages', // held: no Rust store member yet; served later as 'sources'
-  attachSourcePath: 'pages', // held: no Rust store member yet; served later as 'sources'
+  readDatabaseClock: 'pages',
+  readOwnerOnlySourcesPresent: 'pages',
+  readOwnerOnlySourceConfig: 'pages',
+  lockSourceRow: 'pages',
+  lockSourceForUpdate: 'sources',
+  readPageSizeRows: 'sources',
+  holdPageEmbedding: 'sources',
+  listLiveSlugSourceIds: 'pages',
+  resolveChainAnchorRows: 'pages',
+  listGuestSourceIds: 'pages',
+  getSourceStrictness: 'sources',
+  readSourceState: 'pages',
+  attachSourcePath: 'pages',
+  hasSharedSkillPack: 'sources',
   // A resumable op's checkpoint (op-checkpoint.ts): the parent and path rows are persistence_journal's.
   readOpCheckpointKeys: 'persistence_journal',
   deleteOpCheckpoint: 'persistence_journal',
+  readOpCheckpointRecords: 'persistence_journal',
+  writeOpCheckpointRecords: 'persistence_journal',
+  // A managed sync run's journal reads and the sync.admission stamp and probes (sync-admitted.ts, sync-concurrent-write.ts,
+  // sync-admission.ts): persistence_journal's request, page receipt, checkpoint and cycle-lock rows.
+  readAdmittedWriteRequests: 'persistence_journal',
+  writeSyncAdmissionStamp: 'persistence_journal',
+  readSyncAdmissionEffects: 'persistence_journal',
+  readOpCheckpointRecord: 'persistence_journal',
+  // The Git sync hold writes and reads (engine-sql/git-holds.ts): hold rows are op checkpoints.
+  requestGitHoldRetry: 'persistence_journal',
   worktreeClaimStore: 'persistence_journal',
   // Writer administration (the reviewed --expected-state digest, the operator lock, transfer prepare and cancel).
   readWriterAdminState: 'persistence_journal',
   writerAdminStore: 'persistence_journal',
+  // The managed sync checkpoint's validation reads (engine-sql/checkpoint-validation.ts).
+  readIncompleteSyncReceipt: 'persistence_journal',
+  readOpenPassWork: 'persistence_journal',
+  readIncompleteSyncReceiptRows: 'persistence_journal',
   addPersistenceCounters: 'persistence_journal',
   // A bound publication's request-row reads and writes around its files (engine-sql/publication-journal.ts).
   publicationJournalStore: 'persistence_journal',
+  gitDurabilityStore: 'managed_persistence',
+  groupPublishStore: 'managed_persistence',
+  runSyncStatement: 'managed_persistence',
   readWorktreeManifest: 'persistence_journal',
+  readPrivateOnlySlugs: 'pages',
   readReflexLiveKeys: 'pages',
   readReflexPages: 'pages',
   storeSegmentDerivationsIfLive: 'page_body',

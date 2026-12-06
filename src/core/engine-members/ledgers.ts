@@ -1,10 +1,16 @@
 
-import type { AccessMemberLookup, AccessMemberRow, AudiencePrincipalRows, FolderAccessRows, LiveMemberRow, MayActForVia, MemberBindingVia } from '../engine-sql/access-control.ts';
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
 import type * as BeliefLedgerSql from '../engine-sql/belief-ledger.ts';
 import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
+import type * as RetrievalFeedbackSql from '../engine-sql/retrieval-feedback.ts';
+import type { AccessMemberLookup, AccessMemberRow, AudiencePrincipalRows, FolderAccessRows, LiveMemberRow, MayActForVia, MemberBindingVia } from '../engine-sql/access-control.ts';
 
 export interface LedgerMembers {
+  // Belief ledger writes (engine-sql/belief-ledger.ts). Each runs the statement its caller in src/core/belief/ ran through executeRaw.
+  /** The fingerprints among `factFps` and `takeFps` that a fact or take purge of the source tombstoned (subject '*' included). No set order. */
+  readBeliefTombstones(sourceId: string, factFps: readonly string[], takeFps: readonly string[]): Promise<string[]>;
+  /** Of `claims`, each one the ledger recorded under its pre-v353 Postgres fingerprint, with that fingerprint (belief/legacy-fingerprint.ts). A claim with none is absent; the Rust store never held one, so it answers none. */
+  readLegacyClaimFingerprints(sourceId: string, claims: readonly string[]): Promise<BeliefLedgerSql.LegacyClaimFingerprintRow[]>;
   /** Inserts the event rows in `ord` order, skipping an event key already recorded; returns how many were inserted. */
   insertBeliefEvents(rows: readonly BeliefLedgerSql.BeliefEventInsertRow[]): Promise<number>;
   /** The post-commit mark of each publication with a committed event: one observation time, never below its newest event, never replaced. */
@@ -22,6 +28,12 @@ export interface LedgerMembers {
   bumpSourcePurgeEpoch(sourceId: string): Promise<number | null>;
   /** Whether the source has any belief event, of any incarnation. */
   hasBeliefEvents(sourceId: string): Promise<boolean>;
+
+  /**
+   * Whether a page known by its slug sits under an applied folder rule, a pending or invalid folder prefix, or the
+   * database role cannot read the folder access tables. A failed read throws; callers that count it as restricted catch.
+   */
+  isFolderRestricted(sourceId: string, slug: string, opts?: { timeoutMs?: number }): Promise<boolean>;
 
   /**
    * The live (enabled, not tombstoned) access member `key` names through `via` (the member id, the config key's value,
@@ -48,6 +60,8 @@ export interface LedgerMembers {
 
   /** Access member rows with their groups: one by exact id or by declared email (any status), or all by id, removed ones only when asked. */
   readAccessMembers(by: AccessMemberLookup): Promise<AccessMemberRow[]>;
+  /** Records retrieval events with the pages and links each returned whose page rows exist; a repeat is ignored (feedback/store.ts). */
+  insertRetrievalEvents(events: RetrievalFeedbackSql.RetrievalEventInsert[]): Promise<void>;
   /** The id and config of each source among `ids`; `lock` takes the rows in id order FOR SHARE or FOR UPDATE (a single-writer store takes none). */
   readScopeSourceConfigs(ids: readonly string[], lock?: ScopeSourceLock): Promise<{ id: string; config: unknown }[]>;
 }

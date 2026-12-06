@@ -1,10 +1,13 @@
 /**
- * The source reads of the CLI import path (BrainEngine listSourceRecords, readSourceIncarnation, hasCompanyBrainReceipt, readGuestSourceRow),
- * served by gbrain-store `cli_reads::import`. What the store does not keep: rust/docs/store/cli-reads-import.md.
+ * The reads of the CLI import and extract paths (BrainEngine listSourceRecords through filterPagesAtRevision), served
+ * by gbrain-store `cli_reads::import`. What the store does not keep (commit columns, ingestion receipts, guest_sources,
+ * page trust) and what each member answers for it: rust/docs/store/cli-reads-import.md. readSyncDispatchRow builds the
+ * sync routing row from readSourceState and hasCompanyBrainReceipt.
  */
 import type { GuestSourceLookupRow, SourceIncarnationRow, SourceRecordRow } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeCall, type StoreMember } from './common.ts';
+import { refuseMember } from './common.ts';
 
 export const listSourceRecords: StoreMember<[], SourceRecordRow[]> = async (brain) => {
   const rows: SourceRecordRow[] = await storeCall({ member: 'listSourceRecords' }, () => brain.listSourceRecords());
@@ -17,13 +20,11 @@ export const readSourceIncarnation: StoreMember<[sourceId: string], SourceIncarn
 export const hasCompanyBrainReceipt: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasCompanyBrainReceipt', sourceId }, () => brain.hasCompanyBrainReceipt(sourceId));
 
-/**
- * The store keeps no guest_sources table, so it answers "not a guest" for every source. A source whose config says
- * `guest: true` is a guest source whose writer list this brain cannot hold, so the lookup refuses instead of
- * letting the guest write guards (guests/admission.ts) pass it as an ordinary source.
- */
 export const readGuestSourceRow: StoreMember<[sourceId: string], GuestSourceLookupRow> = async (brain, sourceId) => {
   const guests: string[] = await storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.listGuestSourceIds([sourceId]));
   if (guests.includes(sourceId)) refuseMember('readGuestSourceRow', `source ${sourceId} is a guest source (config guest: true) and the store keeps no guest_sources row for its writers`);
   return storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.readGuestSourceRow(sourceId));
 };
+
+export const readDatabaseClock: StoreMember<[], string> = (brain) =>
+  storeCall({ member: 'readDatabaseClock' }, () => brain.readDatabaseClock());

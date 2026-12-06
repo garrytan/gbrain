@@ -9,9 +9,10 @@
  * kept when `fn` resolves, dropped when it throws. `lockPageKeys` holds exact page keys until the transaction or
  * savepoint ends, with PGLite's checks and errors (page-state/guards.ts).
  *
- * Transaction-local settings (`set_config(name, value, true)`): the six write trust settings go to the store's write
- * trust context on the transaction's handle (`applyWriteTrust` / `readWriteTrust`), which the trust fence reads and
- * the stamp will read; the attribution, source-scope and quiescence settings stay on the transaction
+ * Transaction-local settings (`set_config(name, value, true)`): the write trust and attribution settings and the three
+ * managed writer scope settings (write-scope.ts) go to the store's write context on the transaction's handle
+ * (`applyWriteTrust` / `readWriteTrust`), which the trust stamp, the fence reads and the managed writer guard read; the
+ * persistence protocol and quiescence settings stay on the transaction
  * (`RustTransactionScope.settings`), and so does the one planner setting the belief batch switches (`plan_cache_mode`;
  * the store has no planner, so it changes nothing else, and an unset one reads PGLite's default). Both end with the
  * transaction; a savepoint rollback restores both. Any other custom `gbrain.*` name Postgres accepts stays on the
@@ -26,17 +27,20 @@ import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
 import { validateSlug } from '../../utils.ts';
 import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { opError } from '../../ops/contract.ts';
-import { cloneCallsSettled, cloneWritesSettled, newCloneCalls, type CloneCalls } from '../clone-calls.ts';
 import { capabilityMissing } from '../errors.ts';
-import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { RustStore, StoreBrain } from '../store.ts';
 import { storeCall } from './common.ts';
+import { WRITE_SCOPE_SETTINGS } from './write-scope.ts';
+import { cloneCallsSettled, cloneWritesSettled, newCloneCalls } from '../clone-calls.ts';
+import type { CloneCalls } from '../clone-calls.ts';
+import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 
 type TransactionFn<T> = (engine: BrainEngine) => Promise<T>;
 
 /**
- * The nine settings the store's write context keeps (rust/docs/store/write_trust.md): the trust ones and the write
- * attribution ones its writers read there (the trust stamp, the fence reads, the timeline write receipt).
+ * The ten settings the store's write context keeps (rust/docs/store/write_trust.md): the trust ones, the write
+ * attribution ones its writers read there (the trust stamp, the fence reads, the timeline write receipt) and the guest
+ * note a guest-source page write names (the trust stamp's guest rules).
  */
 const TRUST_SETTINGS: ReadonlySet<string> = new Set([
   'gbrain.write_trust_tier', 'gbrain.write_origin', 'gbrain.write_trust_promotion',
@@ -44,11 +48,17 @@ const TRUST_SETTINGS: ReadonlySet<string> = new Set([
   'gbrain.write_request', 'gbrain.write_principal_kind', 'gbrain.write_principal_id',
 ]);
 /**
- * The settings the transaction keeps in TypeScript (`RustTransactionScope.settings`): source scope, protocols and the
+ * The thirteen settings the store's write context keeps: the ten above and the managed writer guard's source scope, git
+ * protocol and topology change (write-scope.ts, rust/crates/gbrain-store/src/write_scope.rs).
+ */
+const STORE_SETTINGS: ReadonlySet<string> = new Set([...TRUST_SETTINGS, ...WRITE_SCOPE_SETTINGS]);
+/**
+ * The settings the transaction keeps in TypeScript (`RustTransactionScope.settings`): the persistence protocol and the
  * writer quiescence declaration skill activation sets (`gbrain.writer_quiesced`).
  */
 const SCOPE_SETTINGS: ReadonlySet<string> = new Set([
-  'gbrain.write_sources', 'gbrain.git_protocol', 'gbrain.persistence_protocol', 'gbrain.writer_quiesced',
+  'gbrain.write_sources', 'gbrain.git_protocol',
+  'gbrain.persistence_protocol', 'gbrain.writer_quiesced',
 ]);
 /**
  * Planner settings the transaction keeps in TypeScript, as PGLite reads them when unset and the values it accepts
@@ -81,13 +91,13 @@ const SCHEMA_READ_SETTINGS: ReadonlySet<string> = new Set([
 /** Postgres's custom setting name: two or more simple identifiers separated by dots, here under `gbrain`. */
 const CUSTOM_SETTING_NAME = /^gbrain(\.[a-z_][a-z0-9_]*)+$/;
 /** A custom name no writer or schema SQL reads: the transaction keeps it in its own map, as Postgres keeps it. */
-const keepsCustomSetting = (name: string) => CUSTOM_SETTING_NAME.test(name) && !TRUST_SETTINGS.has(name) && !SCHEMA_READ_SETTINGS.has(name);
+const keepsCustomSetting = (name: string) => CUSTOM_SETTING_NAME.test(name) && !STORE_SETTINGS.has(name) && !SCHEMA_READ_SETTINGS.has(name);
 
 /** Checks every name before any work: the alphabet first (PGLite's error), then the names this engine keeps. */
 function checkSettingNames(member: string, names: readonly string[]): void {
   for (const name of names) if (!SETTING_NAME.test(name)) throw new Error(`Invalid transaction setting name: ${name}`);
   for (const name of names) {
-    if (TRUST_SETTINGS.has(name) || SCOPE_SETTINGS.has(name) || keepsCustomSetting(name) || PLANNER_SETTINGS.has(name)) continue;
+    if (STORE_SETTINGS.has(name) || SCOPE_SETTINGS.has(name) || keepsCustomSetting(name) || PLANNER_SETTINGS.has(name)) continue;
     throw opError('engine_capability_missing',
       `This brain's engine does not keep the transaction setting ${name} yet (${member} needs the transactions capability for it), so nothing ran.`,
       'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine keeps that setting.',
@@ -96,8 +106,8 @@ function checkSettingNames(member: string, names: readonly string[]): void {
 }
 
 /**
- * `current_setting(name, true)` for each name. Inside a transaction a trust or attribution setting reads from the
- * store's write context and any other from the transaction's own map; a name never set reads null, or '' once it was set before on
+ * `current_setting(name, true)` for each name. Inside a transaction a trust, attribution or managed writer scope
+ * setting reads from the store's write context and any other from the transaction's own map; a name never set reads null, or '' once it was set before on
  * this engine. Outside a transaction nothing is kept, so every name reads that way.
  */
 export const readTransactionSettings = async function readTransactionSettings(this: RustEngine, brain: StoreBrain, names: readonly string[]): Promise<Array<string | null>> {
@@ -108,17 +118,17 @@ export const readTransactionSettings = async function readTransactionSettings(th
   const unset = (name: string) => PLANNER_SETTINGS.get(name)?.unset ?? (known.has(name) ? '' : null);
   if (!scope) return names.map(unset);
   if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'readTransactionSettings' });
-  const trustNames = names.filter((name) => TRUST_SETTINGS.has(name));
+  const trustNames = names.filter((name) => STORE_SETTINGS.has(name));
   const trust: Array<string | null> = trustNames.length
     ? await storeCall({ member: 'readTransactionSettings' }, () => brain.readWriteTrust(trustNames)) : [];
   const fromStore = new Map(trustNames.map((name, index) => [name, trust[index] ?? null]));
-  return names.map((name) => (TRUST_SETTINGS.has(name) ? fromStore.get(name) : scope.settings.get(name)) ?? unset(name));
+  return names.map((name) => (STORE_SETTINGS.has(name) ? fromStore.get(name) : scope.settings.get(name)) ?? unset(name));
 };
 
 /**
  * `set_config(name, value, true)` for each name, for the rest of the transaction. Outside a transaction the setting
  * lasts one statement on PGLite, so nothing is kept. The store checks the trust values first (a tier that is no tier,
- * an origin that is not JSON refuse `invalid_argument`) and nothing changes when it refuses. A request that is not a
+ * an origin that is not JSON refuse `invalid_argument`) and nothing changes when it refuses. A source scope or a request that is not a
  * UUID is kept; the timeline write refuses it, as PGLite's attribution trigger does.
  */
 export const applyTransactionSettings = async function applyTransactionSettings(this: RustEngine, brain: StoreBrain, names: readonly string[], values: readonly string[]): Promise<void> {
@@ -131,7 +141,7 @@ export const applyTransactionSettings = async function applyTransactionSettings(
   const scope = this._txScope;
   if (scope) {
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'applyTransactionSettings' });
-    const trust = names.map((name, index) => [name, values[index] ?? ''] as const).filter(([name]) => TRUST_SETTINGS.has(name));
+    const trust = names.map((name, index) => [name, values[index] ?? ''] as const).filter(([name]) => STORE_SETTINGS.has(name));
     if (trust.length) {
       await storeCall({ member: 'applyTransactionSettings' }, () => brain.applyWriteTrust(trust.map(([n]) => n), trust.map(([, v]) => v)));
     }
@@ -155,15 +165,19 @@ interface BoundEngine extends RustEngine {
 
 /** A clone of `parent` whose served members run on the transaction's store handle. */
 function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: HeldPageKeys): BoundEngine {
-  // The shadow seed and the restore members (master's restore family) work on the engine's own store, never through a transaction's handle.
+  // The shadow seed, a store snapshot, the restore members and the engine swap work on the engine's own store, never through a transaction's handle.
   const refuseSeed = (member: string) => async (): Promise<never> => { throw capabilityMissing('transactions', member); };
   const store: RustStore = {
     brain: scope.brain, close: async () => undefined,
     importRelation: refuseSeed('importRelation'), replaceRelationRows: refuseSeed('replaceRelationRows'), replaceInterval: refuseSeed('replaceInterval'),
-    relationDigest: refuseSeed('relationDigest'), relationEntries: refuseSeed('relationEntries'), allocatorCheck: refuseSeed('allocatorCheck'),
+    relationDigest: refuseSeed('relationDigest'), relationEntries: refuseSeed('relationEntries'), allocatorCheck: refuseSeed('allocatorCheck'), allocatorAdvance: refuseSeed('allocatorAdvance'),
     factFingerprints: refuseSeed('factFingerprints'), seedPlan: refuseSeed('seedPlan'), holdOwnerOnly: refuseSeed('holdOwnerOnly'), storedSeedId: refuseSeed('storedSeedId'),
-    restoreCensus: refuseSeed('restoreCensus'), restoreQuarantine: refuseSeed('restoreQuarantine'),
+    // A snapshot copies the whole store at one committed generation, so it never runs through a transaction's handle either.
     snapshotTo: refuseSeed('snapshotTo'), snapshotCancel: () => { throw capabilityMissing('transactions', 'snapshotCancel'); },
+    // The restore census and quarantine run on the restored store's own handle (gbrain backup restore), never inside a transaction.
+    restoreCensus: refuseSeed('restoreCensus'), restoreQuarantine: refuseSeed('restoreQuarantine'),
+    // The engine swap fences the store from the shadow child's own handle, never inside a transaction.
+    swapFence: refuseSeed('swapFence'),
   };
   return Object.create(parent, {
     _txScope: { value: scope, writable: false, enumerable: false },
@@ -265,8 +279,8 @@ async function settleLeftCalls(scope: RustTransactionScope, inner: BoundEngine):
 }
 
 /**
- * Writes back the trust settings a savepoint rollback must restore: each name whose value changed since `saved` was
- * read. A name set before gets its value back; a name first set inside gets '' (Postgres keeps its placeholder); a name
+ * Writes back the store's write-context settings (STORE_SETTINGS: trust, attribution and the managed writer scope) a
+ * savepoint rollback must restore: each name whose value changed since `saved` was read, in STORE_SETTINGS order. A name set before gets its value back; a name first set inside gets '' (Postgres keeps its placeholder); a name
  * still unset is left alone, so it reads null.
  */
 async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string | null>): Promise<void> {

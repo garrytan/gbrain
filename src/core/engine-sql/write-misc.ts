@@ -1,10 +1,11 @@
 /**
- * The statements a page write ran through `executeRaw` that belong to no other storage domain: the source-state reads
- * of admission, publication and effect recovery, the shared-skillpack screen, the writer-binding read of ownership,
- * the chronicle retire check, the access-member read of `brainServes`, the credential-holder read of whoami's `shared`,
- * memory-proposal upkeep and the path attach of `sources add`. Each function keeps the statement text its call site
- * ran, so PGLite and Postgres answer exactly as before. The Rust engine has no native method for most of these members
- * yet, so they refuse there (members.ts); `hasNonOwnerAccessHolder` is answered by its store.
+ * The statements a page write ran through `executeRaw` that belong to no other storage domain
+ * (internal/docs/research/rust-put-write-path.md): the source-state reads of admission, publication and effect recovery, the
+ * shared-skillpack screen, the writer-binding read of ownership, the chronicle retire check, the access-member
+ * read of `brainServes`, the credential-holder read of whoami's `shared`, memory-proposal upkeep and the path attach of
+ * `sources add`. Each function keeps the statement text its call site ran, so PGLite
+ * and Postgres answer exactly as before; a Rust brain answers from its store
+ * (rust/crates/gbrain-store/src/write_misc.rs, rust/docs/store/write_misc.md).
  */
 import { GUEST_SOURCES_HIDDEN_SQL } from '../guests/note.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
@@ -103,6 +104,33 @@ export async function readOpCheckpointKeys(exec: LegacyUnscopedRead, op: string,
   return { keys: [...keys], corruptParent };
 }
 
+/** One checkpoint parent as `readOpCheckpointRecord` returns it. */
+export interface OpCheckpointRecord {
+  /** The stored JSON, as written (a JSON array on every write path). */
+  completed_keys: unknown;
+  /** The stamp on the database clock, ISO 8601 with milliseconds, UTC. */
+  updated_at: string;
+  /** Whether the stamp is within `freshWithinDays` of the database clock; null when the caller did not ask. */
+  fresh: boolean | null;
+}
+
+/**
+ * The parent row of one checkpoint whose keys are JSON records rather than text keys: the repair runner's cursor
+ * (repair/core.ts, op `repair`) and the preview-approval sets (persistence/preview-approval.ts, op
+ * `repair-approval`). Freshness is measured on the database clock, the clock the checkpoint purge uses.
+ */
+export async function readOpCheckpointRecord(exec: LegacyUnscopedRead, op: string, fingerprint: string,
+  opts: { freshWithinDays?: number } = {}): Promise<OpCheckpointRecord | null> {
+  const days = opts.freshWithinDays === undefined ? null : String(opts.freshWithinDays);
+  const [row] = await exec.executeRaw<{ completed_keys: unknown; updated_at: string; fresh: boolean | null }>(
+    `SELECT completed_keys,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at,
+            updated_at >= now() - ($3::text || ' days')::interval AS fresh
+       FROM op_checkpoints WHERE op=$1 AND fingerprint=$2`,
+    [op, fingerprint, days]);
+  return row ? { completed_keys: row.completed_keys, updated_at: row.updated_at, fresh: row.fresh ?? null } : null;
+}
+
 /**
  * The page clock of the get_health memo (health-memo.ts): the brain id and `page_generation_clock_seq`, which every
  * page insert, update or delete advances, as `<brain id>:<clock>`.
@@ -128,6 +156,12 @@ export function listSharedSkillPackRoots(exec: LegacyUnscopedRead, hostId: strin
       JOIN sources s ON s.id=p.source_id AND s.incarnation=p.source_incarnation
       LEFT JOIN persistence_source_bindings b ON b.source_id=p.source_id AND b.source_incarnation=p.source_incarnation
       LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid`, [hostId]);
+}
+
+/** Whether source incarnation `incarnation` of `sourceId` holds a shared skillpack row (ghost-pages.ts, #6910). */
+export async function hasSharedSkillPack(exec: LegacyUnscopedRead, sourceId: string, incarnation: string): Promise<boolean> {
+  const rows = await exec.executeRaw('SELECT 1 FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [sourceId, incarnation]);
+  return rows.length > 0;
 }
 
 /** A source's #5182 per-host Git-durability opt-in: null until an operator records one. */
