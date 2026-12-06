@@ -27,6 +27,7 @@ import { openRustStore, storedSeedIdAt, type RustStore, type StoreBrain } from '
 import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
+import { withSeededStore } from './rust-engine/seeded-store.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
 import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/owner-ipc/client.ts';
@@ -85,6 +86,12 @@ export interface OpenRustEngineOptions {
   databasePath: string;
   /** How long `connect` waits to become the owner or reach it (owner-ipc/election.ts); tests shorten it. */
   ownerWaitMs?: number;
+  /**
+   * True: the store is a shadow seed's copy of a primary brain, which lacks the tables the seed leaves behind
+   * (rust/docs/store/seed.md), so the members that would read them refuse by name (rust-engine/seeded-store.ts). The
+   * shadow child and the shadow replay set it. Unset for a store that holds its brain.
+   */
+  seeded?: boolean;
   /**
    * Runs before EVERY election this engine starts: the first `connect` and each takeover after the owner went away. It
    * returns the release the engine calls once that election and the store open it led to have ended. A throw refuses the
@@ -256,9 +263,13 @@ export class RustEngine implements BrainEngine {
     this.addon = opts.addon;
     this.databasePath = opts.databasePath;
     this._ownerWaitMs = opts.ownerWaitMs;
+    this.seeded = opts.seeded === true;
     this._openAdmission = opts.admit;
     this._verifyStore = opts.verifyStore;
   }
+
+  /** `OpenRustEngineOptions.seeded`. */
+  readonly seeded: boolean;
 
   /** True between `connect()` and `disconnect()`. */
   get connected(): boolean { return this._connected; }
@@ -877,7 +888,8 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
       // On a transaction-bound clone the call keeps its order with the clone's nested transactions (clone-calls.ts).
       const run = () => runServedCall(this, member, async () => {
         const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
-        return this._runAdmitted(member, () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args));
+        const call = () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args);
+        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call) : call);
       });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')
