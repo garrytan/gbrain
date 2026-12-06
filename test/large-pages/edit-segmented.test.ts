@@ -19,7 +19,8 @@ import { conversationBody } from '../helpers/conversation-page.ts';
 import { FACTS_BLOCK } from '../helpers/segment-bodies.ts';
 import { openAppendBrain, type AppendBrain } from '../helpers/append-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { spliceWork } from '../../src/core/page-body/splice.ts';
+import { splicePage, spliceWork } from '../../src/core/page-body/splice.ts';
+import { locateSegmentedEdits, locateSegmentedSectionEdit } from '../../src/core/persistence/page-edit.ts';
 import { sanitizeRemoteBody } from '../../src/core/remote-body.ts';
 
 const DUP = '**alice-example**: the duplicate status line.';
@@ -304,5 +305,238 @@ for (const kind of testBackends()) {
       expect(res).toMatchObject({ isError: false });
       expect((await brain.body(INLINE)).truth).toBe(truth.slice(0, second) + 'Second status.' + truth.slice(second + DUP.length));
     }, 120_000);
+
+    test('section replace, append, prepend, duplicate occurrence, create_if_missing, and OCC on a segmented page with timeline', async () => {
+      const SEG_SEC = 'notes/edit-seg-section';
+      const filler = conversationBody(1_200_000, { seed: 21 });
+      const timeline = '- 2026-01-01 Initial segmented timeline entry.\n- 2026-01-02 Second segmented entry.';
+      const doc = [
+        fm('Seg Sections').trimEnd(),
+        '',
+        '## Goals',
+        '',
+        '- Item 1',
+        '',
+        '---',
+        '',
+        'After rule.',
+        '',
+        '## Log',
+        '',
+        filler,
+        '',
+        '## Notes',
+        '',
+        'First notes.',
+        '',
+        '## Notes',
+        '',
+        'Second notes.',
+        '',
+        '<!-- timeline -->',
+        '',
+        timeline,
+        '',
+      ].join('\n');
+      await brain.seed(SEG_SEC, doc);
+      expect((await brain.body(SEG_SEC)).storage).toBe('segmented');
+
+      // get_page section: reports duplicate_headings_count and edit_target
+      const readNotes = (await brain.call('get_page', { slug: SEG_SEC, section: 'Notes' }, { remote: true })).body;
+      expect(readNotes.duplicate_headings_count).toBe(2);
+      expect(readNotes.edit_target?.byte_start).toBeGreaterThan(0);
+
+      // Duplicate heading without occurrence refuses edit_ambiguous_match
+      const rev0 = await revision(SEG_SEC, true);
+      const dupFail = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
+        section: { heading: 'Notes', mode: 'replace', content: 'Updated.' },
+      }, { remote: true });
+      expect(dupFail.isError).toBe(true);
+      expect(dupFail.body.error).toBe('edit_ambiguous_match');
+
+      // Explicit occurrence: 2 replaces only the second ## Notes
+      const occ2 = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
+        section: { heading: 'Notes', mode: 'replace', content: 'Second notes updated.', occurrence: 2 },
+      }, { remote: true });
+      expect({ isError: occ2.isError, body: occ2.body }).toMatchObject({ isError: false });
+      const afterOcc2 = await brain.body(SEG_SEC);
+      expect(afterOcc2.truth).toContain('First notes.');
+      expect(afterOcc2.truth).toContain('Second notes updated.');
+      expect(afterOcc2.truth).not.toContain('Second notes.\n');
+      expect(afterOcc2.timeline).toContain('Initial segmented timeline entry.');
+
+      // OCC refusal using prior revision
+      const stale = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
+        section: { heading: 'Goals', mode: 'append', content: '- Stale' },
+      }, { remote: true });
+      expect(stale.isError).toBe(true);
+      expect(stale.body.error).toBe('revision_conflict');
+
+      // Append + prepend on ## Goals (preserving horizontal rule inside ## Goals)
+      const rev1 = await revision(SEG_SEC, true);
+      const app = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev1, request_id: randomUUID(),
+        section: { heading: 'Goals', mode: 'append', content: '- Item 2' },
+      }, { remote: true });
+      expect(app.isError).toBe(false);
+      const rev2 = await revision(SEG_SEC, true);
+      const pre = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev2, request_id: randomUUID(),
+        section: { heading: 'Goals', mode: 'prepend', content: '- Item 0' },
+      }, { remote: true });
+      expect(pre.isError).toBe(false);
+      const goalsRead = (await brain.call('get_page', { slug: SEG_SEC, section: 'Goals' }, { remote: true })).body;
+      expect(goalsRead.section.text).toContain('- Item 0');
+      expect(goalsRead.section.text).toContain('- Item 1');
+      expect(goalsRead.section.text).toContain('---');
+      expect(goalsRead.section.text).toContain('- Item 2');
+      expect(goalsRead.section.text.indexOf('- Item 0')).toBeLessThan(goalsRead.section.text.indexOf('- Item 1'));
+      expect(goalsRead.section.text.indexOf('- Item 1')).toBeLessThan(goalsRead.section.text.indexOf('- Item 2'));
+
+      // create_if_missing appends new ## section at end of truth BEFORE timeline
+      const rev3 = await revision(SEG_SEC, true);
+      const created = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev3, request_id: randomUUID(),
+        section: { heading: 'Open Questions', mode: 'append', content: '- How fast is segmented splice?', create_if_missing: true },
+      }, { remote: true });
+      expect({ isError: created.isError, body: created.body }).toMatchObject({ isError: false });
+      const afterCreate = await brain.body(SEG_SEC);
+      expect(afterCreate.truth).toContain('## Open Questions\n\n- How fast is segmented splice?');
+      expect(afterCreate.timeline).toContain('Initial segmented timeline entry.');
+      expect(afterCreate.timeline).toContain('Second segmented entry.');
+
+      // Large section replace clips receipt diff to EDIT_PAGE_DIFF_MAX_BYTES (8192)
+      const rev4 = await revision(SEG_SEC, true);
+      const bigBody = Array.from({ length: 220 }, (_, i) => `- Large line ${i} alice-example acme-example payload padding`).join('\n');
+      const bigRep = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev4, request_id: randomUUID(),
+        section: { heading: 'Open Questions', mode: 'replace', content: bigBody },
+      }, { remote: true });
+      expect(bigRep.isError).toBe(false);
+      expect(bigRep.body.diff_truncated).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(bigRep.body.diff))).toBeLessThanOrEqual(8192);
+    }, 600_000);
+
+    test('section edit on segmented page refuses protected_fence_in_section while allowing clean sibling sections', async () => {
+      const SEG_PF = 'notes/edit-seg-pfence';
+      const doc = [
+        fm('Seg Fenced').trimEnd(),
+        '',
+        '## Clean Section',
+        '',
+        'Editable segmented prose.',
+        '',
+        '## Protected Section',
+        '',
+        FACTS_BLOCK,
+        '',
+        '## Long Log',
+        '',
+        conversationBody(1_200_000, { seed: 22 }),
+        '',
+      ].join('\n');
+      await brain.seed(SEG_PF, doc);
+      expect((await brain.body(SEG_PF)).storage).toBe('segmented');
+      const rev = await revision(SEG_PF, true);
+
+      for (const remote of [false, true]) {
+        const refusedRes = await brain.call('edit_page', {
+          slug: SEG_PF, expected_revision: rev, request_id: randomUUID(),
+          section: { heading: 'Protected Section', mode: 'replace', content: 'Overwrite.' },
+        }, { remote });
+        expect(refusedRes.isError).toBe(true);
+        expect(refusedRes.body.error).toBe('protected_fence_in_section');
+      }
+
+      const clean = await brain.call('edit_page', {
+        slug: SEG_PF, expected_revision: rev, request_id: randomUUID(),
+        section: { heading: 'Clean Section', mode: 'replace', content: 'Updated segmented prose.' },
+      }, { remote: true });
+      expect(clean.isError).toBe(false);
+      expect(clean.body.diff).toContain('+Updated segmented prose.');
+      expect((await brain.body(SEG_PF)).truth).toContain('Updated segmented prose.');
+      expect((await brain.body(SEG_PF)).truth).toContain(FACTS_BLOCK);
+    }, 600_000);
+
+    test('expect_matches on a segmented page bounds scan to expected + 1, handles cross-cut and fused prior replacements, and enforces work/growth ceilings', async () => {
+      const SEG_EM = 'notes/edit-seg-em';
+      const TOKEN = 'ZZ_SEG_TOKEN_99';
+      const filler1 = conversationBody(600_000, { seed: 31 });
+      const filler2 = conversationBody(600_000, { seed: 32 });
+      const doc = fm('Seg EM') + [
+        'Start ' + TOKEN + '.',
+        'CHAIN_SEED',
+        filler1,
+        'Middle ' + TOKEN + '.',
+        filler2,
+        'End ' + TOKEN + '.',
+      ].join('\n\n') + '\n';
+      await brain.seed(SEG_EM, doc);
+      expect((await brain.body(SEG_EM)).storage).toBe('segmented');
+      const rev0 = await revision(SEG_EM);
+
+      // Over-match stops scan at expected + 1 (3 matches for expect_matches: 2)
+      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
+      const over = await brain.call('edit_page', {
+        slug: SEG_EM, expected_revision: rev0, request_id: randomUUID(),
+        edits: [{ old_text: '*', new_text: 'x', expect_matches: 2 }],
+      });
+      expect(over.isError).toBe(true);
+      expect(over.body.error).toBe('edit_ambiguous_match');
+      expect(over.body.detail).toContain('match_count={"at_least":3}');
+      expect(over.body.detail).toContain('expect_matches=2');
+      expect(spliceWork.matches).toBe(3);
+
+      // Under-match aborts atomically
+      const under = await brain.call('edit_page', {
+        slug: SEG_EM, expected_revision: rev0, request_id: randomUUID(),
+        edits: [{ old_text: TOKEN, new_text: 'REPLACED', expect_matches: 4 }],
+      });
+      expect(under.isError).toBe(true);
+      expect(under.body.error).toBe('edit_ambiguous_match');
+      expect(under.body.detail).toContain('match_count=3');
+      expect(under.body.detail).toContain('expect_matches=4');
+
+      // Exact expect_matches across segments + chained multi-match inside ONE prior BodyReplacement (fusing interior bytes)
+      const exact = await brain.call('edit_page', {
+        slug: SEG_EM, expected_revision: rev0, request_id: randomUUID(),
+        edits: [
+          { old_text: TOKEN, new_text: 'DONE_TOKEN', expect_matches: 3 },
+          { old_text: 'CHAIN_SEED', new_text: 'foo keep1 foo keep2 foo' },
+          { old_text: 'foo', new_text: 'BAR', expect_matches: 3 },
+        ],
+      });
+      expect({ isError: exact.isError, body: exact.body }).toMatchObject({ isError: false });
+      const after = (await brain.body(SEG_EM)).truth;
+      expect(after).not.toContain(TOKEN);
+      expect(after.match(/DONE_TOKEN/g)?.length).toBe(3);
+      expect(after).toContain('BAR keep1 BAR keep2 BAR');
+
+      // Explicit scan-work and net-growth ceilings refuse cleanly before scanning/allocating unboundedly
+      const pageId = Number((await row(SEG_EM)).id);
+      const sp = (await splicePage(brain.engine, pageId))!;
+      const emptyLedger = { generation: 0, withdrawals: [] };
+      await expect(locateSegmentedEdits(brain.engine, {
+        sourceId: 'default', slug: SEG_EM, page: sp,
+        edits: [{ old_text: 'DONE_TOKEN', new_text: 'X', expect_matches: 3 }],
+        remote: false, head: fm('Seg EM'), ledger: emptyLedger,
+        limits: { maxScanBytes: 64 * 1024 },
+      })).rejects.toMatchObject({ code: 'edit_invalid' });
+      await expect(locateSegmentedEdits(brain.engine, {
+        sourceId: 'default', slug: SEG_EM, page: sp,
+        edits: [{ old_text: 'DONE_TOKEN', new_text: 'X'.repeat(2000), expect_matches: 3 }],
+        remote: false, head: fm('Seg EM'), ledger: emptyLedger,
+        limits: { maxGrowthBytes: 1024 },
+      })).rejects.toMatchObject({ code: 'edit_invalid' });
+      await expect(locateSegmentedSectionEdit(brain.engine, {
+        sourceId: 'default', slug: SEG_EM, page: sp,
+        section: { heading: 'Anything', mode: 'append', content: 'x', create_if_missing: true },
+        remote: false, head: fm('Seg EM'), ledger: emptyLedger,
+        limits: { maxScanBytes: 64 * 1024 },
+      })).rejects.toMatchObject({ code: 'edit_invalid' });
+    }, 600_000);
   });
 }

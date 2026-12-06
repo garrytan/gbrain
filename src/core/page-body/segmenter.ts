@@ -55,7 +55,7 @@ export const SEGMENTER_VERSION = 1;
 
 /** Between min and target, a candidate cuts when the top bits of its line's gear hash are zero (1 in 1024 candidates). */
 const GEAR_TOP_BITS = 10;
-const OUTLINE_MAX_HEADINGS = 64;
+export const OUTLINE_MAX_HEADINGS = 64;
 /** Projection text is handed to the PEM scan in batches of this many chars (its buffer is re-read per feed). */
 const PEM_FEED_CHARS = 64 * 1024;
 /** Closed segments waiting on the PEM lookahead are held up to this many bytes, then released fail closed. */

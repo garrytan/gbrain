@@ -47,21 +47,23 @@ import { deepResearchPageUrl, encodeDeepResearchId } from '../deep-research-id.t
 import { encodedFrameBytes, EGRESS_CAP_CONFIG_KEYS, egressTransport, FRAME_RESERVE_BYTES, resultByteCap } from '../egress-budget.ts';
 import { DEFAULT_INLINE_BODY_BYTES, chunkDocumentSpan, readPageDocument, spanHoldsChunk, type PageDocument } from '../page-window/document.ts';
 import {
-  DEFAULT_CONTEXT_LINES, DEFAULT_OUTLINE_LIMIT, DEFAULT_WINDOW_BYTES, MAX_CONTEXT_LINES, MAX_OUTLINE_LIMIT, MAX_WINDOW_BYTES,
+  DEFAULT_CONTEXT_LINES, DEFAULT_OUTLINE_LIMIT, DEFAULT_WINDOW_BYTES, HEADING_MAX_CHARS, MAX_CONTEXT_LINES, MAX_OUTLINE_LIMIT, MAX_WINDOW_BYTES,
   decodeCursor, encodeCursor, pageOutline, sha256Hex, totalLines, windowAround, windowForBytes, windowForLines, windowFrom,
   type PageOutline, type WindowSlice, type WindowView,
 } from '../page-window/window.ts';
 import {
   markdownDigest, markdownHead, readViewLines, segmentedBodyStrips, segmentedMarkdownDocument, segmentedOutline, segmentedReadDocument, tailDigest, type SegmentedDocument,
 } from '../page-window/segmented.ts';
-import { confirmBodyPin, hiddenBefore, openSegmentedBody, type BodyPin } from '../page-body/read-range.ts';
+import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, type BodyPin } from '../page-body/read-range.ts';
+import { OUTLINE_MAX_HEADINGS, type FactsSlot, type OutlineHeading } from '../page-body/segmenter.ts';
 import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
+import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-quote.ts';
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
 import { chunkGenerationProbe, chunkManifestReads } from '../search/safe-chunks.ts';
-import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSection, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
+import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
 
 export const BODY_MODES = ['auto', 'full', 'none', 'outline', 'window'] as const;
 export type BodyMode = typeof BODY_MODES[number];
@@ -499,6 +501,59 @@ async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument
   return { revision, byte_start: inTimeline ? truthBytes : 0, byte_end: inTruth ? truthBytes : bodyBytes };
 }
 
+/**
+ * Count ATX headings matching `heading` across a segmented page's truth region without reading segment texts
+ * when manifest outlines are complete (keeping early section reads O(section) in segmentedReadWork.bytes).
+ */
+async function countSegmentedSectionMatches(
+  ctx: OperationContext,
+  doc: WindowDocument,
+  heading: string,
+  timelineCutoffByte?: number,
+): Promise<number> {
+  const seg = doc.segments;
+  if (!seg) return 1;
+  const want = normalizeSectionHeading(heading);
+  const { body } = seg;
+  const layout = await projectedLayout(ctx.engine, body);
+  const visibleTruth = body.rows
+    .map((row, i) => ({ row, i }))
+    .filter(({ row, i }) => row.region === 'truth' && layout.rowStart[i]! >= 0);
+  const canUseOutline = !body.stale
+    && want.length < HEADING_MAX_CHARS
+    && visibleTruth.every(({ row }) => row.outlineCount < OUTLINE_MAX_HEADINGS);
+  if (!canUseOutline) {
+    return (await scanMarkdownSectionsStream(doc.stream(), { targetHeading: heading })).matches.length;
+  }
+  const withHeadings = visibleTruth.filter(({ row }) => row.outlineCount > 0);
+  if (withHeadings.length === 0) return 0;
+  const rows = await ctx.engine.readBodyManifestOutline(
+    body.pageId,
+    withHeadings.map(({ row }) => row.occurrenceId),
+    body.generation,
+  );
+  const byOcc = new Map(rows.map(m => [Number(m.occurrence_id), m]));
+  const toJson = (v: unknown) => typeof v === 'string' ? JSON.parse(v) as unknown : v;
+  const cutoff = timelineCutoffByte !== undefined && (seg.timelineByte < 0 || timelineCutoffByte < seg.timelineByte)
+    ? timelineCutoffByte : undefined;
+  let count = 0;
+  for (const { row, i } of withHeadings) {
+    const m = byOcc.get(row.occurrenceId);
+    if (!m) continue;
+    const slots = (toJson(m.facts_slots) ?? []) as FactsSlot[];
+    const facts = layout.rowFacts[i] ?? [];
+    for (const h of (toJson(m.outline) ?? []) as OutlineHeading[]) {
+      if (cutoff !== undefined) {
+        let byte = layout.rowStart[i]! + h.proj_byte;
+        slots.forEach((slot, k) => { if (slot.proj_byte <= h.proj_byte) byte += facts[k] ?? 0; });
+        if (byte >= cutoff) continue;
+      }
+      if (normalizeSectionHeading(h.text) === want) count++;
+    }
+  }
+  return count;
+}
+
 /** next_cursor plus `next`, the exact call that reads on (the starter surface does not advertise `cursor`; dispatch accepts it). */
 function setNext(out: Record<string, unknown>, page: Page, cursor: string, markdown: boolean): void {
   out.next_cursor = cursor;
@@ -561,10 +616,27 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   };
   if (req.slice) {
     const budget = await sliceCharBudget(ctx);
-    const sliced = req.slice.kind === 'section'
-      ? await readSection(page, doc.stream(), req.slice.heading, budget, wrap)
-      : await readGrep(doc.stream(), req.slice.term, req.slice.context, budget, wrap);
-    return confirmed({ ...out, ...sliced });
+    if (req.slice.kind === 'grep') {
+      const sliced = await readGrep(doc.stream(), req.slice.term, req.slice.context, budget, wrap);
+      return confirmed({ ...out, ...sliced });
+    }
+    const { fields, hit, matchCount } = await readSectionWithSpan(
+      page, doc.stream(), req.slice.heading, budget, wrap,
+      { stopAfterFirstMatch: Boolean(doc.segments) },
+    );
+    const target = await editTarget(ctx, page, doc, {
+      text: '', byte_start: hit.byteStart, byte_end: hit.byteEnd, line_start: hit.lineStart, line_end: hit.lineEnd,
+    }, revision);
+    let totalMatches = matchCount;
+    if (doc.segments) {
+      totalMatches = await countSegmentedSectionMatches(ctx, doc, req.slice.heading, hit.endedAtTimeline ? hit.byteEnd : undefined);
+    }
+    return confirmed({
+      ...out,
+      ...fields,
+      ...(target ? { edit_target: target } : {}),
+      ...(totalMatches > 1 ? { duplicate_headings_count: totalMatches } : {}),
+    });
   }
 
   if (mode === 'none') return confirmed(await noneResult(ctx, page, out, doc.total > 0));

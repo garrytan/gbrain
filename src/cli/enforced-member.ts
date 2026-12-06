@@ -464,7 +464,13 @@ export async function checkEnforcedWrite(engine: BrainEngine, command: string, o
     return refuseEnforced(command, 'label_change', { engine });
   }
   if (opName === 'edit_page' || opName === 'append_page') {
-    const texts = opName === 'append_page' ? [params.text] : (Array.isArray(params.edits) ? params.edits as Record<string, unknown>[] : []).flatMap(e => [e?.old_text, e?.new_text]);
+    const sec = params.section && typeof params.section === 'object' && !Array.isArray(params.section) ? params.section as Record<string, unknown> : null;
+    const texts = opName === 'append_page'
+      ? [params.text]
+      : [
+        ...(Array.isArray(params.edits) ? params.edits as Record<string, unknown>[] : []).flatMap(e => [e?.old_text, e?.new_text]),
+        ...(sec ? [sec.heading, sec.content] : []),
+      ];
     const stored = await storedPage(engine, source, slug);
     const hidden = stored ? await hiddenResidue(stored.compiled_truth) + await hiddenResidue(stored.timeline) : '';
     if (hidden !== '' || texts.some(t => typeof t === 'string' && LABEL_TEXT_RE.test(t))) return refuseEnforced(command, 'label_change', { engine });
