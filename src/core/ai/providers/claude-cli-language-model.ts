@@ -145,21 +145,50 @@ export class ClaudeCliProcessError extends Error {
   }
 }
 
+const RETRYABLE_RAW_SPAWN_MESSAGE_RE = /^(?:Executable not found in \$PATH:|ENOENT\b|ENOEXEC\b)/;
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const SAFE_SYSCALL_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+function safeSpawnFailureDetail(
+  code: string | undefined,
+  syscall: string | undefined,
+  retryable: boolean,
+): string {
+  const where = syscall ? ` (${syscall})` : '';
+  if (code === 'ENOENT') return `ENOENT${where}: claude binary not found`;
+  if (code === 'ENOEXEC') return `ENOEXEC${where}: claude binary is not executable or is mid-update`;
+  if (code === 'EACCES') return `EACCES${where}: permission denied executing claude binary`;
+  if (code === 'ERR_INVALID_ARG_VALUE') return `ERR_INVALID_ARG_VALUE${where}: invalid spawn argument`;
+  if (code) return `${code}${where}`;
+  if (retryable) return 'ENOENT: claude binary not found in PATH';
+  return 'subprocess could not be started';
+}
+
 export class ClaudeCliSpawnError extends Error {
   readonly code: string | undefined;
   readonly errno: number | undefined;
   readonly syscall: string | undefined;
+  readonly retryable: boolean;
 
   constructor(cause: unknown) {
-    // Do not attach the raw spawn error as Error.cause: Bun/Node attach
-    // spawnargs (including --system-prompt) onto spawn ErrnoExceptions, which
-    // would leak caller instructions when errors are logged or inspected.
-    super(`claude-cli spawn failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-    this.name = 'ClaudeCliSpawnError';
     const raw = cause as NodeJS.ErrnoException | null | undefined;
-    this.code = typeof raw?.code === 'string' ? raw.code : undefined;
-    this.errno = typeof raw?.errno === 'number' ? raw.errno : undefined;
-    this.syscall = typeof raw?.syscall === 'string' ? raw.syscall : undefined;
+    const code = typeof raw?.code === 'string' && SAFE_ERROR_CODE_RE.test(raw.code) ? raw.code : undefined;
+    const errno = typeof raw?.errno === 'number' ? raw.errno : undefined;
+    const syscall = typeof raw?.syscall === 'string' && SAFE_SYSCALL_RE.test(raw.syscall) ? raw.syscall : undefined;
+    const rawMessage = cause instanceof Error ? cause.message : String(cause);
+    const retryable = code !== undefined
+      ? code === 'ENOENT' || code === 'ENOEXEC'
+      : RETRYABLE_RAW_SPAWN_MESSAGE_RE.test(rawMessage);
+    // Construct the public message strictly from safe scalar fields and never
+    // attach the raw Error as cause: Bun/Node include spawnargs (containing
+    // --system-prompt) on ErrnoExceptions and quote argument text in
+    // ERR_INVALID_ARG_VALUE messages (e.g. NUL bytes).
+    super(`claude-cli spawn failed: ${safeSpawnFailureDetail(code, syscall, retryable)}`);
+    this.name = 'ClaudeCliSpawnError';
+    this.code = code;
+    this.errno = errno;
+    this.syscall = syscall;
+    this.retryable = retryable;
   }
 }
 
@@ -172,8 +201,6 @@ export const claudeCliSpawnRetry: {
   delaysMs: DEFAULT_CLAUDE_CLI_SPAWN_RETRY_DELAYS_MS,
 };
 
-const RETRYABLE_SPAWN_MESSAGE_RE = /^claude-cli spawn failed: (?:Executable not found in \$PATH:|ENOENT\b|ENOEXEC\b)/;
-
 function abortError(signal?: AbortSignal): Error {
   return signal?.reason instanceof Error && signal.reason.name === 'TimeoutError'
     ? signal.reason
@@ -181,9 +208,7 @@ function abortError(signal?: AbortSignal): Error {
 }
 
 function isRetryableSpawnError(err: unknown): err is ClaudeCliSpawnError {
-  if (!(err instanceof ClaudeCliSpawnError)) return false;
-  if (err.code !== undefined) return err.code === 'ENOENT' || err.code === 'ENOEXEC';
-  return RETRYABLE_SPAWN_MESSAGE_RE.test(err.message);
+  return err instanceof ClaudeCliSpawnError && err.retryable;
 }
 
 /** The result envelope plus the session's event array when stdout carried one (`--verbose`, #6791). */
@@ -409,10 +434,18 @@ export function oldClaudeCliMessage(version: string | null): string {
 
 /** `claude --version`'s version number, or null, run like a real call (clean
  * cwd, scrubbed env) and killed outright after 5 s. */
-function claudeCliVersion(env: NodeJS.ProcessEnv): { version: string | null; settled: boolean } {
+function claudeCliVersion(env: NodeJS.ProcessEnv): {
+  version: string | null;
+  settled: boolean;
+  timedOut: boolean;
+  spawnError: ClaudeCliSpawnError | null;
+} {
   const r = spawnSync(claudeBin(), ['--version'], { encoding: 'utf8', timeout: 5_000, killSignal: 'SIGKILL', cwd: ensureCleanCwd(), env });
   const version = /\d+\.\d+\.\d+/.exec(typeof r.stdout === 'string' ? r.stdout : '')?.[0] ?? null;
-  return { version, settled: version !== null || r.status === 0 || r.signal !== null };
+  const timedOut = version === null && r.status === null && r.signal !== null;
+  const settled = version !== null || r.status === 0 || r.signal !== null;
+  const spawnError = !settled && r.error ? new ClaudeCliSpawnError(r.error) : null;
+  return { version, settled, timedOut, spawnError };
 }
 
 /** Oldest claude CLI that gets `--setting-sources ""` (#8342): 2.1.314 fixed
@@ -420,23 +453,30 @@ function claudeCliVersion(env: NodeJS.ProcessEnv): { version: string | null; set
  * the argv above. */
 export const SETTING_SOURCES_MIN_VERSION = '2.1.314';
 
-const settingSourcesByBin = new Map<string, boolean>();
+const settingSourcesByBin = new Map<string, { takes: boolean; timedOut: boolean }>();
 
 /** Whether the configured CLI is SETTING_SOURCES_MIN_VERSION or newer: one
  * `claude --version` per binary per process, false when it cannot be read.
  * A probe that failed to start or exited non-zero is not remembered, so the
  * next call probes again; one that hung to the 5 s kill is, so a stuck CLI
- * costs that wait once. */
-function takesNoSettingSources(env: NodeJS.ProcessEnv): boolean {
+ * costs that wait once. On a spawn retry (`forceProbe`), a non-timed-out
+ * entry re-probes so an npm upgrade across 2.1.314 picks up `--setting-sources`;
+ * a transient ENOENT/ENOEXEC from the probe throws so the retry loop waits
+ * instead of spawning `--print` without settings isolation. */
+function takesNoSettingSources(env: NodeJS.ProcessEnv, forceProbe = false): boolean {
   const bin = claudeBin();
   const known = settingSourcesByBin.get(bin);
-  if (known !== undefined) return known;
-  const { version, settled } = claudeCliVersion(env);
+  if (known !== undefined && (!forceProbe || known.timedOut)) return known.takes;
+  const { version, settled, timedOut, spawnError } = claudeCliVersion(env);
+  if (spawnError?.retryable) throw spawnError;
   const found = version?.split('.').map(Number);
   const min = SETTING_SOURCES_MIN_VERSION.split('.').map(Number);
   const takes = !!found && (found[0]! - min[0]! || found[1]! - min[1]! || found[2]! - min[2]!) >= 0;
-  if (settled) settingSourcesByBin.set(bin, takes);
-  return takes;
+  if (settled) {
+    settingSourcesByBin.set(bin, { takes, timedOut });
+    return takes;
+  }
+  return known ? known.takes : false;
 }
 
 /**
@@ -462,6 +502,7 @@ function runClaude(
   model: string,
   signal?: AbortSignal,
   maxOutputTokens?: number,
+  reprobeSettingSources = false,
 ): Promise<ClaudeRun> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -540,7 +581,16 @@ function runClaude(
     // memory and settings.json never steer this call. Unlike --bare this
     // keeps the subscription login. GBRAIN_CLAUDE_CLI_USER_SETTINGS=1 opts
     // back in (no flag, no version probe).
-    if (process.env.GBRAIN_CLAUDE_CLI_USER_SETTINGS !== '1' && takesNoSettingSources(env)) args.push('--setting-sources', '');
+    if (process.env.GBRAIN_CLAUDE_CLI_USER_SETTINGS !== '1') {
+      let useSettingSources: boolean;
+      try {
+        useSettingSources = takesNoSettingSources(env, reprobeSettingSources);
+      } catch (err) {
+        reject(err instanceof ClaudeCliSpawnError ? err : new ClaudeCliSpawnError(err));
+        return;
+      }
+      if (useSettingSources) args.push('--setting-sources', '');
+    }
     if (signal?.aborted) {
       reject(abortError(signal));
       return;
@@ -668,17 +718,21 @@ function runClaude(
   });
 }
 
-async function runClaudeWithSpawnRetry(...args: Parameters<typeof runClaude>): Promise<ClaudeRun> {
+async function runClaudeWithSpawnRetry(
+  systemPrompt: string,
+  userBlocks: string[],
+  model: string,
+  signal?: AbortSignal,
+  maxOutputTokens?: number,
+): Promise<ClaudeRun> {
   const delays = [...claudeCliSpawnRetry.delaysMs];
-  const signal = args[3];
   for (let attempt = 0; ; attempt++) {
     if (signal?.aborted) throw abortError(signal);
     try {
-      return await runClaude(...args);
+      return await runClaude(systemPrompt, userBlocks, model, signal, maxOutputTokens, attempt > 0);
     } catch (err) {
       if (!isRetryableSpawnError(err) || attempt >= delays.length) throw err;
       if (signal?.aborted) throw abortError(signal);
-      settingSourcesByBin.delete(claudeBin());
       const rawDelay = delays[attempt]!;
       const delay = Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
       process.stderr.write(
