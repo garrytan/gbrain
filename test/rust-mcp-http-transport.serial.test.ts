@@ -8,9 +8,12 @@
  *
  * 1. Protects: the transport's /health answers ok without raw SQL; a key bound to an enabled member (the brain owner's
  *    or another member's) gets in over /mcp, each tool call in a principal session the store opened from the request's
- *    bearer token, released after it; an unbound key is refused before any tool runs; unknown keys and no key get 401.
+ *    bearer token, released after it; an unbound key is refused before any tool runs or any resource (the capabilities
+ *    resource included) is listed or read; an admitted key's capabilities report keeps the transport's surface ceiling;
+ *    unknown keys and no key get 401.
  * 2. Fails on: a /health that needs raw SQL; an owner call refused for the missing access_control capability; a member
- *    key refused; an unbound key that reads; a session left open.
+ *    key refused; an unbound key that reads a page or a resource; a capabilities report wider than the transport's
+ *    surface; a session left open.
  * 3. Existing coverage: rust-serve-http.serial.test.ts covers the OAuth `serve --http` app; nothing covered this
  *    transport on a Rust brain.
  * 4. Seam: none below HTTP: the real transport over a real socket, the real bearer check, the real store session.
@@ -46,7 +49,8 @@ async function rpc(bearer: string | null, method: string, params: Record<string,
     headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const text = await response.text();
-  let body: { result?: { isError?: boolean; content?: Array<{ text: string }>; tools?: unknown[] } } = {};
+  let body: { result?: { isError?: boolean; content?: Array<{ text: string }>; tools?: unknown[]; resources?: Array<{ uri: string }>; contents?: Array<{ uri: string; text?: string }> };
+    error?: { message?: string; data?: { code?: string } } } = {};
   try { body = JSON.parse(text); } catch { /* not JSON */ }
   return { status: response.status, body };
 }
@@ -134,6 +138,30 @@ describeAddon('the legacy HTTP MCP transport on a multi-user Rust brain', () => 
     expect({ isError: r.isError, code: r.code }).toEqual({ isError: true, code: 'permission_denied' });
     expect(r.text).not.toContain('Hello from the owner.');
     expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
+  });
+
+  // MCP resources are reads too. On this transport a resource request takes the same member gate as a tool call, and
+  // the capabilities resource is no exception; the capabilities report an admitted key reads keeps the transport's
+  // surface ceiling.
+  test('resources: a key the member gate refuses lists and reads nothing, capabilities included; an admitted key reads its capabilities inside the surface ceiling', async () => {
+    const before = sessionMark(sessions);
+    for (const [method, params] of [['resources/list', {}], ['resources/read', { uri: 'gbrain://capabilities' }], ['resources/read', { uri: 'gbrain://skills' }]] as const) {
+      const { body } = await rpc('secret-unbound', method, params);
+      expect({ method, result: body.result, code: body.error?.data?.code }).toEqual({ method, result: undefined, code: 'permission_denied' });
+    }
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
+    const starter = await startHttpTransport({ port: 0, engine: engine as never, surface: 'starter' }) as unknown as { port: number; stop(force?: boolean): unknown };
+    try {
+      for (const bearer of ['secret-owner', 'secret-alice']) {
+        const post = (method: string, params: Record<string, unknown>) => fetch(`http://127.0.0.1:${starter.port}/mcp`, { method: 'POST',
+          headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then(r => r.json() as Promise<any>);
+        expect((await post('resources/list', {})).result.resources.map((r: { uri: string }) => r.uri)).toContain('gbrain://capabilities');
+        const caps = JSON.parse((await post('resources/read', { uri: 'gbrain://capabilities' })).result.contents[0].text);
+        expect({ bearer, surface: caps.surface }).toEqual({ bearer, surface: 'starter' });
+      }
+    } finally {
+      starter.stop(true);
+    }
   });
 
   test('no token and an unknown token get 401', async () => {
