@@ -13,6 +13,7 @@
  * in another channel and every search returned the retracted figure.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { resolve } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
@@ -532,7 +533,7 @@ describe('isolated module import order (GST-5272)', () => {
         '-e',
         `const mod = await import(${JSON.stringify(entry)}); console.log(JSON.stringify({ keys: Object.keys(mod).length }));`,
       ],
-      { stdout: 'pipe', stderr: 'pipe' },
+      { cwd: resolve(import.meta.dir, '..'), stdout: 'pipe', stderr: 'pipe' },
     );
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),

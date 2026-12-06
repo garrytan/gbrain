@@ -58,22 +58,47 @@ describe('matchesAnyGlob regex memoization (#11092)', () => {
     expect(second.compiles).toBe(0);
   });
 
-  test('bounds cache size so unbounded unique patterns evict older entries instead of leaking memory', () => {
+  test('bounds cache size and adapts cleanly when a process moves to a new working set', () => {
     const runTag = `cache-bound-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const firstPattern = `${runTag}/p-0.md`;
-    expect(matchesAnyGlob(firstPattern, [firstPattern])).toBe(true);
-    expect(countRegExpCompiles(() => matchesAnyGlob(firstPattern, [firstPattern])).compiles).toBe(0);
+    const firstBatch = Array.from({ length: 4200 }, (_, i) => `${runTag}/a-${i}.md`);
+    for (const p of firstBatch) matchesAnyGlob('non-matching-path.md', [p]);
 
-    // Fill well past the bounded cache cap (4096).
-    const lastPattern = `${runTag}/p-4200.md`;
-    for (let i = 1; i <= 4200; i++) {
-      matchesAnyGlob('non-matching-path.md', [`${runTag}/p-${i}.md`]);
+    // Sweeping far past the 4096 cap evicts entries from the first batch instead of growing unbounded.
+    for (let i = 0; i < 12_000; i++) {
+      matchesAnyGlob('non-matching-path.md', [`${runTag}/b-${i}.md`]);
     }
+    let firstBatchRecompiles = 0;
+    for (const p of firstBatch.slice(0, 200)) {
+      firstBatchRecompiles += countRegExpCompiles(() => matchesAnyGlob(p, [p])).compiles;
+    }
+    expect(firstBatchRecompiles).toBeGreaterThan(150);
 
-    // Recent entry stays cached, while the oldest entry was evicted and recompiles cleanly.
-    expect(countRegExpCompiles(() => matchesAnyGlob(lastPattern, [lastPattern])).compiles).toBe(0);
-    const recompiled = countRegExpCompiles(() => matchesAnyGlob(firstPattern, [firstPattern]));
-    expect(recompiled.result).toBe(true);
-    expect(recompiled.compiles).toBe(1);
+    // Switching to a fresh repo working set caches cleanly across repeated paths.
+    const freshRepo = Array.from({ length: 50 }, (_, i) => `${runTag}/repo-b-${i}/*.md`);
+    expect(countRegExpCompiles(() => matchesAnyGlob('other-1.md', freshRepo)).compiles).toBe(50);
+    const warm = countRegExpCompiles(() => matchesAnyGlob('other-2.md', freshRepo));
+    expect(warm.result).toBe(false);
+    expect(warm.compiles).toBeLessThanOrEqual(3);
+  });
+
+  test('retains cached patterns without thrashing on repeated scans just above the 4096 cap', () => {
+    const runTag = `cache-overcap-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const patterns = Array.from({ length: 4097 }, (_, i) => `${runTag}/over-${i}/*.md`);
+
+    const firstScan = countRegExpCompiles(() => matchesAnyGlob('unrelated/path-1.md', patterns));
+    expect(firstScan.result).toBe(false);
+    expect(firstScan.compiles).toBe(4097);
+
+    // FIFO/LRU eviction thrashes and recompiles all 4097 patterns on every subsequent path;
+    // pseudo-random slot replacement preserves ~45% on scan 2 and converges past 70% by scan 4.
+    const secondScan = countRegExpCompiles(() => matchesAnyGlob('unrelated/path-2.md', patterns));
+    expect(secondScan.result).toBe(false);
+    expect(secondScan.compiles).toBeLessThan(2600);
+
+    matchesAnyGlob('unrelated/path-3.md', patterns);
+    const fourthScan = countRegExpCompiles(() => matchesAnyGlob('unrelated/path-4.md', patterns));
+    expect(fourthScan.result).toBe(false);
+    expect(fourthScan.compiles).toBeLessThan(1400);
+    expect(fourthScan.compiles).toBeLessThan(secondScan.compiles);
   });
 });

@@ -318,6 +318,8 @@ function isAllowedByStrategy(path: string, strategy: SyncStrategy): boolean {
 
 const GLOB_REGEX_CACHE_MAX = 4096;
 const globRegexCache = new Map<string, RegExp>();
+const globRegexKeys: string[] = [];
+let globRegexEvictState = 0x9e3779b9;
 
 function globToRegex(pattern: string): RegExp {
   const cached = globRegexCache.get(pattern);
@@ -350,8 +352,13 @@ function globToRegex(pattern: string): RegExp {
   regex += '$';
   const compiled = new RegExp(regex);
   if (globRegexCache.size >= GLOB_REGEX_CACHE_MAX) {
-    const oldest = globRegexCache.keys().next().value;
-    if (oldest !== undefined) globRegexCache.delete(oldest);
+    globRegexEvictState = (Math.imul(globRegexEvictState, 1664525) + 1013904223) >>> 0;
+    const slot = (globRegexEvictState >>> 20) & (GLOB_REGEX_CACHE_MAX - 1);
+    const evicted = globRegexKeys[slot];
+    if (evicted !== undefined) globRegexCache.delete(evicted);
+    globRegexKeys[slot] = pattern;
+  } else {
+    globRegexKeys.push(pattern);
   }
   globRegexCache.set(pattern, compiled);
   return compiled;

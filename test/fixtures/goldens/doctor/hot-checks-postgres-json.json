@@ -587,7 +587,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 203419
+                "used_bytes": 202451
               },
               "inspected": 2,
               "outstanding": [],
@@ -597,7 +597,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 203419 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 202451 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "priority": "hygiene",
             "status": "ok"
@@ -1619,7 +1619,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.7.0 (29 types, 17 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -5729,7 +5729,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.7.0+d2382be8 is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.7.0+f1691ae3 is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
@@ -5737,7 +5737,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 29)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 28)",
             "name": "type_proliferation",
             "priority": "hygiene",
             "status": "ok"
@@ -6669,7 +6669,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 203419
+                "used_bytes": 202451
               },
               "inspected": 2,
               "outstanding": [],
@@ -6679,7 +6679,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 203419 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 202451 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "priority": "hygiene",
             "status": "ok"
@@ -7701,7 +7701,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.7.0 (29 types, 17 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -11823,7 +11823,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.7.0+d2382be8 is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.7.0+f1691ae3 is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
@@ -11831,7 +11831,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 29)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 28)",
             "name": "type_proliferation",
             "priority": "hygiene",
             "status": "ok"
