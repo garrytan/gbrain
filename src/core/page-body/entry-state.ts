@@ -46,8 +46,8 @@ export interface EntryState {
   prevBlank: boolean;
   /** The page's winning conversation pattern, the day-header date context, the last anchor's date, and whether a message is open. */
   conversation: { pattern: string | null; fallbackDate: string | null; lastDate: string | null; open: boolean };
-  /** pageOutline's fence toggle over the projection, and whether the projection is mid-line at the cut. */
-  outline: { fence: boolean; midLine: boolean };
+  /** pageOutline's CommonMark fence state over the projection, and whether the projection is mid-line at the cut. */
+  outline: { fence: boolean; midLine: boolean; fenceOpener?: string | null };
 }
 
 /** The state at the start of a region: `truth` for a page, or the timeline after the truth (see timelineEntryState). */
@@ -65,7 +65,7 @@ export function initialEntryState(opts: { region: BodyRegion; conversationPatter
     marker: 'none',
     prevBlank: false,
     conversation: { pattern: opts.conversationPattern ?? null, fallbackDate: null, lastDate: null, open: false },
-    outline: { fence: false, midLine: false },
+    outline: { fence: false, midLine: false, fenceOpener: null },
   };
 }
 
@@ -73,13 +73,17 @@ export function initialEntryState(opts: { region: BodyRegion; conversationPatter
  * The timeline's entry state after the truth's exit state. Each column is
  * scanned alone today (fences, protected regions, private keys, timeline
  * entries), so those restart; the conversation context and the outline's
- * fence toggle run across the joined projection, so they carry.
+ * fence state run across the joined projection, so they carry.
  */
 export function timelineEntryState(truthExit: EntryState): EntryState {
   return {
     ...initialEntryState({ region: 'timeline', conversationPattern: truthExit.conversation.pattern }),
     conversation: { ...truthExit.conversation },
-    outline: { fence: truthExit.outline.fence, midLine: false },
+    outline: {
+      fence: truthExit.outline.fence,
+      midLine: false,
+      fenceOpener: truthExit.outline.fenceOpener !== undefined ? truthExit.outline.fenceOpener : (truthExit.outline.fence ? '```' : null),
+    },
   };
 }
 
