@@ -1286,3 +1286,225 @@ fn an_open_that_keeps_the_format_number_classes_every_damaged_store_in_the_matri
         problems.join("\n")
     );
 }
+
+/// A redb file at `path` that holds one table a record file never has, and no record table.
+fn foreign_file(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = redb::Database::builder().create(path).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut table = tx
+            .open_table(redb::TableDefinition::<&str, &str>::new("other"))
+            .unwrap();
+        table.insert("key", "value").unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+/// A clean redb file at `path` with no table at all.
+fn tableless_file(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    drop(redb::Database::builder().create(path).unwrap());
+}
+
+/// Where the restore in the fresh-store test starts from.
+#[derive(Clone, Copy, Debug)]
+enum FreshStart {
+    /// No record file.
+    Missing,
+    /// A record file with no byte.
+    NoBytes,
+}
+
+/// An open that keeps the format number looks at a brain directory with no record file, or one with no byte, and classes
+/// it fresh. A restore then puts a redb file that holds another table in place, before the writable open. The open
+/// refuses that file and never writes to it: no record table, no format record, no `FORMAT`. Before, the writable open
+/// opened the path with no check, created the record table in the restored file and set it up as a new brain.
+#[cfg(unix)]
+#[test]
+fn an_open_that_keeps_the_format_number_never_writes_a_file_a_restore_puts_in_place_of_a_fresh_store()
+ {
+    let mut failures = Vec::new();
+    for start in [FreshStart::Missing, FreshStart::NoBytes] {
+        for concurrent_writes in [false, true] {
+            let case = format!("{start:?}, concurrent {concurrent_writes}");
+            let name = format!("fresh-swap-{start:?}-{concurrent_writes}");
+            let dir = fresh_dir(&name);
+            fs::create_dir_all(&dir).unwrap();
+            if let FreshStart::NoBytes = start {
+                fs::File::create(dir.join(RECORDS_FILE)).unwrap();
+            }
+            let source = fresh_dir(&format!("{name}-source"));
+            foreign_file(&source.join(RECORDS_FILE));
+            let want = fs::read(source.join(RECORDS_FILE)).unwrap();
+            let (from, to) = (source.join(RECORDS_FILE), dir.join(RECORDS_FILE));
+            crate::AFTER_KEPT_LOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || fs::rename(from, to).unwrap()))
+            });
+            let opened = Store::open_dir(&dir, keep_options(concurrent_writes));
+            let mut wrong = Vec::new();
+            if crate::AFTER_KEPT_LOOK.with(|hook| hook.borrow_mut().take().is_some()) {
+                wrong.push("the restore did not run".to_string());
+            }
+            if opened.is_ok() {
+                wrong.push("opened the restored file".to_string());
+            }
+            drop(opened);
+            if fs::read(dir.join(RECORDS_FILE)).unwrap() != want {
+                wrong.push("the restored file's bytes changed".to_string());
+            }
+            if dir.join(FORMAT_FILE).exists() {
+                wrong.push("a FORMAT was written".to_string());
+            }
+            if !wrong.is_empty() {
+                failures.push(format!("{case}: {}", wrong.join("; ")));
+            }
+            for d in [&dir, &source] {
+                clean(d);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A restore writes a clean redb file with no table over a healthy store's record file in place (the same file, so the
+/// same inode) after the look classed the store and before the writable open. The open refuses it and the file keeps
+/// every byte the restore wrote. Before, the writable open checked only which file the path named, accepted the
+/// overwritten file and created the record table in it before `store_corrupt`.
+#[cfg(unix)]
+#[test]
+fn an_open_that_keeps_the_format_number_never_writes_a_record_file_a_restore_overwrites_in_place() {
+    let mut failures = Vec::new();
+    for concurrent_writes in [false, true] {
+        let case = format!("concurrent {concurrent_writes}");
+        let name = format!("in-place-{concurrent_writes}");
+        let dir = fresh_dir(&name);
+        drop(Store::open_dir(&dir, OpenOptions::default()).unwrap());
+        let source = fresh_dir(&format!("{name}-source"));
+        tableless_file(&source.join(RECORDS_FILE));
+        let want = fs::read(source.join(RECORDS_FILE)).unwrap();
+        let (bytes, to) = (want.clone(), dir.join(RECORDS_FILE));
+        crate::AFTER_KEPT_LOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                use std::io::Write;
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&to)
+                    .unwrap();
+                file.write_all(&bytes).unwrap();
+            }))
+        });
+        let opened = Store::open_dir(&dir, keep_options(concurrent_writes));
+        let mut wrong = Vec::new();
+        if crate::AFTER_KEPT_LOOK.with(|hook| hook.borrow_mut().take().is_some()) {
+            wrong.push("the restore did not run".to_string());
+        }
+        if opened.is_ok() {
+            wrong.push("opened the overwritten file".to_string());
+        }
+        drop(opened);
+        if fs::read(dir.join(RECORDS_FILE)).unwrap() != want {
+            wrong.push("the overwritten file's bytes changed".to_string());
+        }
+        if !wrong.is_empty() {
+            failures.push(format!("{case}: {}", wrong.join("; ")));
+        }
+        for d in [&dir, &source] {
+            clean(d);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A restore renames an older store (format 20) into the place of a healthy brain after the writable open of an open
+/// that keeps the format number checked which file the path names and before redb takes the file's lock. The open
+/// refuses the older store with `format_upgrade_refused`, its files keep every byte, and the open does not open the
+/// file that was moved away. Before, the check ran before the lock, so the open went on with the moved-away file.
+#[cfg(unix)]
+#[test]
+fn an_open_that_keeps_the_format_number_checks_the_file_after_it_takes_the_lock() {
+    let mut failures = Vec::new();
+    for concurrent_writes in [false, true] {
+        let case = format!("concurrent {concurrent_writes}");
+        let name = format!("after-lock-{concurrent_writes}");
+        let dir = fresh_dir(&name);
+        drop(Store::open_dir(&dir, OpenOptions::default()).unwrap());
+        let older = store_at_format(&format!("{name}-older"), 20);
+        let records_want = fs::read(older.join(RECORDS_FILE)).unwrap();
+        let format_want = fs::read(older.join(FORMAT_FILE)).unwrap();
+        let (from, to) = (older.clone(), dir.clone());
+        crate::redb_kv::AFTER_SAME_FILE_CHECK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::rename(from.join(FORMAT_FILE), to.join(FORMAT_FILE)).unwrap();
+                fs::rename(from.join(RECORDS_FILE), to.join(RECORDS_FILE)).unwrap();
+            }))
+        });
+        let opened = Store::open_dir(&dir, keep_options(concurrent_writes));
+        let mut wrong = Vec::new();
+        if crate::redb_kv::AFTER_SAME_FILE_CHECK.with(|hook| hook.borrow_mut().take().is_some()) {
+            wrong.push("the restore did not run".to_string());
+        }
+        match &opened {
+            Ok(_) => wrong.push("opened the file that was moved away".to_string()),
+            Err(e) if e.code != crate::error::FORMAT_UPGRADE_REFUSED => {
+                wrong.push(format!("refused {}: {}", e.code, e.message))
+            }
+            Err(_) => {}
+        }
+        drop(opened);
+        if fs::read(dir.join(RECORDS_FILE)).unwrap() != records_want {
+            wrong.push("the restored record file's bytes changed".to_string());
+        }
+        if fs::read(dir.join(FORMAT_FILE)).unwrap() != format_want {
+            wrong.push("the restored FORMAT changed".to_string());
+        }
+        if !wrong.is_empty() {
+            failures.push(format!("{case}: {}", wrong.join("; ")));
+        }
+        for d in [&dir, &older] {
+            clean(d);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The seed check (`Store::stored_seed_id_at`) meets a record file a crash left open, and a restore renames a newer
+/// store (a format this build does not open) into place before redb's recovery runs. The check refuses and the newer
+/// store keeps every byte. Before, the recovery opened the path again by name with no check and ran on the newer file.
+#[cfg(unix)]
+#[test]
+fn the_seed_check_never_recovers_a_file_a_restore_puts_in_place() {
+    let healthy = fresh_dir("seed-check-swap-healthy");
+    drop(Store::open_dir(&healthy, OpenOptions::default()).unwrap());
+    let dir = crash_left_copy(&healthy, "seed-check-swap-crashed");
+    let newer_clean = store_at_format("seed-check-swap-newer-clean", 9_999);
+    let newer = crash_left_copy(&newer_clean, "seed-check-swap-newer");
+    let records_want = fs::read(newer.join(RECORDS_FILE)).unwrap();
+    let format_want = fs::read(newer.join(FORMAT_FILE)).unwrap();
+    let (from, to) = (newer.clone(), dir.clone());
+    crate::redb_kv::BEFORE_LOOK_RECOVERY.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            fs::rename(from.join(FORMAT_FILE), to.join(FORMAT_FILE)).unwrap();
+            fs::rename(from.join(RECORDS_FILE), to.join(RECORDS_FILE)).unwrap();
+        }))
+    });
+    let read = Store::stored_seed_id_at(&dir);
+    let mut wrong = Vec::new();
+    if crate::redb_kv::BEFORE_LOOK_RECOVERY.with(|hook| hook.borrow_mut().take().is_some()) {
+        wrong.push("the restore did not run".to_string());
+    }
+    if let Ok(id) = &read {
+        wrong.push(format!("read the newer store: {id:?}"));
+    }
+    if fs::read(dir.join(RECORDS_FILE)).unwrap() != records_want {
+        wrong.push("the newer record file's bytes changed".to_string());
+    }
+    if fs::read(dir.join(FORMAT_FILE)).unwrap() != format_want {
+        wrong.push("the newer FORMAT changed".to_string());
+    }
+    for d in [&healthy, &dir, &newer_clean, &newer] {
+        clean(d);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

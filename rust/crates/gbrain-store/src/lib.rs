@@ -312,16 +312,17 @@ pub struct Store {
 /// a build with the `fjall` feature (never the addon's) keeps the records in a fjall database
 /// instead when `GBRAIN_RUST_BAKEOFF_STORE=fjall`.
 /// The record file of `dir`; with `create` false only one that is already there (never created).
-/// `kept_file` is the file the look of an open that keeps the format number read (`classify_kept_dir`): the record file is
-/// opened for writing only while its path still names that file, and `None` comes back, with nothing opened, when another
-/// file took its place. A plain open passes `None` and opens the record file at its path.
+/// `kept_file` is the record file the look of an open that keeps the format number read (`classify_kept_dir`): it is
+/// opened for writing only through the look's own handle and only while it is still what the look read, and `None` comes
+/// back, with nothing written, when it is not (`redb_kv::RedbKv::open_kept`). A plain open passes `None` and opens the
+/// record file at its path.
 fn open_records_as(
     dir: &Path,
     concurrent: bool,
     create: bool,
     known: &[u32],
     keep_seed_format: bool,
-    kept_file: Option<redb_kv::FileId>,
+    kept_file: Option<redb_kv::KeptFile>,
 ) -> Result<Option<Arc<dyn Kv>>> {
     debug_assert!(
         kept_file.is_none() || keep_seed_format,
@@ -338,7 +339,7 @@ fn open_records_as(
     }
     let path = dir.join(format::RECORDS_FILE);
     let kv = match kept_file {
-        Some(id) => match redb_kv::RedbKv::open_kept_path(&path, id)? {
+        Some(kept) => match redb_kv::RedbKv::open_kept(&path, kept)? {
             Some(kv) => kv,
             None => return Ok(None),
         },
@@ -426,10 +427,10 @@ enum KeptClass {
 /// Classifies the brain directory `dir` for an open that keeps the format number, from its `FORMAT` file and one read
 /// of its record file (`redb_kv::look`) that changes no record: the file's presence and tables, its commit sequence and
 /// the records the open reads. See [`KeptClass`] for the classes and the refusals. With the class comes the record file
-/// the look read (`None` when it found none, or one with no byte): the writable open opens only that file
+/// the look read, held open (or that it found none): the writable open opens only that file, through the look's handle
 /// (`open_records_as`). `None`, with nothing written, when another record file took the place of the one the look
 /// opened (`redb_kv::look`): the open then reads `FORMAT` again and looks at the new file (`Store::open_dir_in`).
-type KeptLook = Option<(KeptClass, Option<redb_kv::FileId>)>;
+type KeptLook = Option<(KeptClass, redb_kv::KeptFile)>;
 
 fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptLook> {
     let on_disk = format::read_in_as(dir, known, error::STORE_CORRUPT)?;
@@ -444,8 +445,11 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptLook> {
         return Ok(None);
     };
     let snapshot = match look {
-        redb_kv::RecordsLook::Missing | redb_kv::RecordsLook::NoBytes => {
-            return fresh_unless_format_file(None);
+        redb_kv::RecordsLook::Missing => {
+            return fresh_unless_format_file(redb_kv::KeptFile::Missing);
+        }
+        redb_kv::RecordsLook::NoBytes(held) => {
+            return fresh_unless_format_file(redb_kv::KeptFile::Held(held));
         }
         redb_kv::RecordsLook::Locked => {
             return Err(StoreError::new(
@@ -463,9 +467,26 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptLook> {
             snapshot.other_tables().join(", ")
         )));
     }
-    let file = Some(snapshot.file_id());
+    let class = classify_kept_records(&snapshot, on_disk.as_ref(), known)?;
+    Ok(Some((class, redb_kv::KeptFile::Held(snapshot.into_held()))))
+}
+
+/// The class of a store whose record file the look read (`snapshot`) and whose `FORMAT` file is `on_disk`
+/// ([`classify_kept_dir`]).
+fn classify_kept_records(
+    snapshot: &redb_kv::RecordsSnapshot,
+    on_disk: Option<&format::FormatRecord>,
+    known: &[u32],
+) -> Result<KeptClass> {
+    let fresh = || {
+        if on_disk.is_some() {
+            Err(kept_damaged_store())
+        } else {
+            Ok(KeptClass::EmptyFresh)
+        }
+    };
     let Some(read) = snapshot.records() else {
-        return fresh_unless_format_file(file);
+        return fresh();
     };
     let sequence = snapshot.sequence()?;
     match read.get(&keys::meta("format"))? {
@@ -478,8 +499,8 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptLook> {
                      format number, so it wrote no record",
                 ));
             }
-            judge_kept_store(&stored, on_disk.as_ref(), known, read)?;
-            Ok(Some((KeptClass::HealthyCurrent, file)))
+            judge_kept_store(&stored, on_disk, known, read)?;
+            Ok(KeptClass::HealthyCurrent)
         }
         None if read.get(&keys::meta(seed::MANIFEST))?.is_some() => {
             Err(kept_store_without_format())
@@ -487,7 +508,7 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptLook> {
         None if on_disk.is_some() || sequence != 0 || snapshot.holds_entries()? => {
             Err(kept_damaged_store())
         }
-        None => Ok(Some((KeptClass::EmptyFresh, file))),
+        None => Ok(KeptClass::EmptyFresh),
     }
 }
 
@@ -565,8 +586,9 @@ fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
 }
 
 /// How many times an open that keeps the format number reads `FORMAT` and looks again when another record file takes the
-/// place of the one its look opened, during the look or before the writable open (`Store::open_dir_in`).
-const KEPT_OPEN_TRIES: usize = 3;
+/// place of the one its look opened, during the look or before the writable open, or when its look had to recover the
+/// file first (`Store::open_dir_in`).
+const KEPT_OPEN_TRIES: usize = 4;
 
 /// How many times `Store::write` runs a transaction that keeps losing conflicts.
 const WRITE_RETRY_LIMIT: u32 = 1_000;
@@ -654,11 +676,13 @@ impl Store {
         // (`classify_kept_dir`) and opens for writing only the record file it read; the writable open below judges the
         // records again (`open_kv_with`), for a store another handle changed in place in between.
         let mut kept_file = None;
+        let mut kept_fresh = false;
         if options.keep_seed_format {
-            let Some((_, file)) = classify_kept_dir(dir, known)? else {
+            let Some((class, file)) = classify_kept_dir(dir, known)? else {
                 return Ok(None);
             };
-            kept_file = file;
+            kept_fresh = class == KeptClass::EmptyFresh;
+            kept_file = Some(file);
             #[cfg(test)]
             if let Some(hook) = AFTER_KEPT_LOOK.with(|h| h.borrow_mut().take()) {
                 hook();
@@ -682,7 +706,12 @@ impl Store {
         }
         // FORMAT is judged before the record file is opened: a newer brain is never touched.
         let existing = format::read_in(dir, known)?;
-        if existing.is_none() {
+        // A store the look classed new had no `FORMAT`; one that has it now was put in place since: look again.
+        if kept_fresh && existing.is_some() {
+            return Ok(None);
+        }
+        // An open that keeps the format number read the format record in its look, and opens no file by its path after it.
+        if existing.is_none() && !options.keep_seed_format {
             // Without FORMAT the record file says which format it is. Read that without
             // opening the file for writing, so a newer brain is refused with every byte as it was.
             let peeked = redb_kv::peek(&dir.join(format::RECORDS_FILE), &keys::meta("format"));

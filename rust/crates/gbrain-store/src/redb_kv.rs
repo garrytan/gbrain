@@ -15,6 +15,7 @@ use redb::{
 };
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kv");
 /// The commit sequence. It sorts just before the store's id counters (`M` + `next_...`), which
@@ -105,17 +106,34 @@ impl RedbKv {
         Self::init(db)
     }
 
-    /// Opens the record file at `path` for writing only while the path still names the file `id` names, the file the
-    /// look of an open that keeps the format number read ([`RecordsSnapshot::file_id`]): `None`, with nothing written,
-    /// when another file is in its place, none is, or the file has no byte left ([`open_checked`]). Errors as
-    /// [`RedbKv::open_existing_path`].
-    pub(crate) fn open_kept_path(path: &Path, id: FileId) -> Result<Option<Self>> {
-        let Some(file) = open_same(path, id, true).map_err(|e| map(DatabaseError::from(e)))? else {
+    /// Opens the record file of an open that keeps the format number for writing (`Store::open_dir_in`), only while it is
+    /// still what the look read ([`look`]): `None`, with nothing written, when it is not. A [`KeptFile::Missing`] file is
+    /// created anew, never opened if one is there now; a held file is opened through a clone of the look's own handle and
+    /// checked under redb's lock ([`PinnedFile`]): the path still names it, and it has no byte when the look found none,
+    /// or the same first bytes (redb's header) as the look read. The record table is created only in a file the look
+    /// found without one; a file the look found with one and that has none now is `store_corrupt`.
+    pub(crate) fn open_kept(path: &Path, kept: KeptFile) -> Result<Option<Self>> {
+        let io = |e: std::io::Error| StoreError::io(format!("opening {}: {e}", path.display()));
+        let held = match kept {
+            KeptFile::Missing => match HeldFile::create_new(path).map_err(io)? {
+                Some(held) => held,
+                None => return Ok(None),
+            },
+            KeptFile::Held(held) => held,
+        };
+        if matches!(held.expect, Expect::LookAgain | Expect::Bytes) {
+            return Ok(None);
+        }
+        let Some(db) = open_pinned(&held, held.expect.clone()).map_err(map)? else {
             return Ok(None);
         };
-        let Some(db) = open_checked(file).map_err(map)? else {
-            return Ok(None);
-        };
+        if held.table && db.begin_read().map_err(map)?.open_table(TABLE).is_err() {
+            return Err(StoreError::new(
+                STORE_CORRUPT,
+                "the record file has no record table, but it had one when this open looked at it; this open keeps the \
+                 format number, so it did not create the table and wrote no record",
+            ));
+        }
         Self::init(db).map(Some)
     }
 
@@ -165,18 +183,38 @@ impl RedbReadOnlyKv {
 
     /// [`open_path`](Self::open_path), but a record file that was not closed cleanly is first repaired by one
     /// writable open of the file that runs no transaction (redb's own recovery: no record and no format number
-    /// changes), then opened read-only. Errors as `open_path`, and `store_locked` while another handle has it open.
+    /// changes), then opened read-only. The file is opened once by its path and every step opens a clone of that one
+    /// file, checked under redb's lock ([`PinnedFile`]); when another file took its place, `store_locked` and nothing
+    /// is written. Errors as `open_path`, and `store_locked` while another handle has it open.
     pub fn open_path_recovering(path: &Path) -> Result<Self> {
-        if path.exists() {
-            match Database::builder().open_read_only(path) {
-                Ok(db) => return Ok(Self { db }),
-                Err(redb::DatabaseError::RepairAborted) => {
-                    drop(Database::builder().open(path).map_err(map)?);
-                }
-                Err(_) => {}
-            }
+        let io = |e: std::io::Error| StoreError::io(format!("reading {}: {e}", path.display()));
+        let Some(held) = HeldFile::open(path).map_err(io)? else {
+            return Self::open_path(path);
+        };
+        let replaced = || {
+            StoreError::new(
+                STORE_LOCKED,
+                "another record file took the place of the one this open read; nothing was written",
+            )
+        };
+        match open_read_only_pinned(&held) {
+            Ok(Some(db)) => return Ok(Self { db }),
+            Ok(None) => return Err(replaced()),
+            Err(DatabaseError::RepairAborted) => {}
+            Err(e) => return Err(map(e)),
         }
-        Self::open_path(path)
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_LOOK_RECOVERY.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        match open_pinned(&held, Expect::Bytes).map_err(map)? {
+            Some(db) => drop(db),
+            None => return Err(replaced()),
+        }
+        match open_read_only_pinned(&held).map_err(map)? {
+            Some(db) => Ok(Self { db }),
+            None => Err(replaced()),
+        }
     }
 }
 
@@ -303,8 +341,8 @@ pub fn peek(path: &Path, key: &[u8]) -> Option<Vec<u8>> {
 pub(crate) enum RecordsLook {
     /// No record file.
     Missing,
-    /// A record file with no byte (a crash before redb wrote its header).
-    NoBytes,
+    /// A record file with no byte (a crash before redb wrote its header), held open.
+    NoBytes(HeldFile),
     /// Another handle or process has the file open.
     Locked,
     /// A file redb does not read as a record file, and why.
@@ -320,8 +358,8 @@ pub(crate) struct RecordsSnapshot {
     // Declared before the database, so it ends first.
     snapshot: Option<Snapshot>,
     other_tables: Vec<String>,
-    _db: LookHandle,
-    file: FileId,
+    db: Option<LookHandle>,
+    held: HeldFile,
 }
 
 /// The open database a look reads through: read-only, or the writable handle that ran redb's recovery on a file a
@@ -359,18 +397,22 @@ impl RecordsSnapshot {
         }
     }
 
-    /// The file the look read: an open that keeps the format number opens the record file for writing only while its
-    /// path still names this file ([`RedbKv::open_kept_path`]).
-    pub(crate) fn file_id(&self) -> FileId {
-        self.file
-    }
-
     /// Whether the file holds any entry besides the commit sequence (see [`KvRead::holds_entries`]).
     pub(crate) fn holds_entries(&self) -> Result<bool> {
         match &self.snapshot {
             Some(s) => s.holds_entries(),
             None => Ok(false),
         }
+    }
+
+    /// Ends the read and closes the look's database, and gives back the record file the look held: an open that keeps
+    /// the format number opens that file for writing, and only while it is still what the look read
+    /// ([`RedbKv::open_kept`]). The database is closed first, so no two redb handles of the one file are ever open at
+    /// once (they would share its locks).
+    pub(crate) fn into_held(mut self) -> HeldFile {
+        self.snapshot = None;
+        self.db = None;
+        self.held
     }
 }
 
@@ -385,90 +427,265 @@ fn look_error(e: DatabaseError) -> RecordsLook {
 }
 
 /// Which file a path named when it was opened: its device and inode number. Off Unix every file reads as the same one,
-/// so there an open by path is not checked.
+/// so there the open does not tell one file from another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FileId(u64, u64);
 
 impl FileId {
-    fn of(file: &std::fs::File) -> std::io::Result<FileId> {
-        let meta = file.metadata()?;
+    fn of(meta: &std::fs::Metadata) -> FileId {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            Ok(FileId(meta.dev(), meta.ino()))
+            FileId(meta.dev(), meta.ino())
         }
         #[cfg(not(unix))]
         {
             let _ = meta;
-            Ok(FileId(0, 0))
+            FileId(0, 0)
         }
     }
 }
 
-/// Opens the file at `path` (to read and write when `write`, as redb's writable open does) only when the path still names
-/// the file `id` names and that file holds bytes: `None` when another file is in its place, none is, or it has no byte
-/// (so redb never sets up a new database in it). Each call opens the file anew, so no two redb handles share a lock.
-/// Nothing is written.
-fn open_same(path: &Path, id: FileId, write: bool) -> std::io::Result<Option<std::fs::File>> {
-    let file = match std::fs::OpenOptions::new()
-        .read(true)
-        .write(write)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let same = FileId::of(&file)? == id && file.metadata()?.len() > 0;
-    Ok(same.then_some(file))
+/// How many bytes of the record file's start a look keeps to compare: redb's header (its two commit slots, with the
+/// root page and its checksum and the last transaction id) is well inside them.
+const HEADER_BYTES: usize = 4096;
+
+/// What a pinned open expects of the held file when it checks it under redb's lock ([`PinnedFile`]).
+#[derive(Clone, Debug)]
+enum Expect {
+    /// At least one byte: the open runs redb's recovery or opens it read-only, never sets up a new database in it.
+    Bytes,
+    /// No byte: the open sets up a new database in it.
+    Empty,
+    /// These first bytes, read by the look under its own lock: the records the look read, unchanged since.
+    Header(Vec<u8>),
+    /// Nothing to compare: the look recovered the file, and closing that handle rewrote its header. The open that keeps
+    /// the format number looks again instead.
+    LookAgain,
 }
 
-/// A read-only open of the record file at `path` while it is still the file the look opened first (`id`): `None` when
-/// another file is in its place ([`open_same`]).
-fn open_read_only_same(
-    path: &Path,
-    id: FileId,
-) -> std::result::Result<Option<ReadOnlyDatabase>, DatabaseError> {
-    let Some(file) = open_same(path, id, false)? else {
-        return Ok(None);
-    };
-    let backend = redb::backends::FileBackend::new(file)?;
-    Database::builder()
-        .open_read_only_with_backend(backend)
-        .map(Some)
-}
-
-/// redb's backend on the record file the look checked: it never lets redb set up a new database in the file. When the file
-/// has no byte as redb reads its length (a restore emptied it in place), redb's open fails before it writes, as its open
-/// of an existing file does, and `emptied` says so.
+/// The record file a look opened, kept open: every later step opens a clone of it, never the path again.
 #[derive(Debug)]
-struct CheckedFile {
-    file: redb::backends::FileBackend,
-    emptied: Arc<std::sync::atomic::AtomicBool>,
+pub(crate) struct HeldFile {
+    file: std::fs::File,
+    path: std::path::PathBuf,
+    id: FileId,
+    expect: Expect,
+    /// Whether the look found the record table: a writable open never creates it in such a file.
+    table: bool,
 }
 
-impl StorageBackend for CheckedFile {
-    fn len(&self) -> std::io::Result<u64> {
-        let len = self.file.len()?;
-        if len == 0 {
-            self.emptied
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            return Err(std::io::Error::other(
-                "the record file has no byte left; no database was set up in it",
-            ));
+/// The record file an open that keeps the format number opens for writing ([`RedbKv::open_kept`]).
+#[derive(Debug)]
+pub(crate) enum KeptFile {
+    /// The look found no record file: the open creates it, and only while none is there.
+    Missing,
+    /// The record file the look held.
+    Held(HeldFile),
+}
+
+impl HeldFile {
+    /// Opens the file at `path` once, to read and write when it may (redb's writable open needs both), else only to
+    /// read. `None` when there is no file.
+    fn open(path: &Path) -> std::io::Result<Option<HeldFile>> {
+        let opened = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::fs::File::open(path),
+            other => other,
+        };
+        let file = match opened {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let id = FileId::of(&file.metadata()?);
+        Ok(Some(HeldFile {
+            file,
+            path: path.to_path_buf(),
+            id,
+            expect: Expect::Bytes,
+            table: false,
+        }))
+    }
+
+    /// Creates the record file at `path`, which must not be there: `None` when a file is there now (another open, or
+    /// a restore, put one there since the look found none).
+    fn create_new(path: &Path) -> std::io::Result<Option<HeldFile>> {
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let id = FileId::of(&file.metadata()?);
+        Ok(Some(HeldFile {
+            file,
+            path: path.to_path_buf(),
+            id,
+            expect: Expect::Empty,
+            table: false,
+        }))
+    }
+
+    /// The first bytes of the held file, as many as it holds up to [`HEADER_BYTES`].
+    fn header(&self) -> std::io::Result<Vec<u8>> {
+        let len = usize::try_from(self.file.metadata()?.len())
+            .unwrap_or(usize::MAX)
+            .min(HEADER_BYTES);
+        let mut out = vec![0; len];
+        read_exact_at(&self.file, &mut out, 0)?;
+        Ok(out)
+    }
+
+    /// A redb backend on a clone of the held file that checks it under redb's first lock ([`PinnedFile`]), and the flag
+    /// that says the check failed.
+    fn pinned(&self, expect: Expect) -> std::io::Result<(PinnedFile, Arc<AtomicBool>)> {
+        let replaced = Arc::new(AtomicBool::new(false));
+        let file = redb::backends::FileBackend::new(self.file.try_clone()?)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok((
+            PinnedFile {
+                file,
+                probe: self.file.try_clone()?,
+                path: self.path.clone(),
+                id: self.id,
+                expect,
+                checked: AtomicBool::new(false),
+                replaced: replaced.clone(),
+            },
+            replaced,
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, out, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &std::fs::File, mut out: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    while !out.is_empty() {
+        let n = std::os::windows::fs::FileExt::seek_read(file, out, offset)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
-        Ok(len)
+        out = &mut out[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+/// redb's backend on a clone of a held record file ([`HeldFile`]). redb takes its file locks before it reads or writes
+/// anything (`lock_for_open`); the first lock it gets here also checks, under that lock, that the path still names the
+/// held file and that the file is what the open expects ([`Expect`]). When it is not, the backend gives the lock back
+/// and answers that the file is locked, so redb's open fails before it touches a byte, and `replaced` says why. Until
+/// the check passes, every read, write and length call fails, so nothing reaches the file before it.
+#[derive(Debug)]
+struct PinnedFile {
+    file: redb::backends::FileBackend,
+    /// Another clone, to read the held file's metadata and first bytes (it shares the file and its locks).
+    probe: std::fs::File,
+    path: std::path::PathBuf,
+    id: FileId,
+    expect: Expect,
+    checked: AtomicBool,
+    replaced: Arc<AtomicBool>,
+}
+
+impl PinnedFile {
+    /// Whether the path still names the held file and the file is as expected. Run under redb's first lock.
+    fn still_the_file(&self) -> std::io::Result<bool> {
+        let held = self.probe.metadata()?;
+        if FileId::of(&held) != self.id {
+            return Ok(false);
+        }
+        match std::fs::metadata(&self.path) {
+            Ok(named) if FileId::of(&named) == self.id => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        Ok(match &self.expect {
+            Expect::Bytes => held.len() > 0,
+            Expect::Empty => held.len() == 0,
+            Expect::Header(want) => {
+                if held.len() < want.len() as u64 || want.is_empty() {
+                    false
+                } else {
+                    let mut now = vec![0; want.len()];
+                    read_exact_at(&self.probe, &mut now, 0)?;
+                    now == *want
+                }
+            }
+            Expect::LookAgain => false,
+        })
+    }
+
+    /// After redb's lock call on `start..end` returned `taken`: the first lock taken runs the check.
+    fn after_lock(
+        &self,
+        taken: bool,
+        start: std::ops::Bound<u64>,
+        end: std::ops::Bound<u64>,
+    ) -> std::result::Result<bool, redb::BackendError> {
+        if !taken || self.checked.load(Ordering::SeqCst) {
+            return Ok(taken);
+        }
+        match self.still_the_file() {
+            Ok(true) => {
+                self.checked.store(true, Ordering::SeqCst);
+                Ok(true)
+            }
+            Ok(false) => {
+                self.replaced.store(true, Ordering::SeqCst);
+                self.file.unlock_range(start, end)?;
+                Ok(false)
+            }
+            Err(e) => {
+                let _ = self.file.unlock_range(start, end);
+                Err(e.into())
+            }
+        }
+    }
+
+    fn ready(&self) -> std::io::Result<()> {
+        if self.checked.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(
+                "the record file was not checked under its lock; nothing was read or written",
+            ))
+        }
+    }
+}
+
+impl StorageBackend for PinnedFile {
+    fn len(&self) -> std::io::Result<u64> {
+        self.ready()?;
+        self.file.len()
     }
     fn read(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
+        self.ready()?;
         self.file.read(offset, out)
     }
     fn set_len(&self, len: u64) -> std::io::Result<()> {
+        self.ready()?;
         self.file.set_len(len)
     }
     fn sync_data(&self) -> std::io::Result<()> {
+        self.ready()?;
         self.file.sync_data()
     }
     fn write(&self, offset: u64, data: &[u8]) -> std::io::Result<()> {
+        self.ready()?;
         self.file.write(offset, data)
     }
     fn close(&self) -> std::io::Result<()> {
@@ -479,28 +696,46 @@ impl StorageBackend for CheckedFile {
         start: std::ops::Bound<u64>,
         end: std::ops::Bound<u64>,
     ) -> std::result::Result<bool, redb::BackendError> {
-        self.file.try_lock_range(start, end)
+        let taken = self.file.try_lock_range(start, end)?;
+        self.after_lock(taken, start, end)
     }
     fn try_lock_shared_range(
         &self,
         start: std::ops::Bound<u64>,
         end: std::ops::Bound<u64>,
     ) -> std::result::Result<bool, redb::BackendError> {
-        self.file.try_lock_shared_range(start, end)
+        let taken = self.file.try_lock_shared_range(start, end)?;
+        self.after_lock(taken, start, end)
     }
     fn lock_range(
         &self,
         start: std::ops::Bound<u64>,
         end: std::ops::Bound<u64>,
     ) -> std::result::Result<(), redb::BackendError> {
-        self.file.lock_range(start, end)
+        self.file.lock_range(start, end)?;
+        if self.after_lock(true, start, end)? {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(
+                "another record file took the place of the one the open read",
+            )
+            .into())
+        }
     }
     fn lock_shared_range(
         &self,
         start: std::ops::Bound<u64>,
         end: std::ops::Bound<u64>,
     ) -> std::result::Result<(), redb::BackendError> {
-        self.file.lock_shared_range(start, end)
+        self.file.lock_shared_range(start, end)?;
+        if self.after_lock(true, start, end)? {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(
+                "another record file took the place of the one the open read",
+            )
+            .into())
+        }
     }
     fn unlock_range(
         &self,
@@ -518,42 +753,50 @@ impl StorageBackend for CheckedFile {
     }
 }
 
-/// redb's writable open of `file`, the record file the look checked ([`open_same`]), that never sets up a new database in
-/// it ([`CheckedFile`]): `None`, with nothing written, when the file has no byte left by the time redb reads its length.
-fn open_checked(file: std::fs::File) -> std::result::Result<Option<Database>, DatabaseError> {
+/// redb's writable open of a clone of `held`, checked under its lock as `expect` says ([`PinnedFile`]): `None`, with
+/// nothing written, when the check fails. With [`Expect::Empty`] redb sets up a new database in the file; with any
+/// other expectation the file holds bytes when redb reads it, so it never does.
+fn open_pinned(
+    held: &HeldFile,
+    expect: Expect,
+) -> std::result::Result<Option<Database>, DatabaseError> {
     #[cfg(test)]
     if let Some(hook) = AFTER_SAME_FILE_CHECK.with(|h| h.borrow_mut().take()) {
         hook();
     }
-    let emptied = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let backend = CheckedFile {
-        file: redb::backends::FileBackend::new(file)?,
-        emptied: emptied.clone(),
-    };
+    let (backend, replaced) = held.pinned(expect)?;
     match Database::builder().create_with_backend(backend) {
         Ok(db) => Ok(Some(db)),
-        Err(_) if emptied.load(std::sync::atomic::Ordering::SeqCst) => Ok(None),
+        Err(_) if replaced.load(Ordering::SeqCst) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
-/// Opens a file that a writer left without closing it (redb's `RepairAborted` on a read-only open): one writable open
-/// runs redb's recovery, and the look reads through that same handle (no transaction writes), so a writer that opens the
-/// file after the recovery cannot leave it for recovery again before the read. The recovery opens the file only while
-/// `path` still names the file the look opened (`id`); `None` when another file is in its place or the file has no byte
-/// left ([`open_checked`]): the open then reads `FORMAT` and looks again from the start, so a file a restore renames
-/// into place is never opened for writing before its `FORMAT` is read.
-fn look_recovered(path: &Path, id: FileId) -> std::result::Result<Option<LookHandle>, RecordsLook> {
+/// redb's read-only open of a clone of `held`, checked under its lock ([`PinnedFile`], [`Expect::Bytes`]): `None` when
+/// another file took its place.
+fn open_read_only_pinned(
+    held: &HeldFile,
+) -> std::result::Result<Option<ReadOnlyDatabase>, DatabaseError> {
+    let (backend, replaced) = held.pinned(Expect::Bytes)?;
+    match Database::builder().open_read_only_with_backend(backend) {
+        Ok(db) => Ok(Some(db)),
+        Err(_) if replaced.load(Ordering::SeqCst) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Opens a file that a writer left without closing it (redb's `RepairAborted` on a read-only open): one writable open of
+/// a clone of the held file runs redb's recovery, and the look reads through that same handle (no transaction writes),
+/// so a writer that opens the file after the recovery cannot leave it for recovery again before the read. `None` when,
+/// under redb's lock, the path no longer names the held file or the file has no byte left ([`PinnedFile`]): the open then
+/// reads `FORMAT` and looks again from the start, so a file a restore puts in place is never opened for writing before
+/// its `FORMAT` is read.
+fn look_recovered(held: &HeldFile) -> std::result::Result<Option<LookHandle>, RecordsLook> {
     #[cfg(test)]
     if let Some(hook) = BEFORE_LOOK_RECOVERY.with(|h| h.borrow_mut().take()) {
         hook();
     }
-    let file = match open_same(path, id, true) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Ok(None),
-        Err(e) => return Err(look_error(e.into())),
-    };
-    let db = match open_checked(file) {
+    let db = match open_pinned(held, Expect::Bytes) {
         Ok(Some(db)) => db,
         Ok(None) => return Ok(None),
         Err(e) => return Err(look_error(e)),
@@ -571,44 +814,49 @@ thread_local! {
     /// the writer that held the file, as a crash does.
     pub(crate) static BEFORE_LOOK_RETRY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
-    /// Runs once in [`look`] after a read-only open met redb's `RepairAborted` and before the open that runs redb's
-    /// recovery: the seam a test uses to stand for a restore that puts another file in place in between.
+    /// Runs once after a read-only open met redb's `RepairAborted` and before the open that runs redb's recovery (in
+    /// [`look`] and in [`RedbReadOnlyKv::open_path_recovering`]): the seam a test uses to stand for a restore that puts
+    /// another file in place in between.
     pub(crate) static BEFORE_LOOK_RECOVERY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once before redb opens a held record file for writing (the look's recovery, or the kept writable open),
+    /// after the clone is made and before redb takes its lock: the seam a test uses to stand for a restore that empties
+    /// the file in place, or renames another file into its place, in between.
+    pub(crate) static AFTER_SAME_FILE_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Runs once in [`look`] after the open that runs redb's recovery and before the look reads the file: the seam a test
     /// uses to stand for a writer that opens the recovered file and crashes again.
-    /// Runs once after an open of the record file the look checked found it still that file, with bytes ([`open_same`]),
-    /// and before redb opens it for writing (the look's recovery, or the kept writable open): the seam a test uses to
-    /// stand for a restore that empties the file in place in between.
-    pub(crate) static AFTER_SAME_FILE_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_LOOK_RECOVERY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Reads the record file at `path` in one read transaction (see [`RecordsLook`]). `store_io` when the file cannot be
-/// read at all (its metadata, or opening it). Every open of the look is of the one file it opened first: `None`, with
-/// nothing written, when another file takes that file's place during the look (or a restore empties it before the
-/// recovery). The caller then reads `FORMAT` again before it looks at the new file (`Store::open_dir_in`).
+/// read at all (its metadata, or opening it). The look opens the file once and keeps it ([`HeldFile`]); every later open
+/// is of a clone of that one file, checked under redb's lock ([`PinnedFile`]): `None`, with nothing written, when another
+/// file takes that file's place during the look (or a restore empties it before the recovery). The caller then reads
+/// `FORMAT` again before it looks at the new file (`Store::open_dir_in`).
 pub(crate) fn look(path: &Path) -> Result<Option<RecordsLook>> {
+    let io = |e: std::io::Error| StoreError::io(format!("reading {}: {e}", path.display()));
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Some(RecordsLook::Missing));
         }
-        Err(e) => return Err(StoreError::io(format!("reading {}: {e}", path.display()))),
+        Err(e) => return Err(io(e)),
     };
     if !meta.is_file() {
         return Ok(Some(RecordsLook::Unreadable("it is not a file".into())));
     }
-    if meta.len() == 0 {
-        return Ok(Some(RecordsLook::NoBytes));
+    let Some(mut held) = HeldFile::open(path).map_err(io)? else {
+        return Ok(Some(RecordsLook::Missing));
+    };
+    if held.file.metadata().map_err(io)?.len() == 0 {
+        held.expect = Expect::Empty;
+        return Ok(Some(RecordsLook::NoBytes(held)));
     }
-    let io = |e: std::io::Error| StoreError::io(format!("reading {}: {e}", path.display()));
-    let id = FileId::of(&std::fs::File::open(path).map_err(io)?).map_err(io)?;
-    let opened = match open_read_only_same(path, id) {
+    let opened = match open_read_only_pinned(&held) {
         Ok(db) => Ok(db.map(LookHandle::ReadOnly)),
-        Err(DatabaseError::RepairAborted) => look_recovered(path, id),
+        Err(DatabaseError::RepairAborted) => look_recovered(&held),
         Err(_) => {
             #[cfg(test)]
             if let Some(hook) = BEFORE_LOOK_RETRY.with(|h| h.borrow_mut().take()) {
@@ -616,9 +864,9 @@ pub(crate) fn look(path: &Path) -> Result<Option<RecordsLook>> {
             }
             // Once more: the writer whose lock failed the first open may have stopped since, also without closing the
             // file (a crash), which leaves it for redb's recovery as above, not damaged.
-            match open_read_only_same(path, id) {
+            match open_read_only_pinned(&held) {
                 Ok(db) => Ok(db.map(LookHandle::ReadOnly)),
-                Err(DatabaseError::RepairAborted) => look_recovered(path, id),
+                Err(DatabaseError::RepairAborted) => look_recovered(&held),
                 Err(e) => Err(look_error(e)),
             }
         }
@@ -627,6 +875,13 @@ pub(crate) fn look(path: &Path) -> Result<Option<RecordsLook>> {
         Ok(Some(db)) => db,
         Ok(None) => return Ok(None),
         Err(look) => return Ok(Some(look)),
+    };
+    // The bytes the writable open compares under its own lock. Read while this handle holds the file: a read-only
+    // handle keeps every writer out, so they are the bytes of the records read below. A recovered file's header changes
+    // when the recovering handle closes, so the open that keeps the format number looks again ([`Expect::LookAgain`]).
+    held.expect = match &db {
+        LookHandle::ReadOnly(_) => Expect::Header(held.header().map_err(io)?),
+        LookHandle::Recovered(_) => Expect::LookAgain,
     };
     let tx = match db.begin_read() {
         Ok(tx) => tx,
@@ -654,11 +909,12 @@ pub(crate) fn look(path: &Path) -> Result<Option<RecordsLook>> {
     if has_table && let Err(e) = tx.open_table(TABLE) {
         return Ok(Some(RecordsLook::Unreadable(e.to_string())));
     }
+    held.table = has_table;
     Ok(Some(RecordsLook::Read(Box::new(RecordsSnapshot {
         snapshot: has_table.then_some(Snapshot { tx }),
         other_tables,
-        _db: db,
-        file: id,
+        db: Some(db),
+        held,
     }))))
 }
 
