@@ -1139,6 +1139,7 @@ jobs:
           lane bench-rust-owner-cleanup "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/bench-rust-owner-cleanup.test.ts"   # 2s
           lane refusal-swallow-autopilot "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/refusal-swallow-autopilot.test.ts"   # 2s
           lane serve-transport-application-name "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/serve-transport-application-name.test.ts"   # 2s
+          lane rust-engine-sync-admission-stamp "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-sync-admission-stamp.test.ts"   # 2s
           lane engine-swap-store-fence-owner "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/engine-swap-store-fence-owner.test.ts"   # 1s
           lane page-purge-rust-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/page-purge-rust-refusal.test.ts"   # 1s
           lane rust-embedding-vector-presence "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-embedding-vector-presence.test.ts"   # 1s

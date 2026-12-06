@@ -118,6 +118,7 @@ rust-embedding-vector-presence	2
 rust-managed-refresh-hold	2
 rust-store-newer-format-refusal	2
 serve-transport-application-name	2
+rust-engine-sync-admission-stamp	2
 shadow-rechunk-chunk-ids	2
 engine-swap-store-fence-owner	2
 rust-engine-snapshot-overlay	2
