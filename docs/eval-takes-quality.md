@@ -17,7 +17,7 @@ bumps the version.
 | `gbrain eval takes-quality run [flags]` | yes (samples takes) | 0 PASS, 1 FAIL, 2 INCONCLUSIVE |
 | `gbrain eval takes-quality replay <receipt>` | **no** (disk-only) | 0 PASS, 1 FAIL, 2 INCONCLUSIVE |
 | `gbrain eval takes-quality trend [flags]` | yes (reads runs table) | 0 |
-| `gbrain eval takes-quality regress --against <receipt>` | yes | 0 OK, 1 regression |
+| `gbrain eval takes-quality regress --against <receipt>` | yes | 0 OK, 1 regression, 2 INCONCLUSIVE (fresh run was inconclusive; no comparison) |
 
 `replay` is the only mode that runs without `DATABASE_URL` — it reads the
 receipt file from disk and re-renders it. The other modes need the brain.
@@ -31,7 +31,7 @@ receipt file from disk and re-renders it. The other modes need the brain.
 | `--budget-usd N` | unset | Abort before next call's projected cost would exceed cap. Models without a `pricing.ts` entry fail loud rather than silently blowing the budget. |
 | `--source db|fs` | `db` | `fs` is reserved; the runner refuses it and asks for `--source db`. |
 | `--slug-prefix P` | unset | Filter takes to pages whose slug starts with P. |
-| `--models a,b,c` | `google:gemini-4-neon,anthropic:claude-opus-5-5,deepseek:deepseek-v4-pro` | Comma-separated panel (3 distinct providers; requires at least 2 configured provider keys or returns a zero-call `inconclusive` receipt with exit 2 before calling any judge). |
+| `--models a,b,c` | `google:gemini-4-neon,anthropic:claude-opus-5-5,deepseek:deepseek-v4-pro` | Comma-separated panel (default spans 3 distinct providers). At least 2 panel models need a configured provider key; otherwise the run returns a zero-call `inconclusive` receipt (exit 2) naming the missing keys before calling any judge. With 2 of 3 usable, only those judges are priced and called, and the third is recorded in `errors` as `provider_unavailable`. |
 | `--json` | off | Emit the full receipt to stdout. |
 
 ## Receipt JSON shape (`schema_version: 1`)
@@ -120,8 +120,11 @@ as a best-effort artifact. The DB row carries the full receipt JSON in the
 `receipt_json` JSONB column, so when the disk artifact is gone, `replay`
 can still reconstruct via `loadReceiptFromDb`.
 
-The 4-sha primary key is unique (`UNIQUE` constraint) so re-running an
-identical eval is `INSERT ... ON CONFLICT DO NOTHING` — idempotent.
+The 4-sha primary key is unique (`UNIQUE` constraint), so re-running an
+identical eval keeps the stored row, except that a stored `inconclusive` row
+is replaced by a later `pass` or `fail` run with the same four shas. A
+zero-call `inconclusive` run (too few usable judges, `cycles_run: 0`) is
+not persisted to the DB or disk.
 
 ## Trend output
 

@@ -1332,13 +1332,17 @@ a key-aware default can differ from the daemon's.
 
 A slot key always wins, even when its provider has no key here (that slot
 then errors at call time). An unset slot whose default provider has no key on
-this install takes the brain's chat model instead (#4636). Slots A and C share
-that substitute: on a brain with no Google or DeepSeek key, two of the three
-judges are one model, and setting only `slot_b` to the chat model makes all
-three judges one model. When `models.tier.reasoning` is set and neither
+this install takes a substitute instead (#4636): first a keyed model from a
+provider not yet on the panel, then a keyed model not yet on the panel, and
+the brain's chat model only as the last resort. With keys for two or more
+providers the judges stay distinct models. On a single-provider brain the
+unkeyed slots share the chat model unless its configured fallback chain
+offers another keyed model: on an Anthropic-only brain two of the three
+judges are one model, and setting only `slot_b` to the chat model makes
+all three judges one model. When `models.tier.reasoning` is set and neither
 `models.chat` nor `models.eval.longmemeval` is, the chat model and the reader
-both resolve to that tier, so the substitute is also the reader: those judges
-grade their own answers.
+both resolve to that tier, so a chat-model substitute is also the reader:
+those judges grade their own answers.
 
 **No metered chat calls on a subscription-only brain.** Route the reader and
 the extractor through tiers on `claude-cli`, and set the three slot keys to
@@ -1424,7 +1428,7 @@ Cost: two numbers that cover different calls, so neither bounds the other.
   cap per call: 32,000 for `google:gemini-4-neon`, 4,096 for
   `anthropic:claude-opus-5-5`, and 4,000 for `deepseek:deepseek-v4-pro`). At
   the fixture's 10 questions it depends on the panel: about $6.20 on the
-  default three-provider panel and $2.80 on a sonnet/opus/sonnet panel (the
+  default three-provider panel and $2.00 on a sonnet/opus/sonnet panel (the
   #4636 substitute on an Anthropic-only brain). Unpriced judges such as
   `claude-cli:*` add nothing, and a row written without a batch summary (a
   run that failed part-way) records 0.
