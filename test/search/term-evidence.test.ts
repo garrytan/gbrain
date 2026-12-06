@@ -452,6 +452,28 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     expect((markerRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
       missing_from_results: ['openai'],
     });
+
+    // Query redaction must stay isolated from result-row redaction so an assignment-style query
+    // cannot contaminate row echoValues and redact unredacted tokens inside returned rows.
+    const refToken = 'Zx9QwErTy7UiOp3AsDfGh';
+    await asOwner(engine, async tx => {
+      await importFromContent(tx, 'notes/heron-ref', [
+        '# Heron Ref',
+        `Heron commit ref ${refToken} documented here.`,
+      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+    });
+    for (const extra of [{}, { return_unit: 'page' as const }]) {
+      const isoRes = await withEnv(KEYLESS_ENV, () =>
+        dispatchToolCall(engine, 'search', { query: `heron api_key=${refToken} quantumflux`, ...extra }, mcpOpts(false)));
+      const isoRows = JSON.parse(isoRes.content[0]!.text) as Array<{ slug: string; chunk_text?: string }>;
+      const refRow = isoRows.find(r => r.slug === 'notes/heron-ref');
+      expect(refRow?.chunk_text).toContain(refToken);
+      expect(refRow?.chunk_text).not.toContain('<REDACTED:');
+      expect((isoRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+        missing_from_results: ['api', 'key', 'quantumflux'],
+      });
+      expect(JSON.stringify(isoRes._meta).toLowerCase()).not.toContain(refToken.toLowerCase());
+    }
   });
 
   test('preserves _meta.retrieval.coverage alongside term_evidence without overwriting it', async () => {

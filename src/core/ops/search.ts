@@ -143,22 +143,21 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
     return returned;
   };
   const queryText = typeof p.query === 'string' ? p.query : '';
+  const safeQuery = queryText ? String(redactRetrievalOutput([], { q: queryText }).meta.q ?? '') : '';
   const withTerms = <T extends SearchResult>(visible: T[], outMeta: Record<string, unknown>): T[] => {
-    const safeQuery = typeof outMeta._te_q === 'string' ? outMeta._te_q : '';
-    delete outMeta._te_q;
     const te = attachTermEvidence(safeQuery, visible, p.explain === true);
     if (te.meta) outMeta.term_evidence = te.meta;
     return te.rows;
   };
   if (!evidence) {
-    const output = redactRetrievalOutput(results, { ...meta, ...shown, ...(queryText ? { _te_q: queryText } : {}) });
+    const output = redactRetrievalOutput(results, { ...meta, ...shown });
     const visible = withTerms(applySnippetCap(output.results, resultChunkCap(p.snippet_chars, snippetCap)), output.meta);
     return emit(output, projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean));
   }
   // Evidence delivery: explicit snippet_chars wins over the delivered blocks;
   // otherwise the blocks are returned whole (their budget already bounds
   // them). The cap runs before the meta is emitted so it can report itself.
-  const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown, ...(queryText ? { _te_q: queryText } : {}) });
+  const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown });
   // An explicit budget's cap holds at this final boundary too (snippet
   // markers and redaction recounted); without one both are no-ops.
   const capped = withTerms(capEvidenceToBudget(evidence.explicitSnippet ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery) : output.results, output.meta.delivery, true, untrusted, operatorMeetings), output.meta);
