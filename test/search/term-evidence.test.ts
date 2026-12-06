@@ -241,6 +241,21 @@ describe('computeTermEvidence (pure)', () => {
     expect(computeTermEvidence('https://app.example.com/magic?token=secretlink123', []).meta).toEqual({
       missing_from_results: ['https://app.example.com/…'],
     });
+    // Long (>200-char), explicit-port, and markdown-wrapped URLs rejected by parseIdentifier must be omitted rather than tokenized into words.
+    const longResetUrl = 'https://app.example.com/reset/' + 'seg/'.repeat(55) + 'opaqueresetcode999';
+    expect(extractQueryContentTerms(longResetUrl)).toEqual([]);
+    expect(extractQueryContentTerms(`status ${longResetUrl}`).map(t => t.term)).toEqual(['status']);
+    expect(extractQueryContentTerms('status https://app.example.com:8443/signin?code=opaqueportcode77').map(t => t.term)).toEqual(['status']);
+    expect(extractQueryContentTerms('check [signin](https://app.example.com:8443/reset/opaquekey88/555-555-0142)').map(t => t.term)).toEqual(['check', 'signin']);
+
+    // Non-explain clean hit stops indexing rows once all query terms match in row 1.
+    const bigRows = [
+      makeRow({ slug: 'notes/first', title: 'Atlas', chunk_text: 'Atlas overview.' }),
+      ...Array.from({ length: 100 }, (_, i) => makeRow({ slug: `notes/pad${i}`, title: `Pad ${i}`, chunk_text: 'unrelated '.repeat(800) })),
+    ];
+    const perfStart = performance.now();
+    expect(computeTermEvidence('atlas', bigRows).meta).toBeUndefined();
+    expect(performance.now() - perfStart).toBeLessThan(100);
     expect(computeTermEvidence('INV-555-555-0142', [
       makeRow({ title: 'Invoice', chunk_text: 'Phone 555-555-0142 only.' }),
     ]).meta).toEqual({ missing_from_results: ['INV-555-555-0142'] });
@@ -655,6 +670,13 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     const composedHangul = '한글Zx9QwErTy7UiOp3AsDfGh';
     expect(redactQueryForDiagnostics(`api_key="${jamoHangul}" repeat ${composedHangul}`)).toBe('');
     expect(redactQueryForDiagnostics(`api_key="${composedHangul}" repeat ${jamoHangul}`)).toBe('');
+    // Pasted HTTP Cookie headers are detected via TRANSCRIPT_LANE_SCAN_OPTS and suppress term diagnostics cleanly.
+    const cookieVal = 'opaquecookiesession9876543210abcdef';
+    expect(redactQueryForDiagnostics(`heron Cookie: session_id=${cookieVal}; theme=dark quantumflux`)).toBe('');
+    const cookieMiss = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: `zzzmissing Cookie: session_id=${cookieVal}` }, mcpOpts(false)));
+    expect(JSON.stringify(cookieMiss).toLowerCase()).not.toContain(cookieVal);
+    expect((cookieMiss._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence).toBeUndefined();
     expect(redactQueryForDiagnostics('heron pricing quantumflux')).toBe('heron pricing quantumflux');
 
     // 3. Nested projected field (follow_up.args.grep) carrying a redaction marker triggers fail-closed detection even when chunk_text is capped.

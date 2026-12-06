@@ -1,4 +1,4 @@
-import { applyRedaction, planRedaction, type RedactionPlan } from '../secret-scan.ts';
+import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS, type RedactionPlan } from '../secret-scan.ts';
 import { DEGRADED_REASONS, DEGRADED_STAGES } from '../types.ts';
 import type { Operation } from '../ops/contract.ts';
 
@@ -145,7 +145,7 @@ export function redactQueryForDiagnostics(query: string): string {
   if (!query || query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return '';
   const nfc = query.normalize('NFC');
   if (nfc.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return '';
-  const plan = planRedaction(nfc, { highEntropy: true, labeledCredentials: true });
+  const plan = planRedaction(nfc, TRANSCRIPT_LANE_SCAN_OPTS);
   return plan.claimed.length > 0 ? '' : nfc;
 }
 

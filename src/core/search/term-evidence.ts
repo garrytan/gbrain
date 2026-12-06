@@ -133,6 +133,7 @@ const NEGATED_OR_QUOTED_RE = /(?:^|(?<=\s))(-+)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^
 const OUTER_PUNCT_START_RE = /^["'`([{<「」『』（）【】《》“”‘’,;:!?。，、？！；：…]+/u;
 const OUTER_PUNCT_END_RE = /["'`)\]}>「」『』（）【】《》“”‘’,;:!?。，、？！；：….]+$/u;
 const REDACTED_MARKER_RE = /<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/g;
+const URL_SPAN_RE = /[a-z][a-z0-9+.-]{1,15}:\/\/[^\s"'<>]+/gi;
 const DOUBLED_FINAL_CONSONANT_RE = /([bcdfghjklmnpqrstvwxyz])\1$/;
 const FLOSS_DOUBLED_RE = /(?:ff|ll|ss|zz)$/;
 const SINGLE_SYLLABLE_CVC_RE = /^[^aeiouy]*[aeiou][bcdfghjklmnpqrstvz]$/;
@@ -318,6 +319,7 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
       identifier: wholeId,
     }];
   }
+  if (!/\s/.test(trimmed) && /^[a-z][a-z0-9+.-]{1,15}:\/\//i.test(trimmed)) return [];
 
   const out: QueryContentTerm[] = [];
   const rawTerms: string[] = [];
@@ -354,10 +356,13 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
         if (!pushIdentifier(id)) return false;
         continue;
       }
+      // Omit any URL-shaped span rejected by parseIdentifier (e.g. >200 chars, explicit port, or markdown-wrapped) so opaque link paths/tokens never fall through to word tokenization.
+      const withoutUrls = stripped.includes('://') ? stripped.replace(URL_SPAN_RE, ' ').trim() : stripped;
+      if (!withoutUrls) continue;
 
-      const apostropheNormalized = stripped.replace(/’/g, "'").toLowerCase();
+      const apostropheNormalized = withoutUrls.replace(/’/g, "'").toLowerCase();
       if (ENGLISH_CONTRACTIONS.has(apostropheNormalized)) continue;
-      const withoutPossessive = stripped.replace(/['’]s$/i, '');
+      const withoutPossessive = withoutUrls.replace(/['’]s$/i, '');
 
       for (const match of withoutPossessive.matchAll(SCRIPT_SEGMENTS_RE)) {
         const seg = match[0];
@@ -377,8 +382,12 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
     return true;
   };
 
-  // Protect whole non-phone identifiers (e.g. URLs/codes/emails containing digit groups) from being split by the phone pre-pass.
+  // Protect whole non-phone identifiers and URL-shaped spans (including >200-char or explicit-port URLs) from the phone pre-pass.
   const protectedSpans: Array<[number, number]> = [];
+  for (const um of trimmed.matchAll(URL_SPAN_RE)) {
+    const s = um.index ?? 0;
+    protectedSpans.push([s, s + um[0].length]);
+  }
   for (const tm of trimmed.matchAll(/\S+/g)) {
     const tok = tm[0].replace(OUTER_PUNCT_START_RE, '').replace(OUTER_PUNCT_END_RE, '');
     if (!tok) continue;
@@ -537,26 +546,36 @@ export function computeTermEvidence(
   const explain = opts.explain === true;
   const allOmitted = rows.length > 0 && rows.every(r => r.evidence_omitted === true);
   const matchedAny = new Array<boolean>(terms.length).fill(false);
+  let matchedCount = 0;
   const perRowMissing: string[][] | undefined = explain ? [] : undefined;
 
   for (const row of rows) {
     const rowIdx = indexRowText(row);
     if (row.evidence_omitted === true) {
       for (let i = 0; i < terms.length; i++) {
-        if (termMatchesRow(terms[i]!, rowIdx)) matchedAny[i] = true;
+        if (!matchedAny[i] && termMatchesRow(terms[i]!, rowIdx)) {
+          matchedAny[i] = true;
+          matchedCount++;
+        }
       }
       if (perRowMissing) perRowMissing.push([]);
+      if (!explain && matchedCount === terms.length) break;
       continue;
     }
     const rowMissing: string[] | undefined = explain ? [] : undefined;
     for (let i = 0; i < terms.length; i++) {
+      if (!explain && matchedAny[i]) continue;
       if (termMatchesRow(terms[i]!, rowIdx)) {
-        matchedAny[i] = true;
+        if (!matchedAny[i]) {
+          matchedAny[i] = true;
+          matchedCount++;
+        }
       } else if (rowMissing) {
         rowMissing.push(terms[i]!.term);
       }
     }
     if (perRowMissing && rowMissing) perRowMissing.push(rowMissing);
+    if (!explain && matchedCount === terms.length) break;
   }
 
   const missing_from_results: string[] = [];
