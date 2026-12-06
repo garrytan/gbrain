@@ -110,7 +110,7 @@ async function abortedSettings(tx: BrainEngine): Promise<Record<string, string>>
     readPlanner: await outcome(() => tx.readTransactionSettings(['plan_cache_mode'])),
     applyBadPlanner: await outcome(() => tx.applyTransactionSettings(['plan_cache_mode'], ['not_a_mode'])),
     readUnsupported: await outcome(() => tx.readTransactionSettings(['work_mem'])),
-    applyUnsupported: await outcome(() => tx.applyTransactionSettings(['gbrain.guest_note'], ['x'])),
+    applyUnsupported: await outcome(() => tx.applyTransactionSettings(['gbrain.refresh_barrier'], ['x'])),
   };
 }
 
@@ -181,7 +181,7 @@ describe('an aborted transaction refuses the transaction settings', () => {
       applyMixed: await outcome(() => engine.apply(['gbrain.aborted_probe', 'gbrain.write_trust_tier'], ['after', 'agent_written'])),
       // A name the engine does not keep still gets the aborted error first, as PGLite's 25P02 does.
       readUnsupported: await outcome(() => engine.read(['work_mem'])),
-      applyUnsupported: await outcome(() => engine.apply(['gbrain.guest_note', 'gbrain.write_trust_tier'], ['x', 'agent_written'])),
+      applyUnsupported: await outcome(() => engine.apply(['gbrain.refresh_barrier', 'gbrain.write_trust_tier'], ['x', 'agent_written'])),
     };
     expect(seen).toEqual({ readCustom: 'invalid_state', applyCustom: 'invalid_state', readPlanner: 'invalid_state', applyBadPlanner: 'invalid_state', applyMixed: 'invalid_state', readUnsupported: 'invalid_state', applyUnsupported: 'invalid_state' });
     // Each call asks the store once; a refused planner value or unsupported name never reaches the trust context.
@@ -193,7 +193,7 @@ describe('an aborted transaction refuses the transaction settings', () => {
     expect(await outcome(() => engine.apply(['plan_cache_mode'], ['not_a_mode']))).toBe('invalid value for parameter "plan_cache_mode": "not_a_mode"');
     // ...and an unsupported name its own refusal, with no trust value from the same call kept.
     expect(await outcome(() => engine.read(['work_mem']))).toBe('engine_capability_missing');
-    expect(await outcome(() => engine.apply(['gbrain.guest_note', 'gbrain.write_trust_tier'], ['x', 'agent_written']))).toBe('engine_capability_missing');
+    expect(await outcome(() => engine.apply(['gbrain.refresh_barrier', 'gbrain.write_trust_tier'], ['x', 'agent_written']))).toBe('engine_capability_missing');
     expect(await engine.read(['gbrain.write_trust_tier'])).toEqual([null]);
   });
 
