@@ -34,6 +34,12 @@ Results go to `$FU_OUT/<cut>/`:
 
 A cut is green when `failing.tsv` is empty.
 
+How to read a `verdicts.tsv` row:
+- `cut=0/...`: the file fails in the shards but passes alone. It is sensitive to load, not broken by the cut. For example, test/write-gate-perf.slow.test.ts failed 2 tests in shard 1 under a load of about 15 on 8 cores, then gave 6/0 alone on all three trees.
+- The cut fails, G and master pass: the cut caused it.
+- The cut, G and master all fail: the cause is the machine or the trunk. Look at the traps below first.
+- `gcopy`: the cut run with the merged head's copy of the test file. `-` means the two copies are the same.
+
 ## Settings
 
 Each setting is an environment variable with a default.
