@@ -93,7 +93,7 @@ export interface FactsStatementMembers {
   listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
   /** The unexpired audit rows of `slugs` written by one of `sources`, by slug, the rows of `preferredSource` first within a page. */
   listFreshExtractionOutcomes(sourceId: string, slugs: string[], sources: string[], preferredSource: string): Promise<FactsCycleSql.ExtractionOutcomeRow[]>;
-  /** Every page coordinate with fenced rows (no `cli:` rows): its row numbers in order and whether every row is expired. No set order. */
+  /** Every page coordinate with a row number: its fence-owned row numbers in order, its conversation-miner rows and whether every fence-owned row is expired. By source and slug. */
   listFenceRowGroups(): Promise<FactsCycleSql.FenceRowGroupRow[]>;
   /** The source and page slug (the row's page, else its entity) of fact `id`, or null for no such row. */
   readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;

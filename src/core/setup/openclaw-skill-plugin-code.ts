@@ -13,7 +13,8 @@ import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 17;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 18; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=18 adds skill-activated.json activation observer & @gskills/core stale causes on top of v17 async reload
+export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
 export const OPENCLAW_ROUTER_PLUGIN_VERSION = 15;
 export const OPENCLAW_ROUTER_TIMEOUT_DEFAULT_MS = 2000;
@@ -43,6 +44,9 @@ const IMMEDIATE_CAUSES = new Set(['missing_index', 'incompatible_index']);
 const STALE_CAUSE_MAP = {
   source_changed: 'file_mtime_changed',
   gbrain_version_changed: 'version_mismatch',
+  bundled_content_changed: 'bundled_content_changed',
+  picker_prompt_changed: 'picker_prompt_changed',
+  tokenizer_changed: 'tokenizer_changed',
   vectors_changed: 'vectors_changed',
   audiences_missing: 'audiences_missing',
   publishing: 'index_publishing',
@@ -226,6 +230,13 @@ parentPort.on('message', async (m) => {
     else ack();
     return;
   }
+  if (m.type === 'activated') {
+    const ack = () => { try { parentPort.postMessage({ type: 'committed', id: m.id }); } catch { /* closing */ } };
+    if (loaded.lib && typeof loaded.lib.noteActivated === 'function' && Array.isArray(m.names) && m.names.length > 0)
+      Promise.resolve().then(async () => { for (const n of m.names) if (typeof n === 'string' && n) await loaded.lib.noteActivated(home, n, 'openclaw'); }).catch(() => {}).finally(ack);
+    else ack();
+    return;
+  }
   if (m.type === 'rebuild') { if (loaded.lib) rebuild(loaded.lib, m.catalog, m.dirs, m.cause || 'unknown'); return; }
   if (m.type !== 'resolve') return;
   if (!loaded.lib) { parentPort.postMessage({ id: m.id, code: loaded.code, rank_ms: 0, cold: true }); return; }
@@ -358,6 +369,7 @@ let refreshing = false;
 const resolvedInWorker = new Set();
 const memo = new Map();
 const recent = new Map();
+const recentClass = new Map();
 const resetNext = new Set();
 const rebrief = new Set();
 let briefed = null;
@@ -1121,6 +1133,7 @@ async function resolveTurn(event, ctx, opts) {
   const arm = armFor(a, sessionKey);
   const { cls, audience, rejected } = sessionClassOf(event, ctx, a, sessionKey);
   const tier = tierOf(cls);
+  remember(recentClass, agentId + '\0' + sessionKey, { cls, human: tier !== 'silent' }, SESSIONS_MAX);
   const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids : [];
   const ownerSender = tier === 'silent' ? false : ownerSenderOf(owners, event, ctx);
   const groupOwner = cls === 'group' && ownerSender;
@@ -1267,6 +1280,14 @@ function onToolCall(event, ctx) {
     const r = recent.get(agentId + '\0' + sessionKey);
     log({ agent: agentId, outcome: 'read', skill, tool: name === 'read' ? 'read' : 'skills_read', via, source: sourceOf(a, path), session_class: r ? r.cls : 'unknown',
       suggested: !!(r && r.names.has(skill)), pinned: Array.isArray(a.pinned_ids) && a.pinned_ids.includes(skill), ...(Array.isArray(a.brief_ids) && a.brief_ids.includes(skill) ? { brief: true } : {}), arm: r ? r.arm : armFor(a, sessionKey) });
+    const tracked = recentClass.get(agentId + '\0' + sessionKey);
+    const fallbackCls = r ? r.cls : sessionClassOf(event, ctx, a, sessionKey).cls;
+    const humanSession = tracked ? tracked.human : (fallbackCls !== 'unknown' && tierOf(fallbackCls) !== 'silent');
+    const known = path !== null || !!(a.skill_files && Object.prototype.hasOwnProperty.call(a.skill_files, skill));
+    if (known && humanSession && !(event && event.error) && workerSlot && !workerSlot.terminated && !workerSlot.retiring) {
+      const names = [...new Set([skill, ...(skill.includes(':') ? [skill.slice(skill.lastIndexOf(':') + 1)] : []), ...(path ? [basename(dirname(path))] : [])].filter(Boolean))];
+      if (names.length) { const aid = ++seq; workerSlot.pendingCommits.add(aid); try { workerSlot.w.postMessage({ type: 'activated', id: aid, names }); } catch { workerSlot.pendingCommits.delete(aid); } }
+    }
   } catch { /* observing never fails a turn */ }
 }
 

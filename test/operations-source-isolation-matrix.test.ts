@@ -246,14 +246,6 @@ const MATRIX: Row[] = [
   { name: 'schema_stats', mode: 'isolated', args: {} },
   { name: 'schema_review_orphans', mode: 'isolated', args: { limit: 50 } },
 
-  // Code-intel — focused scoping suites own these (A13 + code-intel e2e);
-  // the code-index fixture pipeline is too heavy to duplicate here.
-  { name: 'code_callers', mode: 'skip', reason: 'scoping pinned in code-intel-mcp-ops e2e' },
-  { name: 'code_callees', mode: 'skip', reason: 'scoping pinned in code-intel-mcp-ops e2e' },
-  { name: 'code_def', mode: 'skip', reason: 'A13 code-intel-source-scope suite owns it' },
-  { name: 'code_refs', mode: 'skip', reason: 'A13 code-intel-source-scope suite owns it' },
-  { name: 'code_blast', mode: 'skip', reason: 'A13 suite owns it (resolveCodeIntelScope fence)' },
-  { name: 'code_flow', mode: 'skip', reason: 'A13 suite owns it (resolveCodeIntelScope fence)' },
 ];
 
 // ─── Fixture ───────────────────────────────────────────────────────────────

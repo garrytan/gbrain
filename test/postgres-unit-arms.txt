@@ -779,6 +779,7 @@ test/fence-first-generation-8819.test.ts
 test/fence-hold-clears-in-sync-10067.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
+test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts
 test/file-drift-soft-delete-hold-release-gbra133.test.ts
 test/file-upload-follows-rename.test.ts
@@ -1095,6 +1096,7 @@ test/page-prepare-shared-origin-6517.test.ts
 test/page-purge-batch-sweep-6884.test.ts
 test/page-purge-claim-sweep-9743.test.ts
 test/page-purge-journal-timeout-6511.test.ts
+test/page-purge-text-sweep-parity.test.ts
 test/page-spend-reservation.test.ts
 test/page-state-engine.test.ts
 test/page-visibility-create-reads.test.ts
@@ -1531,6 +1533,7 @@ test/timeline-placement-drift.test.ts
 test/token-member-cli-parity.serial.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
+test/trust-backfill-relower-and-inherit-cap.test.ts
 test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts
 test/trust-claim-chronicle-timeline-10176.test.ts

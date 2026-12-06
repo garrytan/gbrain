@@ -58,7 +58,7 @@ const codexPaths = (p: ResolverHookPaths) => ({ hooks: p.codexHooks ?? codexHook
 /** $HERMES_HOME (else ~/.hermes): where SOUL.md, config.yaml and skills/ live. */
 export const hermesHomeDir = (): string => dirname((brainFirstTarget('hermes') as { path: string }).path);
 const hermesHome = (p: ResolverHookPaths) => p.hermesHome ?? hermesHomeDir();
-const laneEnv = (home: string | undefined) => ({ ...(home ? { GBRAIN_HOME: home } : {}), GBRAIN_HOOK_LANE: SKILL_RESOLVER_LANE });
+const laneEnv = (home: string | undefined) => ({ ...(home ? { GBRAIN_HOME: home } : {}), GBRAIN_HOOK_LANE: SKILL_RESOLVER_LANE, GSKILLS_CORE_ROUTER: '1' });
 
 /** Every entry of this lane in a Claude Code settings file, by event. */
 function claudeOurs(path: string): Array<{ event: string; entry: Record<string, unknown> }> {
@@ -74,7 +74,7 @@ function codexOurs(p: { hooks: string }) {
 }
 
 export function codexResolverGroup(bin: string, home: string | undefined, launcher: string, event: CodexEvent = 'UserPromptSubmit'): CodexHookGroup {
-  return codexSetupHookGroup(bin, event, home ? { GBRAIN_HOME: home } : {}, SKILL_RESOLVER_LANE, launcher);
+  return codexSetupHookGroup(bin, event, { ...(home ? { GBRAIN_HOME: home } : {}), GSKILLS_CORE_ROUTER: '1' }, SKILL_RESOLVER_LANE, launcher);
 }
 
 const codexTrusted = (p: { hooks: string; config: string }, g: { event: CodexEvent; index: number }) => codexHookGroupRuns(p.hooks, p.config, g);

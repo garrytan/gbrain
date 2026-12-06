@@ -147,6 +147,8 @@ src/core/cycle/phantom-redirect.ts	phantomHasResidue	field	SEGW	phantom stubs ar
 src/core/cycle/phantom-redirect.ts	tryRedirectPhantom	field	SEGW	canonical target asserted inline before the disk fence append; per-phantom throw is logged and the walk continues
 src/core/cycle/phantom-redirect.ts	materializeCanonicalToDisk	call:serializeMarkdown	SEGW	canonical asserted inline by the caller
 src/core/cycle/phantom-redirect.ts	mergeIntoCanonicalFile	call:contentHash	META	hash of the reparsed inline file
+src/core/cycle/propose-takes.ts	proposalKey	call:contentHash	META	prose-only cache key over publicBody(body).trim()
+src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	call:contentHash	META	legacy full-body fallback hash for unchanged pre-upgrade rows
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	field	STREAM	
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	call:contentHash	META	
 src/core/cycle/synthesize-child-verify.ts	readTranscript	field	INLINE	a segmented conversation transcript is skipped: the child writes unverified and postprocessing verifies
@@ -745,6 +747,7 @@ src/core/utils.ts	contentHash	field	META	hashes a whole inline page; a segmented
 src/core/utils.ts	contentHashLegacy	field	META	legacy formula over an inline page; segmented: getter throws
 src/core/utils.ts	rowToPage	field	INLINE	installs throwing body getters on a segmented row (guardSegmentedBody); inline rows copy the columns
 src/core/utils.ts	rowToStalePage	field	STREAM	listStalePagesForExtraction lists inline pages only (segmented skipped in SQL, still counted stale)
+src/core/verbs/conformance.ts	seedMatchesRun	field	INLINE	synthetic conformance seed page from MCP get_page JSON; inline by construction
 src/core/verbs/entity-card-identity.ts	excerptSource	field	LEAD	inline pages only; a segmented page reads truthLead (EXCERPT_LEAD_BYTES)
 src/core/verbs/entity-names.ts	lookupOne	field	LEAD	bounded prefix rows
 src/core/write-gate-scan.ts	SPECS	sql	STREAM	

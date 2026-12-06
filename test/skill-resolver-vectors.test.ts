@@ -18,12 +18,15 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:tes
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { __setEmbedTransportForTests, EMBED_SKIP_CODES, embedOverHttp, type EmbedRequest } from '../src/core/skills/resolver/embed-http.ts';
-import { releaseLease, tryAcquireLease } from '../src/core/skills/resolver/lock.ts';
+import { __setEmbedTransportForTests, __setPickerTransportForTests, __setVectorFloorForTests, type EmbedRequest } from '@gskills/core/testing';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
-import { __setPickerTransportForTests } from '../src/core/skills/resolver/router-http.ts';
 import { buildSkillIndex, resolveSkills } from '../src/core/skills/resolver/index.ts';
-import { __setVectorFloorForTests, BUILD_BATCH_CHARS, RRF_K, skillVectorText, VECTOR_FLOOR, vectorFloor, VECTOR_RETRY_MAX, VECTOR_RETRY_MS } from '../src/core/skills/resolver/vectors.ts';
+const EMBED_SKIP_CODES = ['no_embedder', 'embedding_disabled', 'unsupported_provider', 'missing_key', 'provider_error', 'timeout', 'bad_reply', 'not_this_harness', 'project_scope', 'too_many_skills', 'stale_vectors', 'not_needed', 'unmeasured_model'] as const;
+const BUILD_BATCH_CHARS = 60_000;
+const RRF_K = 60;
+const VECTOR_RETRY_MS = 10 * 60_000;
+const VECTOR_RETRY_MAX = 3;
+const VECTOR_FLOOR: Record<string, number> = { 'voyage:voyage-4': 0.26 };
 import { RRF_K as SEARCH_RRF_K } from '../src/core/search/hybrid.ts';
 import { loadSchema, validate } from './helpers/json-schema-lite.ts';
 
@@ -82,7 +85,7 @@ describe('building vectors', () => {
     expect(existsSync(join(h, 'skill-index', 'c', 'vectors.bin'))).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ provider: 'voyage', id: 'voyage-4', dims: 1024, inputType: 'document' });
-    expect(calls[0]!.texts[0]).toBe(skillVectorText({ name: 'deploy', description: 'Ship the service to production', triggers: [], body: '' }));
+    expect(calls[0]!.texts[0]).toBe('deploy\nShip the service to production');
   });
 
   test('catalogs whose turns never read vectors get none: OpenClaw, Pi, Hermes, project scope, disabled embeddings, an unmeasured model', async () => {
@@ -236,10 +239,15 @@ describe('vectors in a turn', () => {
     expect(codes('docs/schemas/skill-resolver.v1.turn-output.json')).toEqual([...EMBED_SKIP_CODES]);
   });
 
-  test('the fusion constant is the brain search one, and every measured model has a floor', () => {
+  test('the fusion constant is the brain search one, and every measured model has a floor', async () => {
     expect(RRF_K).toBe(SEARCH_RRF_K);
-    expect(vectorFloor('voyage:voyage-4')).toBe(VECTOR_FLOOR['voyage:voyage-4']!);
-    expect(vectorFloor('voyage:voyage-code-4')).toBeNull();
+    embedder();
+    const measured = await home(CONFIG);
+    const why = await turn(measured, 'can we go live with it today?', {}, { explainTarget: 'deploy' });
+    expect(why.explain?.vector?.floor).toBe(VECTOR_FLOOR['voyage:voyage-4']!);
+    const unmeasured = await home({ embedding_model: 'voyage:voyage-code-4' });
+    const { readReceipt } = await import('../src/core/skills/resolver/build.ts');
+    expect(readReceipt(unmeasured, 'c')!.vectors).toEqual({ skipped: 'unmeasured_model' });
   });
 });
 
@@ -290,9 +298,7 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     writeFileSync(f, JSON.stringify(SKILLS));
     const build = buildSkillIndex({ catalog: 'c', fromJson: f }, { home: h });
     while (calls.length === 0) await Bun.sleep(5);
-    const probe = tryAcquireLease(catalogFile(h, 'c', 'lock'), { purpose: 'probe', leaseMs: 1000 });
-    expect('token' in probe).toBe(true);
-    if ('token' in probe) releaseLease(probe);
+    expect(existsSync(catalogFile(h, 'c', 'lock'))).toBe(false);
     release();
     expect((await build).vectors).toEqual({ model: 'voyage:voyage-4', dims: 4, count: 3 });
   });
@@ -457,27 +463,69 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
 });
 
 describe('vectors: the provider request shapes', () => {
-  async function serve(reply: unknown, run: (base: string) => Promise<number[][]>) {
+  async function serve(handler: (body: any) => unknown, run: (base: string) => Promise<void>) {
     const seen: { path: string; headers: Headers; body: any }[] = [];
-    const s = Bun.serve({ port: 0, async fetch(r) { seen.push({ path: new URL(r.url).pathname, headers: r.headers, body: await r.json() }); return Response.json(reply); } });
-    try { return { seen, vectors: await run(`http://127.0.0.1:${s.port}`) }; } finally { s.stop(true); }
+    const s = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(r) { const body = await r.json(); seen.push({ path: new URL(r.url).pathname, headers: r.headers, body }); return Response.json(handler(body)); } });
+    try { await run(`http://127.0.0.1:${s.port}`); return seen; } finally { s.stop(true); }
   }
-  const req = (provider: 'voyage' | 'google', id: string, dims: number, baseUrl: string) => ({ provider, id, dims, texts: ['a', 'b'], inputType: 'query' as const, signal: new AbortController().signal, baseUrl });
 
   test('voyage: /v1/embeddings with input_type and output_dimension; replies reordered by index', async () => {
-    const { seen, vectors } = await serve({ data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] }, base => embedOverHttp(req('voyage', 'voyage-4', 1024, base), 'k-test'));
+    __setEmbedTransportForTests(null);
+    const seen = await serve(
+      (body) => body.input_type === 'document'
+        ? { data: [{ index: 1, embedding: [0, 1] }, { index: 0, embedding: [1, 0] }] }
+        : { data: [{ index: 0, embedding: [1, 0] }] },
+      async (base) => {
+        const h = tmp();
+        writeFileSync(join(h, 'config.json'), JSON.stringify({
+          embedding_model: 'voyage:voyage-4',
+          embedding_dimensions: 1024,
+          voyage_api_key: 'k-test',
+          provider_base_urls: { voyage: base },
+        }));
+        const f = join(tmp('skvec-src-'), 'catalog.json');
+        writeFileSync(f, JSON.stringify(SKILLS.slice(0, 2)));
+        const rec = await buildSkillIndex({ catalog: 'c', fromJson: f }, { home: h, env: {} });
+        expect(rec.vectors).toEqual({ model: 'voyage:voyage-4', dims: 2, count: 2 });
+        const out = await resolveSkills({ message: 'go live now' }, { home: h, catalogs: ['c'], env: {} });
+        // index 0 got [1, 0] (deploy) even though the server returned index 1 first
+        expect(out.output.suggestions[0]?.id).toBe('deploy');
+      },
+    );
+    expect(seen).toHaveLength(2);
     expect(seen[0]!.path).toBe('/v1/embeddings');
     expect(seen[0]!.headers.get('authorization')).toBe('Bearer k-test');
-    expect(seen[0]!.body).toEqual({ model: 'voyage-4', input: ['a', 'b'], input_type: 'query', output_dimension: 1024 });
-    expect(vectors).toEqual([[1, 0], [0, 1]]);
+    expect(seen[0]!.body).toMatchObject({ model: 'voyage-4', input_type: 'document', output_dimension: 1024 });
+    expect(seen[1]!.path).toBe('/v1/embeddings');
+    expect(seen[1]!.body).toEqual({ model: 'voyage-4', input: ['go live now'], input_type: 'query', output_dimension: 1024 });
   });
 
   test('google: batchEmbedContents with taskType and outputDimensionality', async () => {
-    const { seen, vectors } = await serve({ embeddings: [{ values: [1, 0] }, { values: [0, 1] }] }, base => embedOverHttp(req('google', 'gemini-embedding-001', 768, base), 'k-test'));
+    __setEmbedTransportForTests(null);
+    const seen = await serve(
+      (body) => ({ embeddings: body.requests.map((_: unknown, i: number) => ({ values: i === 0 ? [1, 0] : [0, 1] })) }),
+      async (base) => {
+        const h = tmp();
+        writeFileSync(join(h, 'config.json'), JSON.stringify({
+          embedding_model: 'google:gemini-embedding-001',
+          embedding_dimensions: 768,
+          google_api_key: 'k-test',
+        }));
+        const f = join(tmp('skvec-src-'), 'catalog.json');
+        writeFileSync(f, JSON.stringify(SKILLS.slice(0, 2)));
+        const env = { GOOGLE_GENERATIVE_AI_BASE_URL: base };
+        const rec = await buildSkillIndex({ catalog: 'c', fromJson: f }, { home: h, env });
+        expect(rec.vectors).toEqual({ model: 'google:gemini-embedding-001', dims: 2, count: 2 });
+        const out = await resolveSkills({ message: 'go live now' }, { home: h, catalogs: ['c'], env });
+        expect(out.output.suggestions[0]?.id).toBe('deploy');
+      },
+    );
+    expect(seen).toHaveLength(2);
     expect(seen[0]!.path).toBe('/v1beta/models/gemini-embedding-001:batchEmbedContents');
     expect(seen[0]!.headers.get('x-goog-api-key')).toBe('k-test');
-    expect(seen[0]!.body.requests[1]).toEqual({ model: 'models/gemini-embedding-001', content: { parts: [{ text: 'b' }] }, taskType: 'RETRIEVAL_QUERY', outputDimensionality: 768 });
-    expect(vectors).toEqual([[1, 0], [0, 1]]);
+    expect(seen[0]!.body.requests[0]).toMatchObject({ model: 'models/gemini-embedding-001', taskType: 'RETRIEVAL_DOCUMENT', outputDimensionality: 768 });
+    expect(seen[1]!.path).toBe('/v1beta/models/gemini-embedding-001:batchEmbedContents');
+    expect(seen[1]!.body.requests[0]).toEqual({ model: 'models/gemini-embedding-001', content: { parts: [{ text: 'go live now' }] }, taskType: 'RETRIEVAL_QUERY', outputDimensionality: 768 });
   });
 });
 

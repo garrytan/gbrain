@@ -33,6 +33,7 @@ export type GitHeadProbe = (localPath: string) => string | null;
 // incremental path (commit-diff at sync.ts:1057) never imports them, so a
 // quiet repo with stray untracked dirs is still "unchanged".
 export type GitCleanProbe = (localPath: string, ignoreUntracked?: boolean) => boolean | null;
+export type GitDetachedProbe = (localPath: string) => boolean | null;
 
 const DEFAULT_HEAD_PROBE: GitHeadProbe = (localPath) => {
   try {
@@ -69,8 +70,24 @@ const DEFAULT_CLEAN_PROBE: GitCleanProbe = (localPath, ignoreUntracked) => {
   }
 };
 
+const DEFAULT_DETACHED_PROBE: GitDetachedProbe = (localPath) => {
+  try {
+    execFileSync('git', ['-C', localPath, 'symbolic-ref', '--quiet', 'HEAD'], {
+      env: gitChildEnv(),
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    return false;
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status;
+    return status === 1 ? true : null;
+  }
+};
+
 let _headProbe: GitHeadProbe = DEFAULT_HEAD_PROBE;
 let _cleanProbe: GitCleanProbe = DEFAULT_CLEAN_PROBE;
+let _detachedProbe: GitDetachedProbe = DEFAULT_DETACHED_PROBE;
 
 // Test seam. Matches the `_setChatTransportForTests` precedent at
 // src/core/last-retrieved.ts so tests can drive the public function
@@ -83,6 +100,10 @@ export function _setGitCleanProbeForTests(fn: GitCleanProbe | null): void {
   _cleanProbe = fn ?? DEFAULT_CLEAN_PROBE;
 }
 
+export function _setGitDetachedProbeForTests(fn: GitDetachedProbe | null): void {
+  _detachedProbe = fn ?? DEFAULT_DETACHED_PROBE;
+}
+
 export interface GitFreshnessOpts {
   /**
    * Working-tree cleanliness requirement on top of the HEAD==lastCommit check:
@@ -90,12 +111,12 @@ export interface GitFreshnessOpts {
    *   - `true`: require a fully clean tree (tracked AND untracked) — the
    *     v0.41.27.0 posture mirroring `gbrain sync`'s gate at sync.ts:1075.
    *   - `'ignore-untracked'` (v0.41.32.0): require no TRACKED changes but allow
-   *     untracked files. This is what doctor/sources should use: sync's
-   *     incremental path keys off the commit diff and never imports untracked
-   *     files, so a quiet repo with stray untracked dirs is genuinely caught up.
-   *     Fixes the false-SEVERE bug without weakening the commit-hash gate.
+   *     untracked files.
+   *   - `'ignore-untracked-when-detached'`: require no TRACKED changes only when
+   *     HEAD is detached (matching commit-driven sync's working-tree rule when
+   *     `sync.include_working_tree` is off).
    */
-  requireCleanWorkingTree?: boolean | 'ignore-untracked';
+  requireCleanWorkingTree?: boolean | 'ignore-untracked' | 'ignore-untracked-when-detached';
 }
 
 /**
@@ -140,12 +161,16 @@ export function probeSourceGitState(
   if (head === null) return 'unavailable';
   if (head !== lastCommit) return 'changed';
   if (opts?.requireCleanWorkingTree) {
-    const ignoreUntracked = opts.requireCleanWorkingTree === 'ignore-untracked';
-    const isClean = _cleanProbe(localPath, ignoreUntracked);
-    // null (probe error) AND false (known dirty) both fail the gate. A clean
-    // probe error with a READABLE head is not classified 'unavailable' —
-    // fail toward "may have work" so the gate can only relax, never mask.
-    if (isClean !== true) return 'changed';
+    const checkWorkingTree = opts.requireCleanWorkingTree !== 'ignore-untracked-when-detached'
+      || _detachedProbe(localPath) !== false;
+    if (checkWorkingTree) {
+      const ignoreUntracked = opts.requireCleanWorkingTree !== true;
+      const isClean = _cleanProbe(localPath, ignoreUntracked);
+      // null (probe error) AND false (known dirty) both fail the gate. A clean
+      // probe error with a READABLE head is not classified 'unavailable' —
+      // fail toward "may have work" so the gate can only relax, never mask.
+      if (isClean !== true) return 'changed';
+    }
   }
   return 'unchanged';
 }

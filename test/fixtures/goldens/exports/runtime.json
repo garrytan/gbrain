@@ -5920,6 +5920,7 @@
         "gcSkillSessions",
         "listCatalogs",
         "normalizeTurnInput",
+        "noteActivated",
         "openCatalog",
         "readDeclaredJobs",
         "removeSkillIndex",

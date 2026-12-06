@@ -42,8 +42,9 @@ describe('migrations full-record golden', () => {
     // content_author_attribution and its backfill). Sync 22 brought master's 344 (persistence_request_window_indexes) and 345
     // (managed_read_indexes). Sync 23 brought master's 346 (model_batches) and 347 (people_candidates). Sync 23 part 2 brought master's 348
     // (backfill_needs_rederive_source_id, #10924); 354 is the trunk-line repair that runs again for a brain already past 348 on main
-    // (repair_needs_rederive_source_id); 349 stays a gap until master's next migration arrives.
-    expect(golden.gaps).toEqual([17, 18, 19, 100, 349]);
+    // (repair_needs_rederive_source_id). Sync 9 brought master's 349 (index_unfinished_persistence_effects, #11089), the gap
+    // this line had kept for it.
+    expect(golden.gaps).toEqual([17, 18, 19, 100]);
     expect(sorted[0]).toBe(2);
     expect(sorted[sorted.length - 1]).toBe(LATEST_VERSION);
   }, 60_000);
