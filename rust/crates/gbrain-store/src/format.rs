@@ -5,7 +5,7 @@
 use crate::error::{FORMAT_UNKNOWN, Result, STORE_IO, StoreError};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 /// The store format this build reads and writes.
@@ -252,7 +252,35 @@ pub(crate) fn read_in_as(
 
 /// Writes `FORMAT` by temporary file and atomic rename, so a reader sees the old or the new file.
 pub fn write(dir: &Path, record: &FormatRecord) -> Result<()> {
-    let io = |what: &str, e: std::io::Error| StoreError::new(STORE_IO, format!("{what}: {e}"));
+    let temp = write_temp(dir, record)?;
+    fs::rename(&temp, dir.join(FORMAT_FILE)).map_err(|e| io("renaming FORMAT", e))?;
+    sync_dir(dir);
+    Ok(())
+}
+
+/// Publishes `FORMAT` only where none is: a hard link never replaces a file, so a `FORMAT` another process put in place
+/// keeps every byte. Returns false when one was there. A file system without hard links gets the plain rename.
+pub fn write_new(dir: &Path, record: &FormatRecord) -> Result<bool> {
+    let temp = write_temp(dir, record)?;
+    let linked = fs::hard_link(&temp, dir.join(FORMAT_FILE));
+    if matches!(&linked, Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::PermissionDenied))
+    {
+        return write(dir, record).map(|()| true);
+    }
+    let _ = fs::remove_file(&temp);
+    match linked {
+        Ok(()) => sync_dir(dir),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(io("linking FORMAT", e)),
+    }
+    Ok(true)
+}
+
+fn io(what: &str, e: std::io::Error) -> StoreError {
+    StoreError::new(STORE_IO, format!("{what}: {e}"))
+}
+
+fn write_temp(dir: &Path, record: &FormatRecord) -> Result<std::path::PathBuf> {
     let temp = dir.join("FORMAT.tmp");
     let mut file = fs::File::create(&temp).map_err(|e| io("creating FORMAT.tmp", e))?;
     let mut body = serde_json::to_vec_pretty(record)?;
@@ -260,10 +288,12 @@ pub fn write(dir: &Path, record: &FormatRecord) -> Result<()> {
     file.write_all(&body)
         .map_err(|e| io("writing FORMAT.tmp", e))?;
     file.sync_all().map_err(|e| io("syncing FORMAT.tmp", e))?;
-    fs::rename(&temp, dir.join(FORMAT_FILE)).map_err(|e| io("renaming FORMAT", e))?;
+    Ok(temp)
+}
+
+fn sync_dir(dir: &Path) {
     // Make the rename itself durable. A platform that cannot open a directory skips this.
     if let Ok(handle) = fs::File::open(dir) {
         let _ = handle.sync_all();
     }
-    Ok(())
 }

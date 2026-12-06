@@ -567,6 +567,9 @@ thread_local! {
     /// it opens the record file for writing: the seam a test uses to change the store between the two.
     pub(crate) static AFTER_KEPT_LOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs once after `open_dir_once` read `FORMAT` and before it writes one: the seam for a `FORMAT` put in place between.
+    pub(crate) static BEFORE_FORMAT_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Runs a pending format upgrade on the record file itself, before the concurrent-writes layer
@@ -743,6 +746,10 @@ impl Store {
         // FORMAT follows the records: written when missing (a crash before it, or a deleted
         // file) and repaired when it is behind the records.
         let record = store.format_record(options)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_FORMAT_WRITE.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
         match existing {
             // A restore that rotated the brain id committed the record first: FORMAT still names
             // the id the record says it rotated from, and is rebuilt from the record below.
@@ -756,7 +763,17 @@ impl Store {
                 ));
             }
             Some(on_disk) if on_disk == record => {}
-            _ => format::write(dir, &record)?,
+            // A FORMAT a restore put in place after `read_in` is never overwritten: the caller retries and judges it.
+            None if !format::write_new(dir, &record)?
+                && !matches!(format::read_in(dir, known), Ok(Some(now)) if now == record) =>
+            {
+                return Err(StoreError::new(
+                    error::STORE_LOCKED,
+                    "FORMAT appeared during the open; nothing was overwritten",
+                ));
+            }
+            None => {}
+            Some(_) => format::write(dir, &record)?,
         }
         Ok(Some(store))
     }

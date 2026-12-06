@@ -1594,3 +1594,40 @@ fn recovery_never_opens_a_store_a_restore_copies_over_the_record_file_for_writin
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A `FORMAT` a restore puts in place after the open read none keeps every byte: the open returns `store_locked`.
+#[test]
+fn an_open_never_overwrites_a_format_file_that_appears_after_it_read_none() {
+    let other = fresh_dir("format-appears-other");
+    drop(Store::open_dir(&other, OpenOptions::default()).unwrap());
+    let restored = fs::read(other.join(FORMAT_FILE)).unwrap();
+    for (kept, concurrent_writes) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("kept {kept}, concurrent {concurrent_writes}");
+        let dir = fresh_dir(&format!("format-appears-{kept}-{concurrent_writes}"));
+        let options = if kept {
+            keep_options(concurrent_writes)
+        } else {
+            OpenOptions {
+                concurrent_writes,
+                ..OpenOptions::default()
+            }
+        };
+        let (target, bytes) = (dir.join(FORMAT_FILE), restored.clone());
+        crate::BEFORE_FORMAT_WRITE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || fs::write(target, bytes).unwrap()))
+        });
+        let refused = Store::open_dir(&dir, options).err();
+        assert_eq!(
+            refused.map(|e| e.code),
+            Some(crate::error::STORE_LOCKED),
+            "{case}"
+        );
+        assert_eq!(
+            fs::read(dir.join(FORMAT_FILE)).unwrap(),
+            restored,
+            "{case}: FORMAT changed"
+        );
+        clean(&dir);
+    }
+    clean(&other);
+}
