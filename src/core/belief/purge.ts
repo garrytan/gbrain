@@ -38,6 +38,7 @@ import { appendBeliefEvents, type BeliefEventDraft, type RedactionRelease } from
 import { coverageActive, noteBelief, readLedgerSource } from './ledger.ts';
 import { bodySubjects } from './backfill.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { mayHaveLegacyFingerprint, REDACT_PURGED_KEYS_LEGACY_SQL } from './legacy-fingerprint.ts';
 
 const SCAN_BATCH = 1000;
 
@@ -98,8 +99,14 @@ async function registerRedaction(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: 
 }
 
 /** Pass 1: purged keys lose their values. Returns the events marked. */
-export async function redactPurgedKeys(tx: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; claimFps: readonly string[]; lifetimes: readonly string[] }): Promise<number> {
+export async function redactPurgedKeys(tx: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; claimFps: readonly string[]; lifetimes: readonly string[];
+  /** The purged claim texts: their history recorded under a pre-v353 fingerprint (legacy-fingerprint.ts) is redacted too. */
+  claims?: readonly string[] }): Promise<number> {
   if ((!input.claimFps.length && !input.lifetimes.length) || redactionFault === 'skip_purged_keys') return 0;
+  const legacyClaims = (input.claims ?? []).filter(mayHaveLegacyFingerprint);
+  if (legacyClaims.length) {
+    return (await tx.executeRaw(REDACT_PURGED_KEYS_LEGACY_SQL, [input.sourceId, [...input.claimFps], [...input.lifetimes], legacyClaims])).length;
+  }
   const rows = await tx.executeRaw(`UPDATE belief_events SET value = NULL, value_hash = NULL, prior_hash = NULL, purged = true
     WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND claim_fp = ANY($2::text[])) OR page_lifetime = ANY($3::uuid[]))
       AND (purged = false OR value IS NOT NULL OR prior_hash IS NOT NULL) RETURNING id`, [input.sourceId, [...input.claimFps], [...input.lifetimes]]);
