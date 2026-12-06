@@ -178,10 +178,11 @@ describeAddon('the legacy HTTP MCP transport on a multi-user Rust brain', () => 
     const twin = await startHttpTransport({ port: 0, engine: pglite as never }) as unknown as { port: number; stop(force?: boolean): unknown };
     try {
       await pglite.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person' as never, groups: [], bindTokenId: null });
+      const secret = 'secret-sources-admin';
       await (pglite as unknown as { insertAccessToken(r: unknown): Promise<unknown> }).insertAccessToken({ name: 'sources-admin-key',
-        token_hash: hashToken('secret-sources-admin'), scopes: ['sources_admin'], permissions: {}, member_id: 'alice-example' });
+        token_hash: hashToken(secret), scopes: ['sources_admin'], permissions: {}, member_id: 'alice-example' });
       const ask = (port: number, method: string, params: Record<string, unknown>) => fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST',
-        headers: { authorization: 'Bearer secret-sources-admin', 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then(r => r.json() as Promise<any>);
       const answer = async (port: number) => {
         const list = await ask(port, 'resources/list', {});
