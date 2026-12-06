@@ -282,7 +282,17 @@ fn io(what: &str, e: std::io::Error) -> StoreError {
 
 fn write_temp(dir: &Path, record: &FormatRecord) -> Result<std::path::PathBuf> {
     let temp = dir.join("FORMAT.tmp");
-    let mut file = fs::File::create(&temp).map_err(|e| io("creating FORMAT.tmp", e))?;
+    // A crash between `write_new`'s link and its unlink leaves `FORMAT.tmp` as a second name of `FORMAT`: unlink it,
+    // never truncate it, so the live `FORMAT` keeps its bytes until the new one replaces it.
+    match fs::remove_file(&temp) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(io("removing FORMAT.tmp", e)),
+        _ => {}
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| io("creating FORMAT.tmp", e))?;
     let mut body = serde_json::to_vec_pretty(record)?;
     body.push(b'\n');
     file.write_all(&body)

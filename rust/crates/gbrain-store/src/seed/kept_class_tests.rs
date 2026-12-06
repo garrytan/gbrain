@@ -1631,3 +1631,25 @@ fn an_open_never_overwrites_a_format_file_that_appears_after_it_read_none() {
     }
     clean(&other);
 }
+
+/// A `FORMAT.tmp` left as a second name of `FORMAT` (a crash between the publishing link and its unlink) is unlinked,
+/// never written through: the live `FORMAT` keeps its bytes until the new one replaces it.
+#[cfg(unix)]
+#[test]
+fn a_format_write_never_writes_through_a_leftover_link_to_format() {
+    let dir = fresh_dir("format-leftover-link");
+    drop(Store::open_dir(&dir, OpenOptions::default()).unwrap());
+    let before = fs::read(dir.join(FORMAT_FILE)).unwrap();
+    fs::hard_link(dir.join(FORMAT_FILE), dir.join("FORMAT.tmp")).unwrap();
+    let held = fs::File::open(dir.join(FORMAT_FILE)).unwrap();
+    let mut record = crate::format::read(&dir).unwrap().unwrap();
+    record.brain_id = "another-brain".into();
+    crate::format::write(&dir, &record).unwrap();
+    let mut kept = Vec::new();
+    std::io::Read::read_to_end(&mut &held, &mut kept).unwrap();
+    assert_eq!(
+        kept, before,
+        "the old FORMAT inode was written through FORMAT.tmp"
+    );
+    clean(&dir);
+}
