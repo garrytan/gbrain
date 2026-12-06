@@ -11,11 +11,13 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
+import { assertBulkPurgeSafe } from '../core/persistence/bulk-purge-breaker.ts';
 
 interface PruneOpts {
   help?: boolean;
   olderThanMs?: number;
   dryRun?: boolean;
+  allowBulkPurge?: boolean;
 }
 
 function parseDurationToMs(s: string): number | null {
@@ -56,6 +58,9 @@ function parseArgs(args: string[]): PruneOpts {
       }
       case '--dry-run':
         opts.dryRun = true;
+        break;
+      case '--allow-bulk-purge':
+        opts.allowBulkPurge = true;
         break;
     }
   }
@@ -108,6 +113,21 @@ export async function runEvalPrune(engine: BrainEngine, args: string[]): Promise
       console.log('[dry-run] (count may be undercounted — the scan hit the 100k row limit)');
     }
     return;
+  }
+
+  if (!opts.allowBulkPurge) {
+    const rows = await engine.listEvalCandidates({
+      since: new Date(0),
+      limit: 100_000,
+    });
+    const wouldDelete = rows.filter(r => new Date(r.created_at) < cutoff).length;
+    assertBulkPurgeSafe({
+      storeName: 'eval_candidates',
+      deleteCount: wouldDelete,
+      totalCount: rows.length,
+      command: 'gbrain eval prune',
+      allowBulkPurge: opts.allowBulkPurge,
+    });
   }
 
   const deleted = await engine.deleteEvalCandidatesBefore(cutoff);

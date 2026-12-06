@@ -22,7 +22,7 @@ const SOFT_DELETE_TTL_HOURS_DEFAULT = 72;
 
 export { PAGES_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
 
-export interface PurgeArgs { olderThanHours: number; dryRun: boolean; json: boolean; retryParked: boolean; approvalId?: string }
+export interface PurgeArgs { olderThanHours: number; dryRun: boolean; json: boolean; retryParked: boolean; approvalId?: string; allowBulkPurge?: boolean }
 
 /**
  * Strict `purge-deleted` arguments (#6114): exactly `--dry-run`, `--json`,
@@ -43,11 +43,11 @@ export function parsePurgeArgs(args: readonly string[]): PurgeArgs {
   }
   const at = args.findIndex(a => a === '--approval-id' || a.startsWith('--approval-id='));
   const approvalId = at < 0 ? undefined : args[at]!.includes('=') ? args[at]!.slice('--approval-id='.length) : args[at + 1];
-  return { olderThanHours, dryRun: args.includes('--dry-run'), json: args.includes('--json'), retryParked: args.includes('--retry-parked'), ...(approvalId ? { approvalId } : {}) };
+  return { olderThanHours, dryRun: args.includes('--dry-run'), json: args.includes('--json'), retryParked: args.includes('--retry-parked'), ...(approvalId ? { approvalId } : {}), ...(args.includes('--allow-bulk-purge') ? { allowBulkPurge: true } : {}) };
 }
 
 async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<void> {
-  const { olderThanHours, dryRun, json, retryParked, approvalId } = parsePurgeArgs(args);
+  const { olderThanHours, dryRun, json, retryParked, approvalId, allowBulkPurge } = parsePurgeArgs(args);
   // #6741: one selector for the preview, the consent and the run (selectPurgeCandidates): the same cutoff, rename
   // holds, writer state and parks; --retry-parked puts the parked pages the cutoff selects back among the candidates.
   // GST-2689: the preview reads ahead what the run's carry does (forecastCarry, read-only), so it lists the parked origins
@@ -94,7 +94,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   const approved = await guardPurgeSet({ engine, remote: false } as never,
     { older_than_hours: olderThanHours, ...(retryParked ? { retry_parked: true } : {}), ...(approvalId ? { approval_id: approvalId } : {}) }, selection);
 
-  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only) });
+  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
   const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
     console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,

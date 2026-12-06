@@ -23,6 +23,7 @@ import { clearPurgePark, isParked, notePurgeSourceWriter, PURGE_PARK_LIMIT, purg
 import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
 import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
+import { assertBulkPurgeSafe } from './bulk-purge-breaker.ts';
 
 /**
  * #9653: concept tombstones the automatic purges keep, whatever their age: a concept hidden only because one of its
@@ -523,12 +524,27 @@ export interface PurgePage { source_id: string; slug: string; deleted_at?: Date 
 /** Limits a purge to pages the caller already showed the person (`gbrain maintain --purge --expect`), or the owner approved. */
 export type PurgeFilter = (page: PurgePage) => boolean;
 
-export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; release?: readonly number[] } = {}): Promise<DeletedPagePurge> {
+export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; release?: readonly number[]; allowBulkPurge?: boolean } = {}): Promise<DeletedPagePurge> {
   // Refuse an age that is not a finite number of hours, 0 or more, before the carry, the recorded-tombstone expiry or
   // any other step runs: a negative or NaN age used to clamp to 0 there and hard-delete every recorded tombstone even
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
   assertPurgeAge(olderThanHours);
-  const { release = [], ...purge } = opts;
+  const { release = [], allowBulkPurge = false, ...purge } = opts;
+  if (!allowBulkPurge) {
+    const preview = await selectPurgeCandidates(engine, olderThanHours, { retryParked: purge.retryParked, automatic: purge.automatic, model: false });
+    const list = preview.managed ? preview.candidates : (preview.pages ?? []);
+    const deleteCount = purge.only ? list.filter((p) => purge.only!(p)).length : preview.count;
+    if (deleteCount > 0) {
+      const liveCount = (await engine.getStats()).page_count;
+      assertBulkPurgeSafe({
+        storeName: 'pages',
+        deleteCount,
+        totalCount: liveCount + preview.count,
+        command: purge.automatic ? 'gbrain maintain --purge' : 'gbrain pages purge-deleted',
+        allowBulkPurge,
+      });
+    }
+  }
   // GST-2766: an owner purge a park held is recorded apart from the park, so the carry clearing the park never drops it.
   await releaseStaleHolds(engine);
   for (const park of await readDerivedOriginParks(engine)) if (park.held_request_id) await recordOwedPurge(engine, park.page_id, park.held_request_id);
