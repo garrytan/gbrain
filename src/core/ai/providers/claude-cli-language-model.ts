@@ -35,6 +35,7 @@
  */
 import { randomUUIDv7 } from 'bun';
 import { spawn, spawnSync } from '../../spawn.ts';
+import { abortableSleep } from '../../retry.ts';
 import { mkdirSync } from 'node:fs';
 import {
   claudeCliConfigDir,
@@ -142,6 +143,40 @@ export class ClaudeCliProcessError extends Error {
     this.apiErrorStatus = opts.apiErrorStatus;
     this.exitCode = opts.exitCode;
   }
+}
+
+export class ClaudeCliSpawnError extends Error {
+  readonly code: string | undefined;
+
+  constructor(cause: unknown) {
+    super(`claude-cli spawn failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'ClaudeCliSpawnError';
+    const rawCode = (cause as NodeJS.ErrnoException | null | undefined)?.code;
+    this.code = typeof rawCode === 'string' ? rawCode : undefined;
+  }
+}
+
+export const DEFAULT_CLAUDE_CLI_SPAWN_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000];
+
+export const claudeCliSpawnRetry: {
+  delaysMs: readonly number[];
+  spawn?: typeof spawn;
+} = {
+  delaysMs: DEFAULT_CLAUDE_CLI_SPAWN_RETRY_DELAYS_MS,
+};
+
+const RETRYABLE_SPAWN_MESSAGE_RE = /^claude-cli spawn failed: (?:Executable not found in \$PATH:|ENOENT\b|ENOEXEC\b)/;
+
+function abortError(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error && signal.reason.name === 'TimeoutError'
+    ? signal.reason
+    : new Error('claude-cli adapter aborted');
+}
+
+function isRetryableSpawnError(err: unknown): err is ClaudeCliSpawnError {
+  if (!(err instanceof ClaudeCliSpawnError)) return false;
+  if (err.code !== undefined) return err.code === 'ENOENT' || err.code === 'ENOEXEC';
+  return RETRYABLE_SPAWN_MESSAGE_RE.test(err.message);
 }
 
 /** The result envelope plus the session's event array when stdout carried one (`--verbose`, #6791). */
@@ -422,6 +457,10 @@ function runClaude(
   maxOutputTokens?: number,
 ): Promise<ClaudeRun> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError(signal));
+      return;
+    }
     // #6424: forward the call's output cap. The inline --settings env sits
     // above the user's settings.json env block, so both carry it.
     const outputCap = typeof maxOutputTokens === 'number' && Number.isInteger(maxOutputTokens) && maxOutputTokens > 0
@@ -495,21 +534,50 @@ function runClaude(
     // keeps the subscription login. GBRAIN_CLAUDE_CLI_USER_SETTINGS=1 opts
     // back in (no flag, no version probe).
     if (process.env.GBRAIN_CLAUDE_CLI_USER_SETTINGS !== '1' && takesNoSettingSources(env)) args.push('--setting-sources', '');
-    const child = spawn(claudeBin(), args, {
+    if (signal?.aborted) {
+      reject(abortError(signal));
+      return;
+    }
+    const start = () => (claudeCliSpawnRetry.spawn ?? spawn)(claudeBin(), args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       cwd: ensureCleanCwd(),
       env,
     });
+    let child: ReturnType<typeof start>;
+    try {
+      child = start();
+    } catch (err) {
+      reject(new ClaudeCliSpawnError(err));
+      return;
+    }
 
+    let settled = false;
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += String(chunk); });
     child.stderr.on('data', chunk => { stderr += String(chunk); });
 
     const onAbort = () => {
-      child.kill('SIGTERM');
-      reject(signal?.reason instanceof Error && signal.reason.name === 'TimeoutError' ? signal.reason : new Error('claude-cli adapter aborted'));
+      if (settled) return;
+      settled = true;
+      try { child.kill('SIGTERM'); } catch { /* process may not have started or already exited */ }
+      reject(abortError(signal));
     };
+
+    const finishResolve = (value: ClaudeRun) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      reject(err);
+    };
+
     if (signal) {
       if (signal.aborted) {
         onAbort();
@@ -519,12 +587,11 @@ function runClaude(
     }
 
     child.on('error', err => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      reject(new Error(`claude-cli spawn failed: ${err instanceof Error ? err.message : String(err)}`));
+      finishReject(new ClaudeCliSpawnError(err));
     });
 
     child.on('close', code => {
-      if (signal) signal.removeEventListener('abort', onAbort);
+      if (settled) return;
       if (code !== 0) {
         // Even on a non-zero exit the CLI writes a formatted result envelope
         // to stdout (e.g. an API 429 arrives as {is_error:true,
@@ -536,11 +603,11 @@ function runClaude(
         // (as does any stdout without a parseable envelope).
         const attempt = parseResultEnvelope(stdout);
         if (attempt.ok && isOutputCapEnvelope(attempt.envelope)) {
-          resolve(outputCapAsLength(attempt.envelope));
+          finishResolve(outputCapAsLength(attempt.envelope));
           return;
         }
         if (attempt.ok && attempt.envelope.type === 'result' && attempt.envelope.is_error === true) {
-          reject(envelopeError(attempt.envelope, code ?? undefined));
+          finishReject(envelopeError(attempt.envelope, code ?? undefined));
           return;
         }
         // The blob goes AFTER the `--- raw ---` marker: it can carry
@@ -550,7 +617,7 @@ function runClaude(
         const headline = isUnknownOptionError(stderr)
           ? oldClaudeCliMessage(claudeCliVersion(env).version)
           : `claude-cli exited ${code}`;
-        reject(new ClaudeCliProcessError(
+        finishReject(new ClaudeCliProcessError(
           `${headline}\n--- raw ---\n${stderr.trim() || stdout.trim()}`,
           { exitCode: code ?? undefined },
         ));
@@ -559,23 +626,23 @@ function runClaude(
       const attempt = parseResultEnvelope(stdout);
       if (!attempt.ok) {
         if (attempt.reason === 'no-result-event') {
-          reject(new Error(`claude-cli JSON event array had no "result" event\n--- raw ---\n${stdout.slice(0, 500)}`));
+          finishReject(new Error(`claude-cli JSON event array had no "result" event\n--- raw ---\n${stdout.slice(0, 500)}`));
           return;
         }
         const e = attempt.error;
-        reject(new Error(`claude-cli output not JSON: ${e instanceof Error ? e.message : String(e)}\n--- raw ---\n${stdout.slice(0, 500)}`));
+        finishReject(new Error(`claude-cli output not JSON: ${e instanceof Error ? e.message : String(e)}\n--- raw ---\n${stdout.slice(0, 500)}`));
         return;
       }
       const envelope = attempt.envelope;
       if (isOutputCapEnvelope(envelope)) {
-        resolve(outputCapAsLength(envelope));
+        finishResolve(outputCapAsLength(envelope));
         return;
       }
       if (envelope.is_error) {
-        reject(envelopeError(envelope, 0));
+        finishReject(envelopeError(envelope, 0));
         return;
       }
-      resolve(envelope);
+      finishResolve(envelope);
     });
 
     // stdin error handler: if the binary does not exist (ENOENT) or the child
@@ -588,10 +655,34 @@ function runClaude(
       child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: userBlocks.map(text => ({ type: 'text', text: text.toWellFormed() })) } }) + '\n');
       child.stdin.end();
     } catch (e) {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      reject(new Error(`claude-cli stdin write failed (is the claude binary installed?): ${e instanceof Error ? e.message : String(e)}`));
+      try { child.kill('SIGTERM'); } catch { /* best-effort cleanup */ }
+      finishReject(new Error(`claude-cli stdin write failed (is the claude binary installed?): ${e instanceof Error ? e.message : String(e)}`));
     }
   });
+}
+
+async function runClaudeWithSpawnRetry(...args: Parameters<typeof runClaude>): Promise<ClaudeRun> {
+  const delays = [...claudeCliSpawnRetry.delaysMs];
+  const signal = args[3];
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw abortError(signal);
+    try {
+      return await runClaude(...args);
+    } catch (err) {
+      if (!isRetryableSpawnError(err) || attempt >= delays.length) throw err;
+      if (signal?.aborted) throw abortError(signal);
+      const rawDelay = delays[attempt]!;
+      const delay = Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
+      process.stderr.write(
+        `[claude-cli] spawn failed with ${err.code ?? 'spawn error'} (claude may be updating itself), retrying in ${delay} ms (${attempt + 1}/${delays.length})\n`,
+      );
+      try {
+        await abortableSleep(delay, signal);
+      } catch {
+        throw abortError(signal);
+      }
+    }
+  }
 }
 
 interface ParsedToolCall {
@@ -780,7 +871,7 @@ export class ClaudeCliLanguageModel implements LanguageModelV2 {
     const toolInstructions = buildToolUseInstructions(options.tools);
     const systemPrompt = [systemText, toolInstructions].filter(s => s.length > 0).join('\n');
 
-    const result = await runClaude(systemPrompt, userBlocks, this.modelId, options.abortSignal, options.maxOutputTokens);
+    const result = await runClaudeWithSpawnRetry(systemPrompt, userBlocks, this.modelId, options.abortSignal, options.maxOutputTokens);
     // The CLI reports Anthropic's separate buckets; LanguageModelV2Usage wants
     // the TOTAL input with the cache read as a subset (what every SDK provider
     // reports), so the gateway prices cache tokens once. Cache creation has no
