@@ -138,8 +138,16 @@ export async function consentedPurgeDeletedPages(engine: BrainEngine, olderThanH
   const preview = await selectPurgeCandidates(engine, olderThanHours, { forecast });
   if (preview.count === 0) return { status: 'purged', count: 0, slugs: [] };
   await requireConsent(purgeConsentRequest(preview.count, olderThanHours, false, yes ? ['--yes'] : [], false, 0, preview.sync_unreviewed));
-  const approved = guard ? await guardPurgeSet(guard.ctx, guard.params, preview) : { needs_approval: [] };
-  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only) });
+  const approved = guard ? await guardPurgeSet(guard.ctx, guard.params, preview) : { needs_approval: [] as string[], only: undefined, claim: undefined };
+  let result: DeletedPagePurge;
+  try {
+    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only) });
+  } catch (e) {
+    if (approved.claim && e instanceof OperationError && e.code === 'bulk_purge_aborted') {
+      await (await import('../policy/approvals.ts')).releaseClaim(engine, approved.claim.approval_id, approved.claim.claimed_at);
+    }
+    throw e;
+  }
   return { status: result.failed ? 'partial' : 'purged', count: result.count, slugs: result.slugs, ...(result.blocked.length ? { blocked: result.blocked } : {}),
     ...(approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {}) };
 }
@@ -198,7 +206,7 @@ export async function guardPurgeSet(ctx: OperationContext, params: Record<string
  * APPROVED_PURGE_JOB, which a worker from before purge_targets existed never claims, so none purges past the approval.
  */
 export async function guardPurgeJob(engine: BrainEngine, data: Record<string, unknown>): Promise<{ name: string; data: Record<string, unknown>; release?: () => Promise<boolean> }> {
-  const { purge_targets: _submitted, approval_id: approvalId, ...rest } = data;
+  const { purge_targets: _submitted, approval_id: approvalId, allowBulkPurge: _untrustedBulkOverride, ...rest } = data;
   if (rest.scope === 'sources' || !(await import('../policy/effects.ts')).purgeInsideRestoreWindow(rest.olderThanHours)) return { name: 'purge', data: rest };
   const hours = rest.olderThanHours as number;
   const approved = await guardPurgeSet({ engine, remote: false } as never, { older_than_hours: hours, ...(typeof approvalId === 'string' ? { approval_id: approvalId } : {}) },
@@ -235,15 +243,21 @@ export async function guardPurgeReplay(engine: BrainEngine, job: { name: string;
 }
 
 /** The engine preview's pages carry their soft-delete time to the millisecond; an approval binds the microsecond the row stores. */
-async function withDeletedUs(engine: BrainEngine, pages: Array<{ slug: string; source_id: string; deleted_at: Date }>): Promise<Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>> {
-  if (!pages.length) return pages;
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us
+async function withDeletedUs(engine: BrainEngine, pages: Array<{ slug: string; source_id: string; deleted_at: Date }>): Promise<{ pages: Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>; store_pages?: number }> {
+  if (!pages.length) return { pages };
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string; store_pages?: number | string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
+      (SELECT COUNT(*)::int FROM pages) AS store_pages
     FROM pages p WHERE p.deleted_at IS NOT NULL AND (p.source_id || '/' || p.slug) = ANY($1::text[])`, [pages.map(p => `${p.source_id}/${p.slug}`)]);
   const us = new Map(rows.map(r => [`${r.source_id}/${r.slug}`, r.deleted_us]));
-  return pages.map(p => {
-    const exact = us.get(`${p.source_id}/${p.slug}`);
-    return exact !== undefined && Math.floor(Number(exact) / 1000) === p.deleted_at.getTime() ? { ...p, deleted_us: exact } : p;
-  });
+  const rawTotal = rows[0]?.store_pages;
+  const storePages = rawTotal !== undefined && rawTotal !== null && Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : undefined;
+  return {
+    pages: pages.map(p => {
+      const exact = us.get(`${p.source_id}/${p.slug}`);
+      return exact !== undefined && Math.floor(Number(exact) / 1000) === p.deleted_at.getTime() ? { ...p, deleted_us: exact } : p;
+    }),
+    ...(storePages !== undefined ? { store_pages: storePages } : {}),
+  };
 }
 
 export function withApproved(only: PurgeFilter, approved?: PurgeFilter): PurgeFilter {
@@ -369,6 +383,8 @@ export interface PurgeSelection {
   slugs: string[];
   /** Unmanaged only: the engine's preview rows. */
   pages?: Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>;
+  /** Total rows in pages (live + all tombstones) captured alongside non-empty previews for bulk-purge ratio checks. */
+  store_pages?: number;
   candidates: PurgeCandidate[];
   /** Tombstones not submitted: their source's writer needs recovery (`writer_not_active`) or they are parked (`purge_parked`). */
   blocked: DeletedPagePurge['blocked'];
@@ -419,18 +435,20 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
         AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')}`,
       [release, excludeIds, String(Math.max(0, Math.floor(olderThanHours)))])).map(row => ({ slug: row.slug, source_id: row.source_id, deleted_at: new Date(row.deleted_at) }))
       .filter(row => !(preview.pages ?? []).some(page => page.source_id === row.source_id && page.slug === row.slug)) : [];
-    const pages = await withDeletedUs(engine, [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)));
+    const enriched = await withDeletedUs(engine, [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)));
+    const pages = enriched.pages;
     const held = kept.filter(row => row.expired);
-    return { managed: false, count: pages.length, slugs: pages.map(page => page.slug), pages, candidates: [], released_origins: released.map(({ source_id, slug }) => ({ source_id, slug })),
+    return { managed: false, count: pages.length, slugs: pages.map(page => page.slug), pages, ...(enriched.store_pages !== undefined ? { store_pages: enriched.store_pages } : {}), candidates: [], released_origins: released.map(({ source_id, slug }) => ({ source_id, slug })),
       blocked: [...(opts.retryParked ? [] : parked.map(row => ({ source_id: row.source_id, slug: row.slug, code: 'purge_parked', reason: parkedReason(row.park) }))),
         ...held.map(row => syncDeleteHeld(row, olderThanHours))],
       parked: parked.map(row => ({ source_id: row.source_id, slug: row.slug, failures: row.park.failures, code: row.park.code, retried: opts.retryParked === true })),
       inactive: 0, held: held.length, sync_unreviewed: opts.automatic ? 0 : unreviewed.filter(row => row.expired).length, writers: {}, rebuild: await readHeldConcepts(engine, opts.model ?? true) };
   }
   const hours = Math.max(0, Math.floor(olderThanHours));
-  const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string }>(
+  const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string; store_pages?: number | string }>(
     `SELECT p.id, p.source_id, p.slug, (now() - ($1 || ' hours')::interval)::text AS cutoff,
-      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p JOIN sources s ON s.id = p.source_id
+      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
+      (SELECT COUNT(*)::int FROM pages) AS store_pages FROM pages p JOIN sources s ON s.id = p.source_id
       WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND ${purgeHoldsSql('p', 's', '$2::int[]')} AND p.id <> ALL($3::int[])
       ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [String(hours), release, hold]);
   const states = new Map<string, { state: string; physical_error?: string }>();
@@ -438,7 +456,9 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
   const parks = rows.length ? await readPurgeParks(engine) : new Map<string, PurgePark>();
   const unreviewed = new Set(rows.length ? (await readUnreviewedSyncTombstones(engine, hours)).map(row => row.id) : []);
   const rederive = new Set(rows.length && opts.automatic ? await readRederiveHeldConcepts(engine) : []);
-  const selection: PurgeSelection = { managed: true, count: 0, slugs: [], candidates: [], blocked: [], parked: [], inactive: 0, held: 0, sync_unreviewed: 0, writers: {}, released_origins: [],
+  const rawStorePages = rows[0]?.store_pages;
+  const managedStorePages = rawStorePages !== undefined && rawStorePages !== null && Number.isFinite(Number(rawStorePages)) ? Number(rawStorePages) : undefined;
+  const selection: PurgeSelection = { managed: true, count: 0, slugs: [], ...(managedStorePages !== undefined ? { store_pages: managedStorePages } : {}), candidates: [], blocked: [], parked: [], inactive: 0, held: 0, sync_unreviewed: 0, writers: {}, released_origins: [],
     rebuild: await readHeldConcepts(engine, opts.model ?? true) };
   for (const { id, ...row } of rows) {
     const writer = states.get(row.source_id);
@@ -548,11 +568,11 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
     const counted = purge.only ? list.filter((p) => purge.only!(p)) : list;
     const deleteCount = counted.length;
     if (deleteCount > 0) {
-      const liveCount = (await engine.getStats()).page_count;
+      const totalCount = preview.store_pages ?? ((await engine.getStats()).page_count + preview.count);
       assertBulkPurgeSafe({
         storeName: 'pages',
         deleteCount,
-        totalCount: liveCount + preview.count,
+        totalCount,
         command: purge.automatic ? 'gbrain maintain --purge' : 'gbrain pages purge-deleted',
         allowBulkPurge,
       });

@@ -19,6 +19,7 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
     let pagesError: string | undefined;
     let sourcesPurged: string[] = [];
     if (dryRun) {
+      let sourcesBlockedPreview: Array<{ id: string; reason: string }> = [];
       if (scope === 'pages' || scope === 'all') {
         const { approvedPurgeFilter, selectPurgeCandidates } = await import('../../persistence/purge-deleted.ts');
         const targets = Array.isArray(job.data.purge_targets) ? job.data.purge_targets.filter((t): t is string => typeof t === 'string') : job.name === APPROVED_PURGE_JOB ? [] : null;
@@ -28,14 +29,22 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
         pagesPurged = filter ? list.filter(filter).length : list.length;
         pagesBlocked = preview.blocked;
       }
-      return { pagesPurged, pagesBlocked, sourcesPurged: [], sourcesBlocked: [], checkpointsPurged: 0, dryRun: true };
+      let sourcesExpiredCandidates: string[] = [];
+      if (scope === 'sources' || scope === 'all') {
+        const { purgeExpiredSources } = await import('../../destructive-guard.ts');
+        const previewSources = await purgeExpiredSources(engine, { dryRun: true });
+        sourcesExpiredCandidates = previewSources.purged;
+        sourcesBlockedPreview = previewSources.blocked;
+      }
+      return { pagesPurged, pagesBlocked, sourcesPurged: [], sourcesExpiredCandidates, sourcesFkHoldsChecked: false, sourcesBlocked: sourcesBlockedPreview, checkpointsPurged: null, checkpointsPreviewed: false, dryRun: true };
     }
     if (scope === 'pages' || scope === 'all') {
       // #7130: the job runs without consent, so it keeps managed sync tombstones with no live twin, like the cycle phase.
       // GST-4183: a job an agent queued inside the restore window carries the pages its owner approved (guardPurgeJob).
       const { approvedPurgeFilter, purgeDeletedPagesCoordinated } = await import('../../persistence/purge-deleted.ts');
       const targets = Array.isArray(job.data.purge_targets) ? job.data.purge_targets.filter((t): t is string => typeof t === 'string') : job.name === APPROVED_PURGE_JOB ? [] : null;
-      const allowBulkPurge = job.name === APPROVED_PURGE_JOB || job.data.allowBulkPurge === true;
+      // Never trust caller-supplied payload overrides; only owner-approved APPROVED_PURGE_JOB bound to purge_targets bypasses the breaker.
+      const allowBulkPurge = job.name === APPROVED_PURGE_JOB;
       const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, ...(allowBulkPurge ? { allowBulkPurge: true } : {}), ...(targets ? { only: approvedPurgeFilter(targets) } : {}) });
       pagesPurged = result.count; pagesBlocked = result.blocked; pagesError = result.error?.message;
     }

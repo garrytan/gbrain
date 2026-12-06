@@ -284,8 +284,24 @@ export function subqueryMaxRrfFusion(input: SubqueryFusionInput): SubqueryFusion
   const pageWinners = new Map<string, PageWinner>();
   const globalPageScores = new Map<string, { score: number; leadChunkKey: string; arms: RrfArmVote[] }>();
   const subqueryCandidates = new Map<string, string[]>();
+  const graphEvidenceByPage = new Map<string, Partial<SearchResult>>();
+
+  const recordGraphEvidence = (r: SearchResult): void => {
+    const pk = pageKeyOf(r);
+    if (graphEvidenceByPage.has(pk)) return;
+    if (r.relational !== undefined || r.relational_seed !== undefined) {
+      const ev: Partial<SearchResult> = {};
+      if (r.relational !== undefined) ev.relational = r.relational;
+      if (r.relational_seed !== undefined) ev.relational_seed = r.relational_seed;
+      if (r.relational_hop !== undefined) ev.relational_hop = r.relational_hop;
+      if (r.relational_path !== undefined) ev.relational_path = r.relational_path;
+      if (r.relational_via_link_types !== undefined) ev.relational_via_link_types = r.relational_via_link_types;
+      graphEvidenceByPage.set(pk, ev);
+    }
+  };
 
   const upsertChunk = (e: RrfEntry, scaledOwn: number, scaledVotes: RrfArmVote[], sourceTag: string | null, isGlobal: boolean): string => {
+    recordGraphEvidence(e.result);
     const ck = chunkKeyOf(e.result);
     const existing = chunks.get(ck);
     if (!existing) {
@@ -304,17 +320,6 @@ export function subqueryMaxRrfFusion(input: SubqueryFusionInput): SubqueryFusion
     if (existing.result.keyword_relaxed === true && e.result.keyword_relaxed !== true) {
       const { keyword_relaxed: _r, ...strict } = existing.result;
       existing.result = strict;
-    }
-    // Preserve relational graph evidence if another arm carried it
-    if (existing.result.relational === undefined && e.result.relational !== undefined) {
-      existing.result = {
-        ...existing.result,
-        relational: e.result.relational,
-        ...(e.result.relational_seed !== undefined ? { relational_seed: e.result.relational_seed } : {}),
-        ...(e.result.relational_hop !== undefined ? { relational_hop: e.result.relational_hop } : {}),
-        ...(e.result.relational_path !== undefined ? { relational_path: e.result.relational_path } : {}),
-        ...(e.result.relational_via_link_types !== undefined ? { relational_via_link_types: e.result.relational_via_link_types } : {}),
-      };
     }
     if (isGlobal) {
       existing.ownGlobal += scaledOwn;
@@ -412,6 +417,10 @@ export function subqueryMaxRrfFusion(input: SubqueryFusionInput): SubqueryFusion
 
   for (const [ck, c] of chunks) {
     const pk = pageKeyOf(c.result);
+    const ev = graphEvidenceByPage.get(pk);
+    if (ev && c.result.relational === undefined && c.result.relational_seed === undefined) {
+      c.result = { ...c.result, ...ev };
+    }
     const own = c.ownSubqueryMax + c.ownGlobal;
     const isLead = pageLeadKey.get(pk) === ck;
     let rawScore = own;

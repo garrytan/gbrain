@@ -33,14 +33,17 @@ export interface ResolvedModelStat {
 export interface ReliabilityDenominators {
   /** Sum of receipt rows across `receiptStats` buckets (rate denominator). */
   receipt_rows: number;
-  /** Distinct logical decisions from `slotUsage` (request-level count). */
-  decisions: number;
+  /** Distinct `decision_id` count when scoped to a single slot; `null` on multi-slot rollups where co-packed slots can share a `decision_id`. */
+  decisions: number | null;
+  /** Sum of per-slot distinct `decision_id` counts across the included slots (always available without extra SQL). */
+  slot_decisions: number;
   /** Receipt rows carrying a non-null `model_resolved` from `recentResolvedModels`. */
   model_rows: number;
 }
 
 export interface ReliabilityCounts {
   ok: number;
+  incomplete: number;
   error: number;
   timeout: number;
   malformed: number;
@@ -63,6 +66,7 @@ export interface DeciderReliabilitySummary {
   denominators: ReliabilityDenominators;
   counts: ReliabilityCounts;
   ok_rate: number | null;
+  incomplete_rate: number | null;
   error_rate: number | null;
   timeout_rate: number | null;
   malformed_rate: number | null;
@@ -127,11 +131,13 @@ function safeRate(numerator: number, denominator: number): number | null {
 
 function summarizeBuckets(
   stats: readonly ReceiptStats[],
-  decisions: number,
+  slotDecisions: number,
   modelRows: number,
+  singleSlot: boolean,
 ): DeciderReliabilitySummary {
   let receiptRows = 0;
   let ok = 0;
+  let incomplete = 0;
   let error = 0;
   let timeout = 0;
   let malformed = 0;
@@ -148,16 +154,18 @@ function summarizeBuckets(
     const reason = s.error_reason ?? null;
 
     if (isEgressReason(reason)) egress += n;
+    if (reason === 'timeout' || reason === 'late') timeout += n;
+    else if (reason === 'malformed_response') malformed += n;
+
     if (s.outcome === 'error') {
       error += n;
-      if (reason === 'timeout') timeout += n;
-      else if (reason === 'malformed_response') malformed += n;
     } else if (s.outcome === 'skipped') {
       skipped += n;
-      if (reason === 'timeout' || reason === 'late') timeout += n;
       if (reason === null || !STRUCTURAL_SKIP_REASONS.has(reason)) fallback += n;
     } else if (s.outcome === 'fallback_regex') {
       fallback += n;
+    } else if (s.outcome === 'incomplete') {
+      incomplete += n;
     } else {
       ok += n;
     }
@@ -176,11 +184,13 @@ function summarizeBuckets(
   return {
     denominators: {
       receipt_rows: receiptRows,
-      decisions,
+      decisions: singleSlot ? slotDecisions : null,
+      slot_decisions: slotDecisions,
       model_rows: modelRows,
     },
     counts: {
       ok,
+      incomplete,
       error,
       timeout,
       malformed,
@@ -189,6 +199,7 @@ function summarizeBuckets(
       egress,
     },
     ok_rate: safeRate(ok, receiptRows),
+    incomplete_rate: safeRate(incomplete, receiptRows),
     error_rate: safeRate(error, receiptRows),
     timeout_rate: safeRate(timeout, receiptRows),
     malformed_rate: safeRate(malformed, receiptRows),
@@ -253,7 +264,7 @@ export function aggregateDeciderReliability(input: AggregateReliabilityInput): D
     const mixed = distinctModels.length > 1;
     if (mixed) mixedModelSlots.push(slot);
 
-    const summary = summarizeBuckets(slotStats, decisions, modelRows);
+    const summary = summarizeBuckets(slotStats, decisions, modelRows, true);
     bySlot.push({
       slot,
       models: distinctModels,
@@ -286,10 +297,10 @@ export function aggregateDeciderReliability(input: AggregateReliabilityInput): D
       model_resolved: modelId,
       providers: [...acc.providers].sort(),
       slots: acc.slots,
-      ...summarizeBuckets(acc.stats, acc.decisions, acc.modelRows),
+      ...summarizeBuckets(acc.stats, acc.decisions, acc.modelRows, acc.slots.length <= 1),
     }));
 
-  const overall = summarizeBuckets(input.stats, totalDecisions, totalModelRows);
+  const overall = summarizeBuckets(input.stats, totalDecisions, totalModelRows, sortedSlots.length <= 1);
 
   return {
     since_hours: input.sinceHours,
@@ -343,7 +354,7 @@ export function formatDeciderReliabilityText(report: DeciderReliabilityReport): 
         ? ` [${s.models[0]}]`
         : '';
     lines.push(
-      `  ${s.slot}${modelNote}: rows=${d.receipt_rows} decisions=${d.decisions} model_rows=${d.model_rows} ok=${fmtPct(s.ok_rate)} timeout=${fmtPct(s.timeout_rate)} malformed=${fmtPct(s.malformed_rate)} fallback=${fmtPct(s.fallback_rate)}`,
+      `  ${s.slot}${modelNote}: rows=${d.receipt_rows} slot_decisions=${d.slot_decisions} model_rows=${d.model_rows} ok=${fmtPct(s.ok_rate)} incomplete=${fmtPct(s.incomplete_rate)} timeout=${fmtPct(s.timeout_rate)} malformed=${fmtPct(s.malformed_rate)} fallback=${fmtPct(s.fallback_rate)}`,
     );
   }
   if (report.by_model.length > 0) {
@@ -351,7 +362,7 @@ export function formatDeciderReliabilityText(report: DeciderReliabilityReport): 
     for (const m of report.by_model) {
       const d = m.denominators;
       lines.push(
-        `  ${m.model_resolved} (${m.slots.join(', ')}): rows=${d.receipt_rows} decisions=${d.decisions} model_rows=${d.model_rows} ok=${fmtPct(m.ok_rate)} timeout=${fmtPct(m.timeout_rate)} malformed=${fmtPct(m.malformed_rate)} fallback=${fmtPct(m.fallback_rate)}`,
+        `  ${m.model_resolved} (${m.slots.join(', ')}): rows=${d.receipt_rows} slot_decisions=${d.slot_decisions} model_rows=${d.model_rows} ok=${fmtPct(m.ok_rate)} incomplete=${fmtPct(m.incomplete_rate)} timeout=${fmtPct(m.timeout_rate)} malformed=${fmtPct(m.malformed_rate)} fallback=${fmtPct(m.fallback_rate)}`,
       );
     }
   }

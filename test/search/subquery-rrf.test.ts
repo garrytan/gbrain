@@ -208,6 +208,30 @@ describe('subqueryMaxRrfFusion — raw unnormalized per-sub-query MAX-RRF (Astra
     expect(clause.rrf?.raw).toBeCloseTo(0.7 / 60, 6);
   });
 
+  test('preserves page-level relational graph evidence across different chunks even when relational flag is omitted', () => {
+    const lexHit = row('notes/graph-target', 10);
+    const relOtherChunk = row('notes/graph-target', 99, {
+      relational_seed: 'people/alice-example',
+      relational_hop: 1,
+      relational_path: ['people/alice-example', 'notes/graph-target'],
+    });
+    const out = subqueryMaxRrfFusion({
+      arms: [{ list: [lexHit], role: 'original', subqueryId: 'q0' }],
+      keywordFusionList: [lexHit],
+      titleFusionList: [],
+      relationalList: [relOtherChunk],
+      includeRelational: true,
+      ks: KS,
+      knobs: { expansionVariantBudget: null },
+      applyBoost: false,
+    });
+
+    const lead = out.results.find(r => r.slug === 'notes/graph-target' && r.chunk_id === 10)!;
+    expect(lead.relational_seed).toBe('people/alice-example');
+    expect(lead.relational_hop).toBe(1);
+    expect(lead.relational_path).toEqual(['people/alice-example', 'notes/graph-target']);
+  });
+
   test('enforces explicit maxSubqueryArms budget', () => {
     const arms: VectorArm[] = Array.from({ length: DEFAULT_MAX_SUBQUERY_ARMS + 3 }, (_, i) => ({
       list: [row(`notes/q${i}`, i + 1)],

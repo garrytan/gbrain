@@ -11,7 +11,7 @@ import {
   assertBulkPurgeSafe,
   evaluateBulkPurgeBreaker,
 } from '../../src/core/persistence/bulk-purge-breaker.ts';
-import { purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle, purgeTargets, selectPurgeCandidates } from '../../src/core/persistence/purge-deleted.ts';
+import { consentedPurgeDeletedPages, guardPurgeJob, purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle, purgeTargets, selectPurgeCandidates } from '../../src/core/persistence/purge-deleted.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
 import { parsePurgeArgs } from '../../src/commands/pages.ts';
 import { runEvalPrune } from '../../src/commands/eval-prune.ts';
@@ -332,9 +332,10 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
     }
 
     const handler = makePurgeHandler(engine);
+    // Plain purge job — even with spoofed/replayed allowBulkPurge: true in payload — MUST trip the breaker
     let routineErr: unknown;
     try {
-      await handler({ id: 1, name: 'purge', data: { scope: 'pages', olderThanHours: 72 } } as never);
+      await handler({ id: 1, name: 'purge', data: { scope: 'pages', olderThanHours: 72, allowBulkPurge: true } } as never);
     } catch (e) {
       routineErr = e;
     }
@@ -486,6 +487,109 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
     }
     const remaining = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
     expect(Number(remaining[0]!.n)).toBe(11);
+  });
+
+  test('page breaker counts ALL rows in pages (including recent tombstones) so 8/10 cannot slip past minStoreSize as 8/9', async () => {
+    await engine.executeRaw("INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', 'notes/live-1', 'note', 'Live 1', NULL)");
+    await engine.executeRaw("INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', 'notes/recent-del', 'note', 'Recent', now() - interval '10 hours')");
+    for (let i = 0; i < 8; i++) {
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, now() - interval '200 hours')",
+        ['notes/exp-' + i],
+      );
+    }
+
+    let caught: unknown;
+    try {
+      await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(OperationError);
+    expect((caught as OperationError).code).toBe('bulk_purge_aborted');
+    const remaining = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
+    expect(Number(remaining[0]!.n)).toBe(10);
+  });
+
+  test('guardPurgeJob strips caller-supplied allowBulkPurge so untrusted job payloads cannot bypass the breaker', async () => {
+    const guarded = await guardPurgeJob(engine, { scope: 'pages', olderThanHours: 72, allowBulkPurge: true });
+    expect(guarded.data.allowBulkPurge).toBeUndefined();
+  });
+
+  test('minion purge dryRun previews expired sources honestly without deleting them and marks checkpoints unpreviewed', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, archived, archived_at, archive_expires_at) VALUES ('expired-src', 'Expired', true, now() - interval '100 hours', now() - interval '1 hour')",
+    );
+    const handler = makePurgeHandler(engine);
+    const preview = await handler({ id: 9, name: 'purge', data: { scope: 'sources', dryRun: true } } as never) as {
+      sourcesPurged: string[];
+      sourcesExpiredCandidates: string[];
+      sourcesFkHoldsChecked: boolean;
+      checkpointsPurged: number | null;
+      checkpointsPreviewed: boolean;
+      dryRun: boolean;
+    };
+    expect(preview.dryRun).toBe(true);
+    expect(preview.sourcesPurged).toEqual([]);
+    expect(preview.sourcesExpiredCandidates).toEqual(['expired-src']);
+    expect(preview.sourcesFkHoldsChecked).toBe(false);
+    expect(preview.checkpointsPurged).toBeNull();
+    expect(preview.checkpointsPreviewed).toBe(false);
+    // Source was NOT deleted
+    const stillThere = await engine.executeRaw<{ id: string }>("SELECT id FROM sources WHERE id = 'expired-src'");
+    expect(stillThere).toHaveLength(1);
+  });
+
+  test('consentedPurgeDeletedPages releases claimed policy approval on bulk_purge_aborted (never burns one-use approval)', async () => {
+    const { setEnforcement } = await import('../../src/core/policy/enforcement.ts');
+    const { applyPolicyChange } = await import('../../src/core/policy/store.ts');
+    const { approveAction, readApprovalRequest } = await import('../../src/core/policy/approvals.ts');
+    const { withEnv } = await import('../helpers/with-env.ts');
+    const owner = { env: {}, stdinIsTTY: true, stderrIsTTY: true, readAnswer: async (prompt: string) => /Type ([0-9a-f]{8})/.exec(prompt)?.[1] ?? null };
+    for (let i = 0; i < 4; i++) {
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, NULL)",
+        ['notes/live-' + i],
+      );
+    }
+    for (let i = 0; i < 7; i++) {
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, now() - interval '200 hours')",
+        ['notes/del-' + i],
+      );
+    }
+    await applyPolicyChange(engine, { scope: 'owner', rules: [{ id: 'delete-ask', verb: 'delete', decision: 'ask' }], change: 'test', probe: owner });
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    const ctx = { engine, remote: false, config: { engine: engine.kind, embedding_disabled: true }, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never;
+    const agentEnv = { CLAUDECODE: '1' };
+    let firstErr: unknown;
+    await withEnv(agentEnv, async () => {
+      try {
+        await consentedPurgeDeletedPages(engine, 1, true, { ctx, params: { older_than_hours: 1 } });
+      } catch (e) {
+        firstErr = e;
+      }
+    });
+    expect((firstErr as { code?: string })?.code).toBe('policy_approval_required');
+    const approvalId = /approval_id=([0-9a-f-]+)/.exec((firstErr as { detail?: string })?.detail ?? '')?.[1] ?? '';
+    expect(approvalId.length).toBeGreaterThan(0);
+
+    await approveAction(engine, approvalId, { probe: owner });
+    let aborted: unknown;
+    await withEnv(agentEnv, async () => {
+      try {
+        await consentedPurgeDeletedPages(engine, 1, true, { ctx, params: { older_than_hours: 1, approval_id: approvalId } });
+      } catch (e) {
+        aborted = e;
+      }
+    });
+    expect(aborted).toBeInstanceOf(OperationError);
+    expect((aborted as OperationError).code).toBe('bulk_purge_aborted');
+    const after = await readApprovalRequest(engine, approvalId);
+    expect(after?.claimed_at).toBeUndefined();
+    // 11 seeded pages + 1 owner agent_policy page written by applyPolicyChange = 12 (0 deleted)
+    const remaining = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
+    expect(Number(remaining[0]!.n)).toBe(12);
   });
 
   test('parseMaintainArgs parses --allow-bulk-purge cleanly without breaking defaults', () => {

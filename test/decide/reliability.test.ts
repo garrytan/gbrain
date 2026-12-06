@@ -49,7 +49,9 @@ describe('decider_reliability pure TS rollup (E1)', () => {
 
     const ev = report.by_slot.find(s => s.slot === 'evidence')!;
     // Denominators kept strictly separate: 50 receipt rows vs 10 decisions vs 40 model rows
-    expect(ev.denominators).toEqual({ receipt_rows: 50, decisions: 10, model_rows: 40 });
+    expect(ev.denominators).toEqual({ receipt_rows: 50, decisions: 10, slot_decisions: 10, model_rows: 40 });
+    // Multi-slot overall refuses to mislabel summed per-slot distinct decision_ids as distinct provider requests
+    expect(report.overall.denominators).toEqual({ receipt_rows: 70, decisions: null, slot_decisions: 30, model_rows: 58 });
     expect(ev.counts.ok).toBe(40);
     expect(ev.counts.timeout).toBe(4);
     expect(ev.counts.malformed).toBe(2);
@@ -67,7 +69,7 @@ describe('decider_reliability pure TS rollup (E1)', () => {
     expect((ev as unknown as Record<string, unknown>).avg_p95_latency).toBeUndefined();
 
     const intent = report.by_slot.find(s => s.slot === 'intent')!;
-    expect(intent.denominators).toEqual({ receipt_rows: 20, decisions: 20, model_rows: 18 });
+    expect(intent.denominators).toEqual({ receipt_rows: 20, decisions: 20, slot_decisions: 20, model_rows: 18 });
     expect(intent.ok_rate).toBeCloseTo(15 / 20, 6);
     expect(intent.timeout_rate).toBeCloseTo(2 / 20, 6);
     expect(intent.fallback_rate).toBeCloseTo(5 / 20, 6); // 3 fallback_regex + 2 late skips
@@ -96,7 +98,7 @@ describe('decider_reliability pure TS rollup (E1)', () => {
     expect(report.by_model).toHaveLength(1);
     const m = report.by_model[0]!;
     expect(m.model_resolved).toBe('jev-1.13.0');
-    expect(m.denominators).toEqual({ receipt_rows: 20, decisions: 10, model_rows: 20 });
+    expect(m.denominators).toEqual({ receipt_rows: 20, decisions: 10, slot_decisions: 10, model_rows: 20 });
     expect(m.ok_rate).toBeCloseTo(18 / 20, 6);
     expect(m.malformed_rate).toBeCloseTo(2 / 20, 6);
   });
@@ -133,7 +135,7 @@ describe('decider_reliability pure TS rollup (E1)', () => {
 
   test('zero-row input yields null rates (never NaN)', () => {
     const report = aggregateDeciderReliability({ sinceHours: 24, stats: [], usage: [], resolvedModels: [] });
-    expect(report.overall.denominators).toEqual({ receipt_rows: 0, decisions: 0, model_rows: 0 });
+    expect(report.overall.denominators).toEqual({ receipt_rows: 0, decisions: 0, slot_decisions: 0, model_rows: 0 });
     expect(report.overall.ok_rate).toBeNull();
     expect(report.overall.timeout_rate).toBeNull();
     expect(report.overall.malformed_rate).toBeNull();
@@ -150,8 +152,37 @@ describe('decider_reliability pure TS rollup (E1)', () => {
 
     const report = await readDeciderReliability(engine, { slot: 'evidence', sinceHours: 24 });
     expect(report.by_slot).toHaveLength(1);
-    expect(report.by_slot[0]!.denominators).toEqual({ receipt_rows: 3, decisions: 2, model_rows: 2 });
+    expect(report.by_slot[0]!.denominators).toEqual({ receipt_rows: 3, decisions: 2, slot_decisions: 2, model_rows: 2 });
     expect(report.by_slot[0]!.ok_rate).toBeCloseTo(2 / 3, 6);
     expect(report.by_slot[0]!.timeout_rate).toBeCloseTo(1 / 3, 6);
+  });
+
+  test('classifies incomplete explicitly (never OK) and counts fallback_regex/late as timeout', () => {
+    const stats: ReceiptStats[] = [
+      { slot: 'intent', mode: 'on', outcome: 'fallback_regex', error_reason: 'late', n: 3, avg_value: null, p50_latency: 500, p95_latency: 600, input_tokens: 300 },
+      { slot: 'answerable', mode: 'on', outcome: 'incomplete', error_reason: 'egress_private_denied', n: 2, avg_value: null, p50_latency: null, p95_latency: null, input_tokens: 0 },
+      { slot: 'answerable', mode: 'on', outcome: 'kept', error_reason: null, n: 5, avg_value: 0.95, p50_latency: 40, p95_latency: 60, input_tokens: 500 },
+    ];
+    const usage: SlotUsage[] = [
+      { slot: 'intent', decisions: 3, rows: 3, input_tokens: 300, errors: 0, skipped: 0, egress: 0 },
+      { slot: 'answerable', decisions: 7, rows: 7, input_tokens: 500, errors: 0, skipped: 0, egress: 2 },
+    ];
+    const report = aggregateDeciderReliability({ sinceHours: 24, stats, usage, resolvedModels: [] });
+    const intentSlot = report.by_slot.find(s => s.slot === 'intent')!;
+    expect(intentSlot.counts.fallback).toBe(3);
+    expect(intentSlot.counts.timeout).toBe(3);
+    expect(intentSlot.timeout_rate).toBeCloseTo(1, 6);
+
+    const ansSlot = report.by_slot.find(s => s.slot === 'answerable')!;
+    expect(ansSlot.counts.incomplete).toBe(2);
+    expect(ansSlot.counts.ok).toBe(5);
+    expect(ansSlot.ok_rate).toBeCloseTo(5 / 7, 6);
+    expect(ansSlot.incomplete_rate).toBeCloseTo(2 / 7, 6);
+    expect(ansSlot.counts.egress).toBe(2);
+
+    expect(report.overall.denominators.decisions).toBeNull();
+    expect(report.overall.denominators.slot_decisions).toBe(10);
+    expect(report.overall.counts.incomplete).toBe(2);
+    expect(report.overall.counts.timeout).toBe(3);
   });
 });
