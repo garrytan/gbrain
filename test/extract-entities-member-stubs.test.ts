@@ -569,7 +569,7 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     } finally { await live.close(); }
   }, 120_000);
 
-  // After the labelled-only test: the member is labelled-only here.
+  // Sets the member labelled-only itself, so it also passes when run alone.
   test('a labelled-only member bound to a stdio server gets the refusal put_page gives it for a new unlabelled page, and no stub is stored', async () => {
     const slug = 'people/ola-example';
     const stdio = (op: string, params: Record<string, unknown>) => dispatchToolCall(engine, op, params,
@@ -578,8 +578,11 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       if (!out.isError) return null;
       try { return (JSON.parse(out.content.map(c => c.text).join('\n')) as { code?: string }).code ?? 'unknown'; } catch { return 'unparsed'; }
     };
-    const putCode = codeOf(await stdio('put_page', { slug: 'people/ola-control-example', content: '---\ntitle: Ola Control Example\n---\nOla Control Example notes.' }));
-    const extractCode = codeOf(await stdio('extract_entities', { text: 'Lunch with Ola Example went well.', source_slug: OPEN }));
-    expect({ putCode, extractCode, page: await stored(engine, slug) }).toEqual({ putCode: 'access_labelled_only_unnamed', extractCode: putCode, page: null });
+    await engine.setAccessMemberLabelledOnly(FIXTURE_MEMBER, true);
+    try {
+      const putCode = codeOf(await stdio('put_page', { slug: 'people/ola-control-example', content: '---\ntitle: Ola Control Example\n---\nOla Control Example notes.' }));
+      const extractCode = codeOf(await stdio('extract_entities', { text: 'Lunch with Ola Example went well.', source_slug: OPEN }));
+      expect({ putCode, extractCode, page: await stored(engine, slug) }).toEqual({ putCode: 'access_labelled_only_unnamed', extractCode: putCode, page: null });
+    } finally { await engine.setAccessMemberLabelledOnly(FIXTURE_MEMBER, false); }
   }, 120_000);
 });
