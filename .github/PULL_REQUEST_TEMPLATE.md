@@ -7,7 +7,7 @@ Delete this section if you're a maintainer. Full guide:
 https://github.com/garrytan/gbrain/blob/master/CONTRIBUTING.md#welcome-prs
 -->
 
-**How outside PRs work:** Responsiveness is open; the code supply chain is closed. External PRs are warmly welcomed as high-signal reference implementations, repros, and design proposals—not direct merges. Accepted code fixes are re-implemented and verified internally through our full test, evaluation, security, and signed-release pipeline with full contributor credit (`Contributed by @handle`, `Co-Authored-By:` trailer, and `CHANGELOG.md`), and this PR is closed cleanly with a link to the verified fix. Direct external merges are limited to narrowly scoped, mechanically verified typo/doc fixes or trusted maintainers.
+**How outside PRs work:** Responsiveness is open; the code supply chain is closed. External PRs are warmly welcomed as high-signal reference implementations, repros, and design proposals—not direct merges. Accepted code fixes are re-implemented and verified internally through our full test, evaluation, security, and signed-release pipeline with full contributor credit (`Contributed by @handle`, `Co-Authored-By:` trailer, and `CHANGELOG.md`), and this PR is closed cleanly with a link to the verified fix. Direct external merges are limited to narrowly scoped, mechanically verified typo or human-readable documentation fixes (never Markdown that agents load, such as `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, or prompts) or explicitly trusted maintainers.
 
 To help us triage and rebuild your contribution quickly:
 

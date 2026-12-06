@@ -1273,22 +1273,25 @@ older batch procedure; steps 4 to 7 still apply to any internal rebuild PR.
 
 1. **Categorize** — group PRs by theme (bug fixes, features, infra, docs)
 2. **Deduplicate** — if two PRs fix the same thing, pick the cleanest design
-   and close the other with a note pointing to the verified fix.
+   for the internal rebuild, credit every contributor whose report or reference
+   PR informed the fix (`Contributed by @handle`, `Co-Authored-By:`, and
+   `Supersedes #N`), and close each outside PR cleanly with a link to the
+   verified fix.
 3. **Internal rebuild branch** — create a branch from current `master`, read
    the external diff as text only, understand the root cause, and re-implement
    the fix from scratch with independent tests. Never check out, cherry-pick,
    or merge external code branches directly.
-4. **Test the wave** — verify with `bun test && bun run test:e2e` (full E2E lifecycle).
-   Every fix in the wave must have test coverage. Run
-   `bun run audit:contributors <base>..<collector-head>` over the collector branch's
-   own, already-read commits to re-prove, per merged change, that its tests fail with its
+4. **Test the rebuild** — verify with `bun test && bun run test:e2e` (full E2E lifecycle).
+   Every fix must have test coverage. Run
+   `bun run audit:contributors <base>..<rebuild-head>` over the internal rebuild branch's
+   own, already-read commits to re-prove, per change, that its tests fail with its
    product hunks reversed. Never pass `--prs` with open outside PR heads: it trial-merges
    those heads and runs their tests, and outside code is never run. Its Markdown table
    keeps mechanical results apart from your verdicts
-   (see [Contributor audit](TESTING.md#contributor-audit)). Paste the table into the wave
+   (see [Contributor audit](TESTING.md#contributor-audit)). Paste the table into the
    PR body.
-5. **Security review** — run `bun run wave-security-scan <base>..<collector-head>` over the
-   collector branch (the repeatable mechanical sweep). It ALARMS on newly-introduced
+5. **Security review** — run `bun run wave-security-scan <base>..<rebuild-head>` over the
+   internal rebuild branch (the repeatable mechanical sweep). It ALARMS on newly-introduced
    obfuscation/eval in code, secrets found by gitleaks **with the test/skills allowlist
    stripped**, and any committed `admin/dist` change (the bundle-backdoor artifact); new
    outbound endpoints, spawns, env reads, and dependency changes print as context. Exit 1
@@ -1340,8 +1343,10 @@ repository (deleted fork) fails closed. The check re-runs on `opened`, `edited`,
 
 **`maintainer-override` label.** Who: a human on `MAINTAINERS` in
 `scripts/fix-wave-gate.ts` (starts as `garrytan`; changing it is a reviewed PR to
-master). When: only for a PR a maintainer has decided may land from its fork, such as
-an outside documentation change or a PR a maintainer opened from a fork; record the reason in a PR comment. How it
+master). When: only for an approved direct-merge exception—a narrowly scoped,
+mechanically verified typo or human-readable documentation fix (never
+agent-loaded Markdown such as `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, or prompts)
+or a PR opened from a trusted maintainer's fork; record the reason in a PR comment. How it
 is checked: the label counts only when the most recent `labeled` timeline event for it
 was made by an allowlisted `User`; bots (`capy-ai[bot]`, `github-actions[bot]`, any
 `[bot]` login) never qualify, and removing the label fails the PR again. Audit: the run
@@ -1392,9 +1397,14 @@ job that needs `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or similar will fail
 with empty-env auth errors, regardless of what's set on the base repo. This
 is a GitHub security default, not a config bug.
 
-When the user says "check out <PR link>" and the PR is from `garrytan-agents`
-(or any other non-collaborator fork), move the branch into the base repo
-before running CI:
+This procedure applies **only** to owner-controlled `garrytan-agents` branches
+after full diff audit. **Never** check out, run, or push an outside
+contributor's fork branch to `origin` (doing so would bypass `contributor-gate`
+and expose base-repo CI secrets to untrusted code); read outside diffs as text
+only and re-implement accepted fixes on a fresh branch from `master`.
+
+When the user says "check out <PR link>" and the PR is from `garrytan-agents`,
+move that owner-controlled branch into the base repo before running CI:
 
 1. `gh pr checkout <N>` — pull down the fork's branch. Note the PR number and
    head branch name (`gh pr view <N> --json headRefName --jq .headRefName`).

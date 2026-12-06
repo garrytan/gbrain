@@ -56,6 +56,7 @@ describe('fix-wave gate decision', () => {
     expect(r.out).toContain('close this PR cleanly with a link to the verified fix');
     expect(r.out).toContain('what would change our answer');
     expect(r.out).toContain('a failing test');
+    expect(r.out).toContain('3 open pull requests');
     expect(r.out).toContain('never applies to anyone who has had a contribution accepted in the last 90 days');
     expect(r.out).toContain('Contributed by @alice-example');
     expect(r.out).toContain('Co-Authored-By:');

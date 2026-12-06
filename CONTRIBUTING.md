@@ -891,9 +891,10 @@ A limit of 3 open pull requests applies only to accounts whose recent pull
 requests have mostly been closed without being taken. It never applies to
 anyone who has had a contribution accepted in the last 90 days.
 
-Official project replies come from maintainers or the repository's verified
-automation account; a comment from any other account claiming to triage issues
-or pull requests does not speak for GBrain. Every outside issue gets a prompt
+Official project replies come from repository maintainers or automated GitHub
+Apps installed on `garrytan/gbrain` (such as `github-actions[bot]` for workflow
+comments); a comment from any unrelated third-party account claiming to triage
+issues or pull requests does not speak for GBrain. Every outside issue gets a prompt
 first reply (typically within 48 hours). A bug report we cannot reproduce gets
 a follow-up question after 60 days, and is closed two weeks later if nobody
 answers.
