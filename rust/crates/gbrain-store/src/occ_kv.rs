@@ -909,6 +909,16 @@ impl KvRead for OccTxn {
         }
         Ok(())
     }
+
+    fn holds_entries(&self) -> Result<bool> {
+        // Our own writes that leave a value, else every key of the record file (`redb_kv`). The read covers every key
+        // the store writes, so a commit that writes one conflicts with this transaction.
+        if self.writes.values().any(|op| !matches!(op, Op::Delete)) {
+            return Ok(true);
+        }
+        self.record(vec![1], vec![0xFF; 64]);
+        self.snap.holds_entries()
+    }
 }
 
 impl KvWrite for OccTxn {

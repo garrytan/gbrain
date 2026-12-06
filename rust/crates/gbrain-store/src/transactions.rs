@@ -223,6 +223,12 @@ type FallibleKeySeam = std::cell::RefCell<Option<Box<dyn FnMut(&[u8]) -> Result<
 
 #[cfg(test)]
 thread_local! {
+    /// Test probe: the most bytes one batch of a merged scan copied on this thread.
+    static MAX_BATCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
     /// Test seam: runs before each write a statement's merge sends to the base, with its key and
     /// the transaction's aborted flag; a test panics from it to stand for a store that panics part
     /// way through the merge.
@@ -259,8 +265,85 @@ fn counter_value(key: &[u8], value: &[u8]) -> Option<u64> {
     keys::be8(value)
 }
 
-fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
-    key >= start && key < end
+/// One layer's writes in a key range, in scan order: a key and its value, `None` for a delete.
+type LayerEntries<'a> = Box<dyn Iterator<Item = (&'a Vec<u8>, &'a Option<Vec<u8>>)> + 'a>;
+
+/// The writes of a transaction's overlay layers in one key range, merged in scan order without copying a value: the
+/// first layer given (the top one) wins a key several layers wrote. `None` is a delete.
+struct Overlay<'a> {
+    layers: Vec<std::iter::Peekable<LayerEntries<'a>>>,
+    reverse: bool,
+}
+
+impl<'a> Overlay<'a> {
+    fn new(
+        layers: impl Iterator<Item = &'a Layer>,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+    ) -> Self {
+        let range = (
+            Bound::Included(start.to_vec()),
+            Bound::Excluded(end.to_vec()),
+        );
+        let layers = layers
+            .map(|layer| {
+                let entries = layer.writes.range::<Vec<u8>, _>(range.clone());
+                let entries: LayerEntries<'a> = if reverse {
+                    Box::new(entries.rev())
+                } else {
+                    Box::new(entries)
+                };
+                entries.peekable()
+            })
+            .collect();
+        Overlay { layers, reverse }
+    }
+
+    /// The layer holding the next key in scan order (the top one on a tie), if any is left.
+    fn leader(&mut self) -> Option<usize> {
+        let reverse = self.reverse;
+        let mut best: Option<(usize, &'a Vec<u8>)> = None;
+        for (i, layer) in self.layers.iter_mut().enumerate() {
+            if let Some(&(key, _)) = layer.peek() {
+                let first = match best {
+                    None => true,
+                    Some((_, b)) => {
+                        if reverse {
+                            key > b
+                        } else {
+                            key < b
+                        }
+                    }
+                };
+                if first {
+                    best = Some((i, key));
+                }
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// The next entry in scan order, without consuming it.
+    fn peek(&mut self) -> Option<(&'a [u8], Option<&'a [u8]>)> {
+        let i = self.leader()?;
+        self.layers[i]
+            .peek()
+            .map(|&(key, value)| (key.as_slice(), value.as_deref()))
+    }
+
+    /// Consumes the next key in scan order from every layer that wrote it.
+    fn advance(&mut self) {
+        let Some(i) = self.leader() else { return };
+        let Some(&(key, _)) = self.layers[i].peek() else {
+            return;
+        };
+        for layer in &mut self.layers {
+            if layer.peek().is_some_and(|&(k, _)| k == key) {
+                layer.next();
+            }
+        }
+    }
 }
 
 impl State {
@@ -299,33 +382,19 @@ impl State {
         if start >= end {
             return Ok(());
         }
-        // The overlay entries in range, the higher layer winning.
-        let mut overlay: Writes = BTreeMap::new();
-        let range = (
-            Bound::Included(start.to_vec()),
-            Bound::Excluded(end.to_vec()),
-        );
-        for layer in self.statement.iter().chain(self.savepoints.iter().rev()) {
-            for (key, value) in layer.writes.range::<Vec<u8>, _>(range.clone()) {
-                overlay.entry(key.clone()).or_insert_with(|| value.clone());
-            }
-        }
-        if overlay.is_empty() {
+        // The overlay entries in range, read in place, the higher layer winning; nothing is copied before `f` runs.
+        let mut overlay = Overlay::new(self.layers_top_down(), start, end, reverse);
+        if overlay.peek().is_none() {
             return base.scan(start, end, reverse, f);
         }
-        let entries: Vec<(Vec<u8>, Option<Vec<u8>>)> = if reverse {
-            overlay.into_iter().rev().collect()
-        } else {
-            overlay.into_iter().collect()
-        };
         // `before(a, b)`: `a` comes first in scan order.
         let before = |a: &[u8], b: &[u8]| if reverse { a > b } else { a < b };
-        let mut next = 0usize;
         let mut stopped = false;
         base.scan(start, end, reverse, &mut |key, value| {
-            while next < entries.len() && before(&entries[next].0, key) {
-                let (k, v) = &entries[next];
-                next += 1;
+            while let Some((k, v)) = overlay.peek()
+                && before(k, key)
+            {
+                overlay.advance();
                 if let Some(v) = v
                     && !f(k, v)
                 {
@@ -333,9 +402,10 @@ impl State {
                     return false;
                 }
             }
-            if next < entries.len() && entries[next].0 == key {
-                let (k, v) = &entries[next];
-                next += 1;
+            if let Some((k, v)) = overlay.peek()
+                && k == key
+            {
+                overlay.advance();
                 return match v {
                     Some(v) => {
                         let go = f(k, v);
@@ -350,9 +420,9 @@ impl State {
             go
         })?;
         if !stopped {
-            for (key, value) in &entries[next..] {
+            while let Some((key, value)) = overlay.peek() {
+                overlay.advance();
                 if let Some(value) = value
-                    && in_range(key, start, end)
                     && !f(key, value)
                 {
                     break;
@@ -542,6 +612,9 @@ impl State {
 
 /// Entries a scan copies out under the state lock before it hands them to the caller.
 const SCAN_BATCH: usize = 256;
+/// The most bytes of entries one batch of a merged scan copies (a batch always holds at least one entry): a scan over
+/// large values, such as segment texts, would otherwise copy `SCAN_BATCH` of them at once.
+const SCAN_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// A merged scan that holds the state lock only while it copies a batch of entries, never while
 /// `f` runs, so `f` may read through the same transaction (a vector scan reads each take's row).
@@ -556,11 +629,16 @@ fn scan_unlocked(
     let (mut lo, mut hi) = (start.to_vec(), end.to_vec());
     loop {
         let mut batch: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut bytes = 0usize;
+        let mut full = false;
         lock(state).scan(&lo, &hi, reverse, &mut |k, v| {
+            bytes += k.len() + v.len();
             batch.push((k.to_vec(), v.to_vec()));
-            batch.len() < SCAN_BATCH
+            full = batch.len() >= SCAN_BATCH || bytes >= SCAN_BATCH_BYTES;
+            #[cfg(test)]
+            MAX_BATCH_BYTES.with(|m| m.set(m.get().max(bytes)));
+            !full
         })?;
-        let full = batch.len() == SCAN_BATCH;
         let Some((last, _)) = batch.last() else {
             return Ok(());
         };
@@ -1017,6 +1095,82 @@ mod tests {
         })
         .unwrap();
         out
+    }
+
+    /// MF-2: a scan inside a transaction copies a batch of entries at a time; over large values (segment texts of up to
+    /// 1 MiB, twice that as stored hex) a batch of 256 entries would be hundreds of MiB. A batch stops at its byte bound.
+    #[test]
+    fn a_merged_scan_over_large_values_copies_a_bounded_batch_and_still_visits_every_entry() {
+        let s = store();
+        let value = vec![7u8; 1024 * 1024];
+        s.write(|tx| {
+            for i in 0..20u8 {
+                tx.put(&[b'y', i], &value)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"yz", b"overlay")).unwrap();
+        MAX_BATCH_BYTES.with(|m| m.set(0));
+        let read = t.read().unwrap();
+        let keys = collect(&*read, b"y", b"z", false);
+        assert_eq!(keys.len(), 21);
+        assert!(keys.windows(2).all(|w| w[0] < w[1]), "in key order");
+        let most = MAX_BATCH_BYTES.with(|m| m.get());
+        assert!(
+            most <= SCAN_BATCH_BYTES + value.len() + 16,
+            "a batch copied {most} bytes"
+        );
+        assert!(most >= SCAN_BATCH_BYTES, "the bound was reached: {most}");
+    }
+
+    /// The merged scan reads the transaction's own writes in place, layer by layer (tests/transaction_scan_memory.rs
+    /// measures that it copies none of them up front): the top layer wins, a delete hides the key, both directions hold
+    /// key order, and a scan that stops early stops.
+    #[test]
+    fn a_merged_scan_over_writes_in_several_layers_keeps_order_deletes_and_early_stops() {
+        let s = store();
+        let value = vec![7u8; 1024 * 1024];
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| {
+            for i in 0..10u8 {
+                tx.put(&[b'y', i], &value)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        t.savepoint().unwrap();
+        t.write(|tx| {
+            for i in 10..20u8 {
+                tx.put(&[b'y', i], &value)?;
+            }
+            tx.delete(&[b'y', 3])
+        })
+        .unwrap();
+        MAX_BATCH_BYTES.with(|m| m.set(0));
+        let read = t.read().unwrap();
+        let mut first = Vec::new();
+        crate::kv::scan_prefix(&*read, b"y", false, &mut |k, _| {
+            first.push(k.to_vec());
+            false
+        })
+        .unwrap();
+        assert_eq!(first, vec![vec![b'y', 0]]);
+        let keys = collect(&*read, b"y", b"z", false);
+        assert_eq!(
+            keys.len(),
+            19,
+            "every write but the deleted one, in key order"
+        );
+        assert!(keys.windows(2).all(|w| w[0] < w[1]));
+        let reversed = collect(&*read, b"y", b"z", true);
+        assert_eq!(reversed, keys.iter().rev().cloned().collect::<Vec<_>>());
+        let most = MAX_BATCH_BYTES.with(|m| m.get());
+        assert!(
+            most <= SCAN_BATCH_BYTES + value.len() + 16,
+            "a batch copied {most} bytes"
+        );
     }
 
     #[test]

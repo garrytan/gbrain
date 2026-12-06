@@ -24,7 +24,7 @@ import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { openRustStore, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
-import { isAbortedTransaction, mapStoreError } from './rust-engine/store-errors.ts';
+import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
@@ -381,11 +381,15 @@ export class RustEngine implements BrainEngine {
   /**
    * Opens the store, and with a store hook shows it is the right one BEFORE anything is written to it: a store that holds a seed
    * record is moved to the seeded-store number by a writable open. The hook first asks a read-only open which seed the store
-   * holds (`storedSeedIdAt`, which writes nothing), so a refused store stays byte for byte as it was. Only when that read-only
-   * open cannot run (an addon without it, a record file left open by a crash, a store another handle holds) does the first ask
-   * go through a writable open that keeps the format number (`keepSeedFormat`): the store's records may then be touched, but
-   * its format stays. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
-   * same admission still holds the lock and the store directory.
+   * holds (`storedSeedIdAt`, which writes no record; a record file a crash left open gets redb's own recovery first), so a
+   * refused store keeps every record and its format. Only when that read-only open cannot run (an addon without it, a store
+   * another handle holds, a short I/O error) does the first ask go through a writable open that keeps the format number
+   * (`keepSeedFormat`): it is `rust_store_locked` while the other handle holds the store, and it refuses a store of an older build
+   * (`format_upgrade_refused`) rather than upgrade it. When the read-only open failed for a reason that may pass (the store was
+   * held, or a short I/O error), that refusal becomes `rust_store_locked`: the store is not shown to be the wrong one, and the next
+   * ask reads the seed read-only. A read-only open that failed on the store itself (damaged, an unknown format) and an addon
+   * without the read-only open leave `format_upgrade_refused` a refusal, so a damaged store is not retried on every heartbeat. A store that is accepted is opened the usual way
+   * (which makes the move) and asked once more, since the same admission still holds the lock and the store directory.
    */
   private async _openVerified(): Promise<RustStore> {
     const verify = this._verifyStore;
@@ -397,7 +401,14 @@ export class RustEngine implements BrainEngine {
     });
     const held = await storedSeedIdAt(this.addon, this.databasePath);
     if (held.read) await verify({ storedSeedId: async () => held.seedId });
-    else await (await opened(await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }))).close();
+    else {
+      const kept = await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }).catch((error: unknown) => {
+        throw held.transient && storeErrorCode(error) === 'format_upgrade_refused'
+          ? mapStoreError(Object.assign(new Error('the read-only ask of the store seed failed, so this refusal is not final'), { code: 'store_locked' }), { member: 'connect' })
+          : error;
+      });
+      await (await opened(kept)).close();
+    }
     return opened(await openRustStore(this.addon, this.databasePath));
   }
 

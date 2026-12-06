@@ -4,7 +4,7 @@
  * reaches the store through it (rust-engine/store-members/).
  */
 import { LATEST_SCHEMA_VERSION } from '../schema-migrations/latest.generated.ts';
-import { mapStoreError } from './store-errors.ts';
+import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import type { RestoreCensus, RestoreQuarantinePlan, RestoreQuarantineReport } from './restore-types.ts';
 
 /** Worker threads the store's pool runs its calls on. One write runs at a time; reads overlap. */
@@ -270,7 +270,7 @@ export interface OpenRustStoreOptions {
   /**
    * Leave a store that holds a seed record at the format number it has. The shadow seed passes it when it opens a
    * store it may resume: it checks the build and the schema before it writes a row, and its first write moves the
-   * store to the seeded-store number (rust/docs/store/format.md, format 19).
+   * store to the seeded-store number (rust/docs/store/format.md, format 26).
    */
   keepSeedFormat?: boolean;
 }
@@ -340,22 +340,27 @@ export async function openRustStore(addon: object, databasePath: string, options
  * closed cleanly rejects `rust_store_unreadable`.
  */
 /**
- * Which seed owns the brain directory `dir`, read through a read-only open that writes nothing (`Pool.storedSeedIdAt`): `read` is
- * false, with no seed id, when that open cannot run (an addon built before it, a record file a crash left open, a store another
- * handle holds, or any other failure), so the caller asks through its own open instead. Never throws.
+ * Which seed owns the brain directory `dir`, read through a read-only open that writes no record (`Pool.storedSeedIdAt`; a record
+ * file a crash left open gets redb's own recovery first, which rewrites pages but no record). `read` is false, with no seed id,
+ * when that open cannot give an answer, so the caller asks through its own open instead. Then `transient` says the ask ran
+ * and failed for a reason that may pass (`store_locked`, another handle holds the store; `store_io`, a short I/O error); it is
+ * false for an addon built before `storedSeedIdAt` and for an answer about the store itself (a damaged store, an unknown
+ * format), which stays the caller's refusal. `locked` says the failure was another handle holding the store. Never throws.
  */
-export async function storedSeedIdAt(addon: object, dir: string): Promise<{ read: true; seedId: string | null } | { read: false }> {
+export type StoredSeedProbe = { read: true; seedId: string | null } | { read: false; locked: boolean; transient: boolean };
+export async function storedSeedIdAt(addon: object, dir: string): Promise<StoredSeedProbe> {
   const { Pool } = addon as { Pool?: new (threads: number) => StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> } };
-  if (typeof Pool !== 'function') return { read: false };
+  if (typeof Pool !== 'function') return { read: false, locked: false, transient: false };
   let pool: (StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> }) | null = null;
   try {
     pool = new Pool(1);
-    if (typeof pool.storedSeedIdAt !== 'function') return { read: false };
+    if (typeof pool.storedSeedIdAt !== 'function') return { read: false, locked: false, transient: false };
     const held = await pool.storedSeedIdAt(dir);
     if (held === null || typeof held === 'string') return { read: true, seedId: held };
-    return { read: false };
-  } catch { // silent-read-ok: a read-only open that cannot run hands the question to the caller's own open, which reports its error
-    return { read: false };
+    return { read: false, locked: false, transient: false };
+  } catch (error) { // silent-read-ok: a read-only open that cannot run hands the question to the caller's own open, which reports its error
+    const code = storeErrorCode(error);
+    return { read: false, locked: code === 'store_locked', transient: code === 'store_locked' || code === 'store_io' };
   } finally {
     await pool?.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
   }
