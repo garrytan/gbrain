@@ -157,6 +157,31 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     expect({ outcome, page: await engine.getPage(slug) }).toEqual({ outcome: { code: 'file_too_large' }, page: null });
   }, 120_000);
 
+  test('a local call whose stub slug is taken twice while it runs is refused with revision_conflict and writes nothing', async () => {
+    const slug = 'people/ivy-example';
+    const original = engine.getPage;
+    let races = 0;
+    // Each time the import reads the slug, another writer purges any row there, creates a new page and deletes it
+    // again, so the next plan still finds no live page and the import's write finds a page it did not read.
+    const spy = spyOn(engine, 'getPage').mockImplementation(async function (this: unknown, s: string, opts?: any) {
+      const found = await original.call(this, s, opts);
+      if (races >= 2 || this !== engine || s !== slug || opts?.includeDeleted !== true) return found;
+      races += 1;
+      await engine.deletePage(slug);
+      await put(engine, slug, {}, { title: 'Ivy Example', text: `Ivy Example notes, round ${races}` });
+      await engine.softDeletePage(slug);
+      return found;
+    });
+    let outcome: unknown;
+    try {
+      const result = await enrichEntity(engine, { entityName: 'Ivy Example', entityType: 'person', context: 'Lunch with Ivy Example.', sourceSlug: OPEN }, { trusted: true });
+      outcome = { action: result.action };
+    } catch (e) { outcome = { code: (e as { code?: string }).code }; } finally { spy.mockRestore(); }
+    const page = await engine.getPage(slug, { includeDeleted: true } as never);
+    expect({ races, outcome, deleted: page?.deleted_at != null, text: page?.compiled_truth })
+      .toEqual({ races: 2, outcome: { code: 'revision_conflict' }, deleted: true, text: 'Ivy Example notes, round 2' });
+  }, 120_000);
+
   // Runs last: it leaves the member labelled-only.
   test('a labelled-only member\'s stub names it, and the member reads it back', async () => {
     const slug = 'people/yan-example';

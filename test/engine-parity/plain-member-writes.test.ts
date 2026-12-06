@@ -106,4 +106,22 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
+
+  // put_page keeps a remote write's readable_by line (remoteReadersChecked); reviving the page needs its revision there.
+  test('a member\'s extract_entities stub over a soft-deleted page whose readers name it keeps that page and is refused as put_page refuses dropping readers, on every arm', async () => {
+    const slug = 'people/kim-example';
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      await arm.engine.putPage(slug, { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example notes for alice and bob.', timeline: '',
+        frontmatter: { readable_by: ['member:alice-example', 'member:bob-example'] } } as never, { sourceId: SRC });
+      await arm.engine.softDeletePage(slug, { sourceId: SRC });
+      const extract = await write(arm.engine, 'bob-example', 'extract_entities', 'notes/lunch');
+      const page = await arm.engine.getPage(slug, { sourceId: SRC, includeDeleted: true } as never);
+      expect({ backend: arm.backend, extract, deleted: page?.deleted_at != null, readers: page?.frontmatter?.readable_by ?? null, text: page?.compiled_truth })
+        .toEqual({ backend: arm.backend, extract: 'readable_by_invalid', deleted: true, readers: ['member:alice-example', 'member:bob-example'], text: 'Kim Example notes for alice and bob.' });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
 });
