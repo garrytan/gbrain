@@ -5,7 +5,7 @@
 import type * as AccessGrantsSql from '../engine-sql/access-grants.ts';
 import type * as DerivationTrustSql from '../engine-sql/derivation-trust.ts';
 import type { DurablePersistenceSettings } from '../engine-sql/persistence-declaration.ts';
-import type { FactRelinkAttempt, FactRelinkUpsertOpts } from '../engine-sql/fact-relink-attempts.ts';
+import type { FactRelinkAttempt, FactRelinkOutcome, FactRelinkUpsertOpts } from '../engine-sql/fact-relink-attempts.ts';
 import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
 import type * as FactsDoctorSql from '../engine-sql/facts-doctor.ts';
 import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
@@ -64,6 +64,8 @@ export interface FactsStatementMembers {
   // Facts relink attempts (engine-sql/fact-relink-attempts.ts): the `fact_relink_attempts` writes and reads relink ran through executeRaw.
   /** Records a fact's latest relink attempt (`attempted_at` now), replacing its stored one; `keepModelAndRun` keeps the stored `model` and `run_id` on a conflict. */
   upsertFactRelinkAttempt(sourceId: string, attempt: FactRelinkAttempt, opts?: FactRelinkUpsertOpts): Promise<void>;
+  /** The stored relink outcome of each of `factIds` in the source whose outcome is one of `outcomes`, by fact id. */
+  listFactRelinkOutcomes(sourceId: string, factIds: number[], outcomes: string[]): Promise<FactRelinkOutcome[]>;
   /** Deletes the source's relink attempts of `tier` that name `targetSlug`. */
   deleteFactRelinkMemos(sourceId: string, tier: string, targetSlug: string): Promise<void>;
 
@@ -72,6 +74,8 @@ export interface FactsStatementMembers {
   listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
   /** The source and page slug (the row's page, else its entity) of fact `id`, or null for no such row. */
   readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
+  /** The fence-owned rows of a page coordinate, by row number then id; `valid_from`, `valid_until` and `expired_at` are dates. */
+  listFactsForPage(sourceId: string, slug: string): Promise<FactsCycleSql.PageFactRow[]>;
   /** The consolidate phase's (source, entity) buckets of at least `minPerBucket` active unconsolidated facts. No set order. */
   countUnconsolidatedFactsBySource(opts: { sourceId?: string; worldOnly: boolean; minPerBucket: number }): Promise<FactsCycleSql.UnconsolidatedBucketRow[]>;
   /** The largest `row_num` of a page coordinate's facts, 0 for none. */
@@ -465,6 +469,8 @@ export interface FactsStatementMembers {
   loopFactDrift(sourceIds: string[], loopId: number | null): Promise<FactsRepairSql.LoopFactDriftRow[]>;
   /** A loop already closed whose commitment fact is still active (the retry path of `loops_close`); `sourceId` null is unscoped. Reads open_loops. */
   closedLoopWithActiveFact(sourceId: string | null, loopId: number): Promise<FactsRepairSql.ClosedLoopRow | null>;
+  /** Active typed facts consolidation closed at their own instant, with the facts of their take that state the same claim then, in (source, id) order. Backs `gbrain repair consolidate-ties`' preview. */
+  listClosedConsolidationTies(sourceIds: string[]): Promise<FactsRepairSql.ClosedTieRow[]>;
   /** Whole fact rows of a source as comparable snapshots, by id; `lock` takes FOR UPDATE (a SQL transaction only). Backs the approved-set digests of the maintenance repairs. */
   readFactSnapshots(sourceId: string, ids: number[], lock: boolean): Promise<FactsRepairSql.FactSnapshotRow[]>;
   /** The live synthesized concepts of these sources (only `conceptIds` when given) with their stored visibility and size, by id, under a `timeoutMs` statement bound. Backs `gbrain repair visibility`'s lineage class. */
@@ -542,6 +548,8 @@ export interface FactsStatementMembers {
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
   /** Ends an active fact on `today` and expires it. The day text is session-zone midnight on PGLite, UTC midnight on Postgres (postgres.js) and Rust. */
   expireFactAtDate(factId: number, today: string): Promise<void>;
+  /** Whether this fact of the source is active, and the md5 of its text, or null. */
+  readFactActivity(id: number, sourceId: string): Promise<{ active: boolean; text_hash: string } | null>;
   /** Whether index `name` is valid, and its definition; null when there is no such index. */
   readFactsFtsIndexState(name: string): Promise<{ valid: boolean; def: string } | null>;
   /** Swaps the built `idx_facts_fts_next` into place (two renames), in the caller's transaction. */

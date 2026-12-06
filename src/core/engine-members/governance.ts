@@ -4,6 +4,7 @@
  */
 import type * as EntityIdentitiesSql from '../engine-sql/entity-identities.ts';
 import type * as SharedSkillMembersSql from '../engine-sql/shared-skill-members.ts';
+import type { StoredSkillRevision } from '../shared-skills/model.ts';
 import type * as TrustWithdrawalsSql from '../engine-sql/trust-withdrawals.ts';
 import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 import type * as LoopMutesSql from '../engine-sql/loop-mutes.ts';
@@ -21,6 +22,8 @@ export interface GovernanceMembers {
   writeSharedSkillPolicy(write: SharedSkillMembersSql.SharedSkillPolicyWrite): Promise<void>;
   /** Inserts a published revision and moves its head; the SQL engines' publication guard refuses it outside a coordinated write. */
   writeSharedSkillRevision(write: SharedSkillMembersSql.SharedSkillRevisionWrite): Promise<void>;
+  /** One stored shared-skill revision that is not deleted, or undefined. */
+  readSharedSkillRevision(key: SharedSkillMembersSql.SharedSkillRevisionKey): Promise<StoredSkillRevision | undefined>;
 
   // Trust: the fact withdrawal ledger (engine-sql/trust-withdrawals.ts). Each runs the statement its caller ran through executeRaw.
   /** Whether a withdrawal in the source at `visibility` covers a claim for `subject`: its fingerprint is `factHash` or the v1 fingerprint of `claim`, and its subject is '*' or `subject`. */

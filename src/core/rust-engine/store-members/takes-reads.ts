@@ -11,7 +11,8 @@
  * The reads and the delete of `gbrain extract takes` (readLivePageIdBySlug through findTakeId) and stampTakeResolvedAt refuse a page, take or
  * row id that is not an integer, as the SQL's integer casts refuse it.
  */
-import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakesLeavingFence } from '../../engine-sql/takes-reads.ts';
+import { checkTakePreimageRead } from '../../engine-sql/takes-reads.ts';
+import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakesLeavingFence } from '../../engine-sql/takes-reads.ts';
 import { storedTrustTier } from '../../trust/tier.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
@@ -25,6 +26,15 @@ export const planFactPurgeTakes: StoreMember<[spec: PurgeTakesSpec], Array<{ id:
 
 export const listTakeRowsForPage: StoreMember<[pageId: number], Array<{ row_num: number; claim: string }>> = (brain, pageId) =>
   storeCall({ member: 'listTakeRowsForPage' }, () => brain.listTakeRowsForPage(pageId));
+
+/** The store reads the page's takes by row number and joins the incoming rows as the SQL does; the arguments are checked first. */
+export const readTakePreimages: StoreMember<[read: TakePreimageRead], Array<{ preimage: TakePreimage; gone: boolean }>> = async (brain, read) => {
+  checkTakePreimageRead(read);
+  if (!read.gone.length && !read.incoming.length) return [];
+  return storeCall({ member: 'readTakePreimages' }, () => brain.readTakePreimages({
+    pageId: read.pageId, by: read.by, gone: [...read.gone], incoming: read.incoming.map(take => ({ ...take })),
+  }));
+};
 
 /**
  * The page's takes by row number while its take_fence generation is held `fence_absent` in the store's generation

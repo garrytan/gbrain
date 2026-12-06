@@ -28,6 +28,11 @@ export const readFactEntitySlugById: Member<'readFactEntitySlugById'> = async (b
   return storeCall({ member: 'readFactEntitySlugById' }, () => brain.readFactEntitySlugById({ id }));
 };
 
+export const readFactActivity: Member<'readFactActivity'> = async (brain, id, sourceId) => {
+  wholeId('readFactActivity', id);
+  return storeCall({ member: 'readFactActivity', sourceId }, () => brain.readFactActivity({ id, sourceId }));
+};
+
 export const retireSupersededFact: Member<'retireSupersededFact'> = async (brain, q) => {
   wholeId('retireSupersededFact', Number(q.oldId));
   wholeId('retireSupersededFact', q.newId);
