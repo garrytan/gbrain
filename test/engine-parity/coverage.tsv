@@ -179,7 +179,7 @@ getPage	pages	yes	414	yes	yes	yes	serves
 readPageSnapshot	pages	yes	170	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1744	yes	yes	yes	serves
+putPage	pages	yes	1745	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -716,7 +716,7 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	219	yes	yes	yes	serves
-insertFacts	facts	yes	376	no	yes	yes	serves
+insertFacts	facts	yes	377	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	107	no	yes	yes	serves
 listFactsByEntity	facts	yes	84	yes	yes	yes	serves
@@ -1895,7 +1895,7 @@ listNearestFacts	facts_recall	yes	6	no	yes	yes	serves
 listFactSourcePages	facts_recall	yes	2	no	yes	yes	serves
 listTypedClaimFactsAtPages	facts_recall	yes	2	no	yes	yes	serves
 listFactHoldingRefs	facts_recall	yes	3	no	yes	yes	serves
-listSlotRows	facts_recall	yes	10	no	yes	yes	serves
+listSlotRows	facts_recall	yes	11	no	yes	yes	serves
 listPoolUnbackedKeys	facts_recall	yes	7	no	yes	yes	serves
 listCallOffCueFacts	facts_recall	yes	6	no	yes	yes	serves
 listPoolEntityPairs	facts_recall	yes	7	no	yes	yes	serves
