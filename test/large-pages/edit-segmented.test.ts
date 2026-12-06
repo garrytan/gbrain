@@ -656,11 +656,10 @@ for (const kind of testBackends()) {
           '',
           '- Keep history in truth',
           '',
-          '## History',
+          '##' + ' '.repeat(513) + 'History',
           '',
-          '- 2024-01-01: Founded acme-example. ' + 'historical detail '.repeat(4000),
+          '-' + ' '.repeat(513) + '*'.repeat(513) + '2024-01-01: Founded acme-example. ' + 'historical detail '.repeat(4000),
           ' '.repeat(513) + 'wrapped continuation past 512 leading spaces',
-          '- 2025-06-01: Shipped v1.',
           '',
           '## Archive',
           '',
@@ -673,7 +672,7 @@ for (const kind of testBackends()) {
         const histBefore = await repoBrain.body(HIST_SLUG);
         expect(histBefore.storage).toBe('segmented');
         expect(histBefore.timeline).toBe('');
-        expect(histBefore.truth).toContain('## History');
+        expect(histBefore.truth).toContain('##' + ' '.repeat(513) + 'History');
 
         const histRev = (await repoBrain.call('get_page', { slug: HIST_SLUG, body: 'none' })).body.revision as string;
         Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0 });
@@ -688,7 +687,7 @@ for (const kind of testBackends()) {
         expect(histDisk.endsWith('\n\n<!-- timeline -->\n')).toBe(true);
         const reparsed = parseMarkdown(histDisk, `${HIST_SLUG}.md`);
         expect(reparsed.timeline).toBe('');
-        expect(reparsed.compiled_truth).toContain('## History');
+        expect(reparsed.compiled_truth).toContain('##' + ' '.repeat(513) + 'History');
         expect(reparsed.compiled_truth).toContain('- Added goal while keeping empty sentinel');
       } finally {
         await repoBrain.close();

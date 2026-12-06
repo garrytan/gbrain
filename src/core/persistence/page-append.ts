@@ -22,6 +22,7 @@
  */
 import { normalizeSlug } from '../utils.ts';
 import { createHash } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../operations.ts';
@@ -262,91 +263,81 @@ async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<
  * that `splitBody` would peel off on reimport unless guarded by a trailing empty `<!-- timeline -->` sentinel.
  */
 class StreamedTruthSentinelTracker {
-  private static readonly PREFIX_BYTES = 512;
-  private static readonly MAX_LEADING_WS = 4;
-  private wsPrefix: number[] = [];
-  private carry: Buffer[] = [];
-  private carryBytes = 0;
-  private oversized = false;
-  private sawNonWs = false;
+  // Collapse any consecutive run of >=3 whitespace chars or >=3 '*' chars to length 2 before capping at 64 chars.
+  // Every regex in findBareTimelineSection (FENCE_TOGGLE_RE, isBareTimelineHeading, bareTimelineSectionLine,
+  // DATED_BULLET_RE) is invariant under this compression and finishes well before char 64, giving O(1) memory
+  // with exact grammar equivalence on arbitrary-length lines.
+  private static readonly MAX_COMPRESSED_CHARS = 64;
+  private readonly decoder = new StringDecoder('utf8');
+  private line = '';
+  private sawLineChar = false;
+  private wsRun = 0;
+  private starRun = 0;
   private inFence = false;
   private sawContent = false;
   private candidate: { datedBullets: number } | null = null;
   private foundBareSection = false;
 
-  private appendPiece(piece: Buffer): void {
-    if (piece.length === 0) return;
-    let at = 0;
-    if (!this.sawNonWs) {
-      // Preserve up to 4 leading whitespace bytes (exact for ^ {0,3} fences and ^\s{2,}\S continuations)
-      // and collapse any excess leading whitespace before capturing the first 512 non-leading bytes.
-      while (at < piece.length) {
-        const b = piece[at]!;
-        if (b === 0x20 || b === 0x09 || b === 0x0d) {
-          if (this.wsPrefix.length < StreamedTruthSentinelTracker.MAX_LEADING_WS) this.wsPrefix.push(b);
-          at++;
-        } else {
-          this.sawNonWs = true;
-          break;
-        }
+  private feedText(text: string): void {
+    let i = 0;
+    const len = text.length;
+    while (i < len && !this.foundBareSection) {
+      if (this.line.length >= StreamedTruthSentinelTracker.MAX_COMPRESSED_CHARS) {
+        const nl = text.indexOf('\n', i);
+        if (nl === -1) return;
+        this.flushLine();
+        i = nl + 1;
+        continue;
       }
-      if (at >= piece.length) return;
+      const ch = text[i]!;
+      if (ch === '\n') {
+        this.flushLine();
+        i++;
+        continue;
+      }
+      this.sawLineChar = true;
+      const c = text.charCodeAt(i);
+      const isWs = c <= 0x20
+        ? (c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0b || c === 0x0c)
+        : (c >= 0xa0 && /\s/.test(ch));
+      if (isWs) {
+        this.wsRun++;
+        this.starRun = 0;
+        if (this.wsRun <= 2) this.line += ch;
+      } else if (ch === '*') {
+        this.starRun++;
+        this.wsRun = 0;
+        if (this.starRun <= 2) this.line += ch;
+      } else {
+        this.wsRun = 0;
+        this.starRun = 0;
+        this.line += ch;
+      }
+      i++;
     }
-    if (this.oversized) return;
-    const slice = at === 0 ? piece : piece.subarray(at);
-    const room = StreamedTruthSentinelTracker.PREFIX_BYTES - this.carryBytes;
-    if (slice.length <= room) {
-      this.carry.push(slice);
-      this.carryBytes += slice.length;
-      return;
-    }
-    if (room > 0) {
-      this.carry.push(slice.subarray(0, room));
-      this.carryBytes += room;
-    }
-    this.oversized = true;
   }
 
   private flushLine(): void {
-    const raw = this.carry.length === 1 ? this.carry[0]! : this.carry.length > 1 ? Buffer.concat(this.carry) : Buffer.alloc(0);
-    let end = raw.length;
-    if (this.oversized && end > 0) {
-      // Avoid splitting a multi-byte UTF-8 sequence at the 512-byte prefix cut.
-      let cut = end;
-      while (cut > 0 && (raw[cut - 1]! & 0xc0) === 0x80) cut--;
-      if (cut > 0 && raw[cut - 1]! >= 0xc0) cut--;
-      end = cut;
-    }
-    const ws = this.wsPrefix.length > 0 ? Buffer.from(this.wsPrefix).toString('latin1') : '';
-    const line = ws + raw.subarray(0, end).toString('utf8');
-    this.wsPrefix = [];
-    this.carry = [];
-    this.carryBytes = 0;
-    this.oversized = false;
-    this.sawNonWs = false;
-    this.onLine(line);
+    const raw = this.line;
+    this.line = '';
+    this.sawLineChar = false;
+    this.wsRun = 0;
+    this.starRun = 0;
+    this.onLine(raw);
   }
 
   push(chunk: Uint8Array): void {
     if (this.foundBareSection || chunk.length === 0) return;
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-    let at = 0;
-    while (at < buf.length && !this.foundBareSection) {
-      const nl = buf.indexOf(0x0a, at);
-      if (nl !== -1) {
-        this.appendPiece(buf.subarray(at, nl));
-        this.flushLine();
-        at = nl + 1;
-      } else {
-        this.appendPiece(buf.subarray(at));
-        at = buf.length;
-      }
-    }
+    const text = this.decoder.write(buf);
+    if (text.length > 0) this.feedText(text);
   }
 
   finish(): boolean {
     if (!this.foundBareSection) {
-      if (this.wsPrefix.length > 0 || this.carryBytes > 0 || this.oversized) this.flushLine();
+      const tail = this.decoder.end();
+      if (tail.length > 0) this.feedText(tail);
+      if (this.sawLineChar) this.flushLine();
       if (this.candidate && this.candidate.datedBullets > 0) this.foundBareSection = true;
     }
     return this.foundBareSection;
