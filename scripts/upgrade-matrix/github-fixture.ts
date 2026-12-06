@@ -60,6 +60,8 @@ const EXTERNAL_RELEASE_PATH_RE = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/relea
 const MAX_EXTERNAL_REDIRECTS = 5;
 const MAX_EXTERNAL_TARBALL_BYTES = 128 * 1024 * 1024;
 const EXTERNAL_FETCH_TIMEOUT_MS = 60_000;
+/** Bun.serve max finite idleTimeout (seconds); exceeds 2x 60s upstream fetch attempts so Bun does not drop slow downloads at its 10s default. */
+const FIXTURE_IDLE_TIMEOUT_S = 255;
 const RETRYABLE_UPSTREAM_STATUS = new Set([429, 500, 502, 503, 504]);
 
 export interface ExternalReleaseTarball {
@@ -338,9 +340,18 @@ export async function fetchExternalGitHubReleaseTarball(
           if (hop === MAX_EXTERNAL_REDIRECTS) throw new NonRetryableFetchError('too many redirects fetching ' + canonical);
           const location = res.headers.get('location');
           if (!location) throw new NonRetryableFetchError('redirect without Location header fetching ' + canonical);
-          const next = new URL(location, current);
+          let next: URL;
+          try { next = new URL(location, current); } catch {
+            throw new NonRetryableFetchError('malformed redirect Location header fetching ' + canonical);
+          }
           const nextHost = next.hostname.toLowerCase();
-          if (next.protocol !== 'https:' || !(EXTERNAL_TARBALL_REDIRECT_HOSTS as readonly string[]).includes(nextHost)) {
+          if (
+            next.protocol !== 'https:' ||
+            next.port ||
+            next.username ||
+            next.password ||
+            !(EXTERNAL_TARBALL_REDIRECT_HOSTS as readonly string[]).includes(nextHost)
+          ) {
             throw new NonRetryableFetchError('refused external tarball redirect target: ' + next.origin);
           }
           if (nextHost === 'github.com' || nextHost === 'codeload.github.com') {
@@ -437,14 +448,14 @@ export async function startGithubFixture(opts: FixtureOptions): Promise<FixtureH
       externalMemoryCache.delete(dep.url);
     }
 
-    if (existsSync(cacheFile)) {
+    try {
       const disk = new Uint8Array(readFileSync(cacheFile));
       if (disk.byteLength > 0 && (!dep.integrity || verifySha512Integrity(disk, dep.integrity))) {
         externalMemoryCache.set(dep.url, disk);
         return { bytes: disk, cached: true };
       }
-      rmSync(cacheFile, { force: true });
-    }
+      try { rmSync(cacheFile, { force: true }); } catch { /* concurrent eviction */ }
+    } catch { /* missing or concurrently evicted cache entry: fall through to fetch */ }
 
     const existing = externalInFlight.get(dep.url);
     if (existing) {
@@ -464,10 +475,14 @@ export async function startGithubFixture(opts: FixtureOptions): Promise<FixtureH
       if (dep.integrity && !verifySha512Integrity(bytes, dep.integrity)) {
         throw new Error('SHA-512 integrity mismatch for ' + dep.url + ': expected ' + dep.integrity + ', got ' + computeSha512Integrity(bytes));
       }
-      mkdirSync(externalTarballDir, { recursive: true });
       const tmp = cacheFile + '.' + process.pid + '.' + Math.random().toString(36).slice(2) + '.tmp';
-      writeFileSync(tmp, bytes);
-      renameSync(tmp, cacheFile);
+      try {
+        mkdirSync(externalTarballDir, { recursive: true });
+        writeFileSync(tmp, bytes);
+        renameSync(tmp, cacheFile);
+      } catch {
+        try { rmSync(tmp, { force: true }); } catch { /* best-effort tmp cleanup */ }
+      }
       externalMemoryCache.set(dep.url, bytes);
       return bytes;
     })();
@@ -546,9 +561,9 @@ export async function startGithubFixture(opts: FixtureOptions): Promise<FixtureH
     return new Response(show.stdout);
   };
 
-  const plain = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: req => handle('loopback', req) });
+  const plain = Bun.serve({ port: 0, hostname: '127.0.0.1', idleTimeout: FIXTURE_IDLE_TIMEOUT_S, fetch: req => handle('loopback', req) });
   const tls = Bun.serve({
-    port: 0, hostname: '127.0.0.1',
+    port: 0, hostname: '127.0.0.1', idleTimeout: FIXTURE_IDLE_TIMEOUT_S,
     tls: { cert: readFileSync(certs.cert, 'utf8'), key: readFileSync(certs.key, 'utf8') },
     fetch: req => handle((req.headers.get('host') ?? '').split(':')[0]!.toLowerCase(), req),
   });

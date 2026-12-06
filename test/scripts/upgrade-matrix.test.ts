@@ -505,7 +505,107 @@ describe('GitHub fixture', () => {
       retryDelayMs: 1,
       fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://github.com/garrytan/gbrain/releases/download/v1/x.tgz' } }),
     })).rejects.toThrow('refused external tarball redirect into garrytan/gbrain');
+
+    // Redirect with non-default port, userinfo, or malformed Location is refused without retrying
+    let badRedirectCalls = 0;
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => { badRedirectCalls++; return new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com:8443/asset/1' } }); },
+    })).rejects.toThrow('refused external tarball redirect target');
+    expect(badRedirectCalls).toBe(1);
+
+    const userinfoRedirect = new URL('https://release-assets.githubusercontent.com/asset/1');
+    userinfoRedirect.username = 'example-user';
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: userinfoRedirect.toString() } }),
+    })).rejects.toThrow('refused external tarball redirect target');
+
+    let malformedLocCalls = 0;
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => { malformedLocCalls++; return new Response(null, { status: 302, headers: { location: 'http://[::1' } }); },
+    })).rejects.toThrow('malformed redirect Location header');
+    expect(malformedLocCalls).toBe(1);
+
+    // Non-retryable 404 fails on attempt 1 without retry
+    let notFoundCalls = 0;
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => { notFoundCalls++; return new Response('missing', { status: 404 }); },
+    })).rejects.toThrow('HTTP 404');
+    expect(notFoundCalls).toBe(1);
+
+    // Redirect hop cap (>5) fails closed
+    let hops = 0;
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => { hops++; return new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/hop/' + hops } }); },
+    })).rejects.toThrow('too many redirects');
+
+    // Oversized Content-Length and empty 200 body fail closed
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response('x', { status: 200, headers: { 'content-length': String(200 * 1024 * 1024) } }),
+    })).rejects.toThrow('exceeds max size');
+
+    await expect(fetchExternalGitHubReleaseTarball(depUrl, {
+      retryDelayMs: 1,
+      fetchImpl: async () => new Response('', { status: 200 }),
+    })).rejects.toThrow('empty body');
   });
+
+  test('conflicting SHA-512 hashes for the same external URL across lockfile entries or active refs fail closed with 502 and 0 upstream fetches', async () => {
+    const depUrl = 'https://github.com/acme-example/core/releases/download/v1.0.0/core-1.0.0.tgz';
+    const hashA = computeSha512Integrity(new TextEncoder().encode('payload-a'));
+    const hashB = computeSha512Integrity(new TextEncoder().encode('payload-b'));
+
+    const sameLockConflict = extractExternalReleaseTarballs(null, JSON.stringify({
+      lockfileVersion: 1,
+      packages: {
+        '@acme/a': ['@acme/a@' + depUrl, {}, hashA],
+        '@acme/b': ['@acme/b@' + depUrl, {}, hashB],
+      },
+    }));
+    expect(sameLockConflict.get(depUrl)?.integrityConflict).toContain('conflicting sha512');
+
+    const dir = mkdtempSync(join(tmpdir(), 'um-conflict-src-'));
+    const work = mkdtempSync(join(tmpdir(), 'um-conflict-fx-'));
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+    git('init', '-q', '-b', 'master');
+    writeFileSync(join(dir, 'VERSION'), '0.0.1\n');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'gbrain', version: '0.0.1', dependencies: { '@acme/core': depUrl } }) + '\n');
+    writeFileSync(join(dir, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, packages: { '@acme/core': ['@acme/core@' + depUrl, {}, hashA] } }) + '\n');
+    git('add', '.'); git('commit', '-qm', 'one');
+    const first = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(dir, 'VERSION'), '0.0.2\n');
+    writeFileSync(join(dir, 'bun.lock'), JSON.stringify({ lockfileVersion: 1, packages: { '@acme/core': ['@acme/core@' + depUrl, {}, hashB] } }) + '\n');
+    git('add', '.'); git('commit', '-qm', 'two');
+    const second = git('rev-parse', 'HEAD');
+
+    let fetches = 0;
+    const fx = await startGithubFixture({
+      source: dir,
+      mirrorDir: join(work, 'mirror.git'),
+      archiveDir: join(work, 'archives'),
+      certDir: join(work, 'certs'),
+      allowHosts: [],
+      fetchExternalTarball: async () => { fetches++; return new TextEncoder().encode('payload-b'); },
+    });
+    try {
+      fx.setRefs({ HEAD: second, 'v0.0.1': first });
+      const res = await curl(['-w', '\n%{http_code}', '--proxy', fx.proxyUrl, '--cacert', fx.caFile, depUrl]);
+      expect(res.stdout.trim().endsWith('502')).toBe(true);
+      expect(res.stdout).toContain('conflicting sha512');
+      expect(fetches).toBe(0);
+      expect(fx.requests.at(-1)).toMatchObject({ status: 502, external_dep: depUrl });
+    } finally {
+      fx.stop();
+      rmSync(work, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe('preservation and mixed-version snapshots (real PGLite)', () => {
