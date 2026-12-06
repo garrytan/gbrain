@@ -1,0 +1,17 @@
+test/build-llms.test.ts	1	cut=1/17/1	gcopy=-	G=0/18/0	master=0/18/0
+test/doctor-content-golden.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0
+test/doctor-hot-checks-golden.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0
+test/doctor-json-golden.test.ts	1	cut=1/2/1	gcopy=-	G=0/3/0	master=0/3/0
+test/doctor-remote-parity.test.ts	1	cut=1/1/1	gcopy=-	G=1/1/1	master=1/1/1
+test/engine-parity/coverage.test.ts	2	cut=1/4/2	gcopy=-	G=1/5/1	master=0/6/0
+test/engine-sql-fact-cache-watermark.test.ts	2	cut=1/1/2	gcopy=-	G=0/3/0	master=absent
+test/engine-sql-sql-text.test.ts	13	cut=1/2/13	gcopy=-	G=0/15/0	master=0/15/0
+test/export-surface-golden.test.ts	3	cut=1/1/3	gcopy=-	G=0/4/0	master=0/4/0
+test/owner-refusal.test.ts	1	cut=1/4/1	gcopy=-	G=1/4/1	master=1/4/1
+test/rust-parity-tally.test.ts	1	cut=1/7/1	gcopy=-	G=0/8/0	master=absent
+test/scripts/ci-runner-routing.test.ts	1	cut=1/6/1	gcopy=-	G=0/7/0	master=0/7/0
+test/scripts/classify-tests.test.ts	1	cut=1/10/1	gcopy=-	G=0/11/0	master=0/11/0
+test/scripts/postgres-lane-coverage.test.ts	1	cut=1/13/1	gcopy=-	G=0/14/0	master=0/14/0
+test/scripts/run-verify-parallel.test.ts	1	cut=1/17/1	gcopy=-	G=0/18/0	master=0/15/0
+test/scripts/rust-engine-addon-shards-workflow.test.ts	16	cut=1/4/16	gcopy=-	G=1/19/1	master=absent
+test/skills-loop-durability.test.ts	1	cut=0/4/0	gcopy=-	G=0/4/0	master=0/4/0

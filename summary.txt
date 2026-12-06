@@ -1,0 +1,11 @@
+Sun 17:12:21 start 9.4 plan dbd2951e87 repo 61414c28fa bun 1.4.5 git 2.51.0
+Sun 17:12:24 cut: blob check 9.4: 3756 of 3756 copied files match their source blob; 0 rebuilt hub files; 29 absent
+Sun 17:16:00 addon 9.4 built 5ff4162efe18f279
+Sun 17:16:00 addon 9.4 5ff4162efe18f279
+Sun 18:32:40 shards done in 4600s; rc!=0: 15
+Sun 18:32:41 suite: 73410 pass / 48 fail / 466 skip; failing files 32
+Sun 18:32:42 addon G 5ff4162efe18f279
+Sun 18:36:29 addon master built 45c1a800c89a0f0e
+Sun 18:36:29 addon master 45c1a800c89a0f0e
+Sun 18:50:18 solo done
+Sun 18:50:18 done 9.4

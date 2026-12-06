@@ -1,0 +1,17 @@
+test/build-llms.test.ts	1
+test/doctor-content-golden.test.ts	1
+test/doctor-hot-checks-golden.test.ts	1
+test/doctor-json-golden.test.ts	1
+test/doctor-remote-parity.test.ts	1
+test/engine-parity/coverage.test.ts	2
+test/engine-sql-fact-cache-watermark.test.ts	2
+test/engine-sql-sql-text.test.ts	13
+test/export-surface-golden.test.ts	3
+test/owner-refusal.test.ts	1
+test/rust-parity-tally.test.ts	1
+test/scripts/ci-runner-routing.test.ts	1
+test/scripts/classify-tests.test.ts	1
+test/scripts/postgres-lane-coverage.test.ts	1
+test/scripts/run-verify-parallel.test.ts	1
+test/scripts/rust-engine-addon-shards-workflow.test.ts	16
+test/skills-loop-durability.test.ts	1
