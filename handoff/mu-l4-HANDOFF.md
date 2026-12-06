@@ -5,7 +5,7 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
-## 0. Update, 2026-12-06 about 2:15 PM PST (Sun Dec 6)
+## 0. Update, 2026-12-06 about 2:35 PM PST (Sun Dec 6)
 
 This section supersedes sections 1 to 5 where they differ. The rest is history.
 
@@ -29,9 +29,10 @@ reviewer reviews the fix.
 
 | Name | What | Where |
 |---|---|---|
-| B2 | A source federated while put_page or name extraction saves a member's new page can leave the page with no reader limit: both decide readers only before the save. Fix put_page and the stub path together; fail-first on PGLite, Postgres and Rust. | `src/core/enrichment-stub-write.ts` (stubWriterReaders), put_page preparation |
+| B2 | A source federated while put_page or name extraction saves a member's new page can leave the page with no reader limit: both decide readers only before the save. Also: a source made owner-only during the save is not checked again at commit (final-review p3#4, folded in by the coordinator's 2:25 PM PST ruling). Fix put_page and the stub path together; fail-first on PGLite, Postgres and Rust. | `src/core/enrichment-stub-write.ts` (stubWriterReaders), put_page preparation |
 | C2 | When name extraction finds an existing page, the timeline entry and backlink are written by slug with no revision or grant recheck. Same on trunk `7b24fb40ad`. | `src/core/enrichment-service.ts` existing-entity path (`stub` null) |
 | D2 | The backlink checks only one end (`sourceHidden` is read once before the batch), and `backlinkCreated` can tell the caller that a page it cannot read exists. Same on trunk. | `src/core/enrichment-service.ts` backlink step |
+| F2 | Name extraction stores the caller's context without `screenWriteSecrets`, so a credential in that text can be saved and sent to the embedding provider when the brain blocks or redacts secrets on write. Same on trunk (`enrichment-service.ts` called `importFromContent` unscreened). Final-review p3#1; the coordinator's 2:25 PM PST ruling. | `src/core/enrichment-stub-write.ts` stub import, `src/core/enrichment-service.ts` |
 
 ### Named notes (no fix in this lane)
 
@@ -41,10 +42,25 @@ reviewer reviews the fix.
 | B (round-2 #4) | A member's new page under a folder rule that leaves the member out is saved but not readable by that member (`page_not_found`); put_page does the same. No leak. | with B2, Tue Dec 15 |
 | E (round-1 #8) | The direct-write fallback adds no `page.published` row. | Tue Dec 15 |
 | Note C | A `markBeliefCommits` failure in `withUnmanagedBeliefs` (`import-file.ts:877`) makes the fallback hit `revision_conflict`, reported as a create race. | Tue Dec 15 |
+| D (final-review p3#8) | A failed `verifyPageReadable` read-back falls through to the direct-write fallback. Same on trunk. | beside E, Tue Dec 15 |
+| E2 (final-review p3#11) | A purge between plan and fallback makes `createVersion` throw an untyped error (`page-state/versions.ts:61`), which stops the batch. Lane code; no leak. | typed race code in the Tue Dec 15 follow-up |
 | Managed path | On a managed brain, name extraction lowers trust by slug in `writeManagedEntities`, and a same-name race stops the whole call. | changelog Known limit |
 
 Refuted: round-1 #4 (incarnation sampled per name). Receipt reason: the caller
 holds the grant for that source id, and a later put_page would write the same page.
+
+Refuted: final-review specialist#1 (Postgres deadlock between a stub write and a
+folder-rule change). Receipt reason: lock order is source then policy, the same
+as put_page.
+
+### Read-only final review (pass 3, 2026-12-06 about 2:10 PM PST)
+
+/ship ran one read-only final review of the whole PR at `823949a7d3` (allowed
+after round 2 fixed code; no fix round). 13 findings: 1 refuted (specialist#1),
+1 noted (red-team#1), 11 from the outside voice. The coordinator ruled them at
+2:25 PM PST: p3#1 = F2; p3#4 into B2; p3#8 and p3#11 named notes above; the
+rest repeat earlier rulings (p3#2 = B2, p3#3 = streamed note, p3#5 = C2,
+p3#6 = D2, p3#7 refuted, p3#9 = published-ledger note, p3#10 = Note C).
 
 ## 1. Current state
 
