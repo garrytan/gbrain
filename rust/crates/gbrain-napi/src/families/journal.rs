@@ -57,6 +57,20 @@ impl Brain {
         self.run(env, move |s| s.read_local_writer(&id))
     }
 
+    /// `listLocalWriters(before, limit)`: `[{ id, lane, grant_ceiling, revoked_at, created_at }]` by id
+    /// descending, revoked writers included, ids below `before` (every id when null); no credential hash.
+    #[napi]
+    pub fn list_local_writers<'env>(
+        &self,
+        env: &'env Env,
+        before: Option<String>,
+        limit: u32,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_local_writers(before.as_deref(), limit as usize)
+        })
+    }
+
     /// `revokeLocalWriter(id)`: `true` when the registration exists.
     #[napi]
     pub fn revoke_local_writer<'env>(

@@ -189,27 +189,11 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
     const parsed = parseInt(thresholdRaw ?? '', 10);
     const threshold = Number.isFinite(parsed) && parsed > 0 ? parsed : 10;
 
-    // Single SQL grouping by (source_id, reason) over the last 24h. The
+    // Single read grouping by (source_id, reason) over the last 24h. On SQL engines the
     // composite index v50 added (idx_ingest_log_source_type_created on
     // source_id, source_type, created_at DESC) covers this query's
     // filter + sort path.
-    const rows = await engine.executeRaw<{
-      source_id: string;
-      reason: string;
-      n: string | number;
-      newest: string | Date;
-    }>(
-      `SELECT
-         source_id,
-         split_part(summary, ':', 1) AS reason,
-         COUNT(*)::text AS n,
-         MAX(created_at) AS newest
-       FROM ingest_log
-       WHERE source_type = 'facts:absorb'
-         AND created_at >= now() - INTERVAL '24 hours'
-       GROUP BY source_id, split_part(summary, ':', 1)
-       ORDER BY source_id, COUNT(*) DESC`,
-    );
+    const rows = await engine.listFactsAbsorbFailureGroups();
     // #6778: an accepted write still committing and a retry after writer contention before admission are not
     // failures, so they never count toward the threshold; contention that persists warns on its own.
     const { WRITE_PENDING_ACCEPTED, WRITE_DEFERRED_UNADMITTED } = await import('../../../core/facts/absorb-log.ts');
@@ -370,19 +354,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
  */
 async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngine>) {
   try {
-    const rows = await engine.executeRaw<{ id: number; slug: string | null; source_id: string; status: string; total: string | number }>(
-      `SELECT j.id, j.data->>'slug' AS slug, COALESCE(j.data->>'sourceId', 'default') AS source_id, j.status, COUNT(*) OVER () AS total
-         FROM minion_jobs j
-        WHERE j.name = 'facts-absorb' AND j.status IN ('dead', 'failed')
-          AND COALESCE(j.finished_at, j.updated_at) >= now() - INTERVAL '24 hours'
-          AND NOT EXISTS (
-            SELECT 1 FROM minion_jobs k
-             WHERE k.name = 'facts-absorb' AND k.status = 'completed' AND k.id > j.id
-               AND k.data->>'slug' = j.data->>'slug' AND COALESCE(k.data->>'sourceId', 'default') = COALESCE(j.data->>'sourceId', 'default'))
-        ORDER BY j.id DESC
-        LIMIT 5`,
-    );
-    return { total: Number(rows[0]?.total ?? 0), jobs: rows.map(({ total: _total, ...job }) => ({ ...job, id: Number(job.id) })) };
+    return await engine.listFactsAbsorbJobsStillDead({ hours: 24, limit: 5 });
   } catch (err) {
     if (isMissingSchemaObject(err, 'table', 'minion_jobs')) return { total: 0, jobs: [] };
     throw err;
@@ -395,21 +367,7 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
  */
 async function persistentWriterContention(engine: ReturnType<typeof connectedEngine>, reason: string) {
   try {
-    return await engine.executeRaw<{ source_id: string; n: number; oldest: string | Date }>(
-      `SELECT l.source_id, COUNT(*)::int AS n, MIN(l.created_at) AS oldest
-         FROM ingest_log l
-        WHERE l.source_type = 'facts:absorb'
-          AND l.created_at >= now() - INTERVAL '24 hours'
-          AND split_part(l.summary, ':', 1) = $1
-          AND NOT EXISTS (
-            SELECT 1 FROM minion_jobs j
-             WHERE j.name = 'facts-absorb' AND j.status = 'completed' AND j.finished_at >= l.created_at
-               AND j.data->>'slug' = l.source_ref AND COALESCE(j.data->>'sourceId', 'default') = l.source_id)
-        GROUP BY l.source_id
-       HAVING COUNT(*) > 10 OR MIN(l.created_at) < now() - INTERVAL '1 hour'
-        ORDER BY l.source_id`,
-      [reason],
-    );
+    return await engine.listPersistentWriterContention(reason);
   } catch (err) {
     if (isMissingSchemaObject(err, 'table', 'minion_jobs')) return [];
     throw err;
@@ -428,11 +386,7 @@ async function conversationPipelineNote(engine: ReturnType<typeof connectedEngin
   const { loadCfg } = await import('../../../core/cycle/conversation-facts-backfill.ts');
   const cfg = await loadCfg(engine);
   if (cfg.enabled) return null;
-  const [row] = await engine.executeRaw<{ n: number }>(
-    `SELECT count(*)::int AS n FROM pages
-      WHERE deleted_at IS NULL AND type = ANY($1::text[]) AND NOT (slug LIKE ANY($2::text[]))`,
-    [CONVERSATION_PIPELINE_TYPES, BACKSTOP_RESCUE_SLUG_PREFIXES.map(p => `${p}%`)]);
-  const pages = Number(row?.n ?? 0);
+  const pages = await engine.countConversationPipelinePages(CONVERSATION_PIPELINE_TYPES, BACKSTOP_RESCUE_SLUG_PREFIXES.map(p => `${p}%`));
   if (pages === 0) return null;
   const caps = `$${cfg.maxCostUsd.toFixed(2)} per source and $${cfg.maxTotalCostUsd.toFixed(2)} per cycle, ` +
     `${cfg.maxWalltimeMin} min per source and ${cfg.maxTotalWalltimeMin} min per cycle`;
@@ -477,23 +431,7 @@ async function runEffectiveDate(ctx: DoctorContext): Promise<Check[]> {
   // reindex-frontmatter` uses) to confirm a real date was missed.
   progress.heartbeat('effective_date_health');
   try {
-    const result = await engine.executeRaw<{ kind: string; count: string }>(
-      `WITH sample AS (
-         SELECT effective_date, effective_date_source
-           FROM pages
-          ORDER BY id DESC
-          LIMIT 1000
-       )
-       SELECT 'future_dated' AS kind, COUNT(*)::text AS count FROM sample
-        WHERE effective_date IS NOT NULL AND effective_date > NOW() + INTERVAL '1 year'
-       UNION ALL
-       SELECT 'pre_1990', COUNT(*)::text FROM sample
-        WHERE effective_date IS NOT NULL AND effective_date < TIMESTAMPTZ '1990-01-01'
-          AND COALESCE(effective_date_source, '') NOT IN ('event_date', 'date', 'published', 'created')`,
-    );
-    const counts = new Map(result.map(r => [r.kind, Number(r.count)]));
-    const future = counts.get('future_dated') ?? 0;
-    const pre1990 = counts.get('pre_1990') ?? 0;
+    const { future_dated: future, pre_1990: pre1990 } = await engine.sampleEffectiveDates();
 
     // `frontmatter ? 'date'` (JSONB key-existence) only proves the key is
     // present — an empty string, null, or unparseable value still passes
@@ -510,23 +448,7 @@ async function runEffectiveDate(ctx: DoctorContext): Promise<Check[]> {
     // can drift by a row or two under concurrent writes — acceptable for a
     // sampled health check that already says "sample of last 1000 pages"
     // in its message.
-    const candidates = await engine.executeRaw<{
-      slug: string;
-      frontmatter: unknown;
-      created_at: string;
-      updated_at: string;
-    }>(
-      `WITH sample AS (
-         SELECT slug, frontmatter, effective_date_source, created_at, updated_at
-           FROM pages
-          ORDER BY id DESC
-          LIMIT 1000
-       )
-       SELECT slug, frontmatter, created_at, updated_at
-         FROM sample
-        WHERE effective_date_source = 'fallback'
-          AND (frontmatter ? 'event_date' OR frontmatter ? 'date' OR frontmatter ? 'published')`,
-    );
+    const candidates = await engine.sampleEffectiveDateSources();
     let fallbackWithFm = 0;
     for (const row of candidates) {
       // filename: null — this arm asks "does the frontmatter ALONE have a
@@ -598,17 +520,7 @@ async function runSalience(ctx: DoctorContext): Promise<Check[]> {
   // brain-average emotional_weight as an informational signal.
   progress.heartbeat('salience_health');
   try {
-    const result = await engine.executeRaw<{ kind: string; n: string }>(
-      `SELECT 'zero_weight_with_takes' AS kind, COUNT(DISTINCT p.id)::text AS n
-         FROM pages p
-         JOIN takes t ON t.page_id = p.id AND t.active = TRUE
-        WHERE COALESCE(p.emotional_weight, 0) = 0
-       UNION ALL
-       SELECT 'nonzero_weight', COUNT(*)::text FROM pages WHERE COALESCE(emotional_weight, 0) > 0`,
-    );
-    const counts = new Map(result.map(r => [r.kind, Number(r.n)]));
-    const zeroWithTakes = counts.get('zero_weight_with_takes') ?? 0;
-    const nonzero = counts.get('nonzero_weight') ?? 0;
+    const { zero_weight_with_takes: zeroWithTakes, nonzero_weight: nonzero } = await engine.countZeroWeightWithTakes();
     if (zeroWithTakes > 0) {
       checks.push({
         name: 'salience_health',

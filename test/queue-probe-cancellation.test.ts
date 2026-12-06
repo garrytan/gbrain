@@ -28,7 +28,7 @@ const WEDGE_ROW = {
 };
 
 describe('queryWedgeSignals signal threading (issue #6)', () => {
-  test('forwards opts.signal to executeRaw', async () => {
+  test('forwards opts.signal to the statement', async () => {
     let seenOpts: { signal?: AbortSignal } | undefined;
     const engine = withQueueMembers({
       kind: 'postgres',

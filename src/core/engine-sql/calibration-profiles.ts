@@ -35,11 +35,13 @@ export interface CalibrationProfileRow {
 }
 
 /**
- * Which profile to read. `holder` unset reads any holder. `sourceIds` (when set, even empty: an empty list matches
+ * Which profile to read. `holder` unset reads any holder; `holders` with two or more names reads any of them. `sourceIds` (when set, even empty: an empty list matches
  * nothing) wins over `sourceId`; an empty `sourceId` is no filter.
  */
 export interface LatestCalibrationProfileSpec {
   holder?: string;
+  /** Owner-holder aliases: when more than one, the profile of any of them is read and `holder` is ignored. */
+  holders?: readonly string[];
   sourceId?: string;
   sourceIds?: readonly string[];
 }
@@ -66,10 +68,28 @@ export interface CalibrationProfileInsert {
   published?: boolean;
 }
 
+/** The scorecard and model of the latest stored profile, to compare with a fresh scorecard. */
+export interface CalibrationProfileUnchangedSpec {
+  sourceId: string;
+  holder: string;
+  totalResolved: number;
+  brier: number | null;
+  accuracy: number | null;
+  partialRate: number | null;
+  modelId: string;
+}
+
+/** Profiles generated in the last 7 days, and how many of them fell back to the template (voice gate failed). */
+export interface VoiceGateHealth {
+  total: number;
+  failures: number;
+}
+
 /** The newest profile (`generated_at DESC`, then `id DESC`) the filter allows, or null. */
 export async function getLatestCalibrationProfile(tx: Raw, spec: LatestCalibrationProfileSpec): Promise<CalibrationProfileRow | null> {
   const sourceIds = spec.sourceIds ? [...spec.sourceIds] : null;
   const sourceId = sourceIds === null && spec.sourceId ? spec.sourceId : null;
+  const holders = spec.holders && spec.holders.length > 1 ? [...spec.holders] : null;
   const rows = await tx.executeRaw<CalibrationProfileRow>(
     `SELECT id::text AS id, source_id, holder, wave_version, generated_at, published,
             total_resolved, brier, accuracy, partial_rate, grade_completion,
@@ -79,12 +99,28 @@ export async function getLatestCalibrationProfile(tx: Raw, spec: LatestCalibrati
       WHERE ($1::text IS NULL OR holder = $1)
         AND ($2::text[] IS NULL OR source_id = ANY($2::text[]))
         AND ($3::text IS NULL OR source_id = $3)
+        AND ($4::text[] IS NULL OR holder = ANY($4::text[]))
       ORDER BY generated_at DESC, id DESC LIMIT 1`,
-    [spec.holder ?? null, sourceIds, sourceId],
+    [holders ? null : spec.holder ?? null, sourceIds, sourceId, holders],
   );
   const row = rows[0];
   if (!row) return null;
   return { ...row, id: String(row.id), generated_at: row.generated_at instanceof Date ? row.generated_at : new Date(row.generated_at) };
+}
+
+/**
+ * Whether the latest profile of the source and holder (`generated_at DESC, id DESC`) already holds this scorecard and
+ * model. The REAL columns compare as `$n::real`; a missing profile reads as false.
+ */
+export async function isCalibrationProfileUnchanged(tx: Raw, spec: CalibrationProfileUnchangedSpec): Promise<boolean> {
+  const rows = await tx.executeRaw<{ unchanged: boolean | null }>(
+    `SELECT COALESCE(total_resolved = $3 AND brier IS NOT DISTINCT FROM $4::real AND accuracy IS NOT DISTINCT FROM $5::real
+                AND partial_rate IS NOT DISTINCT FROM $6::real AND model_id = $7, false) AS unchanged
+       FROM calibration_profiles WHERE source_id = $1 AND holder = $2
+      ORDER BY generated_at DESC, id DESC LIMIT 1`,
+    [spec.sourceId, spec.holder, spec.totalResolved, spec.brier, spec.accuracy, spec.partialRate, spec.modelId],
+  );
+  return rows[0]?.unchanged === true;
 }
 
 /** Insert one profile. A source that does not exist, or a column out of range, refuses as the table's constraints do. */
@@ -120,6 +156,19 @@ export async function insertCalibrationProfile(tx: Raw, row: CalibrationProfileI
       row.waveVersion ?? null,
     ],
   );
+}
+
+/** The doctor's voice-gate read: profiles of the last 7 days (of `sourceIds` when set; an empty list matches nothing). */
+export async function readVoiceGateHealth(tx: Raw, spec: { sourceIds?: readonly string[] }): Promise<VoiceGateHealth> {
+  const rows = await tx.executeRaw<{ total: number | string; failures: number | string }>(
+    `SELECT COUNT(*)::int AS total,
+            COALESCE(SUM(CASE WHEN voice_gate_passed = false THEN 1 ELSE 0 END), 0)::int AS failures
+       FROM calibration_profiles
+      WHERE generated_at >= (now() - INTERVAL '7 days')
+        AND ($1::text[] IS NULL OR source_id = ANY($1::text[]))`,
+    [spec.sourceIds ? [...spec.sourceIds] : null],
+  );
+  return { total: Number(rows[0]?.total ?? 0), failures: Number(rows[0]?.failures ?? 0) };
 }
 
 /** `undo-wave`: how many profiles a wave wrote (`dryRun`), or delete them and say how many went. */

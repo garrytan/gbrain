@@ -41,4 +41,4 @@ the promotion is kept with the older attribution until a format change stores th
 
 Not reachable: `hidden` true. On Postgres a role that row-level security keeps from reading `guest_sources` reads it
 true and guest admission refuses with `writer_coordinator_required`; the store has no roles (named loss 32m-5 of
-docs/designs/RUST_ENGINE.md).
+internal/docs/designs/RUST_ENGINE.md).
