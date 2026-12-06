@@ -225,6 +225,14 @@ describe('mcpOperations filter — localOnly ops are excluded from the HTTP-expo
     // literal in the same commit.
     const LOCAL_ONLY_SNAPSHOT = [
       'chronicle_backfill',
+      // Suspended remote code reads (#5052): hidden from remote MCP catalogs
+      // while remaining available to trusted local CLI callers.
+      'code_blast',
+      'code_callees',
+      'code_callers',
+      'code_def',
+      'code_flow',
+      'code_refs',
       'code_traversal_cache_clear',
       // v0.46.31.0 chat-connectors wave: both drive local connector CLIs +
       // filesystem state; remote callers get them via the CLI only.

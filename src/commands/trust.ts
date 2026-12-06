@@ -19,7 +19,7 @@ import { jsonRequested, setCliExitVerdict, writeStdoutFinal } from '../core/cli-
 import { OperationError, opError, type OperationContext } from '../core/ops/contract.ts';
 import type { Principal } from '../core/persistence/model.ts';
 import { maintenanceAttribution } from '../core/persistence/attribution.ts';
-import { requireOwnerConfirmation } from '../core/trust/confirm.ts';
+import { requireOwnerConfirmation, trustRaiseRefusal } from '../core/trust/confirm.ts';
 import {
   applyOwnerAction, previewOwnerAction, type OwnerActionInput, type OwnerActionPreview, type OwnerActionResult,
 } from '../core/trust/owner-actions.ts';
@@ -218,8 +218,9 @@ async function acceptAll(backend: TrustBackend, args: string[], json: boolean): 
 
 /** Renders a refusal through the shared CLI envelope with its contract exit code (3 for consent refusals). */
 export async function reportTrustCliError(error: unknown, json: boolean): Promise<boolean> {
-  if (error instanceof OperationError && !error.writeRequest) {
-    setCliExitVerdict(writeCliError(error, 'trust', { json }));
+  const opErr = error instanceof OperationError ? error : trustRaiseRefusal(error);
+  if (opErr && !opErr.writeRequest) {
+    setCliExitVerdict(writeCliError(opErr, 'trust', { json }));
     return true;
   }
   return reportPersistenceCliError(error, json);

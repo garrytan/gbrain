@@ -90,6 +90,7 @@ test/cli-force-exit-teardown-arming.test.ts	cli.ts — disconnect hard-deadline 
 test/cli.test.ts	BigInt-safe output normalization (#2450)	5	source-surface-helper
 test/cli.test.ts	CLI structure	2	source-surface-helper
 test/cli.test.ts	CLI version	2	readFileSync
+test/code-intel-remote-suspension-message.test.ts	remote code reads stay suspended with a useful refusal	5	readFileSync
 test/codex-plugin-manifest.test.ts	codex mcp.json	3	readFileSync
 test/codex-plugin-manifest.test.ts	curated tree membership + scanner guard	6	readFileSync
 test/codex-plugin-manifest.test.ts	generator negative fixtures (a guard that cannot fail is not coverage)	9	readFileSync

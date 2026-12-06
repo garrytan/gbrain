@@ -86,3 +86,18 @@ export async function readLegacyCeilings(engine: Pick<BrainEngine, 'executeRaw'>
 export function legacyRowSql(table: 'pages' | 'facts' | 'takes' | 'timeline_entries', alias: string, ceilings: LegacyCeilings): string {
   return ceilings ? `${alias}.id <= ${Math.trunc(ceilings[table] ?? 0)}` : 'TRUE';
 }
+
+/**
+ * SQL predicate: the row aliased `alias` has a `write_origin` recording an explicit lowering or owner settlement
+ * (`trust_relower`, `owner_decision`, or `input_lowered`). An `unknown`-tier row with such an origin was deliberately
+ * placed at `unknown` and is never re-raised by `trust backfill` or `claim-sources`, whereas an `unknown`-tier row
+ * with NULL or any non-lowering origin (e.g. an edit before trust classification) remains unclassified legacy (#11106).
+ */
+export function explicitlyLoweredOriginSql(alias: string): string {
+  return `(${alias}.write_origin IS NOT NULL AND (COALESCE(${alias}.write_origin->>'channel', '') = 'trust_relower' OR ${alias}.write_origin ? 'owner_decision' OR ${alias}.write_origin ? 'input_lowered'))`;
+}
+
+/** SQL predicate: the row aliased `alias` has no explicit lowering/settlement origin (complement of `explicitlyLoweredOriginSql`). */
+export function unclassifiedUnknownOriginSql(alias: string): string {
+  return `(${alias}.write_origin IS NULL OR (COALESCE(${alias}.write_origin->>'channel', '') <> 'trust_relower' AND NOT (${alias}.write_origin ? 'owner_decision') AND NOT (${alias}.write_origin ? 'input_lowered')))`;
+}
