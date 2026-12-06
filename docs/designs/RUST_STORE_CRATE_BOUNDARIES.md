@@ -201,7 +201,8 @@ the runner's Node and no Rust toolchain. It:
 
 1. reads every `.rs` file of `rust/crates/gbrain-store/src`, blanks comments, strings and
    char literals, and finds each import and the top-level module it comes from (inline
-   `mod` blocks, `#[path]` and `#[cfg(test)]` are followed);
+   `mod` blocks, `#[path]`, `#[cfg(test)]`, bare paths and renamed re-exports in `lib.rs`, and
+   `r#` identifiers are followed; names a glob re-export brings in are not tracked);
 2. maps both ends to domains with `domains.tsv`;
 3. fails on a cross-domain import whose module pair is not in `allowlist.tsv`, and on a
    top-level module with no domain. The failure names the file, line, item and both

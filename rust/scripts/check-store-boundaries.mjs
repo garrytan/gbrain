@@ -10,8 +10,10 @@
 //
 // What counts as an import: `use` declarations and `crate::` / `super::` paths in code (comments
 // and strings are skipped), plus bare `module::` paths in lib.rs, where top-level modules are in
-// scope by name. Calls to methods that another domain's `impl Store` block defines are NOT
-// imports and are not checked (the design doc names this limit).
+// scope by name; a renamed re-export in lib.rs (`pub use facts::X as Y;`) is followed to its module.
+// Names a glob re-export (`pub use facts::*;`) brings in are not tracked. Calls to methods that
+// another domain's `impl Store` block defines are NOT imports and are not checked (the design doc
+// names this limit).
 //
 // Usage:
 //   node rust/scripts/check-store-boundaries.mjs                 check the store crate of this repo
@@ -114,9 +116,10 @@ export function stripRust(src) {
 
 function tokenize(stripped) {
   const tokens = [];
-  const re = /[A-Za-z_][A-Za-z0-9_]*|::|[{}();#\[\]$*,]|\S/g;
+  // `r#facts` is the identifier `facts`: drop the raw prefix so paths resolve like the plain spelling.
+  const re = /(?:r#)?[A-Za-z_][A-Za-z0-9_]*|::|[{}();#\[\]$*,]|\S/g;
   let m;
-  while ((m = re.exec(stripped)) !== null) tokens.push({ t: m[0], pos: m.index });
+  while ((m = re.exec(stripped)) !== null) tokens.push({ t: m[0].replace(/^r#/, ''), pos: m.index });
   return tokens;
 }
 
@@ -127,7 +130,8 @@ function lineAt(src, pos) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Use trees: `use a::b::{c, d::{e, f as g}, *};` -> [[a,b,c], [a,b,d,e], [a,b,d,f], [a,b,*]].
+// Use trees: `use a::b::{c, d::{e, f as g}, *};` -> paths [a,b,c], [a,b,d,e], [a,b,d,f] (alias g), [a,b,*].
+// Each result is { segs, alias }: alias is the name an `as` clause binds, else null.
 
 function parseUseTree(toks, start) {
   // Returns { paths, end } where end is the index after the tree.
@@ -141,7 +145,7 @@ function parseUseTree(toks, start) {
       const paths = [];
       while (i < toks.length && toks[i].t !== '}') {
         const sub = parseUseTree(toks, i);
-        for (const p of sub.paths) paths.push(prefix.concat(p));
+        for (const p of sub.paths) paths.push({ segs: prefix.concat(p.segs), alias: p.alias });
         i = sub.end;
         if (toks[i]?.t === ',') i++;
         else if (toks[i]?.t !== '}') break;
@@ -152,16 +156,20 @@ function parseUseTree(toks, start) {
     if (tok === '*') {
       prefix.push('*');
       i++;
-      return { paths: [prefix], end: i };
+      return { paths: [{ segs: prefix, alias: null }], end: i };
     }
     if (tok !== undefined && /^[A-Za-z_]/.test(tok)) {
       prefix.push(tok);
       i++;
       if (toks[i]?.t === '::') { i++; continue; }
-      if (toks[i]?.t === 'as') i += 2;
-      return { paths: [prefix], end: i };
+      let alias = null;
+      if (toks[i]?.t === 'as') {
+        alias = toks[i + 1]?.t ?? null;
+        i += 2;
+      }
+      return { paths: [{ segs: prefix, alias }], end: i };
     }
-    return { paths: prefix.length ? [prefix] : [], end: i };
+    return { paths: prefix.length ? [{ segs: prefix, alias: null }] : [], end: i };
   }
 }
 
@@ -172,7 +180,8 @@ function scanFile(src, fileModPath, isRoot, topModules) {
   const stripped = stripRust(src);
   const toks = tokenize(stripped);
   const imports = []; // { segs, scope, test, pos }
-  const modDecls = []; // { name, scope, test, pathAttr }
+  const modDecls = []; // { name, scope, test, pathAttr }: `mod name;`
+  const inlineMods = []; // { name, scope, test }: `mod name { ... }`
   const stack = [{ mod: fileModPath, test: false }];
   let pendingTest = false;
   let pendingPath = null;
@@ -203,8 +212,10 @@ function scanFile(src, fileModPath, isRoot, topModules) {
       const raw = src.slice(toks[open].pos, (toks[j]?.pos ?? src.length) + 1).replace(/\s+/g, '');
       // Paths inside attribute strings are real dependencies, e.g. serde's
       // `deserialize_with = "crate::jsonb::de_opt_value"`.
-      for (const m of raw.matchAll(/"((?:crate|super|self)(?:::[A-Za-z_][A-Za-z0-9_]*)+)"/g)) {
-        imports.push({ segs: m[1].split('::'), scope: top().mod, test: pendingTest || top().test, pos: toks[i].pos });
+      // A `doc = "..."` string is documentation text, not a dependency.
+      const isDoc = /(?:^\[|[,(])doc=/.test(raw);
+      for (const m of isDoc ? [] : raw.matchAll(/"((?:crate|super|self)(?:::[A-Za-z_][A-Za-z0-9_]*)+)"/g)) {
+        imports.push({ segs: m[1].split('::'), attr: true, scope: top().mod, test: pendingTest || top().test, pos: toks[i].pos });
       }
       if (toks[i + 1].t === '[') {
         if (raw === '[cfg(test)]' || raw === '[test]') pendingTest = true;
@@ -235,6 +246,7 @@ function scanFile(src, fileModPath, isRoot, topModules) {
     if (tok === 'mod' && toks[i + 1] && /^[A-Za-z_]/.test(toks[i + 1].t) && prev !== '::') {
       const name = toks[i + 1].t;
       if (toks[i + 2]?.t === '{') {
+        inlineMods.push({ name, scope: top().mod, test: pendingTest || top().test });
         pendingMod = top().mod.concat(name);
       } else if (toks[i + 2]?.t === ';') {
         modDecls.push({ name, scope: top().mod, test: pendingTest || top().test, pathAttr: pendingPath });
@@ -245,7 +257,11 @@ function scanFile(src, fileModPath, isRoot, topModules) {
     if (tok === 'use' && prev !== '::' && prev !== '.') {
       const test = pendingTest || top().test;
       const tree = parseUseTree(toks, i + 1);
-      for (const segs of tree.paths) imports.push({ segs, scope: top().mod, test, pos: toks[i].pos });
+      for (const { segs, alias } of tree.paths) {
+        // In lib.rs the top-level modules are in scope by bare name: `use facts::X;` is `use crate::facts::X;`.
+        const bare = isRoot && top().mod.length === 0 && topModules.has(segs[0]);
+        imports.push({ segs: bare ? ['crate', ...segs] : segs, alias, isUse: true, scope: top().mod, test, pos: toks[i].pos });
+      }
       i = tree.end - 1;
       continue;
     }
@@ -263,7 +279,7 @@ function scanFile(src, fileModPath, isRoot, topModules) {
       continue;
     }
   }
-  return { imports, modDecls };
+  return { imports, modDecls, inlineMods };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -293,11 +309,14 @@ export function analyzeCrate(crateDir) {
   const sources = new Map(files.map((f) => [f, readFileSync(f, 'utf8')]));
   const lib = join(srcDir, 'lib.rs');
   const modPath = new Map(files.map((f) => [f, defaultModPath(srcDir, f)]));
-  // The top-level modules are the file modules lib.rs declares (`mod x;`); inline modules of lib.rs
-  // (its unit tests) count as the crate root.
+  // The top-level modules are the modules lib.rs declares at its top level: file modules (`mod x;`) and
+  // inline modules (`mod x { ... }`) that are not under `#[cfg(test)]`. Inline test modules count as the
+  // crate root, and a `mod x;` nested inside another module belongs to that module.
   const topModules = new Set();
   if (sources.has(lib)) {
-    for (const m of stripRust(sources.get(lib)).matchAll(/\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g)) topModules.add(m[1]);
+    const declared = scanFile(sources.get(lib), [], true, new Set());
+    for (const d of declared.modDecls) if (d.scope.length === 0) topModules.add(d.name);
+    for (const m of declared.inlineMods) if (m.scope.length === 0 && !m.test) topModules.add(m.name);
   }
 
   // First pass: `mod` declarations give #[path] targets and file-level test modules.
@@ -321,7 +340,8 @@ export function analyzeCrate(crateDir) {
         const base = join(srcDir, ...childPath);
         target = [`${base}.rs`, join(base, 'mod.rs')].find((p) => sources.has(p)) ?? null;
       }
-      if (target && decl.test) testFiles.add(target);
+      // A `#[path]` target outside src/ is not scanned, so it has no module path to inherit from.
+      if (target && decl.test && sources.has(target)) testFiles.add(target);
     }
   }
   // Test-ness is inherited by the files below a test module.
@@ -338,16 +358,19 @@ export function analyzeCrate(crateDir) {
     }
   }
 
-  // Names lib.rs brings into the crate root with `use` (private ones are visible to children too).
+  // Names lib.rs brings into the crate root with `use` (private ones are visible to children too), under
+  // the name the declaration binds: `pub use facts::FactRecord as SharedFact;` binds `SharedFact`.
+  // Names a glob re-export brings in (`pub use facts::*;`) are not tracked.
   const rootAlias = new Map();
   const libScan = scans.get(lib);
   if (libScan) {
     for (const imp of libScan.imports) {
-      if (imp.scope.length !== 0) continue;
+      if (!imp.isUse || imp.scope.length !== 0) continue;
       const segs = imp.segs[0] === 'crate' ? imp.segs.slice(1) : imp.segs;
-      if (segs.length >= 2 && topModules.has(segs[0]) && segs[segs.length - 1] !== '*') {
-        rootAlias.set(segs[segs.length - 1], segs[0]);
-      }
+      const last = segs[segs.length - 1];
+      const binding = imp.alias ?? last;
+      if (last === '*' || binding === '_' || segs.length === 0 || !topModules.has(segs[0])) continue;
+      if (segs.length >= 2 || imp.alias) rootAlias.set(binding, segs[0]);
     }
   }
 
@@ -410,6 +433,11 @@ export function loadData(root) {
   const domainRows = readTsv(join(dataDir, 'domains.tsv'));
   const allowRows = readTsv(join(dataDir, 'allowlist.tsv'));
   if (!domainRows || !allowRows) return null;
+  // A short row (a missing tab) would map a module to `undefined` and silently drop its edges.
+  for (const [file, rows] of [['domains.tsv', domainRows], ['allowlist.tsv', allowRows]]) {
+    const bad = rows.find((r) => r.length !== 2 || r.some((c) => c.trim() === ''));
+    if (bad) return { error: `${DATA_REL}/${file}: every row needs exactly two tab-separated fields, got ${JSON.stringify(bad.join('\t'))}` };
+  }
   const domainOf = new Map([[ROOT_MODULE, CORE]]);
   for (const [module, domain] of domainRows) domainOf.set(module, domain);
   const allowed = new Set(allowRows.map(([from, to]) => `${from}\t${to}`));
@@ -431,6 +459,7 @@ export function check(root) {
   }
   const data = loadData(root);
   if (!data) return { setupError: `missing ${DATA_REL}/domains.tsv or allowlist.tsv under ${root}` };
+  if (data.error) return { setupError: data.error };
   const analysis = analyzeCrate(crateDir);
   const unmapped = [...analysis.topModules].filter((m) => !data.domainOf.has(m)).sort();
   const violations = crossDomainEdges(analysis, data.domainOf).filter((e) => !data.allowed.has(`${e.from}\t${e.to}`));
@@ -551,4 +580,5 @@ function main() {
   return status;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === SCRIPT) process.exit(main());
+// Set the exit code and let the event loop drain: process.exit() could cut a piped stdout short.
+if (process.argv[1] && resolve(process.argv[1]) === SCRIPT) process.exitCode = main();

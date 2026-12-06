@@ -104,6 +104,76 @@ describe('check-store-boundaries.mjs', () => {
     }
   });
 
+  const STORE_SRC = 'rust/crates/gbrain-store/src';
+
+  it('requires a domain for a new inline top-level module, and ignores nested and test-only ones', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[cfg(test)]\nmod tests {\n    mod helper;\n}\n');
+    expect(run('--root', root).code).toBe(0);
+
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub mod links {\n    pub fn run() {}\n}\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('top-level module `links` has no domain');
+  });
+
+  it('follows a renamed root re-export to the domain it came from', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub use facts::FactRecord as SharedFact;\n');
+    appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+    expect(run('--root', root).code).toBe(0);
+
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::SharedFact;\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('checks a bare-path use in lib.rs like its crate:: spelling', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nuse facts::FactRecord;\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('(root) (core) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('reads a raw identifier path (r#facts) as the plain module', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::r#facts::FactRecord;\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('does not count documentation text, and survives a #[path] test module outside src', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[doc = "crate::facts::FactRecord"]\npub struct Documented;\n');
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[cfg(test)]\n#[path = "../tests/common/mod.rs"]\nmod common;\n');
+    const r = run('--root', root);
+    expect(r.stdout).toContain('all on the allowlist');
+    expect(r.code).toBe(0);
+  });
+
+  it('exits 2 on a data row with a missing field instead of dropping the module', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, 'rust/scripts/store-boundaries/domains.tsv'), 'broken\n');
+    const r = run('--root', root);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('two tab-separated fields');
+  });
+
+  it('prints every row even when the reader of its output is slow', () => {
+    const fast = run('--edges').stdout.split('\n').filter(Boolean).length;
+    const slow = spawnSync('bash', ['-c', `"$0" "$1" --edges | (sleep 1; wc -l)`, process.execPath, SCRIPT], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: { ...process.env, GBRAIN_GUARD_ROOT: '' },
+    });
+    expect(Number(slow.stdout.trim())).toBe(fast);
+    expect(fast).toBeGreaterThan(100);
+  });
+
   it('blanks comments, strings and char literals but keeps lines and lifetimes', () => {
     const src = [
       'use a::b; // crate::x',
