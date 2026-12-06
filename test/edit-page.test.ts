@@ -18,9 +18,9 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { renderTakesFence } from '../src/core/takes-fence.ts';
-import { editDiff, editableView } from '../src/core/persistence/page-edit.ts';
+import { applyPageEdits, applyPageSectionEdit, editDiff, editableView } from '../src/core/persistence/page-edit.ts';
 import { materializedPage } from '../src/core/persistence/segmented-apply.ts';
-import { STARTER_OPS } from '../src/mcp/surface.ts';
+import { filterOpsForSurface, STARTER_OPS } from '../src/mcp/surface.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
 import { unquoteTranscriptText } from '../src/core/search/transcript-quote.ts';
@@ -91,12 +91,16 @@ const versions = async (slug: string) => (await engine.executeRaw<{ n: number }>
   'SELECT count(*)::int AS n FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.slug=$1', [slug]))[0].n;
 
 describe('edit_page schema and catalog', () => {
-  bunTest('tools/list shows the nested, closed edit object schema', () => {
+  bunTest('tools/list shows the nested, closed edit and section schemas (expect_matches hidden on starter)', () => {
     const def = buildToolDefs(operations.filter(op => op.name === 'edit_page'))[0];
-    expect(def.inputSchema.required).toEqual(['slug', 'expected_revision', 'edits']);
+    expect(def.inputSchema.required).toEqual(['slug', 'expected_revision']);
     expect(def.inputSchema.properties.edits).toMatchObject({ type: 'array', items: {
       type: 'object', required: ['old_text', 'new_text'], additionalProperties: false,
-      properties: { old_text: { type: 'string' }, new_text: { type: 'string' } } } });
+      properties: { old_text: { type: 'string' }, new_text: { type: 'string' }, expect_matches: { type: 'integer' } } } });
+    expect(def.inputSchema.properties.section).toMatchObject({
+      type: 'object', required: ['heading', 'mode', 'content'], additionalProperties: false,
+      properties: { heading: { type: 'string' }, mode: { type: 'string', enum: ['replace', 'append', 'prepend'] }, content: { type: 'string' } },
+    });
     expect(def.description).toContain('prefer this over put_page');
     expect(STARTER_OPS.has('edit_page')).toBe(true);
   });
@@ -277,4 +281,413 @@ describe('edit_page timeline semantics', () => {
     expect(await versions('notes/t')).toBe(versionsBefore + 1);
     expect(await engine.getTimeline('notes/t', { sourceId: 'default' })).toEqual([]);
   });
+});
+
+describe('edit_page section edits and expect_matches guard (ossgb-1206 A1)', () => {
+  const sectionedBody = [
+    '# Project Alpha',
+    '',
+    'Intro text.',
+    '',
+    '## Goals',
+    '',
+    'Ship widget v1.',
+    '---',
+    'Keep horizontal rule in Goals.',
+    '',
+    '### Sub-goals',
+    '',
+    'Sub-goal detail.',
+    '',
+    '## Notes',
+    '',
+    'Note body.',
+    '',
+    '<!-- timeline -->',
+    '',
+    '- 2026-01-05: Timeline entry stays intact.',
+  ].join('\n') + '\n';
+
+  test('section replace, append, prepend preserve outside bytes, horizontal rules, and timeline', async () => {
+    await seed('notes/sec', sectionedBody);
+    const rev1 = (await read('notes/sec')).revision;
+    const rep = await call('edit_page', {
+      slug: 'notes/sec', expected_revision: rev1, request_id: randomUUID(),
+      section: { heading: 'goals', mode: 'replace', content: 'Ship widget v2.' },
+    });
+    expect({ isError: rep.isError, text: rep.text }).toMatchObject({ isError: false });
+    const afterRep = (await read('notes/sec')).content;
+    expect(afterRep).toContain('## Goals\n\nShip widget v2.\n\n## Notes\n\nNote body.');
+    expect(afterRep).not.toContain('Sub-goal detail.');
+    expect(afterRep).toContain('Timeline entry stays intact.');
+    // Write-through to local git-backed fixture matches DB
+    expect(readFileSync(join(fixture, 'brain', 'notes/sec.md'), 'utf8')).toContain('Ship widget v2.');
+
+    // Replacing with content that already starts with the matching heading does not duplicate the heading
+    const rev2 = rep.body.revision;
+    const repWithHeading = await call('edit_page', {
+      slug: 'notes/sec', expected_revision: rev2, request_id: randomUUID(),
+      section: { heading: 'Goals', mode: 'replace', content: '## Goals\n\nShip widget v3.' },
+    });
+    expect({ isError: repWithHeading.isError, text: repWithHeading.text }).toMatchObject({ isError: false });
+    const afterRepH = (await read('notes/sec')).content;
+    expect(afterRepH.match(/## Goals/g)?.length).toBe(1);
+    expect(afterRepH).toContain('Ship widget v3.');
+
+    // Append to Notes
+    const app = await call('edit_page', {
+      slug: 'notes/sec', expected_revision: repWithHeading.body.revision, request_id: randomUUID(),
+      section: { heading: 'Notes', mode: 'append', content: 'Appended line.' },
+    });
+    expect({ isError: app.isError, text: app.text }).toMatchObject({ isError: false });
+    const afterApp = (await read('notes/sec')).content;
+    expect(afterApp).toContain('Note body.\nAppended line.');
+    expect(afterApp).toContain('Timeline entry stays intact.');
+
+    // Prepend to Goals
+    const pre = await call('edit_page', {
+      slug: 'notes/sec', expected_revision: app.body.revision, request_id: randomUUID(),
+      section: { heading: 'Goals', mode: 'prepend', content: 'Top priority.' },
+    });
+    expect({ isError: pre.isError, text: pre.text }).toMatchObject({ isError: false });
+    const afterPre = (await read('notes/sec')).content;
+    expect(afterPre).toContain('## Goals\n\nTop priority.\n\nShip widget v3.');
+  });
+
+  test('section create_if_missing appends ## heading before timeline; miss without it lists headings', async () => {
+    await seed('notes/sec-create', sectionedBody);
+    const rev = (await read('notes/sec-create')).revision;
+    const miss = await call('edit_page', {
+      slug: 'notes/sec-create', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'Decisions', mode: 'append', content: '- Adopt A1' },
+    });
+    expect(miss.isError).toBe(true);
+    expect(miss.body.error).toBe('edit_no_match');
+    expect(miss.body.message).toContain('"Goals"');
+    expect(miss.body.message).toContain('"Notes"');
+
+    const created = await call('edit_page', {
+      slug: 'notes/sec-create', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'Decisions', mode: 'append', content: '- Adopt A1', create_if_missing: true },
+    });
+    expect({ isError: created.isError, text: created.text }).toMatchObject({ isError: false });
+    const after = (await read('notes/sec-create')).content;
+    expect(after).toContain('## Decisions\n\n- Adopt A1');
+    expect(after.indexOf('## Decisions')).toBeLessThan(after.indexOf('<!-- timeline -->'));
+  });
+
+  test('duplicate headings require explicit occurrence on write', async () => {
+    await seed('notes/sec-dup', '# Doc\n\n## Status\n\nFirst status.\n\n## Status\n\nSecond status.\n');
+    const rev = (await read('notes/sec-dup')).revision;
+    const ambig = await call('edit_page', {
+      slug: 'notes/sec-dup', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'Status', mode: 'replace', content: 'Updated.' },
+    });
+    expect(ambig.isError).toBe(true);
+    expect(ambig.body.error).toBe('edit_ambiguous_match');
+    expect(ambig.body.detail).toContain('match_count=2');
+
+    const ok2 = await call('edit_page', {
+      slug: 'notes/sec-dup', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'Status', mode: 'replace', content: 'Updated second.', occurrence: 2 },
+    });
+    expect({ isError: ok2.isError, text: ok2.text }).toMatchObject({ isError: false });
+    const after = (await read('notes/sec-dup')).content;
+    expect(after).toContain('First status.');
+    expect(after).toContain('Updated second.');
+    expect(after).not.toContain('Second status.');
+
+    const oob = await call('edit_page', {
+      slug: 'notes/sec-dup', expected_revision: ok2.body.revision, request_id: randomUUID(),
+      section: { heading: 'Status', mode: 'replace', content: 'x', occurrence: 3 },
+    });
+    expect(oob.isError).toBe(true);
+    expect(oob.body.error).toBe('edit_no_match');
+  });
+
+  test('section refuses protected_fence_in_section when target contains takes/facts fence and never leaks hidden headings', async () => {
+    const bodyWithFence = [
+      '## Protected Section',
+      '',
+      fencedBody(),
+      '',
+      '## Clean Section',
+      '',
+      'Editable prose.',
+    ].join('\n') + '\n';
+    await seed('notes/sec-fence', bodyWithFence);
+    for (const remote of [true, false]) {
+      const rev = (await read('notes/sec-fence', remote)).revision;
+      const refused = await call('edit_page', {
+        slug: 'notes/sec-fence', expected_revision: rev, request_id: randomUUID(),
+        section: { heading: 'Protected Section', mode: 'replace', content: 'Wipe it' },
+      }, remote);
+      expect(refused.isError).toBe(true);
+      expect(refused.body.error).toBe('protected_fence_in_section');
+      expect(refused.text).not.toContain(SECRET_TAKE);
+      expect(refused.text).not.toContain(SECRET_FACT);
+    }
+    // Sibling clean section succeeds and preserves canonical fences byte-for-byte
+    const canonicalBefore = (await read('notes/sec-fence', false)).content;
+    const clean = await call('edit_page', {
+      slug: 'notes/sec-fence', expected_revision: (await read('notes/sec-fence')).revision, request_id: randomUUID(),
+      section: { heading: 'Clean Section', mode: 'replace', content: 'Updated prose.' },
+    });
+    expect({ isError: clean.isError, text: clean.text }).toMatchObject({ isError: false });
+    const canonicalAfter = (await read('notes/sec-fence', false)).content;
+    expect(canonicalAfter).toBe(canonicalBefore.replace('Editable prose.', 'Updated prose.'));
+  });
+
+  test('mutual exclusivity between edits and section, and OCC conflict on section edit', async () => {
+    await seed('notes/sec-excl', '## One\n\nBody.\n');
+    const rev = (await read('notes/sec-excl')).revision;
+    const both = await call('edit_page', {
+      slug: 'notes/sec-excl', expected_revision: rev, request_id: randomUUID(),
+      edits: [{ old_text: 'Body.', new_text: 'B2.' }],
+      section: { heading: 'One', mode: 'replace', content: 'B3.' },
+    });
+    expect(both.isError).toBe(true);
+    expect(both.body.error).toBe('edit_invalid');
+
+    const neither = await call('edit_page', {
+      slug: 'notes/sec-excl', expected_revision: rev, request_id: randomUUID(),
+    });
+    expect(neither.isError).toBe(true);
+    expect(neither.body.error).toBe('edit_invalid');
+
+    // Advance revision once, then send a section edit pinned to the prior revision
+    const first = await call('edit_page', {
+      slug: 'notes/sec-excl', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'One', mode: 'replace', content: 'B2.' },
+    });
+    expect(first.isError).toBe(false);
+    const current = (await read('notes/sec-excl')).revision;
+    const stale = await call('edit_page', {
+      slug: 'notes/sec-excl', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'One', mode: 'replace', content: 'B3.' },
+    });
+    expect(stale.isError).toBe(true);
+    expect(stale.body).toMatchObject({ error: 'revision_conflict', detail: `current_revision=${current}` });
+  });
+
+  test('expect_matches replaces exact non-overlapping count and aborts atomically on mismatch', async () => {
+    await seed('notes/em', 'aaaa\n\nTODO one\nTODO two\nTODO three\nKeep.\n');
+    const rev = (await read('notes/em')).revision;
+    // Non-overlapping: "aaaa" has 2 non-overlapping "aa" matches, not 3
+    const overlapMismatch = await call('edit_page', {
+      slug: 'notes/em', expected_revision: rev, request_id: randomUUID(),
+      edits: [
+        { old_text: 'Keep.', new_text: 'Changed.' },
+        { old_text: 'aa', new_text: 'bb', expect_matches: 3 },
+      ],
+    });
+    expect(overlapMismatch.isError).toBe(true);
+    expect(overlapMismatch.body.error).toBe('edit_ambiguous_match');
+    expect(overlapMismatch.body.detail).toContain('edit_index=1');
+    expect(overlapMismatch.body.detail).toContain('match_count=2');
+    // Atomic rollback: edit 0 did not apply
+    expect((await read('notes/em')).content).toContain('Keep.');
+
+    // Exact non-overlapping replace works atomically across multiple edits
+    const ok = await call('edit_page', {
+      slug: 'notes/em', expected_revision: rev, request_id: randomUUID(),
+      edits: [
+        { old_text: 'aa', new_text: 'bb', expect_matches: 2 },
+        { old_text: 'TODO', new_text: 'DONE', expect_matches: 3 },
+      ],
+    });
+    expect({ isError: ok.isError, text: ok.text }).toMatchObject({ isError: false });
+    const after = (await read('notes/em')).content;
+    expect(after).toContain('bbbb');
+    expect(after).toContain('DONE one\nDONE two\nDONE three');
+    expect(after).not.toContain('TODO');
+
+    // Too many matches stops early and reports match_count with at_least
+    await seed('notes/em-many', Array.from({ length: 50 }, (_, i) => `item ${i} dup`).join('\n') + '\n');
+    const revMany = (await read('notes/em-many')).revision;
+    const tooMany = await call('edit_page', {
+      slug: 'notes/em-many', expected_revision: revMany, request_id: randomUUID(),
+      edits: [{ old_text: 'dup', new_text: 'x', expect_matches: 2 }],
+    });
+    expect(tooMany.isError).toBe(true);
+    expect(tooMany.body.error).toBe('edit_ambiguous_match');
+    expect(tooMany.body.detail).toContain('edit_index=0');
+    expect(tooMany.body.detail).toContain('match_count={"at_least":3}');
+  });
+
+  test('section.content strips U+0000 and section.heading refuses U+0000; explicit inline ceilings refuse cleanly', async () => {
+    await seed('notes/sec-nul', '## Goals\n\nOld.\n');
+    const rev = (await read('notes/sec-nul')).revision;
+    const badHeading = await call('edit_page', {
+      slug: 'notes/sec-nul', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'Go\u0000als', mode: 'replace', content: 'New.' },
+    });
+    expect(badHeading.isError).toBe(true);
+
+    const nulBody = await call('edit_page', {
+      slug: 'notes/sec-nul', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'Goals', mode: 'replace', content: 'Clean\u0000 body.' },
+    });
+    expect({ isError: nulBody.isError, text: nulBody.text }).toMatchObject({ isError: false });
+    expect((await read('notes/sec-nul')).content).toContain('Clean body.');
+    expect((await read('notes/sec-nul')).content).not.toContain('\u0000');
+
+    const snap = (await engine.readPageSnapshot('notes/sec-nul', { sourceId: 'default' }))!;
+    expect(() => applyPageEdits(snap.page, snap.tags, false, [{ old_text: 'Clean', new_text: 'X'.repeat(2000) }], undefined, undefined, { maxGrowthBytes: 512 })).toThrow(/net byte growth/);
+    expect(() => applyPageSectionEdit(snap.page, snap.tags, false, { heading: 'Goals', mode: 'replace', content: 'X'.repeat(2000) }, undefined, { maxGrowthBytes: 512 })).toThrow(/net byte growth/);
+    expect(() => applyPageSectionEdit(snap.page, snap.tags, false, { heading: 'Goals', mode: 'replace', content: 'ok' }, undefined, { maxScanBytes: 4 })).toThrow(/scan work/);
+  });
+
+  test('section edit refuses timeline delimiters (marker, dash+Timeline, cross-boundary dash, bare dated Timeline) and preserves siblings past nested code fences', async () => {
+    const doc = [
+      '---',
+      'title: Delimiter Guard',
+      'type: note',
+      '---',
+      '',
+      '## Example',
+      '',
+      '````markdown',
+      '```',
+      'inside fence',
+      '~~~',
+      '````',
+      '',
+      '## Timeline',
+      '',
+      'Prose timeline notes in truth.',
+      '',
+      '<!-- timeline -->',
+      '',
+      '- 2026-01-01: Real timeline entry.',
+      '',
+    ].join('\n');
+    await seed('notes/sec-delim', doc);
+    const rev0 = (await read('notes/sec-delim')).revision;
+
+    // 1. Explicit timeline marker in section.content
+    for (const badContent of [
+      'Before\n<!-- timeline -->\nAfter',
+      'Before\n--- timeline ---\nAfter',
+      'Before\n---\n\n## Timeline\n\n- 2026-01-02: Split',
+      'Before\n\n## Timeline\n\n- 2026-01-02: Bare dated split',
+      'Horizontal rule right before existing Timeline heading\n\n---',
+    ]) {
+      const r = await call('edit_page', {
+        slug: 'notes/sec-delim', expected_revision: rev0, request_id: randomUUID(),
+        section: { heading: 'Example', mode: 'replace', content: badContent },
+      });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('edit_invalid');
+    }
+
+    // 1b. Left splice edge: appending ## Timeline after a section ending in --- is refused
+    await seed('notes/sec-left-dash', '---\ntitle: Left Dash\ntype: note\n---\n\n## Intro\n\nText.\n\n---\n\n## Tail\n\nKeep me.\n');
+    const dashRev = (await read('notes/sec-left-dash')).revision;
+    const leftEdge = await call('edit_page', {
+      slug: 'notes/sec-left-dash', expected_revision: dashRev, request_id: randomUUID(),
+      section: { heading: 'Intro', mode: 'append', content: '## Timeline\n\nProse under timeline.' },
+    });
+    expect(leftEdge.isError).toBe(true);
+    expect(leftEdge.text).toContain('edit_invalid');
+    expect((await read('notes/sec-left-dash')).content).toContain('## Tail\n\nKeep me.');
+
+    // 2. Replace ## Example (which has nested 4-backtick + 3-backtick + ~~~ fence) MUST NOT swallow ## Timeline sibling
+    const okReplace = await call('edit_page', {
+      slug: 'notes/sec-delim', expected_revision: rev0, request_id: randomUUID(),
+      section: { heading: 'Example', mode: 'replace', content: 'Clean updated example.' },
+    });
+    expect({ isError: okReplace.isError, text: okReplace.text }).toMatchObject({ isError: false });
+    const after = await read('notes/sec-delim');
+    expect(after.content).toContain('## Example\n\nClean updated example.');
+    expect(after.content).toContain('## Timeline\n\nProse timeline notes in truth.');
+    expect(after.content).toContain('- 2026-01-01: Real timeline entry.');
+  });
+
+  test('explicit expect_matches: 1 uses non-overlapping count while omitted expect_matches keeps legacy uniqueness refusal', async () => {
+    await seed('notes/em-overlap', '---\ntitle: Overlap\ntype: note\n---\n\nValue: aaa.\n');
+    const rev0 = (await read('notes/em-overlap')).revision;
+
+    // Omitted expect_matches retains legacy overlapping ambiguity check ("aa" matches at 0 and 1 in "aaa")
+    const legacy = await call('edit_page', {
+      slug: 'notes/em-overlap', expected_revision: rev0, request_id: randomUUID(),
+      edits: [{ old_text: 'aa', new_text: 'X' }],
+    });
+    expect(legacy.isError).toBe(true);
+    expect(legacy.text).toContain('edit_ambiguous_match');
+
+    // Explicit expect_matches: 1 counts non-overlapping matches (1 match of "aa" in "aaa")
+    const explicit1 = await call('edit_page', {
+      slug: 'notes/em-overlap', expected_revision: rev0, request_id: randomUUID(),
+      edits: [{ old_text: 'aa', new_text: 'X', expect_matches: 1 }],
+    });
+    expect({ isError: explicit1.isError, text: explicit1.text }).toMatchObject({ isError: false });
+    expect((await read('notes/em-overlap')).content).toContain('Value: Xa.');
+  });
+
+  test('missing-section refusal redacts credential-like tokens in stored headings before persisting error details', async () => {
+    const fakeTok = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+    await seed('notes/sec-redact', `---\ntitle: Redact Headings\ntype: note\n---\n\n## Token ${fakeTok}\n\nBody.\n`);
+    const rev = (await read('notes/sec-redact')).revision;
+    const miss = await call('edit_page', {
+      slug: 'notes/sec-redact', expected_revision: rev, request_id: randomUUID(),
+      section: { heading: 'Missing', mode: 'replace', content: 'x' },
+    });
+    expect(miss.isError).toBe(true);
+    expect(miss.text).toContain('edit_no_match');
+    expect(miss.text).not.toContain(fakeTok);
+  });
+});
+
+describe('repo-less keyless PGLite parity for get_page section + edit_page section & expect_matches', () => {
+  let dbOnly: PGLiteEngine;
+  beforeAll(async () => {
+    dbOnly = new PGLiteEngine();
+    await dbOnly.connect({});
+    await dbOnly.initSchema();
+  }, 120_000);
+  afterAll(async () => { await dbOnly?.disconnect(); });
+
+  bunTest('full read/write section symmetry and expect_matches work with zero git checkout configured', async () => {
+    const dispatch = (tool: string, args: Record<string, unknown>, surface: 'starter' | 'full' = 'starter') =>
+      dispatchToolCall(dbOnly, tool, args, {
+        remote: true, transport: 'stdio', surface,
+        allowedOps: new Set(filterOpsForSurface(operations, surface).map(o => o.name)),
+        sourceId: 'default',
+      }).then(r => ({ isError: Boolean(r.isError), body: JSON.parse(r.content[0]?.text ?? '{}') }));
+
+      const put = await dispatch('put_page', {
+        slug: 'notes/repoless',
+        content: '---\ntitle: Repoless\ntype: note\n---\n\n## Plan\n\nTODO step 1\nTODO step 2\n',
+        request_id: randomUUID(),
+      });
+      expect(put.isError).toBe(false);
+
+      const secRead = await dispatch('get_page', { slug: 'notes/repoless', section: 'Plan' }, 'starter');
+      expect(secRead.isError).toBe(false);
+      expect(secRead.body.section.heading).toBe('Plan');
+      expect(secRead.body.edit_target?.revision).toBe(secRead.body.revision);
+
+      const app = await dispatch('edit_page', {
+        slug: 'notes/repoless', expected_revision: secRead.body.revision, request_id: randomUUID(),
+        section: { heading: 'Plan', mode: 'append', content: 'TODO step 3' },
+      }, 'starter');
+      expect(app.isError).toBe(false);
+
+      const create = await dispatch('edit_page', {
+        slug: 'notes/repoless', expected_revision: app.body.revision, request_id: randomUUID(),
+        section: { heading: 'Risks', mode: 'replace', content: 'None yet.', create_if_missing: true },
+      }, 'starter');
+      expect(create.isError).toBe(false);
+
+      const em = await dispatch('edit_page', {
+        slug: 'notes/repoless', expected_revision: create.body.revision, request_id: randomUUID(),
+        edits: [{ old_text: 'TODO', new_text: 'DONE', expect_matches: 3 }],
+      }, 'starter');
+      expect(em.isError).toBe(false);
+
+    const finalPage = await dispatch('get_page', { slug: 'notes/repoless', include_content: true }, 'starter');
+    expect(finalPage.body.content).toContain('DONE step 1\nDONE step 2\nDONE step 3');
+    expect(finalPage.body.content).toContain('## Risks\n\nNone yet.');
+  }, 120_000);
 });
