@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { buildChecks } from '../src/commands/doctor.ts';
+import { tierFields } from '../src/commands/doctor/budget.ts';
 import { doctorCheckNames } from '../src/commands/doctor/registry.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -39,4 +40,15 @@ describe('doctor --only schema_pack_active (#10555)', () => {
       expect(check!.message).toStartWith('Active pack: ');
     });
   }, 60_000);
+
+  test('an explicitly selected check outside the tier makes the report incomplete', async () => {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const checks = await buildChecks(engine, ['--only', 'connection,schema_pack_active', '--tier', 'ops', '--budget-ms', '0', '--json']);
+      expect(checks.map(c => [c.name, c.status])).toEqual([['connection', 'ok'], ['schema_pack_active', 'warn']]);
+      expect(checks[1]).toMatchObject({ details: { health: 'unknown', exact: false }, fix_unavailable_reason: 'check_errored' });
+      expect(tierFields(checks, { tier: 'ops', startedAt: Date.now(), budgetMs: null })).toMatchObject({
+        complete: false, unknown_sections: ['schema_pack_active'],
+      });
+    });
+  });
 });
