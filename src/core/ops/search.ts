@@ -39,6 +39,7 @@ import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
 import { INCLUDE_META_PARAM } from '../lean-meta.ts';
 import { buildScoreDetails } from '../search/explain-formatter.ts';
+import { attachTermEvidence } from '../search/term-evidence.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
 import { searchCostSnapshot, withSearchCost } from '../search/search-cost.ts';
 import { withSearchConnectionBudget } from '../search/connection-budget.ts';
@@ -141,17 +142,26 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
     ctx.emitResponseMeta?.('retrieval', { ...output.meta, timings: timings.snapshot(), ...(cost?.calls ? { cost } : {}) });
     return returned;
   };
+  const queryText = typeof p.query === 'string' ? p.query : '';
+  const withTerms = <T extends SearchResult>(visible: T[], outMeta: Record<string, unknown>): T[] => {
+    const safeQuery = typeof outMeta._te_q === 'string' ? outMeta._te_q : '';
+    delete outMeta._te_q;
+    const te = attachTermEvidence(safeQuery, visible, p.explain === true);
+    if (te.meta) outMeta.term_evidence = te.meta;
+    return te.rows;
+  };
   if (!evidence) {
-    const output = redactRetrievalOutput(results, { ...meta, ...shown });
-    return emit(output, projectRows(fenceTranscriptRows(applySnippetCap(output.results, resultChunkCap(p.snippet_chars, snippetCap)), undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean));
+    const output = redactRetrievalOutput(results, { ...meta, ...shown, ...(queryText ? { _te_q: queryText } : {}) });
+    const visible = withTerms(applySnippetCap(output.results, resultChunkCap(p.snippet_chars, snippetCap)), output.meta);
+    return emit(output, projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean));
   }
   // Evidence delivery: explicit snippet_chars wins over the delivered blocks;
   // otherwise the blocks are returned whole (their budget already bounds
   // them). The cap runs before the meta is emitted so it can report itself.
-  const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown });
+  const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown, ...(queryText ? { _te_q: queryText } : {}) });
   // An explicit budget's cap holds at this final boundary too (snippet
   // markers and redaction recounted); without one both are no-ops.
-  const capped = capEvidenceToBudget(evidence.explicitSnippet ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery) : output.results, output.meta.delivery, true, untrusted, operatorMeetings);
+  const capped = withTerms(capEvidenceToBudget(evidence.explicitSnippet ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery) : output.results, output.meta.delivery, true, untrusted, operatorMeetings), output.meta);
   const delivery = output.meta.delivery;
   return emit(output, projectRows(fenceTranscriptRows(capped, { count: text => countEvidenceTokens(text, delivery.tokenizer), delivery }, untrusted, operatorMeetings).map(factRowOutput), rows, lean));
 }
