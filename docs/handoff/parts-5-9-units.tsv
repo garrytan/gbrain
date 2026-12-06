@@ -24580,6 +24580,17 @@ PR-8	test/doctor.test.ts	call:describe:issue #972 — link_resolution_opportunit
 7.3	test/engine-parity/coverage.ts	var:FAMILIES / source_archive / restoreArchivedSource
 7.3	test/engine-parity/coverage.ts	var:FAMILIES / versions / listVersionsByChangeReason
 7.3	test/engine-parity/coverage.ts	var:FAMILIES / versions / replaceVersionChangeReasons
+7.3	test/engine-parity/fact-purge-commit.test.ts	call:describe:engine parity: a whole fact purge / #shell
+7.3	test/engine-parity/fact-purge-commit.test.ts	call:describe:engine parity: a whole fact purge / call:parityTest:purge_fact commits on every engine: the fact is gone, its tombstone refuses the claim, the request is committed
+7.3	test/engine-parity/fact-purge-commit.test.ts	function:brainState
+7.3	test/engine-parity/fact-purge-commit.test.ts	function:noting
+7.3	test/engine-parity/fact-purge-commit.test.ts	var:CLAIM
+7.3	test/engine-parity/fact-purge-commit.test.ts	var:REQUEST
+7.3	test/engine-parity/fact-purge-commit.test.ts	var:SRC
+7.3	test/engine-parity/fact-purge-commit.test.ts	var:VISIBILITY
+7.3	test/engine-parity/fact-purge-commit.test.ts	var:contextFor
+7.3	test/engine-parity/fact-purge-commit.test.ts	var:parityTest
+7.3	test/engine-parity/fact-purge-commit.test.ts	var:purge
 7.3	test/engine-surface-coverage.test.ts	var:INTERFACE_METHODS / countPurgedPageFacts
 7.3	test/engine-surface-coverage.test.ts	var:INTERFACE_METHODS / expireApprovedFacts
 7.3	test/engine-surface-coverage.test.ts	var:INTERFACE_METHODS / expireFactsByWithdrawal
@@ -26328,6 +26339,31 @@ PR-8	test/doctor.test.ts	call:describe:issue #972 — link_resolution_opportunit
 8.2	test/engine-parity/coverage.ts	var:FAMILIES / memory_mutation_reads / readRemoteForgetTier
 8.2	test/engine-parity/coverage.ts	var:FAMILIES / search / filterPageIdsByFrontmatter
 8.2	test/engine-parity/family-tail-sites.test.ts	call:describe:engine parity: scoped contradiction reader statements / call:parityTest:the captured queries come newest first up to the limit
+8.2	test/engine-parity/hot-memory-meta.test.ts	call:describe:hot memory on: the _meta payload of an MCP reply / #shell
+8.2	test/engine-parity/hot-memory-meta.test.ts	call:describe:the belief-ledger reads / #shell
+8.2	test/engine-parity/hot-memory-meta.test.ts	call:describe:the belief-ledger reads / call:parityTest:belief stream slugs: a fact's fence page else its entity, a take's page, a page's own slug
+8.2	test/engine-parity/hot-memory-meta.test.ts	function:declared
+8.2	test/engine-parity/hot-memory-meta.test.ts	function:fact
+8.2	test/engine-parity/hot-memory-meta.test.ts	function:payload
+8.2	test/engine-parity/hot-memory-meta.test.ts	function:propose
+8.2	test/engine-parity/hot-memory-meta.test.ts	function:writerToken
+8.2	test/engine-parity/hot-memory-meta.test.ts	var:flag
+8.2	test/engine-parity/hot-memory-meta.test.ts	var:parityTest
+8.2	test/engine-parity/hot-memory-meta.test.ts	var:put
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:afterAll:( ) => { resetGateway ( ) ; }
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:configureGateway:{ embedding_model : 'openai:text-embedding-3-large' , embedding_dimensions : 1536 , env : { ... process . env , OPENAI_A
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / #shell
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:content-quality.ts:70 and :119: content_sanity names the segmented page oversized_pages and scraper_junk_pages skipped
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:embed-consent.ts:107: the embed backfill estimate sums unembedded chunk characters and chunkless page characters
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:memory-writeback.ts:415: memory_writeback counts a fact past its valid_until, not an expired or open one
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:projection-readiness.ts:85: the segmented count with projectionPending counts only pages whose projection is behind
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:report-remote.ts:201: chronicle_projection_health warns on a projection whose event page is soft-deleted, within the caller's sources
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / var:status
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	function:segmentedPage
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	var:ctx
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	var:named
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	var:page
+8.2	test/engine-parity/refusal-swallow-sites.test.ts	var:parityTest
 8.2	test/engine-parity/search-privacy.test.ts	call:describe:a member refuses an option it does not handle before it reads the store / var:CASES / getChunkPage
 8.2	test/engine-parity/search-privacy.test.ts	call:describe:a member refuses an option it does not handle before it reads the store / var:CASES / getChunkPage#1
 8.2	test/engine-parity/search-privacy.test.ts	call:describe:a member refuses an option it does not handle before it reads the store / var:CASES / getChunkWindows
@@ -28306,6 +28342,7 @@ PR-8	test/doctor.test.ts	call:describe:issue #972 — link_resolution_opportunit
 8.7	test/engine-parity/coverage.ts	var:FAMILIES / shared_skill_members / readSharedSkillRevision
 8.7	test/engine-parity/coverage.ts	var:FAMILIES / shared_skill_members / rebindSharedSkillMember
 8.7	test/engine-parity/coverage.ts	var:FAMILIES / write_misc / listSharedMemberMigrationRows
+8.7	test/engine-parity/fact-purge-commit.test.ts	call:describe:engine parity: a whole fact purge / call:parityTest:purge_fact --status --continue writes through the derivation sweep and answers the same on every engine
 8.7	test/engine-sql-caller-raw-sql-pins.test.ts	var:PINS / h:{ from : 'src/core/shared-skills/migration-members.ts:13 inspectSharedMemberMigration (at b7b18e5ab3)' , case : { method : 'listSharedMemberMigrationRows' , variant : 'default' , run : e => e . listSh
 8.7	test/engine-surface-coverage.test.ts	var:INTERFACE_METHODS / acknowledgeSharedSkillDeliveryBatch
 8.7	test/engine-surface-coverage.test.ts	var:INTERFACE_METHODS / countSharedSkillMembers
@@ -28594,3 +28631,9 @@ PR-8	test/doctor.test.ts	call:describe:issue #972 — link_resolution_opportunit
 9.4	test/engine-parity/collate-store-listings.test.ts	var:byteTuples
 9.4	test/engine-parity/collate-store-listings.test.ts	var:parityTest,arms
 9.4	test/engine-parity/collate-store-listings.test.ts	var:provider
+9.4	test/engine-parity/hot-memory-meta.test.ts	call:describe:hot memory on: the _meta payload of an MCP reply / call:parityTest:allow: a flagged fact rides labelled unconfirmed, and the untrusted reader gets each lower-tier fact quoted
+9.4	test/engine-parity/hot-memory-meta.test.ts	call:describe:hot memory on: the _meta payload of an MCP reply / call:parityTest:suppress: an ontology_propose reply carries the withheld count of the flagged agent facts and no fact
+9.4	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:migrate-embeddings.ts --status --json after a completed migration prints the same answer on every arm
+9.4	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:migrate-embeddings.ts --status --json counts a page stamped with the target but embedded by another model, the same on every arm
+9.4	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:migrate-embeddings.ts --status --json with a live retargeted marker prints the same answer and resume command on every arm
+9.4	test/engine-parity/refusal-swallow-sites.test.ts	call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:migrate-embeddings.ts --status --json with no migration prints the same answer on every arm

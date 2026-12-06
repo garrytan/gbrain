@@ -18,19 +18,22 @@ Owner go-ahead 6:36 PM PST Sat Dec 5, relayed by the coordinator: a new Rust PR 
 | 5.1g-5.3 | 5.1g 5.1h 5.1i 5.2 5.3 | PR-B,5.1d-5.1f | 14497 | 26002 | 5.1 MB, 631 files | yes | +242 / -23 / 443 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(121pass/0fail) (all member cuts: 1(270pass/2fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/facts.json, sql-text/links.json, sql-text/pages.json, sql-text/salience.json, sql-text/sources.json | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 8:00 PST / Tue Dec 15 12:00 PST |
 | 5.4-5.10 | 5.4 5.5 5.6 5.7 5.8 5.9 5.10 | 5.1d-5.1f,5.1g-5.3 | 13263 | 12231 | 3.8 MB, 541 files | yes | +193 / -81 / 555 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(55pass/0fail) (all member cuts: 0(307pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/code-edges.json, sql-text/links.json, sql-text/pages.json, sql-text/sources.json, sql-text/tags.json | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST / Tue Dec 15 15:00 PST |
 | 6.1-6.8 | 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 | PR-8,5.4-5.10 | 13421 | 28772 | 5.7 MB, 825 files | yes | +198 / -210 / 543 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(76pass/0fail) (all member cuts: 0(487pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/links.json, sql-text/pages.json, sql-text/salience.json, sql-text/sources.json | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST / Tue Dec 15 18:00 PST |
-| 7.1-7.6 | 7.1 7.2 7.3 7.4 7.5 7.6 | 6.1-6.8 | 4979 | 20946 | 3.2 MB, 419 files | yes | +102 / -240 / 405 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(3pass/0fail) (all member cuts: 1(574pass/1fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/sources.json | Thu Dec 10 20:00 PST / Sat Dec 12 8:00 PST / Tue Dec 15 18:00 PST / Wed Dec 16 8:00 PST |
-| 8.1-8.7 | 8.1 8.2 8.3 8.4 8.5 8.6 8.7 | 6.1-6.8,7.1-7.6 | 5764 | 71546 | 8.3 MB, 855 files | yes | +6 / -331 / 80 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(442pass/0fail) (all member cuts: 1(1811pass/6fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/files.json, sql-text/sources.json, sql-text/takes.json | Fri Dec 11 8:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 8:00 PST / Wed Dec 16 12:00 PST |
-| 9.1-9.4 | 9.1 9.2 9.3 9.4 | 6.1-6.8,8.1-8.7 | 7129 | 34157 | 6.6 MB, 509 files | yes | +0 / -80 / 0 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(333pass/0fail) (all member cuts: 0(619pass/0fail)) | none | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST / Wed Dec 16 15:00 PST |
+| 7.1-7.6 | 7.1 7.2 7.3 7.4 7.5 7.6 | 6.1-6.8 | 4979 | 20946 | 3.2 MB, 419 files | yes | +102 / -240 / 405 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(3pass/0fail) (all member cuts: 0(574pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/sources.json | Thu Dec 10 20:00 PST / Sat Dec 12 8:00 PST / Tue Dec 15 18:00 PST / Wed Dec 16 8:00 PST |
+| 8.1-8.7 | 8.1 8.2 8.3 8.4 8.5 8.6 8.7 | 6.1-6.8,7.1-7.6 | 5764 | 71546 | 8.3 MB, 856 files | yes | +6 / -331 / 80 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(444pass/0fail) (all member cuts: 0(1813pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/files.json, sql-text/sources.json, sql-text/takes.json | Fri Dec 11 8:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 8:00 PST / Wed Dec 16 12:00 PST |
+| 9.1-9.4 | 9.1 9.2 9.3 9.4 | 6.1-6.8,8.1-8.7 | 7129 | 34157 | 6.6 MB, 511 files | yes | +0 / -80 / 0 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(345pass/0fail) (all member cuts: 0(631pass/0fail)) | none | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST / Wed Dec 16 15:00 PST |
 | C1-proof | C1-proof | - | 0 | 554 | 0.0 MB, 1 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / none | none | Fri Dec 11 13:00 PST / Sat Dec 12 15:00 PST / Wed Dec 16 15:00 PST / Wed Dec 16 18:00 PST |
 
 End cut columns: rc of tsc / cargo check (cached = passed earlier on the same rust/ tree hash) / init --pglite (rc/x/tdz) / init --rust (rc 2 before 5.1i is accepted by ruling A) / the end cut's own parity tests; "all member cuts" runs the parity tests of every member cut on the end-cut tree, PGLite and Rust arms, addon required (cutter/pargroup.sh).
 
-Open must-fix items on the merged-PR end boundaries (7 test cases; full trunk passes all of them, 14/0):
+Test-case moves (Ember's ruling A, EMBER-parts-merged-ABC:2012-PST; plan tf18): three test files are now cut by case (hubs), and 7 cases land one merged PR later. No source unit and no merged-PR boundary moved; every other unit keeps its tf17 cut.
 
-- 7.1-7.6: test/engine-parity/fact-purge-commit.test.ts, "purge_fact --status --continue writes through the derivation sweep": declaredButNotCalled [readWriteRequest]. The case passes on the 8.7 tree. It needs a unit of 8.1-8.7.
-- 8.1-8.7: test/engine-parity/hot-memory-meta.test.ts (2 cases; the Rust arm answers ontology_propose with HTTP 500) and test/engine-parity/refusal-swallow-sites.test.ts lane 14 (4 cases: migrate-embeddings --status --json gives pinned_widths [] and column_dims null). They pass on the 9.4 tree (src identical to trunk). They need a unit of 9.1-9.4.
-- Fix: land these test cases one merged PR later (test-only edges; no source unit or boundary moves). That is a re-placement, which needs a coordinator ruling.
-- 5.1g-5.3: coverage.test.ts "every parity file runs every arm": chunk-reads.test.ts has no row in test/postgres-unit-arms.txt. That file is a non-TypeScript hub; each PR adds its own rows by hand (section 7). Not a cut gap.
+- test/engine-parity/fact-purge-commit.test.ts, "purge_fact --status --continue writes through the derivation sweep": 7.3 -> 8.7 (8.1-8.7).
+- test/engine-parity/hot-memory-meta.test.ts, the suppress and allow cases: 8.2 -> 9.4 (9.1-9.4).
+- test/engine-parity/refusal-swallow-sites.test.ts lane 14, the 4 migrate-embeddings --status --json cases (and their `status` helper): 8.2 -> 9.4 (9.1-9.4).
+- Re-proof on the tf18 plan: 7.1-7.6 all member cuts 574/0, 8.1-8.7 1813/0, 9.1-9.4 631/0 (PGLite and Rust arms, addon required). End cuts 7.6, 8.7, 9.4 and cuts 7.3, 8.2: tsc 0, init --pglite 0, init --rust 0, goldens 0.
+- Still open, not a cut gap: 5.1g-5.3 coverage.test.ts "every parity file runs every arm": chunk-reads.test.ts has no row in test/postgres-unit-arms.txt. That file is a non-TypeScript hub; each PR adds its own rows by hand (section 7).
+- Not yet in this table: `bun run verify` on each end cut, and per-PR guard rows (Ember's ruling, EMBER-cutter-verify:2045-PST). They come with the C(a) cutter work.
+- The test lines column is the tf17 count; the 7 moved cases change it only for 7.1-7.6, 8.1-8.7 and 9.1-9.4.
 
 UNCALLED (shrink-only, per merged PR): 965 rows in parts-cutter/proof/uncalled-rows.tsv (method, PR that adds it, PR that removes it). Running total after each PR: 70, 224, 443, 555, 543, 405, 80, 0. The one row never removed by a reference is purgeStaleCheckpoints (5.1g-5.3). Observed in the UNCALLED test at each end cut: 69, 220, 437, 539, 539, 403, 80, 0.
 
@@ -51,10 +54,10 @@ Dates (cutter/sim3.py on the merged prdeps; 8 open PRs at most; arguments open d
 | size-scaled worst, one more round per PR | Wed Dec 16 15:00 PST | Wed Dec 16 18:00 PST |
 | worst, 3 merges per day, one more day per PR | Sat Dec 19 13:00 PST | Sat Dec 19 17:00 PST |
 
-
 ## 1. Refs and rules
 
-- master: e5bdba554e633c1412118a60ae6ca473e8baa35b. rust-engine/main: b8820dcf10524cd0e27a5f38de3e4b07009617f4 (sync 8 head; the final regeneration reruns on the pushed head).
+- master: e5bdba554e633c1412118a60ae6ca473e8baa35b. rust-engine/main: b8820dcf10524cd0e27a5f38de3e4b07009617f4.
+- The plan names rust-engine/main b8820dcf10. The pushed head d840700ca2 is b8820dcf10 plus one commit that only refreshes test/engine-parity/coverage.tsv (6 lines changed), so every cut and gap figure here holds for d840700ca2.
 - rust-engine/main b8820dcf10 already merges master e5bdba554e, so the gap is its tree against master. Gap = `git diff -M e5bdba554e b8820dcf10` minus the trunk-only files: 3785 paths (1651 added, 2122 changed, 12 deleted). A1 (non-test source lines added under src/ and rust/, hub units included) = 87944.
 - Supersedes manifest cf469ac1f8. The coordinator's ruling (cuts-runtime A): each `B:<member>` bundle carries its full implementation, Rust `mod`/`use` edges are in the graph, and section 11 proves every cut at runtime, not by typecheck only.
 - Unit of placement: a whole file, or one unit of a hub file. A hub file is cut by unit: top-level statements, class/interface/type members, object and array entries, and the cases (test/describe calls) of a test file. Every BrainEngine member (its interface entry, both engine classes' methods, its member tables) moves as one bundle `B:<member>`.
@@ -101,21 +104,21 @@ Chain order is the order of this table. `cut <id>` builds master + every PR up t
 | 6.8 | Rust engine doctor checks | 20 | PR-8, 6.7 | 200 | 1690 | 3812 | 4309 | pass | Fri Dec 11 17:00 PST / Sat Dec 12 20:00 PST / Thu Dec 17 15:00 PST |
 | 7.1 | Rust engine facts, fences and fact embeddings | 21 | 6.8 | 41 | 887 | 921 | 3655 | pass | Fri Dec 11 20:00 PST / Sun Dec 13 08:00 PST / Thu Dec 17 18:00 PST |
 | 7.2 | Rust engine facts, fences and fact embeddings | 22 | 7.1 | 76 | 575 | 1275 | 3183 | pass | Sat Dec 12 08:00 PST / Sun Dec 13 10:00 PST / Fri Dec 18 08:00 PST |
-| 7.3 | Rust engine page, fact, belief and retention purge | 23 | 7.2 | 81 | 262 | 1043 | 6511 | fail | Sat Dec 12 10:00 PST / Sun Dec 13 13:00 PST / Fri Dec 18 12:00 PST |
+| 7.3 | Rust engine page, fact, belief and retention purge | 23 | 7.2 | 80 | 273 | 1043 | 6455 | pass | Sat Dec 12 10:00 PST / Sun Dec 13 13:00 PST / Fri Dec 18 12:00 PST |
 | 7.4 | Rust engine repair plans and repairs | 24 | 7.3 | 37 | 694 | 781 | 4969 | pass | Sat Dec 12 13:00 PST / Sun Dec 13 15:00 PST / Fri Dec 18 15:00 PST |
 | 7.5 | Rust engine repair plans and repairs | 25 | 7.4 | 93 | 308 | 882 | 2445 | pass | Sat Dec 12 15:00 PST / Sun Dec 13 17:00 PST / Fri Dec 18 18:00 PST |
 | 7.6 | Rust engine write journal | 20 | 6.7 | 9 | 50 | 77 | 183 | pass | Sat Dec 12 17:00 PST / Sun Dec 13 20:00 PST / Sat Dec 19 08:00 PST |
 | 8.1 | Rust engine derived generations and rebuilds | 25 | 6.6, 7.4 | 72 | 366 | 607 | 5225 | pass | Sat Dec 12 20:00 PST / Mon Dec 14 08:00 PST / Sat Dec 19 12:00 PST |
-| 8.2 | Rust engine search, embeddings, slot history and eval harness | 26 | 7.5, 8.1 | 145 | 363 | 1583 | 9320 | fail | Sun Dec 13 08:00 PST / Mon Dec 14 10:00 PST / Sat Dec 19 15:00 PST |
+| 8.2 | Rust engine search, embeddings, slot history and eval harness | 26 | 7.5, 8.1 | 143 | 388 | 1583 | 9108 | pass | Sun Dec 13 08:00 PST / Mon Dec 14 10:00 PST / Sat Dec 19 15:00 PST |
 | 8.3 | Rust engine managed sync, sources and topology | 26 | 7.5, 8.1 | 148 | 484 | 867 | 8712 | pass | Sun Dec 13 10:00 PST / Mon Dec 14 13:00 PST / Sat Dec 19 18:00 PST |
 | 8.4 | Rust engine managed sync, sources and topology | 27 | 8.2, 8.3 | 76 | 99 | 381 | 7423 | not run | Sun Dec 13 13:00 PST / Mon Dec 14 15:00 PST / Sun Dec 20 08:00 PST |
 | 8.5 | Rust engine trust tiers, beliefs, contradictions, decide store and withdrawals | 28 | 8.4 | 185 | 825 | 1635 | 18560 | not run | Sun Dec 13 15:00 PST / Mon Dec 14 17:00 PST / Sun Dec 20 12:00 PST |
 | 8.6 | Rust engine takes reads and take proposals | 29 | 8.5 | 39 | 358 | 480 | 6044 | not run | Sun Dec 13 17:00 PST / Mon Dec 14 20:00 PST / Sun Dec 20 15:00 PST |
-| 8.7 | Rust engine shared skills and group publish | 30 | 7.6, 8.6 | 103 | 142 | 211 | 16262 | pass | Sun Dec 13 20:00 PST / Tue Dec 15 08:00 PST / Sun Dec 20 18:00 PST |
+| 8.7 | Rust engine shared skills and group publish | 30 | 7.6, 8.6 | 103 | 143 | 211 | 16278 | pass | Sun Dec 13 20:00 PST / Tue Dec 15 08:00 PST / Sun Dec 20 18:00 PST |
 | 9.1 | Engine swap and shadow writes on the Rust engine | 20 | 6.7 | 60 | 14 | 3879 | 1046 | not run | Mon Dec 14 08:00 PST / Tue Dec 15 10:00 PST / Mon Dec 21 08:00 PST |
 | 9.2 | Engine swap and shadow writes on the Rust engine | 31 | 8.7, 9.1 | 66 | 0 | 491 | 7092 | not run | Mon Dec 14 10:00 PST / Tue Dec 15 13:00 PST / Mon Dec 21 12:00 PST |
 | 9.3 | Rust owner-process IPC, serve and CLI member enforcement | 31 | 8.7 | 86 | 125 | 442 | 14274 | not run | Mon Dec 14 13:00 PST / Tue Dec 15 15:00 PST / Mon Dec 21 15:00 PST |
-| 9.4 | Remaining Rust engine callers, the Rust census and research docs | 32 | 9.2, 9.3 | 286 | 121 | 2317 | 11745 | pass | Mon Dec 14 15:00 PST / Tue Dec 15 17:00 PST / Mon Dec 21 18:00 PST |
+| 9.4 | Remaining Rust engine callers, the Rust census and research docs | 32 | 9.2, 9.3 | 286 | 127 | 2317 | 11857 | pass | Mon Dec 14 15:00 PST / Tue Dec 15 17:00 PST / Mon Dec 21 18:00 PST |
 | C1-proof | Fresh `gbrain init --rust` proof test and its CI step (test and CI only) | 9 | 5.1i | 1 | 0 | 0 | 554 | pass | Mon Dec 14 17:00 PST / Tue Dec 15 20:00 PST / Tue Dec 22 08:00 PST |
 | 11064 | Page-twin parity test: same-millisecond write tie (test only; open, waiting for its slot) | 0 | - | 3 | 0 | 0 | 56 | not cut here | Sat Dec 5 10:00 PST / Sat Dec 5 13:00 PST / Sat Dec 5 18:00 PST |
 | MF-1 | Rust vector search keeps memory bounded on a long run of equal distances | 0 | - (cut on master) | 1-2 | 0 | new work | new | not cut here | Wed Dec 9 08:00 PST / Thu Dec 10 08:00 PST / Sat Dec 12 08:00 PST |
@@ -2363,7 +2366,7 @@ Hub units: src/core/engine-members/doctor.ts (1); src/core/engine-members/facts-
 
 ### 7.3: Rust engine page, fact, belief and retention purge
 
-Depends on: 7.2. Files 81, hub units 262, A1 1043, test lines 6511.
+Depends on: 7.2. Files 80, hub units 273, A1 1043, test lines 6455.
 
 ```
 behavior-changes.d/purge_receipt_items_byte_order.md	0	0
@@ -2418,7 +2421,6 @@ test/deletion-inventory.test.ts	0	44
 test/e2e/function-search-path-postgres.test.ts	0	3
 test/engine-parity/derivation-purge-record.test.ts	0	195
 test/engine-parity/derivation-sweep.test.ts	0	228
-test/engine-parity/fact-purge-commit.test.ts	0	121
 test/engine-parity/fact-purge-ledger.test.ts	0	165
 test/engine-parity/facts-purge.test.ts	0	952
 test/engine-parity/holding-page-purges.test.ts	0	132
@@ -2449,7 +2451,7 @@ test/rust-purge-receipt-relations.test.ts	0	48
 test/segmented-purge-writes-sql-pin.test.ts	0	68
 ```
 
-Hub units: src/core/engine-members/facts-statements.ts (8); src/core/engine-members/governance.ts (4); src/core/engine-members/ledgers.ts (2); src/core/engine.ts (5); src/core/pglite-engine.ts (19); src/core/postgres-engine.ts (19); src/core/rust-engine/member-access.ts (19); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/facts.ts (12); src/core/rust-engine/members/ledgers.ts (2); src/core/rust-engine/members/pages.ts (3); src/core/rust-engine/owner-ipc/typed-member-classes.ts (19); src/core/rust-engine/store-members/belief-purge.ts (6); src/core/rust-engine/store-members/cli-sources.ts (2); src/core/rust-engine/store-members/facts-purge.ts (11); src/core/rust-engine/store-members/facts-repair.ts (2); src/core/rust-engine/store-members/index.ts (5); src/core/rust-engine/store-members/page-purge-sweep.ts (3); src/core/rust-engine/store-members/purge-effects.ts (2); src/core/rust-engine/store-members/purge-plan.ts (52); src/core/rust-engine/store-members/repair-applies.ts (2); src/core/rust-engine/store-members/repair-page-scans.ts (1); src/core/rust-engine/store-members/source-archive.ts (4); src/core/rust-engine/store-members/versions.ts (2); test/engine-parity/coverage.ts (18); test/engine-surface-coverage.test.ts (18); test/helpers/postgres-engine-sql-cases.ts (20)
+Hub units: src/core/engine-members/facts-statements.ts (8); src/core/engine-members/governance.ts (4); src/core/engine-members/ledgers.ts (2); src/core/engine.ts (5); src/core/pglite-engine.ts (19); src/core/postgres-engine.ts (19); src/core/rust-engine/member-access.ts (19); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/facts.ts (12); src/core/rust-engine/members/ledgers.ts (2); src/core/rust-engine/members/pages.ts (3); src/core/rust-engine/owner-ipc/typed-member-classes.ts (19); src/core/rust-engine/store-members/belief-purge.ts (6); src/core/rust-engine/store-members/cli-sources.ts (2); src/core/rust-engine/store-members/facts-purge.ts (11); src/core/rust-engine/store-members/facts-repair.ts (2); src/core/rust-engine/store-members/index.ts (5); src/core/rust-engine/store-members/page-purge-sweep.ts (3); src/core/rust-engine/store-members/purge-effects.ts (2); src/core/rust-engine/store-members/purge-plan.ts (52); src/core/rust-engine/store-members/repair-applies.ts (2); src/core/rust-engine/store-members/repair-page-scans.ts (1); src/core/rust-engine/store-members/source-archive.ts (4); src/core/rust-engine/store-members/versions.ts (2); test/engine-parity/coverage.ts (18); test/engine-parity/fact-purge-commit.test.ts (11); test/engine-surface-coverage.test.ts (18); test/helpers/postgres-engine-sql-cases.ts (20)
 
 ### 7.4: Rust engine repair plans and repairs
 
@@ -2700,7 +2702,7 @@ Hub units: src/core/engine-members/facts-statements.ts (3); src/core/engine-memb
 
 ### 8.2: Rust engine search, embeddings, slot history and eval harness
 
-Depends on: 7.5, 8.1. Files 145, hub units 363, A1 1583, test lines 9320.
+Depends on: 7.5, 8.1. Files 143, hub units 388, A1 1583, test lines 9108.
 
 ```
 changelog.d/memory-recall-dates-rust.md	0	0
@@ -2791,13 +2793,11 @@ test/engine-parity/eval-harness-reads.test.ts	0	717
 test/engine-parity/fact-keys-private-title.test.ts	0	97
 test/engine-parity/generation-page-rows-order.test.ts	0	70
 test/engine-parity/hidden-refusals-2.test.ts	0	315
-test/engine-parity/hot-memory-meta.test.ts	0	156
 test/engine-parity/hot-memory-watermark.test.ts	0	56
 test/engine-parity/keyword-visibility.test.ts	0	359
 test/engine-parity/link-temporal.test.ts	0	723
 test/engine-parity/memory-mutation-reads.test.ts	0	293
 test/engine-parity/recall-members.test.ts	0	259
-test/engine-parity/refusal-swallow-sites.test.ts	0	261
 test/engine-parity/relational-reads.test.ts	0	238
 test/engine-parity/repair-fence-scans.test.ts	0	159
 test/engine-parity/retrieval-coverage.test.ts	0	486
@@ -2850,7 +2850,7 @@ test/vector-embedding-parity.test.ts	0	38
 test/write-context-sql-text.test.ts	0	25
 ```
 
-Hub units: src/core/engine-members/embed-stale.ts (3); src/core/engine-members/read-statements.ts (25); src/core/engine.ts (1); src/core/pglite-engine.ts (30); src/core/postgres-engine.ts (30); src/core/rust-engine.ts (1); src/core/rust-engine/member-access.ts (28); src/core/rust-engine/members.ts (7); src/core/rust-engine/members/content.ts (17); src/core/rust-engine/members/cycle.ts (1); src/core/rust-engine/members/ledgers.ts (17); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (28); src/core/rust-engine/store-members/embed-stale-work.ts (3); src/core/rust-engine/store-members/embedding-catalog.ts (7); src/core/rust-engine/store-members/eval-harness-reads.ts (11); src/core/rust-engine/store-members/index.ts (2); src/core/rust-engine/store-members/memory-mutation-reads.ts (7); test/engine-parity/collate-doctor.test.ts (21); test/engine-parity/coverage.ts (29); test/engine-parity/family-tail-sites.test.ts (1); test/engine-parity/search-privacy.test.ts (17); test/engine-parity/search-private-fence.test.ts (3); test/engine-parity/search.test.ts (7); test/engine-sql-caller-raw-sql-pins.test.ts (7); test/engine-surface-coverage.test.ts (29); test/family-tail-sites-sql-pin.test.ts (1); test/helpers/postgres-engine-sql-cases.ts (29)
+Hub units: src/core/engine-members/embed-stale.ts (3); src/core/engine-members/read-statements.ts (25); src/core/engine.ts (1); src/core/pglite-engine.ts (30); src/core/postgres-engine.ts (30); src/core/rust-engine.ts (1); src/core/rust-engine/member-access.ts (28); src/core/rust-engine/members.ts (7); src/core/rust-engine/members/content.ts (17); src/core/rust-engine/members/cycle.ts (1); src/core/rust-engine/members/ledgers.ts (17); src/core/rust-engine/members/records.ts (1); src/core/rust-engine/owner-ipc/typed-member-classes.ts (28); src/core/rust-engine/store-members/embed-stale-work.ts (3); src/core/rust-engine/store-members/embedding-catalog.ts (7); src/core/rust-engine/store-members/eval-harness-reads.ts (11); src/core/rust-engine/store-members/index.ts (2); src/core/rust-engine/store-members/memory-mutation-reads.ts (7); test/engine-parity/collate-doctor.test.ts (21); test/engine-parity/coverage.ts (29); test/engine-parity/family-tail-sites.test.ts (1); test/engine-parity/hot-memory-meta.test.ts (11); test/engine-parity/refusal-swallow-sites.test.ts (14); test/engine-parity/search-privacy.test.ts (17); test/engine-parity/search-private-fence.test.ts (3); test/engine-parity/search.test.ts (7); test/engine-sql-caller-raw-sql-pins.test.ts (7); test/engine-surface-coverage.test.ts (29); test/family-tail-sites-sql-pin.test.ts (1); test/helpers/postgres-engine-sql-cases.ts (29)
 
 ### 8.3: Rust engine managed sync, sources and topology
 
@@ -3338,7 +3338,7 @@ Hub units: src/core/engine-members/read-statements.ts (28); src/core/pglite-engi
 
 ### 8.7: Rust engine shared skills and group publish
 
-Depends on: 7.6, 8.6. Files 103, hub units 142, A1 211, test lines 16262.
+Depends on: 7.6, 8.6. Files 103, hub units 143, A1 211, test lines 16278.
 
 ```
 changelog.d/doctor-adopted-packs-rust.md	0	0
@@ -3446,7 +3446,7 @@ test/shared-skills-setup.test.ts	0	165
 test/token-mint-shared-skills.test.ts	0	9
 ```
 
-Hub units: src/core/engine-members/governance.ts (13); src/core/pglite-engine.ts (13); src/core/postgres-engine.ts (13); src/core/rust-engine/member-access.ts (13); src/core/rust-engine/members/persistence.ts (13); src/core/rust-engine/owner-ipc/typed-member-classes.ts (13); src/core/rust-engine/store-members/shared-skill-members.ts (22); test/engine-parity/collate-persistence-a.test.ts (1); test/engine-parity/coverage.ts (13); test/engine-sql-caller-raw-sql-pins.test.ts (1); test/engine-surface-coverage.test.ts (13); test/helpers/postgres-engine-sql-cases.ts (13); test/shared-skills-catalog.test.ts (1)
+Hub units: src/core/engine-members/governance.ts (13); src/core/pglite-engine.ts (13); src/core/postgres-engine.ts (13); src/core/rust-engine/member-access.ts (13); src/core/rust-engine/members/persistence.ts (13); src/core/rust-engine/owner-ipc/typed-member-classes.ts (13); src/core/rust-engine/store-members/shared-skill-members.ts (22); test/engine-parity/collate-persistence-a.test.ts (1); test/engine-parity/coverage.ts (13); test/engine-parity/fact-purge-commit.test.ts (1); test/engine-sql-caller-raw-sql-pins.test.ts (1); test/engine-surface-coverage.test.ts (13); test/helpers/postgres-engine-sql-cases.ts (13); test/shared-skills-catalog.test.ts (1)
 
 ### 9.1: Engine swap and shadow writes on the Rust engine
 
@@ -3687,7 +3687,7 @@ Hub units: src/core/rust-engine.ts (3); test/engine-parity/chunks.test.ts (6); t
 
 ### 9.4: Remaining Rust engine callers, the Rust census and research docs
 
-Depends on: 9.2, 9.3. Files 286, hub units 121, A1 2317, test lines 11745.
+Depends on: 9.2, 9.3. Files 286, hub units 127, A1 2317, test lines 11857.
 
 ```
 .gstack/pregate.json	0	0
@@ -3978,7 +3978,7 @@ third-party/postgresql/NOTICE.md	0	0
 third-party/snowball/NOTICE.md	0	0
 ```
 
-Hub units: test/engine-parity/collate-command-listings.test.ts (20); test/engine-parity/collate-core-page-lists.test.ts (41); test/engine-parity/collate-slug-sources.test.ts (9); test/engine-parity/collate-store-listings.test.ts (51)
+Hub units: test/engine-parity/collate-command-listings.test.ts (20); test/engine-parity/collate-core-page-lists.test.ts (41); test/engine-parity/collate-slug-sources.test.ts (9); test/engine-parity/collate-store-listings.test.ts (51); test/engine-parity/hot-memory-meta.test.ts (2); test/engine-parity/refusal-swallow-sites.test.ts (4)
 
 ### C1-proof: Fresh `gbrain init --rust` proof test and its CI step (test and CI only)
 
@@ -3990,7 +3990,7 @@ test/rust-fresh-init-e2e.serial.test.ts	0	554
 
 ## 7. Hub files, split test files and trunk-only files
 
-355 files are cut by unit, not by file. The cut tool writes, for each PR, the master text plus the units of that PR and every PR before it. Columns: file, PRs that add units (units per PR).
+358 files are cut by unit, not by file. The cut tool writes, for each PR, the master text plus the units of that PR and every PR before it. Columns: file, PRs that add units (units per PR).
 
 ```
 src/core/cli-flag-registry.generated.ts	5.1i (13)
@@ -4279,10 +4279,12 @@ test/engine-parity/coverage.ts	5.1a (23), 5.1b (45), 5.1c (27), 5.1d (35), 5.1e 
 test/engine-parity/cycle-locks.test.ts	5.1i (1), 6.3 (1)
 test/engine-parity/duplicate-import.test.ts	6.7 (4)
 test/engine-parity/extraction.test.ts	5.1i (1), 8.1 (1)
+test/engine-parity/fact-purge-commit.test.ts	7.3 (11), 8.7 (1)
 test/engine-parity/family-tail-sites.test.ts	5.1i (17), 5.10 (8), 8.2 (1), 8.5 (12)
 test/engine-parity/field-usage.test.ts	5.1i (2)
 test/engine-parity/harness.ts	5.1i (53), 5.8 (1), 6.7 (1), 8.1 (2)
 test/engine-parity/hidden-exact-identity.test.ts	5.1i (5)
+test/engine-parity/hot-memory-meta.test.ts	8.2 (11), 9.4 (2)
 test/engine-parity/import-command.test.ts	8.4 (2)
 test/engine-parity/import-path.test.ts	9.3 (1)
 test/engine-parity/import-writes.test.ts	5.1i (6)
@@ -4292,6 +4294,7 @@ test/engine-parity/owner-only-row-delete-marks.test.ts	5.1i (16)
 test/engine-parity/pages.test.ts	5.3 (47), 5.7 (3)
 test/engine-parity/private-page-reads.test.ts	8.6 (58)
 test/engine-parity/reads-privacy.test.ts	8.4 (3)
+test/engine-parity/refusal-swallow-sites.test.ts	8.2 (14), 9.4 (4)
 test/engine-parity/rust-arm.ts	5.1i (15), 6.7 (1)
 test/engine-parity/rust-tally.ts	5.1i (24)
 test/engine-parity/search-privacy.test.ts	8.2 (17)
@@ -4466,7 +4469,7 @@ Result: agree 164, differ 31, split 37, absent 0. Agree = the file lands in (or,
 
 ## 11. Runtime proof of every cut
 
-Run: `cutter/proofrun.sh` (three lanes; round directory p9). Per id in chain order: `bun docs/handoff/parts-cutter/cut.ts <id> --out <dir>`, then in that dir:
+Run: `cutter/proofrun.sh` (three lanes; round directory p11). Per id in chain order: `bun docs/handoff/parts-cutter/cut.ts <id> --out <dir>`, then in that dir:
 - tsc: `node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit` (count of `error TS`).
 - check: `cargo check -p gbrain-store -p gbrain-napi --all-targets` in rust/ (exit code; `cached` = the same rust/ tree already passed).
 - build: `cargo build --release -p gbrain-napi` (the addon the next columns load; `cached` as above).
@@ -4507,24 +4510,24 @@ Run: `cutter/proofrun.sh` (three lanes; round directory p9). Per id in chain ord
 | 6.8 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(76pass/0fail) | - | yes |
 | 7.1 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(146pass/0fail) | - | yes |
 | 7.2 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(81pass/0fail) | - | yes |
-| 7.3 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 1(105pass/1fail) | - | no |
+| 7.3 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(105pass/0fail) | - | yes |
 | 7.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(191pass/0fail) | - | yes |
 | 7.5 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(79pass/0fail) | - | yes |
 | 7.6 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(3pass/0fail) | - | yes |
 | 8.1 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(166pass/0fail) | - | yes |
-| 8.2 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 1(252pass/3fail) | - | no |
+| 8.2 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(249pass/0fail) | - | yes |
 | 8.3 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(225pass/0fail) | - | yes |
 | 8.4 | not run | | | | | | | no |
 | 8.5 | not run | | | | | | | no |
 | 8.6 | not run | | | | | | | no |
-| 8.7 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(442pass/0fail) | - | yes |
+| 8.7 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(444pass/0fail) | - | yes |
 | 9.1 | not run | | | | | | | no |
 | 9.2 | not run | | | | | | | no |
 | 9.3 | not run | | | | | | | no |
-| 9.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(333pass/0fail) | - | yes |
+| 9.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(345pass/0fail) | - | yes |
 | C1-proof | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | none | 0(6pass/0fail) | yes |
 
-Green: 27 of 47.
+Green: 29 of 47.
 
 
 ## 12. The cut tool

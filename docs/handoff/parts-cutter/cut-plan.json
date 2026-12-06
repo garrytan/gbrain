@@ -2280,7 +2280,6 @@
 "test/engine-parity/fact-page-delete.test.ts": "7.1",
 "test/engine-parity/fact-pool-widening.test.ts": "7.1",
 "test/engine-parity/fact-provenance.test.ts": "7.2",
-"test/engine-parity/fact-purge-commit.test.ts": "7.3",
 "test/engine-parity/fact-purge-inventory-probes.test.ts": "8.7",
 "test/engine-parity/fact-purge-ledger.test.ts": "7.3",
 "test/engine-parity/fact-purge-members.test.ts": "9.3",
@@ -2346,7 +2345,6 @@
 "test/engine-parity/hidden-refusals-2.test.ts": "8.2",
 "test/engine-parity/hidden-refusals.test.ts": "9.2",
 "test/engine-parity/holding-page-purges.test.ts": "7.3",
-"test/engine-parity/hot-memory-meta.test.ts": "8.2",
 "test/engine-parity/hot-memory-watermark.test.ts": "8.2",
 "test/engine-parity/identity-auto-sweeps.test.ts": "6.7",
 "test/engine-parity/identity-finder.test.ts": "6.7",
@@ -2488,7 +2486,6 @@
 "test/engine-parity/refusal-swallow-extract.test.ts": "9.3",
 "test/engine-parity/refusal-swallow-health.test.ts": "9.4",
 "test/engine-parity/refusal-swallow-paths.test.ts": "9.4",
-"test/engine-parity/refusal-swallow-sites.test.ts": "8.2",
 "test/engine-parity/refusal-swallow-sources.test.ts": "9.3",
 "test/engine-parity/refusal-swallows-lane4.test.ts": "9.3",
 "test/engine-parity/relational-reads.test.ts": "8.2",
@@ -24929,6 +24926,20 @@
 "call:describe:engine parity: extraction / call:parityTest:listQuarantinedSlugs names the live pages of one source that carry a quarantine key, whatever its value": "5.1i",
 "call:describe:engine parity: extraction / call:parityTest:readExtractionLagCounts counts live, actionable-stale, attendance-blocked and held pages in each statement shape": "8.1"
 },
+"test/engine-parity/fact-purge-commit.test.ts": {
+"call:describe:engine parity: a whole fact purge / #shell": "7.3",
+"call:describe:engine parity: a whole fact purge / call:parityTest:purge_fact --status --continue writes through the derivation sweep and answers the same on every engine": "8.7",
+"call:describe:engine parity: a whole fact purge / call:parityTest:purge_fact commits on every engine: the fact is gone, its tombstone refuses the claim, the request is committed": "7.3",
+"function:brainState": "7.3",
+"function:noting": "7.3",
+"var:CLAIM": "7.3",
+"var:REQUEST": "7.3",
+"var:SRC": "7.3",
+"var:VISIBILITY": "7.3",
+"var:contextFor": "7.3",
+"var:parityTest": "7.3",
+"var:purge": "7.3"
+},
 "test/engine-parity/family-tail-sites.test.ts": {
 "call:describe:engine parity: admin read statements / #shell": "5.10",
 "call:describe:engine parity: admin read statements / call:parityTest:listVisiblePageSlugs keeps the live pages a caller may see within the scope, under each page-policy part": "5.10",
@@ -25038,6 +25049,21 @@
 "var:RUST_CALLER_POLICY / served / a labelled-only member": "5.1i",
 "var:RUST_CALLER_POLICY / served / an audience of two members": "5.1i",
 "var:RUST_CALLER_POLICY / served / an owner read": "5.1i"
+},
+"test/engine-parity/hot-memory-meta.test.ts": {
+"call:describe:hot memory on: the _meta payload of an MCP reply / #shell": "8.2",
+"call:describe:hot memory on: the _meta payload of an MCP reply / call:parityTest:allow: a flagged fact rides labelled unconfirmed, and the untrusted reader gets each lower-tier fact quoted": "9.4",
+"call:describe:hot memory on: the _meta payload of an MCP reply / call:parityTest:suppress: an ontology_propose reply carries the withheld count of the flagged agent facts and no fact": "9.4",
+"call:describe:the belief-ledger reads / #shell": "8.2",
+"call:describe:the belief-ledger reads / call:parityTest:belief stream slugs: a fact's fence page else its entity, a take's page, a page's own slug": "8.2",
+"function:declared": "8.2",
+"function:fact": "8.2",
+"function:payload": "8.2",
+"function:propose": "8.2",
+"function:writerToken": "8.2",
+"var:flag": "8.2",
+"var:parityTest": "8.2",
+"var:put": "8.2"
 },
 "test/engine-parity/import-command.test.ts": {
 "var:KNOWN_STOPS / readLedgerSource": "8.4",
@@ -25232,6 +25258,26 @@
 "call:describe:the Rust arm serves each member and returns exactly the pages PGLite leaves visible / call:test:every member answers under excludePrivate with the served view and the closed view": "8.4",
 "call:describe:the Rust arm serves each member and returns exactly the pages PGLite leaves visible / call:test:the members the store does not serve under excludePrivate refuse it": "8.4",
 "call:describe:who-can-read and the open-page count on a brain that has, or once had, an owner-only source / call:parityTest:who-can-read names the members get_page serves, and the open count counts every open page, with an iMessage source and after its removal": "8.4"
+},
+"test/engine-parity/refusal-swallow-sites.test.ts": {
+"call:afterAll:( ) => { resetGateway ( ) ; }": "8.2",
+"call:configureGateway:{ embedding_model : 'openai:text-embedding-3-large' , embedding_dimensions : 1536 , env : { ... process . env , OPENAI_A": "8.2",
+"call:describe:refusal-swallow swap blockers (lane 14) / #shell": "8.2",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:content-quality.ts:70 and :119: content_sanity names the segmented page oversized_pages and scraper_junk_pages skipped": "8.2",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:embed-consent.ts:107: the embed backfill estimate sums unembedded chunk characters and chunkless page characters": "8.2",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:memory-writeback.ts:415: memory_writeback counts a fact past its valid_until, not an expired or open one": "8.2",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:migrate-embeddings.ts --status --json after a completed migration prints the same answer on every arm": "9.4",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:migrate-embeddings.ts --status --json counts a page stamped with the target but embedded by another model, the same on every arm": "9.4",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:migrate-embeddings.ts --status --json with a live retargeted marker prints the same answer and resume command on every arm": "9.4",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:migrate-embeddings.ts --status --json with no migration prints the same answer on every arm": "9.4",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:projection-readiness.ts:85: the segmented count with projectionPending counts only pages whose projection is behind": "8.2",
+"call:describe:refusal-swallow swap blockers (lane 14) / call:parityTest:report-remote.ts:201: chronicle_projection_health warns on a projection whose event page is soft-deleted, within the caller's sources": "8.2",
+"call:describe:refusal-swallow swap blockers (lane 14) / var:status": "8.2",
+"function:segmentedPage": "8.2",
+"var:ctx": "8.2",
+"var:named": "8.2",
+"var:page": "8.2",
+"var:parityTest": "8.2"
 },
 "test/engine-parity/rust-arm.ts": {
 "function:createRustMember": "5.1i",
