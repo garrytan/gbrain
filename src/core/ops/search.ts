@@ -37,7 +37,7 @@ import { fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, qu
 import { scoresFollowRank } from '../search/score-contract.ts';
 import { hasRedactionMarker, redactQueryForDiagnostics, redactRetrievalOutput } from '../search/output-redaction.ts';
 import { leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
-import { INCLUDE_META_PARAM } from '../lean-meta.ts';
+import { INCLUDE_META_PARAM, includeFullMeta, leanRetrievalMeta } from '../lean-meta.ts';
 import { buildScoreDetails } from '../search/explain-formatter.ts';
 import { computeTermEvidence } from '../search/term-evidence.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
@@ -144,8 +144,9 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   };
   const queryText = typeof p.query === 'string' ? p.query : '';
   const attachTerms = (visible: ReadonlyArray<SearchResult>, finalRows: SearchResult[], outMeta: Record<string, unknown>): SearchResult[] => {
-    // Fail closed when any returned field carries a redaction marker: lexical coverage over redacted text is unknowable and no redacted row secret may echo into diagnostics.
-    if (!queryText || hasRedactionMarker(finalRows)) return finalRows;
+    // Fail closed when any caller-visible row or projected metadata field carries a redaction marker.
+    const visibleMeta = includeFullMeta(ctx, p) ? outMeta : leanRetrievalMeta(outMeta);
+    if (!queryText || hasRedactionMarker(finalRows) || hasRedactionMarker(visibleMeta)) return finalRows;
     const te = computeTermEvidence(redactQueryForDiagnostics(queryText), visible, { explain: p.explain === true });
     if (te.meta) outMeta.term_evidence = te.meta;
     if (p.explain === true && te.perRowMissing) return finalRows.map((row, idx) => ({ ...row, missing_terms: te.perRowMissing![idx] ?? [] }));

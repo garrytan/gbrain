@@ -17,7 +17,7 @@ const DEGRADED_STAGE_CODES = new Set<string>(DEGRADED_STAGES);
 const DEGRADED_REASON_CODES = new Set<string>(DEGRADED_REASONS);
 const GUEST_STAMP = Symbol('gbrain.guest_stamp');
 const REDACTED_MARKER_TEST_RE = /<REDACTED:[^>]+>/;
-const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const LATIN_GRAPHEME_RE = /^[\p{Script=Latin}\p{N}\p{M}]+$/u;
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /**
@@ -100,6 +100,16 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
   return output;
 }
 
+/** Keep `<REDACTED:...>` markers atomic when slicing text for snippet or token-budget caps. */
+export function atomicRedactionSplit(text: string, cut: number, opts: { keepLeading?: boolean } = {}): number {
+  if (cut <= 0 || cut >= text.length) return cut;
+  const open = text.lastIndexOf('<REDACTED:', cut - 1);
+  if (open < 0) return cut;
+  const close = text.indexOf('>', open + 10);
+  if (close <= open + 10 || close < cut) return cut;
+  return open === 0 && opts.keepLeading ? close + 1 : open;
+}
+
 /** True when any string leaf in a finalized caller-visible response carries a `<REDACTED:...>` marker. */
 export function hasRedactionMarker(value: unknown, depth = 0): boolean {
   if (typeof value === 'string') return REDACTED_MARKER_TEST_RE.test(value);
@@ -114,9 +124,9 @@ export function hasRedactionMarker(value: unknown, depth = 0): boolean {
 
 function foldGraphemeForSecret(grapheme: string): string {
   const nfc = grapheme.normalize('NFC');
-  return CJK_CHAR_RE.test(nfc)
-    ? nfc.normalize('NFKC').toLowerCase()
-    : nfc.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  return LATIN_GRAPHEME_RE.test(nfc)
+    ? nfc.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    : nfc.normalize('NFKC').toLowerCase();
 }
 
 function foldSequenceForSecret(text: string): { folded: string; starts: number[]; ends: number[] } {
@@ -183,7 +193,7 @@ export function redactQueryForDiagnostics(query: string): string {
   if (query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return OUTPUT_REDACTION_LIMIT;
   const nfc = query.normalize('NFC');
   if (nfc.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return OUTPUT_REDACTION_LIMIT;
-  const plan = planRedaction(nfc, { highEntropy: true });
+  const plan = planRedaction(nfc, { highEntropy: true, labeledCredentials: true });
   return scrubQueryNormalizedEchoes(applyRedaction(plan), plan.echoValues);
 }
 

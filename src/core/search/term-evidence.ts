@@ -123,9 +123,11 @@ const KO_STOPWORDS: ReadonlySet<string> = new Set([
 const CJK_ANY_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const HANGUL_RE = /\p{Script=Hangul}/u;
 const KANA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const PURE_HIRAGANA_RE = /^[\p{Script=Hiragana}]+$/u;
-const SCRIPT_SEGMENTS_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])[\p{L}\p{N}\p{Mn}])+/gu;
-const JA_SUBRUN_RE = /\p{Script=Han}+|\p{Script=Katakana}+|\p{Script=Hiragana}+/gu;
+const PURE_HIRAGANA_RE = /^[\p{Script=Hiragana}\u309D\u309E\u30FC]+$/u;
+const LATIN_ONLY_RE = /^[\p{Script=Latin}\p{N}\p{M}]+$/u;
+const HAS_LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
+const SCRIPT_SEGMENTS_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}][\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC\u3005\u309D\u309E\u30FD\u30FE]*|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC\u3005\u309D\u309E\u30FD\u30FE])[\p{L}\p{N}\p{M}])+/gu;
+const JA_SUBRUN_RE = /[\p{Script=Han}\u3005]+|[\p{Script=Katakana}\u30FC\u30FD\u30FE]+|[\p{Script=Hiragana}\u309D\u309E\u30FC]+/gu;
 const EMBEDDED_PHONE_RE = /(?<![\p{L}\p{N}])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]\d{4}|\d{3}[\s.-]\d{3}[\s.-]\d{4})(?![\p{L}\p{N}])/gu;
 const NEGATED_OR_QUOTED_RE = /(?:^|(?<=\s))(-+)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s"'()-][^\s"'()]*)|"[^"]*"|(?:^|(?<=\s))'[^']*'/gu;
 const OUTER_PUNCT_START_RE = /^["'`([{<「」『』（）【】《》“”‘’,;:!?。，、？！；：…]+/u;
@@ -160,9 +162,12 @@ function utf8ByteLength(text: string): number {
   return UTF8_ENCODER.encode(text).length;
 }
 
-/** Fold Latin diacritics (NFKD + strip combining marks) without touching CJK code points. */
+/** Fold Latin diacritics (NFKD + strip combining marks) while preserving non-Latin script vowel/combining marks. */
 function foldNonCjkWord(word: string): string {
-  return word.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  const nfc = word.normalize('NFC');
+  if (!HAS_LETTER_OR_DIGIT_RE.test(nfc)) return '';
+  if (LATIN_ONLY_RE.test(nfc)) return nfc.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  return nfc.normalize('NFKC').toLowerCase();
 }
 
 /** Add conservative English -ing/-ed stem candidates without conflating CVC/silent-e roots (e.g. rating -> rate, not rat). */
@@ -356,16 +361,30 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
     return true;
   };
 
+  // Protect whole non-phone identifiers (e.g. URLs/codes/emails containing digit groups) from being split by the phone pre-pass.
+  const protectedSpans: Array<[number, number]> = [];
+  for (const tm of trimmed.matchAll(/\S+/g)) {
+    const tok = tm[0].replace(OUTER_PUNCT_START_RE, '').replace(OUTER_PUNCT_END_RE, '');
+    if (!tok) continue;
+    const tokId = parseIdentifier(tok);
+    if (tokId && tokId.kind !== 'phone') {
+      const s = tm.index ?? 0;
+      protectedSpans.push([s, s + tm[0].length]);
+    }
+  }
+
   let cursor = 0;
   let full = false;
   for (const m of trimmed.matchAll(EMBEDDED_PHONE_RE)) {
     const start = m.index ?? 0;
+    const end = start + m[0].length;
     if (start < cursor) continue;
+    if (protectedSpans.some(([pStart, pEnd]) => start < pEnd && end > pStart)) continue;
     const id = parseIdentifier(m[0]);
     if (!id || id.kind !== 'phone') continue;
     if (start > cursor && !pushWordsFromText(trimmed.slice(cursor, start))) { full = true; break; }
     if (!pushIdentifier(id)) { full = true; break; }
-    cursor = start + m[0].length;
+    cursor = end;
   }
   if (!full && cursor < trimmed.length) pushWordsFromText(trimmed.slice(cursor));
   return disambiguateDisplayLabels(out, rawTerms);

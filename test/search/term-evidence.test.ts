@@ -214,6 +214,29 @@ describe('computeTermEvidence (pure)', () => {
     expect(computeTermEvidence('がっこう', [makeRow({ title: 'メモ', chunk_text: 'かっこうの予定' })]).meta).toEqual({
       missing_from_results: ['がっこう'],
     });
+
+    // Japanese Katakana prolonged sound mark ー (U+30FC) stays attached to its word: サーバー must NOT falsely match サービスのバージョン.
+    expect(computeTermEvidence('サーバー', [makeRow({ title: 'メモ', chunk_text: 'サービスのバージョンを確認' })]).meta).toEqual({
+      missing_from_results: ['サーバー'],
+    });
+    expect(computeTermEvidence('サーバー', [makeRow({ title: 'メモ', chunk_text: '新しいサーバーを起動' })]).meta).toBeUndefined();
+
+    // Hindi Devanagari spacing vowel marks (\p{Mc}) stay intact: दिन (day) must NOT falsely match दान (donation).
+    expect(computeTermEvidence('दिन', [makeRow({ title: 'नोट', chunk_text: 'यह दान का विवरण है' })]).meta).toEqual({
+      missing_from_results: ['दिन'],
+    });
+    expect(computeTermEvidence('दिन', [makeRow({ title: 'नोट', chunk_text: 'आज का दिन अच्छा है' })]).meta).toBeUndefined();
+
+    // URL and code identifiers containing phone-like digit runs must NOT be split by the phone pre-pass.
+    expect(computeTermEvidence('status https://example.com/555-555-0142', [
+      makeRow({ title: 'Status', chunk_text: 'Status for example.com and phone 555-555-0142 separately.' }),
+    ]).meta).toEqual({ missing_from_results: ['https://example.com/555-555-0142'] });
+    expect(computeTermEvidence('status https://example.com/555-555-0142', [
+      makeRow({ title: 'Status', chunk_text: 'Status at https://example.com/555-555-0142.' }),
+    ]).meta).toBeUndefined();
+    expect(computeTermEvidence('INV-555-555-0142', [
+      makeRow({ title: 'Invoice', chunk_text: 'Phone 555-555-0142 only.' }),
+    ]).meta).toEqual({ missing_from_results: ['INV-555-555-0142'] });
   });
 
   test('strips negated quoted phrases and numbers, bounds diagnostic term bytes, and skips evidence_omitted rows', () => {
@@ -590,8 +613,23 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
       expect(JSON.stringify(isoRes._meta).toLowerCase()).not.toContain(refToken.toLowerCase());
     }
 
-    // 2. Query-local secret scrubbing catches Unicode equivalents (İstanbul, Kelvin K, decomposed Hangul jamo) without row leakage.
-    const { hasRedactionMarker, redactQueryForDiagnostics, redactRetrievalOutput } = await import('../../src/core/search/output-redaction.ts');
+    // 2. Query-local secret scrubbing catches labeled short/digitless passwords AND Unicode equivalents without row leakage.
+    const { atomicRedactionSplit, hasRedactionMarker, redactQueryForDiagnostics, redactRetrievalOutput } = await import('../../src/core/search/output-redaction.ts');
+    const shortPwMiss = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: 'zzzmissing password: shortpw passphrase: "amber velvet maple"' }, mcpOpts(false)));
+    expect(JSON.stringify(shortPwMiss).toLowerCase()).not.toContain('shortpw');
+    expect(JSON.stringify(shortPwMiss).toLowerCase()).not.toContain('amber');
+    expect(JSON.stringify(shortPwMiss).toLowerCase()).not.toContain('velvet');
+    expect(JSON.stringify(shortPwMiss).toLowerCase()).not.toContain('maple');
+    expect((shortPwMiss._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+      missing_from_results: ['zzzmissing', 'password', 'passphrase'],
+    });
+
+    // Atomic redaction span splitting never emits half-markers across snippet or budget caps.
+    expect(atomicRedactionSplit('Heron <REDACTED:bearer> tail', 12, { keepLeading: true })).toBe(6);
+    expect(atomicRedactionSplit('<REDACTED:openai> safe suffix', 12, { keepLeading: true })).toBe(17);
+    expect(atomicRedactionSplit('<REDACTED:openai> safe suffix', 12)).toBe(0);
+    expect(atomicRedactionSplit('Heron <REDACTED:bearer> tail', 23)).toBe(23);
     const qSecret = 'querylocalbearersecret9876543210';
     const qKelvin = qSecret.replace('k', 'K');
     const qRedacted = redactQueryForDiagnostics(`İstanbul Bearer ${qSecret} repeat ${qSecret.toUpperCase()} ${qKelvin}`);
@@ -638,21 +676,45 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     });
     await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/heron-withheld'`);
 
-    // 5. Snippet truncation cutting BEFORE any redaction marker never exposes a hidden-suffix oracle.
+    // 5. Snippet truncation cutting before OR mid-marker backs off atomically so zero partial marker leaks and zero hidden-suffix oracle exists.
     const hiddenTailSecret = 'hiddentailsuffixbearertoken1234567890';
     await asOwner(engine, async tx => {
       await importFromContent(tx, 'notes/heron-hidden-tail', [
         '# Heron Hidden Tail',
-        `Heron prefix ${'pad '.repeat(25)} Authorization: Bearer ${hiddenTailSecret} tail.`,
+        `Heron Authorization: Bearer ${hiddenTailSecret} tail.`,
       ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
     });
-    const hiddenTailRes = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: `heron ${hiddenTailSecret} quantumflux`, snippet_chars: 60 }, mcpOpts(false)));
-    expect(JSON.stringify(hiddenTailRes.content)).not.toContain('<REDACTED:');
-    expect((hiddenTailRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-      missing_from_results: [hiddenTailSecret, 'quantumflux'],
-    });
+    // '# Heron Hidden Tail\nHeron Authorization: Bearer <REDACTED:bearer> tail.' -> index 48 is `<REDACTED:bearer>`; cap at 55 lands mid-marker!
+    for (const extra of [{ snippet_chars: 55 }, { return_unit: 'page' as const, snippet_chars: 55 }]) {
+      const midCutRes = await withEnv(KEYLESS_ENV, () =>
+        dispatchToolCall(engine, 'search', { query: `heron ${hiddenTailSecret} quantumflux`, ...extra }, mcpOpts(false)));
+      expect(JSON.stringify(midCutRes.content)).not.toContain('<REDACTED:');
+      expect(JSON.stringify(midCutRes.content)).not.toContain('<RED');
+      expect((midCutRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+        missing_from_results: [hiddenTailSecret, 'quantumflux'],
+      });
+    }
     await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/heron-hidden-tail'`);
+
+    // 5b. Caller-visible _meta.retrieval.saved_facts carrying a redaction marker fails closed even when no returned row has a marker.
+    const factBearer = 'savedfactlowercasetoken1234567890abcd';
+    try {
+      await engine.insertFact({
+        fact: `Heron pricing token Authorization: Bearer ${factBearer}`,
+        kind: 'fact',
+        entity_slug: 'notes/heron-pricing',
+        source: 'test',
+        visibility: 'world',
+      }, { source_id: 'default' });
+      const factRes = await withEnv(KEYLESS_ENV, () =>
+        dispatchToolCall(engine, 'search', { query: `heron pricing ${factBearer} quantumflux` }, mcpOpts(false)));
+      expect(factRes.content[0]!.text).not.toContain('<REDACTED:');
+      expect(JSON.stringify(factRes._meta?.retrieval)).toContain('<REDACTED:bearer>');
+      expect(JSON.stringify(factRes).toLowerCase()).not.toContain(factBearer);
+      expect((factRes._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence).toBeUndefined();
+    } finally {
+      await engine.executeRaw(`DELETE FROM facts WHERE entity_slug = 'notes/heron-pricing'`);
+    }
 
     // 6. Visible redacted rows (API keys, lowercase bearer, padded share keys, neutralized transcripts, two secrets on one line):
     //    fail closed by omitting term_evidence so zero redacted secret or alias ever echoes to _meta or CLI stderr.
