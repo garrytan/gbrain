@@ -2842,7 +2842,7 @@ function buildSynthesisPrompt(
     ? `- Today's date: ${dateHint}`
     : t.inferredDate
       ? `- ${observationDateLine({ date: t.inferredDate, source: 'caller' })}\n- ${observationDateRule().split('\n').join('\n  ')}`
-      : `- Observation date: unknown (today is ${cycleDate}; never resolve relative dates against it — keep them as written)`;
+      : `- Observation date: unknown (this transcript is being processed on ${cycleDate}, which is not the conversation date; never resolve relative dates against it — keep them as written)`;
   const baseSlugSegment = sanitizeForSlug(t.basename) || `session-${dateHint}`;
   const isChunked = chunkTotal > 1;
   const hashSuffix = isChunked

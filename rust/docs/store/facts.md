@@ -328,7 +328,7 @@ Each member is one store call (a scan of the fact rows, no SQL). The TypeScript 
 | --- | --- | --- |
 | `listActiveFactsForEntity` | an entity's unexpired, unlapsed facts, highest confidence then newest id first, at most `limit` | served |
 | `listFreshExtractionOutcomes` | the unexpired `audit:` rows of named pages, the preferred source first within a page | served (exact ties break by id) |
-| `listFenceRowGroups` | per page coordinate with fenced rows (no `cli:` rows): row numbers and whether all are expired | served (no set order) |
+| `listFenceRowGroups` | per page coordinate with `row_num` rows: fence-owned `row_nums`, conversation-miner `cli_rows` (`{ row_num, fact, visibility, expired }`), and whether all fence-owned rows are expired | served (no set order) |
 | `readFactSubject` | a fact's source and page slug (its page, else its entity), or null | served |
 | `listFactProvenance` | `{ id, source }` of each listed fact of the source, by id | served |
 | `factsOrAliasesMayMatch` | whether a fact slug segment of the source starts with a token, or a page alias of the source is listed | served |

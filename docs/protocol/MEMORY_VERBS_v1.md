@@ -1317,10 +1317,12 @@ real tokens.
 
 Conformance is a LIVE test that WRITES: it seeds a marker-suffixed synthetic
 entity page (`people/conformance-<marker>`, when the target exposes
-`put_page`) and writes/expires facts through `remember`/`forget`. Point it at
-write-capable credentials and a brain you're comfortable leaving those
-synthetic artifacts in — they're marker-named for easy cleanup, not
-auto-deleted. The fixture set ships as data
+`put_page`) and writes/expires facts through `remember`/`forget`. At the end
+of the run it forgets its remaining world fact and soft-deletes the synthetic
+page using the revision tracked from its own writes (when cleanup is skipped,
+pending, or fails, it prints a `Cleanup:` note with `gbrain delete`
+guidance). Point it at write-capable credentials and a brain you're
+comfortable running live writes against. The fixture set ships as data
 (`test/fixtures/memory-verbs/cases.json`) and seeds BrainBench's
 protocol-compliance arm. gbrain's CI certifies its own stdio + HTTP
 transports; external certification is best-effort tooling until a second

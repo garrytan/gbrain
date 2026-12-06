@@ -63,7 +63,7 @@ import { recordCommitAsync, recordIntentAsync } from '../git/commit-ledger.ts';
 // Canonical definitions moved to repo-visibility.ts (the visibility ladder
 // needs the same seam and must stay a leaf module); re-exported here so every
 // existing consumer (uninstall.ts, bootstrap.ts, tests) keeps its import path.
-export { defaultRunner, type ExecResult, type ExecRunner } from '../repo-visibility.ts';
+export { defaultRunner, isClaudeBinary, withClaudeHooksDisabled, type ExecResult, type ExecRunner } from '../repo-visibility.ts';
 
 // ---------------------------------------------------------------------------
 // Receipt extension: the created repo URL [CX2-12 idempotency key]
