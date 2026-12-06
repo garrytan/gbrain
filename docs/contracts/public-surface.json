@@ -2956,7 +2956,7 @@
     "bucket_not_found": 1,
     "budget_below_recent_runtime": 1,
     "budget_unsatisfiable": 1,
-    "bulk_purge_aborted": 1,
+    "bulk_purge_aborted": 3,
     "cache_quota_exceeded": 1,
     "calendar_unreadable": 1,
     "cancelled": 1,

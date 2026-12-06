@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
 import { loadConfig } from '../config.ts';
-import type { OperationContext } from '../ops/contract.ts';
+import { OperationError, type OperationContext } from '../ops/contract.ts';
 import { requireConsent, type ConsentRequest } from '../consent.ts';
 import { managedPersistenceEnabled } from './ownership.ts';
 import { requestPrincipalForContext, submitPageMutation } from './page-mutations.ts';
@@ -85,6 +85,8 @@ export interface DeletedPagePurge {
   inactive: number;
   /** #6741 C: tombstones not submitted after PURGE_PARK_LIMIT failures (in `blocked`, code `purge_parked`); doctor purge_parked_pages names them. */
   parked: number;
+  /** True when the >50% bulk-purge safety breaker aborted an automated cycle purge. */
+  bulk_purge_aborted?: boolean;
   /**
    * #6884: tombstones not submitted because the writer's outstanding-request capacity was in use (in `blocked`, code
    * `write_capacity_deferred`); the next run submits them. Never a failure and never a park.
@@ -479,7 +481,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
  * and so does an unmanaged recorded tombstone whose delete failed (GBRA-130 A-49: `failed` without `error`).
  */
 export function purgePhaseStatus(result: DeletedPagePurge): 'ok' | 'warn' | 'fail' {
-  return result.error ? 'fail' : result.inactive || result.parked || result.capacity_deferred || result.failed || result.held || result.write_deferred || result.origin_parked ? 'warn' : 'ok';
+  return result.error ? 'fail' : result.inactive || result.parked || result.capacity_deferred || result.failed || result.held || result.write_deferred || result.origin_parked || result.bulk_purge_aborted ? 'warn' : 'ok';
 }
 
 /** The purge phase summary's note on the pages it did not submit (empty when there are none). */
@@ -489,7 +491,8 @@ export function purgePhaseNote(result: DeletedPagePurge): string {
     result.capacity_deferred ? `${result.capacity_deferred} deferred to the next run (write capacity in use)` : '',
     result.held ? `${result.held} deleted by a managed sync held for review (gbrain pages purge-deleted --dry-run; purge with --yes or restore each)` : '',
     result.write_deferred ? `${result.write_deferred} deferred: an accepted purge is still publishing (gbrain doctor: dream_write_deferred)` : '',
-    result.origin_parked ? `${result.origin_parked} kept: a page derived from each could not be labelled private (gbrain doctor: derived_origin_parked)` : ''].filter(Boolean);
+    result.origin_parked ? `${result.origin_parked} kept: a page derived from each could not be labelled private (gbrain doctor: derived_origin_parked)` : '',
+    result.bulk_purge_aborted ? 'aborted by >50% bulk-purge safety breaker (preview with gbrain pages purge-deleted --dry-run)' : ''].filter(Boolean);
   return parts.length ? ` (${parts.join(', ')})` : '';
 }
 
@@ -530,10 +533,20 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
   assertPurgeAge(olderThanHours);
   const { release = [], allowBulkPurge = false, ...purge } = opts;
+  let boundOnly = purge.only;
   if (!allowBulkPurge) {
-    const preview = await selectPurgeCandidates(engine, olderThanHours, { retryParked: purge.retryParked, automatic: purge.automatic, model: false });
+    const releaseForecast = release.length
+      ? ({ release: release.map((id) => ({ id })), hold: [] } as unknown as CarryForecast)
+      : undefined;
+    const preview = await selectPurgeCandidates(engine, olderThanHours, {
+      retryParked: purge.retryParked,
+      automatic: purge.automatic,
+      ...(releaseForecast ? { forecast: releaseForecast } : {}),
+      model: false,
+    });
     const list = preview.managed ? preview.candidates : (preview.pages ?? []);
-    const deleteCount = purge.only ? list.filter((p) => purge.only!(p)).length : preview.count;
+    const counted = purge.only ? list.filter((p) => purge.only!(p)) : list;
+    const deleteCount = counted.length;
     if (deleteCount > 0) {
       const liveCount = (await engine.getStats()).page_count;
       assertBulkPurgeSafe({
@@ -543,6 +556,12 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
         command: purge.automatic ? 'gbrain maintain --purge' : 'gbrain pages purge-deleted',
         allowBulkPurge,
       });
+      // Bind execution to the exact pages counted by the breaker so concurrent expiries cannot grow past 50%.
+      const allowedSet = new Set(counted.map((p) => `${p.source_id}/${p.slug}`));
+      const prevOnly = purge.only;
+      boundOnly = prevOnly
+        ? (p) => prevOnly(p) && allowedSet.has(`${p.source_id}/${p.slug}`)
+        : (p) => allowedSet.has(`${p.source_id}/${p.slug}`);
     }
   }
   // GST-2766: an owner purge a park held is recorded apart from the park, so the carry clearing the park never drops it.
@@ -555,11 +574,34 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // GST-2689: a consented manual purge releases now the parked origins its preview counted, once their carry landed.
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => release.includes(origin.id)).map(origin => origin.id));
   await faultPoint('purge:after_carry');
-  const result = await purgeExpired(engine, olderThanHours, { ...purge, owed });
+  const result = await purgeExpired(engine, olderThanHours, { ...purge, ...(boundOnly ? { only: boundOnly } : {}), owed });
   const reparked = new Set(result.blocked.filter(b => b.code === DERIVED_ORIGIN_PARKED_CODE).map(b => `${b.source_id}/${b.slug}`));
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => !reparked.has(`${origin.source_id}/${origin.slug}`)).map(origin => origin.id));
   const parked = origins.length + (result.origin_parked ?? 0);
   return parked ? { ...result, blocked: [...origins, ...result.blocked], origin_parked: parked } : result;
+}
+
+/** Cycle purge phase wrapper: turns a >50% bulk-purge abort into a warn result so sibling retention steps still run. */
+export async function purgeDeletedPagesForCycle(engine: BrainEngine, olderThanHours: number): Promise<DeletedPagePurge> {
+  try {
+    return await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true });
+  } catch (e) {
+    if (e instanceof OperationError && e.code === 'bulk_purge_aborted') {
+      return {
+        slugs: [],
+        count: 0,
+        blocked: [{ source_id: '*', slug: '*', code: 'bulk_purge_aborted', reason: e.message }],
+        deferred: 0,
+        failed: 0,
+        inactive: 0,
+        parked: 0,
+        capacity_deferred: 0,
+        held: 0,
+        bulk_purge_aborted: true,
+      };
+    }
+    throw e;
+  }
 }
 
 function originParked(parks: DerivedOriginPark[]): DeletedPagePurge['blocked'] {

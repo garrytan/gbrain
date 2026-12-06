@@ -254,6 +254,30 @@ describe('subqueryMaxRrfFusion — raw unnormalized per-sub-query MAX-RRF (Astra
     expect(top4Slugs.has('notes/q2-best')).toBe(true);
   });
 
+  test('ensureSubqueryCoveragePool dynamically protects sole representatives across multi-promotion evictions', () => {
+    const candidates = [
+      row('notes/q0-a', 1, { score: 1.0 }),
+      row('notes/q0-b', 2, { score: 0.95 }),
+      row('notes/q0-c', 3, { score: 0.9 }),
+      row('notes/q3-sole', 4, { score: 0.85 }),
+      row('notes/q1-sole', 5, { score: 0.6 }),
+      row('notes/q2-sole', 6, { score: 0.55 }),
+    ];
+    const subqueryCandidates = new Map<string, string[]>([
+      ['q0', ['default:notes/q0-a', 'default:notes/q0-b', 'default:notes/q0-c']],
+      ['q1', ['default:notes/q1-sole']],
+      ['q2', ['default:notes/q2-sole']],
+      ['q3', ['default:notes/q3-sole']],
+    ]);
+
+    const pool = ensureSubqueryCoveragePool(candidates, subqueryCandidates, 4);
+    const top4 = new Set(pool.slice(0, 4).map(r => r.slug));
+    expect(top4.has('notes/q0-a')).toBe(true);
+    expect(top4.has('notes/q3-sole')).toBe(true);
+    expect(top4.has('notes/q1-sole')).toBe(true);
+    expect(top4.has('notes/q2-sole')).toBe(true);
+  });
+
   test('hybridSearch end-to-end carries stable subqueryId across lexical + vector arms with salvage', async () => {
     const origSearchKeyword = engine.searchKeyword.bind(engine);
     try {
@@ -300,5 +324,71 @@ describe('subqueryMaxRrfFusion — raw unnormalized per-sub-query MAX-RRF (Astra
     } finally {
       engine.searchKeyword = origSearchKeyword;
     }
+  });
+
+  test('searchVectorFallback fuses surviving subqueryKeywordArms when every vector embed fails', async () => {
+    const vec0 = new Float32Array(1536); vec0[0] = 1;
+    await engine.putPage('notes/alpha-anchor', { type: 'note', title: 'Alpha', compiled_truth: 'unrelated intro text', timeline: '' });
+    await installFixtureChunks(engine, 'notes/alpha-anchor', [{ chunk_index: 0, chunk_text: 'unrelated intro text', chunk_source: 'compiled_truth', embedding: vec0 }]);
+    await engine.putPage('notes/beta-subhit', { type: 'note', title: 'Beta', compiled_truth: 'cobalt turbine telemetry specification', timeline: '' });
+    await installFixtureChunks(engine, 'notes/beta-subhit', [{ chunk_index: 0, chunk_text: 'cobalt turbine telemetry specification', chunk_source: 'compiled_truth', embedding: vec0 }]);
+    await engine.setConfig(SUBQUERY_FUSION_KEY, 'max_rrf');
+
+    let capturedDegraded: string[] = [];
+    const results = await hybridSearch(engine, 'nonexistent fullphrase query', {
+      expansion: true,
+      reranker: { enabled: false, topNIn: 30, topNOut: null, model: 'voyage:rerank-3-lite', timeoutMs: 5000 },
+      expandFn: async () => ['nonexistent fullphrase query', 'cobalt turbine telemetry'],
+      queryEmbedFn: async () => { throw new Error('simulated total embed outage'); },
+      onMeta: (m) => { capturedDegraded = (m.degraded ?? []).map((d) => typeof d === 'string' ? d : d.stage); },
+    });
+
+    expect(results.map(r => r.slug)).toContain('notes/beta-subhit');
+    expect(capturedDegraded).not.toContain('keyword_zero');
+  });
+
+  test('rerankAndPin enforces sub-query coverage strictly inside reranker topNIn even when limit > topNIn', async () => {
+    const vec0 = new Float32Array(1536); vec0[0] = 1;
+    const vec1 = new Float32Array(1536); vec1[1] = 1;
+    const vec2 = new Float32Array(1536); vec2[2] = 1;
+
+    for (let i = 0; i < 4; i++) {
+      await engine.putPage('notes/q0-' + i, { type: 'note', title: 'Q0 ' + i, compiled_truth: 'alpha core topic ' + i, timeline: '' });
+      const v = new Float32Array(1536); v[0] = 0.99 - i * 0.01;
+      await installFixtureChunks(engine, 'notes/q0-' + i, [{ chunk_index: 0, chunk_text: 'alpha core topic ' + i, chunk_source: 'compiled_truth', embedding: v }]);
+    }
+    await engine.putPage('notes/q1-only', { type: 'note', title: 'Q1 Only', compiled_truth: 'zirconium alloy', timeline: '' });
+    await installFixtureChunks(engine, 'notes/q1-only', [{ chunk_index: 0, chunk_text: 'zirconium alloy', chunk_source: 'compiled_truth', embedding: vec1 }]);
+    await engine.putPage('notes/q2-only', { type: 'note', title: 'Q2 Only', compiled_truth: 'beryllium mirror', timeline: '' });
+    await installFixtureChunks(engine, 'notes/q2-only', [{ chunk_index: 0, chunk_text: 'beryllium mirror', chunk_source: 'compiled_truth', embedding: vec2 }]);
+
+    await engine.setConfig(SUBQUERY_FUSION_KEY, 'max_rrf');
+    let rerankerInputDocs: string[] = [];
+    await hybridSearch(engine, 'alpha core topic', {
+      limit: 6,
+      expansion: true,
+      reranker: {
+        enabled: true,
+        topNIn: 3,
+        topNOut: null,
+        model: 'voyage:rerank-3-lite',
+        timeoutMs: 5000,
+        rerankerFn: async (input) => {
+          rerankerInputDocs = input.documents;
+          return input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.1 }));
+        },
+      },
+      expandFn: async () => ['alpha core topic', 'zirconium alloy', 'beryllium mirror'],
+      queryEmbedFn: async (q) => {
+        if (q === 'zirconium alloy') return vec1;
+        if (q === 'beryllium mirror') return vec2;
+        return vec0;
+      },
+    });
+
+    expect(rerankerInputDocs).toHaveLength(3);
+    expect(rerankerInputDocs.some(d => d.includes('alpha core topic'))).toBe(true);
+    expect(rerankerInputDocs.some(d => d.includes('zirconium alloy'))).toBe(true);
+    expect(rerankerInputDocs.some(d => d.includes('beryllium mirror'))).toBe(true);
   });
 });

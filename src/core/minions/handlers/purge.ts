@@ -23,7 +23,8 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
       // GST-4183: a job an agent queued inside the restore window carries the pages its owner approved (guardPurgeJob).
       const { approvedPurgeFilter, purgeDeletedPagesCoordinated } = await import('../../persistence/purge-deleted.ts');
       const targets = Array.isArray(job.data.purge_targets) ? job.data.purge_targets.filter((t): t is string => typeof t === 'string') : job.name === APPROVED_PURGE_JOB ? [] : null;
-      const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, ...(targets ? { only: approvedPurgeFilter(targets) } : {}) });
+      const allowBulkPurge = job.name === APPROVED_PURGE_JOB || job.data.allowBulkPurge === true;
+      const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true, ...(allowBulkPurge ? { allowBulkPurge: true } : {}), ...(targets ? { only: approvedPurgeFilter(targets) } : {}) });
       pagesPurged = result.count; pagesBlocked = result.blocked; pagesError = result.error?.message;
     }
     let sourcesBlocked: Array<{ id: string; reason: string }> = [];

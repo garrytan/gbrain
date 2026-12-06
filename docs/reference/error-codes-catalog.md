@@ -886,7 +886,7 @@ More: [docs/guides/dream-patterns.md#budget-sizing](../../docs/guides/dream-patt
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A bulk purge or prune command would delete more than 50% of the store, so it aborted before deleting anything. | Deleting over half of a store in one bulk purge is usually a misconfigured cutoff or accidental mass wipe; requiring an explicit override flag stops irreversible bulk loss. | Preview the deletion set with --dry-run first; if deleting over 50% of the store is truly intended, re-run with --allow-bulk-purge. | user | `repeat the read that failed` | 1 | no |
+| A bulk purge or prune command would delete more than 50% of the store, so it aborted before deleting anything. | Deleting over half of a store in one bulk purge is usually a misconfigured cutoff or accidental mass wipe; requiring an explicit override flag stops irreversible bulk loss. | Preview the deletion set with --dry-run first; if deleting over 50% of the store is truly intended, re-run with --allow-bulk-purge. | user | `repeat the read that failed` | 3 | no |
 
 <a id="cache_quota_exceeded"></a>
 ### cache_quota_exceeded

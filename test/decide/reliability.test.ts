@@ -72,17 +72,45 @@ describe('decider_reliability pure TS rollup (E1)', () => {
     expect(intent.timeout_rate).toBeCloseTo(2 / 20, 6);
     expect(intent.fallback_rate).toBeCloseTo(5 / 20, 6); // 3 fallback_regex + 2 late skips
 
-    // Single-model rollup across evidence + intent (both unambiguously jev-1.13.0)
+    // Both evidence (40/50 model rows) and intent (18/20 model rows) contain NULL-model receipts,
+    // so neither is misattributed to jev-1.13.0 in by_model; both are flagged in partial_model_slots.
     expect(report.mixed_model_slots).toEqual([]);
+    expect(report.partial_model_slots).toEqual(['evidence', 'intent']);
+    expect(report.by_model).toEqual([]);
+  });
+
+  test('attributes by_model only when every receipt in the slot carries that resolved model', () => {
+    const stats: ReceiptStats[] = [
+      { slot: 'rerank', mode: 'on', outcome: 'kept', error_reason: null, n: 18, avg_value: 0.9, p50_latency: 35, p95_latency: 80, input_tokens: 1800 },
+      { slot: 'rerank', mode: 'on', outcome: 'error', error_reason: 'malformed_response', n: 2, avg_value: null, p50_latency: 90, p95_latency: 110, input_tokens: 200 },
+    ];
+    const usage: SlotUsage[] = [
+      { slot: 'rerank', decisions: 10, rows: 20, input_tokens: 2000, errors: 2, skipped: 0, egress: 0 },
+    ];
+    const resolvedModels = [
+      { slot: 'rerank', provider: 'typesafe:jev-1.13.0', model_resolved: 'jev-1.13.0', n: 20, last_at: '2026-12-06T18:10:00.000Z' },
+    ];
+    const report = aggregateDeciderReliability({ sinceHours: 24, stats, usage, resolvedModels });
+    expect(report.mixed_model_slots).toEqual([]);
+    expect(report.partial_model_slots).toEqual([]);
     expect(report.by_model).toHaveLength(1);
     const m = report.by_model[0]!;
     expect(m.model_resolved).toBe('jev-1.13.0');
-    expect(m.denominators).toEqual({ receipt_rows: 70, decisions: 30, model_rows: 58 });
-    expect(m.ok_rate).toBeCloseTo(55 / 70, 6);
-    expect(m.timeout_rate).toBeCloseTo(6 / 70, 6);
-    expect(m.malformed_rate).toBeCloseTo(2 / 70, 6);
-    expect(m.fallback_rate).toBeCloseTo(9 / 70, 6);
-    expect(m.latency_buckets).toHaveLength(8);
+    expect(m.denominators).toEqual({ receipt_rows: 20, decisions: 10, model_rows: 20 });
+    expect(m.ok_rate).toBeCloseTo(18 / 20, 6);
+    expect(m.malformed_rate).toBeCloseTo(2 / 20, 6);
+  });
+
+  test('counts denied_source, missing_provenance, and egress* reasons across outcomes like decideSlotUsage', () => {
+    const stats: ReceiptStats[] = [
+      { slot: 'evidence', mode: 'on', outcome: 'skipped', error_reason: 'denied_source', n: 3, avg_value: null, p50_latency: null, p95_latency: null, input_tokens: 0 },
+      { slot: 'evidence', mode: 'on', outcome: 'skipped', error_reason: 'missing_provenance', n: 2, avg_value: null, p50_latency: null, p95_latency: null, input_tokens: 0 },
+      { slot: 'evidence', mode: 'on', outcome: 'error', error_reason: 'egress_blocked', n: 1, avg_value: null, p50_latency: null, p95_latency: null, input_tokens: 0 },
+      { slot: 'evidence', mode: 'on', outcome: 'kept', error_reason: null, n: 4, avg_value: 0.9, p50_latency: 30, p95_latency: 40, input_tokens: 400 },
+    ];
+    const report = aggregateDeciderReliability({ sinceHours: 24, stats, usage: [], resolvedModels: [] });
+    expect(report.by_slot[0]!.counts.egress).toBe(6);
+    expect(report.overall.counts.egress).toBe(6);
   });
 
   test('does not fabricate per-model splits when a slot ran mixed models in the window', () => {

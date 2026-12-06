@@ -14,6 +14,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { OperationError } from '../core/ops/contract.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { strictArgsRefusal } from '../cli/strict-args.ts';
 import { PAGES_SUBCOMMANDS, ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
@@ -94,7 +95,15 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   const approved = await guardPurgeSet({ engine, remote: false } as never,
     { older_than_hours: olderThanHours, ...(retryParked ? { retry_parked: true } : {}), ...(approvalId ? { approval_id: approvalId } : {}) }, selection);
 
-  const result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
+  let result: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+  try {
+    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
+  } catch (e) {
+    if (approved.claim && e instanceof OperationError && e.code === 'bulk_purge_aborted') {
+      await (await import('../core/policy/approvals.ts')).releaseClaim(engine, approved.claim.approval_id, approved.claim.claimed_at);
+    }
+    throw e;
+  }
   const unapproved = approved.needs_approval.length ? { needs_approval: approved.needs_approval } : {};
   if (json) {
     console.log(JSON.stringify({ older_than_hours: olderThanHours, count: result.count, slugs: result.slugs, ...unapproved,

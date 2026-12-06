@@ -93,6 +93,8 @@ export interface DeciderReliabilityReport {
   by_model: ModelReliability[];
   /** Slots with >1 resolved model in the window; omitted from `by_model` to avoid fabricated splits. */
   mixed_model_slots: string[];
+  /** Single-model slots that also hold NULL-model receipts (e.g. pre-call skips or unresolved errors); omitted from `by_model` so unattributed rows are never charged to a model. */
+  partial_model_slots: string[];
 }
 
 export interface AggregateReliabilityInput {
@@ -114,12 +116,10 @@ const STRUCTURAL_SKIP_REASONS = new Set<string>([
   'shadow_queue_full',
 ]);
 
-const EGRESS_SKIP_REASONS = new Set<string>([
-  'egress',
-  'egress_private_denied',
-  'egress_class_denied',
-  'egress_denied',
-]);
+/** Mirrors `decideSlotUsage` egress predicate in `engine-sql/decide-store.ts` (independently of outcome). */
+function isEgressReason(reason: string | null): boolean {
+  return reason !== null && (reason.startsWith('egress') || reason === 'denied_source' || reason === 'missing_provenance');
+}
 
 function safeRate(numerator: number, denominator: number): number | null {
   return denominator > 0 ? numerator / denominator : null;
@@ -147,6 +147,7 @@ function summarizeBuckets(
     inputTokens += s.input_tokens;
     const reason = s.error_reason ?? null;
 
+    if (isEgressReason(reason)) egress += n;
     if (s.outcome === 'error') {
       error += n;
       if (reason === 'timeout') timeout += n;
@@ -154,7 +155,6 @@ function summarizeBuckets(
     } else if (s.outcome === 'skipped') {
       skipped += n;
       if (reason === 'timeout' || reason === 'late') timeout += n;
-      if (reason !== null && EGRESS_SKIP_REASONS.has(reason)) egress += n;
       if (reason === null || !STRUCTURAL_SKIP_REASONS.has(reason)) fallback += n;
     } else if (s.outcome === 'fallback_regex') {
       fallback += n;
@@ -226,6 +226,7 @@ export function aggregateDeciderReliability(input: AggregateReliabilityInput): D
   const sortedSlots = [...allSlots].sort();
   const bySlot: SlotReliability[] = [];
   const mixedModelSlots: string[] = [];
+  const partialModelSlots: string[] = [];
 
   interface ModelAcc {
     providers: Set<string>;
@@ -261,17 +262,21 @@ export function aggregateDeciderReliability(input: AggregateReliabilityInput): D
     });
 
     if (!mixed && distinctModels.length === 1) {
-      const modelId = distinctModels[0]!;
-      let acc = byModelAcc.get(modelId);
-      if (!acc) {
-        acc = { providers: new Set(), slots: [], stats: [], decisions: 0, modelRows: 0 };
-        byModelAcc.set(modelId, acc);
+      if (modelRows === summary.denominators.receipt_rows && modelRows > 0) {
+        const modelId = distinctModels[0]!;
+        let acc = byModelAcc.get(modelId);
+        if (!acc) {
+          acc = { providers: new Set(), slots: [], stats: [], decisions: 0, modelRows: 0 };
+          byModelAcc.set(modelId, acc);
+        }
+        for (const m of slotModels) acc.providers.add(m.provider);
+        acc.slots.push(slot);
+        acc.stats.push(...slotStats);
+        acc.decisions += decisions;
+        acc.modelRows += modelRows;
+      } else if (summary.denominators.receipt_rows > 0) {
+        partialModelSlots.push(slot);
       }
-      for (const m of slotModels) acc.providers.add(m.provider);
-      acc.slots.push(slot);
-      acc.stats.push(...slotStats);
-      acc.decisions += decisions;
-      acc.modelRows += modelRows;
     }
   }
 
@@ -292,6 +297,7 @@ export function aggregateDeciderReliability(input: AggregateReliabilityInput): D
     by_slot: bySlot,
     by_model: byModel,
     mixed_model_slots: mixedModelSlots,
+    partial_model_slots: partialModelSlots,
   };
 }
 

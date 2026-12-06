@@ -116,7 +116,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="bridge_ownership_conflict"></a>[`bridge_ownership_conflict`](../reference/error-codes-catalog.md#bridge_ownership_conflict) | caller | 1 | The private local CLI registration is invalid. |
 | <a id="bucket_not_found"></a>[`bucket_not_found`](../reference/error-codes-catalog.md#bucket_not_found) | unavailable | 1 | The configured storage bucket does not exist. |
 | <a id="budget_unsatisfiable"></a>[`budget_unsatisfiable`](../reference/error-codes-catalog.md#budget_unsatisfiable) | unavailable | 1 | Reserved by MEMORY_VERBS v1; never returned. |
-| <a id="bulk_purge_aborted"></a>[`bulk_purge_aborted`](../reference/error-codes-catalog.md#bulk_purge_aborted) | consent | 1 | A bulk purge or prune command would delete more than 50% of the store, so it aborted before deleting anything. |
+| <a id="bulk_purge_aborted"></a>[`bulk_purge_aborted`](../reference/error-codes-catalog.md#bulk_purge_aborted) | consent | 3 | A bulk purge or prune command would delete more than 50% of the store, so it aborted before deleting anything. |
 | <a id="cancelled"></a>[`cancelled`](../reference/error-codes-catalog.md#cancelled) | caller | 1 | The write was cancelled before it committed. |
 | <a id="catalog_unavailable"></a>[`catalog_unavailable`](../reference/error-codes-catalog.md#catalog_unavailable) | retryable | 1 | Shared skill storage is not ready on this brain. |
 | <a id="changed_since_preview"></a>[`changed_since_preview`](../reference/error-codes-catalog.md#changed_since_preview) | caller | 1 | The file changed after its repair was previewed, so nothing was written. |

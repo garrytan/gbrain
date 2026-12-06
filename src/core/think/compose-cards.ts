@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import { chat as gatewayChat } from '../ai/gateway.ts';
 import { resolveTierDefault } from '../model-config.ts';
-import { resolveCitations, type ParsedCitation } from './cite-render.ts';
+import { normalizeStructuredCitations, parseInlineCitations, type ParsedCitation } from './cite-render.ts';
 
 export interface EvidenceCard {
   /** 1-based card identifier used in inline `[K]` citations. */
@@ -218,38 +218,58 @@ export async function composeFromEvidenceCards(
   const warnings: string[] = [];
   const parsed = parseJsonPayload(response.text);
   let answer: string;
-  let citations: ParsedCitation[];
   let gaps: string[];
   let synthesisOk = true;
 
   if (parsed) {
     answer = parsed.answer;
-    const resolved = resolveCitations(parsed.citations, answer);
-    citations = resolved.citations;
-    warnings.push(...resolved.warnings);
     gaps = Array.isArray(parsed.gaps) ? parsed.gaps.filter((g): g is string => typeof g === 'string') : [];
   } else {
     synthesisOk = false;
     answer = response.text;
-    const resolved = resolveCitations(undefined, answer);
-    citations = resolved.citations;
-    warnings.push('CARD_COMPOSE_JSON_PARSE_FAILED', ...resolved.warnings);
+    warnings.push('CARD_COMPOSE_JSON_PARSE_FAILED');
     gaps = [];
   }
 
-  const validCardIds = new Set(cards.map((c) => c.id));
+  const cardById = new Map<number, EvidenceCard>();
+  for (const c of cards) cardById.set(c.id, c);
   const validSlugs = new Set(cards.map((c) => c.slug.toLowerCase()));
+
   const mentionedIds = extractNumericCardIds(answer);
   const cited_card_ids: number[] = [];
   const out_of_pack_card_ids: number[] = [];
   for (const id of mentionedIds) {
-    if (validCardIds.has(id)) {
+    if (cardById.has(id)) {
       cited_card_ids.push(id);
     } else {
       out_of_pack_card_ids.push(id);
       warnings.push(`CARD_CITATION_OUT_OF_PACK:${id}`);
     }
   }
+
+  let citations: ParsedCitation[] = [];
+  if (parsed && parsed.citations !== undefined) {
+    const structured = normalizeStructuredCitations(parsed.citations);
+    citations = structured.citations;
+    warnings.push(...structured.warnings);
+  }
+  if (citations.length === 0) {
+    // Fallback: map valid numeric [K] card references to their card slugs first, then non-numeric inline [slug] refs.
+    const seenSlugs = new Set<string>();
+    let idx = 1;
+    for (const id of cited_card_ids) {
+      const card = cardById.get(id)!;
+      const key = card.slug.toLowerCase();
+      if (seenSlugs.has(key)) continue;
+      seenSlugs.add(key);
+      citations.push({ page_slug: card.slug, row_num: null, citation_index: idx++ });
+    }
+    if (citations.length === 0) {
+      const inlineSlugs = parseInlineCitations(answer).filter((c) => !/^\d+$/.test(c.page_slug));
+      citations = inlineSlugs;
+    }
+  }
+
   for (const c of citations) {
     if (!validSlugs.has(c.page_slug.toLowerCase())) {
       warnings.push(`CITATION_NOT_IN_CARDS:${c.page_slug}`);

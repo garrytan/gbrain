@@ -11,9 +11,18 @@ import {
   assertBulkPurgeSafe,
   evaluateBulkPurgeBreaker,
 } from '../../src/core/persistence/bulk-purge-breaker.ts';
-import { purgeDeletedPagesCoordinated } from '../../src/core/persistence/purge-deleted.ts';
+import { purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle, purgeTargets, selectPurgeCandidates } from '../../src/core/persistence/purge-deleted.ts';
 import { parsePurgeArgs } from '../../src/commands/pages.ts';
 import { runEvalPrune } from '../../src/commands/eval-prune.ts';
+import { runJobsPrune } from '../../src/commands/jobs/prune.ts';
+import { parseMaintainArgs } from '../../src/commands/maintain.ts';
+import { APPROVED_PURGE_JOB, makePurgeHandler } from '../../src/core/minions/handlers/purge.ts';
+import { MinionQueue } from '../../src/core/minions/queue.ts';
+import { createPageVersion } from '../../src/core/page-state/versions.ts';
+import { planHistoryPrune } from '../../src/core/page-state/history-prune.ts';
+import { runPruneHistory } from '../../src/commands/pages-prune-history.ts';
+import { _resetCliExitVerdictForTests, currentExitCode, setStdoutCapture } from '../../src/core/cli-force-exit.ts';
+import { CODES, exitCodeForCode } from '../../src/core/error-catalogue.ts';
 import { OperationError } from '../../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
@@ -86,6 +95,24 @@ describe('internal composeFromEvidenceCards seam (G1)', () => {
     expect(r1.out_of_pack_card_ids).toEqual([9]);
     expect(r1.warnings).toContain('CARD_CITATION_OUT_OF_PACK:9');
     expect(r1.warnings).toContain('CITATION_NOT_IN_CARDS:people/invented-ghost');
+  });
+
+  test('maps numeric [K] card refs to card slugs when structured citations are omitted (no bogus CITATION_NOT_IN_CARDS)', async () => {
+    const client = {
+      create: async () => ({
+        text: JSON.stringify({
+          answer: 'Acme targets Q1 2027 [1] and Alice leads reliability [2].',
+          gaps: [],
+        }),
+        usage: { input_tokens: 80, output_tokens: 30 },
+        model: 'test:mock-model',
+      }),
+    };
+    const r = await composeFromEvidenceCards(cards, 'Who leads Acme reliability?', { client });
+    expect(r.synthesisOk).toBe(true);
+    expect(r.cited_card_ids).toEqual([1, 2]);
+    expect(r.citations.map((c) => c.page_slug)).toEqual(['projects/acme-example', 'people/alice-example']);
+    expect(r.warnings).toEqual([]);
   });
 });
 
@@ -258,5 +285,168 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
         console.log = origLog;
       }
       expect(await engine.listEvalCandidates()).toHaveLength(4);
+  });
+
+  test('bulk_purge_aborted carries exit code 3 in CODES and exitCodeForCode', () => {
+    expect(CODES.bulk_purge_aborted.exit).toBe(3);
+    expect(exitCodeForCode('bulk_purge_aborted')).toBe(3);
+  });
+
+  test('purgeDeletedPagesForCycle warns and continues (count=0, bulk_purge_aborted=true) instead of failing the cycle', async () => {
+    for (let i = 0; i < 4; i++) {
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, NULL)",
+        ['notes/live-' + i],
+      );
+    }
+    for (let i = 0; i < 7; i++) {
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, now() - interval '200 hours')",
+        ['notes/del-' + i],
+      );
+    }
+
+    const res = await purgeDeletedPagesForCycle(engine, 72);
+    expect(res.count).toBe(0);
+    expect(res.bulk_purge_aborted).toBe(true);
+    const remaining = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
+    expect(Number(remaining[0]!.n)).toBe(11);
+  });
+
+  test('minion purge handler enforces breaker for routine purge jobs and allows owner-approved APPROVED_PURGE_JOB', async () => {
+    for (let i = 0; i < 4; i++) {
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, NULL)",
+        ['notes/live-' + i],
+      );
+    }
+    const delSlugs: string[] = [];
+    for (let i = 0; i < 7; i++) {
+      const slug = 'notes/del-' + i;
+      delSlugs.push(slug);
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, now() - interval '200 hours')",
+        [slug],
+      );
+    }
+
+    const handler = makePurgeHandler(engine);
+    let routineErr: unknown;
+    try {
+      await handler({ id: 1, name: 'purge', data: { scope: 'pages', olderThanHours: 72 } } as never);
+    } catch (e) {
+      routineErr = e;
+    }
+    expect(routineErr).toBeInstanceOf(OperationError);
+    expect((routineErr as OperationError).code).toBe('bulk_purge_aborted');
+
+    const selection = await selectPurgeCandidates(engine, 72, { automatic: true });
+    const approved = await handler({
+      id: 2,
+      name: APPROVED_PURGE_JOB,
+      data: { scope: 'pages', olderThanHours: 72, purge_targets: purgeTargets(selection) },
+    } as never) as { pagesPurged: number };
+    expect(approved.pagesPurged).toBe(7);
+  });
+
+  test('runJobsPrune aborts >50% minion_jobs deletion without --allow-bulk-purge and succeeds with it', async () => {
+    await engine.setConfig('version', '349');
+    const queue = new MinionQueue(engine);
+    await queue.ensureSchema();
+    const oldTs = new Date(Date.now() - 60 * 86_400_000).toISOString();
+    const recentTs = new Date().toISOString();
+    for (let i = 0; i < 7; i++) {
+      const job = await queue.add('test', { i });
+      await engine.executeRaw("UPDATE minion_jobs SET status = 'completed', finished_at = $1, updated_at = $1 WHERE id = $2", [oldTs, job.id]);
+    }
+    for (let i = 0; i < 4; i++) {
+      const job = await queue.add('test', { i: i + 10 });
+      await engine.executeRaw("UPDATE minion_jobs SET status = 'completed', finished_at = $1, updated_at = $1 WHERE id = $2", [recentTs, job.id]);
+    }
+
+    let caught: unknown;
+    try {
+      await runJobsPrune({ args: ['--older-than', '30d'], queue } as never);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(OperationError);
+    expect((caught as OperationError).code).toBe('bulk_purge_aborted');
+    const before = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM minion_jobs');
+    expect(Number(before[0]!.n)).toBe(11);
+
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      await runJobsPrune({ args: ['--older-than', '30d', '--allow-bulk-purge'], queue } as never);
+    } finally {
+      console.log = origLog;
+    }
+    const after = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM minion_jobs');
+    expect(Number(after[0]!.n)).toBe(4);
+  });
+
+  test('runPruneHistory uses total page_versions store count (not single-page count) as breaker denominator and exits 3 on trip', async () => {
+    await engine.putPage('notes/p1', { type: 'note', title: 'P1', compiled_truth: 'v0', timeline: '' });
+    await engine.putPage('notes/p2', { type: 'note', title: 'P2', compiled_truth: 'v0', timeline: '' });
+    for (let v = 1; v <= 7; v++) {
+      await createPageVersion(engine, 'notes/p1', 'default');
+      await engine.putPage('notes/p1', { type: 'note', title: 'P1', compiled_truth: 'v' + v, timeline: '' });
+    }
+    for (let v = 1; v <= 4; v++) {
+      await createPageVersion(engine, 'notes/p2', 'default');
+      await engine.putPage('notes/p2', { type: 'note', title: 'P2', compiled_truth: 'v' + v, timeline: '' });
+    }
+
+    const plan = await planHistoryPrune(engine, { slug: 'notes/p1', keep: 1, all: false });
+    expect(plan.store_versions).toBe(11);
+    expect(plan.totals.versions).toBe(6);
+
+    _resetCliExitVerdictForTests();
+    const out: string[] = [];
+    setStdoutCapture((s) => out.push(s));
+    const origErr = console.error;
+    console.error = () => {};
+    try {
+      await runPruneHistory(engine, ['notes/p1', '--keep', '1', '--yes', '--expect', plan.plan_hash, '--json']);
+    } finally {
+      setStdoutCapture(null);
+      console.error = origErr;
+    }
+    expect(currentExitCode()).toBe(3);
+    const remainingBefore = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM page_versions');
+    expect(Number(remainingBefore[0]!.n)).toBe(11);
+
+    _resetCliExitVerdictForTests();
+    setStdoutCapture(() => {});
+    try {
+      await runPruneHistory(engine, ['notes/p1', '--keep', '1', '--yes', '--expect', plan.plan_hash, '--allow-bulk-purge', '--json']);
+    } finally {
+      setStdoutCapture(null);
+    }
+    expect(currentExitCode()).toBe(0);
+    const remainingAfter = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM page_versions');
+    expect(Number(remainingAfter[0]!.n)).toBe(5);
+  });
+
+  test('runEvalPrune fails closed when total candidate scan reaches 100k scan ceiling without --allow-bulk-purge', async () => {
+    const fakeRows = new Array(100_000).fill({ created_at: new Date().toISOString() });
+    const fakeEngine = {
+      listEvalCandidates: async () => fakeRows,
+      pruneEvalCandidates: async () => { throw new Error('must not prune when scan cap hit'); },
+    } as never;
+    let caught: unknown;
+    try {
+      await runEvalPrune(fakeEngine, ['--older-than', '30d']);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(OperationError);
+    expect((caught as OperationError).code).toBe('bulk_purge_aborted');
+  });
+
+  test('parseMaintainArgs parses --allow-bulk-purge cleanly without breaking defaults', () => {
+    expect(parseMaintainArgs([]).allowBulkPurge).toBeUndefined();
+    expect(parseMaintainArgs(['--purge-deleted', '--allow-bulk-purge']).allowBulkPurge).toBe(true);
   });
 });

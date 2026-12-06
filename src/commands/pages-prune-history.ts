@@ -118,11 +118,10 @@ async function prune(engine: BrainEngine, args: string[]): Promise<void> {
       { why: 'An approval covers exactly the versions the user saw.',
         fix: { argv: previewArgv(parsed), consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the current plan and its plan_hash; changes nothing.' } });
   }
-  const totalVersions = plan.pages.reduce((sum, p) => sum + p.versions_total, 0);
   assertBulkPurgeSafe({
     storeName: 'page versions',
     deleteCount: plan.totals.versions,
-    totalCount: totalVersions,
+    totalCount: plan.store_versions,
     command: 'gbrain pages prune-history',
     allowBulkPurge: parsed.allowBulkPurge,
   });

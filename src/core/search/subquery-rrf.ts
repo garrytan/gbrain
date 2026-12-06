@@ -369,6 +369,17 @@ export function subqueryMaxRrfFusion(input: SubqueryFusionInput): SubqueryFusion
     }
   }
 
+  // Narrow each sub-query's coverage set to its #1 hit plus pages whose winning
+  // sub-query is this bucket, so low-similarity tail rows from another sub-query
+  // cannot falsely mark this sub-query as already covered in the head.
+  for (const [sqId, orderedPages] of subqueryCandidates) {
+    if (orderedPages.length <= 1) continue;
+    subqueryCandidates.set(
+      sqId,
+      orderedPages.filter((pk, idx) => idx === 0 || pageWinners.get(pk)?.winningSubqueryId === sqId),
+    );
+  }
+
   // Step 2: Compute RAW unnormalized RRF for global arms (image, relational) and add to merged scores.
   if (globalLists.length > 0) {
     const globalEntries = accumulateRrf(globalLists);
@@ -515,22 +526,49 @@ export function ensureSubqueryCoveragePool(
   const activePromotions = promotions.slice(0, maxPromotions);
   if (activePromotions.length === 0) return [...candidates];
 
-  // Track which page keys in head are the SOLE representative of a covered sub-query so we avoid evicting them first.
-  const soleRepKeys = new Set<string>();
-  for (const [, pageKeys] of subqueryCandidates) {
-    const present = pageKeys.filter((pk) => head.some((r) => pageKeyOf(r) === pk));
-    if (present.length === 1) soleRepKeys.add(present[0]!);
+  // Dynamically track how many rows in the surviving head represent each covered sub-query,
+  // so no eviction removes a sub-query's last representative whenever any redundant slot exists.
+  const sqToPages = new Map<string, Set<string>>();
+  const repCountBySq = new Map<string, number>();
+  for (const [sqId, pageKeys] of subqueryCandidates) {
+    const set = new Set(pageKeys);
+    sqToPages.set(sqId, set);
+    let count = 0;
+    for (const r of head) {
+      if (set.has(pageKeyOf(r))) count++;
+    }
+    if (count > 0) repCountBySq.set(sqId, count);
   }
 
-  // Choose eviction indices from head[protectedCore .. poolSize - 1], lowest score (end of head) first,
-  // avoiding sole representatives where possible.
+  const isSoleRep = (pk: string): boolean => {
+    for (const [sqId, count] of repCountBySq) {
+      if (count <= 1 && sqToPages.get(sqId)!.has(pk)) return true;
+    }
+    return false;
+  };
+  const recordEviction = (pk: string): void => {
+    for (const [sqId, count] of repCountBySq) {
+      if (count > 0 && sqToPages.get(sqId)!.has(pk)) repCountBySq.set(sqId, count - 1);
+    }
+  };
+
   const evictIndices: number[] = [];
-  for (let i = head.length - 1; i >= protectedCore && evictIndices.length < activePromotions.length; i--) {
-    if (!soleRepKeys.has(pageKeyOf(head[i]!))) evictIndices.push(i);
-  }
-  for (let i = head.length - 1; i >= protectedCore && evictIndices.length < activePromotions.length; i--) {
-    if (!evictIndices.includes(i)) evictIndices.push(i);
-  }
+  const evictPicked = new Set<number>();
+  const tryPick = (from: number, to: number, allowSole: boolean): void => {
+    for (let i = from; i >= to && evictIndices.length < activePromotions.length; i--) {
+      if (evictPicked.has(i)) continue;
+      const pk = pageKeyOf(head[i]!);
+      if (!allowSole && isSoleRep(pk)) continue;
+      evictPicked.add(i);
+      evictIndices.push(i);
+      recordEviction(pk);
+    }
+  };
+  // 1. Prefer redundant rows in non-core tail; 2. redundant rows in core (keep rank-0 anchor);
+  // 3. only fall back to sole reps in tail when poolSize has no redundant slots left.
+  tryPick(head.length - 1, protectedCore, false);
+  tryPick(protectedCore - 1, 1, false);
+  tryPick(head.length - 1, protectedCore, true);
 
   const evictSet = new Set(evictIndices);
   const keptHead = head.filter((_, i) => !evictSet.has(i));

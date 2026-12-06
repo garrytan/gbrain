@@ -517,9 +517,9 @@ Summary of all 962 registered error codes in [`docs/contracts/public-surface.jso
 | Exit code | Count | Registered codes |
 | ---: | ---: | --- |
 | 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 897 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +892 more |
+| 1 | 896 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +891 more |
 | 2 | 22 | `invalid_params`, `profile_entity_not_self`, `profile_facet_unknown`, `profile_flag_conflict`, `profile_format_unknown`, +17 more |
-| 3 | 19 | `access_labelled_only_owner`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, `forget_requires_owner`, +14 more |
+| 3 | 20 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, +15 more |
 | 4 | 1 | `push_unconfirmed` |
 | 10 | 1 | `write_pending` |
 | 11 | 4 | `atom_drain_incomplete`, `generation_fenced`, `generation_live_conflict`, `graduation_drain_timeout` |
