@@ -90,7 +90,9 @@ describe('the last session check before a contended transaction gives up', () =>
 
 /**
  * A stub engine whose every transaction attempt loses its commit to a write conflict. `checkScope` is what the session's
- * store answers once the attempts run out; `begins` counts the attempts and `checks` the session checks.
+ * store answers once the attempts run out; `begins` counts the attempts and `checks` the session checks. Its addon checks
+ * a session handle as a current one does: the one-time probe's made-up handle is refused (optimistic-transaction.ts
+ * requireScopedTransactions) and is not counted as an attempt.
  */
 function contendedEngine(checkScope: () => Promise<unknown>, lastCleanupMs = 0): { engine: never; begins: () => number; checks: () => number } {
   let begins = 0;
@@ -98,7 +100,10 @@ function contendedEngine(checkScope: () => Promise<unknown>, lastCleanupMs = 0):
   const root = { checkScope: async () => { checks++; return checkScope(); } };
   class Pool { async shutdown(): Promise<void> {} }
   class Brain {
-    async beginTransaction(): Promise<void> { begins++; }
+    async beginTransaction(_root: unknown, _readOnly: boolean, opts?: { scopeHandle?: string }): Promise<void> {
+      if (opts?.scopeHandle === 'probe') throw Object.assign(new Error('this credential cannot open a multi-user session on this brain'), { code: 'permission_denied' });
+      begins++;
+    }
     async transactionAge(): Promise<number> { return 1; }
     async commitTransaction(): Promise<never> { throw Object.assign(new Error('write conflict on key ab'), { code: 'write_conflict' }); }
     async rollbackTransaction(): Promise<void> { if (lastCleanupMs > 0 && begins > OPTIMISTIC_TRANSACTION_RETRIES) await new Promise((resolve) => setTimeout(resolve, lastCleanupMs)); }
