@@ -60,10 +60,10 @@ const at = async (b: BeliefBrain) => {
   return t;
 };
 
-async function purgeFact(b: BeliefBrain, claim: string): Promise<Record<string, any>> {
+async function purgeFact(b: BeliefBrain, claim: string, extra: Record<string, unknown> = {}): Promise<Record<string, any>> {
   const [row] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL ORDER BY id LIMIT 1', [b.sourceId, claim]);
-  const dry = await purgeOp.handler(b.ctx, { id: Number(row!.id), dry_run: true }) as Record<string, any>;
-  return await purgeOp.handler(b.ctx, { id: Number(row!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() }) as Record<string, any>;
+  const dry = await purgeOp.handler(b.ctx, { id: Number(row!.id), ...extra, dry_run: true }) as Record<string, any>;
+  return await purgeOp.handler(b.ctx, { id: Number(row!.id), ...extra, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() }) as Record<string, any>;
 }
 
 /** The restored copy's row of `claim` (a database that predates the purge), written past the managed-writer guard as a restore does. */
@@ -74,6 +74,13 @@ async function restoreClaim(b: BeliefBrain, claim: string): Promise<void> {
       [b.sourceId, slug, claim]);
   });
 }
+
+/** The claim's fingerprint as the brain computes it now (the pre-v353 fold before `upgrade`, the current one after). */
+const fingerprintNow = async (b: BeliefBrain, claim: string) =>
+  (await b.engine.executeRaw<{ fp: string }>('SELECT gbrain_fact_fingerprint($1) AS fp', [claim]))[0]!.fp;
+/** Whether the database folds whitespace by glibc en_US (U+0085 kept, U+1680 folded), where the two fingerprints differ. */
+const enUsFold = async (b: BeliefBrain) =>
+  (await b.engine.executeRaw<{ ctype: string | null }>('SELECT datctype AS ctype FROM pg_database WHERE datname = current_database()').catch(() => []))[0]?.ctype?.startsWith('en_US') === true;
 
 /** The page first, so the claims below are asserted as fact events, not only in the creation body. */
 const seed = (b: BeliefBrain) => b.put(slug, beliefPage({ facts: ['Acme sells widgets'] }));
@@ -109,13 +116,76 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await seed(b);
       await b.put(slug, beliefPage({ facts: ['Acme sells widgets', { claim: NEL, confidence: '0.6' }] }));
       await b.put(slug, beliefPage({ facts: ['Acme sells widgets', { claim: NEL, confidence: '0.7' }] }));
-      const key = (await factEvents(b, NEL))[0]!.subject_key;
+      const recorded = (await factEvents(b, NEL))[0]!;
+      const key = recorded.subject_key;
+      expect(recorded.claim_fp).toBe(await fingerprintNow(b, NEL));
       await upgrade(b);
+      if (engineCase.name === 'postgres' && await enUsFold(b)) expect(recorded.claim_fp).not.toBe(await fingerprintNow(b, NEL));
       await purgeFact(b, NEL);
       const history = await readBeliefHistory(b.engine, { sourceId: b.sourceId, subjectKey: key, remote: false });
       expect(history.map(e => [e.event_type, e.value, e.purged])).toEqual([['fact.asserted', null, true], ['fact.revised', null, true], ['fact.purged', null, true]]);
       expect(JSON.stringify(await b.events())).not.toContain('Next\u0085line');
     }), 240_000);
+
+    test('a purge after the upgrade redacts the history recorded before it of a claim the old fold folded differently (U+1680)', () => brain(async b => {
+      await legacy(b);
+      await seed(b);
+      await b.put(slug, beliefPage({ facts: ['Acme sells widgets', { claim: OGHAM, confidence: '0.6' }] }));
+      await b.put(slug, beliefPage({ facts: ['Acme sells widgets', { claim: OGHAM, confidence: '0.7' }] }));
+      const recorded = (await factEvents(b, OGHAM))[0]!;
+      const key = recorded.subject_key;
+      expect(recorded.claim_fp).toBe(await fingerprintNow(b, OGHAM));
+      await upgrade(b);
+      if (engineCase.name === 'postgres' && await enUsFold(b)) expect(recorded.claim_fp).not.toBe(await fingerprintNow(b, OGHAM));
+      await purgeFact(b, OGHAM);
+      const history = await readBeliefHistory(b.engine, { sourceId: b.sourceId, subjectKey: key, remote: false });
+      expect(history.map(e => [e.event_type, e.value, e.purged])).toEqual([['fact.asserted', null, true], ['fact.revised', null, true], ['fact.purged', null, true]]);
+      expect(JSON.stringify(await b.events())).not.toContain('Ogham\u1680space');
+    }), 240_000);
+
+    for (const [label, claim] of [['U+0085', NEL], ['U+1680', OGHAM]] as const) {
+      test(`a purge of a claim revised after the upgrade redacts the history recorded before it (${label})`, () => brain(async b => {
+        await legacy(b);
+        await seed(b);
+        await b.put(slug, beliefPage({ facts: ['Acme sells widgets', { claim, confidence: '0.6' }] }));
+        const legacyFp = await fingerprintNow(b, claim);
+        expect((await factEvents(b, claim))[0]!.claim_fp).toBe(legacyFp);
+        await upgrade(b);
+        if (engineCase.name === 'postgres' && await enUsFold(b)) expect(await fingerprintNow(b, claim)).not.toBe(legacyFp);
+        await b.put(slug, beliefPage({ facts: ['Acme sells widgets', { claim, confidence: '0.9' }] }));
+        expect((await factEvents(b, claim)).map(e => e.claim_fp)).toEqual([legacyFp, legacyFp]);
+        await purgeFact(b, claim);
+        expect(JSON.stringify(await b.events())).not.toContain(claim.slice(0, 10));
+      }), 240_000);
+    }
+
+    for (const [label, claim] of [['U+0085', NEL], ['U+1680', OGHAM]] as const) {
+      test(`a purge after the upgrade redacts the history recorded before it of a take of the claim (${label})`, () => brain(async b => {
+        await legacy(b);
+        await seed(b);
+        await b.put(slug, beliefPage({ facts: ['Acme sells widgets', claim], takes: ['Acme ships on time', claim] }));
+        const legacyFp = await fingerprintNow(b, claim);
+        const takes = (await b.events()).filter(e => e.subject_kind === 'take' && e.value?.claim === claim);
+        expect(takes.map(e => e.claim_fp)).toEqual([legacyFp]);
+        await upgrade(b);
+        await purgeFact(b, claim, { all_subjects: true });
+        expect((await b.events()).filter(e => e.subject_key === takes[0]!.subject_key).every(e => e.value === null && e.purged)).toBe(true);
+        expect(JSON.stringify(await b.events())).not.toContain(claim.slice(0, 10));
+      }), 240_000);
+
+      test(`a purge after the upgrade redacts the claim where another fact's context recorded before it quotes it (${label})`, () => brain(async b => {
+        await legacy(b);
+        await seed(b);
+        await b.put(slug, beliefPage({ facts: ['Acme sells widgets', claim, { claim: 'Acme keeps cash on hand', context: `per ${claim}` }] }));
+        const legacyFp = await fingerprintNow(b, claim);
+        const carrier = (await b.events()).find(e => e.subject_kind === 'fact' && e.value?.fact === 'Acme keeps cash on hand')!;
+        expect(String(carrier.value?.context)).toContain(claim);
+        expect((await factEvents(b, claim)).map(e => e.claim_fp)).toEqual([legacyFp]);
+        await upgrade(b);
+        await purgeFact(b, claim);
+        expect(JSON.stringify(await b.events())).not.toContain(claim.slice(0, 10));
+      }), 240_000);
+    }
 
     test('a claim made private before the upgrade stays hidden from a remote reader of the earlier world body', () => brain(async b => {
       await legacy(b);
