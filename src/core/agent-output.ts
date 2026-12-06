@@ -327,8 +327,14 @@ function renderedStep(fix: RenderedAction): string | undefined {
 
 export function actionSteps(fix: RenderedAction, maxDepth = 16): string[] {
   const steps: string[] = [];
-  let cur: RenderedAction | undefined = fix;
-  for (let depth = 0; cur && depth < maxDepth; depth++, cur = cur.then) {
+  const first = renderedStep(fix);
+  if (first) steps.push(first);
+  if (fix.next !== 'run' || fix.consent.length > 0 || (fix.inputs?.length ?? 0) > 0) return steps;
+  let cur: RenderedAction | undefined = fix.then;
+  for (let depth = 1; cur && depth < maxDepth; depth++, cur = cur.then) {
+    if (cur.next !== fix.next || cur.actor !== fix.actor || cur.consent.length > 0 || (cur.inputs?.length ?? 0) > 0) {
+      break;
+    }
     const step = renderedStep(cur);
     if (step) steps.push(step);
   }

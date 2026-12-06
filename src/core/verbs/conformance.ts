@@ -14,6 +14,9 @@
 
 import { randomUUID } from 'node:crypto';
 import { isPersistenceIpcMutation } from '../persistence/ipc.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, stripFactsFence } from '../facts-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, stripTakesFence } from '../takes-fence.ts';
+import { locateOutsideCode } from '../fence-scan.ts';
 import { RESPONSE_SCHEMAS, ERROR_SCHEMA, MEMORY_VERBS_VERSION, type VerbName } from '../verbs.ts';
 import { CONFORMANCE_CASES, type ConformanceCase } from './conformance-fixtures.ts';
 
@@ -159,18 +162,25 @@ export async function runConformance(
   // surface). entity() resolves pages; verbs-only targets with no seeding
   // path skip the entity-hit cases honestly (requiresSeededEntity).
   const seedSlug = `people/conformance-${marker}`;
+  const seedTitle = `Conformance ${marker}`;
+  const seedBody = `# Conformance ${marker}\n\nSynthetic entity for a MEMORY_VERBS conformance run.\n`;
   let seededEntity = false;
+  let seedPendingId: string | undefined;
   let lastRevision: string | undefined;
   const createdFacts = new Map<string, { private: boolean; onSeed: boolean }>();
   try {
     const seed = await client.callTool('put_page', {
       request_id: randomUUID(),
       slug: seedSlug,
-      content: `---\ntitle: Conformance ${marker}\ntype: person\n---\n\n# Conformance ${marker}\n\nSynthetic entity for a MEMORY_VERBS conformance run.\n`,
+      content: `---\ntitle: ${seedTitle}\ntype: person\n---\n\n${seedBody}`,
     });
-    const result = JSON.parse(seed.text) as { state?: string; status?: string; revision?: string };
-    seededEntity = !seed.isError && (result.state === undefined || result.state === 'committed') && result.status !== 'pending';
-    if (seededEntity && typeof result.revision === 'string') lastRevision = result.revision;
+    const result = JSON.parse(seed.text) as { state?: string; status?: string; revision?: string; request_id?: string };
+    if (!seed.isError && result.status === 'pending') {
+      seedPendingId = typeof result.request_id === 'string' ? result.request_id : 'deferred';
+    } else {
+      seededEntity = !seed.isError && (result.state === undefined || result.state === 'committed');
+      if (seededEntity && typeof result.revision === 'string') lastRevision = result.revision;
+    }
   } catch {
     seededEntity = false;
   }
@@ -301,7 +311,7 @@ export async function runConformance(
     );
   }
 
-  const cleanup = await cleanUpRun(client, seedSlug, createdFacts, seededEntity, lastRevision);
+  const cleanup = await cleanUpRun(client, seedSlug, marker, seedTitle, seedBody, createdFacts, seededEntity, seedPendingId, lastRevision);
 
   const passed = results.filter(r => r.status === 'pass').length;
   const failed = results.filter(r => r.status === 'fail').length;
@@ -320,41 +330,102 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
+function unwrapQuotedText(text: string): string {
+  if (!text.startsWith('[quoted ')) return text;
+  const open = text.indexOf('\n```text\n');
+  if (open < 0 || !text.endsWith('\n```')) return text;
+  return text.slice(open + 9, -4);
+}
+
+function seedMatchesRun(snapshot: Record<string, unknown>, marker: string, seedTitle: string, seedBody: string): boolean {
+  if (typeof snapshot.title === 'string' && unwrapQuotedText(snapshot.title).trim() !== seedTitle) return false;
+  if (typeof snapshot.timeline === 'string' && unwrapQuotedText(snapshot.timeline).trim() !== '') return false;
+  const rawBody = snapshot['compiled_truth'];
+  if (typeof rawBody !== 'string') return false;
+  const body = unwrapQuotedText(rawBody);
+  const takes = locateOutsideCode(body, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
+  if (takes.beginIdx !== -1) return false;
+  const facts = locateOutsideCode(body, FACTS_FENCE_BEGIN, FACTS_FENCE_END);
+  if (facts.beginIdx !== -1 && facts.endIdx !== -1) {
+    const inner = body.slice(facts.beginIdx + FACTS_FENCE_BEGIN.length, facts.endIdx);
+    for (const line of inner.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('|')) continue;
+      if (/^\|\s*(?:#|-+)\s*\|/.test(trimmed)) continue;
+      if (!trimmed.includes(`conformance ${marker}`)) return false;
+    }
+  }
+  const prose = stripTakesFence(stripFactsFence(body)).replace(/\n*## Facts[ \t]*\n*$/, '').trim();
+  return prose === seedBody.trim();
+}
+
 async function cleanUpRun(
   client: ConformanceClient,
   slug: string,
+  marker: string,
+  seedTitle: string,
+  seedBody: string,
   createdFacts: Map<string, { private: boolean; onSeed: boolean }>,
   seededEntity: boolean,
+  seedPendingId: string | undefined,
   trackedRevision: string | undefined,
 ): Promise<ConformanceReport['cleanup']> {
   let page: ConformanceReport['cleanup']['page'] = 'not_seeded';
   const notes: string[] = [];
-  if (seededEntity) {
-    if (!trackedRevision) {
-      page = 'skipped';
-      notes.push('no tracked revision; skipped delete_page');
-    } else {
-      try {
-        const res = await client.callTool('delete_page', {
-          request_id: randomUUID(),
-          slug,
-          expected_revision: trackedRevision,
-        });
-        if (res.isError) {
+  if (!seededEntity && seedPendingId) {
+    page = 'pending';
+    notes.push(`seed put_page pending (${seedPendingId})`);
+  } else if (seededEntity) {
+    let deleteRevision = trackedRevision;
+    let blockedByConcurrentEdit = false;
+    try {
+      const got = await client.callTool('get_page', { slug });
+      if (!got.isError) {
+        const snap = parseJsonObject(got.text);
+        if (!snap || !seedMatchesRun(snap, marker, seedTitle, seedBody)) {
+          blockedByConcurrentEdit = true;
           page = 'failed';
-          notes.push(res.text.slice(0, 160));
-        } else {
-          const parsed = parseJsonObject(res.text);
-          if (parsed?.status === 'pending') {
-            page = 'pending';
-            notes.push(typeof parsed.request_id === 'string' ? `delete_page pending (${parsed.request_id})` : 'delete_page pending');
+          notes.push('seed page content modified outside conformance run; skipped delete_page');
+        } else if (typeof snap.revision === 'string') {
+          if (trackedRevision && snap.revision !== trackedRevision) {
+            blockedByConcurrentEdit = true;
+            page = 'failed';
+            notes.push('seed page revision changed outside conformance run; skipped delete_page');
           } else {
-            page = 'deleted';
+            deleteRevision = snap.revision;
           }
         }
-      } catch (e) {
-        page = 'failed';
-        notes.push(e instanceof Error ? e.message : String(e));
+      }
+    } catch (e) {
+      notes.push(`get_page check: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!blockedByConcurrentEdit) {
+      if (!deleteRevision) {
+        page = 'skipped';
+        notes.push('no tracked revision; skipped delete_page');
+      } else {
+        try {
+          const res = await client.callTool('delete_page', {
+            request_id: randomUUID(),
+            slug,
+            expected_revision: deleteRevision,
+          });
+          if (res.isError) {
+            page = 'failed';
+            notes.push(res.text.slice(0, 160));
+          } else {
+            const parsed = parseJsonObject(res.text);
+            if (parsed?.status === 'pending') {
+              page = 'pending';
+              notes.push(typeof parsed.request_id === 'string' ? `delete_page pending (${parsed.request_id})` : 'delete_page pending');
+            } else {
+              page = 'deleted';
+            }
+          }
+        } catch (e) {
+          page = 'failed';
+          notes.push(e instanceof Error ? e.message : String(e));
+        }
       }
     }
   }

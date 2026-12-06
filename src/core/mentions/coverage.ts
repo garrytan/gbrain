@@ -148,11 +148,13 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
     requires_exclusive: false,
     why: 'Scans the pending pages for entity names and links them; free (no model calls). Then call entity again.',
   };
+  const overflow = Math.max(0, sources.length - MAX_CHAINED_SOURCES);
+  const scopedWhy = overflow > 0
+    ? `${why} Showing the first ${MAX_CHAINED_SOURCES} pending sources (${overflow} more pending source${overflow === 1 ? '' : 's'} remain; rerun after catching up these ${MAX_CHAINED_SOURCES}).`
+    : why;
   const argvs: string[][] = sources.length === 0
     ? [catchUp()]
-    : sources.length <= MAX_CHAINED_SOURCES
-      ? sources.map(id => catchUp(id))
-      : [...sources.slice(0, MAX_CHAINED_SOURCES).map(id => catchUp(id)), catchUp()];
+    : sources.slice(0, MAX_CHAINED_SOURCES).map(id => catchUp(id));
   const chain = (steps: string[][]): Pick<Action, 'argv' | 'then'> => ({
     argv: steps[0],
     ...(steps.length > 1 ? { then: { ...fixBase, ...chain(steps.slice(1)) } } : {}),
@@ -160,7 +162,7 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
   return {
     code: 'mention_index',
     kind: 'degraded',
-    why,
+    why: scopedWhy,
     fix: {
       ...fixBase,
       ...chain(argvs),

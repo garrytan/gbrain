@@ -130,8 +130,13 @@ function quoteDepth(line: string): number {
   return depth;
 }
 
+function quotePrefixLength(line: string): number {
+  const m = /^\s*(?:> ?)+/.exec(line);
+  return m ? m[0].length : 0;
+}
+
 function stripQuotePrefix(line: string): string {
-  return line.replace(/^\s*(?:>\s*)+/, '');
+  return line.slice(quotePrefixLength(line));
 }
 
 const CALLOUT_MARKER_RE = /^\[![A-Za-z0-9_-]+\][+-]?(?:\s+|$)/;
@@ -141,15 +146,23 @@ function isCalloutHeaderLine(line: string): boolean {
   return CALLOUT_MARKER_RE.test(stripQuotePrefix(line));
 }
 
-function isCitationOnlyQuoteLine(line: string): boolean {
-  const inner = stripQuotePrefix(line).trim();
-  if (!inner.includes('[Source:')) return false;
-  return inner.replace(CITATION_ANY_RE, '').trim() === '';
+function isCitationOnlyQuoteLine(rawLine: string, maskedLine: string, prefixLen: number): boolean {
+  const maskedInner = maskedLine.slice(prefixLen).trim();
+  if (!maskedInner.includes('[Source:')) return false;
+  const rawInner = rawLine.slice(prefixLen).trim();
+  return rawInner.replace(CITATION_ANY_RE, '').trim() === '';
 }
 
-function hasUnclosedCitation(joined: string): boolean {
-  const open = joined.lastIndexOf('[Source:');
-  return open >= 0 && joined.indexOf(']', open + 8) < 0;
+function updateOpenCitation(currentlyOpen: boolean, line: string): boolean {
+  if (currentlyOpen) {
+    const close = line.indexOf(']');
+    if (close < 0) return true;
+    const tail = line.slice(close + 1);
+    const nextOpen = tail.lastIndexOf('[Source:');
+    return nextOpen >= 0 && tail.indexOf(']', nextOpen + 8) < 0;
+  }
+  const open = line.lastIndexOf('[Source:');
+  return open >= 0 && line.indexOf(']', open + 8) < 0;
 }
 
 function maskHtmlCommentsPreservingLines(raw: string, masked: string): { raw: string; masked: string } {
@@ -182,6 +195,7 @@ function citationParagraphs(
   let codes: string[] = [];
   let skippedBlock = false;
   let currentQuoteDepth = 0;
+  let hasOpenCitation = false;
 
   const flush = () => {
     if (lines.length === 0) return;
@@ -195,6 +209,7 @@ function citationParagraphs(
     codeLines = [];
     codes = [];
     currentQuoteDepth = 0;
+    hasOpenCitation = false;
   };
 
   const codeMasked = stripCodeBlocks(content);
@@ -202,11 +217,20 @@ function citationParagraphs(
   const prepared = splitQuotes ? maskHtmlCommentsPreservingLines(content, codeMasked) : { raw: content, masked: codeMasked };
   const rawLines = keepCode ? prepared.raw.split(/\r?\n/) : [];
   for (const [index, line] of prepared.masked.split(/\r?\n/).entries()) {
-    if (line.trim().length === 0 || isCommentOnlyLine(codeMaskedLines[index] ?? line)) {
+    const preCommentLine = codeMaskedLines[index] ?? line;
+    const preTrimmed = preCommentLine.trim();
+    if (preTrimmed.length === 0 || isCommentOnlyLine(preCommentLine)) {
       flush();
       continue;
     }
-    if (splitQuotes && isQuoteLine(line) && stripQuotePrefix(line).trim().length === 0) {
+    if (line.trim().length === 0) {
+      // Standalone multiline comment opener starts a boundary; interior lines of an inline comment do not break the paragraph.
+      if (preTrimmed.startsWith('<!--') || (splitQuotes && isQuoteLine(preCommentLine) && stripQuotePrefix(preCommentLine).trim().startsWith('<!--'))) {
+        flush();
+      }
+      continue;
+    }
+    if (splitQuotes && isQuoteLine(preCommentLine) && stripQuotePrefix(line).trim().length === 0) {
       flush();
       continue;
     }
@@ -222,24 +246,26 @@ function citationParagraphs(
     let pushedLine = line;
     let pushedRaw = rawLines[index] ?? line;
     if (splitQuotes) {
-      const depth = quoteDepth(line);
+      const depth = quoteDepth(preCommentLine);
       if (lines.length > 0 && (depth > 0 || currentQuoteDepth > 0)) {
+        const prefixLen = quotePrefixLength(preCommentLine);
         const continuesQuoted =
           depth > 0 &&
           depth === currentQuoteDepth &&
-          (hasUnclosedCitation(lines.join(' ')) || (!isCalloutHeaderLine(lines[0]!) && isCitationOnlyQuoteLine(line)));
+          (hasOpenCitation || (!isCalloutHeaderLine(lines[0]!) && isCitationOnlyQuoteLine(pushedRaw, line, prefixLen)));
         if (continuesQuoted) {
-          pushedLine = stripQuotePrefix(line);
-          pushedRaw = stripQuotePrefix(pushedRaw);
+          pushedLine = line.slice(prefixLen);
+          pushedRaw = pushedRaw.slice(prefixLen);
         } else {
           flush();
         }
       }
       if (lines.length === 0) currentQuoteDepth = depth;
     } else if (lines.length === 0) {
-      currentQuoteDepth = quoteDepth(line);
+      currentQuoteDepth = quoteDepth(preCommentLine);
     }
     lines.push(pushedLine);
+    if (splitQuotes) hasOpenCitation = updateOpenCitation(hasOpenCitation, pushedLine);
     if (keepCode) codeLines.push(placeInlineCode(pushedRaw, pushedLine, codes));
   }
   flush();

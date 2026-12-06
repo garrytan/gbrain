@@ -912,6 +912,57 @@ describe('conformance runner — negative self-test [F3]', () => {
     expect(report.cleanup.detail).toContain('req-del-1');
     expect(report.cleanup.detail).toContain('req-fgt-1');
   }, 20_000);
+
+  it('cleanup preserves a concurrent edit written after seeding and before fixture remember calls', async () => {
+    let tampered = false;
+    const baseClient = lyingClient((_v, b) => b);
+    const racedBeforeRemember: ConformanceClient = {
+      listTools: () => baseClient.listTools(),
+      callTool: async (name, params) => {
+        const res = await baseClient.callTool(name, params);
+        if (name === 'put_page' && !tampered && !res.isError) {
+          tampered = true;
+          const rev = (JSON.parse(res.text) as { revision: string }).revision;
+          await dispatchToolCall(engine, 'put_page', {
+            request_id: crypto.randomUUID(),
+            slug: 'people/conformance-cleanup5',
+            expected_revision: rev,
+            content: '---\ntitle: Conformance cleanup5\ntype: person\n---\n\n# Conformance cleanup5\n\nSynthetic entity for a MEMORY_VERBS conformance run.\n\nConcurrent user paragraph.\n',
+          }, { remote: true, takesHoldersAllowList: ['world'], sourceId: 'default' });
+        }
+        return res;
+      },
+    };
+    const report = await withNoEmbeddingProvider(() =>
+      runConformance(racedBeforeRemember, { marker: 'cleanup5' }),
+    );
+    expect(report.ok).toBe(true);
+    expect(report.cleanup.page).toBe('failed');
+    const live = await dispatchToolCall(engine, 'get_page', { slug: 'people/conformance-cleanup5' }, {
+      remote: true, takesHoldersAllowList: ['world'], sourceId: 'default',
+    });
+    expect(live.isError).not.toBe(true);
+    expect(live.content[0].text).toContain('Concurrent user paragraph.');
+  }, 20_000);
+
+  it('cleanup reports pending with request id when the initial seed put_page is deferred', async () => {
+    const baseClient = lyingClient((_v, b) => b);
+    const deferredSeedClient: ConformanceClient = {
+      listTools: () => baseClient.listTools(),
+      callTool: async (name, params) => {
+        if (name === 'put_page') {
+          return { isError: false, text: JSON.stringify({ status: 'pending', request_id: 'req-seed-1' }) };
+        }
+        return baseClient.callTool(name, params);
+      },
+    };
+    const report = await withNoEmbeddingProvider(() =>
+      runConformance(deferredSeedClient, { marker: 'cleanup6' }),
+    );
+    expect(report.ok).toBe(true);
+    expect(report.cleanup.page).toBe('pending');
+    expect(report.cleanup.detail).toContain('req-seed-1');
+  }, 20_000);
   // the default 5s budget flakes under the parallel shard runner (red-team F6).
 
   it('[B6] keyless self-cert with --synthesize passes via the unavailable error arm (cases run, never skip)', async () => {

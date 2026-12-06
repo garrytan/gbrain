@@ -118,4 +118,32 @@ describe('propose_takes cache key ignores takes-fence-only writes (#10763)', () 
     expect((second.details as Record<string, unknown>).cache_hits).toBe(1);
     expect(calls).toBe(1);
   });
+
+  test('accepting the first take on a page with a single newline before an unclosed code block still hits the cache', async () => {
+    let calls = 0;
+    const extractor: ProposeTakesExtractor = async () => {
+      calls++;
+      return [{ claim_text: 'Acme Example ships weekly.', kind: 'take', holder: 'brain', weight: 0.6 }];
+    };
+
+    const bodyWithUnclosed = PROSE + '\n```\nconst x = 1;';
+    await put(bodyWithUnclosed);
+    await runPhaseProposeTakes(ctx(), { extractor });
+    expect(calls).toBe(1);
+
+    const { body: accepted } = upsertTakeRow(bodyWithUnclosed, {
+      claim: 'Acme Example ships weekly.',
+      kind: 'take',
+      holder: 'brain',
+      weight: 0.6,
+      sinceDate: '2026-01',
+      source: 'test',
+      active: true,
+    });
+    await put(accepted);
+
+    const second = await runPhaseProposeTakes(ctx(), { extractor });
+    expect((second.details as Record<string, unknown>).cache_hits).toBe(1);
+    expect(calls).toBe(1);
+  });
 });

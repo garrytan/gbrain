@@ -3,6 +3,7 @@ import { INDEX_VERSION_STAMP } from '../src/core/mentions/pass.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../src/core/mentions/coverage.ts';
 import { cliRenderContext, noticeBlock, renderAction, renderNotice } from '../src/core/agent-output.ts';
 import { renderCliNotices } from '../src/core/agent-markers.ts';
+import { questionRecallNotices } from '../src/core/facts/question-recall.ts';
 
 const row = (source_id: string, state: string, pending: number) => ({
   source_id,
@@ -78,15 +79,38 @@ describe('mention_index notice names every degraded source (#10919)', () => {
     }
   });
 
-  test('bounds deep multi-source chains with a final catch-all catch-up step', async () => {
+  test('bounds deep multi-source chains without emitting an un-scoped bare catch-up that pinRouting would rewrite', async () => {
     const many = Array.from({ length: 12 }, (_, i) => 'src-' + String(i + 1).padStart(2, '0'));
     const coverage = await readMentionCoverage(
       fakeEngine(many.map(id => row(id, 'pending', 1))),
       many,
     );
-    const rendered = renderAction(mentionCoverageNotice(coverage)!.fix!, cliRenderContext({}));
+    const notice = mentionCoverageNotice(coverage)!;
+    const rendered = renderAction(notice.fix!, cliRenderContext({ routing: { source: 'home-source' } }));
     const argvs = collectArgvs(rendered);
-    expect(argvs.length).toBeLessThanOrEqual(10);
-    expect(argvs[argvs.length - 1]).toEqual(['gbrain', 'extract', '--stale', '--catch-up']);
+    expect(argvs.length).toBe(8);
+    for (const v of argvs) {
+      expect(v).toContain('--source-id');
+      expect(v[v.indexOf('--source-id') + 1]).not.toBe('home-source');
+    }
+    expect(notice.why).toContain('4 more pending source');
+  });
+
+  test('never joins fix.then across consent or input boundaries (e.g. facts_unembedded paid follow-up)', () => {
+    const [notice] = questionRecallNotices({
+      degraded: { unembedded: 5 },
+      unembeddedSource: 'default',
+    } as never);
+    expect(notice?.code).toBe('facts_unembedded');
+    const rendered = renderNotice(notice!, cliRenderContext({}));
+    const tty = renderCliNotices([rendered], { json: false, tty: true }).stderr ?? '';
+    const nonTty = renderCliNotices([rendered], { json: false, tty: false }).stdout ?? '';
+    const mcp = noticeBlock(rendered);
+
+    for (const surface of [tty, nonTty, mcp]) {
+      expect(surface).toContain('--dry-run');
+      expect(surface).not.toContain('--yes');
+      expect(surface).not.toContain('--max-cost-usd');
+    }
   });
 });

@@ -41,7 +41,7 @@ import { observationDateLine, observationDateRule, resolveObservationDate, type 
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { BaseCyclePhase, CYCLE_DEADLINE_RESERVE_MS, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
-import { locateOutsideCode } from '../fence-scan.ts';
+import { locateOutsideCode, unclosedCodeFenceStart } from '../fence-scan.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { defaultTimeoutMsFor } from '../minions/handler-timeouts.ts';
 import {
@@ -392,7 +392,12 @@ export function proposalKey(pageBody: string): string {
       text = trimmedBefore + trimmedAfter;
     }
   }
-  return contentHash(publicBody(text).trim());
+  const clean = publicBody(text).trim();
+  const codeAt = unclosedCodeFenceStart(clean);
+  if (codeAt > 0) {
+    return contentHash(`${clean.slice(0, codeAt).replace(/\n+$/, '')}\n\n${clean.slice(codeAt)}`);
+  }
+  return contentHash(clean);
 }
 
 /**

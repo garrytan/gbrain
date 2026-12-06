@@ -86,4 +86,27 @@ describe('inline citations inside a callout or blockquote (#10831)', () => {
       { date: '2026-11-29', source: 'alice-example, > notes', summary: 'Decided on option A' },
     ]);
   });
+
+  test('multiline inline HTML comment inside a paragraph preserves the timeline event', () => {
+    const content = [
+      'Decided on option A <!--',
+      'comment line',
+      '--> [Source: memo, 2026-11-29]',
+    ].join('\n');
+
+    expect(parseInlineCitationTimelineEntries(content)).toEqual([
+      { date: '2026-11-29', source: 'memo', summary: 'Decided on option A' },
+    ]);
+  });
+
+  test('quoted line consisting of inline code plus citation is its own event, not a citation-only continuation', () => {
+    const content = [
+      '> First plan',
+      '> `v2.0` [Source: notes, 2026-11-29]',
+    ].join('\n');
+
+    expect(parseInlineCitationTimelineEntries(content)).toEqual([
+      { date: '2026-11-29', source: 'notes', summary: 'v2.0' },
+    ]);
+  });
 });
