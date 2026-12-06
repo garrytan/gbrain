@@ -751,6 +751,30 @@ describe('phaseCVerify', () => {
     expect(damaged.detail).toContain(SLUG);
     expect(damaged.detail).toContain('FACTS_FENCE_UNBALANCED');
   });
+
+  test('cli:-only fence with one valid row and one malformed row fails verify without leaking private row text (#10995)', async () => {
+    const validRow: ParsedFact = { ...fenceRow(1, 'Prefers tea'), source: 'cli:extract-conversation-facts' };
+    const secretText = 'SECRET_PRIVATE_MEDICAL_DETAIL_DO_NOT_LEAK';
+    const tableWithBrokenRow = renderFactsTable([validRow]).replace(
+      '<!--- gbrain:facts:end -->',
+      `| 2 | ${secretText} | only-three-cells |\n<!--- gbrain:facts:end -->`,
+    );
+    const filePath = join(brainDir, `${SLUG}.md`);
+    mkdirSync(join(brainDir, 'people'), { recursive: true });
+    writeFileSync(
+      filePath,
+      `---\ntype: person\ntitle: Dana Example\n---\n\n# Dana Example\n\n## Facts\n\n${tableWithBrokenRow}\n`,
+      'utf-8',
+    );
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Prefers tea', source: 'cli:extract-conversation-facts' });
+    await seedIndexedFact(SLUG, { rowNum: 2, claim: secretText, source: 'cli:extract-conversation-facts' });
+
+    const r = await __testing.phaseCVerify(engine, OPTS);
+    expect(r.status).toBe('failed');
+    expect(r.detail).toContain(SLUG);
+    expect(r.detail).toContain('FACTS_TABLE_MALFORMED');
+    expect(r.detail).not.toContain(secretText);
+  });
 });
 
 describe('orchestrator end-to-end', () => {

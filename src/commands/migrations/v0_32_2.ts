@@ -347,12 +347,13 @@ async function phaseCVerify(
         const body = readFileSync(target.filePath, 'utf-8');
         parsed = parseFactsFenceFor(body, { slug: g.source_markdown_slug });
       }
-      if (!hasOrdinary && parsed.facts.length === 0) {
-        if (parsed.warnings.length === 0) continue;
-        mismatches.push(`${g.source_markdown_slug} (${parsed.warnings[0]})`);
+      if (parsed.warnings.length > 0) {
+        const code = parsed.warnings[0]!.match(/^[A-Z0-9_]+/)?.[0] ?? 'FACTS_FENCE_WARNING';
+        mismatches.push(`${g.source_markdown_slug} (fence warning: ${code})`);
         pagesChecked += 1;
         continue;
       }
+      if (!hasOrdinary && parsed.facts.length === 0) continue;
       const fenced = new Set(parsed.facts.map(f => f.rowNum));
       const fencedIdentities = new Set(parsed.facts.map(f => `${f.rowNum}\0${f.claim}\0${f.visibility}`));
       const indexed = new Set([

@@ -123,9 +123,15 @@ function parseArgs(args: string[]): ApplyMigrationsArgs {
     }
     if (APPLY_MIGRATIONS_VALUE_FLAGS.has(arg)) {
       const next = i + 1 < args.length ? args[i + 1] : undefined;
+      if (next === undefined || next.startsWith('-')) {
+        exitCliError(usageError(
+          `${arg} requires a value.`,
+          `Example: gbrain ${COMMAND} ${arg} <value>`,
+        ), COMMAND);
+      }
       seen.add(arg);
       if (arg === '--accept-reviewed-inventory') {
-        const match = /^([^=\s]+)=([a-f0-9]{64})$/.exec(next ?? '');
+        const match = /^([^=\s]+)=([a-f0-9]{64})$/.exec(next);
         if (!match) exitCliError(usageError('--accept-reviewed-inventory takes <source-id>=<64-hex inventory digest>, copied from the migration\'s conflict message.',
           'Example: gbrain apply-migrations --migration 0.53.0 --accept-reviewed-inventory default=<digest> --yes'), COMMAND);
         accepted[match![1]] = match![2];

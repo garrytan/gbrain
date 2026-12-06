@@ -8,6 +8,9 @@
 
 import { describe, test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { __testing } from '../src/commands/apply-migrations.ts';
 import { help as applyMigrationsHelp } from '../src/cli/help/apply-migrations.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
@@ -378,15 +381,43 @@ describe('apply-migrations refuses unsupported --skip-verify (#10997)', () => {
     expect(parsed).toBeUndefined();
   });
 
+  test('parseArgs refuses a value flag missing its value before a following switch like --dry-run', () => {
+    const realExit = process.exit;
+    const realErr = console.error;
+    const realWrite = process.stderr.write.bind(process.stderr);
+    let parsed: unknown;
+    (process as { exit: (code?: number) => never }).exit = (code?: number) => { throw new Error(`EXIT:${code}`); };
+    console.error = () => {};
+    (process.stderr as { write: typeof process.stderr.write }).write = (() => true) as typeof process.stderr.write;
+    try {
+      expect(() => { parsed = parseArgs(['--host-dir', '--dry-run', '--yes']); }).toThrow('EXIT:2');
+      expect(() => { parsed = parseArgs(['--host-dir']); }).toThrow('EXIT:2');
+    } finally {
+      process.exit = realExit;
+      console.error = realErr;
+      process.stderr.write = realWrite;
+    }
+    expect(parsed).toBeUndefined();
+  });
+
   test('CLI subprocess refuses gbrain apply-migrations --skip-verify --yes --json with exit 2', () => {
-    const res = spawnSync(
-      process.execPath,
-      ['src/cli.ts', 'apply-migrations', '--skip-verify', '--yes', '--json'],
-      { encoding: 'utf8' },
-    );
-    expect(res.status).toBe(2);
-    const envelope = JSON.parse(res.stdout.trim()) as { code?: string; error?: string; message?: string };
-    expect(envelope.code ?? envelope.error).toBe('unknown_flag');
-    expect(envelope.message).toContain('--skip-verify');
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-apply-mig-10997-'));
+    try {
+      const res = spawnSync(
+        process.execPath,
+        ['src/cli.ts', 'apply-migrations', '--skip-verify', '--yes', '--json'],
+        {
+          encoding: 'utf8',
+          cwd: join(import.meta.dir, '..'),
+          env: { ...process.env, HOME: tmp, GBRAIN_HOME: tmp, GBRAIN_SKIP_STARTUP_HOOKS: '1' },
+        },
+      );
+      expect(res.status).toBe(2);
+      const envelope = JSON.parse(res.stdout.trim()) as { code?: string; error?: string; message?: string };
+      expect(envelope.code ?? envelope.error).toBe('unknown_flag');
+      expect(envelope.message).toContain('--skip-verify');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
