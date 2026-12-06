@@ -257,6 +257,8 @@ describe('computeTermEvidence (pure)', () => {
     expect(extractQueryContentTerms('//example.test/docs/chapter')).toEqual([]);
     expect(extractQueryContentTerms('status //example.test/reset/opaquecode77').map(t => t.term)).toEqual(['status']);
     expect(extractQueryContentTerms('check [signin](//example.test/reset/opaquecode66)').map(t => t.term)).toEqual(['check']);
+    expect(extractQueryContentTerms('check href="//example.test/reset/samplemarker"').map(t => t.term)).toEqual(['check']);
+    expect(extractQueryContentTerms('check //user:samplemarker@example.test').map(t => t.term)).toEqual(['check']);
     // 64 KiB adversarial dotted non-URL stays strictly linear-time (no quadratic URL pre-pass).
     const dottedStart = performance.now();
     extractQueryContentTerms('a.'.repeat(30_000));
@@ -278,6 +280,15 @@ describe('computeTermEvidence (pure)', () => {
     expect(computeTermEvidence('https://example.com/docs/API', [
       makeRow({ title: 'JSON', chunk_text: 'Schema at https://example.com/docs/API.json.' }),
     ]).meta).toEqual({ missing_from_results: ['https://example.com/…'] });
+    expect(computeTermEvidence('https://example.test/Products', [
+      makeRow({ title: 'OData', chunk_text: 'Query https://example.test/Products?$select=Name here.' }),
+    ]).meta).toEqual({ missing_from_results: ['https://example.test/…'] });
+    expect(computeTermEvidence('https://example.com/docs/API', [
+      makeRow({ title: 'Inline code', chunk_text: 'See `https://example.com/docs/API` for details.' }),
+    ]).meta).toBeUndefined();
+    expect(computeTermEvidence('https://example.com/docs/API', [
+      makeRow({ title: '日本語', chunk_text: '詳細はhttps://example.com/docs/API。' }),
+    ]).meta).toBeUndefined();
     // At the 1,024-byte display budget, colliding URLs across multiple hosts STILL produce globally unique labels within budget.
     const fillTerms = Array.from({ length: 8 }, (_, i) => `k${i}${'z'.repeat(114)}`).join(' ');
     const budgetUrlCheck = computeTermEvidence(`https://example.co/a https://example.co/b https://example.cz/a https://example.cz/b ${fillTerms}`, [

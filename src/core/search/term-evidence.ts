@@ -153,13 +153,13 @@ function stripSnippetMarkerSuffix(text: string): string {
 function isUrlLikeToken(tok: string): boolean {
   if (tok.includes('://')) return true;
   const protoIdx = tok.indexOf('//');
-  if (protoIdx === 0 || (protoIdx > 0 && protoIdx <= 260 && /[([<=:]/.test(tok[protoIdx - 1]!))) {
+  if (protoIdx === 0 || (protoIdx > 0 && protoIdx <= 260 && /[([<=:"'`]/.test(tok[protoIdx - 1]!))) {
     const after = tok.slice(protoIdx + 2, protoIdx + 264);
     const sep = after.search(/[/?#]/);
-    if (sep > 0) {
-      const prefix = after.slice(0, sep);
-      const at = prefix.lastIndexOf('@');
-      const host = at >= 0 ? prefix.slice(at + 1) : prefix;
+    const authority = sep > 0 ? after.slice(0, sep) : after.replace(OUTER_PUNCT_END_RE, '');
+    if (authority.length > 0) {
+      const at = authority.lastIndexOf('@');
+      const host = at >= 0 ? authority.slice(at + 1) : authority;
       if (host.length > 0 && host.length <= 260 && HOST_WITH_OPTIONAL_PORT_RE.test(host)) return true;
     }
   }
@@ -659,11 +659,10 @@ function fieldContainsUrl(field: string, id: Identifier): boolean {
       const endPos = pos + exactSuffix.length;
       const nextCh = endPos < field.length ? field[endPos]! : '';
       const nextNext = endPos + 1 < field.length ? field[endPos + 1]! : '';
-      const urlContNext = nextNext !== '' && /[a-z0-9_~/?#&=%+-]/i.test(nextNext);
-      const rightOk = !nextCh
-        || /^[\s"'<>()[\]{}」』）】》”’]$/.test(nextCh)
-        || (nextCh === '/' && !urlContNext)
-        || (/[.,;:!?]/.test(nextCh) && !urlContNext);
+      const isBoundaryDelim = (ch: string) => ch === '' || /^[\s"'`<>()[\]{}。，、？！；：…「」『』（）【】《》“”‘’]$/.test(ch);
+      const rightOk = isBoundaryDelim(nextCh)
+        || (nextCh === '/' && (isBoundaryDelim(nextNext) || /^[.,;:!?]$/.test(nextNext)))
+        || (/^[.,;:!?]$/.test(nextCh) && isBoundaryDelim(nextNext));
       if (hostLeftOk && rightOk) return true;
     }
     pos = field.indexOf(exactSuffix, pos + 1);
