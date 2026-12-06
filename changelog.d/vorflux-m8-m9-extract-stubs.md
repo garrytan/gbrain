@@ -23,7 +23,11 @@
 ### Known limit
 - On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.
 - On a brain with managed persistence, name extraction still lowers the trust level of its new page by name in a second save. A page saved over it between the two saves can take that lower level.
-- Still open, and fixed before this work reaches the main branch. If a source is federated while put_page or name extraction saves a member's new page, the page can stay with no reader limit, because both decide its readers only before the save. One fix for both is due Tue Dec 15.
+- Still open, and fixed before this work reaches the main branch, in one change due Tue Dec 15:
+  - If a source is federated while put_page or name extraction saves a member's new page, the page can stay with no reader limit, because both decide its readers only before the save.
+  - When name extraction finds a page that already exists at the name, it adds the timeline entry and the backlink by name, without checking again that the page and the caller's grant are still the ones it checked.
+  - The backlink step checks only one end of the link, and its result can tell the caller that a page it cannot read exists.
+- A member who saves a new page under a folder rule that does not list the member gets the page saved but cannot read it back. Name extraction reports `created`, and put_page reports a normal save. The rule still decides who reads the page.
 - A large upload that goes through the streamed path does not check again, at the save, the folder rule that decides its readers.
 - If the normal save of a new page from name extraction fails, the plain save does not add a `page.published` row to the belief history.
 - If the belief history cannot be updated after a page from name extraction is saved, the call can report its own new page as a create race.
