@@ -1,0 +1,4 @@
+**A fact you forgot stays forgotten in the Rust store after a shadow seed from a Postgres brain, even when its text holds an unusual line-break character.**
+
+### Fixed
+- On a Postgres brain that runs on the `en_US.utf8` locale, a forgotten claim that holds the next-line character (U+0085) is stored in the forget list under a hash that the locale decides. A shadow seed copies that hash into the Rust store as it is. The Rust store did not compute that hash, so when the same claim was saved again (by `insertFact` or a page import through `insertFacts`), the Rust store saved it as active while Postgres saved it as expired. The Rust store now also checks that hash, so the new row is saved expired at the time of the original forget, the same as on Postgres. Brains that do not use the Rust engine are not affected.
