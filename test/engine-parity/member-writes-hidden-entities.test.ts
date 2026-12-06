@@ -31,21 +31,52 @@ import * as authorityModule from '../../src/core/persistence/authority.ts';
 import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
 
 const { parityTest } = parityArms(testBackends());
-
-const METHODS = ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity'] as const;
 /** A multi-user session's refusal of a request that names an audience (src/mcp/session-dispatch.ts), by design: such a session runs each call as its own key's member. */
 const AUDIENCE_HEADER_STOP = { code: 'permission_denied', owner: 'multi-user sessions: audience headers',
   message: "A multi-user session on this brain runs each call as its own key's member only, so a request that names another person, audience, guest or room is refused.", due: '2026-12-31' };
+/**
+ * The network server's refusal of the member list a household team placement reads (assertTeamPlacement:
+ * listActiveAccessMembers), which no served read group carries yet: a remote caller's household_add with a team stops
+ * there on the served arm, with nothing written.
+ */
+const SERVED_TEAM_MEMBERS_STOP = { code: 'engine_capability_missing', owner: 'network server: the member list a team placement reads',
+  message: "listActiveAccessMembers cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.", due: '2026-12-31', served: true };
+/** Ends a multi-user run on the refusal one of the two stops above names; any other answer is left to the case. */
+function stopOnMultiuserRefusal(result: { isError?: boolean; content: Array<{ text?: string }> }): void {
+  if (!result.isError || rustArmMultiuser() === 'off') return;
+  const refusal = JSON.parse(result.content[0]?.text || '{}') as { code?: string; message?: string; detail?: string };
+  if (refusal.code === AUDIENCE_HEADER_STOP.code && refusal.detail === 'reason=session_identity_header') throw new MultiuserStopError(refusal.code, refusal.message ?? '');
+  if (refusal.code === SERVED_TEAM_MEMBERS_STOP.code && String(refusal.detail ?? '').startsWith('member=listActiveAccessMembers ')) throw new MultiuserStopError(refusal.code, refusal.message ?? '');
+}
+/** Nothing the owner-lineage case files exists: no household record about the child, in the kids folder or the team's. */
+const noLineageRecord = async (engine: import('../../src/core/engine.ts').BrainEngine) => {
+  const slugs = [...await engine.getAllSlugs()].filter(slug => slug.startsWith('household/'));
+  expect(slugs).toEqual([]);
+};
 /** A household record stored as written (no placement), so twin records differ only in what they are about. */
 const putRecord = (engine: import('../../src/core/engine.ts').BrainEngine, slug: string, frontmatter: Record<string, unknown>) =>
   engine.putPage(slug, { type: 'household' as never, title: slug.split('/').at(-1)!, compiled_truth: `# ${slug.split('/').at(-1)}`, timeline: '',
     frontmatter: { household_schema: 1, status: 'active', ...frontmatter } });
 const noEffect = async (engine: import('../../src/core/engine.ts').BrainEngine) => { expect((await engine.getPage(HIDDEN))?.compiled_truth).toBe(SECRET_TEXT); };
 
+/**
+ * Marks `slug` (a page in the default source) as derived from a page of an owner-only source, through typed engine
+ * writes every engine serves: the owner-only source, its page, and the derivation edge from that page to `slug`.
+ */
+async function deriveFromOwnerOnlySource(engine: import('../../src/core/engine.ts').BrainEngine, slug: string): Promise<void> {
+  await engine.insertSource({ id: 'vault', name: 'vault', local_path: null, config: { owner_only: true } });
+  await engine.putPage('notes/vault-origin', { type: 'note' as never, title: 'Vault origin', compiled_truth: 'Vault origin.', timeline: '', frontmatter: {} }, { sourceId: 'vault' });
+  const origin = await engine.getPage('notes/vault-origin', { sourceId: 'vault' });
+  const derived = await engine.getPage(slug, { sourceId: 'default' });
+  await engine.recordDerivationEdges({ table: 'pages', id: String(derived!.id) }, 'default', [{ table: 'pages', id: String(origin!.id) }]);
+}
+
 /** The owner files a team record about a child page derived from an owner-only source, speaking for itself through an
  * audience header (`header`) or with its own key alone. `emptySourceList` makes the brain's owner-only source list read
  * empty while the page keeps its lineage, as a Rust brain keeps a page's owner-only mark after its last owner-only source
- * is removed. */
+ * is removed. On a multi-user Rust run an audience header ends the case on AUDIENCE_HEADER_STOP, and the owner's own key on the
+ * network server ends it on SERVED_TEAM_MEMBERS_STOP, each with nothing written.
+ */
 async function ownerLineageCase(engine: import('../../src/core/engine.ts').BrainEngine, emptySourceList: boolean, header = true, previousFormat = false, childRole = true) {
   const CHILD = 'people/child-example';
   const TEAM = 'team-a-example';
@@ -53,11 +84,7 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
   await put(engine, CHILD, childRole ? { household_role: 'child' } : {}, { title: 'Child Example' });
   await memberKey(engine);
   await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
-  await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
-  const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
-  const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
-  await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')`,
-    [String(child!.id), String(origin!.id)]);
+  await deriveFromOwnerOnlySource(engine, CHILD);
   await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
     source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
   await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
@@ -80,6 +107,7 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
       const firstId = randomUUID();
       let first;
       try { first = await add(firstId); } finally { spy.mockRestore(); }
+      stopOnMultiuserRefusal(first);
       const firstBody = JSON.parse(first.content[0]?.text || '{}');
       if (!childRole) {
         // Reading the subject and treating it as missing place the record the same way, so nothing is held.
@@ -104,6 +132,7 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
       expect(String(receiptBody.suggestion ?? '')).toContain('new request_id');
     }
     const result = await add();
+    stopOnMultiuserRefusal(result);
     const body = JSON.parse(result.content[0]?.text || '{}');
     expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: placed.basis });
     const stored = await engine.getPage(body.slug as string);
@@ -114,7 +143,7 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
 
 describe('a member\'s calls that find a private page by name or by subject', () => {
   parityTest('extract_entities naming a private person the member cannot read skips it and writes nothing', {
-    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(noEffect), methods: [...METHODS], timeout: 120_000,
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(noEffect), methods: ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity'], timeout: 120_000,
   }, async (engine) => {
     await put(engine, HIDDEN, { visibility: 'private' }, { title: 'Jo Example' });
     await put(engine, OPEN);
@@ -136,7 +165,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // the adults in the kind's own folder, exactly as a record about a missing page does, so the placement says nothing
   // about the hidden page.
   parityTest('household_add about subject pages the member cannot read, with no about_role, places each record as a record about a missing page', {
-    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS], timeout: 120_000,
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity'], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/kid-example';
     const ADULT = 'people/adult-example';
@@ -168,7 +197,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // A helper (not an adult) gets the same answer for a hidden adult subject as for a missing one: no shared record about
   // a page it cannot read.
   parityTest('household_add by a helper about an adult subject page it cannot read answers as about a missing page', {
-    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS], timeout: 120_000,
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity'], timeout: 120_000,
   }, async (engine) => {
     const ADULT = 'people/adult-example';
     await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
@@ -329,21 +358,23 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   });
 
   // The owner speaking for itself reads a page whose lineage is owner-only (derived from an owner-only source) when
-  // household_add places the record, so the stored record is placed as the reply named. Lineage rows are written by SQL,
-  // which the Rust arm refuses (requires raw_sql).
+  // household_add places the record, so the stored record is placed as the reply named.
   parityTest('household_add by the owner on behalf of itself about a page derived from an owner-only source stores the placement its reply names', {
-    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+    rustMultiuserStop: { ...AUDIENCE_HEADER_STOP, noEffect: noLineageRecord },
+    methods: ['putPage', 'insertAccessToken', 'getPage', 'insertSource', 'recordDerivationEdges'], timeout: 120_000,
   }, (engine) => ownerLineageCase(engine, false));
 
   // The same, when the owner-only source list reads empty but the page is still marked owner-only: the stored record is
   // still placed as the reply named.
   parityTest('household_add by the owner on behalf of itself about a page still marked owner-only after its source list reads empty stores the placement its reply names', {
-    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+    rustMultiuserStop: { ...AUDIENCE_HEADER_STOP, noEffect: noLineageRecord },
+    methods: ['putPage', 'insertAccessToken', 'getPage', 'insertSource', 'recordDerivationEdges'], timeout: 120_000,
   }, (engine) => ownerLineageCase(engine, true));
 
   // The owner's own key, with no audience, likewise.
   parityTest('household_add by the owner\'s own key about a page still marked owner-only after its source list reads empty stores the placement its reply names', {
-    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+    rustMultiuserStop: { ...SERVED_TEAM_MEMBERS_STOP, noEffect: noLineageRecord },
+    methods: ['putPage', 'insertAccessToken', 'getPage', 'insertSource', 'recordDerivationEdges'], timeout: 120_000,
   }, (engine) => ownerLineageCase(engine, true, false));
 
   // A remote caller that gives a readable subject its role re-places the records about it; a second subject it cannot read
@@ -396,19 +427,15 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // A stored write reads owner-only lineage as the owner only when its request did: a key bound to the owner after the
   // write was admitted (or a request that could not read the owner policy) gains nothing at storage, whether or not the
   // owner-only source list still names the source. A write admitted before requests recorded this (no ownerReads) is
-  // judged both ways, and its placement is held for resubmission when the two place it differently. Lineage rows are written by SQL, which the Rust arm refuses (requires raw_sql).
+  // judged both ways, and its placement is held for resubmission when the two place it differently.
   parityTest('a stored write reads a page still marked owner-only as the owner only when its request read as the owner', {
-    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken'], timeout: 120_000,
+    methods: ['putPage', 'insertAccessToken', 'getPage', 'insertSource', 'recordDerivationEdges'], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/child-example';
     const OWNER_KEY = 'tok-owner-ceiling';
     const ABSENT = 'people/absent-example';
     await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
-    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
-    const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
-    const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
-    await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')`,
-      [String(child!.id), String(origin!.id)]);
+    await deriveFromOwnerOnlySource(engine, CHILD);
     await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
       source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
     await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
@@ -439,13 +466,15 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // An owner write admitted before requests recorded whether they read as the owner, about a page only the owner reads, is
   // held for resubmission; sent again, it stores the placement its reply names.
   parityTest('household_add by the owner, admitted before requests recorded the owner read, is held for resubmission and stores the placement its reply names when sent again', {
-    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+    rustMultiuserStop: { ...AUDIENCE_HEADER_STOP, noEffect: noLineageRecord },
+    methods: ['putPage', 'insertAccessToken', 'getPage', 'insertSource', 'recordDerivationEdges'], timeout: 120_000,
   }, (engine) => ownerLineageCase(engine, true, true, true));
 
   // The same write about a page only the owner reads that has no household role is placed the same way whether the page
   // is read or treated as missing, so it is not held.
   parityTest('household_add by the owner, admitted before requests recorded the owner read, about an owner-only page with no role is placed without a resubmission', {
-    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+    rustMultiuserStop: { ...AUDIENCE_HEADER_STOP, noEffect: noLineageRecord },
+    methods: ['putPage', 'insertAccessToken', 'getPage', 'insertSource', 'recordDerivationEdges'], timeout: 120_000,
   }, (engine) => ownerLineageCase(engine, true, true, true, false));
 
   // A role change re-places only the records the caller can read: a record it cannot read is left as it is, so the call
@@ -491,7 +520,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
 
   // A deleted subject classifies nothing: a record about it stays with the adults, the way a record about a missing page does.
   parityTest('household_add about deleted subject pages, with no about_role, places each record as a record about a missing page', {
-    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS, 'softDeletePage'], timeout: 120_000,
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity', 'softDeletePage'], timeout: 120_000,
   }, async (engine) => {
     const ADULT = 'people/adult-example';
     const CHILD = 'people/kid-example';
