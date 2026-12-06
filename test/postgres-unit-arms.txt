@@ -644,6 +644,7 @@ test/engine-parity/sync-checkpoint-callers.test.ts
 test/engine-parity/sync-checkpoint.test.ts
 test/engine-parity/sync-import-provenance.test.ts
 test/engine-parity/sync-pass-pages.test.ts
+test/engine-parity/sync-pass-row-first-lease.test.ts
 test/engine-parity/sync-requests.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
 test/engine-parity/sync-route.test.ts
