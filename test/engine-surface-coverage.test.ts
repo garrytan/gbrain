@@ -422,7 +422,6 @@ const UNCALLED: readonly string[] = [
   'scanExactBatch',
   'setLocalStatementTimeout',
   'stampVersionChangeReason',
-  'writeGitHoldRow',
   'writeOpCheckpointRecords',
   'writeSyncAdmissionStamp',
   'writeSyncPassRow',
@@ -1683,19 +1682,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
     } finally {
       await engine.executeRaw('DELETE FROM pages WHERE source_id = $1', [sourceId]);
       await engine.executeRaw('DELETE FROM sources WHERE id = $1', [sourceId]);
-    }
-  },
-
-  writeGitHoldRow: async () => {
-    // Stores the record at the path, replacing any earlier one; read back via the op checkpoint record read.
-    const [src, inc, path] = ['smoke-g02-src', '00000000-0000-4000-8000-000000000205', 'smoke-g02/b.md'];
-    const fp = `${src}:${inc}:${path}`;
-    try {
-      await engine.writeGitHoldRow(src, inc, path, { code: 'first', n: 1 });
-      await engine.writeGitHoldRow(src, inc, path, { code: 'second', n: 2 });
-      expect(await engine.readOpCheckpointRecords('sync-hold', [fp, 'smoke-g02-absent'])).toEqual([{ code: 'second', n: 2 }]);
-    } finally {
-      await engine.executeRaw('DELETE FROM op_checkpoints WHERE fingerprint = $1', [fp]);
     }
   },
 
