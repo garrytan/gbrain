@@ -16,6 +16,7 @@ import { hasCJK } from '../cjk.ts';
 import { privateFactFilterForReader, resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { grantedPrivateFactSql } from '../access/member-facts.ts';
 import { SAVED_FACT_COLLAPSE_COLUMNS, type CollapseColumns } from './entity-facts.ts';
+import { RETRACTION } from './retraction-cues.ts';
 
 /** Words too common to count toward a saved-fact match; also the coverage relevance stopwords in ops/search.ts. */
 export const FACT_MATCH_STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their', 'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next']);
@@ -34,8 +35,7 @@ export interface SavedFactMatches { facts: Array<SavedFactMatch & CollapseColumn
 
 /** Default on (set false to turn off): a newer saved fact carrying a correction cue is returned ahead of the older fact it corrects, which is labelled `corrected_by`. */
 export const SAVED_FACTS_SUPERSEDE_KEY = 'search.saved_facts_supersede';
-/** Cues that withdraw what was said, so they correct without stating a new figure; the facts block's retraction cue starts from them (fact-relevance.ts). */
-export const RETRACTION = String.raw`retract(s|ed|ing|ion)?|disregard|scratch that|i misspoke|i was wrong|not what (i|we) (posted|said|wrote)|ignore (the|my|that|what)`;
+export { RETRACTION };
 const RETRACTION_CUE = new RegExp(String.raw`\b(${RETRACTION})\b`, 'i');
 /** What marks a saved fact as making a correction (Postgres ARE, matched case-insensitively); "corrected" and "correcting" report one made elsewhere. */
 const CORRECTION_CUE = String.raw`\m(correction|${RETRACTION})\M`;
