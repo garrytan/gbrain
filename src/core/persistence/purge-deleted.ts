@@ -302,7 +302,7 @@ interface RecordedExpiry { slugs: string[]; exclude: number[]; blocked: DeletedP
  * delete (`exclude`). A content failure counts toward the shared purge park (purge-parks.ts), so after
  * PURGE_PARK_LIMIT failures it is parked and skipped, like the managed purge's; a transient one is retried next run.
  */
-async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: number, retryParked: boolean, held: ReadonlySet<number>, only?: PurgeFilter): Promise<RecordedExpiry> {
+async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: number, retryParked: boolean, held: ReadonlySet<number>, only?: PurgeFilter, breakerAllowed?: ReadonlySet<string>): Promise<RecordedExpiry> {
   assertPurgeAge(olderThanHours);
   const hours = String(Math.floor(olderThanHours));
   const { parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
@@ -319,6 +319,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       out.blocked.push({ source_id: row.source_id, slug: row.slug, code: 'purge_parked', reason: parkedReason(row.park) });
       continue;
     }
+    if (breakerAllowed && !breakerAllowed.has(`${row.source_id}/${row.slug}`)) { out.exclude.push(row.id); continue; }
     try {
       const publicationId = randomUUID(), report = { appended: 0 };
       const deleted = await maintenanceTransaction(engine, async tx => {
@@ -553,7 +554,7 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
   assertPurgeAge(olderThanHours);
   const { release = [], allowBulkPurge = false, ...purge } = opts;
-  let boundOnly = purge.only;
+  let breakerAllowed: ReadonlySet<string> | undefined;
   if (!allowBulkPurge) {
     const releaseForecast = release.length
       ? ({ release: release.map((id) => ({ id })), hold: [] } as unknown as CarryForecast)
@@ -577,12 +578,9 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
         allowBulkPurge,
       });
     }
-    // Always bind execution to the exact previewed set (even when empty) so concurrent expiries cannot bypass the breaker.
-    const allowedSet = new Set(counted.map((p) => `${p.source_id}/${p.slug}`));
-    const prevOnly = purge.only;
-    boundOnly = prevOnly
-      ? (p) => prevOnly(p) && allowedSet.has(`${p.source_id}/${p.slug}`)
-      : (p) => allowedSet.has(`${p.source_id}/${p.slug}`);
+    // Always bind deletions to the exact previewed set (even when empty) so concurrent expiries cannot bypass the breaker,
+    // while keeping caller-scope parked tombstone reporting intact.
+    breakerAllowed = new Set(counted.map((p) => `${p.source_id}/${p.slug}`));
   }
   // GST-2766: an owner purge a park held is recorded apart from the park, so the carry clearing the park never drops it.
   await releaseStaleHolds(engine);
@@ -594,7 +592,7 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // GST-2689: a consented manual purge releases now the parked origins its preview counted, once their carry landed.
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => release.includes(origin.id)).map(origin => origin.id));
   await faultPoint('purge:after_carry');
-  const result = await purgeExpired(engine, olderThanHours, { ...purge, ...(boundOnly ? { only: boundOnly } : {}), owed });
+  const result = await purgeExpired(engine, olderThanHours, { ...purge, ...(breakerAllowed ? { breakerAllowed } : {}), owed });
   const reparked = new Set(result.blocked.filter(b => b.code === DERIVED_ORIGIN_PARKED_CODE).map(b => `${b.source_id}/${b.slug}`));
   await clearDerivedOriginParks(engine, carried.unparked.filter(origin => !reparked.has(`${origin.source_id}/${origin.slug}`)).map(origin => origin.id));
   const parked = origins.length + (result.origin_parked ?? 0);
@@ -669,25 +667,30 @@ async function purgeOwedPages(engine: BrainEngine, config: OperationContext['con
   return out;
 }
 
-async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; owed?: ReadonlySet<number> }): Promise<DeletedPagePurge> {
+async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; only?: PurgeFilter; breakerAllowed?: ReadonlySet<string>; owed?: ReadonlySet<number> }): Promise<DeletedPagePurge> {
   const { parkUncarriedInPurge } = await import('../repair/origin-carry.ts');
   const config = loadConfig() ?? { engine: engine.kind };
+  const deleteOnly: PurgeFilter | undefined = opts.breakerAllowed
+    ? (opts.only
+        ? (page) => opts.only!(page) && opts.breakerAllowed!.has(`${page.source_id}/${page.slug}`)
+        : (page) => opts.breakerAllowed!.has(`${page.source_id}/${page.slug}`))
+    : opts.only;
   if (!await managedPersistenceEnabled(engine)) {
     // #7130: a brain deactivated after managed syncs keeps their tombstones' records and receipts, so the hold applies here too.
     const kept = opts.automatic ? await readUnreviewedSyncTombstones(engine, olderThanHours) : [];
     // GST-2766: a page an owner purge is owed for is left out of both expiries and purged as that purge, tombstones included.
     const owed = [...opts.owed ?? []].filter(id => !kept.some(row => row.id === id));
     const rederive = opts.automatic ? await readRederiveHeldConcepts(engine) : [];
-    const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...owed, ...rederive]), opts.only);
+    const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...owed, ...rederive]), opts.only, opts.breakerAllowed);
     const exclude = [...recorded.exclude, ...kept.map(row => row.id), ...owed, ...rederive];
     const reparked = [...recorded.reparked];
     const result = await maintenanceTransaction(engine, async tx => {
       await declarePersistenceProtocol(tx);
       // FOR UPDATE: a page restored (and deleted again) while this runs waits, and the delete is limited to the locked pages
       // the filter approved, so a page soft-deleted after this read is never purged under the approval.
-      const approved = opts.only ? (await tx.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(
+      const approved = deleteOnly ? (await tx.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(
         `SELECT id, source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval FOR UPDATE`,
-        [String(Math.max(0, Math.floor(olderThanHours)))])).filter(page => opts.only!(page)).map(page => Number(page.id)) : undefined;
+        [String(Math.max(0, Math.floor(olderThanHours)))])).filter(page => deleteOnly(page)).map(page => Number(page.id)) : undefined;
       const skip = new Set(exclude);
       const expiring = approved ?? (await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`,
         [String(Math.max(0, Math.floor(olderThanHours)))])).map(page => Number(page.id));
@@ -699,7 +702,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       for (const [sourceId, slugs] of bySource) await redactExpiredPageJournal(tx, sourceId, slugs);
       return purged;
     });
-    const owner = await purgeOwedPages(engine, config, olderThanHours, owed, opts.only);
+    const owner = await purgeOwedPages(engine, config, olderThanHours, owed, deleteOnly);
     reparked.push(...owner.reparked);
     const held = kept.filter(row => row.expired);
     return { slugs: [...recorded.slugs, ...result.slugs, ...owner.slugs], count: recorded.slugs.length + result.count + owner.slugs.length,
@@ -742,7 +745,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     }
     // Reported above with its receipt's failure; the next run re-validates and submits it again.
     if (reconciledFailures.has(`${row.source_id}/${row.slug}`)) continue;
-    if (opts.only && !opts.only(row)) continue;
+    if (deleteOnly && !deleteOnly(row)) continue;
     try {
       const ctx: OperationContext = { engine, config, remote: false, sourceId: row.source_id, dryRun: false,
         logger: { info() {}, warn() {}, error() {} } };
@@ -756,7 +759,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       if (!snapshot?.page.deleted_at) continue;
       // Restored and deleted again since the scan: its recovery window restarted.
       if (new Date(snapshot.page.deleted_at).getTime() >= new Date(row.cutoff).getTime()) { deferred++; continue; }
-      if (opts.only && !opts.only({ source_id: row.source_id, slug: row.slug, deleted_at: snapshot.page.deleted_at })) continue;
+      if (deleteOnly && !deleteOnly({ source_id: row.source_id, slug: row.slug, deleted_at: snapshot.page.deleted_at })) continue;
       const purged = await submitPageMutation(ctx, { operation: 'delete_page', waitMs: maintenancePublishWaitMs(), params: { slug: row.slug, source_id: row.source_id,
         purge: true, ...(opts.owed?.has(Number(snapshot.page.id)) ? {} : { retention: true }), expected_revision: snapshot.revision, request_id: randomUUID() } });
       if ((purged.purge_held as { code?: unknown } | undefined)?.code === DERIVED_ORIGIN_PARKED_CODE) {

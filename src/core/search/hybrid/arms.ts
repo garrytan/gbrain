@@ -131,7 +131,7 @@ export async function runLexicalArms(
   markKeywordHits(keywordResults);
   markKeywordHits(titleResults);
   let subqueryKeywordArms: SubqueryLexicalArm[] | undefined;
-  if (req.resolvedMode.subquery_fusion === 'max_rrf') {
+  if (req.resolvedMode?.subquery_fusion === 'max_rrf') {
     const q0Arm: SubqueryLexicalArm = { subqueryId: subqueryIdForIndex(0), query, role: 'original', list: keywordResults };
     const variants = (expandedQueries ?? [])
       .slice(1, DEFAULT_MAX_SUBQUERY_ARMS)
