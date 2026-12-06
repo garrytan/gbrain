@@ -422,7 +422,6 @@ const UNCALLED: readonly string[] = [
   'scanExactBatch',
   'setLocalStatementTimeout',
   'stampVersionChangeReason',
-  'writeOpCheckpointRecords',
   'writeSyncAdmissionStamp',
   'writeSyncPassRow',
 ];
@@ -1682,23 +1681,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
     } finally {
       await engine.executeRaw('DELETE FROM pages WHERE source_id = $1', [sourceId]);
       await engine.executeRaw('DELETE FROM sources WHERE id = $1', [sourceId]);
-    }
-  },
-
-  writeOpCheckpointRecords: async () => {
-    // Each row's parent becomes the one-element array [record]; a re-write replaces; empty input is a no-op.
-    const op = 'smoke-g02-records-op';
-    try {
-      expect(await engine.writeOpCheckpointRecords(op, [])).toBeUndefined();
-      await engine.writeOpCheckpointRecords(op, [
-        { fingerprint: 'fp1', record: { v: 1 } },
-        { fingerprint: 'fp2', record: { v: 2 } },
-      ]);
-      expect(await engine.readOpCheckpointRecords(op, ['fp1', 'fp2'])).toEqual([{ v: 1 }, { v: 2 }]);
-      await engine.writeOpCheckpointRecords(op, [{ fingerprint: 'fp1', record: { v: 3 } }]);
-      expect(await engine.readOpCheckpointRecords(op, ['fp1'])).toEqual([{ v: 3 }]);
-    } finally {
-      await engine.executeRaw('DELETE FROM op_checkpoints WHERE op = $1', [op]);
     }
   },
 

@@ -1,7 +1,7 @@
 **The Rust engine's next storage members land on master, not called yet, and a purged or withdrawn fact stays hidden on Postgres after the fingerprint upgrade.**
 
 ### Added
-- Rust engine parts 5.1a to 5.1c: native store members for access credentials, grants, page and private visibility, the journal, the store codec and the persistence schema, with savepoint transactions, the sync lease, the fact embedding backfill and the owner IPC member classes. Most of them have no caller yet (72 engine methods are listed as not called); `gbrain init --rust` still exits 2 until the later parts land.
+- Rust engine parts 5.1a to 5.1c: native store members for access credentials, grants, page and private visibility, the journal, the store codec and the persistence schema, with savepoint transactions, the sync lease, the fact embedding backfill and the owner IPC member classes. Most of them have no caller yet (71 engine methods are listed as not called); `gbrain init --rust` still exits 2 until the later parts land.
 - `gbrain doctor --json` lists the byte-order slug index on the persistence request table (`persistence_requests_source_slug_c`) with the other online indexes.
 
 ### Fixed
