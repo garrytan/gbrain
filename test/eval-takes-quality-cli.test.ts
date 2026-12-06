@@ -226,5 +226,4 @@ describe('runEvalTakesQuality regress — inconclusive receipt handling', () => 
   });
 });
 
-// We import beforeAll / afterAll from bun:test; re-declare for the inner suite.
-import { beforeAll, afterAll } from 'bun:test';
+
