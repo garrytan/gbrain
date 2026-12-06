@@ -10,7 +10,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { startGithubFixture, type FixtureHandle } from './github-fixture.ts';
+import { GITHUB_HOSTS, startGithubFixture, type FixtureHandle } from './github-fixture.ts';
 import { StdioMcp, waitForExit } from './mcp-probe.ts';
 import { linuxStatIsDead } from '../../src/core/bounded-child-exec.ts';
 import { diffCatalog, diffContent, type Difference, type Snapshot } from './snapshot.ts';
@@ -239,8 +239,10 @@ export async function runCell(spec: CellSpec): Promise<Record<string, unknown>> 
 
     const served = fx.requests.slice(switchedAt);
     const foreign = served.filter(r => r.sha && r.sha !== spec.candidate.sha && r.status === 200);
+    const unattributed = served.filter(r => r.status === 200 && (r.host === 'loopback' || (GITHUB_HOSTS as readonly string[]).includes(r.host as (typeof GITHUB_HOSTS)[number])) && !r.sha && !r.external_dep);
     receipt.interposition = { after_switch: served, proxy: dedupe(fx.proxy), denied: dedupe(fx.proxy.filter(p => p.action === 'denied')) };
     if (foreign.length) fail('interposition', 'the updater fetched non-candidate commits: ' + foreign.map(r => r.host + r.path + '@' + r.sha!.slice(0, 7)).join(', '));
+    if (unattributed.length) fail('interposition', 'fixture answered GitHub requests without commit or external_dep attribution: ' + unattributed.map(r => r.host + r.path).join(', '));
     if (!served.some(r => r.sha === spec.candidate.sha && r.status === 200 && /tarball/.test(r.path))) fail('interposition', 'the updater never fetched the candidate tarball from the fixture');
 
     // ── 3. the installed build is the candidate commit ────────────────────
