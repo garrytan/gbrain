@@ -5,7 +5,7 @@
  * beside the real remote brain (#10975).
  */
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { noBrainError } from '../src/core/engine-connect.ts';
@@ -537,6 +537,111 @@ describe('noBrainError on MCP-only machines (#10975)', () => {
       expect(err.code).toBe('no_brain');
       expect(err.fix).toBeUndefined();
       expect(err.message).toContain('Claude Code');
+    });
+  });
+
+  test('detects Claude enterprise managed-mcp.json and treats unreadable managed config as inconclusive (Astra #3)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      const managedPath = join(home, 'managed-mcp.json');
+      writeFileSync(
+        managedPath,
+        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }),
+      );
+      const detected = noBrainError(cwd, { claudeManagedMcpPath: managedPath });
+      expect(detected.code).toBe('no_brain');
+      expect(detected.fix).toBeUndefined();
+      expect(detected.message).toContain('Claude Code');
+      expect(detected.message).toContain('remote MCP');
+
+      chmodSync(managedPath, 0o000);
+      try {
+        const unreadable = noBrainError(cwd, { claudeManagedMcpPath: managedPath });
+        expect(unreadable.code).toBe('no_brain');
+        expect(unreadable.fix).toBeUndefined();
+        expect(unreadable.message).toContain('could not be fully inspected');
+      } finally {
+        chmodSync(managedPath, 0o600);
+      }
+    });
+  });
+
+  test('resolves Claude local > project .mcp.json name precedence before classifying transport (Astra #4)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      writeFileSync(
+        join(cwd, '.mcp.json'),
+        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }),
+      );
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({
+          projects: {
+            [cwd]: {
+              enabledMcpjsonServers: ['gbrain'],
+              mcpServers: { gbrain: { command: 'gbrain', args: ['serve'] } },
+            },
+          },
+        }),
+      );
+      const err = noBrainError(cwd);
+      expect(err.code).toBe('no_brain');
+      expect(err.fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+    });
+  });
+
+  test('preserves Codex user receipt match across non-URL trusted project overrides (Astra #5)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      const codexDir = join(home, '.codex');
+      mkdirSync(codexDir, { recursive: true });
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        [
+          '[mcp_servers.my-brain]',
+          'url = "https://selfhosted.example.test/mcp"',
+          '[projects.' + JSON.stringify(cwd) + ']',
+          'trust_level = "trusted"',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(codexDir, '.gbrain-connection-codex-my-brain.json'),
+        JSON.stringify({ status: 'installed', mcp_url: 'https://selfhosted.example.test/mcp' }),
+      );
+      mkdirSync(join(cwd, '.codex'), { recursive: true });
+      writeFileSync(
+        join(cwd, '.codex', 'config.toml'),
+        ['[mcp_servers.my-brain]', 'startup_timeout_sec = 30'].join('\n'),
+      );
+      const preserved = noBrainError(cwd);
+      expect(preserved.code).toBe('no_brain');
+      expect(preserved.fix).toBeUndefined();
+      expect(preserved.message).toContain('Codex');
+
+      // When the project overrides the URL itself, the user receipt must no longer match.
+      writeFileSync(
+        join(cwd, '.codex', 'config.toml'),
+        ['[mcp_servers.my-brain]', 'url = "https://other.example.test/mcp"'].join('\n'),
+      );
+      const overridden = noBrainError(cwd);
+      expect(overridden.code).toBe('no_brain');
+      expect(overridden.fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+    });
+  });
+
+  test('treats EACCES config read failure as inconclusive rather than offering consent-free gbrain init (Astra #6)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      const userCfg = join(home, '.claude.json');
+      writeFileSync(
+        userCfg,
+        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }),
+      );
+      chmodSync(userCfg, 0o000);
+      try {
+        const err = noBrainError(cwd);
+        expect(err.code).toBe('no_brain');
+        expect(err.fix).toBeUndefined();
+        expect(err.message).toContain('could not be fully inspected');
+      } finally {
+        chmodSync(userCfg, 0o600);
+      }
     });
   });
 

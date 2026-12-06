@@ -67,9 +67,8 @@ export interface GrantValidationContext {
   operationNames: ReadonlySet<string>;
   delegateToolNames: ReadonlySet<string>;
   servingBrainId?: string;
-  /** Unchanged historical operation names already stored on an existing grant snapshot (e.g. retired to localOnly). */
+  /** Historical operation names already stored on an existing grant snapshot (e.g. retired to localOnly). */
   retainedOperationNames?: ReadonlySet<string>;
-  retainedDelegateToolNames?: ReadonlySet<string>;
 }
 
 export class GrantError extends Error {
@@ -150,7 +149,7 @@ export function delegationReasons(grant: ClientGrant, ctx: GrantValidationContex
   if (grant.revoked) reasons.push('client_revoked');
   if (!hasScope(grant.scopes, 'agent')) reasons.push('agent_scope_missing');
   if (!grant.boundTools?.length) reasons.push('delegated_tools_missing');
-  else if (grant.boundTools.some(name => !ctx.delegateToolNames.has(name) && !ctx.retainedDelegateToolNames?.has(name))) reasons.push('delegated_tools_unavailable');
+  else if (grant.boundTools.some(name => !ctx.delegateToolNames.has(name))) reasons.push('delegated_tools_unavailable');
   if (!grant.sourceId || !ctx.activeSourceIds.has(grant.sourceId)) reasons.push('source_inactive');
   if (!grant.boundSourceId || grant.boundSourceId !== grant.sourceId) reasons.push('delegated_source_mismatch');
   if (!grant.sourceId || !grant.federatedRead.includes(grant.sourceId)) reasons.push('delegated_read_source_missing');

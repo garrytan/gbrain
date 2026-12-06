@@ -437,19 +437,54 @@ describe('OAuth code and refresh grant boundaries', () => {
     expect(denied.after.sourceId).toBeNull();
     expect(denied.after.federatedRead).toEqual([]);
 
-    // Explicit --operations addition of a retired localOnly op must still be rejected.
+    // Admin Grants UI full-list narrowing (removing put_page while keeping historical code_*) must succeed (#11018).
+    const narrowedOps = historicalOps.filter(op => op !== 'put_page');
+    const narrowed = await rescopeClientGrant(engine, created.clientId, { allowedOperations: narrowedOps }, { actor: 'test' });
+    expect(narrowed.after.allowedOperations).not.toContain('put_page');
+    expect(narrowed.after.allowedOperations).toContain('code_callers');
+
+    // mcp provision --shared-skills memory-only and follow without --profile rebuild allowedOperations from existing and must succeed (#11018).
+    const memOnly = await provisionHarnessGrant(engine, {
+      name: 'retired-ops-rescope-example',
+      harness: 'claude-code',
+      url: 'https://brain.example/mcp',
+      clientId: created.clientId,
+      sharedSkills: 'memory-only',
+    }, 'test');
+    expect(memOnly.grant.scopes).not.toContain('skills_member_self');
+    const followed = await provisionHarnessGrant(engine, {
+      name: 'retired-ops-rescope-example',
+      harness: 'claude-code',
+      url: 'https://brain.example/mcp',
+      clientId: created.clientId,
+      sharedSkills: 'follow',
+    }, 'test');
+    expect(followed.grant.scopes).toContain('skills_member_self');
+
+    // Explicit --operations addition of a retired localOnly op NOT already held must still be rejected.
     await expect(
-      rescopeClientGrant(engine, created.clientId, { allowedOperations: ['search', 'code_callers'] }, { actor: 'test' }),
+      rescopeClientGrant(engine, created.clientId, { allowedOperations: ['search', 'code_blast'] }, { actor: 'test' }),
     ).rejects.toThrow('operations_unavailable');
 
-    // Legacy bearer token with historical code_callers in allowed_operations must allow --refresh-operations --add <valid>.
+    // Legacy bearer token with historical code_callers in allowed_operations must allow --refresh-operations --add <valid> and narrowing --operations, while rejecting NEW retired ops.
     const minted = await mintLegacyToken(engine, { name: 'retired-ops-token-example', scopes: ['read'], takesHolders: ['world'], allowedOperations: ['search'] });
-    await sql`UPDATE access_tokens SET allowed_operations = ARRAY['search', 'code_callers']::text[], permissions = jsonb_set(COALESCE(permissions, '{}'::jsonb), '{allowed_operations}', '["search","code_callers"]'::jsonb) WHERE id = ${minted.id}`;
+    await sql`UPDATE access_tokens SET allowed_operations = ARRAY['search', 'put_page', 'code_callers']::text[], permissions = jsonb_set(COALESCE(permissions, '{}'::jsonb), '{allowed_operations}', '["search","put_page","code_callers"]'::jsonb) WHERE id = ${minted.id}`;
     const refreshed = await rescopeLegacyToken(engine, parseRescopeTokenArgs(['retired-ops-token-example', '--refresh-operations', '--add', 'get_page']));
     expect(refreshed.after.operations).toContain('get_page');
     expect(refreshed.refresh?.unregistered).toEqual(['code_callers']);
+    const tokenNarrowed = await rescopeLegacyToken(engine, parseRescopeTokenArgs(['retired-ops-token-example', '--operations', 'search,code_callers']));
+    expect(tokenNarrowed.after.operations).toEqual(['search', 'code_callers']);
     await expect(
-      rescopeLegacyToken(engine, parseRescopeTokenArgs(['retired-ops-token-example', '--operations', 'search,code_callers'])),
-    ).rejects.toThrow('Unknown remote operation: code_callers');
+      rescopeLegacyToken(engine, parseRescopeTokenArgs(['retired-ops-token-example', '--operations', 'search,code_blast'])),
+    ).rejects.toThrow('Unknown remote operation: code_blast');
+  });
+
+  test('adding agent scope to a client with invalid historical bound_tools is still rejected with delegated_tools_unavailable (#11018)', async () => {
+    const sql = sqlQueryForEngine(engine);
+    const created = await memoryClient('invalid-bound-tools-agent-rescope-example');
+    await sql`UPDATE oauth_clients SET bound_tools = ARRAY['code_callers']::text[], bound_source_id = 'default', delegated_slug_prefixes = ARRAY['agents/test/']::text[] WHERE client_id = ${created.clientId}`;
+    await expect(
+      rescopeClientGrant(engine, created.clientId, { scopes: ['read', 'write', 'agent'] }, { actor: 'test' }),
+    ).rejects.toThrow('delegated_tools_unavailable');
   });
 });

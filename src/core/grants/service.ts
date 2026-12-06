@@ -146,8 +146,7 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   const validationCtx = await grantValidationContext(db, opts.servingBrainId);
   validateClientGrant(after, {
     ...validationCtx,
-    ...(changes.allowedOperations === undefined && before.allowedOperations ? { retainedOperationNames: new Set(before.allowedOperations) } : {}),
-    ...(changes.boundTools === undefined && before.boundTools ? { retainedDelegateToolNames: new Set(before.boundTools) } : {}),
+    ...(before.allowedOperations ? { retainedOperationNames: new Set(before.allowedOperations) } : {}),
   });
   if (JSON.stringify({ ...after, revision: before.revision }) === JSON.stringify(before)) {
     return { before, after: before, revision: before.revision, dryRun: opts.dryRun === true };
@@ -198,7 +197,6 @@ export async function recordFirstConsentInTransaction(db: GrantDatabase, clientI
   validateClientGrant(after, {
     ...consentCtx,
     ...(before.allowedOperations ? { retainedOperationNames: new Set(before.allowedOperations) } : {}),
-    ...(before.boundTools ? { retainedDelegateToolNames: new Set(before.boundTools) } : {}),
   });
   await persistGrant(sql, before, after, actor, 'consent');
   return { before, after, revision: 1, dryRun: false };

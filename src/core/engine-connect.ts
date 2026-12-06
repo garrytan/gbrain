@@ -76,9 +76,14 @@ const MAX_CLAUDE_USER_CONFIG_BYTES = 32 * 1024 * 1024;
 const MAX_PROJECT_ANCESTOR_DEPTH = 64;
 const SAFE_RECEIPT_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
+export interface RemoteMcpDetectOptions {
+  claudeManagedMcpPath?: string;
+}
+
 type BoundedReadResult =
   | { status: 'ok'; text: string }
   | { status: 'oversized' }
+  | { status: 'error' }
   | { status: 'absent' };
 
 interface HarnessScanResult {
@@ -89,6 +94,7 @@ interface HarnessScanResult {
 interface EffectiveServerEntry {
   entry: Record<string, unknown>;
   scope: 'user' | 'project';
+  urlOrigin: 'user' | 'project' | 'managed';
 }
 
 interface ReceiptLookup {
@@ -147,8 +153,10 @@ function readBoundedText(path: string, maxBytes = MAX_HARNESS_CONFIG_BYTES): Bou
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
     return { status: 'ok', text: Buffer.concat(chunks, total).toString('utf8') };
-  } catch { // silent-read-ok: missing or unreadable harness config falls back to normal no_brain guidance
-    return { status: 'absent' };
+  } catch (err) { // silent-read-ok: missing config is absent; permission/IO failures stay inconclusive
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { status: 'absent' };
+    return { status: 'error' };
   } finally {
     if (fd !== null) {
       try { closeSync(fd); } catch { /* silent-read-ok */ }
@@ -184,14 +192,19 @@ function parseTomlObject(text: string): Record<string, unknown> | null {
   }
 }
 
-function hasInstalledConnectionReceipt(receipt: ReceiptLookup | undefined, name: string, url: URL): boolean {
-  if (!receipt || name === '.' || name === '..' || !SAFE_RECEIPT_NAME_RE.test(name)) return false;
+function isInconclusiveRead(read: BoundedReadResult): boolean {
+  return read.status === 'oversized' || read.status === 'error';
+}
+
+function checkInstalledConnectionReceipt(receipt: ReceiptLookup | undefined, name: string, url: URL): EntryMatch {
+  if (!receipt || name === '.' || name === '..' || !SAFE_RECEIPT_NAME_RE.test(name)) return 'none';
   const read = readBoundedText(join(receipt.dir, `.gbrain-connection-${receipt.adapterId}-${name}.json`));
-  if (read.status !== 'ok') return false;
+  if (read.status === 'absent') return 'none';
+  if (read.status !== 'ok') return 'inconclusive';
   const parsed = parseJsonObject(read.text);
-  if (!parsed || parsed.status !== 'installed') return false;
+  if (!parsed || parsed.status !== 'installed') return 'none';
   const receiptUrl = parseHttpUrl(parsed.mcp_url);
-  return receiptUrl !== null && receiptUrl.href === url.href;
+  return receiptUrl !== null && receiptUrl.href === url.href ? 'matched' : 'none';
 }
 
 type ResolvedEntryUrl =
@@ -245,23 +258,7 @@ function classifyRemoteGbrainEntry(name: string, entry: unknown, env: NodeJS.Pro
   }
   if (resolved.kind !== 'url') return 'none';
   if (hasGbrainIdentityWithoutUrl(name, entry) || isHostedGbrainHost(resolved.url.hostname)) return 'matched';
-  return hasInstalledConnectionReceipt(receipt, name, resolved.url) ? 'matched' : 'none';
-}
-
-function classifyRemoteGbrainServers(
-  servers: unknown,
-  env: NodeJS.ProcessEnv,
-  receipt?: ReceiptLookup,
-): { matched: string[]; inconclusive: string[] } {
-  if (!isRecord(servers)) return { matched: [], inconclusive: [] };
-  const matched: string[] = [];
-  const inconclusive: string[] = [];
-  for (const [name, entry] of Object.entries(servers)) {
-    const status = classifyRemoteGbrainEntry(name, entry, env, receipt);
-    if (status === 'matched') matched.push(name);
-    else if (status === 'inconclusive') inconclusive.push(name);
-  }
-  return { matched, inconclusive };
+  return checkInstalledConnectionReceipt(receipt, name, resolved.url);
 }
 
 function mergeServerEntry(base: Record<string, unknown> | undefined, override: Record<string, unknown>): Record<string, unknown> {
@@ -280,12 +277,20 @@ function applyServerLayer(
   servers: unknown,
   scope: 'user' | 'project',
   replaceWhole = false,
+  urlOriginOverride?: 'user' | 'project' | 'managed',
 ): void {
   if (!isRecord(servers)) return;
+  const origin = urlOriginOverride ?? scope;
   for (const [name, entry] of Object.entries(servers)) {
     if (!isRecord(entry)) continue;
     const prev = target.get(name);
-    target.set(name, { entry: replaceWhole ? { ...entry } : mergeServerEntry(prev?.entry, entry), scope });
+    if (replaceWhole || !prev || entry.command !== undefined) {
+      target.set(name, { entry: { ...entry }, scope, urlOrigin: origin });
+    } else {
+      const merged = mergeServerEntry(prev.entry, entry);
+      const urlOrigin = entry.url !== undefined ? origin : prev.urlOrigin;
+      target.set(name, { entry: merged, scope, urlOrigin });
+    }
   }
 }
 
@@ -296,8 +301,8 @@ function scanEffectiveRemoteGbrain(
   userReceipt?: ReceiptLookup,
 ): HarnessScanResult {
   let inconclusive = false;
-  for (const [name, { entry, scope }] of effective) {
-    const status = classifyRemoteGbrainEntry(name, entry, env, scope === 'user' ? userReceipt : undefined);
+  for (const [name, { entry, scope, urlOrigin }] of effective) {
+    const status = classifyRemoteGbrainEntry(name, entry, env, urlOrigin === 'user' ? userReceipt : undefined);
     if (status === 'matched') return { detected: { harness, scope }, inconclusive: false };
     if (status === 'inconclusive') inconclusive = true;
   }
@@ -385,23 +390,56 @@ function codexUserConfigPath(env: NodeJS.ProcessEnv): string {
   return join(home || homedir(), '.codex', 'config.toml');
 }
 
-function detectClaudeRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): HarnessScanResult {
+function claudeManagedMcpConfigPath(env: NodeJS.ProcessEnv): string {
+  if (process.platform === 'darwin') return '/Library/Application Support/ClaudeCode/managed-mcp.json';
+  if (process.platform === 'win32') return join(env.ProgramData?.trim() || 'C:\\ProgramData', 'ClaudeCode', 'managed-mcp.json');
+  return '/etc/claude-code/managed-mcp.json';
+}
+
+function detectClaudeRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv, opts?: RemoteMcpDetectOptions): HarnessScanResult {
   let inconclusive = false;
   const userConfigPath = claudeUserMcpConfigPath();
   const userRead = readBoundedText(userConfigPath, MAX_CLAUDE_USER_CONFIG_BYTES);
-  if (userRead.status === 'oversized') inconclusive = true;
+  if (isInconclusiveRead(userRead)) inconclusive = true;
   const userCfg = userRead.status === 'ok' ? parseJsonObject(userRead.text) : null;
 
   const userSettingsRead = readBoundedText(claudeUserSettingsPath());
-  if (userSettingsRead.status === 'oversized') inconclusive = true;
+  if (isInconclusiveRead(userSettingsRead)) inconclusive = true;
   const userSettings = userSettingsRead.status === 'ok' ? parseJsonObject(userSettingsRead.text) : null;
 
   const userProjects = userCfg && isRecord(userCfg.projects) ? userCfg.projects : null;
   const repoDirs = repoProjectDirs(cwd);
   const rootToLeaf = [...repoDirs].reverse();
 
+  // Resolve effective Claude servers in precedence order: user < approved project .mcp.json < local < managed.
   const effective = new Map<string, EffectiveServerEntry>();
   if (userCfg) applyServerLayer(effective, userCfg.mcpServers, 'user', true);
+
+  for (const dir of rootToLeaf) {
+    const projectRecord = userProjects ? lookupProjectRecord(userProjects, dir) : null;
+    const localSettingsRead = readBoundedText(join(dir, '.claude', 'settings.local.json'));
+    if (isInconclusiveRead(localSettingsRead)) inconclusive = true;
+    const localSettings = localSettingsRead.status === 'ok' ? parseJsonObject(localSettingsRead.text) : null;
+    const approval = collectClaudeApprovalState([userSettings, projectRecord, localSettings]);
+
+    const projectRead = readBoundedText(join(dir, '.mcp.json'));
+    if (isInconclusiveRead(projectRead)) {
+      if (approval.enableAll || approval.enabled.size > 0 || projectRead.status === 'error') inconclusive = true;
+      continue;
+    }
+    const projectCfg = projectRead.status === 'ok' ? parseJsonObject(projectRead.text) : null;
+    if (projectCfg && isRecord(projectCfg.mcpServers)) {
+      for (const [name, entry] of Object.entries(projectCfg.mcpServers)) {
+        if (!isRecord(entry)) continue;
+        if (!approval.disabled.has(name) && (approval.enableAll || approval.enabled.has(name))) {
+          effective.set(name, { entry: { ...entry }, scope: 'project', urlOrigin: 'project' });
+        }
+      }
+    }
+    for (const name of approval.disabled) {
+      if (effective.get(name)?.scope === 'project') effective.delete(name);
+    }
+  }
 
   const disabledMcpServers = new Set<string>();
   if (userProjects) {
@@ -414,39 +452,22 @@ function detectClaudeRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): Harn
   }
   for (const name of disabledMcpServers) effective.delete(name);
 
+  const managedPath = opts?.claudeManagedMcpPath ?? claudeManagedMcpConfigPath(env);
+  const managedRead = readBoundedText(managedPath);
+  if (isInconclusiveRead(managedRead)) inconclusive = true;
+  const managedCfg = managedRead.status === 'ok' ? parseJsonObject(managedRead.text) : null;
+  if (managedCfg) applyServerLayer(effective, managedCfg.mcpServers, 'user', true, 'managed');
+
   const receipt: ReceiptLookup = { dir: dirname(userConfigPath), adapterId: 'claude-code' };
-  const direct = scanEffectiveRemoteGbrain(effective, 'claude-code', env, receipt);
-  if (direct.detected) return direct;
-  if (direct.inconclusive) inconclusive = true;
-
-  for (const dir of repoDirs) {
-    const projectRecord = userProjects ? lookupProjectRecord(userProjects, dir) : null;
-    const localSettingsRead = readBoundedText(join(dir, '.claude', 'settings.local.json'));
-    if (localSettingsRead.status === 'oversized') inconclusive = true;
-    const localSettings = localSettingsRead.status === 'ok' ? parseJsonObject(localSettingsRead.text) : null;
-    const approval = collectClaudeApprovalState([userSettings, projectRecord, localSettings]);
-
-    const projectRead = readBoundedText(join(dir, '.mcp.json'));
-    if (projectRead.status === 'oversized') {
-      if (approval.enableAll || approval.enabled.size > 0) inconclusive = true;
-      continue;
-    }
-    const projectCfg = projectRead.status === 'ok' ? parseJsonObject(projectRead.text) : null;
-    if (!projectCfg) continue;
-    const classified = classifyRemoteGbrainServers(projectCfg.mcpServers, env);
-    const isApproved = (name: string) =>
-      !disabledMcpServers.has(name) && !approval.disabled.has(name) && (approval.enableAll || approval.enabled.has(name));
-    if (classified.matched.some(isApproved)) return { detected: { harness: 'claude-code', scope: 'project' }, inconclusive: false };
-    if (classified.inconclusive.some(isApproved)) inconclusive = true;
-  }
-  return { detected: null, inconclusive };
+  const scanned = scanEffectiveRemoteGbrain(effective, 'claude-code', env, receipt);
+  return scanned.detected ? scanned : { detected: null, inconclusive: inconclusive || scanned.inconclusive };
 }
 
 function detectCodexRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): HarnessScanResult {
   let inconclusive = false;
   const userConfigPath = codexUserConfigPath(env);
   const userRead = readBoundedText(userConfigPath);
-  if (userRead.status === 'oversized') inconclusive = true;
+  if (isInconclusiveRead(userRead)) inconclusive = true;
   const userCfg = userRead.status === 'ok' ? parseTomlObject(userRead.text) : null;
 
   const effective = new Map<string, EffectiveServerEntry>();
@@ -461,7 +482,7 @@ function detectCodexRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): Harne
   if (codexProjectTrusted) {
     for (const dir of [...repoDirs].reverse()) {
       const projectRead = readBoundedText(join(dir, '.codex', 'config.toml'));
-      if (projectRead.status === 'oversized') {
+      if (isInconclusiveRead(projectRead)) {
         inconclusive = true;
         continue;
       }
@@ -482,7 +503,7 @@ function detectOpencodeRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): Ha
 
   for (const file of [join(ocDir, 'opencode.json'), join(ocDir, 'opencode.jsonc')]) {
     const read = readBoundedText(file);
-    if (read.status === 'oversized') {
+    if (isInconclusiveRead(read)) {
       inconclusive = true;
       continue;
     }
@@ -492,7 +513,7 @@ function detectOpencodeRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): Ha
   for (const dir of [...repoProjectDirs(cwd)].reverse()) {
     for (const file of [join(dir, 'opencode.json'), join(dir, 'opencode.jsonc')]) {
       const read = readBoundedText(file);
-      if (read.status === 'oversized') {
+      if (isInconclusiveRead(read)) {
         inconclusive = true;
         continue;
       }
@@ -509,9 +530,10 @@ function detectOpencodeRemoteMcp(cwd: string | null, env: NodeJS.ProcessEnv): Ha
 function scanRemoteGbrainMcp(
   cwd: string | null = safeCwd(),
   env: NodeJS.ProcessEnv = process.env,
+  opts?: RemoteMcpDetectOptions,
 ): { detected: DetectedRemoteMcpHarness | null; inconclusiveHarness: DetectedRemoteMcpHarness['harness'] | null } {
   const scanners: Array<{ harness: DetectedRemoteMcpHarness['harness']; run: () => HarnessScanResult }> = [
-    { harness: 'claude-code', run: () => detectClaudeRemoteMcp(cwd, env) },
+    { harness: 'claude-code', run: () => detectClaudeRemoteMcp(cwd, env, opts) },
     { harness: 'codex', run: () => detectCodexRemoteMcp(cwd, env) },
     { harness: 'opencode', run: () => detectOpencodeRemoteMcp(cwd, env) },
   ];
@@ -530,13 +552,17 @@ function scanRemoteGbrainMcp(
 }
 
 /** Detect an enabled remote HTTP gbrain MCP registration across supported harnesses. */
-export function detectRemoteGbrainMcp(cwd: string | null = safeCwd(), env?: NodeJS.ProcessEnv): DetectedRemoteMcpHarness | null {
-  return scanRemoteGbrainMcp(cwd, env).detected;
+export function detectRemoteGbrainMcp(
+  cwd: string | null = safeCwd(),
+  env?: NodeJS.ProcessEnv,
+  opts?: RemoteMcpDetectOptions,
+): DetectedRemoteMcpHarness | null {
+  return scanRemoteGbrainMcp(cwd, env, opts).detected;
 }
 
 /** No config on this machine: the classified error with the keyless-init fix (omitted when remote MCP is configured). */
-export function noBrainError(cwd: string | null = safeCwd()) {
-  const scan = scanRemoteGbrainMcp(cwd);
+export function noBrainError(cwd: string | null = safeCwd(), opts?: RemoteMcpDetectOptions) {
+  const scan = scanRemoteGbrainMcp(cwd, process.env, opts);
   if (scan.detected) {
     const harnessLabel = REMOTE_MCP_HARNESS_LABEL[scan.detected.harness];
     return opError(
