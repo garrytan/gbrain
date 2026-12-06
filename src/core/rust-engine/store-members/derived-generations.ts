@@ -7,6 +7,8 @@
  */
 import type { GenerationRowKey, LiveGenerationRow } from '../../engine-sql/derived-generations.ts';
 import type { LedgerScrubCounts } from '../../engine-sql/generation-ledger.ts';
+import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
+import type { GenerationRepairFilter, HeldGenerationListRow } from '../../engine-sql/generation-repair.ts';
 import { checkGenerationPageRowsQuery, type GenerationPageRow, type GenerationPageRowsQuery } from '../../engine-sql/generation-page-rows.ts';
 import { checkGenerationVersionProducer, type AtomOriginInputRow, type AtomWriteReceiptRow, type GenerationVersionProducer, type ProducerVersionRow }
   from '../../engine-sql/generation-atom-reads.ts';
@@ -34,6 +36,13 @@ export const scrubGenerationPageRows: StoreMember<[sourceId: string, fenceKinds:
 /** The fact purge scrub: every preimage, held proposal, held context and fence block that carries a lowercase needle. */
 export const scrubGenerationTextRows: StoreMember<[sourceId: string, needles: readonly string[]], LedgerScrubCounts> = async (brain, sourceId, needles) =>
   storeCall({ member: 'scrubGenerationTextRows', sourceId }, () => brain.scrubGenerationTextRows(sourceId, [...needles]));
+
+/** The held rows of `kind`, filtered, in id order. */
+export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter], HeldGenerationListRow[]> =
+  async (brain, sourceIds, kind, filter) => {
+    const checked = checkedRepairFilter(filter);
+    return storeCall({ member: 'listHeldGenerationRows' }, () => brain.listHeldGenerationRows([...sourceIds], kind, { ...checked }));
+  };
 
 /** The recorded fence block of each generation of `generationIds`, in id order. */
 export const readGenerationFenceBlocks: StoreMember<[generationIds: readonly number[]], GenerationFenceBlockRow[]> = async (brain, generationIds) =>

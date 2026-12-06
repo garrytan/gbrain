@@ -24,6 +24,13 @@ export const upsertFactRelinkAttempt: Member<'upsertFactRelinkAttempt'> = async 
   }, { keepModelAndRun: opts.keepModelAndRun === true }));
 };
 
+export const listFactRelinkOutcomes: Member<'listFactRelinkOutcomes'> = async (brain, sourceId, factIds, outcomes) => {
+  for (const id of factIds) requireFactId('listFactRelinkOutcomes', id);
+  const rows: Array<{ fact_id: number; outcome: string }> = await storeCall({ member: 'listFactRelinkOutcomes', sourceId },
+    () => brain.listFactRelinkOutcomes(sourceId, factIds, outcomes));
+  return rows.map(r => ({ fact_id: Number(r.fact_id), outcome: r.outcome }));
+};
+
 export const deleteFactRelinkMemos: Member<'deleteFactRelinkMemos'> = async (brain, sourceId, tier, targetSlug) => {
   await storeCall({ member: 'deleteFactRelinkMemos', sourceId }, () => brain.deleteFactRelinkMemos(sourceId, tier, targetSlug));
 };

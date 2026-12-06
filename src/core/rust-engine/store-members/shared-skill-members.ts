@@ -18,7 +18,8 @@
  * readSharedSkillServingEpoch's (access-grants.ts). The store runs one write transaction at a time, so the FOR UPDATE
  * locks the SQL engines take change nothing here.
  */
-import type { SharedSkillCatalogIdentity, SharedSkillPolicyWrite, SharedSkillRevisionWrite } from '../../engine-sql/shared-skill-members.ts';
+import type { SharedSkillCatalogIdentity, SharedSkillPolicyWrite, SharedSkillRevisionKey, SharedSkillRevisionWrite } from '../../engine-sql/shared-skill-members.ts';
+import type { StoredSkillRevision } from '../../shared-skills/model.ts';
 import type { SharedSkillPackRow } from '../../engine-sql/shared-skill-members.ts';
 import { storeErrorCode } from '../store-errors.ts';
 import { readSharedSkillServingEpoch } from './access-grants.ts';
@@ -82,3 +83,6 @@ export const writeSharedSkillRevision: StoreMember<[write: SharedSkillRevisionWr
   }
   await call('writeSharedSkillRevision', () => brain.writeSharedSkillRevision(write));
 };
+
+export const readSharedSkillRevision: StoreMember<[key: SharedSkillRevisionKey], StoredSkillRevision | undefined> = async (brain, key) =>
+  (await call('readSharedSkillRevision', () => brain.readSharedSkillRevision(key)) as StoredSkillRevision | null) ?? undefined;

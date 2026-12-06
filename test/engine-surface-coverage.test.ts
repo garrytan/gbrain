@@ -98,7 +98,7 @@ const INTERFACE_METHODS: readonly string[] = [
   'listSubagentMessages', 'countSubagentMessages', 'insertSubagentMessage', 'listSubagentToolExecutions', 'hasSubagentToolExecution', 'listSubagentWriteOutcomes', 'listSubagentOneshotLedger', 'summarizeSubagentToolExecutions', 'listSubagentPutPageSlugs', 'listSubagentPutPageWrites', 'listSubagentRetainedPutPages', 'listSubagentStagedPages', 'listSubagentTimelineAppendCalls', 'recordSubagentToolExecutions', 'startSubagentToolExecution', 'completeSubagentToolExecution', 'failSubagentToolExecution',
   // group D (takes, salience and code-edge reads)
   'countOffGridTakeWeights', 'planFactPurgeTakes',
-  'listTakeRowsForPage', 'countZeroWeightWithTakes', 'hasCodeEdgesSymbol',
+  'listTakeRowsForPage', 'readTakePreimages', 'countZeroWeightWithTakes', 'hasCodeEdgesSymbol',
   'listHeldFenceTakeRows', 'readTakeRowTrust', 'listTopResolvedTakesForHolder', 'listAbandonedTakes',
   'readLivePageIdBySlug', 'readPageTierRef', 'readPageTierRows', 'pageHasFrontmatterKey', 'listTakeIdsLeavingFence', 'deleteTakesByIds', 'findTakeId', 'stampTakeResolvedAt', 'recordTakeHoldersUsed', 'listTakeHoldersAtRows',
   'listOverwriteCandidates', 'listVersionsAfter', 'listOverwriteLivePages', 'readPageVersionRow',
@@ -115,7 +115,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // (engine-sql/fence-projection.ts, trust-fence.ts, row-tier.ts, unwithdrawn-restore.ts; test/engine-parity/page-fence-writes.test.ts)
   'listQuotedTakeRows', 'listPageFenceFactCells', 'hasPositionedPageFacts', 'hasFenceAbsentHold', 'listPageTakeRowNums', 'expireFenceFacts', 'refreshFenceFactFields',
   'clearChangedTakeResolutions', 'writeFenceTakeResolutions', 'detachFenceFactRows', 'listOccupiedFenceRowNums', 'moveGuardedFenceRows', 'listTrustedPrivateCopies',
-  'readLiveFenceFactAt', 'listFactsAboveWriter', 'readTierProjectionPage', 'readPageInlineBody', 'deletePurgedSlugStoreRows', 'listPageSecretOccurrences', 'deletePurgedSlugHolds', 'readHeldConcept', 'isConceptStillHeld', 'lockHeldConcept', 'lockLiveConceptMembers', 'listLiveConceptMemberRevisions', 'listConceptIncomingLinks', 'carryConceptIncomingLinks', 'readTombstoneWindow', 'readConceptStatedKinds', 'readRebuildAccess', 'readHeldConceptRows', 'listCatalogRelations', 'readCatalogSchemaVersion', 'listCatalogForeignKeys', 'upsertExtractRollupDay',
+  'readLiveFenceFactAt', 'listFactsAboveWriter', 'readTierProjectionPage', 'readPageInlineBody', 'readOpCheckpointDoc', 'deletePurgedSlugStoreRows', 'listPageSecretOccurrences', 'deletePurgedSlugHolds', 'readHeldConcept', 'isConceptStillHeld', 'lockHeldConcept', 'lockLiveConceptMembers', 'listLiveConceptMemberRevisions', 'listConceptIncomingLinks', 'carryConceptIncomingLinks', 'readTombstoneWindow', 'readConceptStatedKinds', 'readRebuildAccess', 'readHeldConceptRows', 'listCatalogRelations', 'readCatalogSchemaVersion', 'listCatalogForeignKeys', 'upsertExtractRollupDay',
   // decide family, group B: calibration profiles
   'getLatestCalibrationProfile', 'isCalibrationProfileUnchanged', 'insertCalibrationProfile', 'readVoiceGateHealth', 'purgeCalibrationProfilesByWave',
   
@@ -322,8 +322,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'countConversationPipelinePages', 'listPersistentWriterContention', 'countRowTrustTiers', 'countLegacyUnknownBySource', 'listTrustColumns', 'listTrustClaimTargets', 'countClaimLiftedRows',
   // Doctor source reads (engine-sql/doctor-sources.ts; covered by test/engine-parity/doctor-sources.test.ts)
   'readDoctorSources', 'listGuestSourceRows', 'listCheckoutRoots', 'listPendingRoster', 'countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds',
-  'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
-  'listActiveFactsForEntity', 'readFactSubject',
+  'upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos',
+  'listActiveFactsForEntity', 'readFactSubject', 'listFactsForPage',
   'countUnconsolidatedFactsBySource', 'maxFenceRowNum', 'listStoredFenceFactRows', 'countWorldFacts',
   // lane 4 facts-cycle sites (item 4.2)
   'listPhantomFactRows', 'listCanonicalFenceRowNums', 'moveFactToPage', 'repointInboundLinks', 'repointOutboundLinks', 'pageHasTimelineEntries',
@@ -340,13 +340,13 @@ const INTERFACE_METHODS: readonly string[] = [
   'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'listPurgeMatchCandidates', 'lockPurgeSource', 'insertHoldingPagePurges',
   'insertTakePurge', 'deletePurgedTakes', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals',
   'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgeTakeProposals',
-  'blankPurgeCoreEditNotices', 'deletePurgedFacts', 'deletePurgedChunks', 'listPurgedPageRevisions', 'insertPurgeEffects', 'readFactSnapshots', 'listConceptLineageRows', 'listConceptInputRows', 'listNamedVisibilityRows', 'listWorldFactsFromPrivateSources', 'listFactsForRelevance',
+  'blankPurgeCoreEditNotices', 'deletePurgedFacts', 'deletePurgedChunks', 'listPurgedPageRevisions', 'insertPurgeEffects', 'listClosedConsolidationTies', 'readFactSnapshots', 'listConceptLineageRows', 'listConceptInputRows', 'listNamedVisibilityRows', 'listWorldFactsFromPrivateSources', 'listFactsForRelevance',
   'countUncomparableFacts', 'matchSavedFacts', 'readFactForOwnerAction', 'listFactQuotedPageMatches',
   'listOwnerTierFacts', 'countDerivedFactTaint',
   // Fact purge plan, dry run and --match reads (engine-sql/facts-purge-plan.ts; covered by test/engine-parity/purge-plan.test.ts)
   'listRequestsCarryingClaim', 'listRequestsHoldingStagings', 'countPurgeProbe', 'listPurgeProbeItems',
   // Repair, doctor and write-path statements (engine-sql/facts-repair.ts, facts-doctor.ts, facts-trust.ts; test/engine-parity/facts-repair-sites.test.ts)
-  'listActiveSourceIds', 'tightenDatabaseFactVisibility', 'readFactLiveVisibility', 'tightenFencedFactVisibility', 'listPageAccessKeys', 'listAtomLineageRows', 'listChronicleEventVisibilityRows', 'listAliasOnlyPrivatePages', 'listOpenTwinRows', 'listOpenFactsWindow', 'countOpenFactReasons', 'listLabelledPages', 'listLiveLabelRows', 'listClearDependents', 'listContextualRetrievalModes', 'listUnembeddedChunkPages', 'restoreConsolidationTie', 'countSegmentedCensusPages', 'readFactTableCatalog', 'readFactEntitySlugById', 'listLivePageTitles', 'computeFactFingerprints', 'listOversizedStaleFacts', 'listFactProvenance', 'recordDerivationEdges', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'retireSupersededFact', 'expireFactSuperseded', 'expireFactAtDate', 'readFactsFtsIndexState', 'swapFactsFtsIndex',
+  'listActiveSourceIds', 'tightenDatabaseFactVisibility', 'readFactLiveVisibility', 'tightenFencedFactVisibility', 'listPageAccessKeys', 'listAtomLineageRows', 'listChronicleEventVisibilityRows', 'listAliasOnlyPrivatePages', 'listOpenTwinRows', 'listOpenFactsWindow', 'countOpenFactReasons', 'listLabelledPages', 'listLiveLabelRows', 'listClearDependents', 'listContextualRetrievalModes', 'listUnembeddedChunkPages', 'restoreConsolidationTie', 'countSegmentedCensusPages', 'readFactTableCatalog', 'readFactEntitySlugById', 'listLivePageTitles', 'computeFactFingerprints', 'listOversizedStaleFacts', 'listFactProvenance', 'recordDerivationEdges', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'retireSupersededFact', 'expireFactSuperseded', 'expireFactAtDate', 'readFactActivity', 'readFactsFtsIndexState', 'swapFactsFtsIndex',
   'readFactsEmbeddingColumn', 'listNearestFacts', 'listSlotRows', 'listPoolUnbackedKeys', 'listCallOffCueFacts', 'listPoolEntityPairs', 'listPooledFactRows', 'readOwnMemberFactIds',
   'readEntityNewestFacts', 'matchHeadStems',
   'listOntologyStreamSlugs',
@@ -504,7 +504,7 @@ const INTERFACE_METHODS: readonly string[] = [
     'restoreEventProjection', 'listOrphanedChronicleOwners', 'listChronicleEventSlotRows', 'listChronicleCoverageGapRows',
   'readOAuthClientWriteGrant', 'readAccessTokenWriteGrant', 'shareLockWriteCredential',
   'readFolderAccess', 'cancelWriteRow', 'readRetirementHop', 'readEntityCardRows', 'findFuzzyEntityCandidates', 'findExactBasenameCandidates', 'listWriteRequestRows',
-  'readAccessStoreConfig', 'writeAccessStoreConfig', 'ensureAccessPolicyState', 'lockAccessPolicy', 'listAccessRules', 'readAccessPolicyRevisions', 'listAccessCoverage', 'readAccessStateUnreadable', 'applyAccessRuleChanges', 'restampAccessWindow', 'finishAccessRestamp', 'countAccessFolderDrift', 'insertAccessPolicyRevision', 'markAccessRevisionsApplied', 'approveAccessPolicyRevision', 'hasAccessPolicyState', 'listAccessPrefixSlugs', 'readAccessPolicyMarks', 'replaceAccessInvalidCoverage', 'listUnboundTokenNames', 'listUnboundClientIds', 'readLiveAccessToken', 'filterUnarchivedSourceIds', 'recordTokenSetupReads', 'listKeysReadingSource', 'countCompanyPages', 'revokeAccessTokenById', 'readUnfinishedAccessMigration', 'insertAccessMigration', 'recordAccessMigrationPhase', 'switchAccessMigration', 'listAccessPolicySources', 'countPeopleFolderPages', 'readGitHoldRecords', 'readGitHoldRetryRequest', 'readGitHoldReportInputs', 'lockGitHoldSummary', 'adjustGitHoldSummary', 'readGitHoldRow', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'countGitHolds', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'recordSyncConversion', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readSyncStatusSourceRow', 'readSyncStatusCommittedRow', 'readManagedSyncCursorHeader', 'readRetiredManagedSyncCursor', 'readManagedSyncFailureRows', 'readOrphanedManagedSyncFailureRows', 'readSyncHeadRequestRow', 'readSyncRecoveryProbeRow', 'readIdentityDowngradeRows', 'readWriteWatermarkRow', 'readSourceCheckoutRoot', 'readUnembeddedPageSummary', 'readSourceMovementRows', 'readLiveSyncJobId', 'listFreshnessTargets', 'readIdentityDowngradeOldPage', 'countIdentityDowngradeCarry', 'readIdentityRemedySide', 'lockGenerationKey', 'readLiveGenerationRow', 'scrubGenerationPageRows', 'scrubGenerationTextRows', 'readGenerationFenceBlocks', 'listOwnedGenerationItems', 'readLiveGenerationId', 'readGenerationPageRows', 'readAtomOriginInput', 'listProducerVersionRows', 'listAtomWriteReceipts',
+  'readAccessStoreConfig', 'writeAccessStoreConfig', 'ensureAccessPolicyState', 'lockAccessPolicy', 'listAccessRules', 'readAccessPolicyRevisions', 'listAccessCoverage', 'readAccessStateUnreadable', 'applyAccessRuleChanges', 'restampAccessWindow', 'finishAccessRestamp', 'countAccessFolderDrift', 'insertAccessPolicyRevision', 'markAccessRevisionsApplied', 'approveAccessPolicyRevision', 'hasAccessPolicyState', 'listAccessPrefixSlugs', 'readAccessPolicyMarks', 'replaceAccessInvalidCoverage', 'listUnboundTokenNames', 'listUnboundClientIds', 'readLiveAccessToken', 'filterUnarchivedSourceIds', 'recordTokenSetupReads', 'listKeysReadingSource', 'countCompanyPages', 'revokeAccessTokenById', 'readUnfinishedAccessMigration', 'insertAccessMigration', 'recordAccessMigrationPhase', 'switchAccessMigration', 'listAccessPolicySources', 'countPeopleFolderPages', 'readGitHoldRecords', 'readGitHoldRetryRequest', 'readGitHoldReportInputs', 'lockGitHoldSummary', 'adjustGitHoldSummary', 'readGitHoldRow', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'countGitHolds', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'recordSyncConversion', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readSyncStatusSourceRow', 'readSyncStatusCommittedRow', 'readManagedSyncCursorHeader', 'readRetiredManagedSyncCursor', 'readManagedSyncFailureRows', 'readOrphanedManagedSyncFailureRows', 'readSyncHeadRequestRow', 'readSyncRecoveryProbeRow', 'readIdentityDowngradeRows', 'readWriteWatermarkRow', 'readSourceCheckoutRoot', 'readUnembeddedPageSummary', 'readSourceMovementRows', 'readLiveSyncJobId', 'listFreshnessTargets', 'readIdentityDowngradeOldPage', 'countIdentityDowngradeCarry', 'readIdentityRemedySide', 'lockGenerationKey', 'readLiveGenerationRow', 'scrubGenerationPageRows', 'scrubGenerationTextRows', 'listHeldGenerationRows', 'readGenerationFenceBlocks', 'listOwnedGenerationItems', 'readLiveGenerationId', 'readGenerationPageRows', 'readAtomOriginInput', 'listProducerVersionRows', 'listAtomWriteReceipts',
   'revokeLocalWriterRow', 'readOAuthClientReceiptGrant', 'readAccessTokenReceiptGrant', 'readOAuthClientMemberGrant',
   'readAccessTokenMemberGrant', 'readLocalWriterMemberGrant', 'readSharedSkillServingEpoch',
   'readWriteRequestsByRequestId', 'listUnretiredPagesBySlugPattern', 'listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
@@ -575,6 +575,7 @@ const INTERFACE_METHODS: readonly string[] = [
   'readStoredPageLabels', 'readMemberPageReadable', 'readSlugFolderRules', 'readHiddenPageSlugs',
   // The shared-skill catalog, members and delivery batches (engine-sql/shared-skill-members.ts).
   'readSharedSkillCatalogIdentity', 'readSharedSkillPackRow', 'readSharedSkillPolicyRow', 'writeSharedSkillPolicy', 'writeSharedSkillRevision',
+  'readSharedSkillRevision',
   // Content setup of gbrain init (engine-sql/content-setup.ts; covered by test/engine-parity/content-setup.test.ts and test/rust-init-db-only.serial.test.ts)
   'readFreshContentDatabase', 'readContentSetupSource',
   // The page-write reads and upkeep that belong to no other domain (engine-sql/write-misc.ts).
@@ -843,6 +844,7 @@ const UNCALLED: readonly string[] = [
   'findSecretEntryByMac',
   'getFailedJobForRetry',
   'getJobAttachment',
+  'gitDurabilityStore',
   'gitEffectStore',
   'groupPublishStore',
   'hasCoveringFactWithdrawal',
@@ -894,6 +896,7 @@ const UNCALLED: readonly string[] = [
   'listChronicleEventVisibilityRows',
   'listChunkTextsForRedaction',
   'listClearDependents',
+  'listClosedConsolidationTies',
   'listConceptIncomingLinks',
   'listConceptInputRows',
   'listConceptLineageRows',
@@ -910,9 +913,11 @@ const UNCALLED: readonly string[] = [
   'listExtractionInputReceipts',
   'listFactIdsStillOnPage',
   'listFactQuotedPageMatches',
+  'listFactRelinkOutcomes',
   'listFactsAboveWriter',
   'listFactsAbsorbJobsByKeyPrefix',
   'listFactsAbsorbJobsStillDead',
+  'listFactsForPage',
   'listFactsForRelevance',
   'listFenceCensusPagesById',
   'listFenceCensusPagesUpdated',
@@ -926,6 +931,7 @@ const UNCALLED: readonly string[] = [
   'listGitImageHoldCounts',
   'listGuardedTakeRows',
   'listGuestSourceRows',
+  'listHeldGenerationRows',
   'listHeldGenerations',
   'listHeldRows',
   'listHostTopologyRows',
@@ -1121,6 +1127,7 @@ const UNCALLED: readonly string[] = [
   'readEmbedBackfillBySource',
   'readEmbeddingIdentity',
   'readExtractRollup7d',
+  'readFactActivity',
   'readFactEntitySlug',
   'readFactEntitySlugById',
   'readFactForOwnerAction',
@@ -1158,6 +1165,7 @@ const UNCALLED: readonly string[] = [
   'readMcpLifetimeUsage',
   'readMcpLogPruneCutoff',
   'readMcpRollupPrunedBefore',
+  'readOpCheckpointDoc',
   'readOriginIndexState',
   'readPageCompiledTruths',
   'readPageInlineBody',
@@ -1191,12 +1199,14 @@ const UNCALLED: readonly string[] = [
   'readSharedSkillCatalogIdentity',
   'readSharedSkillPackRow',
   'readSharedSkillPolicyRow',
+  'readSharedSkillRevision',
   'readSoftDeletedAliasCounts',
   'readSourceJobCounts',
   'readSourceLocalPath',
   'readSourceRequestById',
   'readSourceWriteRow',
   'readSynopsisTierSources',
+  'readTakePreimages',
   'readTakeRowTrust',
   'readTerminalFailureGroups',
   'readTierProjectionPage',
@@ -4222,6 +4232,17 @@ const SMOKES: Record<string, () => Promise<void>> = {
       await engine.executeRaw(`DELETE FROM minion_jobs WHERE queue = $1`, [q]);
     }
   },
+  gitDurabilityStore: async () => {
+    // The store carries the managed Git durability statements; on a brain with no worktrees every read is empty.
+    const store = await engine.gitDurabilityStore();
+    for (const fn of ['bound', 'planCatchUp', 'requeueCatchUp', 'setHostBindingDurability', 'parkedPushRequests', 'formerWorktreeHolds', 'requeueParkedEffect', 'hostBindingPaths', 'failedGitWorktrees'] as const) {
+      expect(typeof store[fn]).toBe('function');
+    }
+    expect(await store.hostBindingPaths()).toEqual([]);
+    expect(await store.failedGitWorktrees()).toEqual([]);
+    expect(await store.parkedPushRequests('00000000-0000-4000-8000-0000000000a0', ['smoke-g00'])).toEqual([]);
+  },
+
   gitEffectStore: async () => {
     // Serves the Git runner's worktree checks (a queued or running request is a pending publication; a request holding recovery makes the worktree recovering and is a publication in flight once settled), requeues claimed effects publication_pending only under their own token, and settles claimed effects committed or failed targets_parked.
     const src = 'smoke-p6-g6-src-ges';
@@ -5402,6 +5423,32 @@ const SMOKES: Record<string, () => Promise<void>> = {
       await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
     }
   },
+  listClosedConsolidationTies: async () => {
+    // Lists the active typed facts consolidation closed at their own instant (valid_until = valid_from) with the ids of the facts of their take that state the same claim then (null for none), in id order; an open fact, an unconsolidated one and another source are out.
+    const entity = 'companies/smoke-listclosedconsolidationties';
+    const at = new Date('2026-01-01T00:00:00.000Z');
+    const tie = { row_num: null, source_markdown_slug: 'smoke/listclosedconsolidationties/seed', entity_slug: entity, kind: 'fact' as const, visibility: 'private' as const, claim_metric: 'arr', claim_unit: 'usd', claim_period: '2026', valid_from: at, valid_until: at, source: 'smoke-listClosedConsolidationTies', embedding: null };
+    try {
+      const { ids } = await engine.insertFacts([
+        { ...tie, fact: 'smoke tie one is 5' }, { ...tie, fact: 'smoke tie two is 6' }, { ...tie, claim_unit: 'eur', fact: 'smoke tie three is 7 eur' },
+        { ...tie, valid_until: null, fact: 'smoke tie four is 8' }, { ...tie, fact: 'smoke tie five is 9 and never consolidated' },
+      ] as never, { source_id: 'default' });
+      const [one, two, three, four, five] = ids.map(Number) as [number, number, number, number, number];
+      for (const id of [one, two, three]) await engine.consolidateFact(id, 700007);
+      const mine = async (sources: string[]) => (await engine.listClosedConsolidationTies(sources)).filter((r) => r.entity_slug === entity);
+      const rows = await mine(['default']);
+      expect(rows.map((r) => [Number(r.id), r.partners?.map(Number) ?? null])).toEqual([[one, [two]], [two, [one]], [three, null]]);
+      expect(rows.map((r) => r.source_id)).toEqual(['default', 'default', 'default']);
+      expect(rows.map((r) => Number(r.take_id))).toEqual([700007, 700007, 700007]);
+      expect(String(rows[0]!.valid_from)).toContain('2026-01-01');
+      expect(rows.map((r) => Number(r.id))).not.toContain(four);
+      expect(rows.map((r) => Number(r.id))).not.toContain(five);
+      expect(await mine(['smoke-listclosedconsolidationties-none'])).toEqual([]);
+      expect(await mine([])).toEqual([]);
+    } finally {
+      await engine.executeRaw(`DELETE FROM facts WHERE entity_slug = $1`, [entity]);
+    }
+  },
   listConceptIncomingLinks: async () => {
     // Lists links into the page from other live pages as row objects; self links, deleted sources and concept provenance are left out.
     const src = 'smoke-p6-g6-src-cil';
@@ -5770,6 +5817,35 @@ const SMOKES: Record<string, () => Promise<void>> = {
       await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
     }
   },
+  listFactRelinkOutcomes: async () => {
+    // Lists the stored relink outcome of each given fact in one source, narrowed to the given outcomes, in fact-id order; a fact with another outcome, one with no attempt, another source's attempt and an empty id or outcome list are out.
+    const source = 'smoke-listfactrelinkoutcomes';
+    const other = 'smoke-listfactrelinkoutcomes-other';
+    const base = 910_000_000 + Math.floor(Math.random() * 1_000_000) * 10;
+    const [a, b, c, d, none] = [base + 1, base + 2, base + 3, base + 4, base + 5] as const;
+    const attempt = (src: string, id: number, outcome: string) => engine.executeRaw(
+      `INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at) VALUES ($1, $2, $3, NULL, NULL, NULL, NULL, NULL, now())`,
+      [src, id, outcome]);
+    try {
+      await attempt(source, d, 'conversation_unresolved');
+      await attempt(source, b, 'linked');
+      await attempt(source, a, 'conversation_unresolved');
+      await attempt(source, c, 'no_match');
+      await attempt(other, a, 'linked');
+      expect(await engine.listFactRelinkOutcomes(source, [d, c, b, a, none], ['conversation_unresolved', 'linked'])).toEqual([
+        { fact_id: a, outcome: 'conversation_unresolved' }, { fact_id: b, outcome: 'linked' }, { fact_id: d, outcome: 'conversation_unresolved' },
+      ]);
+      expect(await engine.listFactRelinkOutcomes(source, [a, b, c, d], ['no_match'])).toEqual([{ fact_id: c, outcome: 'no_match' }]);
+      expect(await engine.listFactRelinkOutcomes(other, [a, b, c, d], ['linked', 'no_match'])).toEqual([{ fact_id: a, outcome: 'linked' }]);
+      expect(await engine.listFactRelinkOutcomes(source, [none], ['linked', 'no_match', 'conversation_unresolved'])).toEqual([]);
+      expect(await engine.listFactRelinkOutcomes(source, [a, b], ['smoke-no-such-outcome'])).toEqual([]);
+      expect(await engine.listFactRelinkOutcomes(source, [], ['linked'])).toEqual([]);
+      expect(await engine.listFactRelinkOutcomes(source, [a, b], [])).toEqual([]);
+      expect(await engine.listFactRelinkOutcomes('smoke-listfactrelinkoutcomes-no-source', [a, b, c, d], ['linked', 'no_match', 'conversation_unresolved'])).toEqual([]);
+    } finally {
+      await engine.executeRaw(`DELETE FROM fact_relink_attempts WHERE source_id = ANY($1::text[])`, [[source, other]]);
+    }
+  },
   listFactsAboveWriter: async () => {
     // Lists the page's live positioned facts ranked above the transaction's declared writer tier; nothing is above an undeclared writer, and expired or detached rows never count.
     const src = 'smoke-p6-g6-src-faw';
@@ -5848,6 +5924,32 @@ const SMOKES: Record<string, () => Promise<void>> = {
       expect((await engine.listFactsAbsorbJobsStillDead({ hours: 1000, limit: 100 })).total).toBe(got.total + 1);
     } finally {
       await engine.executeRaw(`DELETE FROM minion_jobs WHERE id = ANY($1::int[])`, [ids]);
+    }
+  },
+  listFactsForPage: async () => {
+    // Lists the fence-owned fact rows of one page coordinate by row number (rows with none last): a cli: row, a soft-expired row with no row number, another page and another source are left out, and the row fields read back.
+    const slug = 'smoke/listfactsforpage/p';
+    const mk = (fact: string, extra: Record<string, unknown>) => ({ fact, entity_slug: null, kind: 'fact' as const, visibility: 'private' as const, source: 'fence', row_num: null, source_markdown_slug: slug, embedding: null, ...extra });
+    try {
+      await engine.insertFacts([
+        mk('smoke row two', { row_num: 2, confidence: 0.8, claim_metric: 'arr', claim_value: 1.5, claim_unit: 'usd', claim_period: 'q1', context: 'ctx', notability: 'high' }),
+        mk('smoke row one expired', { row_num: 1, expired_at: new Date('2020-01-01T00:00:00Z'), valid_from: new Date('2019-01-01T00:00:00Z') }),
+        mk('smoke chat row', { row_num: 7, source: 'cli:extract-conversation-facts' }),
+        mk('smoke other page', { row_num: 1, source_markdown_slug: 'smoke/listfactsforpage/other' }),
+        mk('smoke unfenced live', {}),
+        mk('smoke unfenced expired', { expired_at: new Date('2020-01-01T00:00:00Z') }),
+      ] as never, { source_id: 'default' });
+      const rows = await engine.listFactsForPage('default', slug);
+      expect(rows.map((r) => `${r.row_num === null ? 'unfenced' : Number(r.row_num)}:${r.fact}`)).toEqual(['1:smoke row one expired', '2:smoke row two', 'unfenced:smoke unfenced live']);
+      expect(rows[0]!.expired_at).toBeInstanceOf(Date);
+      expect(rows[1]).toMatchObject({ source: 'fence', kind: 'fact', visibility: 'private', claim_metric: 'arr', claim_unit: 'usd', claim_period: 'q1', context: 'ctx', notability: 'high', has_embedding: false });
+      expect(Number(rows[1]!.confidence)).toBeCloseTo(0.8, 5);
+      expect(Number(rows[1]!.claim_value)).toBeCloseTo(1.5, 5);
+      expect(rows[1]!.expired_at).toBeNull();
+      expect(await engine.listFactsForPage('default', 'smoke/listfactsforpage/none')).toEqual([]);
+      expect(await engine.listFactsForPage('smoke-listfactsforpage-no-source', slug)).toEqual([]);
+    } finally {
+      await engine.executeRaw(`DELETE FROM facts WHERE source_markdown_slug LIKE 'smoke/listfactsforpage/%'`);
     }
   },
   listFactsForRelevance: async () => {
@@ -6169,6 +6271,40 @@ const SMOKES: Record<string, () => Promise<void>> = {
       expect(rows[1]).toMatchObject({ id: rowed, writers: ['alice', 'bob'], ceiling: 'external_untrusted' });
     } finally {
       await engine.executeRaw('DELETE FROM sources WHERE id IN ($1, $2, $3)', [marked, rowed, plain]);
+    }
+  },
+  listHeldGenerationRows: async () => {
+    // Lists the held generation rows of a kind in the given sources in id order, with hold, pin, attempts and the proposal's length (null without one), narrowed by run, owner key, id or a `since` instant; live rows, another kind and an unzoned `since` are refused or left out.
+    const kind = 'smoke-listHeldGenerationRows';
+    const other = 'smoke-listHeldGenerationRows-other';
+    const insert = async (k: string, owner: string, state: string, o: { run: string; at: string; proposal: string | null; reason: string | null; attempts: number }) => Number((await engine.executeRaw<{ id: number }>(
+      `INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, run_id, operation_id, hold_id, input_pin, held_reason, proposal, proposal_bytes, attempts, item_set_hash, created_at)
+       VALUES ('default', $1, $2, 1, $3, $4, 'smoke-op', $5, $6, $7, $8::text::jsonb, $9, $10, 'smoke-hash', $11::timestamptz) RETURNING id`,
+      [k, owner, state, o.run, state === 'held' ? `hold-${owner}` : null, state === 'held' ? `pin-${owner}` : null, o.reason, o.proposal, o.proposal === null ? null : o.proposal.length, o.attempts, o.at]))[0]!.id);
+    try {
+      const k1 = await insert(kind, 'k1', 'held', { run: 'ra', at: '2026-01-01T00:00:00Z', proposal: '[{"slug":"a"},{"slug":"b"}]', reason: 'shrunk', attempts: 1 });
+      const k2 = await insert(kind, 'k2', 'held', { run: 'rb', at: '2026-02-01T00:00:00Z', proposal: null, reason: 'no_proof', attempts: 2 });
+      const k3 = await insert(kind, 'k3', 'held', { run: 'ra', at: '2026-03-01T00:00:00Z', proposal: '[{"slug":"c"}]', reason: 'shrunk', attempts: 0 });
+      await insert(kind, 'k4', 'live', { run: 'ra', at: '2026-03-01T00:00:00Z', proposal: null, reason: null, attempts: 0 });
+      const otherId = await insert(other, 'k1', 'held', { run: 'ra', at: '2026-01-01T00:00:00Z', proposal: '[]', reason: 'shrunk', attempts: 0 });
+      const view = (rows: Awaited<ReturnType<typeof engine.listHeldGenerationRows>>) => rows.map((r) => [Number(r.id), r.owner_key]);
+      const all = await engine.listHeldGenerationRows(['default'], kind, {});
+      expect(view(all)).toEqual([[k1, 'k1'], [k2, 'k2'], [k3, 'k3']]);
+      expect(all[0]).toMatchObject({ source_id: 'default', owner_key: 'k1', held_reason: 'shrunk', hold_id: 'hold-k1', input_pin: 'pin-k1' });
+      expect(all.map((r) => [Number(r.attempts), r.items === null ? null : Number(r.items), r.held_reason])).toEqual([[1, 2, 'shrunk'], [2, null, 'no_proof'], [0, 1, 'shrunk']]);
+      expect(all[1]!.proposal_bytes).toBeNull();
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { runId: 'ra' }))).toEqual([[k1, 'k1'], [k3, 'k3']]);
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { ownerKey: 'k2' }))).toEqual([[k2, 'k2']]);
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { id: k3 }))).toEqual([[k3, 'k3']]);
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { since: '2026-01-15T00:00:00Z' }))).toEqual([[k2, 'k2'], [k3, 'k3']]);
+      expect(view(await engine.listHeldGenerationRows(['default'], kind, { runId: 'ra', since: '2026-02-15T00:00:00+00:00', ownerKey: 'k3', id: k3 }))).toEqual([[k3, 'k3']]);
+      expect(await engine.listHeldGenerationRows(['default'], kind, { runId: 'rb', ownerKey: 'k1' })).toEqual([]);
+      expect(view(await engine.listHeldGenerationRows(['default'], other, {}))).toEqual([[otherId, 'k1']]);
+      expect(await engine.listHeldGenerationRows([], kind, {})).toEqual([]);
+      expect(await engine.listHeldGenerationRows(['smoke-listHeldGenerationRows-none'], kind, {})).toEqual([]);
+      await expect(engine.listHeldGenerationRows(['default'], kind, { since: '2026-01-01' })).rejects.toThrow(/since must be an ISO 8601 instant with a zone/);
+    } finally {
+      await engine.executeRaw(`DELETE FROM derived_generations WHERE kind LIKE 'smoke-listHeldGenerationRows%'`);
     }
   },
   listHeldGenerations: async () => {
@@ -10699,6 +10835,21 @@ const SMOKES: Record<string, () => Promise<void>> = {
       await engine.executeRaw(`DELETE FROM extract_rollup_7d WHERE kind LIKE 'smoke-p6-g2%'`);
     }
   },
+  readFactActivity: async () => {
+    // Whether one fact of a source is active (not expired, not past its valid-until) and the md5 of its text; another source or a missing id gives null.
+    const mk = async (fact: string, extra: Record<string, unknown> = {}) =>
+      Number((await engine.insertFact({ fact, entity_slug: null, visibility: 'world', source: 'cli:smoke-readfactactivity', embedding: null, ...extra } as Parameters<PGLiteEngine['insertFact']>[0], { source_id: 'default' })).id);
+    const live = await mk('smoke activity live');
+    const lapsed = await mk('smoke activity lapsed', { valid_until: new Date('2020-01-01T00:00:00Z') });
+    const gone = await mk('smoke activity expired');
+    await engine.expireFact(gone);
+    const md5 = async (text: string) => (await engine.executeRaw<{ h: string }>(`SELECT md5($1) AS h`, [text]))[0].h;
+    expect(await engine.readFactActivity(live, 'default')).toEqual({ active: true, text_hash: await md5('smoke activity live') });
+    expect(await engine.readFactActivity(lapsed, 'default')).toEqual({ active: false, text_hash: await md5('smoke activity lapsed') });
+    expect(await engine.readFactActivity(gone, 'default')).toEqual({ active: false, text_hash: await md5('smoke activity expired') });
+    expect(await engine.readFactActivity(live, 'smoke-readfactactivity-other')).toBeNull();
+    expect(await engine.readFactActivity(2_000_000_000, 'default')).toBeNull();
+  },
   readFactEntitySlug: async () => {
     // Returns the entity slug a fact of the named source is keyed under; a fact with none, another source's view of it and an unknown id all give null.
     const src = 'smoke-p6-g5-fact-slug';
@@ -11383,6 +11534,25 @@ const SMOKES: Record<string, () => Promise<void>> = {
       await engine.executeRaw(`DELETE FROM mcp_request_log_rollup WHERE token_name LIKE 'smoke-p6-g2%'`);
     }
   },
+  readOpCheckpointDoc: async () => {
+    // Reads the one JSON document an op checkpoint row holds (its first completed key), null when there is no row, no document, or the op or fingerprint differs.
+    const op = 'smoke-readOpCheckpointDoc';
+    const put = (fingerprint: string, keys: unknown[], name = op) => engine.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ($1, $2, $3::text::jsonb)`, [name, fingerprint, JSON.stringify(keys)]);
+    try {
+      expect(await engine.readOpCheckpointDoc(op, 'fp-1')).toBeNull();
+      await put('fp-1', [{ pages: { 'notes/smoke': { attempts: 2 } }, list: [1, 'two', null] }, 'ignored second key']);
+      await put('fp-empty', []);
+      await put('fp-other', [{ attempts: 9 }], 'smoke-readOpCheckpointDoc-other');
+      expect(await engine.readOpCheckpointDoc(op, 'fp-1')).toEqual({ pages: { 'notes/smoke': { attempts: 2 } }, list: [1, 'two', null] });
+      expect(await engine.readOpCheckpointDoc(op, 'fp-empty')).toBeNull();
+      expect(await engine.readOpCheckpointDoc(op, 'fp-other')).toBeNull();
+      expect(await engine.readOpCheckpointDoc('smoke-readOpCheckpointDoc-other', 'fp-other')).toEqual({ attempts: 9 });
+      await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys = $3::text::jsonb WHERE op = $1 AND fingerprint = $2`, [op, 'fp-1', JSON.stringify([{ pages: {} }])]);
+      expect(await engine.readOpCheckpointDoc(op, 'fp-1')).toEqual({ pages: {} });
+    } finally {
+      await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op LIKE 'smoke-readOpCheckpointDoc%'`);
+    }
+  },
   readOriginIndexState: async () => {
     // Reports whether the live-origin unique index exists ('present') or has gone ('missing'); the index is dropped for the check and recreated from its stored definition afterwards.
     const [row] = await engine.executeRaw<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'pages_live_origin_key'`);
@@ -12024,6 +12194,39 @@ const SMOKES: Record<string, () => Promise<void>> = {
       await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
     }
   },
+  readSharedSkillRevision: async () => {
+    // Reads one stored shared-skill revision by source, incarnation, pack, name and revision (metadata and files as stored); a deleted revision, another key part and a malformed uuid (22P02) are refused or give undefined.
+    const key = { sourceId: 'smoke-readSharedSkillRevision', incarnation: '5e000000-0000-4000-8000-0000000c0001', packId: 'pack', name: 'notes', revision: '5e000000-0000-4000-8000-0000000c0002' };
+    const goneRevision = '5e000000-0000-4000-8000-0000000c0003';
+    const metadata = { description: 'Take notes.', private: false };
+    const files = [{ path: 'skills/notes/SKILL.md', file_class: 'prose', media_type: 'text/markdown', size: 5, content: 'Tm90ZXM=' }];
+    const store = (revision: string, deleted: boolean) => engine.transaction(async (tx) => {
+      // The publication guard refuses a revision outside a coordinated write; replica mode skips the trigger for this transaction only.
+      await tx.executeRaw('SET LOCAL session_replication_role = replica');
+      await tx.executeRaw(
+        `INSERT INTO shared_skill_revisions (source_id, source_incarnation, pack_id, name, revision, metadata, files, deleted, policy_epoch, request_id)
+         VALUES ($1, $2::uuid, $3, $4, $5::uuid, $6::text::jsonb, $7::text::jsonb, $8, 'epoch-1', '5e000000-0000-4000-8000-0000000c0004'::uuid)`,
+        [key.sourceId, key.incarnation, key.packId, key.name, revision, JSON.stringify(metadata), JSON.stringify(files), deleted]);
+    });
+    try {
+      expect(await engine.readSharedSkillRevision(key)).toBeUndefined();
+      await store(key.revision, false);
+      await store(goneRevision, true);
+      const stored = (await engine.readSharedSkillRevision(key))!;
+      expect(stored).toMatchObject({ source_id: key.sourceId, source_incarnation: key.incarnation, pack_id: 'pack', name: 'notes', revision: key.revision, deleted: false, policy_epoch: 'epoch-1' });
+      expect(stored.metadata).toEqual(metadata as never);
+      expect(stored.files).toEqual(files as never);
+      expect(await engine.readSharedSkillRevision({ ...key, revision: goneRevision })).toBeUndefined();
+      expect(await engine.readSharedSkillRevision({ ...key, name: 'other' })).toBeUndefined();
+      expect(await engine.readSharedSkillRevision({ ...key, sourceId: 'smoke-readSharedSkillRevision-missing' })).toBeUndefined();
+      await expect(engine.readSharedSkillRevision({ ...key, revision: 'not-a-uuid' })).rejects.toThrow(/invalid input syntax for type uuid/);
+    } finally {
+      await engine.transaction(async (tx) => {
+        await tx.executeRaw('SET LOCAL session_replication_role = replica');
+        await tx.executeRaw(`DELETE FROM shared_skill_revisions WHERE source_id = $1`, [key.sourceId]);
+      });
+    }
+  },
   readSoftDeletedAliasCounts: async () => {
     // The counts are the slug redirects and page aliases that point at a soft-deleted page; the same aliases to a live page do not count.
     const src = 'smoke-p6-g1-aliases';
@@ -12136,6 +12339,31 @@ const SMOKES: Record<string, () => Promise<void>> = {
     } finally {
       await engine.executeRaw(`DELETE FROM sources WHERE id = ANY($1::text[])`, [[first, second, archived, plain]]);
     }
+  },
+  readTakePreimages: async () => {
+    // Reads the full before-state of the takes a write deletes (by id or by row number) and of the takes an incoming row would replace, in row order with a gone flag; a take of another page or an unchanged incoming row is out, and a fractional row number is refused.
+    const page = await engine.putPage('smoke/readtakepreimages/p', { type: 'note', title: 'P', compiled_truth: 'body' });
+    const other = await engine.putPage('smoke/readtakepreimages/other', { type: 'note', title: 'O', compiled_truth: 'body' });
+    const pageId = Number(page.id);
+    await engine.addTakesBatch([
+      { page_id: pageId, row_num: 1, claim: 'smoke first', kind: 'take', holder: 'garry' },
+      { page_id: pageId, row_num: 2, claim: 'smoke second', kind: 'bet', holder: 'garry', weight: 0.35 },
+      { page_id: pageId, row_num: 3, claim: 'smoke third', kind: 'take', holder: 'garry', weight: 0.7, since_date: '2026-01-10', source: 'meeting' },
+      { page_id: Number(other.id), row_num: 1, claim: 'smoke elsewhere', kind: 'take', holder: 'garry' },
+    ]);
+    const takes = await engine.listTakes({ page_id: pageId, active: true });
+    const idOf = (claim: string) => Number(takes.find((t) => t.claim === claim)!.id);
+    const incoming = (row_num: number, claim: string, kind = 'take', holder = 'garry') => ({ row_num, claim, kind, holder });
+    const byId = await engine.readTakePreimages({ pageId, by: 'id', gone: [idOf('smoke first')], incoming: [incoming(3, 'smoke changed'), incoming(2, 'smoke second', 'bet'), incoming(9, 'smoke new')] });
+    expect(byId.map((r) => [r.preimage.claim, r.gone])).toEqual([['smoke first', true], ['smoke third', false]]);
+    expect(byId[1]!.preimage).toMatchObject({ id: idOf('smoke third'), page_id: pageId, row_num: 3, kind: 'take', holder: 'garry', since_date: '2026-01-10', until_date: null, source: 'meeting', superseded_by: null, active: true, resolved_at: null, resolved_quality: null });
+    expect(Number(byId[1]!.preimage.weight)).toBeCloseTo(0.7, 5);
+    const byRow = await engine.readTakePreimages({ pageId, by: 'row_num', gone: [1, 2], incoming: [incoming(1, 'smoke first'), incoming(1, 'smoke x'), incoming(3, 'smoke third', 'take', 'someone')] });
+    expect(byRow.map((r) => [r.preimage.claim, r.gone])).toEqual([['smoke first', true], ['smoke first', true], ['smoke second', true], ['smoke third', false]]);
+    expect(byRow[2]!.preimage).toMatchObject({ kind: 'bet', row_num: 2 });
+    expect(await engine.readTakePreimages({ pageId, by: 'id', gone: [], incoming: [] })).toEqual([]);
+    expect(await engine.readTakePreimages({ pageId: Number(other.id), by: 'id', gone: [idOf('smoke first')], incoming: [] })).toEqual([]);
+    await expect(engine.readTakePreimages({ pageId, by: 'row_num', gone: [1.5], incoming: [] })).rejects.toThrow(/take row numbers must be whole numbers in range: 1\.5/);
   },
   readTakeRowTrust: async () => {
     // Returns the take at a page's row number with its id, claim and stored tier; another row, another page or an unknown page gives null.

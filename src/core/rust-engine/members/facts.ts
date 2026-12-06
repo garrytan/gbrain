@@ -61,12 +61,14 @@ export const FACTS_MEMBERS = {
 
   // facts: relink attempts (engine-sql/fact-relink-attempts.ts)
   upsertFactRelinkAttempt: 'facts',
+  listFactRelinkOutcomes: 'facts',
   deleteFactRelinkMemos: 'facts',
 
   // facts: command, cycle and fence reads (engine-sql/facts-cycle.ts)
   listActiveFactsForEntity: 'facts',
   readFactSubject: 'facts',
   listFactProvenance: 'facts',
+  listFactsForPage: 'facts',
   countUnconsolidatedFactsBySource: 'facts',
   maxFenceRowNum: 'facts',
   listStoredFenceFactRows: 'facts',
@@ -233,6 +235,7 @@ export const FACTS_MEMBERS = {
   // facts: repair classifiers and loop retirement (engine-sql/facts-repair.ts)
   loopFactDrift: 'facts',
   closedLoopWithActiveFact: 'facts',
+  listClosedConsolidationTies: 'facts',
   restoreConsolidationTie: 'facts',
   tightenDatabaseFactVisibility: 'facts',
   readFactLiveVisibility: 'facts',
@@ -283,6 +286,7 @@ export const FACTS_MEMBERS = {
   retireSupersededFact: 'facts',
   expireFactSuperseded: 'facts',
   expireFactAtDate: 'facts',
+  readFactActivity: 'facts',
   readFactsFtsIndexState: 'facts',
   swapFactsFtsIndex: 'facts',
   readFactsEmbeddingColumn: 'facts',
