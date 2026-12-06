@@ -78,6 +78,7 @@ const MOVED_CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readAdmissionSource: (e) => e.readAdmissionSource('default'),
   sharedSkillPackTablePresent: (e) => e.sharedSkillPackTablePresent(),
   listSharedSkillPackRoots: (e) => e.listSharedSkillPackRoots('host'),
+  hasSharedSkillPack: (e) => e.hasSharedSkillPack('default', '00000000-0000-4000-8000-000000000000'),
   getWorktreeBinding: (e) => e.getWorktreeBinding('default', null),
   hasExtractedEvents: (e) => e.hasExtractedEvents('default', 1),
   listActiveAccessMembers: (e) => e.listActiveAccessMembers(),
