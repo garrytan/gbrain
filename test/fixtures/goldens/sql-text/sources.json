@@ -24,6 +24,19 @@
           }
         ]
       },
+      "holdPageEmbedding": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "number",
+              "string"
+            ],
+            "sql": "INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2) ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()",
+            "textSha256": "d331fc3e8d32335fe5321fdb303ec775b52e8bee53006be323009fdff8742fa4"
+          }
+        ]
+      },
       "listActiveSourceConfigs": {
         "default": [
           {
@@ -89,6 +102,18 @@
           }
         ]
       },
+      "lockSourceForUpdate": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT id FROM sources WHERE id=$1 FOR UPDATE",
+            "textSha256": "91493e544465e91a2b5d1836ca3e2134fcff8a19c04745459fead7d6ed36e908"
+          }
+        ]
+      },
       "lockSourceRow": {
         "default": [
           {
@@ -110,6 +135,31 @@
             ],
             "sql": "UPDATE sources SET last_sync_at = now() WHERE id = $1 RETURNING id",
             "textSha256": "72bc1a1d299ab56d8d771bcac792ea729527abe61c469a9e0a340d7acbba5827"
+          }
+        ]
+      },
+      "readPageSizeRows": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "number"
+            ],
+            "sql": "SELECT p.slug, (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END)::bigint AS bytes, p.body_storage = 'segmented' AS segmented, p.frontmatter, b.state, b.reason FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.source_id = $1 AND p.deleted_at IS NULL AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug COLLATE \"C\"",
+            "textSha256": "a0fecf88f17a3217b226130091ae27f06442fecd20bbf205c1e6ed92a49ef342"
+          }
+        ],
+        "slugs": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "array<string>",
+              "number"
+            ],
+            "sql": "SELECT p.slug, (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END)::bigint AS bytes, p.body_storage = 'segmented' AS segmented, p.frontmatter, b.state, b.reason FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $3 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug COLLATE \"C\"",
+            "textSha256": "59155a20cf7bb95ed355ede6c37056106e6643019de7a2fb5bb86dac18647fb5"
           }
         ]
       },

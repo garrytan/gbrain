@@ -47,6 +47,33 @@ const ALLOWLIST = new Map([
   ['src/core/shared-skills/rust-publication.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/memory-mutation-reads.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/projection-backlog.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
+  ['src/core/belief/legacy-fingerprint.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/access-policy.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/access-setup.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/content-setup.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1g-5.3 landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/fence-projection.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/handover-reads.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/jobs.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1g-5.3 landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/page-purge-sweep.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/page-purge.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/persistence-idle-probe.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/persistence-upkeep.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/row-tier.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.4-5.10 landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/source-archive.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/timeline-repair-reads.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/topology-store.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/trust-fence.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/engine-sql/unwithdrawn-restore.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 6.1-6.8 landing PR wires it in and removes this entry'],
+  ['src/core/persistence/sync-status-sql.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/repair/dependents-sql.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/rust-engine/owner-ipc/typed-member-classes.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 9.1-9.4 landing PR wires it in and removes this entry'],
+  ['src/core/rust-engine/store-members/connect-gate.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/rust-engine/store-members/doctor-derived.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1g-5.3 landing PR wires it in and removes this entry'],
+  ['src/core/rust-engine/store-members/fact-pool.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/rust-engine/store-members/facts-trust.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/rust-engine/store-members/jobs-oauth-clients.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/rust-engine/store-members/page-purge-sweep.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
+  ['src/core/rust-engine/store-members/persistence-admission.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
   // Empty: every module is reachable from an entrypoint or a test.
 ]);
 
@@ -58,7 +85,6 @@ const ALLOWLIST = new Map([
 // string in a reviewer-visible edit. Modules reached from `scripts/**` carry
 // reason 'script-reachable', which the guard verifies.
 const PERMITTED_TEST_ONLY = [
-  { path: 'src/core/engine-sql/persistence-admission.ts', reason: 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry' },
   { path: 'src/core/bootstrap/template-repo.ts', reason: 'script-reachable' },
   { path: 'src/core/google/provenance.ts', reason: 'held: Google provenance lister (GST-3849 PR 1) lands ahead of its callers, the per-account purge and eval suppression in the approved Google Workspace plan; the PR that wires the first caller removes this entry' },
   { path: 'src/eval/longmemeval/diagnostics.ts', reason: 'script-reachable' },

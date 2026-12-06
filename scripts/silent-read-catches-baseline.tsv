@@ -1344,7 +1344,6 @@ src/core/ops/graph-rank.ts#rank_entities.handler	capability_refusal_swallowed	1
 src/core/ops/graph-rank.ts#readRemoteCoverage	capability_refusal_swallowed	1
 src/core/ops/jobs.ts#emitNoWorkerNotice	capability_refusal_swallowed	1
 src/core/ops/jobs.ts#emitNoWorkerNotice	catch_empty	1
-src/core/ops/links.ts#hintScopedLinkMiss	capability_refusal_swallowed	1
 src/core/ops/links.ts#hintScopedLinkMiss	catch_empty	1
 src/core/ops/loops.ts#deepLinksFor	capability_refusal_swallowed	1
 src/core/ops/loops.ts#deepLinksFor	catch_empty	1
@@ -1405,7 +1404,6 @@ src/core/page-spend.ts#resolvePageDerivationCapUsd	promise_catch_empty	1
 src/core/page-state/projections.ts#continueDeferredProjection>release	promise_catch_empty	1
 src/core/page-state/projections.ts#embeddingWriteTarget	catch_empty	1
 src/core/page-state/projections.ts#rebuildPendingPageProjections>runJob	capability_refusal_swallowed	1
-src/core/page-state/rename-alias.ts#recordRenameAlias	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/page-state/rename-alias.ts#recordSlugLineAlias	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/page-state/revision-backfill-schema.ts#readState	catch_empty	1
 src/core/page-window/segmented.ts#writeDigest	capability_refusal_swallowed	1
@@ -1779,7 +1777,6 @@ src/core/search/evidence-packing.ts#configPacking	catch_empty	1
 src/core/search/evidence-packing.ts#queryBudgetUsesAuto	catch_empty	1
 src/core/search/evidence-tail-trim.ts#evidenceTailTrimEnabled	catch_empty	1
 src/core/search/exact-lookup.ts#structuralExactLookup	catch_empty	2
-src/core/search/exact-scan.ts#runExactScan	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	catch_empty	1
 src/core/search/facts-arm.ts#applyFactSourcePages	capability_refusal_swallowed	1
