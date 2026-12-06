@@ -202,7 +202,8 @@ export async function importRendered(
     }
   }
   if (deps.managed) {
-    const result = await deps.managed.importMarkdown(relPath, markdown);
+    // Only Gmail derives obligations and checkpoint-held quotes from its render. Other services keep pipelined admission.
+    const result = await deps.managed.importMarkdown(relPath, markdown, { requireCommitted: typeof identity.thread_id === 'string' });
     if (result.purged) return null;
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
