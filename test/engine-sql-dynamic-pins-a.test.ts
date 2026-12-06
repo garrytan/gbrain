@@ -25,6 +25,7 @@ import {
   listSafeChunksPending, listTwinMergeLosers, twinLinkLosersStatement, twinMoveRowsStatement, twinTransitionLosersStatement,
 } from '../src/core/engine-sql/repair-page-scans.ts';
 import { clearPageChildOrphans, countPageChildOrphans, listOriginTwinCounts } from '../src/core/engine-sql/repair-page-reads.ts';
+import { listContactRowPages } from '../src/core/engine-sql/repair-fence-scans.ts';
 import { archiveSource, restoreArchivedSource } from '../src/core/engine-sql/source-archive.ts';
 import {
   DUPLICATE_SQL, EXPIRY_TEXT, listOntologyFactCandidates, listPurgedPageFactCandidates, PURGED_EXCLUDED_SQL, PURGED_HEAD_SQL, PURGED_PAGE_SQL,
@@ -209,6 +210,17 @@ describe('repair-page-reads.ts rendered SQL', () => {
     expect(calls).toEqual([{
       text: 'SELECT source_id, count(*)::int AS groups, (sum(n) - count(*))::int AS twins FROM (SELECT source_id, count(*) AS n FROM pages WHERE deleted_at IS NULL AND source_path IS NOT NULL GROUP BY source_id, source_path HAVING count(*) > 1) g GROUP BY source_id ORDER BY source_id COLLATE "C" LIMIT $1',
       params: [3],
+    }]);
+  });
+});
+
+describe('repair-fence-scans.ts rendered SQL', () => {
+  test('listContactRowPages binds the slug list at both uses and the limit', async () => {
+    const { calls, exec } = recorder();
+    await listContactRowPages(exec, ['s1'], { afterId: 4, limit: 25, slugs: ['a', 'b'] });
+    expect(calls).toEqual([{
+      text: `SELECT id, source_id, slug FROM pages WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND body_storage='inline' AND id>$2 AND CASE WHEN jsonb_typeof(frontmatter->'contacts')='array' THEN jsonb_array_length(frontmatter->'contacts') ELSE 0 END>1 AND (cardinality($3::text[])=0 OR slug=ANY($4::text[])) ORDER BY id LIMIT $5`,
+      params: [['s1'], 4, ['a', 'b'], ['a', 'b'], 25],
     }]);
   });
 });

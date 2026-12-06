@@ -23,6 +23,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { BYTE_SLUGS, MIXED_SLUGS, byteOrder } from '../helpers/byte-order.ts';
 import type { ChunkInput, PageInput } from '../../src/core/types.ts';
 import { chunk } from './chunk-fixtures.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../../src/core/facts-fence.ts';
 import type { NewFact, TakeBatchInput } from '../../src/core/engine.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -253,6 +254,43 @@ describe('fact reads sort source ids, slugs and subjects by byte', () => {
     return Number(res.ids[0]);
   };
 
+  parityTest('session and captured facts list by byte source id, and extractor facts by byte source id and slug', {
+    methods: ['insertFact', 'insertFacts', 'expireFact', 'putPage', 'listSessionFactsForClassification', 'listCapturedFactsForClassification', 'listExtractorFactsForClassification'],
+  }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    // Written in en_US order (`ab` first), so the ids do not help.
+    for (const source of SOURCES) await remember(engine, `session fact in ${source}`, {}, source);
+    for (const source of SOURCES) {
+      for (const slug of TEXT.map((k) => `chats/${k}`)) {
+        await engine.putPage(slug, note(slug), { sourceId: source });
+        const id = await fenced(engine, `extracted ${source} ${slug}`, { source: `${EXTRACTOR}:v1`, source_markdown_slug: slug, row_num: null }, source);
+        expect(await engine.expireFact(id)).toBe(true);
+      }
+    }
+    const lanes = [LANE, 'hook:agent-session-raw'];
+    const out = {
+      session: (await engine.listSessionFactsForClassification(SOURCES, lanes, null)).map((r) => r.source_id),
+      captured: (await engine.listCapturedFactsForClassification(SOURCES, lanes, null)).map((r) => r.source_id),
+      extractor: (await engine.listExtractorFactsForClassification(SOURCES, null)).map((r) => `${r.source_id}:${r.slug}`),
+    };
+    expect(out.session).toEqual(['a-z', 'ab']);
+    expect(out.captured).toEqual(['a-z', 'ab']);
+    expect(out.extractor).toEqual(['a-z', 'ab'].flatMap((s) => BYTES.map((k) => `${s}:chats/${k}`)));
+    return out;
+  });
+
+  parityTest('findBulkFactDays lists bulk days by byte source id with the top five source tags by byte on a tie', {
+    methods: ['insertFact', 'findBulkFactDays'],
+  }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    const day = new Date('2026-03-10T09:00:00Z');
+    for (const source of SOURCES) for (const tag of SEVEN) await remember(engine, `${tag} fact`, { source: tag, entity_slug: `e/${tag}`, valid_from: day }, source);
+    const days = await engine.findBulkFactDays(undefined, { min_facts: 7, min_share: 0.5, min_entities: 1 });
+    const out = days.map((d) => ({ source: d.source_id, top: (typeof d.top_sources === 'string' ? JSON.parse(d.top_sources) : d.top_sources ?? []).map((t: { source: string }) => t.source) }));
+    expect(out).toEqual(['a-z', 'ab'].map((source) => ({ source, top: SEVEN_BYTES.slice(0, 5) })));
+    return out;
+  });
+
   parityTest('getFactsHealth keeps the five top entities of equal count by byte slug', { methods: ['insertFact', 'getFactsHealth'] }, async (engine) => {
     for (const key of SEVEN) await remember(engine, `about ${key}`, { entity_slug: `people/${key}`, visibility: 'world' }, 'default');
     const health = await engine.getFactsHealth('default');
@@ -267,6 +305,18 @@ describe('fact reads sort source ids, slugs and subjects by byte', () => {
     const rows = await engine.countUncomparableFacts({ scope: { sourceIds: SOURCES, worldOnly: false, excludePrivate: false }, dims: 1536, model: 'm1', declared: true });
     const out = rows.map((r) => r.source_id);
     expect(out).toEqual(['a-z', 'ab']);
+    return out;
+  });
+
+  parityTest('listFactsReconcileBacklog lists the due fenced pages by byte source id and slug', {
+    methods: ['putPage', 'listFactsReconcileBacklog'],
+  }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    for (const source of SOURCES) {
+      for (const key of TEXT) await engine.putPage(`notes/${key}`, note(`${FACTS_FENCE_BEGIN}\n${FACTS_FENCE_END}`), { sourceId: source });
+    }
+    const out = (await engine.listFactsReconcileBacklog()).rows.map((r) => `${r.source_id}:${r.slug}`);
+    expect(out).toEqual(['a-z', 'ab'].flatMap((s) => BYTES.map((k) => `${s}:notes/${k}`)));
     return out;
   });
 

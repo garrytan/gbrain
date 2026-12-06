@@ -15,7 +15,7 @@
  */
 import { expect, test } from 'bun:test';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
-import { CONVERSATION_SLOT_SQL } from '../src/core/chronicle/ontology.ts';
+import { NOT_CONVERSATION_SLOT_SQL, CONVERSATION_SLOT_SQL } from '../src/core/chronicle/ontology.ts';
 import { UNBACKED_FACT_SQL } from '../src/core/engine-sql/fact-relink-writes.ts';
 import { projectionEligibleSql } from '../src/core/eligibility/sql.ts';
 import { callerAccessAllowedSql, ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../src/core/search/private-visibility.ts';
@@ -183,6 +183,37 @@ const PINS: Pin[] = [
     from: 'src/core/facts/ontology-rekey.ts:50 loser delete',
     run: e => e.deleteRekeyLosers([1, 2]),
     sent: [{ text: 'DELETE FROM facts WHERE id = ANY($1::bigint[]) AND dimension IS NOT NULL', params: [[1, 2]] }],
+  },
+  {
+    from: 'src/core/repair/ontology-facts.ts:78 classifyOntologyFacts',
+    run: e => e.listOntologyFactCandidates(['default', 'other']),
+    sent: [{
+      text: `
+    SELECT f.id, f.source_id, f.entity_slug, f.dimension, f.source, f.source_markdown_slug AS page, f.row_num,
+           ${EXPIRY} AS expired_at,
+           EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
+             AND (w.subject='*' OR w.subject=f.entity_slug)
+             AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact))) AS withdrawn,
+           f.consolidated_into IS NOT NULL AS consolidated,
+           ${DUPLICATE} AS duplicate
+      FROM facts f
+     WHERE f.source_id=ANY($1::text[]) AND f.dimension IS NOT NULL AND f.entity_slug IS NOT NULL AND f.source IS NOT NULL
+       AND (f.row_num IS NOT NULL OR f.source_markdown_slug IS DISTINCT FROM f.source) AND ${NOT_CONVERSATION_SLOT_SQL}
+     ORDER BY f.id`,
+      params: [['default', 'other']],
+    }],
+  },
+  {
+    from: 'src/core/repair/ontology-facts.ts:155 apply',
+    run: e => e.restoreOntologyFact({ id: 5, source_id: 'default', row_num: 2, page: 'people/a', expired_at: null }),
+    sent: [{
+      text: `UPDATE facts f SET row_num=NULL, source_markdown_slug=f.source, expired_at=NULL
+        WHERE f.id=$1 AND f.source_id=$2 AND f.dimension IS NOT NULL AND ${NOT_CONVERSATION_SLOT_SQL}
+          AND f.row_num IS NOT DISTINCT FROM $3::integer AND f.source_markdown_slug IS NOT DISTINCT FROM $4::text
+          AND ${EXPIRY} IS NOT DISTINCT FROM $5::text AND NOT ${DUPLICATE}
+        RETURNING f.id, f.expired_at IS NOT NULL AS expired`,
+      params: [5, 'default', 2, 'people/a', null],
+    }],
   },
   ...(['read', 'access'] as const).map(policy => ({
     from: `src/core/ops/admin.ts:73 visibleMostConnected (${policy})`,

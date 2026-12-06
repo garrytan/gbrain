@@ -20,6 +20,9 @@
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { aliasesRepair } from '../../src/core/repair/aliases.ts';
+import { findDuplicateFacts } from '../../src/core/repair/duplicate-facts.ts';
+import { classifyPagelessEntities } from '../../src/core/repair/facts-rehome.ts';
+import { findClosedTies } from '../../src/core/repair/consolidate-ties.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { byteOrder, MIXED_SLUGS } from '../helpers/byte-order.ts';
@@ -58,6 +61,29 @@ describe('repair scans list their items by byte', () => {
     expect(counts.map(r => r.source_id).filter(id => MIXED_SOURCES.includes(id))).toEqual(BYTE_SOURCES);
     const plan = await aliasesRepair.plan(engine, { brain_id: 'host', source_ids: MIXED_SOURCES }, null);
     expect(plan.items.map(i => [i.source_id, i.slug])).toEqual(BYTE_PAIRS);
+  });
+
+  parityTest('findDuplicateFacts lists its groups by source id by byte', { methods: ['insertFacts', 'listDuplicateFactRows'] }, async (engine, backend) => {
+    await sources(engine, backend);
+    for (const source of MIXED_SOURCES) for (let i = 0; i < 2; i++) await fact(engine, source, 'people/alice-example', 'Alice runs the example team');
+    const groups = await findDuplicateFacts(engine, MIXED_SOURCES);
+    expect(groups.map(g => g.source_id)).toEqual(BYTE_SOURCES);
+  });
+
+  parityTest('classifyPagelessEntities lists sources, then entity slugs, by byte', { methods: ['insertFacts', 'listPagelessEntityFacts'] }, async (engine, backend) => {
+    await sources(engine, backend);
+    for (const source of MIXED_SOURCES) for (const slug of MIXED_SLUGS) await fact(engine, source, slug, `A fact about ${slug}`);
+    const rows = await classifyPagelessEntities(engine, MIXED_SOURCES);
+    expect(rows.map(r => [r.source_id, r.slug])).toEqual(BYTE_PAIRS);
+  });
+
+  parityTest('findClosedTies lists its ties by source id by byte', { methods: ['insertFacts', 'consolidateFact', 'listClosedConsolidationTies'] }, async (engine, backend) => {
+    await sources(engine, backend);
+    const at = new Date('2026-01-01T00:00:00Z');
+    const tie = { claim_metric: 'mrr', valid_from: at, valid_until: at };
+    for (const source of MIXED_SOURCES) for (const n of [1, 2]) await engine.consolidateFact(await fact(engine, source, 'companies/acme-example', `MRR reading ${n}`, tie), 1);
+    const ties = await findClosedTies(engine, MIXED_SOURCES);
+    expect([...new Set(ties.map(t => t.source_id))]).toEqual(BYTE_SOURCES);
   });
 
 });

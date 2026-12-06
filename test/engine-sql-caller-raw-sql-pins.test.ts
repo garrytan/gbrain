@@ -3573,6 +3573,18 @@ const PINS: Pin[] = [
        UNION ALL SELECT client_id AS name, member_id FROM oauth_clients WHERE client_id = ANY($1::text[]) AND deleted_at IS NULL`],
   },
   {
+    from: 'src/core/search/facts-arm.ts:417 applyFactSourcePages (the fact source page read, at b7b18e5ab3)',
+    case: { method: 'listFactSourcePages', variant: 'default', run: e => e.listFactSourcePages([1, 2]) },
+    texts: [`SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
+       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
+       WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`],
+  },
+  {
+    from: 'src/core/ops/qm-memory.ts:167 recallFacts (the written-date read, at 85ad984039)',
+    case: { method: 'readFactWrittenDates', variant: 'default', run: e => e.readFactWrittenDates([1, 2]) },
+    texts: [`SELECT id, to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM facts WHERE id = ANY($1::bigint[])`],
+  },
+  {
     from: 'src/core/access/member-facts.ts:170 ownMemberFactIds (a member caller), at 83c207dc3c',
     case: { method: 'readOwnMemberFactIds', variant: 'member', run: e => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () => e.readOwnMemberFactIds('default', [1, 2])) },
     texts: () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () =>
@@ -4153,6 +4165,13 @@ const PINS: Pin[] = [
         WHERE p.deleted_at IS NULL AND (p.type = ANY($1::text[]) OR p.slug LIKE ANY($2::text[])) AND p.source_id = $4 AND p.id > $5
         ORDER BY p.id LIMIT 500`],
   },
+  // The facts arm's superseded-claim read, copied verbatim from its caller.
+  {
+    from: 'src/core/search/facts-arm.ts:156 stampSupersededClaims, at f9592f7a7e',
+    case: { method: 'listTypedClaimFactsAtPages', variant: 'default', run: e => e.listTypedClaimFactsAtPages(['meetings/a'], ['people/a']) },
+    texts: [`SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f
+     WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`],
+  },
   {
     from: 'src/core/persistence/graduation-drain.ts:47 graduationBlockers (PENDING_REQUESTS_SQL; at 85ad984039)',
     case: { method: 'listGraduationPendingRequests', variant: 'default', run: e => e.listGraduationPendingRequests() },
@@ -4212,6 +4231,11 @@ const PINS: Pin[] = [
     from: 'src/core/search/evidence-date.ts:110 loadPageDateHeaders, at 4ca2fa285e',
     case: { method: 'readPageDateFieldsByIds', variant: 'default', run: e => e.readPageDateFieldsByIds([1, 2]) },
     texts: ['SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])'],
+  },
+  {
+    from: 'src/core/search/evidence-date.ts:158 factObservationDates, at 4ca2fa285e',
+    case: { method: 'listFactHoldingRefs', variant: 'default', run: e => e.listFactHoldingRefs([1, 2]) },
+    texts: ['SELECT id, source_id, source_markdown_slug AS slug, entity_slug FROM facts WHERE id = ANY($1::bigint[])'],
   },
   {
     from: 'src/core/search/evidence-date.ts:165 factObservationDates (no read scope), at 4ca2fa285e',

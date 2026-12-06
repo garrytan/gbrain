@@ -3,6 +3,7 @@
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
  */
 import type * as AtomBacklogSql from '../engine-sql/atom-backlog.ts';
+import type * as RemediationRecordsSql from '../engine-sql/remediation-records.ts';
 import type * as DoctorAccSql from '../engine-sql/doctor-acc.ts';
 import type * as DoctorBrainSql from '../engine-sql/doctor-brain.ts';
 import type * as DoctorCheckpointsSql from '../engine-sql/doctor-checkpoints.ts';
@@ -42,6 +43,10 @@ export interface DoctorMembers {
   readSlugRepairPage(pageId: number, sourceId: string): Promise<SlugSpellingRepairSql.SourceSlugSpellingCandidateRow | null>;
   /** The slug of page `pageId` when it belongs to `sourceId`, or null. */
   readPageSlugInSource(pageId: number, sourceId: string): Promise<string | null>;
+  /** The live markdown pages a reindex would re-chunk (chunker below `chunkerVersion` or no contextual mode), of `type` when named, and their body characters. */
+  readReindexSpendInputs(chunkerVersion: number, type: string | null): Promise<RemediationRecordsSql.ReindexSpendInputs>;
+  /** Writes one remediation step's `migration_impact_log` row. */
+  insertImpactLogRow(row: RemediationRecordsSql.ImpactLogRow): Promise<void>;
   // Doctor reads (engine-sql/doctor-reads.ts): the statements doctor checks ran through executeRaw.
   /** The `schema_pack.source.<id>` config rows: of `sourceIds` when named (`[]` names none), else every source's; unordered. */
   listSchemaPackSourceOverrides(sourceIds: readonly string[] | null): Promise<DoctorReadsSql.SchemaPackSourceOverrideRow[]>;
@@ -436,5 +441,6 @@ export interface DoctorMembers {
   upsertFenceCandidatePart(op: string, fingerprint: string, ids: { sourceId: string; incarnation: string; key: string }, part: 'page' | 'file', finding: PageFinding | FileFinding): Promise<void>;
   clearFenceCandidateParts(op: string, fingerprints: readonly string[], part: 'page' | 'file'): Promise<void>;
   readFenceTrendRecords(op: string, sourceIds: readonly string[], fromDay: string): Promise<FenceCensusSql.FenceTrendRecord[]>;
+  countSegmentedFencePages(sourceIds: readonly string[], walkedSourceIds: readonly string[]): Promise<number>;
   readBudgetLedgerDay(scope: string, resolver: string, day: string): Promise<FenceCensusSql.BudgetLedgerDayRow | null>;
 }

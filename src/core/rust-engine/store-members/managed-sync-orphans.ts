@@ -9,6 +9,7 @@ import type {
   ManagedSyncCursorRow, ManagedSyncFailureRow, ManagedSyncOrphanRows, ManagedSyncPassRow, ManagedSyncRetireMode,
   ManagedSyncRetireTarget, ManagedSyncRetiredCursorRow, SourceManagedSyncFailure,
 } from '../../engine-sql/managed-sync-orphans.ts';
+import type { ContentReceiptBinding } from '../../engine-sql/owned-content.ts';
 import { CHECKPOINT_MOVED_MESSAGE } from '../../persistence/sync-slug-mode.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -435,3 +436,10 @@ export const deleteManagedSyncManifest: StoreMember<[runId: string], boolean> = 
   await storeCall({ member }, () => brain.deleteOpCheckpoint('managed-sync-manifest', runId));
   return true;
 };
+
+/** No writer binding exists, so no content receipt is bound. */
+export const readContentReceiptBinding: StoreMember<[sourceId: string], ContentReceiptBinding | null> = async () => null;
+
+/** The config value; the store serializes its writes, so there is no row lock to take. */
+export const readConfigForUpdate: StoreMember<[key: string], string | null> = (brain, key) =>
+  storeCall({ member: 'readConfigForUpdate' }, () => brain.getConfig(key));

@@ -4,7 +4,7 @@
  * those statements look for a breach of, so each member answers from that invariant, not a scan. Why each answer
  * holds: rust/docs/store/repair-bookkeeping.md, "Page repair reads".
  */
-import type { OriginIndexState, OriginTwinCount, TornPages } from '../../engine-sql/repair-page-reads.ts';
+import type { OriginIndexState, OriginTwinCount, PageRef, TornPages } from '../../engine-sql/repair-page-reads.ts';
 import { pageChildTarget } from '../../engine-sql/repair-page-reads.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
@@ -32,7 +32,14 @@ export const clearPageChildOrphans: StoreMember<[target: { table: string; col: s
 
 /** The store keeps each body in its own record, with no out-of-line value that can tear: none. */
 export const probeTornPages: StoreMember<[], TornPages> = async () => ({ count: 0, named: [] });
+
+/**
+ * The store keeps no `page_readers` column: every read derives the readers from the page's frontmatter (the facts
+ * privacy reader), so stored and named readers cannot differ. None, 0 and false.
+ */
+export const listAccessReaderDrift: StoreMember<[sourceIds: readonly string[], afterId: number], PageRef[]> = async () => [];
 export const countAccessReaderDrift: StoreMember<[], number> = async () => 0;
+export const deriveAccessReaders: StoreMember<[pageId: number], boolean> = async () => false;
 
 /**
  * The store refuses a second live page of one source recording one source path (ORIGIN_CLAIMED, keys::page_origin), the

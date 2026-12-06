@@ -26,7 +26,29 @@ export const listSourceCheckpointRecords: StoreMember<[op: string, sourceIds: re
 export const insertOpCheckpointIfAbsent: StoreMember<[op: string, fingerprint: string, completedKeys: readonly unknown[]], boolean> = (brain, op, fingerprint, completedKeys) =>
   storeCall({ member: 'insertOpCheckpointIfAbsent' }, () => brain.insertOpCheckpointIfAbsent(op, fingerprint, [...completedKeys])) as Promise<boolean>;
 
+export const replaceOpCheckpointAtVersion: StoreMember<[op: string, fingerprint: string, completedKeys: readonly unknown[], expected: number], boolean> =
+  (brain, op, fingerprint, completedKeys, expected) =>
+    storeCall({ member: 'replaceOpCheckpointAtVersion' }, () => brain.replaceOpCheckpointAtVersion(op, fingerprint, [...completedKeys], expected)) as Promise<boolean>;
+
 /** The sync run's trend row: stored as given, or rewritten keeping the first write's `day` (one store write). */
 export const upsertFenceTrendRunRecord: StoreMember<[op: string, fingerprint: string, record: unknown], void> = async (brain, op, fingerprint, record) => {
   await storeCall({ member: 'upsertFenceTrendRunRecord' }, () => brain.upsertFenceTrendRunRecord(op, fingerprint, record));
 };
+
+/** The earliest `held_at` text of the sources' `sync-hold` records with hold code `code`, by text order as `min(text)` compares it, or null. */
+export const readOldestSyncHoldAt: StoreMember<[code: string, sourceIds: readonly string[]], string | null> = async (brain, code, sourceIds) => {
+  const wanted = new Set(sourceIds);
+  let oldest: string | null = null;
+  for (const row of await listOp(brain, 'readOldestSyncHoldAt', 'sync-hold')) {
+    const record = firstRecord(row);
+    if (!record || record.code !== code || typeof record.source_id !== 'string' || !wanted.has(record.source_id)) continue;
+    const at = record.held_at;
+    if (at == null) continue;
+    const text = typeof at === 'string' ? at : JSON.stringify(at);
+    if (oldest === null || text < oldest) oldest = text;
+  }
+  return oldest;
+};
+
+export const readLastFinishedJobAt: StoreMember<[name: string], string | null> = (brain, name) =>
+  storeCall({ member: 'readLastFinishedJobAt' }, () => brain.readLastFinishedJobAt(name)) as Promise<string | null>;

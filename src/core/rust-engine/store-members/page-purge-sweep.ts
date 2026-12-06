@@ -61,6 +61,16 @@ export const sweepPageTextsForClaims: Member<'sweepPageTextsForClaims'> = async 
   return { last: swept.last, deleted: [...swept.deleted].sort(byText) };
 };
 
+/** NULL first, then the reasons in text order: the sort `listPageChangeReasons` gives every engine. */
+const nullsFirst = (a: { reason: string | null }, b: { reason: string | null }): number =>
+  a.reason === b.reason ? 0 : a.reason === null ? -1 : b.reason === null ? 1 : byText(a.reason, b.reason);
+
+export const listPageChangeReasons: Member<'listPageChangeReasons'> = async (brain, sourceId, slug, pageId) =>
+  ((await storeCall({ member: 'listPageChangeReasons', sourceId }, () => brain.listPageChangeReasons(sourceId, slug, pageId))) as Array<{ reason: string | null }>).sort(nullsFirst);
+
+export const listRequestsRecordingReasons: Member<'listRequestsRecordingReasons'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'listRequestsRecordingReasons', sourceId }, () => brain.listRequestsRecordingReasons(sourceId, slug));
+
 /** `ifPresent` changes nothing here: every store the scrub names exists, and the ones the store does not keep answer 0. */
 export const deletePurgedSlugStoreRows: Member<'deletePurgedSlugStoreRows'> = (brain, sourceId, slugs) =>
   storeCall({ member: 'deletePurgedSlugStoreRows', sourceId }, () => brain.deletePurgedSlugStoreRows(sourceId, [...slugs]));

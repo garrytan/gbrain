@@ -29,6 +29,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import { grantedPrivateFactSql } from '../../access/member-facts.ts';
 import { privateFactFilterForReader } from '../../search/private-visibility.ts';
+import { CORRECTION_CUE } from '../../search/saved-facts-match.ts';
 import { refuseMember, storeCall, storeFtsConfig, type StoreMember } from './common.ts';
 import { storePrivacyPolicy } from './private-provenance.ts';
 import { poolArgs } from './fact-pool.ts';
@@ -87,6 +88,14 @@ export const matchSavedFacts: Member<'matchSavedFacts'> = async (brain, q) => {
   }));
   return rows.map(row => withDates(row, ['at', 'created_at']) as unknown as Awaited<ReturnType<BrainEngine['matchSavedFacts']>>[number]);
 };
+
+export const listLexicalContestCandidates: Member<'listLexicalContestCandidates'> = (brain, q) =>
+  storeCall({ member: 'listLexicalContestCandidates', sourceId: q.sourceId }, () => brain.listLexicalContestCandidates({
+    sourceId: q.sourceId, entitySlug: q.entitySlug, kind: q.kind, visibility: q.visibility, pageSlug: q.pageSlug ?? null, writer: q.writer }));
+
+export const listFactsFromQuotedPages: Member<'listFactsFromQuotedPages'> = (brain, q) =>
+  storeCall({ member: 'listFactsFromQuotedPages' }, () => brain.listFactsFromQuotedPages({
+    ids: [...new Set(q.ids.map(Number))], pageTypes: [...q.pageTypes], backstop: q.backstop.map(([source, prefix]) => [source, prefix]) }));
 
 export const listFactQuotedPageMatches: Member<'listFactQuotedPageMatches'> = async (brain, q) => {
   if (!q.ids.length) return [];

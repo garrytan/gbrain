@@ -190,5 +190,6 @@ export const DOCTOR_MEMBERS = {
   upsertFenceCandidatePart: 'persistence_journal',
   clearFenceCandidateParts: 'persistence_journal',
   readFenceTrendRecords: 'persistence_journal',
+  countSegmentedFencePages: 'pages',
   readBudgetLedgerDay: 'persistence_journal',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

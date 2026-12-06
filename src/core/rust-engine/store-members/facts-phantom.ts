@@ -31,6 +31,9 @@ export const moveFactToPage: Member<'moveFactToPage'> = async (brain, sourceId, 
     brain.moveFactToPage({ sourceId, id: Number(id), slug, rowNum: rowNum === null || rowNum === undefined ? null : Number(rowNum) }));
 };
 
+export const listOntologyObservationSlugs: Member<'listOntologyObservationSlugs'> = (brain, sourceId) =>
+  storeCall({ member: 'listOntologyObservationSlugs' }, () => brain.listOntologyObservationSlugs(sourceId));
+
 export const listRootPageSlugsAfter: Member<'listRootPageSlugsAfter'> = (brain, sourceId, take, held, after) =>
   storeCall({ member: 'listRootPageSlugsAfter' }, () => brain.listRootPageSlugsAfter({ sourceId, take: Number(take), held: [...held], after }));
 
@@ -39,6 +42,9 @@ export const pageHasTimelineEntries: Member<'pageHasTimelineEntries'> = (brain, 
 
 export const maxFenceRowNumOfPage: Member<'maxFenceRowNumOfPage'> = (brain, sourceId, slug) =>
   storeCall({ member: 'maxFenceRowNumOfPage' }, () => brain.maxFenceRowNum({ sourceId, slug }));
+
+export const readFenceRowNumHint: Member<'readFenceRowNumHint'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'readFenceRowNumHint' }, () => brain.maxFenceRowNum({ sourceId, slug }));
 
 export const listOwnLinkIds: Member<'listOwnLinkIds'> = (brain, pageId) =>
   storeCall({ member: 'listOwnLinkIds' }, () => brain.listOwnLinkIds(Number(pageId)));

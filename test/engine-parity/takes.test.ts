@@ -951,6 +951,44 @@ describe('engine parity: takes reads (group D)', () => {
   }
 
   parityTest(
+    'listTakeSupersessionCandidates lists the live pages of the given sources that hold an inactive or superseded-by take, by page',
+    { methods: ['putPage', 'addTakesBatch', 'softDeletePage', 'listTakeSupersessionCandidates'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'sup-other');
+      const mk = (slug: string, sourceId?: string) => engine.putPage(slug, NOTE(slug), sourceId ? { sourceId } : undefined);
+      const inactive = await mk('notes/sup-inactive');
+      const named = await mk('notes/sup-named');
+      const shouted = await mk('notes/sup-shouted');
+      const plain = await mk('notes/sup-plain');
+      const gone = await mk('notes/sup-gone');
+      const elsewhere = await mk('notes/sup-elsewhere', 'sup-other');
+      const blank = await mk('notes/sup-blank');
+      await engine.addTakesBatch([
+        take(inactive.id, 1, 'a', { active: false }),
+        take(named.id, 1, 'b', { source: 'meeting; superseded by #2' }),
+        take(shouted.id, 1, 'c', { source: 'SUPERSEDED BY #7' }),
+        take(plain.id, 1, 'd', { source: 'superseded by 2' }),
+        take(plain.id, 2, 'e'),
+        take(gone.id, 1, 'f', { active: false }),
+        take(elsewhere.id, 1, 'g', { active: false }),
+        take(blank.id, 1, 'h', { source: '' }),
+      ]);
+      await engine.softDeletePage('notes/sup-gone');
+      const view = (rows: Array<{ id: number; source_id: string; slug: string }>) => rows.map((r) => `${r.source_id}:${r.slug}`);
+      const out = {
+        defaultOnly: view(await engine.listTakeSupersessionCandidates(['default'])),
+        both: view(await engine.listTakeSupersessionCandidates(['sup-other', 'default'])),
+        none: view(await engine.listTakeSupersessionCandidates([])),
+        unknown: view(await engine.listTakeSupersessionCandidates(['nowhere'])),
+      };
+      expect(out.defaultOnly).toEqual(['default:notes/sup-inactive', 'default:notes/sup-named', 'default:notes/sup-shouted']);
+      expect(out.both).toHaveLength(4);
+      expect([out.none, out.unknown]).toEqual([[], []]);
+      return out;
+    },
+  );
+
+  parityTest(
     'listTopResolvedTakesForHolder returns the holder\'s heaviest active resolved takes on any page, an undated take first within a weight',
     { methods: ['putPage', 'softDeletePage', 'addTakesBatch', 'resolveTake', 'listTopResolvedTakesForHolder'] },
     async (engine, backend) => {

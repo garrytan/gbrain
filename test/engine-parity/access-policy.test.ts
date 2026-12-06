@@ -317,6 +317,30 @@ describe('access policy members (engine-sql/access-policy.ts)', () => {
     return { before: before.length, pending: pending.map(p => p.length), applied: applied.length };
   });
 
+  parityTest('the fact cache watermark moves when a folder rule is pending, applied and removed, the same digest on every arm', { methods: ['readFactCacheWatermark', 'applyAccessRuleChanges', 'markAccessRevisionsApplied'] }, async (engine, backend) => {
+    await seed(engine, backend);
+    const mark = async () => (await engine.readFactCacheWatermark(SRC)).access_rules;
+    const before = await mark();
+    const pending: string[] = [];
+    policySeams.afterInstall = async () => { pending.push(await mark()); };
+    try {
+      await proposeRevision(engine, SRC, [DIARY, rule('team', 'notes/', ['alice-example', 'carol-example'])], { origin: 'cli', store: 'database' });
+    } finally {
+      policySeams.afterInstall = undefined;
+    }
+    const applied = await mark();
+    await proposeRevision(engine, SRC, [DIARY], { origin: 'cli' });
+    const preview = await previewApply(engine, SRC);
+    await applyApproved(engine, SRC, { expect: preview.plan_hash! });
+    const narrowed = await mark();
+    const marks = [before, ...pending, applied, narrowed];
+    expect(pending).toHaveLength(1);
+    expect(new Set(marks).size).toBe(marks.length);
+    for (const m of marks) expect(m).toMatch(/^[0-9a-f]{32}:[0-9a-f]{32}$/);
+    expect(before).toBe('d41d8cd98f00b204e9800998ecf8427e:d41d8cd98f00b204e9800998ecf8427e');
+    return { marks };
+  });
+
   parityTest('the consolidate buckets leave out a fact whose own page sits under a folder rule, pending or applied', { methods: ['insertFacts', 'countUnconsolidatedFactsBySource', 'applyAccessRuleChanges'] }, async (engine, backend) => {
     await seed(engine, backend);
     await engine.putPage('people/acme-founder', { type: 'person', title: 'Acme Founder', compiled_truth: 'a founder', timeline: '' }, { sourceId: SRC });
