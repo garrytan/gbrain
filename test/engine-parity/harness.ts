@@ -227,7 +227,7 @@ export const MEMBER_KEY_SERVED_DETAIL = 'front=served owner_member=set credentia
 
 /** The pin for a case whose member key the served front refuses while the store is multi-user (armed on the served arm only); `noEffect` asserts nothing was written. */
 export function MEMBER_KEY_SERVED_STOP(noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
-  return { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'L4 member keys on the served wire', due: '2026-12-31', served: true, ...(noEffect && { noEffect }) };
+  return { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: member keys on the network server', due: '2026-12-31', served: true, ...(noEffect && { noEffect }) };
 }
 
 /**
@@ -242,7 +242,7 @@ export const OAUTH_TOKEN_SERVED_DETAIL = 'front=served owner_member=set credenti
 
 /** The pin for a case whose OAuth token a multi-user brain cannot verify (armed on every multi-user arm); there is nothing to check for no effect. */
 export function OAUTH_TOKEN_HOST_STOP(): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
-  return { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'L4 OAuth tokens in multi-user sessions', due: '2026-12-31' };
+  return { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: OAuth tokens', due: '2026-12-31' };
 }
 
 /**
