@@ -8,7 +8,7 @@
  * marker tokens lose their opening bracket, so a page title or model name
  * cannot open or close a block. Field names come from the fixed vocabulary.
  */
-import { inertText, shellQuote, type Decision, type DecisionOption, type RenderedNotice } from './agent-output.ts';
+import { actionSteps, inertText, shellQuote, type Decision, type DecisionOption, type RenderedNotice } from './agent-output.ts';
 
 /** One decision option line body: `<id>: <label>`, plus the command that applies it. */
 function optionText(o: DecisionOption): string {
@@ -99,21 +99,28 @@ export function renderCliNotices(notices: readonly RenderedNotice[], opts: { jso
   if (notices.length === 0) return {};
   if (opts.json) return { json: [...notices] };
   if (opts.tty) {
-    const lines = notices.flatMap(n => [
-      `Note [${n.code}]: ${n.why}`,
-      ...(n.fix?.command ? [`  Fix: ${n.fix.command}`] : []),
-      ...(n.decisions ?? []).flatMap(d => [
-        `  ${inertText(d.question, MAX_FIELD)} (default: ${inertText(d.default, 80)})`,
-        ...d.options.map(o => `    - ${optionText(o)}`),
-      ]),
-    ]);
+    const lines = notices.flatMap(n => {
+      const steps = n.fix ? actionSteps(n.fix) : [];
+      return [
+        `Note [${n.code}]: ${n.why}`,
+        ...(steps.length > 0 ? [`  Fix: ${steps[0]}`, ...steps.slice(1).map(s => `  Then: ${s}`)] : []),
+        ...(n.decisions ?? []).flatMap(d => [
+          `  ${inertText(d.question, MAX_FIELD)} (default: ${inertText(d.default, 80)})`,
+          ...d.options.map(o => `    - ${optionText(o)}`),
+        ]),
+      ];
+    });
     return { stderr: `${lines.join('\n')}\n` };
   }
-  const blocks = notices.map(n => agentBlock({
-    why: `[${n.code}] ${n.why}`,
-    next: n.fix ? `${n.fix.next}${n.fix.command ? `: ${n.fix.command}` : ''}` : undefined,
-    consent: n.fix?.consent.length ? n.fix.consent.join(', ') : undefined,
-    actor: n.fix?.actor,
-  }, { showUser: n.user_message, decisions: n.decisions })).join('');
+  const blocks = notices.map(n => {
+    const steps = n.fix ? actionSteps(n.fix) : [];
+    const cmdText = steps.join(' && ');
+    return agentBlock({
+      why: `[${n.code}] ${n.why}`,
+      next: n.fix ? `${n.fix.next}${cmdText ? `: ${cmdText}` : ''}` : undefined,
+      consent: n.fix?.consent.length ? n.fix.consent.join(', ') : undefined,
+      actor: n.fix?.actor,
+    }, { showUser: n.user_message, decisions: n.decisions });
+  }).join('');
   return opts.stdoutIsData ? { stderr: blocks } : { stdout: blocks };
 }
