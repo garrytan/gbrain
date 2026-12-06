@@ -17,7 +17,7 @@
  *    whose start time every engine stamps on each row.
  */
 import { describe, expect } from 'bun:test';
-import { createSource, parityArms } from './harness.ts';
+import { createSource, parityArms, recordFenceRetirement } from './harness.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { BYTE_SLUGS, MIXED_SLUGS, byteOrder } from '../helpers/byte-order.ts';
@@ -530,6 +530,65 @@ describe('entity, graph, salience and enrich reads sort by byte', () => {
     const spellings = TEXT.map((k) => `shared/${k}.md`);
     const out = (await engine.listOriginClaims('default', spellings, { lockKeys: spellings })).map((r) => r.slug);
     expect(out).toEqual(BYTES.map((k) => `o/${k}`));
+    return out;
+  });
+});
+
+describe('hold, notifier and withdrawal reads sort by byte', () => {
+  parityTest('listSourceWantedMarkers keeps its order for markers of one due time', {
+    methods: ['transaction', 'upsertWantedMarker', 'listSourceWantedMarkers'],
+  }, async (engine) => {
+    // One transaction stamps every marker with its start time (now()), so the due times tie.
+    await engine.transaction(async (tx) => {
+      for (const intent of ['full', 'pull', 'freshness'] as const) {
+        await tx.upsertWantedMarker({ sourceId: 'default', intent, wantedHead: intent === 'freshness' ? 'abc' : null, requestedBy: 'webhook' });
+      }
+    });
+    const out = (await engine.listSourceWantedMarkers('default')).map((m) => m.intent);
+    expect(out).toEqual(['freshness', 'full', 'pull']);
+    return out;
+  });
+
+  parityTest('readGitHoldRecords and readHeldPageRows list hold rows by byte source id then fingerprint', {
+    methods: ['putPage', 'getPage', 'readSourceState', 'writeGitHoldRow', 'readGitHoldRecords', 'readHeldPageRows'],
+  }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    const pageIds: string[] = [];
+    for (const source of SOURCES) {
+      await engine.putPage('h/page', note('held'), { sourceId: source });
+      const page = (await engine.getPage('h/page', { sourceId: source }))!;
+      pageIds.push(String(page.id));
+      const { incarnation } = (await engine.readSourceState(source))!;
+      // The hold's fingerprint is source:incarnation:path, so within one source the path orders the rows.
+      for (const fp of TEXT) {
+        const record = { source_id: source, incarnation, page_id: String(page.id), run_id: 'run-1', tag: `${source}|${fp}` };
+        await engine.writeGitHoldRow(source, incarnation, fp, record);
+      }
+    }
+    const records = (await engine.readGitHoldRecords<{ tag: string }>({ sourceIds: SOURCES })).map((r) => r.record.tag);
+    const held = (await engine.readHeldPageRows<{ tag: string }>(pageIds)).map((r) => r.record.tag);
+    const want = byteOrder(SOURCES.flatMap((s) => TEXT.map((k) => `${s}|${k}`)));
+    expect({ records, held }).toEqual({ records: want, held: want });
+    return { records, held };
+  });
+
+  parityTest('listUnwithdrawnFacts lists retired facts by byte source id then page slug', {
+    methods: ['putPage', 'insertFact', 'expireFact', 'transaction', 'readLiveGenerationRow', 'activateGenerationRows', 'listUnwithdrawnFacts'],
+  }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    for (const source of SOURCES) {
+      for (const k of TEXT) {
+        const slug = `u/${k}`;
+        await engine.putPage(slug, note(slug), { sourceId: source });
+        const fact = `retired in ${source} ${k}`;
+        const out = await engine.insertFact({ fact, entity_slug: null, visibility: 'private', source: 'fence', embedding: null } as NewFact, { source_id: source });
+        expect(await engine.expireFact(Number(out.id))).toBe(true);
+        await recordFenceRetirement(engine, source, slug, Number(out.id), { fact, visibility: 'private' });
+      }
+    }
+    const rows = await engine.listUnwithdrawnFacts(SOURCES, null, 'fact_fence');
+    const out = rows.map((r) => `${r.source_id}:${r.slug}`);
+    expect(out).toEqual(['a-z', 'ab'].flatMap((s) => BYTES.map((k) => `${s}:u/${k}`)));
     return out;
   });
 });

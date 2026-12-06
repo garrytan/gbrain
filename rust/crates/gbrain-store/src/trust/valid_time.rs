@@ -309,6 +309,7 @@ impl Store {
             // PGLite's column defaults to `inline`; the record keeps the mark on a segmented snapshot only.
             "body_storage": v.body_storage.as_deref().unwrap_or("inline"),
             "body_generation": v.body_generation,
+            "write_origin": v.write_origin,
         }))
     }
 

@@ -12,6 +12,9 @@ export const CONTENT_MEMBERS = {
   unsetConfig: 'config',
   listConfigKeys: 'config',
   getAllConfig: 'config',
+  // page_versions
+  createVersion: 'page_versions',
+  getVersions: 'page_versions',
   readLatestVersionId: 'page_versions',
   readLatestVersionIdAtTier: 'page_versions',
   stampVersionChangeReason: 'page_versions',
@@ -26,6 +29,7 @@ export const CONTENT_MEMBERS = {
   readVersionContent: 'page_versions',
   readPageVersionRow: 'page_versions',
   pruneHoldingPageVersions: 'page_versions',
+  pruneInlineVersionsById: 'page_versions',
   revertToVersion: 'page_versions',
   // page_body
   refreshPageBody: 'page_body',
@@ -87,6 +91,9 @@ export const CONTENT_MEMBERS = {
   // chunks
   deleteChunksExcept: 'chunks',
   setChunkerVersion: 'chunks',
+  // The source record's chunker stamp (sync preflight's version gate).
+  readSourceChunkerVersion: 'chunks',
+  setSourceChunkerVersion: 'chunks',
   writeTextProjectionSeal: 'chunks',
   moveChunkIndexes: 'chunks',
   getChunkReuseRows: 'chunks',
@@ -136,8 +143,11 @@ export const CONTENT_MEMBERS = {
   listEmbedPendingProjections: 'embeddings',
   listEmbedProjectionRepairPages: 'embeddings',
   readPageIsSegmented: 'pages',
+  hasEmbeddingSignatureDrift: 'embeddings',
   lockContentDriftState: 'config',
+  listUnembeddedChunkIndexes: 'embeddings',
   invalidateContentDriftChunks: 'embeddings',
+  sumEmbedBackfillChars: 'embeddings',
   // Doctor tallies a catch hid a refusal of (engine-sql/doctor-tallies.ts; rust/docs/store/cli-reads-doctor-tallies.md).
   countLiveSegmentedPages: 'health',
   countValidityLapsedFacts: 'health',
@@ -154,12 +164,20 @@ export const CONTENT_MEMBERS = {
   readEmbeddingStateCounts: 'embeddings',
   listEmbeddingStateRows: 'embeddings',
   getChunksWithEmbeddings: 'embeddings',
+  // keyword_search
+  searchKeyword: 'keyword_search',
   scanExactBatch: 'keyword_search',
   readExactSnippetChunks: 'keyword_search',
   listExactRescanChunks: 'keyword_search',
+  countKeywordPages: 'keyword_search',
+  searchKeywordPages: 'keyword_search',
+  filterPageIdsByFrontmatter: 'keyword_search',
+  searchTitles: 'keyword_search',
+  searchKeywordChunks: 'keyword_search',
   findByTitleFuzzy: 'keyword_search',
   // vector_search
   cosinesByChunkIds: 'vector_search',
+  searchVector: 'vector_search',
   // links
   hasSupersedeEdges: 'links',
   supersedingPageSlugs: 'links',
@@ -274,9 +292,16 @@ export const CONTENT_MEMBERS = {
 
   // embeddings: the vector catalog (engine-sql/embedding-catalog.ts), read from the per-vector records
   readChunkVectorColumn: 'embeddings',
+  readEmbeddingColumnTypmod: 'embeddings',
+  readEmbeddingSignatureCensus: 'embeddings',
+  countUnembeddedLiveFacts: 'embeddings',
+  countSynopsisTierPages: 'embeddings',
+  countEmbedSkipNullChunks: 'embeddings',
+  readFalseStampedChunkCounts: 'embeddings',
   readEmbeddingIdentity: 'embeddings',
   listEmbeddingStores: 'embeddings',
   hasStoredVectors: 'embeddings',
+  hasChunkImageVectors: 'embeddings',
   countChunkVectorCoverage: 'embeddings',
   readChunkColumnTypes: 'embeddings',
   countChunkColumnCoverage: 'embeddings',

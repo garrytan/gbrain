@@ -101,4 +101,21 @@ describe('engine parity: a whole fact purge', () => {
       after: { fact: after.fact, purged: after.purged, request: after.request },
     };
   });
+
+  parityTest('purge_fact --status --continue writes through the derivation sweep and answers the same on every engine', {
+    // The sweep it continues and the receipt's effect read (rust-5a) are served on Rust, so the continue has no stop left.
+    methods: ['readWriteRequest', 'loadPurgeTarget'],
+    timeout: 60_000,
+  }, async (engine) => {
+    await registerLocalWriter(engine, 'cli');
+    const called = new Set<string>();
+    const ctx = contextFor(noting(engine, called));
+    await engine.loadPurgeTarget(1, SRC);
+    called.clear();
+    const outcome = await purge.handler(ctx, { status: true, continue: true, request_id: REQUEST })
+      .then(() => ({ code: 'ok' }), (error: unknown) => ({ error }));
+    if (!('error' in outcome)) return outcome;
+    const error = outcome.error as { code?: unknown; message?: string; detail?: string };
+    return { code: error.code };
+  });
 });

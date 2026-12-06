@@ -330,6 +330,11 @@ export const recordConnectorSyncAttempt: StoreMember<[sourceId: string, at: stri
   (brain, sourceId, at, seed) =>
     storeCall({ member: 'recordConnectorSyncAttempt', sourceId }, () => brain.recordConnectorSyncAttempt(sourceId, at, [...seed])) as Promise<boolean>;
 
+/** Writes an unmanaged connector's cursor row as engine-sql/connector-db-cursor.ts does: one store write (connector_attempts.rs). */
+export const writeConnectorDbCursor: StoreMember<[key: string, record: readonly unknown[]], void> = async (brain, key, record) => {
+  await storeCall({ member: 'writeConnectorDbCursor' }, () => brain.writeConnectorDbCursor(key, [...record]));
+};
+
 /**
  * Puts the conversion first in the source incarnation's log, keeping the newest SYNC_CONVERSION_KEEP: one store write
  * (rust/crates/gbrain-store/src/persistence/sync_conversions.rs).

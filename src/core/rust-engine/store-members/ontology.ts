@@ -151,3 +151,12 @@ export const listBeliefStreamSlugs: Member<'listBeliefStreamSlugs'> = async (bra
   const slugs: Array<string | null> = await storeCall({ member }, () => brain.listBeliefStreamSlugs(table, ids.map(Number)));
   return slugs.map(s => s ?? null);
 };
+
+/** The stint an observation left open, with its stored tier (engine-sql/facts-trust.ts); `dimension` comes normalised. */
+export const readOntologyRival: Member<'readOntologyRival'> = async (brain, sourceId, entitySlug, dimension, excludeId) => {
+  const member = 'readOntologyRival';
+  if (!Number.isSafeInteger(excludeId)) refuseMember(member, 'an id that is not a safe integer');
+  const row: { id: number; trust_tier: string } | null = await storeCall({ member }, () =>
+    brain.readOntologyRival(ensureWellFormed(sourceId), ensureWellFormed(entitySlug), ensureWellFormed(dimension), excludeId));
+  return row ? { id: Number(row.id), trust_tier: row.trust_tier } : null;
+};

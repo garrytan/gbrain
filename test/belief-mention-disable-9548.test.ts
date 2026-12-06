@@ -103,8 +103,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
             await release.promise;
           });
           const disabling = pausing(b.engine, async (tx, member, args) => {
-            // The write context (gbrain.write_sources) is the typed setWriteContext member now; it was one raw set_config statement.
-            if ((member === 'setWriteContext' || (member === 'executeRaw' && String(args[0]).includes('gbrain.write_sources'))) && !disablePid) disablePid = await pid(tx);
+            if (member === 'setWriteContext' && !disablePid) disablePid = await pid(tx);
           });
           const watchdog = setTimeout(() => release.resolve(), 30_000);
           const reconcile = runMentionPass(reconciling, { sourceId: b.sourceId });
@@ -130,8 +129,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           await twoSources(b);
           const scanned = Promise.withResolvers<void>(), publish = Promise.withResolvers<void>();
           const deleted = Promise.withResolvers<number>(), release = Promise.withResolvers<void>();
-          const disabling = pausing(b.engine, async (tx, member, args) => {
-            if (member !== 'executeRaw' || !String(args[0]).includes('INSERT INTO mention_index_status')) return;
+          const disabling = pausing(b.engine, async (tx, member) => {
+            if (member !== 'writeMentionIndexStatus') return;
             deleted.resolve(await pid(tx));
             await release.promise;
           });

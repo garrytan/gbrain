@@ -73,14 +73,14 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
       COUNT(DISTINCT n.last_link_type) AS edge_count,
       array_agg(DISTINCT n.last_link_type) FILTER (WHERE n.last_link_type IS NOT NULL) AS via_link_types,
       (array_agg(array_to_string(n.path, chr(9)) ORDER BY n.depth ASC,
-        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS path_str,
+        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) COLLATE "C" ASC))[1] AS path_str,
       (array_agg(array_to_string(n.edges, chr(9)) ORDER BY n.depth ASC,
-        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS edges_str,
+        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) COLLATE "C" ASC))[1] AS edges_str,
       (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = n.id AND ${chunkGenerationProbe('cc', chunkManifest)}
         ${requiresSafeChunks(opts) ? `AND EXISTS (SELECT 1 FROM pages cp WHERE cp.id = n.id AND ${safeChunksFilter('cp')})` : ''}
         ORDER BY cc.chunk_index ASC LIMIT 1) AS canonical_chunk_id
     FROM walk n WHERE n.depth > 0 GROUP BY n.source_id, n.slug, n.id
-    ORDER BY hop ASC, edge_count DESC, n.source_id ASC, n.slug ASC LIMIT $3`, params);
+    ORDER BY hop ASC, edge_count DESC, n.source_id COLLATE "C" ASC, n.slug COLLATE "C" ASC LIMIT $3`, params);
   return rows.map(row => ({
     source_id: row.source_id as string, slug: row.slug as string,
     hop: Number(row.hop), edge_count: Number(row.edge_count),
@@ -365,6 +365,8 @@ export async function readAliases(query: ReadQuery, aliases: string[], scope?: P
   // the caller can read (a private title a remote caller can't see must not
   // hide a readable alias),
   // so "Acme Example" stays the company page beside "CRM record: Acme Example".
+  // Text keys sort COLLATE "C" (byte order), so every engine lists aliases and
+  // their pages in the same order whatever the database collation.
   const rows = await query<PageRef & { alias_norm: string; rank: number }>(`
     WITH a AS MATERIALIZED (
       SELECT m.alias_norm, m.slug, m.source_id,
@@ -377,7 +379,7 @@ export async function readAliases(query: ReadQuery, aliases: string[], scope?: P
     WHERE ${filter}
       AND (a.rank = 0 OR NOT EXISTS (SELECT 1 FROM pages t WHERE t.source_id = a.source_id AND ${titleFilter}
                                      AND lower(t.title) = a.alias_norm AND t.slug <> a.slug))
-    ORDER BY a.alias_norm, a.source_id, a.rank, a.slug`, params);
+    ORDER BY a.alias_norm COLLATE "C", a.source_id COLLATE "C", a.rank, a.slug COLLATE "C"`, params);
   const best = new Map<string, number>();
   for (const row of rows) {
     const k = `${row.alias_norm}\0${row.source_id}`;

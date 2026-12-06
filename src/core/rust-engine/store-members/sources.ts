@@ -60,7 +60,9 @@ export const advanceSyncCheckpoint: StoreMember<[input: SyncCheckpointAdvance], 
  */
 export const getSource: StoreMember<[sourceId: string], SourceDetailRow | null> = async (brain, sourceId) => {
   const row = await storeCall({ member: 'getSource', sourceId }, () => brain.getSource(sourceId));
-  return row ? withDates(row as SourceDetailRow, ['last_sync_at', 'created_at']) : null;
+  if (!row) return null;
+  const mode: string | null = await storeCall({ member: 'getSource', sourceId }, () => brain.readSourceContextualMode(sourceId));
+  return withDates({ ...(row as SourceDetailRow), contextual_retrieval_mode: mode ?? null }, ['last_sync_at', 'created_at']);
 };
 
 export const countRepoBoundSources: StoreMember<[], number> = async (brain) =>

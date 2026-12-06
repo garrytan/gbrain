@@ -519,6 +519,10 @@ export interface FactsStatementMembers {
   clearUnkeptChunkVectors(pageId: number, provenanceModel: string | null, column: ProjectionRebuildSql.KeepColumn, currentIds: readonly number[]): Promise<void>;
   /** Every stored chunk of the page with its recorded embedding input hash (the contextual-mode proof). */
   readChunkInputHashes(pageId: number): Promise<ProjectionRebuildSql.ChunkInputHash[]>;
+  /** Clears the vector in `column` and its embedding record on the named chunks of the page and marks them pending now. */
+  clearChunkEmbeddingsByIds(pageId: number, column: ProjectionRebuildSql.KeepColumn, ids: readonly number[]): Promise<void>;
+  /** Records `hashes[i]` as the embedding input hash of the page's chunk `ids[i]`. */
+  writeChunkInputHashes(pageId: number, ids: readonly number[], hashes: readonly string[]): Promise<void>;
   /** Stamps the chunker version a sealed projection was built with on the page. */
   setProjectionChunkerVersion(sourceId: string, slug: string, version: number): Promise<void>;
   /** Whether a queue row of a live inline page (with `media`, or a sealable image) is queued and not marked failed. */
@@ -697,6 +701,8 @@ export interface FactsStatementMembers {
   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
   /** The fact an owner action targets, with its stored trust tier, or null when no fact has the id. */
   readFactForOwnerAction(id: number): Promise<FactsTrustSql.OwnerActionFactRow | null>;
+  /** Unconfirmed standing preferences and commitments the write gate flagged (needs write_gate_receipts; the caller probes it). */
+  listStandingPreferences(opts: { sourceId?: string; since?: Date }): Promise<FactsTrustSql.StandingPreferenceRow[]>;
   /** Active facts about the entity, kind and visibility that are more trusted than the writer: the keyless conflict slot's candidates. */
   listLexicalContestCandidates(opts: { sourceId: string; entitySlug: string; kind: string; visibility: string; pageSlug?: string; writer: import('../trust/tier.ts').TrustTier }): Promise<Array<{ id: number; fact: string; trust_tier: string }>>;
   /** Of `ids`, the facts held on, derived from, or saved by a backstop naming a page of one of `pageTypes` (search/transcript-quote.ts). */
@@ -836,8 +842,14 @@ export interface FactsStatementMembers {
   readFactVisibility(id: number, sourceId: string): Promise<{ visibility: string } | null>;
   /** The fact a `remember.replaces` names, with whether the withdrawal ledger covers it, or null. */
   readReplacementTarget(q: FactsTrustSql.ReplacementTargetQuery): Promise<FactsTrustSql.ReplacementTargetRow | null>;
+  /** One fact of a supersede pair by id, `lock` taking the row lock; the raw row, or null. */
+  readPairFactRow(id: number, lock?: boolean): Promise<Record<string, unknown> | null>;
+  /** Expires the old fact of an accepted supersede pair and links it to the new one; returns how many rows it touched. */
+  expireSupersededFact(q: { oldId: number; sourceId: string; newId: number; until: string | null }): Promise<number>;
   /** The remember consumer's supersede: expires the old fact now, links it to the new one, ends it at `until` when given; the row count. */
   retireSupersededFact(q: { oldId: number | string; sourceId: string; newId: number; until: Date | null }): Promise<number>;
+  /** Puts the old fact of an undone supersede pair back as it was; returns how many rows it touched. */
+  restoreSupersededFact(q: { oldId: number; sourceId: string; expiredAt: string | null; validUntil: string | null; supersededBy: number | null; expectedSupersededBy: number | null }): Promise<number>;
   /** The columns a forget decides on, for one fact by id, or null. */
   readFactForForget(id: number): Promise<FactsTrustSql.ForgetFactRow | null>;
   /** Expires an active fact for a supersession or retirement (`validUntil` or now ends it). */
@@ -872,6 +884,8 @@ export interface FactsStatementMembers {
   listCallOffCueFacts(scope: FactsTrustSql.FactPoolScope, pairs: ReadonlyArray<{ source_id: string; entity_slug: string }>): Promise<FactsRecallSql.CueFactRow[]>;
   /** The distinct (source, entity) pairs with a fact in the authorized, filtered pool. */
   listPoolEntityPairs(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>>;
+  /** The whole fact rows of these ids within these sources. */
+  listFactRowsByIds(sourceIds: readonly string[], ids: readonly number[]): Promise<FactsRecallSql.FactRowSqlShape[]>;
   /** The written day (`YYYY-MM-DD`, UTC, as the database writes it) of each of the facts `ids`: memory_recall's date column. A missing id has no row. */
   readFactWrittenDates(ids: readonly number[]): Promise<FactsRecallSql.FactWrittenDateRow[]>;
   /** The facts among `ids` in `sourceId` that are private facts on the current caller's own member page (`memberFactAdmitSql`): memory_recall's `own_page`. */
@@ -880,6 +894,8 @@ export interface FactsStatementMembers {
   listPooledFactRows(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters | undefined, ids: readonly number[]): Promise<FactsRecallSql.FactRowSqlShape[]>;
   /** The provenance slug of each open non-conversation stint of an entity's (normalised) dimension, each once, sorted. */
   listOntologyStreamSlugs(sourceId: string, entitySlug: string, dimension: string): Promise<string[]>;
+  /** The newest open, active, non-conversation stint of the dimension other than `excludeId`, with its stored tier; null: none. */
+  readOntologyRival(sourceId: string, entitySlug: string, dimension: string, excludeId: number): Promise<{ id: number; trust_tier: string } | null>;
   /** The ledger stream slug of each listed fact, take or page row found (null where it has none), in no promised order. */
   listBeliefStreamSlugs(table: 'facts' | 'takes' | 'pages', ids: readonly number[]): Promise<Array<string | null>>;
   /** Of `slugs` in `sourceId`, the live pages the read policy of `scope` admits (its sources ignored), at most `limit`. */

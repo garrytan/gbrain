@@ -16,13 +16,36 @@
  * sources.rs).
  */
 import type { SourceRecordRow } from '../../engine.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourceRoutingRow, SourceUpstreamObservation } from '../../engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, PlainSyncSourceRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourcesNotReadableOpts, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourcePathPageRow, SourceRoutingRow, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
+import { isOwnerOnlySourceConfig } from '../../access/owner-only.ts';
+import { remoteReadFloorSql } from '../../search/private-visibility.ts';
+import { storePageTextPolicy } from './private-provenance.ts';
+
+/** Any owner-only source, archived ones included: the store's source rows tested with the rule access/owner-only.ts states. */
+export const readOwnerOnlySourcesPresent: StoreMember<[], boolean> = async (brain) => {
+  const rows = (await storeCall({ member: 'readOwnerOnlySourcesPresent' }, () => brain.listSourceRoutingRows())) as SourceRoutingRow[];
+  return rows.some(row => isOwnerOnlySourceConfig(row.config));
+};
+
+/** One source's config (archived or not), or null when the store has no such source. */
+export const readOwnerOnlySourceConfig: StoreMember<[sourceId: string], { config: unknown } | null> = async (brain, sourceId) => {
+  const rows = (await storeCall({ member: 'readOwnerOnlySourceConfig', sourceId }, () => brain.listSourceRoutingRows())) as SourceRoutingRow[];
+  const row = rows.find(r => r.id === sourceId);
+  return row ? { config: row.config } : null;
+};
+
+export const readPlainSyncSource: StoreMember<[sourceId: string], PlainSyncSourceRow | null> = async (brain, sourceId) =>
+  (await storeCall({ member: 'readPlainSyncSource', sourceId }, () => brain.readPlainSyncSource(sourceId))) as PlainSyncSourceRow | null;
 
 export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async (brain) =>
   (await storeCall({ member: 'listLocalPathSources' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[];
+
+/** Every source with a local path as `{ id, local_path }`: the store's local-path source rows without `archived`. */
+export const listSourcePathRows: StoreMember<[], SourcePathRow[]> = async (brain) =>
+  ((await storeCall({ member: 'listSourcePathRows' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[]).map(({ id, local_path }) => ({ id, local_path }));
 
 export const listSourceRoutingRows: StoreMember<[], SourceRoutingRow[]> = async (brain) =>
   (await storeCall({ member: 'listSourceRoutingRows' }, () => brain.listSourceRoutingRows())) as SourceRoutingRow[];
@@ -53,6 +76,13 @@ export const readSoleSourceId: StoreMember<[], string | null> = async (brain) =>
   return rows.length === 1 ? rows[0]!.id : null;
 };
 
+/** `default` when the store has it, else the lowest id bytewise, else null. */
+export const readFirstSourceId: StoreMember<[], string | null> = async (brain) => {
+  const rows = (await storeCall({ member: 'readFirstSourceId' }, () => brain.listSourceRecords())) as SourceRecordRow[];
+  const ids = rows.map(r => r.id);
+  return ids.includes('default') ? 'default' : ids.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))[0] ?? null;
+};
+
 /** Takes no lock: the store's source records do not lock rows (like lockSourceRow). */
 export const lockAllSourceRows: StoreMember<[mode: 'update' | 'share'], void> = async () => {};
 
@@ -70,6 +100,10 @@ export const listActiveSourceConfigs: StoreMember<[], ActiveSourceConfigRow[]> =
   const rows = (await storeCall({ member: 'listActiveSourceConfigs' }, () => brain.listSourceRecords())) as SourceRecordRow[];
   return rows.filter(row => row.archived !== true).map(({ id, config }) => ({ id, config, archived: false }));
 };
+
+/** The store serializes its writes and the Rust engine runs no SQL transaction, so there is no row lock to take. */
+export const lockSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = (brain, sourceId) =>
+  sourceCheckRow(brain, 'lockSourceRow', sourceId);
 
 /**
  * The publication transaction's exclusive source lock (`lockSourceForUpdate`, engine-sql/sources.ts). It takes no row lock and
@@ -95,6 +129,17 @@ export const readReasonPurgeTombstones: StoreMember<[sourceId: string, pair?: Re
 export const writeReasonPurgeTombstones: StoreMember<[sourceId: string, pairs: readonly ReasonPurgeTombstone[]], number> = async (brain, sourceId, pairs) =>
   Number(await storeCall({ member: 'writeReasonPurgeTombstones', sourceId }, () => brain.writeReasonPurgeTombstones(sourceId, pairs.map(pair => ({ commit_sha: pair.commit_sha, path: pair.path })))));
 
+/** `insertReasonPurgeTombstones` (main's member): the (commit, path) pairs zip up the two lists; the store tombstones each pair, none twice, and answers how many it added. */
+export const insertReasonPurgeTombstones: StoreMember<[sourceId: string, commits: string[], paths: string[]], number> = async (brain, sourceId, commits, paths) =>
+  Number(await storeCall({ member: 'insertReasonPurgeTombstones', sourceId }, () => brain.writeReasonPurgeTombstones(sourceId, commits.map((commit, i) => ({ commit_sha: commit, path: paths[i]! })))));
+
+/** The store's purge epoch advance (sources.rs `advance_source_purge_epoch`): the new epoch, or null for an unknown source. */
+export const advanceSourcePurgeEpoch: StoreMember<[sourceId: string], number | null> = async (brain, sourceId) =>
+  (await storeCall({ member: 'advanceSourcePurgeEpoch', sourceId }, () => brain.advanceSourcePurgeEpoch(sourceId))) as number | null;
+
+export const listSourcePathPages: StoreMember<[sourceId: string], SourcePathPageRow[]> = async (brain, sourceId) =>
+  (await storeCall({ member: 'listSourcePathPages', sourceId }, () => brain.listSourcePathPages(sourceId))) as SourcePathPageRow[];
+
 export const listQuarantinedSlugs: StoreMember<[sourceId: string], string[]> = async (brain, sourceId) =>
   (await storeCall({ member: 'listQuarantinedSlugs', sourceId }, () => brain.listQuarantinedSlugs(sourceId))) as string[];
 
@@ -107,9 +152,28 @@ export const readLiveIdentityHolders: StoreMember<[sourceId: string, ids: readon
 export const readPageIdentity: StoreMember<[pageId: number], PageIdentityRow | null> = (brain, pageId) =>
   storeCall({ member: 'readPageIdentity' }, () => brain.readPageIdentity(pageId));
 
+/** last_sync_at is the store's clock, not a database `now()` (rust/docs/store/sources.md). */
+export const advanceSourceCommit: StoreMember<[sourceId: string, commit: string, newestContentAt?: string | null], void> = async (brain, sourceId, commit, newestContentAt) => {
+  await storeCall({ member: 'advanceSourceCommit', sourceId }, () => brain.advanceSourceCommit(sourceId, commit, newestContentAt !== undefined, newestContentAt ?? null));
+};
+
+export const writeSourceSyncHeartbeat: StoreMember<[sourceId: string], void> = async (brain, sourceId) => {
+  await storeCall({ member: 'writeSourceSyncHeartbeat', sourceId }, () => brain.writeSourceSyncHeartbeat(sourceId));
+};
+
 export const writeSourceUpstreamObservation: StoreMember<[sourceId: string, observed: SourceUpstreamObservation], void> = async (brain, sourceId, observed) => {
   await storeCall({ member: 'writeSourceUpstreamObservation', sourceId }, () =>
     brain.writeSourceUpstreamObservation(sourceId, observed.checkedAt, observed.commit, observed.behind));
+};
+
+/**
+ * The `sources_not_readable` test of an unscoped remote read (sources-not-readable.ts). `excludePrivate` sends the
+ * remote read floor as the store page policy (storePageTextPolicy); a caller whose floor the store cannot apply refuses.
+ */
+export const readSourcesNotReadable: StoreMember<[readable: readonly string[], opts: SourcesNotReadableOpts], boolean> = async (brain, readable, opts) => {
+  const member = 'readSourcesNotReadable';
+  const policy = opts.excludePrivate ? storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true }) : null;
+  return (await storeCall({ member }, () => brain.readSourcesNotReadable([...readable], opts.facts, policy))) === true;
 };
 
 /**

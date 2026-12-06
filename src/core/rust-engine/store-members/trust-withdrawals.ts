@@ -10,8 +10,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
-import { storeCall } from './common.ts';
-import type { StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -21,9 +20,15 @@ export const hasCoveringFactWithdrawal: Member<'hasCoveringFactWithdrawal'> = (b
 export const isFactWithdrawn: Member<'isFactWithdrawn'> = (brain, sourceId, visibility, claim, entitySlug, memberPage) =>
   storeCall({ member: 'isFactWithdrawn', sourceId }, () => brain.isFactWithdrawn(sourceId, visibility ?? null, claim, entitySlug ?? null, memberPage ?? null));
 
+export const isFactPurged: Member<'isFactPurged'> = (brain, sourceId, visibility, claim, entitySlug) =>
+  storeCall({ member: 'isFactPurged', sourceId }, () => brain.isFactPurged(sourceId, visibility, claim, entitySlug ?? null));
+
 /** The withdrawal overlay's `*` purges of the fingerprints `hashes`, from the fact purge ledger, in (visibility, fingerprint) order. */
 export const listGlobalPurgeWithdrawals: Member<'listGlobalPurgeWithdrawals'> = (brain, sourceId, hashes, worldOnly) =>
   storeCall({ member: 'listGlobalPurgeWithdrawals', sourceId }, () => brain.listGlobalPurgeWithdrawals(sourceId, [...hashes], worldOnly));
+
+export const insertFactWithdrawal: Member<'insertFactWithdrawal'> = (brain, sourceId, visibility, claim, subject, withdrawnAt) =>
+  storeCall({ member: 'insertFactWithdrawal', sourceId }, () => brain.insertFactWithdrawal(sourceId, visibility, claim, subject, withdrawnAt ?? null));
 
 export const listFactWithdrawalDates: Member<'listFactWithdrawalDates'> = async (brain, sourceId, claims, subject) => {
   if (!claims.length) return [];
@@ -35,6 +40,9 @@ export const listFactWithdrawalDates: Member<'listFactWithdrawalDates'> = async 
 export const moveFactWithdrawalSubject: Member<'moveFactWithdrawalSubject'> = (brain, sourceId, oldSlug, newSlug) =>
   storeCall({ member: 'moveFactWithdrawalSubject', sourceId }, () => brain.moveFactWithdrawalSubject(sourceId, oldSlug, newSlug));
 
+export const hasFactWithdrawalForSubject: Member<'hasFactWithdrawalForSubject'> = (brain, sourceId, subject) =>
+  storeCall({ member: 'hasFactWithdrawalForSubject', sourceId }, () => brain.hasFactWithdrawalForSubject(sourceId, subject));
+
 export const listFactWithdrawalKeys: Member<'listFactWithdrawalKeys'> = (brain, sourceId, limit) =>
   storeCall({ member: 'listFactWithdrawalKeys', sourceId }, () => brain.listFactWithdrawalKeys(sourceId, limit));
 
@@ -43,3 +51,14 @@ export const readFactCacheWatermark: Member<'readFactCacheWatermark'> = (brain, 
 
 export const readTrustGeneration: Member<'readTrustGeneration'> = (brain) =>
   storeCall({ member: 'readTrustGeneration' }, () => brain.readTrustGeneration());
+
+export const readSourcePurgeFlags: Member<'readSourcePurgeFlags'> = (brain, sourceId) =>
+  storeCall({ member: 'readSourcePurgeFlags', sourceId }, () => brain.readSourcePurgeFlags(sourceId));
+
+/** A row number outside 32 bits fails the SQL's `row_num integer` column; the store reads it as one, so it refuses it here. */
+export const listPurgedTakeRows: Member<'listPurgedTakeRows'> = async (brain, sourceId, takes, subject) => {
+  for (const t of takes) if (!Number.isInteger(t.row_num) || Math.abs(t.row_num) > 2 ** 31 - 1) refuseMember('listPurgedTakeRows', 'a take row number that is not a 32-bit integer');
+  if (!takes.length) return [];
+  return storeCall({ member: 'listPurgedTakeRows', sourceId },
+    () => brain.listPurgedTakeRows(sourceId, takes.map(t => ({ row_num: t.row_num, claim: t.claim })), subject ?? null));
+};

@@ -16,8 +16,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { KeepColumn, ProjectionJobKey } from '../../engine-sql/projection-rebuild.ts';
-import { refuseMember, storeCall } from './common.ts';
-import type { StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -28,6 +27,13 @@ function keepColumn(member: string, column: KeepColumn): { dimensions: number } 
 
 export const readChunkInputHashes: Member<'readChunkInputHashes'> = (brain, pageId) =>
   storeCall({ member: 'readChunkInputHashes' }, () => brain.readChunkInputHashes(pageId));
+export const clearChunkEmbeddingsByIds: Member<'clearChunkEmbeddingsByIds'> = async (brain, pageId, column, ids) => {
+  keepColumn('clearChunkEmbeddingsByIds', column);
+  await storeCall({ member: 'clearChunkEmbeddingsByIds' }, () => brain.clearChunkEmbeddingsByIds(pageId, [...ids]));
+};
+export const writeChunkInputHashes: Member<'writeChunkInputHashes'> = async (brain, pageId, ids, hashes) => {
+  await storeCall({ member: 'writeChunkInputHashes' }, () => brain.writeChunkInputHashes(pageId, [...ids], [...hashes]));
+};
 
 export const listQueuedPageProjections: Member<'listQueuedPageProjections'> = (brain, filter) =>
   storeCall({ member: 'listQueuedPageProjections' }, () => brain.listQueuedPageProjections({
@@ -40,9 +46,67 @@ export const listQueuedPageProjections: Member<'listQueuedPageProjections'> = (b
 export const readProjectionJobReason: Member<'readProjectionJobReason'> = (brain, key) =>
   storeCall({ member: 'readProjectionJobReason', slug: key.slug }, () => brain.readProjectionJobReason(key));
 
+export const readChunkKeepState: Member<'readChunkKeepState'> = (brain, pageId, provenanceModel, column) => {
+  const { dimensions } = keepColumn('readChunkKeepState', column);
+  return storeCall({ member: 'readChunkKeepState' }, () => brain.readChunkKeepState(pageId, provenanceModel, dimensions));
+};
+
+export const clearUnkeptChunkVectors: Member<'clearUnkeptChunkVectors'> = async (brain, pageId, provenanceModel, column, currentIds) => {
+  const { dimensions } = keepColumn('clearUnkeptChunkVectors', column);
+  await storeCall({ member: 'clearUnkeptChunkVectors' }, () =>
+    brain.clearUnkeptChunkVectors(pageId, provenanceModel, dimensions, [...currentIds]));
+};
+
+/** `version` goes to the store as text, as setChunkerVersion sends it. */
+export const setProjectionChunkerVersion: Member<'setProjectionChunkerVersion'> = async (brain, sourceId, slug, version) => {
+  await storeCall({ member: 'setProjectionChunkerVersion', slug, sourceId }, () =>
+    brain.setChunkerVersion(slug, String(version), sourceId));
+};
+
+export const hasDrainableProjectionJob: Member<'hasDrainableProjectionJob'> = (brain, opts) => {
+  return storeCall({ member: 'hasDrainableProjectionJob' }, () => brain.hasDrainableProjectionJob(opts?.media === true));
+};
+
+export const readChunkRowsFingerprint: Member<'readChunkRowsFingerprint'> = (brain, pageId) =>
+  storeCall({ member: 'readChunkRowsFingerprint' }, () => brain.readChunkRowsFingerprint(pageId));
+
+export const deleteUnkeptChunks: Member<'deleteUnkeptChunks'> = async (brain, pageId, keptIds) => {
+  await storeCall({ member: 'deleteUnkeptChunks' }, () => brain.deleteUnkeptChunks(pageId, [...keptIds]));
+};
+
+export const listStaleChunkVectors: Member<'listStaleChunkVectors'> = (brain, pageId, provenanceModel, column, currentIds) => {
+  const { dimensions } = keepColumn('listStaleChunkVectors', column);
+  return storeCall({ member: 'listStaleChunkVectors' }, () =>
+    brain.listStaleChunkVectors(pageId, provenanceModel, dimensions, [...currentIds]));
+};
+
+export const clearChunkVectors: Member<'clearChunkVectors'> = async (brain, pageId, column, ids) => {
+  keepColumn('clearChunkVectors', column);
+  await storeCall({ member: 'clearChunkVectors' }, () => brain.clearChunkVectors(pageId, [...ids]));
+};
+
+export const countPendingTextChunks: Member<'countPendingTextChunks'> = (brain, pageId, column) => {
+  keepColumn('countPendingTextChunks', column);
+  return storeCall({ member: 'countPendingTextChunks' }, () => brain.countPendingTextChunks(pageId));
+};
+
 export const probeProjectionWindowCandidates: Member<'probeProjectionWindowCandidates'> = (brain, candidates) =>
   storeCall({ member: 'probeProjectionWindowCandidates' }, () => brain.probeProjectionWindowCandidates(
     candidates.map(row => ({ source_incarnation: row.source_incarnation, slug: row.slug }))));
+
+export const readProjectionHead: Member<'readProjectionHead'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'readProjectionHead', slug, sourceId }, () => brain.readProjectionHead(sourceId, slug));
+
+export const isDeferredReplacementHeld: Member<'isDeferredReplacementHeld'> = (brain, sourceId, slug, revision, claim) =>
+  storeCall({ member: 'isDeferredReplacementHeld', slug, sourceId }, () => brain.isDeferredReplacementHeld(sourceId, slug, revision, claim));
+
+export const renewDeferredReplacementClaim: Member<'renewDeferredReplacementClaim'> = async (brain, job, claim) => {
+  await storeCall({ member: 'renewDeferredReplacementClaim', slug: job.slug }, () => brain.renewDeferredReplacementClaim(jobKey(job), claim));
+};
+
+export const releaseDeferredReplacementClaim: Member<'releaseDeferredReplacementClaim'> = async (brain, slug, claim) => {
+  await storeCall({ member: 'releaseDeferredReplacementClaim', slug }, () => brain.releaseDeferredReplacementClaim(slug, claim));
+};
 
 export const listProjectionDrainPreview: Member<'listProjectionDrainPreview'> = async (brain, limit) => {
   const member = 'listProjectionDrainPreview';
@@ -62,6 +126,10 @@ export const readDrainRunStart: Member<'readDrainRunStart'> = (brain) =>
 
 export const isDrainClockPast: Member<'isDrainClockPast'> = (brain, runStart) =>
   storeCall({ member: 'isDrainClockPast' }, () => brain.isDrainClockPast(runStart));
+
+export const queuePageProjectionJob: Member<'queuePageProjectionJob'> = async (brain, sourceId, slug, reason) => {
+  await storeCall({ member: 'queuePageProjectionJob', slug, sourceId }, () => brain.queuePageProjectionJob(sourceId, slug, reason));
+};
 
 export const hasSegmentedPage: Member<'hasSegmentedPage'> = (brain, sourceId, slug) =>
   storeCall({ member: 'hasSegmentedPage', slug, sourceId }, () => brain.hasSegmentedPage(sourceId, slug));

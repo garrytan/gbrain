@@ -27,6 +27,7 @@
  * keeping the last 5 snapshots. `bootstrap status` + doctor read them.
  */
 
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { managedFilesystemRootFor } from '../persistence/filesystem-guard.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
@@ -40,7 +41,6 @@ import { execFileSync } from '../spawn.ts';
 import { join, relative, resolve } from 'node:path';
 
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import { operations, type Operation, type OperationContext } from '../operations.ts';
 import {
@@ -313,27 +313,19 @@ async function removeProbes(
         await submitPageMutation(localCtx(engine, sourceId), { operation: 'delete_page', params: {
           slug, source_id: sourceId, purge: true, expected_revision: snapshot.revision, request_id: deleteReqId } });
       } else if (!managed && snapshot) {
-        if (lacksRawSql(engine)) {
-          warnings.push(`${slug}: engine lacks conditional delete; skipped unmanaged probe delete`);
+        const rev = snapshot.revision === REVISION_BACKFILL_PENDING ? null : snapshot.revision;
+        // The row goes only while it still holds the revision (or, with none yet, the content hash) this run read; a page
+        // that changed since stays, and the re-read below tells the two apart.
+        await engine.deletePage(slug, { sourceId, ifUnchanged: { revision: rev, contentHash: snapshot.page.content_hash ?? null } });
+        let stillPresent = true;
+        try {
+          stillPresent = (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true })) !== null;
+        } catch { // silent-read-ok: unreadable post-delete snapshot fails closed and preserves facts/file
+          stillPresent = true;
+        }
+        if (stillPresent) {
+          warnings.push(`${slug}: preserved page that changed before delete`);
           preserved = true;
-        } else {
-          const rev = snapshot.revision === REVISION_BACKFILL_PENDING ? null : snapshot.revision;
-          const deleted = await engine.executeRaw<{ id: number }>(
-            `DELETE FROM pages WHERE slug = $1 AND source_id = $2 AND (($3::text IS NOT NULL AND knowledge_revision::text = $3) OR ($3::text IS NULL AND knowledge_revision IS NULL AND content_hash IS NOT DISTINCT FROM $4)) RETURNING id`,
-            [slug, sourceId, rev, snapshot.page.content_hash ?? null],
-          );
-          if (deleted.length === 0) {
-            let stillPresent = true;
-            try {
-              stillPresent = (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true })) !== null;
-            } catch { // silent-read-ok: unreadable post-delete snapshot fails closed and preserves facts/file
-              stillPresent = true;
-            }
-            if (stillPresent) {
-              warnings.push(`${slug}: preserved page that changed before delete`);
-              preserved = true;
-            }
-          }
         }
       }
     } catch (e) {
@@ -353,20 +345,37 @@ async function removeProbes(
     }
     try { rmSync(fileToUnlink, { force: true }); } catch { /* best effort */ }
   }
-  if (cleanedSlugs.length > 0 && !lacksRawSql(engine)) {
-    try {
-      const sql = `DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug IN (${cleanedSlugs.map((_, i) => `$${i + 2}`).join(', ')})`;
-      const params = [sourceId, ...cleanedSlugs];
-      const runDelete = (db: Pick<BrainEngine, 'executeRaw'>) => db.executeRaw(sql, params);
-      if (managed) {
-        const attribution = await maintenanceAttribution(engine);
-        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => runDelete(tx), attribution));
-      } else {
-        await runDelete(engine);
-      }
-    } catch { /* facts table may not exist on a pre-migration brain — doctor_green names that */ }
-  }
+  warnings.push(...await removeProbeFacts(engine, sourceId, managed, cleanedSlugs));
   return warnings;
+}
+
+/**
+ * Delete the probe pages' fence facts. Scoped to the EXACT probe page(s) this run wrote (via the v51 fence column
+ * source_markdown_slug), NEVER a `fact LIKE %token%` substring match — a user fact that merely mentions the token
+ * string must survive verify's cleanup [G13]. In one transaction, the fence facts of each probe page
+ * (listFactsForPage: the probe pages' rows, which their `## Facts` fences wrote) are deleted by id
+ * (deletePurgedFacts), the rows the old `source_markdown_slug IN ($2, $3)` statement deleted. Returns a warning when
+ * the engine refuses (the probe facts stay); a pre-migration brain without a facts table returns none (doctor_green
+ * names that). `slugs` are the probe pages this run actually removed (a page that was preserved keeps its facts);
+ * none removes nothing.
+ */
+export async function removeProbeFacts(engine: BrainEngine, sourceId: string, managed: boolean, slugs: readonly string[] = [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG]): Promise<string[]> {
+  if (slugs.length === 0) return [];
+  const removeFacts = async (tx: BrainEngine) => {
+    const ids: number[] = [];
+    for (const slug of slugs) ids.push(...(await tx.listFactsForPage(sourceId, slug)).map(f => Number(f.id)));
+    if (ids.length > 0) await tx.deletePurgedFacts(ids, sourceId);
+  };
+  try {
+    if (managed) {
+      const attribution = await maintenanceAttribution(engine);
+      await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => removeFacts(tx), attribution));
+    }
+    else await engine.transaction(removeFacts);
+  } catch (err) {
+    if (isEngineCapabilityRefusal(err)) return [`probe facts: ${(err as Error).message}`];
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------------------
@@ -1296,6 +1305,19 @@ function persistVerifyRun(gbrainHomeDir: string, payload: { ts: string; ok: bool
 // verifyWorkspace
 // ---------------------------------------------------------------------------
 
+/**
+ * #4328 registration probe: whether a sources row (archived or not) holds `sourceId`. A failed read fails OPEN (the
+ * roundtrip owns surfacing real engine errors); a refused read is rethrown, never reported as registered.
+ */
+export async function verifySourceRegistered(engine: BrainEngine, sourceId: string): Promise<boolean> {
+  try {
+    return (await engine.listAllSources({ includeArchived: true })).some((s) => s.id === sourceId);
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return true;
+  }
+}
+
 export async function verifyWorkspace(
   engine: BrainEngine,
   ws: string,
@@ -1324,12 +1346,7 @@ export async function verifyWorkspace(
     // user can act on. Detect the gap up front so the roundtrip/hooks-smoke
     // report the one command that fixes it instead. Probe failure fails OPEN
     // (the roundtrip owns surfacing real engine errors).
-    try {
-      const rows = await engine.executeRaw<{ one: number }>(`SELECT 1 AS one FROM sources WHERE id = $1`, [sourceId]);
-      sourceRegistered = rows.length > 0;
-    } catch {
-      sourceRegistered = true;
-    }
+    sourceRegistered = await verifySourceRegistered(engine, sourceId);
   }
 
   checks.push(checkTokenSweep(ws));

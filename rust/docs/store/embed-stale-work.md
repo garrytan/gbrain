@@ -44,7 +44,7 @@ Differences from the SQL a caller can see on a Rust brain:
 `gbrain embed` refuses a width mismatch before any work, with `EmbeddingDimMismatchError` and the recipe of
 `embeddingMismatchMessage` (`src/core/embedding-dim-check.ts`). On a Rust brain the recipe keeps the header and the two
 width lines and names no command, because the store fixes the vector width when the brain is created and no command changes
-it yet (loss "no vector-width change on Rust" in `docs/designs/RUST_ENGINE.md`).
+it yet (loss "no vector-width change on Rust" in `internal/docs/designs/RUST_ENGINE.md`).
 
 `test/engine-parity/embed-stale-work.test.ts` runs the members, `embed --stale` and the doctor's embed remediation on PGLite,
 Postgres and Rust and compares them; `test/embedding-mismatch-rust-recipe.test.ts` pins the recipes.

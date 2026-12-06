@@ -34,8 +34,8 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { operations, type OperationContext } from '../../src/core/operations.ts';
-import { runPhaseEdgeContradictions } from '../../src/core/cycle/edge-contradictions.ts';
-import type { EdgeJudgeFn } from '../../src/core/cycle/edge-contradictions.ts';
+import { applyEdgeProposal, rejectEdgeProposal, runPhaseEdgeContradictions, undoEdgeProposal, type EdgeJudgeFn } from '../../src/core/cycle/edge-contradictions.ts';
+import { edgeValidityStats, edgeValidityVerdict } from '../../src/commands/doctor/checks/edge-validity.ts';
 import { createSource, parityArms, sorted } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -61,6 +61,122 @@ const MEMBER = { identity: ['member:alice-example'], hidePrivate: true } as cons
 const asMember = <T>(read: () => Promise<T>) => withCallerAccess({ ...MEMBER, identity: [...MEMBER.identity] }, read);
 
 describe('engine parity: edge-contradictions phase statements', () => {
+  parityTest('the candidate query lists the live works_at employers of a person, and a pack, a cutoff or a person target narrows it', {
+    methods: ['putPage', 'addLink', 'readPageIdInSource', 'listEdgeContradictionCandidates', 'listLinkContexts'],
+  }, async (engine) => {
+    await engine.putPage(ALICE, page('Alice', 'person'));
+    await engine.putPage(BOB, page('Bob', 'person'));
+    await engine.putPage(ACME, page('Acme', 'company'));
+    await engine.putPage(WIDGET, page('Widget', 'company'));
+    await engine.addLink(ALICE, ACME, 'works at Acme', 'works_at', 'manual');
+    await engine.addLink(ALICE, WIDGET, 'works at Widget', 'works_at', 'manual');
+    await engine.addLink(ALICE, BOB, 'works with Bob', 'works_at', 'manual');
+    const today = new Date().toISOString().slice(0, 10);
+    const personFilter = { types: ['person'], per_source: [] as Array<{ source_id: string; types: string[] }> };
+    const view = (rows: Awaited<ReturnType<BrainEngine['listEdgeContradictionCandidates']>>) =>
+      rows.map(r => `${r.subject_slug}>${r.target_slug}:${r.link_type}`);
+    const out = {
+      employers: view(await engine.listEdgeContradictionCandidates({ today, maxSubjects: 10, pendingCutoff: null, personFilter })),
+      shapes: (await engine.listEdgeContradictionCandidates({ today, maxSubjects: 10, pendingCutoff: null, personFilter }))
+        .map(r => [typeof r.evidence_hash, r.subject_title, r.target_title, r.source_id]),
+      otherPack: view(await engine.listEdgeContradictionCandidates({ today, maxSubjects: 10, pendingCutoff: null, personFilter: { types: ['founder'], per_source: [] } })),
+      perSourcePack: view(await engine.listEdgeContradictionCandidates({ today, maxSubjects: 10, pendingCutoff: null,
+        personFilter: { types: ['founder'], per_source: [{ source_id: 'default', types: ['person'] }] } })),
+      afterCutoff: view(await engine.listEdgeContradictionCandidates({ today, maxSubjects: 10, pendingCutoff: '2999-01-01T00:00:00Z', personFilter })),
+      contexts: await engine.listLinkContexts(await idOf(engine, ALICE), await idOf(engine, ACME), 'works_at'),
+      noContext: await engine.listLinkContexts(await idOf(engine, ACME), await idOf(engine, ALICE), 'works_at'),
+    };
+    expect(out.employers).toEqual([`${ALICE}>${ACME}:works_at`, `${ALICE}>${WIDGET}:works_at`]);
+    expect(out).toMatchObject({ otherPack: [], afterCutoff: [], contexts: ['works at Acme'], noContext: [] });
+    expect(out.perSourcePack).toEqual(out.employers);
+    return out;
+  });
+
+  parityTest('listLinkContexts answers the distinct non-empty contexts of one link type between two pages', {
+    methods: ['putPage', 'addLink', 'readPageIdInSource', 'listLinkContexts'],
+  }, async (engine) => {
+    await engine.putPage(ALICE, page('Alice', 'person'));
+    await engine.putPage(ACME, page('Acme', 'company'));
+    await engine.putPage(WIDGET, page('Widget', 'company'));
+    // Two distinct contexts over four rows (a repeat and an empty one), so LIMIT 3 keeps both on every engine.
+    await engine.addLink(ALICE, ACME, 'works at Acme', 'works_at', 'manual');
+    await engine.addLink(ALICE, ACME, 'Acme engineer', 'works_at', 'markdown');
+    await engine.addLink(ALICE, ACME, 'works at Acme', 'works_at', 'frontmatter');
+    await engine.addLink(ALICE, ACME, '', 'works_at', 'mcp');
+    await engine.addLink(ALICE, ACME, 'advises Acme', 'advises', 'manual');
+    await engine.addLink(ALICE, WIDGET, 'works at Widget', 'works_at', 'manual');
+    const [alice, acme] = [await idOf(engine, ALICE), await idOf(engine, ACME)];
+    // The SQL names no order, so the case compares the contexts sorted.
+    const out = {
+      worksAt: sorted(await engine.listLinkContexts(alice, acme, 'works_at')),
+      advises: await engine.listLinkContexts(alice, acme, 'advises'),
+      reverse: await engine.listLinkContexts(acme, alice, 'works_at'),
+      otherType: await engine.listLinkContexts(alice, acme, 'invested_in'),
+    };
+    expect(out).toEqual({ worksAt: ['Acme engineer', 'works at Acme'], advises: ['advises Acme'], reverse: [], otherType: [] });
+    return out;
+  });
+
+  parityTest('a proposal is recorded once, read back with its slugs and evidence, and moves through its statuses', {
+    methods: ['putPage', 'addLink', 'readPageIdInSource', 'recordEdgeProposal', 'readEdgeProposal', 'readEdgeProposalEvidence',
+      'readEdgeProposalHash', 'listKnownEdgeProposals', 'edgeClosureLanded', 'setEdgeProposalStatus', 'markEdgeProposalStale',
+      'rejectOpenEdgeProposal', 'markEdgeProposalUndone', 'markRevertedEdgeProposals'],
+  }, async (engine) => {
+    await engine.putPage(ALICE, page('Alice', 'person'));
+    await engine.putPage(ACME, page('Acme', 'company'));
+    await engine.putPage(WIDGET, page('Widget', 'company'));
+    await engine.addLink(ALICE, ACME, 'works at Acme', 'works_at', 'manual');
+    await engine.addLink(ALICE, WIDGET, 'works at Widget', 'works_at', 'manual');
+    const [alice, acme, widget] = [await idOf(engine, ALICE), await idOf(engine, ACME), await idOf(engine, WIDGET)];
+    const input = { sourceId: 'default', fromPageId: alice, aToPageId: acme, bToPageId: widget, linkType: 'works_at', evidenceHash: 'evidence-1',
+      status: 'proposed', endingToPageId: acme, closeDate: '2024-05-01', bornClosed: false, model: 'judge-m1', confidence: 0.9,
+      generatedLine: '- **2024-05-01** | gbrain-dream — Ended works_at Acme', detail: null };
+    const first = await engine.recordEdgeProposal(input);
+    const repeat = await engine.recordEdgeProposal(input);
+    // An error row is replaced by the next record of the same evidence; any other status stands.
+    const errored = await engine.recordEdgeProposal({ ...input, evidenceHash: 'evidence-2', status: 'error', endingToPageId: null, closeDate: null, generatedLine: null, detail: 'attempt 1' });
+    const replaced = await engine.recordEdgeProposal({ ...input, evidenceHash: 'evidence-2', status: 'compatible', endingToPageId: null, closeDate: null, generatedLine: null });
+    expect(first).not.toBeNull();
+    expect(repeat).toBeNull();
+    expect(errored).not.toBeNull();
+    expect(replaced).toBe(errored);
+    const id = first!;
+    const read = async (n: number) => {
+      const p = await engine.readEdgeProposal(n);
+      return p === null ? null : { status: p.status, subject: p.subject_slug, ending: p.ending_slug, link_type: p.link_type, close_date: p.close_date, line: p.generated_line };
+    };
+    const out: Record<string, unknown> = {
+      first: await read(id), missing: await read(987654), compatible: await read(errored!),
+      hash: await engine.readEdgeProposalHash(id), noHash: await engine.readEdgeProposalHash(987654),
+      noEvidence: await engine.readEdgeProposalEvidence(987654),
+      evidence: await (async () => { const e = await engine.readEdgeProposalEvidence(id); return e === null ? null : [typeof e.a, typeof e.b, e.a !== e.b]; })(),
+      known: (await engine.listKnownEdgeProposals(alice, 'works_at', ['evidence-1', 'evidence-2', 'nothing']))
+        .map(r => [r.a === acme ? ACME : r.a, r.b === widget ? WIDGET : r.b, r.status, r.recent]).sort(),
+      landed: await engine.edgeClosureLanded(alice, acme, 'works_at', '2024-05-01'),
+    };
+    expect(out.hash).toEqual({ evidence_hash: 'evidence-1' });
+    await engine.markEdgeProposalStale(id);
+    out.stale = (await read(id))?.status;
+    await engine.setEdgeProposalStatus(id, 'proposed');
+    out.reopened = (await read(id))?.status;
+    out.rejected = await engine.rejectOpenEdgeProposal(id);
+    out.rejectedAgain = await engine.rejectOpenEdgeProposal(id);
+    out.afterReject = (await read(id))?.status;
+    await engine.setEdgeProposalStatus(id, 'applied');
+    out.rejectApplied = await engine.rejectOpenEdgeProposal(id);
+    // An applied proposal whose closure transition is not there became reverted_by_user.
+    // The statement only takes proposals whose updated_at is before now(); let the clock tick past the status write.
+    await new Promise(r => setTimeout(r, 25));
+    out.reverted = await engine.markRevertedEdgeProposals();
+    out.afterRevert = (await read(id))?.status;
+    out.revertedAgain = await engine.markRevertedEdgeProposals();
+    await engine.setEdgeProposalStatus(id, 'applied');
+    await engine.markEdgeProposalUndone(id);
+    out.undone = (await read(id))?.status;
+    expect(out).toMatchObject({ stale: 'stale', reopened: 'proposed', rejected: true, rejectedAgain: false, afterReject: 'rejected',
+      rejectApplied: false, reverted: 1, afterRevert: 'reverted_by_user', revertedAgain: 0, undone: 'undone', landed: false, noHash: null, noEvidence: null });
+    return out;
+  });
 });
 
 /** put_page through the operation, as the phase's own unit test seeds pages: the write derives the page's links and dated evidence. */
@@ -101,6 +217,186 @@ const conflictJudge: EdgeJudgeFn = async () => [{ a: 1, b: 2, conflict: true, co
 
 /** The phase outcome without its wall-clock duration. */
 const phaseView = (r: Awaited<ReturnType<typeof runPhaseEdgeContradictions>>) => ({ status: r.status, detail: r.detail, totals: r.totals });
+
+async function liveEmployers(engine: BrainEngine): Promise<string[]> {
+  const today = new Date().toISOString().slice(0, 10);
+  const rows = await engine.listEdgeContradictionCandidates({ today, maxSubjects: 10, pendingCutoff: null,
+    personFilter: { types: ['person'], per_source: [] } });
+  return rows.map(r => r.target_slug);
+}
+
+/**
+ * The engine the phase gets: it keeps the ids recordEdgeProposal answers (the phase does not return them) and the
+ * last typed capability refusal the engine threw.
+ */
+function watched(engine: BrainEngine) {
+  const ids: number[] = [];
+  let refusal: unknown = null;
+  let refusalSite = '';
+  const wrapped = new Proxy(engine, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        // The caller's stack, taken before the call: an async refusal no longer names who made the call.
+        const site = new Error().stack ?? '';
+        const out = value.apply(target, args);
+        if (!(out instanceof Promise)) return out;
+        return out.then((r: unknown) => {
+          if (key === 'recordEdgeProposal' && typeof r === 'number') ids.push(r);
+          return r;
+        }, (e: unknown) => {
+          if ((e as { code?: unknown })?.code === 'engine_capability_missing') { refusal = e; refusalSite = site; }
+          throw e;
+        });
+      };
+    },
+  });
+  return { engine: wrapped, ids, refusal: () => refusal, refusalSite: () => refusalSite };
+}
+
+/**
+ * Run a write that a missing capability can queue instead of refuse: put_page answers `write_pending` with
+ * blocked_reason engine_capability_missing when a step of its link preparation is refused. The Rust engine serves the
+ * live slug alias read of that preparation now (readLiveSlugAliases, caller-links-federate-rust), so the apply-mode
+ * cases run to the end on every arm; a refusal on any arm is a failure and reaches the harness as thrown.
+ */
+async function orTheQueuedRefusal<T>(w: ReturnType<typeof watched>, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    const request = (error as { writeRequest?: { blocked_reason?: unknown; write_error?: unknown } })?.writeRequest;
+    // A refused preparation step parks the request as blocked, or ends it failed with the typed refusal as its write error.
+    const blocked = request?.blocked_reason ?? request?.write_error;
+    if (blocked === 'engine_capability_missing' && w.refusal() !== null) throw w.refusal();
+    throw error;
+  }
+}
+
+describe('engine parity: the edge-contradictions phase end to end', () => {
+  parityTest('propose mode records one dated closure, reject keeps both employers, and the next run skips the known pair', {
+    methods: ['getConfig', 'setConfig', 'markRevertedEdgeProposals', 'listEdgeContradictionCandidates', 'listKnownEdgeProposals',
+      'listLinkContexts', 'recordEdgeProposal', 'readEdgeProposal', 'putPage',
+      'replaceDerivedLinks', 'rejectOpenEdgeProposal'],
+  }, async (base) => {
+    const w = watched(base);
+    const engine = w.engine;
+    await seedThroughDerivedLinks(engine);
+    await engine.setConfig('dream.edge_contradictions.mode', 'propose');
+    const before = await liveEmployers(engine);
+    const proposed = phaseView(await runPhaseEdgeContradictions(engine, { judge: conflictJudge }));
+    expect(w.ids.length).toBe(1);
+    const id = w.ids[0]!;
+    const proposal = async () => {
+      const p = await engine.readEdgeProposal(id);
+      return p && { status: p.status, subject: p.subject_slug, ending: p.ending_slug, link_type: p.link_type, close_date: String(p.close_date).slice(0, 10),
+        line: p.generated_line };
+    };
+    const out = {
+      before, proposed, proposal: await proposal(),
+      afterPropose: await liveEmployers(engine),
+      reject: await rejectEdgeProposal(engine, id),
+      rejectAgain: await rejectEdgeProposal(engine, id),
+      applyRejected: await applyEdgeProposal(engine, id),
+      rejected: (await proposal())?.status,
+      rerun: phaseView(await runPhaseEdgeContradictions(engine, { judge: conflictJudge })),
+      afterRerun: await liveEmployers(engine),
+    };
+    expect(out).toMatchObject({ before: [ACME, WIDGET], afterPropose: [ACME, WIDGET], afterRerun: [ACME, WIDGET], rejected: 'rejected',
+      reject: { status: 'rejected' }, rejectAgain: { status: 'refused' }, applyRejected: { status: 'refused', reason: 'proposal is rejected' },
+      proposal: { status: 'proposed', subject: ALICE, ending: ACME, close_date: '2024-05-01' } });
+    expect(out.proposed.totals).toMatchObject({ judged: 1, proposed: 1, applied: 0 });
+    expect(out.rerun.totals).toMatchObject({ skipped_known: 1, judged: 0 });
+    return out;
+  });
+
+  parityTest('apply mode closes the older employer through a timeline line, undo reopens it, and the next run skips the known pair', {
+    methods: ['getConfig', 'setConfig', 'markRevertedEdgeProposals', 'listEdgeContradictionCandidates', 'listKnownEdgeProposals',
+      'listLinkContexts', 'recordEdgeProposal', 'readEdgeProposal',
+      'readEdgeProposalEvidence', 'readEdgeProposalHash', 'edgeClosureLanded', 'setEdgeProposalStatus', 'markEdgeProposalUndone'],
+  }, async (base) => {
+    const w = watched(base);
+    const engine = w.engine;
+    return orTheQueuedRefusal(w, async () => {
+      await seedThroughOp(engine);
+      await engine.setConfig('dream.edge_contradictions.mode', 'apply');
+      const before = await liveEmployers(engine);
+      const applied = phaseView(await runPhaseEdgeContradictions(engine, { judge: conflictJudge }));
+      expect(w.ids.length).toBe(1);
+      const id = w.ids[0]!;
+      const out = {
+        before, applied, afterApply: await liveEmployers(engine),
+        timeline: (await engine.getPage(ALICE, { sourceId: 'default' }))?.timeline?.includes('gbrain-dream (inferred) — Ended works_at [[companies/acme-example]]'),
+        replay: await applyEdgeProposal(engine, id),
+        undo: await undoEdgeProposal(engine, id),
+        afterUndo: await liveEmployers(engine),
+        undone: (await engine.readEdgeProposal(id))?.status,
+        rerun: phaseView(await runPhaseEdgeContradictions(engine, { judge: conflictJudge })),
+      };
+      // One live employer is no longer a candidate group (it needs two targets).
+      expect(out).toMatchObject({ before: [ACME, WIDGET], afterApply: [], timeline: true, replay: { status: 'applied', reason: 'already applied' },
+        undo: { status: 'undone' }, afterUndo: [ACME, WIDGET], undone: 'undone' });
+      expect(out.applied.totals).toMatchObject({ judged: 1, proposed: 1, applied: 1 });
+      expect(out.rerun.totals).toMatchObject({ skipped_known: 1, judged: 0 });
+      return out;
+    });
+  });
+
+  parityTest('an applied closure line the user deletes makes the proposal reverted_by_user, and the judge is not asked again', {
+    methods: ['getConfig', 'setConfig', 'markRevertedEdgeProposals', 'listEdgeContradictionCandidates', 'listKnownEdgeProposals',
+      'listLinkContexts', 'recordEdgeProposal', 'readEdgeProposal',
+      'readEdgeProposalEvidence', 'readEdgeProposalHash', 'edgeClosureLanded', 'setEdgeProposalStatus'],
+  }, async (base) => {
+    const w = watched(base);
+    const engine = w.engine;
+    return orTheQueuedRefusal(w, async () => {
+      await seedThroughOp(engine);
+      await engine.setConfig('dream.edge_contradictions.mode', 'apply');
+      const applied = phaseView(await runPhaseEdgeContradictions(engine, { judge: conflictJudge }));
+      // The user rewrites the page without the closure line.
+      await seedThroughOp(engine);
+      let calls = 0;
+      // The revert statement takes proposals updated before now(); let the clock tick past the apply.
+      await new Promise(r => setTimeout(r, 25));
+      const again = phaseView(await runPhaseEdgeContradictions(engine, { judge: async (input) => { calls++; return conflictJudge(input); } }));
+      const out = { applied, afterRewrite: await liveEmployers(engine), again, calls };
+      expect(out.applied.totals).toMatchObject({ proposed: 1, applied: 1 });
+      expect(out).toMatchObject({ afterRewrite: [ACME, WIDGET], calls: 0 });
+      expect(out.again.totals).toMatchObject({ reverted: 1 });
+      return out;
+    });
+  });
+
+  parityTest('doctor edge_validity counts the stored proposals by status, within the source scope it is given', {
+    methods: ['putPage', 'readPageSnapshot', 'replaceDerivedLinks', 'readPageIdInSource', 'recordEdgeProposal', 'edgeValidityCounts', 'getConfig'],
+  }, async (engine, backend) => {
+    await seedThroughDerivedLinks(engine);
+    await createSource(engine, backend, 'other');
+    for (const slug of [ALICE, ACME, WIDGET]) await engine.putPage(slug, page(slug, slug === ALICE ? 'person' : 'company'), { sourceId: 'other' });
+    const record = async (sourceId: string, evidenceHash: string, status: string) => {
+      const [from, a, b] = [await idOf(engine, ALICE, sourceId), await idOf(engine, ACME, sourceId), await idOf(engine, WIDGET, sourceId)];
+      await engine.recordEdgeProposal({ sourceId, fromPageId: from, aToPageId: a, bToPageId: b, linkType: 'works_at', evidenceHash, status,
+        endingToPageId: status === 'undated_unresolved' ? null : a, closeDate: status === 'undated_unresolved' ? null : '2024-05-01',
+        bornClosed: false, model: 'judge-m1', confidence: 0.9, generatedLine: null, detail: null });
+    };
+    await record('default', 'e1', 'proposed');
+    await record('default', 'e2', 'proposed');
+    await record('default', 'e3', 'undated_unresolved');
+    await record('default', 'e4', 'applied');
+    await record('default', 'e5', 'rejected');
+    await record('other', 'e6', 'proposed');
+    await record('other', 'e7', 'applied');
+    const all = await edgeValidityStats(engine);
+    const scoped = await edgeValidityStats(engine, ['default']);
+    const verdict = edgeValidityVerdict(scoped);
+    const out = { all: all?.proposals, scoped: scoped?.proposals, none: (await edgeValidityStats(engine, ['missing']))?.proposals,
+      status: verdict.status, message: verdict.message };
+    expect(out).toMatchObject({ all: { proposed: 3, undated: 1, applied: 2 }, scoped: { proposed: 2, undated: 1, applied: 1 },
+      none: { proposed: 0, undated: 0, applied: 0 }, status: 'warn' });
+    expect(out.message).toContain('2 contradiction proposal(s) open, 1 waiting for a date');
+    return out;
+  });
+});
 
 describe('engine parity: scoped contradiction reader statements', () => {
   parityTest('the live chunk re-read keeps the chunks a caller\'s policy admits, and the take re-read adds the holder allow-list', {
@@ -154,6 +450,45 @@ describe('engine parity: scoped contradiction reader statements', () => {
     expect(out.takesHolder).toHaveLength(3);
     expect(out.takesNoHolder).toEqual([]);
     expect(out.takesPrivateHidden.some(t => t.includes('Private world take'))).toBe(false);
+    return out;
+  });
+
+  parityTest('the last contradiction prompt version is the newest run\'s, null before any run', {
+    methods: ['writeContradictionsRun', 'readLastContradictionsPromptVersion'],
+  }, async (engine) => {
+    const run = (id: string, prompt_version: string) => ({
+      run_id: id, judge_model: 'judge-m1', prompt_version, queries_evaluated: 20, queries_with_contradiction: 4, total_contradictions_flagged: 6,
+      wilson_ci_lower: 0.08, wilson_ci_upper: 0.42, judge_errors_total: 1, cost_usd_total: 0.37, duration_ms: 1234,
+      source_tier_breakdown: {}, report_json: {},
+    });
+    const pause = () => new Promise(resolve => setTimeout(resolve, 15));
+    const out: Record<string, unknown> = { noneYet: await engine.readLastContradictionsPromptVersion() };
+    await engine.writeContradictionsRun(run('run-b', 'v1'));
+    out.one = await engine.readLastContradictionsPromptVersion();
+    await pause();
+    // A later run with a smaller run_id: the newest ran_at wins, not the run_id order.
+    await engine.writeContradictionsRun(run('run-a', 'v2'));
+    out.newest = await engine.readLastContradictionsPromptVersion();
+    // A repeated run_id is not stored again, so the answer stays.
+    await pause();
+    await engine.writeContradictionsRun(run('run-b', 'v3'));
+    out.afterRepeat = await engine.readLastContradictionsPromptVersion();
+    expect(out).toEqual({ noneYet: null, one: 'v1', newest: 'v2', afterRepeat: 'v2' });
+    return out;
+  });
+
+  parityTest('the captured queries come newest first up to the limit', {
+    methods: ['logEvalCandidate', 'listEvalCandidateQueries'],
+  }, async (engine) => {
+    const candidate = (query: string) => ({
+      tool_name: 'query' as const, query, retrieved_slugs: [], retrieved_chunk_ids: [], source_ids: ['default'], expand_enabled: null, detail: null,
+      detail_resolved: null, vector_enabled: false, expansion_applied: false, latency_ms: 1, remote: false, job_id: null, subagent_id: null,
+    });
+    const out: Record<string, unknown> = { noQueries: await engine.listEvalCandidateQueries(5) };
+    for (const q of ['first query', 'second query', 'third query']) await engine.logEvalCandidate(candidate(q));
+    out.queries = await engine.listEvalCandidateQueries(100);
+    out.limited = await engine.listEvalCandidateQueries(2);
+    expect(out).toEqual({ noQueries: [], queries: ['third query', 'second query', 'first query'], limited: ['third query', 'second query'] });
     return out;
   });
 });

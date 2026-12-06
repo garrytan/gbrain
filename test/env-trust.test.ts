@@ -19,6 +19,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
+  CWD_DOTENV_FAIL_CLOSED,
   CWD_DOTENV_FILES,
   CWD_DOTENV_PROTECTED_KEYS,
   CWD_DOTENV_PROTECTED_PREFIXES,
@@ -142,6 +143,24 @@ describe('CWD_DOTENV_PROTECTED_KEYS', () => {
     const exported: Record<string, string | undefined> = { GBRAIN_SURFACE: 'full' };
     expect(quarantineCwdDotenv(exported, tmpProject({ '.env': 'PROJECT_NAME=demo\n' }), { warn: () => {} })).toEqual([]);
     expect(exported.GBRAIN_SURFACE).toBe('full');
+  });
+
+  test('GBRAIN_SWAP_MANAGED from a cwd .env is forced to 0, never deleted, so neither the checkout nor a stored true turns on managed swaps; the same value exported from the shell is kept', () => {
+    expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_SWAP_MANAGED');
+    expect(isCwdDotenvProtectedKey('GBRAIN_SWAP_MANAGED')).toBe(true);
+    expect(CWD_DOTENV_FAIL_CLOSED.GBRAIN_SWAP_MANAGED).toBe('0');
+    const env: Record<string, string | undefined> = { GBRAIN_SWAP_MANAGED: '1' };
+    const warnings: string[] = [];
+    expect(quarantineCwdDotenv(env, tmpProject({ '.env': 'GBRAIN_SWAP_MANAGED=1\n' }), { warn: (m) => warnings.push(m) })).toEqual(['GBRAIN_SWAP_MANAGED']);
+    expect(env.GBRAIN_SWAP_MANAGED).toBe('0');
+    expect(warnings[0]).toContain('GBRAIN_SWAP_MANAGED');
+    // The shell said 0 and the .env says 1: deleting the key would let a stored engine.swap.managed=true turn the switch on.
+    const shellOff: Record<string, string | undefined> = { GBRAIN_SWAP_MANAGED: '0' };
+    expect(quarantineCwdDotenv(shellOff, tmpProject({ '.env': 'GBRAIN_SWAP_MANAGED=1\n' }), { warn: () => {} })).toEqual(['GBRAIN_SWAP_MANAGED']);
+    expect(shellOff.GBRAIN_SWAP_MANAGED).toBe('0');
+    const exported: Record<string, string | undefined> = { GBRAIN_SWAP_MANAGED: '1' };
+    expect(quarantineCwdDotenv(exported, tmpProject({ '.env': 'PROJECT_NAME=demo\n' }), { warn: () => {} })).toEqual([]);
+    expect(exported.GBRAIN_SWAP_MANAGED).toBe('1');
   });
 });
 

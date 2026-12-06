@@ -20,9 +20,11 @@
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { readExportPages } from '../../src/core/export-snapshot.ts';
-import { parityArms } from './harness.ts';
+import { initGuestSource } from '../../src/core/guests/sources.ts';
+import { resolveSlugsForRemovedPaths } from '../../src/core/sync-git.ts';
+import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { BYTE_SLUGS, MIXED_SLUGS } from '../helpers/byte-order.ts';
+import { BYTE_SLUGS, byteOrder, MIXED_SLUGS } from '../helpers/byte-order.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -65,5 +67,15 @@ describe('aggregated lists come out by byte', () => {
     const rows = await engine.relationalFanout(['seed'], { direction: 'out', depth: 2, sourceId: 'default' });
     expect(rows.filter(r => r.hop === 1).map(r => r.slug)).toEqual([...BYTE_SLUGS]);
     expect(rows.find(r => r.slug === 'target')?.path).toEqual(['seed', BYTE_SLUGS[0], 'target']);
+  });
+
+  parityTest('resolveSlugsForRemovedPaths picks the lowest source by byte', { methods: ['putPage', 'refreshPageOrigin', 'readFirstLiveSlugAtPath'] }, async (engine, backend) => {
+    for (const id of MIXED_SOURCES) {
+      await createSource(engine, backend, id);
+      await engine.putPage(`s${id}`, { type: 'note', title: id, compiled_truth: id, timeline: '' }, { sourceId: id });
+      await engine.refreshPageOrigin(`s${id}`, { sourceId: id, sourcePath: 'shared.md' });
+    }
+    const result = await resolveSlugsForRemovedPaths(engine, ['shared.md'], undefined);
+    expect(result.slugs.get('shared.md')).toBe(`s${byteOrder(MIXED_SOURCES)[0]}`);
   });
 });
