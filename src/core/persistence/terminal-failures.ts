@@ -29,7 +29,7 @@ import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
 import { SYNC_PASS_SUPERSEDED } from './sync-checkpoint-replaced.ts';
 import type { PublicCategory } from './public-category.ts';
 import { GRANDFATHER_RETIRED } from './publication-failure.ts';
-import { classifyTerminal, dispositionOf, driftSinceAction, faultOperation, TERMINAL_FIXED_IN, supersessionOrderSql, supersessionSql, terminalInspectArgv, terminalKnockOnSql, type TerminalCategory,
+import { classifyTerminal, dispositionOf, driftSinceAction, faultOperation, TERMINAL_FIXED_IN, supersessionAggregateCtes, supersessionOrderSql, supersessionSql, terminalInspectArgv, terminalKnockOnSql, type TerminalCategory,
   type TerminalDisposition, type TerminalVerdict, CONNECTION_MESSAGE_PATTERN, LEGACY_PUBLICATION_PREFIX } from './terminal-classify.ts';
 
 export const TERMINAL_WINDOW_KEY = 'persistence.terminal_failures.window_days';
@@ -135,23 +135,21 @@ export async function readTerminalFailureSummary(engine: BrainEngine, opts: { so
   const schemaBehind = await readSchemaBehind(engine);
   const span = Math.max(t.windowDays, 8);
   const days = Array.from({ length: 7 }, (_, i) => `count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '${i + 1} day' AND ended_at > now()-interval '${i + 2} day')::int AS d${i + 2}`).join(',\n      ');
+  const sup = supersessionAggregateCtes('base', SYNC_PASS_SUPERSEDED);
   const rows = await bounded<KeyColumns & { set: number; resolved: boolean | null; rows: number; in_window: number; n_24h: number; oldest: string | null; oldest_age: number | null;
     distinct_slugs: number; distinct_intents: number; recovery_ids: string[] | null; recovery_slugs: string[] | null } & Record<string, number>>(engine,
-    `WITH base AS (
+    `WITH RECURSIVE base AS MATERIALIZED (
       SELECT r.id, r.request_id::text AS request_id, r.source_id, r.slug, r.digest, r.sequence, r.operation, r.intent->>'kind' AS intent_kind, r.state, r.error_code,
         r.error_detail->>'origin' AS origin, ${SCHEMA_AWARE_REASON('r')} AS reason, r.error_detail->>'cause' AS cause,
         r.recovery IS NOT NULL AS has_recovery, r.blocked_reason, r.compacted, ${terminalKnockOnSql('r')} AS knock_on,
         ${ROUTED_MESSAGE('r')} AS routed_message, ${BUILD('r')} AS build, ${ENDED('r')} AS ended_at
       FROM persistence_requests r JOIN sources s ON s.id=r.source_id AND s.archived IS NOT TRUE
       WHERE (${RECOVERY('r')} OR (${TERMINAL('r')} AND ${ENDED('r')} > now()-($1::int*interval '1 day')))
-        AND ($2::text[] IS NULL OR r.source_id=ANY($2::text[]))
-    ), resolved AS (
-      SELECT r.id, EXISTS (SELECT 1 FROM persistence_requests c WHERE ${supersessionSql('r', 'c', 'r.intent_kind')} AND c.state='committed') AS settled
-      FROM base r WHERE NOT r.has_recovery AND EXISTS (SELECT 1 FROM persistence_requests c WHERE ${supersessionSql('r', 'c', 'r.intent_kind')})
-    ), tagged AS (
-      SELECT b.*, (x.id IS NOT NULL OR (NOT b.has_recovery AND b.error_code='${SYNC_PASS_SUPERSEDED}')) AS resolved,
-        (COALESCE(x.settled, false) OR (NOT b.has_recovery AND b.error_code='${SYNC_PASS_SUPERSEDED}')) AS settled, (b.has_recovery OR b.ended_at > now()-($3::int*interval '1 day')) AS in_window, ${HISTORICAL_BY_BUILD('b')} AS historical_build
-      FROM base b LEFT JOIN resolved x ON x.id=b.id
+        AND ($2::text[] IS NULL OR (s.id=ANY($2::text[]) AND r.source_id=ANY($2::text[])))
+    ), ${sup.ctes}, tagged AS (
+      SELECT b.*, ${sup.resolved} AS resolved, ${sup.settled} AS settled,
+        (b.has_recovery OR b.ended_at > now()-($3::int*interval '1 day')) AS in_window, ${HISTORICAL_BY_BUILD('b')} AS historical_build
+      FROM base b ${sup.joins}
     )
     SELECT GROUPING(state) AS set, source_id, state, error_code, origin, reason, cause, operation, intent_kind, has_recovery, blocked_reason, compacted, knock_on, routed_message, build, resolved,
       count(*) FILTER (WHERE in_window)::int AS rows, count(*) FILTER (WHERE in_window)::int AS in_window,

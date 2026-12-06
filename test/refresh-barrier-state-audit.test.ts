@@ -49,7 +49,7 @@ const DECIDED: Record<string, { count: number; why: string }> = {
   'src/core/persistence/sync-run.ts': { count: 4, why: 'managed sync' },
   'src/core/persistence/sync-waivers.ts': { count: 2, why: 'managed sync' },
   'src/core/persistence/sync-window.ts': { count: 1, why: 'managed sync' },
-  'src/core/persistence/terminal-classify.ts': { count: 2, why: 'classifies sync knock-ons' },
+  'src/core/persistence/terminal-classify.ts': { count: 3, why: 'supersession predicate and its O(N) aggregate CTE read only active/committed/failed states, never deferred' },
   'src/core/persistence/terminal-failures.ts': { count: 2, why: 'managed sync' },
   'src/core/persistence/types.ts': { count: 1, why: 'the public receipt states, where deferred reads as queued' },
   'src/core/persistence/worktree-refresh.ts': { count: 1, why: 'the drain counts released deferred rows through RELEASED_DEFERRED' },
