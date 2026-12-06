@@ -383,11 +383,21 @@ class SeedRun {
     try {
       // A partial store of the build that started the seed stays at its format number until this seed has checked that
       // it may resume it and writes its first row; a build that refuses the resume leaves a store that build still opens.
+      // The store refuses this open, writing no record, when an older build wrote it (`format_upgrade_refused`): the usual
+      // open would upgrade it first, and the older build would then refuse its own partial seed. A record file a
+      // crash left open gets redb's own recovery first, which rewrites pages but no record.
       store = await this.deps.openStore(load.addon, this.storePath, { keepSeedFormat: true });
     } catch (e) {
       if ((e as { code?: unknown }).code === 'rust_store_locked') {
         this.err('engine shadow: stop shadow mode first (gbrain engine shadow stop, then wait 30 seconds): another process holds the Rust store. Nothing was written.');
         return this.refuse('shadow_running', 'Run gbrain engine shadow stop, wait 30 seconds, then run the seed again.');
+      }
+      if ((e as { code?: unknown }).code === 'format_upgrade_refused') {
+        const formats = refusedFormats(e);
+        return this.stopFailure(new SeedStop('seed_progress_mismatch',
+          `the partial Rust store was written by an older gbrain build${formats ? ` (store format ${formats.store_format}; this build writes ${formats.build_format})` : ''}, so this build did not resume it and wrote no record to it`,
+          'Resume with the same release that started the seed, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store; nothing in the brain changes).',
+          formats ?? {}, 'incompatible_build'));
       }
       throw e;
     }
@@ -714,6 +724,16 @@ export async function sizeFreshSeed(brain: Brain, deps: SeedCommandDeps): Promis
 
 export async function runSeedCommand(brain: Brain, a: SeedArgs, deps: SeedCommandDeps): Promise<number> {
   return new SeedRun(brain, a, deps).run();
+}
+
+/**
+ * The two format numbers a `format_upgrade_refused` names, for the JSON refusal: the store's records and this build's
+ * native number. The store error carries only a code and a message, so they are read from the message the store writes
+ * (`refuse_kept_upgrade` in rust/crates/gbrain-store/src/lib.rs); null when it does not name them.
+ */
+function refusedFormats(error: unknown): { store_format: number; build_format: number } | null {
+  const match = /store is at format (\d+)\b[\s\S]*?\bto format (\d+)\b/.exec(String((error as { message?: unknown })?.message ?? ''));
+  return match ? { store_format: Number(match[1]), build_format: Number(match[2]) } : null;
 }
 
 /**

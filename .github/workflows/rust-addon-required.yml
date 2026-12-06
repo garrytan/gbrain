@@ -233,6 +233,8 @@ jobs:
             test/ns-read-move-parity.test.ts "$r"
           lane loop-members-request-abort "suite:rust" \
             test/loop-members-request-abort.test.ts "$r"
+          lane page-purge-text-sweep-parity "suite:the Rust store against PGLite" \
+            test/page-purge-text-sweep-parity.test.ts "$r"
           # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
           # its data, so it runs without the PGLite snapshot. coverage.test.ts checks the suite's wiring and opens no
           # engine, so it is the one file with no Rust proof. A discovery that finds no parity file fails the step.

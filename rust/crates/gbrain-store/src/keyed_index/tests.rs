@@ -1015,3 +1015,30 @@ fn a_long_repeated_query_reads_each_title_entry_once() {
         titles.len()
     );
 }
+
+/// MF-2: the upgrade reads the records a page at a time, and a page ends at its byte bound as well as its record count,
+/// so a brain whose manifest rows are large never holds thousands of them at once.
+#[test]
+fn the_upgrade_reads_records_in_pages_bounded_by_bytes_and_visits_each_once() {
+    let store = crate::test_support::store();
+    let prefix = vec![crate::keys::PAGE_BODY, crate::page_body::MANIFEST];
+    let value = vec![1u8; BUILD_PAGE_BYTES / 3 + 1];
+    let mut seen = Vec::new();
+    let mut largest = 0;
+    store
+        .write(|tx| {
+            for i in 0..10u8 {
+                let mut key = prefix.clone();
+                key.push(i);
+                tx.put(&key, &value)?;
+            }
+            for_each_page(tx, &prefix, &mut |_, page| {
+                largest = largest.max(page.len());
+                seen.extend(page.iter().map(|(k, _)| *k.last().unwrap()));
+                Ok(())
+            })
+        })
+        .unwrap();
+    assert_eq!(seen, (0..10u8).collect::<Vec<_>>());
+    assert_eq!(largest, 3, "a page holds the records up to its byte bound");
+}
