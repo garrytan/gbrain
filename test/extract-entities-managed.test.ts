@@ -9,7 +9,7 @@
  * put_page (one request, one commit), and one call's entity writes are submitted as one batch, which Postgres publishes
  * as one group. Synthetic content only.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operations } from '../src/core/operations.ts';
@@ -163,6 +163,28 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
       expect(rows[0]!.published).toBe(rows[1]!.published);
       expect(await timeline(engine, 'people/alice-example')).toHaveLength(1);
       expect(await timeline(engine, 'people/cedar-example')).toHaveLength(1);
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
+  // Already green before the unmanaged stub fix: the managed stub is a create-only put_page, so a page written at its
+  // slug after the call looked is kept. Known limit: the race stops the whole batch with the refusal.
+  test('a page written at a new entity\'s slug while the call runs is kept, and the batch stops with the refusal', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const original = engine.getPage;
+      let raced = false;
+      const spy = spyOn(engine, 'getPage').mockImplementation(async function (this: unknown, slug: string, opts?: any) {
+        const found = await original.call(this, slug, opts);
+        if (raced || this !== engine || slug !== 'people/cedar-example') return found;
+        raced = true;
+        await operations.find(o => o.name === 'put_page')!.handler(ctx, { slug: 'people/cedar-example', content: '---\ntype: person\ntitle: Cedar Example\n---\n\nWritten meanwhile.\n' });
+        return found;
+      });
+      try {
+        const error = await run(ctx, 'Lunch with Cedar Example today.').then(() => null, e => e as { code?: string });
+        expect(raced).toBe(true);
+        expect({ code: error?.code, body: (await engine.getPage('people/cedar-example'))?.compiled_truth })
+          .toEqual({ code: 'revision_required', body: 'Written meanwhile.' });
+      } finally { spy.mockRestore(); }
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 });
