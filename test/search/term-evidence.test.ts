@@ -253,29 +253,41 @@ describe('computeTermEvidence (pure)', () => {
     expect(extractQueryContentTerms('check [signin](https://app.example.com:8443/reset/opaquekey88/555-555-0142)').map(t => t.term)).toEqual(['check']);
     expect(extractQueryContentTerms("status https://app.example.com:8443/reset/foo'opaqueaccess99").map(t => t.term)).toEqual(['status']);
     expect(extractQueryContentTerms("status docs.example.com:8443/reset/bar'opaqueaccess88").map(t => t.term)).toEqual(['status']);
+    // Protocol-relative URLs (//host/path) are discarded whole rather than exposing path tokens.
+    expect(extractQueryContentTerms('//example.test/docs/chapter')).toEqual([]);
+    expect(extractQueryContentTerms('status //example.test/reset/opaquecode77').map(t => t.term)).toEqual(['status']);
+    expect(extractQueryContentTerms('check [signin](//example.test/reset/opaquecode66)').map(t => t.term)).toEqual(['check']);
     // 64 KiB adversarial dotted non-URL stays strictly linear-time (no quadratic URL pre-pass).
     const dottedStart = performance.now();
     extractQueryContentTerms('a.'.repeat(30_000));
     expect(performance.now() - dottedStart).toBeLessThan(200);
-    // Comma-separated identifiers retain their identifier identity rather than falling back to fragment words.
+    // Comma-separated identifiers (including phone-like code runs) retain identity before the phone pre-pass.
     expect(computeTermEvidence('INV-123,PO-456', [
       makeRow({ title: 'Fragments', chunk_text: 'INV and PO with 123 and 456 separately.' }),
     ], { explain: true }).meta?.missing_from_results).toEqual(['INV-123', 'PO-456']);
-    // Case-sensitive URL paths/queries: host folds case-insensitively while /docs/API and /docs/api remain distinct.
+    expect(computeTermEvidence('INV-555-555-0142,PO-456', [
+      makeRow({ title: 'Split', chunk_text: 'INV phone 555-555-0142 and PO-456.' }),
+    ], { explain: true }).meta?.missing_from_results).toEqual(['INV-555-555-0142']);
+    // Case-sensitive URL paths/queries + internal period boundary (/docs/API.json must NOT match /docs/API).
     const urlCaseCheck = computeTermEvidence('https://example.com/docs/API https://example.com/docs/api', [
       makeRow({ title: 'Docs', chunk_text: 'İstanbul reference at https://EXAMPLE.COM/docs/api.' }),
     ], { explain: true });
     expect(urlCaseCheck.meta?.query_terms).toEqual(['https://example.com/…#1', 'https://example.com/…#2']);
     expect(urlCaseCheck.meta?.matched_in_results).toEqual(['https://example.com/…#2']);
     expect(urlCaseCheck.meta?.missing_from_results).toEqual(['https://example.com/…#1']);
-    // At the 1,024-byte display budget, two colliding same-host URLs STILL disambiguate cleanly within budget.
-    const fillTerms = Array.from({ length: 10 }, (_, i) => `k${i}${'z'.repeat(95)}`).join(' ');
-    const budgetUrlCheck = computeTermEvidence(`https://example.test/one https://example.test/two ${fillTerms}`, [
-      makeRow({ title: 'Only One', chunk_text: 'Link https://example.test/one' }),
+    expect(computeTermEvidence('https://example.com/docs/API', [
+      makeRow({ title: 'JSON', chunk_text: 'Schema at https://example.com/docs/API.json.' }),
+    ]).meta).toEqual({ missing_from_results: ['https://example.com/…'] });
+    // At the 1,024-byte display budget, colliding URLs across multiple hosts STILL produce globally unique labels within budget.
+    const fillTerms = Array.from({ length: 8 }, (_, i) => `k${i}${'z'.repeat(114)}`).join(' ');
+    const budgetUrlCheck = computeTermEvidence(`https://example.co/a https://example.co/b https://example.cz/a https://example.cz/b ${fillTerms}`, [
+      makeRow({ title: 'Only One', chunk_text: 'Link https://example.co/a' }),
     ], { explain: true });
+    const bTerms = budgetUrlCheck.meta?.query_terms ?? [];
+    expect(new Set(bTerms).size).toBe(bTerms.length);
     expect(budgetUrlCheck.meta?.matched_in_results?.length).toBe(1);
     expect(budgetUrlCheck.meta?.missing_from_results?.includes(budgetUrlCheck.meta.matched_in_results![0]!)).toBe(false);
-    expect((budgetUrlCheck.meta?.query_terms ?? []).reduce((n, s) => n + Buffer.byteLength(s, 'utf8'), 0)).toBeLessThanOrEqual(1024);
+    expect(bTerms.reduce((n, s) => n + Buffer.byteLength(s, 'utf8'), 0)).toBeLessThanOrEqual(1024);
     // International embedded phone numbers match the same PHONE_RE contract as standalone phone queries.
     expect(computeTermEvidence('contact +44 20 7946 0123', [
       makeRow({ title: 'UK Office', chunk_text: 'Contact +442079460123 for support.' }),

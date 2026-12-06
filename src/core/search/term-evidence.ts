@@ -152,9 +152,23 @@ function stripSnippetMarkerSuffix(text: string): string {
 /** O(1)-bounded check for a whitespace token carrying a URL (scheme:// or scheme-less host[:port][/|?|#]) so unparsed/ambiguous URL tokens are discarded whole. */
 function isUrlLikeToken(tok: string): boolean {
   if (tok.includes('://')) return true;
-  const sep = tok.search(/[/?#]/);
-  if (sep <= 0 || sep > 260) return false;
-  const host = tok.slice(0, sep).replace(/^.*[([<@]/, '');
+  const protoIdx = tok.indexOf('//');
+  if (protoIdx === 0 || (protoIdx > 0 && protoIdx <= 260 && /[([<=:]/.test(tok[protoIdx - 1]!))) {
+    const after = tok.slice(protoIdx + 2, protoIdx + 264);
+    const sep = after.search(/[/?#]/);
+    if (sep > 0) {
+      const prefix = after.slice(0, sep);
+      const at = prefix.lastIndexOf('@');
+      const host = at >= 0 ? prefix.slice(at + 1) : prefix;
+      if (host.length > 0 && host.length <= 260 && HOST_WITH_OPTIONAL_PORT_RE.test(host)) return true;
+    }
+  }
+  const head = tok.slice(0, 264);
+  const sep = head.search(/[/?#]/);
+  if (sep <= 0) return false;
+  const prefix = head.slice(0, sep);
+  const cutAt = Math.max(prefix.lastIndexOf('('), prefix.lastIndexOf('['), prefix.lastIndexOf('<'), prefix.lastIndexOf('@'), prefix.lastIndexOf('='));
+  const host = cutAt >= 0 ? prefix.slice(cutAt + 1) : prefix;
   return host.length > 0 && host.length <= 260 && HOST_WITH_OPTIONAL_PORT_RE.test(host);
 }
 
@@ -479,10 +493,22 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
       protectedSpans.push([s, s + tm[0].length]);
       continue;
     }
+    const s = tm.index ?? 0;
     const tokId = parseIdentifier(tok);
     if (tokId && tokId.kind !== 'phone') {
-      const s = tm.index ?? 0;
       protectedSpans.push([s, s + tm[0].length]);
+      continue;
+    }
+    if (!tokId && /[,;]/.test(tm[0])) {
+      for (const sm of tm[0].matchAll(/[^,;]+/g)) {
+        const sub = sm[0].replace(OUTER_PUNCT_START_RE, '').replace(OUTER_PUNCT_END_RE, '');
+        if (!sub) continue;
+        const subId = parseIdentifier(sub);
+        if (isUrlLikeToken(sub) || (subId && subId.kind !== 'phone')) {
+          const subStart = s + (sm.index ?? 0);
+          protectedSpans.push([subStart, subStart + sm[0].length]);
+        }
+      }
     }
   }
 
@@ -520,15 +546,20 @@ function disambiguateDisplayLabels(terms: QueryContentTerm[], rawTerms: Readonly
   for (const [, indices] of groups) {
     if (indices.length < 2) continue;
     if (indices.some(idx => result[idx]!.identifier?.kind === 'url')) {
+      const fitUrl = (label: string, suffix: string, avail: number): string =>
+        utf8ByteLength(label + suffix) > avail && label.endsWith('/…')
+          ? fitLabelToBytes(label.slice(0, -2), `…${suffix}`, avail)
+          : fitLabelToBytes(label, suffix, avail);
       for (let rank = 0; rank < indices.length; rank++) {
         const idx = indices[rank]!;
         const curLabel = result[idx]!.term;
         const prevBytes = utf8ByteLength(curLabel);
         const availBytes = MAX_TERM_EVIDENCE_BYTES - (totalBytes - prevBytes);
-        const suffix = `#${rank + 1}`;
-        let candidate = fitLabelToBytes(curLabel, suffix, availBytes);
-        if (utf8ByteLength(curLabel + suffix) > availBytes && curLabel.endsWith('/…')) {
-          candidate = fitLabelToBytes(curLabel.slice(0, -2), `…${suffix}`, availBytes);
+        let num = rank + 1;
+        let candidate = fitUrl(curLabel, `#${num}`, availBytes);
+        while (usedLabels.has(candidate)) {
+          num++;
+          candidate = fitUrl(curLabel, `#${num}`, availBytes);
         }
         const nextBytes = utf8ByteLength(candidate);
         totalBytes = totalBytes - prevBytes + nextBytes;
@@ -627,7 +658,12 @@ function fieldContainsUrl(field: string, id: Identifier): boolean {
       const hostLeftOk = !prev || (prev === '.' ? hostStart >= 4 && field.slice(hostStart - 4, hostStart).toLowerCase() === 'www.' && (hostStart === 4 || !/[a-z0-9.-]/i.test(field[hostStart - 5]!)) : !/[a-z0-9.-]/i.test(prev));
       const endPos = pos + exactSuffix.length;
       const nextCh = endPos < field.length ? field[endPos]! : '';
-      const rightOk = !nextCh || (nextCh === '/' && (endPos + 1 >= field.length || !/[a-z0-9_?#-]/i.test(field[endPos + 1]!))) || !/[a-z0-9_/?#-]/i.test(nextCh);
+      const nextNext = endPos + 1 < field.length ? field[endPos + 1]! : '';
+      const urlContNext = nextNext !== '' && /[a-z0-9_~/?#&=%+-]/i.test(nextNext);
+      const rightOk = !nextCh
+        || /^[\s"'<>()[\]{}」』）】》”’]$/.test(nextCh)
+        || (nextCh === '/' && !urlContNext)
+        || (/[.,;:!?]/.test(nextCh) && !urlContNext);
       if (hostLeftOk && rightOk) return true;
     }
     pos = field.indexOf(exactSuffix, pos + 1);
