@@ -1,0 +1,10 @@
+Sun 17:12:21 start 8.7 plan dbd2951e87 repo 61414c28fa bun 1.4.5 git 2.51.0
+Sun 17:12:24 cut: blob check 8.7: 3508 of 3508 copied files match their source blob; 9 rebuilt hub files; 268 absent
+Sun 17:20:10 addon 8.7 built 5ff4162efe18f279
+Sun 17:20:10 addon 8.7 5ff4162efe18f279
+Sun 18:35:55 shards done in 4545s; rc!=0: 53
+Sun 18:35:55 suite: 72332 pass / 301 fail / 436 skip; failing files 154
+Sun 19:13:00 solo resumed at row 90 (main.sh killed by the session job watchdog at 19:12)
+Sun 19:38:20 solo resumed for the 3 real files left (43 recap rows skipped; see the recap-corrected files)
+Sun 19:38:29 solo done
+Sun 19:38:29 done 8.7
