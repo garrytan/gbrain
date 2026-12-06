@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
 import { logRerankFailure } from '../src/core/rerank-audit.ts';
 import { doctorSource, doctorFileSource } from './helpers/doctor-source.ts';
+import { DOCTOR_SEARCH_SQL } from '../src/core/engine-sql/doctor-search.ts';
 import { surfaceFileSource } from './helpers/source-surface.ts';
 
 // Health fixtures configure fake provider keys. Clear the gateway snapshot as
@@ -822,7 +823,7 @@ describe('v0.31.8 — wedge migration force-retry hint (D19)', () => {
 // ============================================================================
 
 describe('v0.32.4 — sync_freshness check', () => {
-  // Stub engine: only checkSyncFreshness's executeRaw matters. Per-case rows
+  // Stub engine: only checkSyncFreshness's engine reads matter. Per-case rows
   // shape is `{id, name, local_path, last_sync_at}`.
   function makeStubEngine(rows: any[], managed = false): any {
     return { executeRaw: async (sql: string) => (sql.includes('FROM persistence_brain') ? [{ enabled: managed }] : sql.includes('shared_skill_packs') ? [] : rows) };
@@ -1753,7 +1754,9 @@ describe('issue #972 — link_resolution_opportunity check', () => {
     expect(source).toContain("progress.heartbeat('link_resolution_opportunity')");
     // Issue #972 (T3): scan is bounded to a most-recent sample, not a full
     // per-page getPage walk.
-    expect(source).toMatch(/ORDER BY id DESC LIMIT \$\{?SAMPLE_LIMIT\}?|ORDER BY id DESC LIMIT 1000/);
+    // The read is the typed engine member; its statement carries the bound.
+    expect(source).toContain('listRecentPageBodies(');
+    expect(DOCTOR_SEARCH_SQL.recentPageBodies).toMatch(/ORDER BY id DESC LIMIT 1000$/);
     expect(source).not.toMatch(/await engine\.getPage\(ref\.slug/);
   });
 });

@@ -109,7 +109,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   persistence_journal: ['readJournalLimitRows', 'listFenceHoldRows', 'readWriteRequest', 'readWriteRequestById', 'readCounterRows', 'readAdmissionRate', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'completeWriteRow', 'lockWriteRequestsById', 'compactTerminalIntent', 'insertPublicationEffects', 'readSourceMembership',
     'readSourcePurgeEpoch', 'readGitHoldRecords', 'readGitHoldRetryRequest', 'readGitHoldReportInputs', 'lockGitHoldSummary', 'adjustGitHoldSummary',
     'readGitHoldRow', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'countGitHolds', 'readGitHoldListingRows', 'readGitHoldCodeCountRows',
-    'readGitImageHoldCountRows', 'readSyncConversionRows', 'recordSyncConversion', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readRefreshTiming', 'lockGenerationKey', 'readLiveGenerationRow', 'readGenerationRestored', 'clearTieHeldGenerationRows', 'readNotifierStatusRows', 'hasNotifierCoverage', 'readWriteRequestsByRequestIds', 'readOwnerHostBinding', 'readSegmentedGateEvidence',
+    'readGitImageHoldCountRows', 'readSyncConversionRows', 'recordSyncConversion', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readRefreshTiming', 'lockGenerationKey', 'readLiveGenerationRow', 'readGenerationRestored', 'clearTieHeldGenerationRows', 'listHeldGenerationRows', 'readNotifierStatusRows', 'hasNotifierCoverage', 'readWriteRequestsByRequestIds', 'readOwnerHostBinding', 'readSegmentedGateEvidence',
     'findTopologyChanges', 'renewWriteClaim', 'releaseUnpublishedClaim',
     'claimHousekeepingTurn', 'completeHousekeepingTurn', 'readReceiptBudget', 'readCapacityForecastInputs', 'deleteProjectionJob', 'declarePersistence', 'requireSynchronousCommit', 'readRequestEffects',
     'stampEffectClaim', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard',
@@ -130,6 +130,9 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'readWedgeSignals', 'readOldestWaitingAge', 'listStuckActiveJobsByName'],
   cli_reads_ops: ['scanExactBatch', 'nextLivePageAfter',
     'listUnattributedFacts', 'listWantedPages', 'listHeldFenceCells', 'readFenceOverlayRows'],
+
+  // facts_cycle: command, cycle and fence reads
+  facts_cycle: ['listActiveFactsForEntity'],
 
   // facts_cycle_sites: phantom redirect, fence, facts-home and file-guard statements (item 4.2)
   facts_cycle_sites: [ 'readLiveStoredBody'],
@@ -159,7 +162,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'isDeferredReplacementHeld', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'countPendingTextChunks', 'queuePageProjectionJob'],
 
   // facts_trust: search relevance and trust reads
-  facts_trust: [ 'listFactProvenance', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'expireFactSuperseded', 'expireFactAtDate', 'listDerivedRows',
+  facts_trust: [ 'listFactProvenance', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'expireFactSuperseded', 'expireFactAtDate', 'readFactActivity', 'listDerivedRows',
     ],
 
   // facts_recall: the recall pool's candidate reads (nearest, slot, call-off, entity pairs, unbacked keys) and its final row read
@@ -195,7 +198,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'listEvalCaptureFailures'],
   salience_enrich: ['batchLoadEmotionalInputs', 'setEmotionalWeightBatch', 'getRecentSalience', 'listEnrichCandidates',
     'findAnomalies'],
-  trust: ['hasCoveringFactWithdrawal', 'insertFactWithdrawal', 'isFactPurged', 'listPurgedTakeRows', 'moveFactWithdrawalSubject', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'listWriteGateReceiptsFor',
+  trust: ['hasCoveringFactWithdrawal', 'insertFactWithdrawal', 'isFactWithdrawn', 'isFactPurged', 'listPurgedTakeRows', 'moveFactWithdrawalSubject', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'listWriteGateReceiptsFor',
     'upsertWriteGateHold', 'listWriteGateHoldRows', 'getWriteGateHoldRow', 'readSourcePurgeFlags'],
   open_loops: ['upsertOpenLoop', 'listOpenLoops', 'purgeStaleAppliedCaptures', 'listPendingCoreEditNotices', 'readEntityOpenLoops', 'closeOpenLoop', 'countOpenLoopsByCounterpartyEmail'],
   cli_reads_import: ['listSourceRecords', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'listGuestSourceIds', 'readPageTrustRows', 'readRowTrustRows', 'readDatabaseClock'],
@@ -206,7 +209,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'attachSourcePath', 'readMemoryProposal', 'readPendingProposalSummary', 'listMemoryProposalRows', 'listOwnerProposalRows',
     'readOpCheckpointKeys', 'deleteOpCheckpoint',
     'readOpCheckpointRecord',
-    'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'insertRetrievalEvents',
+    'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'readRetrievalEvent', 'insertRetrievalEvents',
     'readAdmittedWriteRequests', 'writeSyncAdmissionStamp', 'readSyncAdmissionEffects',
     'readHealthMemoClock', 'listSynopsisSourceIds',
     'readWorktreeManifest', 'addPersistenceCounters', 'publicationJournalStore', 'gitDurabilityStore', 'groupPublishStore', 'runSyncStatement'],

@@ -11,6 +11,7 @@ import type { SyncStatementName, SyncStatementOptions } from '../engine-sql/mana
 import type { EffectClaim, EffectClaimRef, EffectWorktreeOwner } from '../engine-sql/persistence-effect-worker.ts';
 import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
 import type { GenerationRowKey, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
+import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sql/generation-repair.ts';
 import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
 import type { GitHoldSummaryWeights, SyncConversion, SyncPassRowRead, SyncPassRowWrite } from '../engine-sql/sync-hold-store.ts';
 import type { OverdueHoldKind } from '../engine-sql/persistence-owner-scans.ts';
@@ -76,6 +77,7 @@ export interface PersistenceMembers {
   /** The consolidation ledger statements of generations/adapters/fact-rows.ts: whether a key's live row is a restore, and the clear of one entity's `tie` holds (`ownerPrefix` is compared over its JavaScript length). */
   readGenerationRestored(key: GenerationRowKey): Promise<boolean>;
   clearTieHeldGenerationRows(sourceId: string, kind: string, ownerPrefix: string): Promise<void>;
+  listHeldGenerationRows(sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter): Promise<HeldGenerationListRow[]>;
   /** The request a principal admitted under `requestId` (a uuid), or null. */
   readWriteRequest(principalKind: string, principalId: string, requestId: string): Promise<WriteRequest | null>;
   /** The requests a principal admitted under any of `requestIds` (uuids), in no order (a grouped admission's replays). */

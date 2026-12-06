@@ -15,6 +15,7 @@ import * as aliases from './aliases.ts';
 import * as pageBody from './page-body.ts';
 import * as facts from './facts.ts';
 import * as ontology from './ontology.ts';
+import * as takes from './takes.ts';
 import * as contradictions from './contradictions.ts';
 import * as dream from './dream.ts';
 import * as stats from './stats.ts';
@@ -34,7 +35,9 @@ import * as syncHoldStore from './sync-hold-store.ts';
 import * as cliEntities from './cli-entities.ts';
 import * as fenceHolds from './fence-holds.ts';
 import * as derivedGenerations from './derived-generations.ts';
+import * as factsCycle from './facts-cycle.ts';
 import * as ontologyRepair from './ontology-repair.ts';
+import * as factsRemember from './facts-remember.ts';
 import * as checkpointValidation from './checkpoint-validation.ts';
 import * as pagePurgeJournal from './page-purge-journal.ts';
 import * as jobs from './jobs.ts';
@@ -72,7 +75,6 @@ import * as pages from './pages.ts';
 import * as tags from './tags.ts';
 import * as timeline from './timeline.ts';
 import * as extraction from './extraction.ts';
-import * as takes from './takes.ts';
 import * as evalCapture from './eval-capture.ts';
 import * as codeEdges from './code-edges.ts';
 import * as salience from './salience.ts';
@@ -107,8 +109,8 @@ export const STORE_MEMBERS = {
   ...jobsHealth,
   // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
   ...cliReadsExport,
-  ...cliEntities, ...fenceHolds, ...derivedGenerations,
-  ...ontologyRepair,
+  ...cliEntities, ...fenceHolds, ...derivedGenerations, ...factsCycle,
+  ...ontologyRepair, ...factsRemember,
   // Belief ledger writes and the append's reads (rust/docs/store/trust.md, "The belief ledger").
   ...beliefLedger,
   ...checkpointValidation,

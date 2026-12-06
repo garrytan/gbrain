@@ -62,6 +62,8 @@ export interface LedgerMembers {
   readAccessMembers(by: AccessMemberLookup): Promise<AccessMemberRow[]>;
   /** Records retrieval events with the pages and links each returned whose page rows exist; a repeat is ignored (feedback/store.ts). */
   insertRetrievalEvents(events: RetrievalFeedbackSql.RetrievalEventInsert[]): Promise<void>;
+  /** One retrieval event with its pages by rank and its links by byte of source, edge key and target, or null. */
+  readRetrievalEvent(id: string): Promise<RetrievalFeedbackSql.RetrievalEventRead | null>;
   /** The id and config of each source among `ids`; `lock` takes the rows in id order FOR SHARE or FOR UPDATE (a single-writer store takes none). */
   readScopeSourceConfigs(ids: readonly string[], lock?: ScopeSourceLock): Promise<{ id: string; config: unknown }[]>;
 }

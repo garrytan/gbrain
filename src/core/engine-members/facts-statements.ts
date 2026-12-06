@@ -1,7 +1,7 @@
 
 import type { DurablePersistenceSettings } from '../engine-sql/persistence-declaration.ts';
-import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
+import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
@@ -9,6 +9,10 @@ import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 
 export interface FactsStatementMembers {
+
+  // Facts statements, command, cycle and fence reads (engine-sql/facts-cycle.ts). Each runs the statement its caller ran through executeRaw.
+  /** enrich's grounding read: an entity's unexpired, unlapsed facts, highest confidence first (newest id breaks a tie), at most `limit`. */
+  listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
   /** The live page's stored body, or null for no live page. `lock` takes the row lock (inside a transaction). */
   readLiveStoredBody(sourceId: string, slug: string, lock?: boolean): Promise<FactsCycleSql.StoredBodyRow | null>;
 
@@ -152,6 +156,8 @@ export interface FactsStatementMembers {
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
   /** Ends an active fact on `today` and expires it. The day text is session-zone midnight on PGLite, UTC midnight on Postgres (postgres.js) and Rust. */
   expireFactAtDate(factId: number, today: string): Promise<void>;
+  /** Whether this fact of the source is active, and the md5 of its text, or null. */
+  readFactActivity(id: number, sourceId: string): Promise<{ active: boolean; text_hash: string } | null>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
   listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<FactsRecallSql.SlotFactRow[]>;
 

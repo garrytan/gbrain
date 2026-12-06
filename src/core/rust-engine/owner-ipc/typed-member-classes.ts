@@ -15,14 +15,15 @@
  */
 
 /** Typed members that only read (lookups, counts, listings, probes, and the planning reads of a purge or a relink). */
-export const OWNER_IPC_TYPED_READS: readonly string[] = [ 'listSourceCheckpointRecords', 'listLiveSlugSourceIds', 'resolveChainAnchorRows', 'hasCoveringFactWithdrawal',
+export const OWNER_IPC_TYPED_READS: readonly string[] = [ 'listSourceCheckpointRecords', 'listLiveSlugSourceIds', 'resolveChainAnchorRows', 'hasCoveringFactWithdrawal', 'isFactWithdrawn', 'listActiveFactsForEntity',
   'listFenceHoldRows', 'listFenceRetireCandidates', 'listOverdueHeldWrites',
-  'listRekeyLosers', 'hasSharedSkillPack', 'listUnattributedFacts', 'listWantedPages', 'nextLivePageAfter', 'readCallerPageAccess', 'readCurrentWriteTrust',
-  'readDatabaseClock', 'readLatestVersionId', 'readPageHiddenFromCaller', 'readPageWorldVisible', 'readReceiptBudget',
+  'listRekeyLosers', 'hasSharedSkillPack', 'listUnattributedFacts', 'listWantedPages', 'nextLivePageAfter', 'readRetrievalEvent', 'readCallerPageAccess', 'readCurrentWriteTrust',
+  'readDatabaseClock',
+  'readFactActivity', 'readLatestVersionId', 'readPageHiddenFromCaller', 'readPageWorldVisible', 'readReceiptBudget',
   'scanExactBatch', 'readBeliefTombstones', 'readLegacyClaimFingerprints', 'readOpCheckpointRecord', 'countGitHolds', 'readAdmittedWriteRequests', 'readGitHoldCodeCountRows', 'readGitHoldListingRows',
   'readGitHoldRecords', 'readGitHoldReportInputs', 'readGitHoldRetryRequest', 'readGitHoldRow',
   'readGitImageHoldCountRows', 'readLiveSyncPassRows', 'readOpCheckpointRecords', 'readPageSizeRows', 'readRefreshTiming', 'readSyncAdmissionEffects', 'readSyncConversionRows', 'readSyncPassRow',
-  'listFactIdsBySourcePrefix', 'readFactPreimages', 'readGenerationRestored', 'readLiveGenerationRow', 'isAccessStateUnreadable', 'listAccessMemberRows', 'listCapacityCounters', 'listDerivedOriginParks',
+  'listFactIdsBySourcePrefix', 'listHeldGenerationRows', 'readFactPreimages', 'readGenerationRestored', 'readLiveGenerationRow', 'isAccessStateUnreadable', 'listAccessMemberRows', 'listCapacityCounters', 'listDerivedOriginParks',
   'listFenceCensusSources', 'readRequestIndexStates', 'readPrivateOnlySlugs',
   'readSyncAdmissionSettingRow', 'listRequestsForSlugs',
   'lockSourceForUpdate', 'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',

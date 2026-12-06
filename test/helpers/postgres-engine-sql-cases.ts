@@ -89,6 +89,7 @@ const OOS = {
   doctorAcc: 'out-of-scope:doctor-acc (born in engine-sql/doctor-acc.ts; pinned by test/engine-parity/doctor-acc.test.ts and test/doctor-acc-sql.test.ts)',
   doctorCheckpoints: 'out-of-scope:doctor-checkpoints (born in engine-sql/doctor-checkpoints.ts; pinned by test/engine-parity/doctor-checkpoints.test.ts)',
   doctorFenceCensus: 'out-of-scope:doctor-fence-census (born in engine-sql/fence-census.ts; pinned by test/engine-parity/doctor-fence-census.test.ts)',
+  factsCycle: 'out-of-scope:facts-cycle (born in engine-sql/facts-cycle.ts; pinned by test/engine-parity/facts-cycle.test.ts)',
   factsCycleSites: 'out-of-scope:facts-cycle-sites (born in engine-sql/facts-cycle.ts; pinned by test/engine-parity/facts-cycle-sites.test.ts and test/facts-cycle-sites-sql-pin.test.ts)',
   factsPurge: 'out-of-scope:facts-purge (born in engine-sql/facts-purge.ts; pinned by test/engine-parity/facts-purge.test.ts)',
   factsPurgePlan: 'out-of-scope:facts-purge-plan (born in engine-sql/facts-purge-plan.ts; pinned by test/engine-parity/purge-plan.test.ts and test/purge-plan-sql-pin.test.ts)',
@@ -162,6 +163,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'hasBeliefEvents': OOS.beliefPurge,
   'hasCoveringFactWithdrawal': OOS.trustWithdrawals,
   'insertFactWithdrawal': OOS.trustWithdrawals,
+  'isFactWithdrawn': OOS.trustWithdrawals,
   'isFactPurged': OOS.trustWithdrawals,
   'moveFactWithdrawalSubject': OOS.trustWithdrawals,
   'readSourcePurgeFlags': OOS.trustWithdrawals,
@@ -244,6 +246,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'deletePurgeTakeProposals': OOS.factPurgeSites,
   'listPurgedPageRevisions': OOS.factPurgeSites,
   'insertPurgeEffects': OOS.factPurgeSites,
+  'listActiveFactsForEntity': OOS.factsCycle,
   'loadPurgeTarget': OOS.factsPurge,
   'rawTransaction': OOS.lifecycle,
   'cliReads': OOS.helper,
@@ -569,6 +572,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readOpCheckpointKeys': OOS.writeMisc,
   'readOpCheckpointRecords': OOS.callerRawSql,
   'writeOpCheckpointRecords': OOS.callerRawSql,
+  'readRetrievalEvent': OOS.callerRawSql,
   'insertRetrievalEvents': OOS.callerRawSql,
   'readStoredConfigValue': OOS.callerRawSql,
   'readAdmittedWriteRequests': OOS.callerRawSql,
@@ -607,7 +611,7 @@ export const DOMAIN_OF: Record<string, string> = {
   // the write journal (typed admission, claim, completion, limit and hold reads)
   'readJournalLimitRows': OOS.journal, 'listFenceHoldRows': OOS.journal,
   'readWriteRequest': OOS.journal, 'readWriteRequestById': OOS.journal, 'readRefreshTiming': OOS.journal, 'ownsSchemaTables': OOS.journal, 'readCounterRows': OOS.journal, 'readAdmissionRate': OOS.journal,
-  'lockPersistenceCounters': OOS.journal, 'lockGenerationKey': OOS.journal, 'readLiveGenerationRow': OOS.journal,
+  'lockPersistenceCounters': OOS.journal, 'lockGenerationKey': OOS.journal, 'readLiveGenerationRow': OOS.journal, 'listHeldGenerationRows': OOS.journal,
   'readOAuthClientWriteGrant': OOS.journal, 'readAccessTokenWriteGrant': OOS.journal, 'shareLockWriteCredential': OOS.journal,
   'insertWriteRequest': OOS.journal, 'stampWriteClaim': OOS.journal, 'lockWriteRequest': OOS.journal, 'completeWriteRow': OOS.journal, 'readWriteRequestsByRequestIds': OOS.journal,
   'readOwnerHostBinding': OOS.journal, 'lockWriteRequestsById': OOS.journal, 'compactTerminalIntent': OOS.journal,
@@ -648,6 +652,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'markNeedsRederive': OOS.factsRestSites,
   'expireFactSuperseded': OOS.factsRestSites,
   'expireFactAtDate': OOS.factsRestSites,
+  'readFactActivity': OOS.factsRestSites,
   'listSlotRows': OOS.factsRecallSites,
 };
 

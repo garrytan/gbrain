@@ -11,6 +11,9 @@ export const FACTS_MEMBERS = {
   expireFactRows: 'facts',
   listHeldFenceCells: 'pages',
   readFenceOverlayRows: 'pages',
+
+  // facts: command, cycle and fence reads (engine-sql/facts-cycle.ts)
+  listActiveFactsForEntity: 'facts',
   listFactProvenance: 'pages',
   readLiveStoredBody: 'pages',
 
@@ -71,6 +74,7 @@ export const FACTS_MEMBERS = {
   markNeedsRederive: 'pages',
   expireFactSuperseded: 'facts',
   expireFactAtDate: 'facts',
+  readFactActivity: 'facts',
   listSlotRows: 'pages',
 
   // ontology: the re-key and repair statements (engine-sql/ontology-repair.ts)
@@ -81,6 +85,7 @@ export const FACTS_MEMBERS = {
   // trust: the fact withdrawal ledger (engine-sql/trust-withdrawals.ts)
   hasCoveringFactWithdrawal: 'facts',
   insertFactWithdrawal: 'pages',
+  isFactWithdrawn: 'facts',
   isFactPurged: 'pages',
   moveFactWithdrawalSubject: 'facts',
   readSourcePurgeFlags: 'pages',

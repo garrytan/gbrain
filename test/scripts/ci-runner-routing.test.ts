@@ -63,14 +63,15 @@ describe('CI runner routing', () => {
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
-    // rust-engine.yml runs all Linux jobs on ubuntu-latest while keeping macos-26 for the Darwin addon cell.
+    // rust-engine.yml runs all Linux jobs on ubuntu-latest while keeping macos-26 for the Darwin addon build (darwin-addon)
+    // and the Darwin addon cells (the addon job's matrix runner).
     for (const [name, job] of Object.entries(load('rust-engine.yml').jobs)) {
       const runner = job['runs-on'];
       if (!runner || runner.startsWith('${{')) continue;
-      expect(runner, `rust-engine.yml:${name}`).toBe('ubuntu-latest');
+      expect(runner, `rust-engine.yml:${name}`).toBe(name === 'darwin-addon' ? 'macos-26' : 'ubuntu-latest');
     }
     expect(readFileSync(join(root, '.github/workflows/rust-engine.yml'), 'utf8')).toContain(
-      'linux=\'{"target":"linux-x64-glibc","runner":"ubuntu-latest"}\'',
+      'linux=\'{"target":"linux-x64-glibc","runner":"ubuntu-latest","part":"1/1"}\'',
     );
     // Push-triggered workflows with cancel-in-progress: true key push runs by github.sha so master pushes never cancel each other.
     for (const file of ['tla-spec.yml', 'rust-engine.yml', 'actionlint.yml']) {

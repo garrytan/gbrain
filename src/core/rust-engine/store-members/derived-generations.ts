@@ -6,6 +6,8 @@
  * the same family.
  */
 import type { GenerationRowKey, LiveGenerationRow } from '../../engine-sql/derived-generations.ts';
+import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
+import type { GenerationRepairFilter, HeldGenerationListRow } from '../../engine-sql/generation-repair.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 /** The live generation of `key` with its owned items, or null. */
@@ -20,3 +22,10 @@ export const readGenerationRestored: StoreMember<[key: GenerationRowKey], boolea
 export const clearTieHeldGenerationRows: StoreMember<[sourceId: string, kind: string, ownerPrefix: string], void> = async (brain, sourceId, kind, ownerPrefix) => {
   await storeCall({ member: 'clearTieHeldGenerationRows', sourceId }, () => brain.clearTieHeldGenerationRows(sourceId, kind, ownerPrefix));
 };
+
+/** The held rows of `kind`, filtered, in id order. */
+export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter], HeldGenerationListRow[]> =
+  async (brain, sourceIds, kind, filter) => {
+    const checked = checkedRepairFilter(filter);
+    return storeCall({ member: 'listHeldGenerationRows' }, () => brain.listHeldGenerationRows([...sourceIds], kind, { ...checked }));
+  };

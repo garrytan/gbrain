@@ -36,6 +36,7 @@ export const PERSISTENCE_MEMBERS = {
   writeSyncPassRow: 'persistence_journal',
   readGenerationRestored: 'persistence_journal',
   clearTieHeldGenerationRows: 'persistence_journal',
+  listHeldGenerationRows: 'persistence_journal',
   hasPersistenceTable: 'persistence_journal',
   listManagedRootBindings: 'persistence_journal',
   readWriteRequest: 'persistence_journal',

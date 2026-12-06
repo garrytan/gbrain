@@ -5,7 +5,7 @@
  * rust/docs/store/retrieval-feedback.md). The retention prune and the weight reset stay raw SQL and refuse on a Rust
  * brain.
  */
-import type { RetrievalEventInsert } from '../../engine-sql/retrieval-feedback.ts';
+import type { RetrievalEventInsert, RetrievalEventRead } from '../../engine-sql/retrieval-feedback.ts';
 import { storeCall } from './common.ts';
 import type { StoreMember } from './common.ts';
 
@@ -17,3 +17,6 @@ export const insertRetrievalEvents: StoreMember<[events: RetrievalEventInsert[]]
     links: e.links.map(l => ({ source_id: l.source_id, edge_key: l.edge_key, to_slug: l.to_slug })),
   }))));
 };
+
+export const readRetrievalEvent: StoreMember<[id: string], RetrievalEventRead | null> = async (brain, id) =>
+  await storeCall({ member: 'readRetrievalEvent' }, () => brain.readRetrievalEvent(id)) as RetrievalEventRead | null;
