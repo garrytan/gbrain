@@ -104,4 +104,24 @@ for (const p of paths) {
   if (existsSync(f) && (typeof c === 'string' ? readFileSync(f, 'utf8') === c : readFileSync(f).equals(c as unknown as Buffer))) continue;
   mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, c); wrote++;
 }
+// blob check: every file the cut copies whole must hash to the same blob as its source commit
+// (merged head G for placed and fully landed files, master for masterOnly and not-yet-landed files, the override
+// blob for overrides). Rebuilt hub files differ from both on purpose and are only counted.
+{
+  const lsTree = (sha: string) => { const m = new Map<string, string>(); for (const l of git(['ls-tree', '-r', '-z', sha]).toString().split('\0')) { if (!l) continue; const t = l.indexOf('\t'); m.set(l.slice(t + 1), l.slice(0, t).split(' ')[2]); } return m; };
+  const gBlob = lsTree(plan.merged), mBlob = lsTree(plan.master);
+  const ovBlob = new Map<string, string>(); for (const ov of Object.values(plan.overrides ?? {})) for (const [p, b] of Object.entries(ov)) if (b) ovBlob.set(p, b);
+  const want: [string, string][] = []; let rebuilt = 0, absent = 0;
+  for (const p of paths) {
+    const c = contentAt(p, k);
+    if (c == null) { if (existsSync(join(out!, p))) { console.error(`blob check: ${p} should be absent`); process.exit(3); } absent++; continue; }
+    const sha = c === G.get(p) ? gBlob.get(p) : c === M.get(p) ? mBlob.get(p) : ovBlob.get(p);
+    if (sha) want.push([p, sha]); else rebuilt++;
+  }
+  const got = want.length ? git(['hash-object', '--no-filters', '--stdin-paths'], want.map(([p]) => join(out!, p)).join('\n') + '\n').toString().trim().split('\n') : [];
+  const bad = want.filter(([, sha], i) => got[i] !== sha);
+  for (const [p, sha] of bad) console.error(`blob check: ${p} is not blob ${sha.slice(0, 10)}`);
+  console.log(`blob check ${id}: ${want.length - bad.length} of ${want.length} copied files match their source blob; ${rebuilt} rebuilt hub files; ${absent} absent`);
+  if (bad.length) process.exit(3);
+}
 console.log(`cut ${id}: master ${plan.master.slice(0, 10)} + ${k + 1} PRs (${plan.prs.slice(0, k + 1).join(' ')}) -> ${out} (${wrote} written, ${removed} removed)`);
