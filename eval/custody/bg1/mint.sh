@@ -151,12 +151,13 @@ file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 owner_only() { case "$(file_mode "$1")" in 600|400) return 0 ;; *) return 1 ;; esac; }
 
 OUT="" SEED_FILE="${BG1_SEED_FILE:-}" PHRASING="${BG1_PHRASING_FILE:-}" COUNT="" START="" TARGET="" SET_TARGET=200000 MODE=real BREAKS=""
-LEDGER="" RUN_ID="" WINDOW="" WINDOW_CAP="" ACK="" SUPPLY_ACK="" DEV=0 BG1C=0 BGW=0 BATCH="" PREVIOUS="" SEALED_ONLY="" DEV_WORLDS="bg1-dev-01,bg1-dev-02,bg1-dev-03" DEV_ONLY="" TOLERANCE=""
+LEDGER="" RUN_ID="" WINDOW="" WINDOW_CAP="" ACK="" SUPPLY_ACK="" DEV=0 BG1C=0 BG1C2=0 BGW=0 BATCH="" PREVIOUS="" SEALED_ONLY="" DEV_WORLDS="bg1-dev-01,bg1-dev-02,bg1-dev-03" DEV_ONLY="" TOLERANCE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --dev) DEV=1; shift ;;
     --bg1c) BG1C=1; SEALED_ONLY+=" $1"; shift ;;
+    --bg1c2) BG1C2=1; SEALED_ONLY+=" $1"; shift ;;
     --worlds) DEV_WORLDS="$2"; DEV_ONLY+=" $1"; shift 2 ;;
     --seed-file) SEED_FILE="$2"; SEALED_ONLY+=" $1"; shift 2 ;;
     --phrasing) PHRASING="$2"; SEALED_ONLY+=" $1"; shift 2 ;;
@@ -199,11 +200,13 @@ fi
 # (bg1-names.ts BG1C_FIRST_SLOT, BG1C_LAST_SLOT and BG1C_N_FINAL); or a Set W batch's 56 slots from --batch with 34 kept
 # and a cap of two drops (BGW_BATCH_SLOTS, BGW_BATCH_KEPT and BGW_DROP_CAP). GATED marks the two sets that validate each
 # slot and carry the drop cap, the kept stop and the supply check. KIND names the seed and phrasing files.
-[ "$BGW" = 0 ] || [ "$BG1C" = 0 ] || die "--bgw and --bg1c name two different sealed sets; give one"
+if [ "$BGW" = 1 ] && [ "$BG1C" = 1 ]; then die "--bgw and --bg1c name two different sealed sets; give one"; fi
+[ "$((BGW + BG1C + BG1C2))" -le 1 ] || die "--bgw, --bg1c and --bg1c2 name different sealed sets; give one"
 [ "$BGW" = 1 ] || [ -z "$BATCH$PREVIOUS" ] || die "--batch and --previous name a Set W batch, so they need --bgw"
 if [ "$BGW" = 1 ]; then
   [[ "$BATCH" =~ ^[1-9][0-9]{3}$ ]] || die "--bgw needs --batch <first slot>, the four-digit first slot of the batch (1001 for the first)"
   SET="Set W batch bgw-$BATCH" FIRST=$BATCH LAST=$((BATCH + 55)) KEPT_TARGET=34 DROP_CAP=2 KIND=bgw GATED=1 SET_ARGS=(--bgw --batch "$BATCH") RENDER_ARGS=(--bgw)
+elif [ "$BG1C2" = 1 ]; then SET=BG1-C2 FIRST=101 LAST=166 KEPT_TARGET=40 DROP_CAP=3 KIND=bg1 GATED=1 SET_ARGS=(--bg1c2) RENDER_ARGS=(--bg1c2)
 elif [ "$BG1C" = 1 ]; then SET=BG1-C FIRST=31 LAST=96 KEPT_TARGET=40 DROP_CAP=3 KIND=bg1 GATED=1 SET_ARGS=(--bg1c) RENDER_ARGS=()
 else SET=BG1 FIRST=1 LAST=30 KEPT_TARGET="" DROP_CAP="" KIND=bg1 GATED=0 SET_ARGS=() RENDER_ARGS=(); fi
 if [ "$GATED" = 1 ]; then
@@ -218,8 +221,10 @@ START=$((10#$START))
 COUNT=$((10#${COUNT:-$((LAST - START + 1 > 0 ? LAST - START + 1 : 0))}))
 END=$((START + COUNT - 1))
 if [ "$START" -le 30 ] && [ "$END" -ge 31 ]; then die "slots $START to $END mix BG1's slots (1 to 30) and BG1-C's (31 to 96); a mint covers one set"; fi
+if [ "$START" -le 96 ] && [ "$END" -ge 101 ]; then die "slots $START to $END mix BG1-C's slots (31 to 96) and BG1-C2's (101 to 166); a mint covers one set"; fi
 if [ "$BGW" = 0 ] && [ "$START" -ge 1001 ]; then die "slots 1001 and up are Set W's, so they need --bgw --batch <first slot>"; fi
-if [ "$BG1C" = 0 ] && [ "$BGW" = 0 ] && [ "$START" -ge 31 ]; then die "slots 31 to 96 are BG1-C's, so they need --bg1c"; fi
+if [ "$BG1C2" = 0 ] && [ "$BGW" = 0 ] && [ "$START" -ge 101 ] && [ "$START" -le 166 ]; then die "slots 101 to 166 are BG1-C2's, so they need --bg1c2"; fi
+if [ "$BG1C" = 0 ] && [ "$BG1C2" = 0 ] && [ "$BGW" = 0 ] && [ "$START" -ge 31 ]; then die "slots 31 to 96 are BG1-C's, so they need --bg1c"; fi
 [ "$START" -ge "$FIRST" ] && [ "$START" -le "$LAST" ] && [ "$END" -le "$LAST" ] || die "--start must be at least $FIRST and the last slot at most $LAST ($SET's slots)"
 [ -z "$TARGET" ] || [[ "$TARGET" =~ ^[0-9]+$ ]] || die "--target-tokens must be a whole number"
 [ "$MODE" = fake ] || [ -z "$BREAKS" ] || die "--fake-break is a --fake drill"

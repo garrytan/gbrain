@@ -90,7 +90,7 @@ import {
   bgwWorldSeed, sealedWorldSeed, termRegex, type Phrasing, type RenderBrief, type Turn, type World, type WorldPlan,
 } from '../../generators/changing-facts-gen.ts';
 import { readLedger } from '../../runner/budget-ledger.ts';
-import { BG1C_FIRST_SLOT, BG1C_LAST_SLOT, BGW_SEED_SETS, bg1WorldId, bgwProfileOf, bgwSeedSetOf, bgwWorldId } from '../../runner/bg1/types.ts';
+import { BG1C_FIRST_SLOT, BG1C_LAST_SLOT, BG1C2_FIRST_SLOT, BG1C2_LAST_SLOT, BGW_SEED_SETS, bg1WorldId, bgwProfileOf, bgwSeedSetOf, bgwWorldId } from '../../runner/bg1/types.ts';
 import { ledgerCaps, requireRs1Window, WindowRefusal } from '../../runner/paid-arm.ts';
 import { checkCommitment } from './commitment.ts';
 import { PROXY_REFUSAL_MARKERS } from '../../runner/providers/openai-compatible.ts';
@@ -481,6 +481,12 @@ export const worldIdOf = (slot: number) => {
   return bg1WorldId(slot);
 };
 
+/** A BG1-C2 mint slot's world id: slots 101 to 166, strictly disjoint from BG1 and BG1-C. */
+export const bg1c2WorldIdOf = (slot: number) => {
+  if (!Number.isInteger(slot) || slot < BG1C2_FIRST_SLOT || slot > BG1C2_LAST_SLOT) throw new RenderRefusal(`--slot must be a whole number from ${BG1C2_FIRST_SLOT} to ${BG1C2_LAST_SLOT}`);
+  return bg1WorldId(slot);
+};
+
 /** A Set W slot's world id: a slot in one of its seed sets (W1: 1001 to 1999), whose id has four digits. */
 export const bgwWorldIdOf = (slot: number) => {
   if (!bgwSeedSetOf(slot)) throw new RenderRefusal(`--slot must be a Set W slot (${BGW_SEED_SETS.map(s => `${s.id}: ${s.first} to ${s.last}`).join('; ')})`);
@@ -492,9 +498,9 @@ export const bgwWorldIdOf = (slot: number) => {
  * takes Set W's seed line and bgwWorldSeed, and refuses BG1's seed line, so a Set W world is never planned from BG1's seed;
  * it plans at its seed set's length profile. BG1 and BG1-C plan at the standard profile, changing-facts-gen@1.
  */
-export const sealedPlan = (seedLine: string, slot: number, phrasing: Phrasing, kind: SealedKind = 'bg1') => {
+export const sealedPlan = (seedLine: string, slot: number, phrasing: Phrasing, kind: SealedKind = 'bg1', bg1c2 = false) => {
   if (!SEED_LINE[kind].test(seedLine.trim())) throw new RenderRefusal(`a ${kind === 'bgw' ? 'Set W' : 'BG1'} plan needs a ${kind}-seed-v1 line`);
-  if (kind === 'bg1') return planWorld(worldIdOf(slot), sealedWorldSeed(seedLine, slot), { phrasing, custody: true });
+  if (kind === 'bg1') return planWorld(bg1c2 ? bg1c2WorldIdOf(slot) : worldIdOf(slot), sealedWorldSeed(seedLine, slot), { phrasing, custody: true });
   return planWorld(bgwWorldIdOf(slot), bgwWorldSeed(seedLine, slot), { phrasing, custody: true, profile: bgwProfileOf(slot) });
 };
 
@@ -563,12 +569,14 @@ export async function main(argv: string[], env: Record<string, string | undefine
   const flag = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const set = flag('--set'), seedFile = flag('--seed-file'), phrasingFile = flag('--phrasing'), slotText = flag('--slot');
   const dev = argv.includes('--dev') ? flag('--dev') ?? '' : null;
+  const bg1c2 = argv.includes('--bg1c2');
   const kind: SealedKind = argv.includes('--bgw') ? 'bgw' : 'bg1';
+  if (bg1c2 && kind === 'bgw') throw new RenderRefusal('--bgw and --bg1c2 name two different sealed sets; give one');
   if (dev !== null) {
     if (seedFile || phrasingFile || slotText) throw new RenderRefusal('--dev plans a public dev world from its public seed and phrasing, so it takes no --seed-file, --phrasing or --slot');
-    if (kind === 'bgw') throw new RenderRefusal('--dev plans a public dev world, so it takes no --bgw');
+    if (kind === 'bgw' || bg1c2) throw new RenderRefusal(`--dev plans a public dev world, so it takes no ${bg1c2 ? '--bg1c2' : '--bgw'}`);
     if (!set || !DEV_IDS.includes(dev)) throw new RenderRefusal(`usage: --dev <bg1-dev-01 to bg1-dev-20> (or bg1-dev-long-01 to -03) (or bg1-dev-alias-01 to -03) --set <dir> (--fake | --paid-window <unit> --window-cap-usd <n> --budget-ledger <file> --budget-run-id <id>)`);
-  } else if (!set || !seedFile || !phrasingFile || !slotText) throw new RenderRefusal(`usage: [--bgw] --set <dir> --seed-file <path>.${kind}-seed --phrasing <path>.${kind}-phrasing.json --slot <n> (--fake | --paid-window <unit> --window-cap-usd <n> --budget-ledger <file> --budget-run-id <id>)`);
+  } else if (!set || !seedFile || !phrasingFile || !slotText) throw new RenderRefusal(`usage: [--bg1c2 | --bgw] --set <dir> --seed-file <path>.${kind}-seed --phrasing <path>.${kind}-phrasing.json --slot <n> (--fake | --paid-window <unit> --window-cap-usd <n> --budget-ledger <file> --budget-run-id <id>)`);
   if (insideCheckout(set)) throw new RenderRefusal('--set must sit outside any git checkout');
   const cache = resolve(flag('--cache') ?? join(dirname(resolve(set)), 'render-cache'));
   if (insideCheckout(cache)) throw new RenderRefusal('--cache must sit outside any git checkout');
@@ -577,8 +585,8 @@ export async function main(argv: string[], env: Record<string, string | undefine
   if (!(Number.isInteger(targetTokens) && targetTokens >= 1000)) throw new RenderRefusal('--target-tokens must be a whole number of at least 1000');
   let make = models;
   if (!make && !fake) {
-    const gated = dev === null && (kind === 'bgw' || Number(slotText) >= BG1C_FIRST_SLOT);
-    if (gated) checkCommitment(kind === 'bgw' ? 'bgw' : 'bg1c', seedFile!, phrasingFile!);
+    const gated = dev === null && (kind === 'bgw' || bg1c2 || Number(slotText) >= BG1C_FIRST_SLOT);
+    if (gated) checkCommitment(kind === 'bgw' ? 'bgw' : bg1c2 ? 'bg1c2' : 'bg1c', seedFile!, phrasingFile!);
     const ledger = flag('--budget-ledger'), run = flag('--budget-run-id');
     requireRs1Window(argv, { what: 'bg1 render', keyless: false, caps: () => (ledger && run ? ledgerCaps(ledger, run) : [{ label: 'the budget ledger run (--budget-ledger and --budget-run-id)', usd: null }]) });
     const held = PROVIDER_KEYS.filter(k => env[k]);
@@ -587,9 +595,9 @@ export async function main(argv: string[], env: Record<string, string | undefine
     make = () => clientModels(gemini, haiku);
   }
   const slot = dev === null ? Number(slotText) : DEV_IDS.indexOf(dev) + 1;
-  const id = dev ?? (kind === 'bgw' ? bgwWorldIdOf(slot) : worldIdOf(slot));
+  const id = dev ?? (kind === 'bgw' ? bgwWorldIdOf(slot) : bg1c2 ? bg1c2WorldIdOf(slot) : worldIdOf(slot));
   const phrasing = dev === null ? readPhrasing(resolve(phrasingFile!), kind) : PUBLIC_PHRASING;
-  const plan = dev === null ? sealedPlan(readSeedLine(resolve(seedFile!), kind), slot, phrasing, kind) : devPlan(dev, devWorlds);
+  const plan = dev === null ? sealedPlan(readSeedLine(resolve(seedFile!), kind), slot, phrasing, kind, bg1c2) : devPlan(dev, devWorlds);
   const label = dev === null ? `slot=${slot} world=${id}` : `world=${id}`;
   let renderTokens = targetTokens;
   if (!make) {

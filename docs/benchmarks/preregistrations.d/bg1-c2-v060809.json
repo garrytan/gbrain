@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "2026-12-06-bg1-c2-v060809",
+      "preregistration": "docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-12-06-bg1-c2-v060809-results.md",
+        "docs/benchmarks/2026-12-06-bg1-c2-v060809-results/**"
+      ],
+      "results_page": "docs/benchmarks/2026-12-06-bg1-c2-v060809-results.md",
+      "registered": "2026-12-06",
+      "paid_tier": "over-500",
+      "decision": [
+        {
+          "if": "all four paired comparisons read ahead on the 40 fresh sealed worlds (or cross the O'Brien-Fleming look bounds at 20 worlds) and both cross-family judges pass the R138 120-draw blind 3-family panel check",
+          "then": "publish gbrain v0.60.809.0 as leading both memory servers on changing facts (what is true now and questions about the past), update README's changing-facts row with BG1 and BG1-C kept below, and close GST-2853"
+        },
+        {
+          "if": "no comparison is behind and at least one comparison is ahead (or all four are level within 3 points / not behind by 3 points or more) with both judge panels passing",
+          "then": "publish the exact frozen outcome-table wording and Table 1 cost per correct answer, update README's changing-facts line for gbrain v0.60.809.0, and send every non-leading comparison's per-kind rows and entity-scoped exposure to gbrain maintainers"
+        },
+        {
+          "if": "any comparison reads behind on what is true now or questions about the past",
+          "then": "lead the published results and README line with the losing comparisons, keep prior BG1 and BG1-C rows below, and file reproducible per-kind retrieval or reading issues against gbrain maintainers"
+        },
+        {
+          "if": "any comparison exceeds the 5% drop cap, any row falls below the 0.90 fill gate, or either cross-family gating judge fails its R138 120-draw blind 3-family panel check",
+          "then": "mark affected comparisons descriptive or hold judged accuracy unchecked, keep prior BG1 and BG1-C rows as published, and repair the defect by dated amendment before any new claim"
+        }
+      ],
+      "arms": [
+        "gbrain",
+        "memory-bank",
+        "extract-first"
+      ],
+      "models": [
+        {
+          "model": "anthropic:claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "openai:gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini:gemini-4-neon",
+          "role": "under-test"
+        },
+        {
+          "model": "openai:gpt-6.2-astra",
+          "role": "judge"
+        },
+        {
+          "model": "anthropic:claude-opus-5-5",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
+          "model": "deepseek:deepseek-v4-pro",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-3.8-flash",
+          "role": "simulator"
+        },
+        {
+          "model": "anthropic:claude-haiku-5-5",
+          "role": "simulator"
+        },
+        {
+          "model": "voyage:voyage-4",
+          "role": "embedder"
+        },
+        {
+          "model": "anthropic:claude-haiku-5-5",
+          "role": "system-internal",
+          "system": "gbrain-defaults (shipped conversation fact extraction and slot-tagging model)"
+        },
+        {
+          "model": "voyage:rerank-3-lite",
+          "role": "system-internal",
+          "system": "gbrain-defaults (shipped retrieval reranker)"
+        },
+        {
+          "model": "openai:gpt-4o-mini",
+          "role": "system-internal",
+          "system": "ext-memory-bank (shipped extraction model)"
+        },
+        {
+          "model": "openai:gpt-4.1-mini",
+          "role": "system-internal",
+          "system": "ext-extract-first (shipped extraction model)"
+        },
+        {
+          "model": "openai:text-embedding-3-large",
+          "role": "system-internal",
+          "system": "ext-extract-first (shipped embedding model)"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "gbrain",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "smoke cell bg1c2-dev1 on bg1-dev-01 with gbrain v0.60.809.0 (2006bf8fa90e) produces positive tagged_facts, slotted_facts, and changing_slots counts and 64/64 answered and graded questions across all four readers (live Opus plus particle-1, gpt-6.2-sol, and gemini-4-neon frozen-context re-reads)",
+          "judge_passes": "every pilot answer gets a parseable gating verdict from openai:gpt-6.2-astra or anthropic:claude-opus-5-5, and both judges pass the 120-draw R138 blind 3-family panel check (kappa >= 0.6, >= 100 decided, <= 15% cant_tell drop, <= 1% voter failure) with per-arm error rates",
+          "units_supplied_at_rate": "bg1-dev-01 finishes within 1.5x its planned per-world rate and mint supply over slots bg1-101 to bg1-105 stays at or below 504 Gemini requests per kept world"
+        },
+        {
+          "arm": "memory-bank",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "smoke cell bg1c2-dev1 on bg1-dev-01 stores positive memory counts for ext-memory-bank (recipe) and returns 64/64 answered and graded questions across all four readers over byte-identical frozen contexts",
+          "judge_passes": "every pilot answer gets a parseable gating verdict from openai:gpt-6.2-astra or anthropic:claude-opus-5-5, and per-arm error rates pass in both 120-draw R138 blind 3-family panel checks",
+          "units_supplied_at_rate": "ext-memory-bank ingests and serves bg1-dev-01 within planned VM hours and 1.5x its planned per-world rate, with mint supply <= 504 Gemini requests per kept world"
+        },
+        {
+          "arm": "extract-first",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "smoke cell bg1c2-dev1 on bg1-dev-01 stores positive memory counts for ext-extract-first (common) and returns 64/64 answered and graded questions across all four readers over byte-identical frozen contexts",
+          "judge_passes": "every pilot answer gets a parseable gating verdict from openai:gpt-6.2-astra or anthropic:claude-opus-5-5, and per-arm error rates pass in both 120-draw R138 blind 3-family panel checks",
+          "units_supplied_at_rate": "ext-extract-first ingests and serves bg1-dev-01 within planned VM hours and 1.5x its planned per-world rate, with mint supply <= 504 Gemini requests per kept world"
+        }
+      ],
+      "judge_check": {
+        "judges": [
+          {
+            "model": "openai:gpt-6.2-astra",
+            "grades": [
+              "anthropic:claude-opus-5-5",
+              "particle:particle-1",
+              "gemini:gemini-4-neon"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "anthropic:claude-opus-5-5",
+            "grades": [
+              "openai:gpt-6.2-sol"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          }
+        ],
+        "read_per_arm": true
+      },
+      "interim_look": {
+        "at_units_fraction": 0.5,
+        "bounds": "obrien-fleming",
+        "alpha": 0.05,
+        "futility_stop": "at Half 1 (20 of 40 kept worlds, launch units 0 to 3), compute one-sided paired world-cluster z scores with O'Brien-Fleming step-down Holm bounds (3.183, 3.026, 2.797, 2.373); a comparison that has not crossed is futile when conditional power for ahead is below 0.10 under the v0.60.809.0 dev20 planned effects (+4.4, +2.9, +2.9, +2.9 points); stop early only when every running comparison has crossed or is futile and none is descriptive"
+      }
+    }
+  ]
+}

@@ -79,7 +79,7 @@ import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSyn
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { BG1_SET, BG1_TEMPLATE_RENDERERS, BG1C_SET, bg1Kept, bg1SealedSet, bg1UnitConversations, bgwSet, type Bg1Manifest, type Bg1SealedSet } from './memory-qa/corpus.ts';
+import { BG1_SET, BG1_TEMPLATE_RENDERERS, BG1C_SET, BG1C2_SET, bg1Kept, bg1SealedSet, bg1UnitConversations, bgwSet, type Bg1Manifest, type Bg1SealedSet } from './memory-qa/corpus.ts';
 import { bgwSlotOf } from './memory-qa/bg1-names.ts';
 import { WEEKLY_CELLS_ENV } from './memory-qa/records.ts';
 import { BudgetExceededError, BudgetRun, initLedger, ledgerStatus, readLedger, setProgramCap, setRunBudget, withFileLock } from './budget-ledger.ts';
@@ -218,6 +218,8 @@ export interface CampaignManifest {
   bg1_manifest_sha256?: string;
   /** BG1-C: the same for the custodian's filled bg1c-manifest.json (GBRAIN_EVALS_BG1C_MANIFEST), which Campaign.custodyPush holds a sealed BG1-C unit to. */
   bg1c_manifest_sha256?: string;
+  /** BG1-C2: the same for the custodian's filled bg1c2-manifest.json (GBRAIN_EVALS_BG1C2_MANIFEST), which Campaign.custodyPush holds a sealed BG1-C2 unit to. */
+  bg1c2_manifest_sha256?: string;
   /** The weekly line: the SHA-256 of the custodian's filled Set W batch manifest (GBRAIN_EVALS_BGW_MANIFEST) and of the week's cells.json, which Campaign.custodyPush holds every weekly unit to. */
   bgw_manifest_sha256?: string;
   weekly_cells_sha256?: string;
@@ -911,10 +913,11 @@ export class Campaign {
         why: 'a weekly campaign\'s hash covers its worlds and cells through the files it records, so a unit pushes only those', fix: { next: 'ask_user', user_message: 'stop: launch the week again on the custody host with the files it planned, and ask before launching if they changed' } });
       return push;
     }
-    if (benchmark === 'bg1' || benchmark === 'bg1c') {
+    if (benchmark === 'bg1' || benchmark === 'bg1c' || benchmark === 'bg1c2') {
       const set = bg1SealedSet(benchmark);
       const push = bg1CustodyPush(env, this.manifestPath, this.cell(cellId).bg1_unit, set);
-      const recorded = set === BG1C_SET ? this.manifest.bg1c_manifest_sha256 : this.manifest.bg1_manifest_sha256, held = sha256File(env[set.env.manifest]!);
+      const recorded = set === BG1C2_SET ? this.manifest.bg1c2_manifest_sha256 : set === BG1C_SET ? this.manifest.bg1c_manifest_sha256 : this.manifest.bg1_manifest_sha256;
+      const held = sha256File(env[set.env.manifest]!);
       if (recorded !== held) throw refuse({ code: 'CUSTODY_REQUIRED', message: recorded ? `the filled ${set.label} manifest is not the one campaign ${this.manifest.campaign_id} recorded (it holds ${held.slice(0, 12)}, the campaign ${recorded.slice(0, 12)})` : `campaign ${this.manifest.campaign_id} records no filled ${set.label} manifest SHA-256`,
         why: `a sealed ${set.label} campaign's hash covers its worlds through the filled manifest it records (the stage 2 freeze), so a unit pushes only worlds that manifest pins`,
         fix: { next: 'ask_user', user_message: `stop: plan the campaign on the custody host with ${set.env.manifest} naming the filled manifest, and ask before launching if the manifest changed since the campaign was planned` } });
@@ -1443,7 +1446,7 @@ export async function runRemote(payload: RemotePayload, opts: { port?: number; p
     process.off('SIGTERM', onTerm);
     proxy.kill('SIGTERM');
     await proxy.exited;
-    if (custody && payload.cell) for (const d of ['datasets', 'restore', 'd8', 'rs1', 'bg1', 'bg1c', 'bgw', 'weekly']) rmSync(join(dirname(custody), d), { recursive: true, force: true });
+    if (custody && payload.cell) for (const d of ['datasets', 'restore', 'd8', 'rs1', 'bg1', 'bg1c', 'bg1c2', 'bgw', 'weekly']) rmSync(join(dirname(custody), d), { recursive: true, force: true });
     const s = ledgerStatus({ ledgerPath: ledger, runId: payload.lease_id });
     writeFileSync(join(out, 'lease-summary.json'), JSON.stringify({ run_id: payload.lease_id, lease_usd: payload.lease_usd, committed_usd: s.run?.committed_usd ?? payload.lease_usd,
       requests: s.run ? BudgetRun.runRequests(ledger, payload.lease_id) : null, max_output_tokens: s.run ? BudgetRun.leaseMaxOutputTokens(ledger, payload.lease_id) ?? DEFAULT_MAX_OUTPUT_TOKENS : null, cell_exit_code: code,

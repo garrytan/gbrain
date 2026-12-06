@@ -108,6 +108,21 @@ export const BG1C_CAMPAIGN = 'q1-scoreboard-bg1c-changing-facts-confirmation';
 export const BG1C_DATASET = 'BG1-C changing-facts confirmation set';
 
 /**
+ * BG1-C2, the fresh 40-world sealed changing-facts confirmation on gbrain v0.60.809.0 (GST-2853 / GST-5235;
+ * docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md): slots 101 to 166 from BG1's custody seed and private
+ * phrasing, strictly disjoint from BG1 (1 to 30) and BG1-C (31 to 96). Kept list is the first 40 passing worlds in slot order.
+ */
+export const BG1C2_BENCHMARK = 'bg1c2';
+export const BG1C2_FIRST_SLOT = 101;
+export const BG1C2_LAST_SLOT = 166;
+export const BG1C2_CONVERSATIONS: readonly string[] = Array.from({ length: BG1C2_LAST_SLOT - BG1C2_FIRST_SLOT + 1 }, (_, i) => bg1WorldId(BG1C2_FIRST_SLOT + i));
+export const BG1C2_N_FINAL = 40;
+export const BG1C2_KEPT_UNITS = 5;
+export const BG1C2_FIRST_HALF_UNITS = 4;
+export const BG1C2_CAMPAIGN = 'q1-scoreboard-bg1c2-changing-facts-confirmation';
+export const BG1C2_DATASET = 'BG1-C2 changing-facts confirmation set';
+
+/**
  * Set W, the weekly held-out outcome line's own sealed worlds (docs/benchmarks/2026-11-23-weekly-outcome-line-
  * preregistration.md, "The worlds" and "Custody and exposure"): BG1's generator and validation on slots 1001 and up,
  * apart from BG1 (1 to 30) and BG1-C (31 to 96), from a seed line and private phrasing set of its own. Each quarter has

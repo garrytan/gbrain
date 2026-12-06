@@ -1,0 +1,9 @@
+{
+ "dataset": "BG1-C2 changing-facts confirmation set",
+ "status": "unfilled",
+ "generator": "eval/generators/changing-facts-gen.ts (changing-facts-gen@1, BG1's sealed fixes) from BG1's custody seed and phrasing, rendered by gemini-3.8-flash and validated in custody by eval/custody/bg1/mint.sh --bg1c2",
+ "layout": "worlds/<id>/world.json and worlds/<id>/questions.json under GBRAIN_EVALS_BG1C2_SOURCE (mint.sh --bg1c2's <out>/set), id = bg1-101 to bg1-166 (BG1-C2's 66 mint slots, minted in slot order from 101 until 40 are kept); worlds/<id>/plan.json sits beside them in custody and is never loaded or pinned here",
+ "note": "Hashes only; no BG1-C2 text is committed. Until the custodian fills it on the custody host, `files` is empty and bg1c2 loads with a notice that its bytes are unpinned. Once filled, every file the loader reads must be listed here with a matching SHA-256, and every listed file of a loaded world must be present. A filled manifest also lists `kept`, the kept worlds in slot order (the first 40 slots that passed validation), and `n_final`, which is 40; BG1-C2 cells run on that list alone. BG1 (bg1-manifest.json, slots 1 to 30) and BG1-C (bg1c-manifest.json, slots 31 to 96) are separate files and pin none of these worlds (docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md).",
+ "files": [],
+ "filled_at": null
+}

@@ -34,7 +34,7 @@ import { CHAT_PRICE_OVERRIDES, type ChatPrice } from '../../budget-ledger.ts';
 import { lookupEmbeddingPrice } from '../../../../node_modules/gbrain/src/core/embedding-pricing.ts';
 import { FRONTIER_READERS, READER_WINDOWS } from '../../systems/baselines.ts';
 import type { Outcome } from '../../memory-qa/outcomes.ts';
-import { BG1_DEV_ALIAS_CONVERSATIONS, BG1_DEV_ALIAS_MISSPELLING_QUESTIONS, BG1_N_FINAL, BG1C_N_FINAL, BGW_WORLDS_PER_WEEK, bgwSlotOf } from '../../memory-qa/bg1-names.ts';
+import { BG1_DEV_ALIAS_CONVERSATIONS, BG1_DEV_ALIAS_MISSPELLING_QUESTIONS, BG1_N_FINAL, BG1C_N_FINAL, BG1C2_N_FINAL, BGW_WORLDS_PER_WEEK, bgwSlotOf } from '../../memory-qa/bg1-names.ts';
 
 export const CELL_SCHEMA = 'gbrain-evals/q1-cell/v1';
 export const MANIFEST_SCHEMA = 'gbrain-evals/q1-cell-manifest/v1';
@@ -44,13 +44,15 @@ export const PREREGISTRATION = 'docs/benchmarks/2026-10-06-scoreboard-preregistr
 
 export type Q1SetId = 'S1' | 'S1-sweep' | 'S2a' | 'S2b' | 'S3' | 'S4' | 'S4-slice' | 'S5' | 'S3-smoke' | 'S3-smoke-default' | 'S2b-ingest';
 /** F6's own set (eval/runner/q1/cells/f6.ts): the D8 long-history reserve. */
-export type SetId = Q1SetId | 'D8' | RS1SetId | BG1SetId | BG1CSetId | SotaSetId | WeeklyLineSetId | CS1SetId;
+export type SetId = Q1SetId | 'D8' | RS1SetId | BG1SetId | BG1CSetId | BG1C2SetId | SotaSetId | WeeklyLineSetId | CS1SetId;
 /** RS1's sets (eval/runner/q1/cells/rs1.ts): the sealed set and stage 1's two public dev conversations. */
 export type RS1SetId = 'RS1' | 'RS1-dev2';
 /** BG1's sets (eval/runner/q1/cells/bg1.ts): the sealed changing-facts set, its full-context worlds and stage 1's three public dev worlds. */
 export type BG1SetId = 'BG1' | 'BG1-fc10' | 'BG1-dev3';
 /** BG1-C's sets (eval/runner/q1/cells/bg1c.ts): the sealed confirmation set and its one-world smoke on public dev world bg1-dev-01. */
 export type BG1CSetId = 'BG1C' | 'BG1C-dev1';
+/** BG1-C2's sets (eval/runner/q1/cells/bg1c2.ts): the fresh 40-world sealed confirmation set on v0.60.809.0 and its one-world smoke on bg1-dev-01. */
+export type BG1C2SetId = 'BG1C2' | 'BG1C2-dev1';
 /**
  * The weekly outcome line's sets (weekly-line.ts): one week's Set W worlds (BGW, or BGW-long for a W1-long batch), the pilot on
  * public dev world bg1-dev-01 (R111) and the grep agent's judge check on public dev worlds bg1-dev-02 and bg1-dev-03 (R78), and
@@ -75,13 +77,15 @@ export type RS1BlockId = 'RS1-S1' | 'RS1';
 export type BG1BlockId = 'BG1-S1' | 'BG1';
 /** BG1-C's spend blocks (eval/runner/q1/cells/bg1c.ts): the smoke and the counted cells. */
 export type BG1CBlockId = 'BG1C-smoke' | 'BG1C';
+/** BG1-C2's spend blocks (eval/runner/q1/cells/bg1c2.ts): the smoke and the counted cells. */
+export type BG1C2BlockId = 'BG1C2-smoke' | 'BG1C2';
 /** The SOTA loop's spend blocks: the dev test and the leader cache, each its own paid window and ledger run. */
 export type SotaBlockId = 'SOTA-dev' | 'SOTA-leader';
 export type BN10BlockId = 'BN10-dry' | 'BN10' | 'BN10-agent-dry' | 'BN10-agent' | 'BN10-agent-particle' | 'BN10-agent-particle-dry';
 export type WeeklyLineBlockId = 'BGW' | 'BGW-pilot' | 'BGW-judge';
 /** The cost-and-speed experiment's spend blocks (cs1.ts): the counted cells, the paid pilot and the keyless capacity check. */
 export type CS1BlockId = 'CS1' | 'CS1-pilot' | 'CS1-capacity';
-export type BlockId = Q1BlockId | F6BlockId | RS1BlockId | BG1BlockId | BG1CBlockId | SotaBlockId | BN10BlockId | WeeklyLineBlockId | CS1BlockId;
+export type BlockId = Q1BlockId | F6BlockId | RS1BlockId | BG1BlockId | BG1CBlockId | BG1C2BlockId | SotaBlockId | BN10BlockId | WeeklyLineBlockId | CS1BlockId;
 export type Split = 'dev' | 'sealed' | 'all';
 
 export type Selection =
@@ -330,6 +334,11 @@ export const BG1C_SETS: Record<BG1CSetId, SetFacts> = {
   BG1C: { id: 'BG1C', benchmark: 'bg1c', split: 'sealed', questions: BG1C_N_FINAL * 64, conversations: BG1C_N_FINAL, corpus_tokens: BG1C_N_FINAL * 200_000, messages: BG1C_N_FINAL * 2_000, block: 'BG1C', selection: { kind: 'all' }, exclusions: [], role: 'headline', exposure: 'E0', label: 'BG1-C changing-facts confirmation set (the first 40 kept worlds)', sessions: 150 },
   'BG1C-dev1': { id: 'BG1C-dev1', benchmark: 'bg1-dev', split: 'dev', questions: 64, conversations: 1, corpus_tokens: 200_000, messages: 2_000, block: 'BG1C-smoke', selection: { kind: 'all' }, exclusions: [], role: 'smoke', exposure: 'E2', label: 'BG1-C smoke, public dev world bg1-dev-01 at the counted settings', only_conversations: ['bg1-dev-01'], sessions: 150 },
 };
+/** BG1-C2's sets (docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md): fresh 40 kept worlds (slots 101-166) and its one-world smoke on bg1-dev-01. */
+export const BG1C2_SETS: Record<BG1C2SetId, SetFacts> = {
+  BG1C2: { id: 'BG1C2', benchmark: 'bg1c2', split: 'sealed', questions: BG1C2_N_FINAL * 64, conversations: BG1C2_N_FINAL, corpus_tokens: BG1C2_N_FINAL * 200_000, messages: BG1C2_N_FINAL * 2_000, block: 'BG1C2', selection: { kind: 'all' }, exclusions: [], role: 'headline', exposure: 'E0', label: 'BG1-C2 changing-facts confirmation set (first 40 kept worlds from slots 101 to 166)', sessions: 150 },
+  'BG1C2-dev1': { id: 'BG1C2-dev1', benchmark: 'bg1-dev', split: 'dev', questions: 64, conversations: 1, corpus_tokens: 200_000, messages: 2_000, block: 'BG1C2-smoke', selection: { kind: 'all' }, exclusions: [], role: 'smoke', exposure: 'E2', label: 'BG1-C2 smoke, public dev world bg1-dev-01 at the counted settings', only_conversations: ['bg1-dev-01'], sessions: 150 },
+};
 /**
  * The weekly outcome line's set (docs/benchmarks/2026-11-23-weekly-outcome-line-preregistration.md): one week's worlds of
  * Set W (loader bgw), sized as BG1's worlds are. The worlds themselves are the cell's `week`, not the set's.
@@ -438,7 +447,7 @@ export const CS1_SETS: Record<CS1SetId, SetFacts> = {
     label: 'cost and speed keyless capacity check, public dev world bg1-dev-12 written whole against the fake upstream', only_conversations: ['bg1-dev-12'], sessions: 154 },
 };
 /** Every set a cell may name: Q1's, F6's, RS1's, BG1's, BG1-C's, the SOTA loop's, the weekly line's and cost and speed's. */
-export const ALL_SETS: Record<SetId, SetFacts> = { ...SETS, ...F6_SETS, ...RS1_SETS, ...BG1_SETS, ...BG1C_SETS, ...SOTA_SETS, ...WEEKLY_LINE_SETS, ...CS1_SETS };
+export const ALL_SETS: Record<SetId, SetFacts> = { ...SETS, ...F6_SETS, ...RS1_SETS, ...BG1_SETS, ...BG1C_SETS, ...BG1C2_SETS, ...SOTA_SETS, ...WEEKLY_LINE_SETS, ...CS1_SETS };
 
 /** PLAN §7 block lines (the approved estimate the re-priced manifest is compared with). */
 export const PLAN_BLOCKS: Record<Q1BlockId, { label: string; plan_usd: number }> = {
@@ -686,7 +695,7 @@ export function f6ExtractionUsd(tokens: number): number {
 // ─── BG1 ─────────────────────────────────────────────────────────────
 
 /** BG1's benchmarks: the sealed set (bg1), BG1-C's sealed confirmation set (bg1c) and the public dev worlds (bg1-dev). */
-export const isBg1Benchmark = (benchmark: string) => benchmark === 'bg1' || benchmark === 'bg1c' || benchmark === 'bg1-dev';
+export const isBg1Benchmark = (benchmark: string) => benchmark === 'bg1' || benchmark === 'bg1c' || benchmark === 'bg1c2' || benchmark === 'bg1-dev';
 
 /**
  * The changing-facts benchmarks whose cells spend only inside a granted paid window: BG1's (isBg1Benchmark) and Set W
@@ -754,7 +763,7 @@ export const BG1_MEASURED = {
   full_context_read_usd_per_world: { 'anthropic:claude-opus-5-5': 8.27044, 'openai:gpt-6.1-sol': 2.297107 } as Record<string, number>,
 };
 /** BG1's rates for a benchmark: the measured ones for the sealed sets' counted cells (BG1's and BG1-C's), the assumed ones for stage 1's dev worlds. */
-export const bg1Rates = (benchmark: string) => (benchmark === 'bg1' || benchmark === 'bg1c' ? BG1_MEASURED : BG1_ASSUMPTIONS);
+export const bg1Rates = (benchmark: string) => (benchmark === 'bg1' || benchmark === 'bg1c' || benchmark === 'bg1c2' ? BG1_MEASURED : BG1_ASSUMPTIONS);
 
 /**
  * BG1's gating judge for a reader (R78; GST-767): never the reader's own family and never particle-1. Anthropic readers
@@ -774,6 +783,20 @@ export const BG1_JUDGE_BY_READER: Record<string, string> = Object.fromEntries(['
  * reader. It is a map of its own, so BG1's map and the manifests that record it keep their bytes.
  */
 export const BG1C_JUDGE_BY_READER: Record<string, string> = Object.fromEntries(['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol', 'particle:particle-1'].map(r => [r, bg1JudgeOf(r)]));
+
+/**
+ * BG1-C2's cross-family gating judge per reader (R78 / R116 / R138 / GST-767): openai:gpt-6.2-astra grades
+ * claude-opus-5-5, particle:particle-1 and gemini:gemini-4-neon; anthropic:claude-opus-5-5 grades openai:gpt-6.2-sol.
+ */
+export function bg1c2JudgeOf(reader: string): string {
+  const family = reader.split(':')[0];
+  if (family === 'anthropic' || family === 'particle' || family === 'gemini') return 'openai:gpt-6.2-astra';
+  if (family === 'openai') return 'anthropic:claude-opus-5-5';
+  throw new Error(`no BG1-C2 gating judge is preregistered for ${reader} (anthropic, particle and gemini readers: openai:gpt-6.2-astra; openai readers: anthropic:claude-opus-5-5)`);
+}
+export const BG1C2_JUDGE_BY_READER: Record<string, string> = Object.fromEntries(
+  ['anthropic:claude-opus-5-5', 'particle:particle-1', 'openai:gpt-6.2-sol', 'gemini:gemini-4-neon'].map(r => [r, bg1c2JudgeOf(r)]),
+);
 
 // ─── Prices ──────────────────────────────────────────────────────────
 
@@ -1277,6 +1300,7 @@ export const F6_BLOCK_IDS: readonly F6BlockId[] = ['F6-S1', 'F6-T2', 'F6-D8', 'F
 export const RS1_BLOCK_IDS: readonly RS1BlockId[] = ['RS1-S1', 'RS1'];
 export const BG1_BLOCK_IDS: readonly BG1BlockId[] = ['BG1-S1', 'BG1'];
 export const BG1C_BLOCK_IDS: readonly BG1CBlockId[] = ['BG1C-smoke', 'BG1C'];
+export const BG1C2_BLOCK_IDS: readonly BG1C2BlockId[] = ['BG1C2-smoke', 'BG1C2'];
 export const BN10_BLOCK_IDS: readonly BN10BlockId[] = ['BN10-dry', 'BN10', 'BN10-agent-dry', 'BN10-agent', 'BN10-agent-particle', 'BN10-agent-particle-dry'];
 export const SOTA_BLOCK_IDS: readonly SotaBlockId[] = ['SOTA-dev', 'SOTA-leader'];
 export const WEEKLY_LINE_BLOCK_IDS: readonly WeeklyLineBlockId[] = ['BGW', 'BGW-pilot', 'BGW-judge'];
@@ -1325,7 +1349,7 @@ export function definitionProblems(d: CellDefinition, kinds: ReadonlySet<string>
   if (d.schema !== CELL_SCHEMA) p.push(`schema must be ${CELL_SCHEMA}`);
   if (!ID.test(d.id ?? '')) p.push(`id ${JSON.stringify(d.id)} must be 1-80 characters of [a-z0-9.-]`);
   if (!ALL_SETS[d.set]) p.push(`set ${d.set} is unknown`);
-  if (!(PLAN_BLOCKS as Record<string, unknown>)[d.block] && !([...F6_BLOCK_IDS, ...RS1_BLOCK_IDS, ...BG1_BLOCK_IDS, ...BG1C_BLOCK_IDS, ...SOTA_BLOCK_IDS, ...BN10_BLOCK_IDS, ...WEEKLY_LINE_BLOCK_IDS, ...CS1_BLOCK_IDS] as readonly string[]).includes(d.block)) p.push(`block ${d.block} is unknown`);
+  if (!(PLAN_BLOCKS as Record<string, unknown>)[d.block] && !([...F6_BLOCK_IDS, ...RS1_BLOCK_IDS, ...BG1_BLOCK_IDS, ...BG1C_BLOCK_IDS, ...BG1C2_BLOCK_IDS, ...SOTA_BLOCK_IDS, ...BN10_BLOCK_IDS, ...WEEKLY_LINE_BLOCK_IDS, ...CS1_BLOCK_IDS] as readonly string[]).includes(d.block)) p.push(`block ${d.block} is unknown`);
   if (!['dev', 'sealed', 'all'].includes(d.split)) p.push('split must be dev, sealed or all');
   p.push(...selectionProblems(d.selection, 'selection'));
   if (d.selection?.kind === 'ids' && d.split !== 'dev') p.push('an ids selection names dev questions only, since sealed ids never live in a manifest');
@@ -1338,8 +1362,8 @@ export function definitionProblems(d: CellDefinition, kinds: ReadonlySet<string>
   if (!Array.isArray(d.arms) || !d.arms.length) p.push('arms must list at least one arm');
   const keptUnitsOk = Number.isInteger(d.kept_units) && d.kept_units! > 0 && (d.benchmark === 'bgw'
     ? Array.isArray(d.week?.worlds) && d.shards > 1 && d.shards === Math.ceil(d.week!.worlds.length / d.kept_units!)
-    : (d.benchmark === 'beam-rs1' || d.benchmark === 'bg1' || d.benchmark === 'bg1c') && d.shards === Math.ceil(ALL_SETS[d.set].conversations / d.kept_units!));
-  if (d.kept_units !== undefined && !keptUnitsOk) p.push('kept_units runs a beam-rs1, bg1 or bg1c cell over the custodian\'s kept list, or a Set W cell over its week\'s worlds, in units of a positive number of conversations, one shard per unit');
+    : (d.benchmark === 'beam-rs1' || d.benchmark === 'bg1' || d.benchmark === 'bg1c' || d.benchmark === 'bg1c2') && d.shards === Math.ceil(ALL_SETS[d.set].conversations / d.kept_units!));
+  if (d.kept_units !== undefined && !keptUnitsOk) p.push('kept_units runs a beam-rs1, bg1, bg1c or bg1c2 cell over the custodian\'s kept list, or a Set W cell over its week\'s worlds, in units of a positive number of conversations, one shard per unit');
   if (d.benchmark === 'bgw' && d.shards > 1 && d.kept_units === undefined) p.push('a Set W cell that runs as more than one launch unit names how many of its week\'s worlds each unit runs (kept_units)');
   if (d.scoring !== undefined && !(d.scoring === 'key-match' && d.descriptive_view === false && (d.arms ?? []).every(a => a.frontier === null && a.judge_repeats === null))) p.push('scoring is key-match or absent, and key-match only on a cell with no canonical judge (descriptive_view false) whose arms have no frontier judges or judge repeats, so no model judges any answer');
   if (d.descriptive_view !== undefined && d.scoring !== 'key-match' && !(d.descriptive_view === false && (d.arms ?? []).every(a => a.mode === 'retrieval-only' || (a.frontier?.per_reader === true && a.frontier.readers === null && a.frontier.sample === null && Object.values(a.reader_replicates ?? {}).every(n => n <= 1))))) p.push('descriptive_view is false or absent, and false only when every judged arm gives every answer its per-reader gating judge (frontier.per_reader over all readers, one replicate each, unsampled), so no answer goes ungraded without the canonical judge');

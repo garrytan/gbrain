@@ -64,7 +64,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { BG1_CUSTODY_MARKER, BG1_DEV_ALL_IDS, BG1_PROFILES, BG1_TARGET_TOKENS, buildQuestions, devProfileOf, goldFields, PlanError, PUBLIC_PHRASING, renderBriefs, renderLeaks, worldTokens, type QuestionRecord, type World, type WorldPlan } from '../../generators/changing-facts-gen.ts';
-import { BG1_CONVERSATIONS, BG1_N_CAP, BG1C_CONVERSATIONS, BG1C_N_FINAL, BGW_BATCH_KEPT, bgwBatchIds, bgwSlotOf } from '../../runner/bg1/types.ts';
+import { BG1_CONVERSATIONS, BG1_N_CAP, BG1C_CONVERSATIONS, BG1C_N_FINAL, BG1C2_CONVERSATIONS, BG1C2_N_FINAL, BGW_BATCH_KEPT, bgwBatchIds, bgwSlotOf } from '../../runner/bg1/types.ts';
 import { BG1_TEMPLATE_RENDERERS } from '../../runner/memory-qa/corpus.ts';
 import { checkSession, devPlan, readPhrasing, readSeedLine, RenderRefusal, sealedPlan, sealedTargetTokens, type SealedKind } from './render.ts';
 
@@ -89,8 +89,8 @@ export interface ValidationReport {
 type WorldGates = { failed: string[]; sessions: number; tokens: number | null; worldText: string | null };
 
 /** The gates one sealed world fails, given its directory and its plan inputs; empty when it passes. */
-export function validateWorld(dir: string, slot: number, seedLine: string, phrasing: ReturnType<typeof readPhrasing>, opts: { targetTokens: number; tolerance: number; kind?: SealedKind; drill?: boolean }): WorldGates {
-  return worldGates(dir, () => sealedPlan(seedLine, slot, phrasing, opts.kind), phrasing, { ...opts, custody: true });
+export function validateWorld(dir: string, slot: number, seedLine: string, phrasing: ReturnType<typeof readPhrasing>, opts: { targetTokens: number; tolerance: number; kind?: SealedKind; bg1c2?: boolean; drill?: boolean }): WorldGates {
+  return worldGates(dir, () => sealedPlan(seedLine, slot, phrasing, opts.kind, !!opts.bg1c2), phrasing, { ...opts, custody: true });
 }
 
 /**
@@ -131,13 +131,14 @@ function worldGates(dir: string, planOf: () => WorldPlan, phrasing: ReturnType<t
 /** A sealed world id's mint slot: bg1- and three digits, or Set W's bgw- and four digits. */
 const slotOf = (id: string) => bgwSlotOf(id) ?? Number(id.slice('bg1-'.length));
 
-export function validateSet(setDir: string, seedLine: string, phrasing: ReturnType<typeof readPhrasing>, opts: { targetTokens: number; tolerance: number; nFinal: number | null; bg1c?: boolean; bgwBatch?: number; drill?: boolean }): ValidationReport {
+export function validateSet(setDir: string, seedLine: string, phrasing: ReturnType<typeof readPhrasing>, opts: { targetTokens: number; tolerance: number; nFinal: number | null; bg1c?: boolean; bg1c2?: boolean; bgwBatch?: number; drill?: boolean }): ValidationReport {
   const bgw = opts.bgwBatch !== undefined;
-  const ids: readonly string[] = bgw ? bgwBatchIds(opts.bgwBatch!) : opts.bg1c ? BG1C_CONVERSATIONS : BG1_CONVERSATIONS;
+  if ([bgw, !!opts.bg1c, !!opts.bg1c2].filter(Boolean).length > 1) throw new RenderRefusal('--bgw, --bg1c and --bg1c2 name different sealed sets; give one');
+  const ids: readonly string[] = bgw ? bgwBatchIds(opts.bgwBatch!) : opts.bg1c2 ? BG1C2_CONVERSATIONS : opts.bg1c ? BG1C_CONVERSATIONS : BG1_CONVERSATIONS;
   const worldsDir = join(setDir, 'worlds');
   const present = existsSync(worldsDir) ? readdirSync(worldsDir).sort() : [];
   const stray = present.filter(d => !ids.includes(d));
-  if (stray.length) throw new RenderRefusal(`the set holds ${stray.length} director(ies) under worlds/ that are not ${bgw ? `batch bgw-${opts.bgwBatch}'s` : opts.bg1c ? 'BG1-C' : 'BG1'} mint slots`);
+  if (stray.length) throw new RenderRefusal(`the set holds ${stray.length} director(ies) under worlds/ that are not ${bgw ? `batch bgw-${opts.bgwBatch}'s` : opts.bg1c2 ? 'BG1-C2' : opts.bg1c ? 'BG1-C' : 'BG1'} mint slots`);
   const recordDir = join(dirname(setDir), 'render');
   const results: WorldResult[] = [];
   const seen = new Set<string>();
@@ -170,17 +171,20 @@ export function validateSlot(argv: string[]): { pass: boolean; line: string } {
   const flag = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const set = flag('--set'), seedFile = flag('--seed-file'), phrasingFile = flag('--phrasing'), slot = Number(flag('--slot'));
   const batch = bgwBatchOf(argv);
+  const bg1c = argv.includes('--bg1c'), bg1c2 = argv.includes('--bg1c2');
+  if (batch !== null && bg1c && !bg1c2) throw new RenderRefusal('--bgw and --bg1c name two different sealed sets; give one');
+  if ([batch !== null, bg1c, bg1c2].filter(Boolean).length > 1) throw new RenderRefusal('--bgw, --bg1c and --bg1c2 name different sealed sets; give one');
   const kind: SealedKind = batch === null ? 'bg1' : 'bgw';
-  if (!argv.includes('--bg1c') && batch === null) throw new RenderRefusal('--slot is BG1-C\'s check of one minted world (mint.sh --bg1c), so it needs --bg1c, or Set W\'s (mint.sh --bgw), which needs --bgw --batch <first slot>');
-  if (!set || !seedFile || !phrasingFile) throw new RenderRefusal(`usage: (--bg1c | --bgw --batch <first slot>) --slot <n> --set <dir> --seed-file <path>.${kind}-seed --phrasing <path>.${kind}-phrasing.json [--target-tokens <n>] [--tolerance <x>]`);
-  const ids: readonly string[] = batch === null ? BG1C_CONVERSATIONS : bgwBatchIds(batch);
+  if (!bg1c && !bg1c2 && batch === null) throw new RenderRefusal("--slot is BG1-C's check of one minted world (mint.sh --bg1c), so it needs --bg1c, or Set W's (mint.sh --bgw), which needs --bgw --batch <first slot> (or --bg1c2 for BG1-C2)");
+  if (!set || !seedFile || !phrasingFile) throw new RenderRefusal(`usage: (--bg1c | --bg1c2 | --bgw --batch <first slot>) --slot <n> --set <dir> --seed-file <path>.${kind}-seed --phrasing <path>.${kind}-phrasing.json [--target-tokens <n>] [--tolerance <x>]`);
+  const ids: readonly string[] = batch === null ? (bg1c2 ? BG1C2_CONVERSATIONS : BG1C_CONVERSATIONS) : bgwBatchIds(batch);
   const id = ids.find(c => slotOf(c) === slot);
-  if (!id) throw new RenderRefusal(batch === null ? '--slot must be one of BG1-C\'s slots, 31 to 96' : `--slot must be one of batch bgw-${batch}'s slots, ${batch} to ${slotOf(ids.at(-1)!)}`);
+  if (!id) throw new RenderRefusal(batch === null ? (bg1c2 ? '--slot must be one of BG1-C2\'s slots, 101 to 166' : '--slot must be one of BG1-C\'s slots, 31 to 96') : `--slot must be one of batch bgw-${batch}'s slots, ${batch} to ${slotOf(ids.at(-1)!)}`);
   const targetTokens = Number(flag('--target-tokens') ?? (batch === null ? BG1_TARGET_TOKENS : sealedTargetTokens(batch, 'bgw'))), tolerance = Number(flag('--tolerance') ?? 0.15);
   if (!(targetTokens >= 1000) || !(tolerance > 0 && tolerance < 1)) throw new RenderRefusal('--target-tokens must be at least 1000 and --tolerance between 0 and 1');
   const worldsDir = join(resolve(set), 'worlds');
   if (!existsSync(join(worldsDir, id, 'world.json'))) throw new RenderRefusal(`${id} has no written world to validate`);
-  const r = validateWorld(join(worldsDir, id), slot, readSeedLine(resolve(seedFile), kind), readPhrasing(resolve(phrasingFile), kind), { targetTokens, tolerance, kind, drill: argv.includes('--fake') });
+  const r = validateWorld(join(worldsDir, id), slot, readSeedLine(resolve(seedFile), kind), readPhrasing(resolve(phrasingFile), kind), { targetTokens, tolerance, kind, bg1c2, drill: argv.includes('--fake') });
   const hash = r.worldText === null ? null : sha256(r.worldText);
   const earlier = ids.slice(0, ids.indexOf(id)).filter(e => WORLD_FILES.every(f => existsSync(join(worldsDir, e, f))));
   if (hash !== null && earlier.some(e => sha256(readFileSync(join(worldsDir, e, 'world.json'))) === hash)) r.failed.push('duplicate');
@@ -205,7 +209,7 @@ export function validateDev(argv: string[], devWorlds?: string): { pass: boolean
   const flag = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const id = flag('--dev') ?? '', set = flag('--set');
   if (!BG1_DEV_ALL_IDS.includes(id) || !set) throw new RenderRefusal('usage: --dev <bg1-dev-01 to bg1-dev-20> (or bg1-dev-long-01 to -03) (or bg1-dev-alias-01 to -03) --set <dir> [--target-tokens <n>] [--tolerance <x>] [--fake]');
-  if (['--seed-file', '--phrasing', '--slot', '--report', '--bg1c', '--bgw'].some(f => argv.includes(f))) throw new RenderRefusal('--dev checks a public dev world against its public seed and phrasing, so it takes no --seed-file, --phrasing, --slot, --report, --bg1c or --bgw');
+  if (['--seed-file', '--phrasing', '--slot', '--report', '--bg1c', '--bg1c2', '--bgw'].some(f => argv.includes(f))) throw new RenderRefusal('--dev checks a public dev world against its public seed and phrasing, so it takes no --seed-file, --phrasing, --slot, --report, --bg1c, --bg1c2 or --bgw');
   const targetTokens = Number(flag('--target-tokens') ?? BG1_PROFILES[devProfileOf(id)].target_tokens), tolerance = Number(flag('--tolerance') ?? 0.15);
   if (!(targetTokens >= 1000) || !(tolerance > 0 && tolerance < 1)) throw new RenderRefusal('--target-tokens must be at least 1000 and --tolerance between 0 and 1');
   const dir = join(resolve(set), 'worlds', id);
@@ -228,6 +232,7 @@ export function validateDev(argv: string[], devWorlds?: string): { pass: boolean
 function bgwBatchOf(argv: string[]): number | null {
   if (!argv.includes('--bgw')) return null;
   if (argv.includes('--bg1c')) throw new RenderRefusal('--bgw and --bg1c name two different sealed sets; give one');
+  if (argv.includes('--bg1c2')) throw new RenderRefusal('--bgw and --bg1c2 name two different sealed sets; give one');
   const i = argv.indexOf('--batch'), raw = i >= 0 ? argv[i + 1] : undefined;
   if (!raw || !/^\d{4}$/.test(raw)) throw new RenderRefusal('--bgw needs --batch <first slot>, the four-digit first slot of the batch (1001 for the first)');
   try { bgwBatchIds(Number(raw)); } catch (e) { throw new RenderRefusal((e as Error).message); }
@@ -248,10 +253,12 @@ export function main(argv: string[]): { report: ValidationReport; line: string }
   const targetTokens = Number(flag('--target-tokens') ?? (batch === null ? BG1_TARGET_TOKENS : sealedTargetTokens(batch, 'bgw'))), tolerance = Number(flag('--tolerance') ?? 0.15);
   const nFinal = flag('--n-final') === undefined ? null : Number(flag('--n-final'));
   if (!(targetTokens >= 1000) || !(tolerance > 0 && tolerance < 1)) throw new RenderRefusal('--target-tokens must be at least 1000 and --tolerance between 0 and 1');
-  const bg1c = argv.includes('--bg1c'), cap = bg1c ? BG1C_N_FINAL : BG1_N_CAP;
+  const bg1c = argv.includes('--bg1c'), bg1c2 = argv.includes('--bg1c2');
+  if (bg1c && bg1c2) throw new RenderRefusal('--bg1c and --bg1c2 name two different sealed sets; give one');
+  const cap = bg1c2 ? BG1C2_N_FINAL : bg1c ? BG1C_N_FINAL : BG1_N_CAP;
   if (batch !== null && nFinal !== null) throw new RenderRefusal(`--bgw takes no --n-final: a Set W batch keeps its first ${BGW_BATCH_KEPT} passing worlds`);
   if (nFinal !== null && !(Number.isInteger(nFinal) && nFinal >= 1 && nFinal <= cap)) throw new RenderRefusal(`--n-final must be a whole number from 1 to ${cap}`);
-  const report = validateSet(resolve(set), readSeedLine(resolve(seedFile), kind), readPhrasing(resolve(phrasingFile), kind), { targetTokens, tolerance, nFinal, bg1c, drill: argv.includes('--fake'), ...(batch === null ? {} : { bgwBatch: batch }) });
+  const report = validateSet(resolve(set), readSeedLine(resolve(seedFile), kind), readPhrasing(resolve(phrasingFile), kind), { targetTokens, tolerance, nFinal, bg1c, bg1c2, drill: argv.includes('--fake'), ...(batch === null ? {} : { bgwBatch: batch }) });
   mkdirSync(dirname(resolve(reportPath)), { recursive: true });
   const text = json(report);
   writeFileSync(resolve(reportPath), text, { mode: 0o600 });

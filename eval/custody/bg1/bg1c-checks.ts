@@ -36,7 +36,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { buildQuestions, PlanError, type QuestionRecord, type World } from '../../generators/changing-facts-gen.ts';
-import { BG1_CONVERSATIONS, BG1C_FIRST_SLOT, BG1C_LAST_SLOT } from '../../runner/memory-qa/bg1-names.ts';
+import { BG1_CONVERSATIONS, BG1C_FIRST_SLOT, BG1C_LAST_SLOT, BG1C2_FIRST_SLOT, BG1C2_LAST_SLOT } from '../../runner/memory-qa/bg1-names.ts';
 import { BG1_SET, type Bg1Manifest } from '../../runner/memory-qa/corpus.ts';
 import { COMMITMENT_PREFIXES, recordCommitment } from './commitment.ts';
 import { insideCheckout, ownerOnly, readPhrasing, readSeedLine, RenderRefusal, sealedPlan } from './render.ts';
@@ -56,20 +56,23 @@ function custodyInputs(argv: string[]) {
 
 /** phrasing: plans every BG1-C slot with the custody phrasing, in memory. */
 export function phrasingCheck(argv: string[]): { pass: boolean; line: string } {
+  const bg1c2 = argv.includes('--bg1c2');
+  const first = bg1c2 ? BG1C2_FIRST_SLOT : BG1C_FIRST_SLOT, last = bg1c2 ? BG1C2_LAST_SLOT : BG1C_LAST_SLOT;
   const { seedLine, phrasingFile, phrasing } = custodyInputs(argv);
   const failed: number[] = [];
   let questions = 0;
-  for (let slot = BG1C_FIRST_SLOT; slot <= BG1C_LAST_SLOT; slot++) {
-    try { questions += buildQuestions(sealedPlan(seedLine, slot, phrasing), phrasing).length; } catch (e) { if (!(e instanceof PlanError)) throw e; failed.push(slot); }
+  for (let slot = first; slot <= last; slot++) {
+    try { questions += buildQuestions(sealedPlan(seedLine, slot, phrasing, 'bg1', bg1c2), phrasing).length; } catch (e) { if (!(e instanceof PlanError)) throw e; failed.push(slot); }
   }
-  const slots = BG1C_LAST_SLOT - BG1C_FIRST_SLOT + 1;
+  const slots = last - first + 1;
   const failedSlots = failed.length ? ` failed_slots=${failed.join(',')}` : '';
-  return { pass: failed.length === 0, line: `bg1c-phrasing slots=${slots} planned=${slots - failed.length} failed=${failed.length}${failedSlots} questions=${questions} status=${failed.length ? 'fail' : 'pass'} phrasing_sha256=${sha256(readFileSync(phrasingFile))}` };
+  const tag = bg1c2 ? 'bg1c2-phrasing' : 'bg1c-phrasing';
+  return { pass: failed.length === 0, line: `${tag} slots=${slots} planned=${slots - failed.length} failed=${failed.length}${failedSlots} questions=${questions} status=${failed.length ? 'fail' : 'pass'} phrasing_sha256=${sha256(readFileSync(phrasingFile))}` };
 }
 
 /** The nonce beside the seed: reused when present (one line of 64 hex digits, owner-only), else written once. */
-function custodyNonce(seedFile: string): { nonce: string; written: boolean } {
-  const path = seedFile.replace(/\.bg1-seed$/, '.bg1c-nonce');
+function custodyNonce(seedFile: string, bg1c2 = false): { nonce: string; written: boolean } {
+  const path = seedFile.replace(/\.bg1-seed$/, bg1c2 ? '.bg1c2-nonce' : '.bg1c-nonce');
   if (existsSync(path)) {
     const nonce = readFileSync(path, 'utf8').trim();
     if (!ownerOnly(path) || !/^[0-9a-f]{64}$/.test(nonce)) throw new RenderRefusal('the nonce file beside the seed must be mode 600 or 400 and hold one line of 64 hex digits');
@@ -113,10 +116,13 @@ export function seedCheck(argv: string[], env: Record<string, string | undefined
   const pass = q.listed > 0 && q.match === q.listed && f.match === f.listed;
   const counts = `bg1c-seed slots=${BG1_CONVERSATIONS.length} questions_listed=${q.listed} questions_match=${q.match} questions_mismatch=${q.mismatch} files=${f.listed} files_match=${f.match} files_missing=${f.missing} files_mismatch=${f.mismatch}`;
   if (!pass) return { pass, line: `${counts} status=fail` };
-  const { nonce, written } = custodyNonce(seedFile);
-  const commitment = sha256(`${COMMITMENT_PREFIX}|${seedLine}|nonce=${nonce}`), phrasingSha = sha256(readFileSync(phrasingFile));
-  recordCommitment(seedFile, 'bg1c', commitment, phrasingSha);
-  return { pass, line: `${counts} status=pass nonce=${written ? 'written' : 'reused'} commitment_sha256=${commitment} phrasing_sha256=${phrasingSha}` };
+  const bg1c2 = argv.includes('--bg1c2');
+  const set = bg1c2 ? 'bg1c2' as const : 'bg1c' as const;
+  const { nonce, written } = custodyNonce(seedFile, bg1c2);
+  const commitment = sha256(`${COMMITMENT_PREFIXES[set]}|${seedLine}|nonce=${nonce}`), phrasingSha = sha256(readFileSync(phrasingFile));
+  recordCommitment(seedFile, set, commitment, phrasingSha);
+  const outCounts = bg1c2 ? counts.replace(/^bg1c-seed/, 'bg1c2-seed') : counts;
+  return { pass, line: `${outCounts} status=pass nonce=${written ? 'written' : 'reused'} commitment_sha256=${commitment} phrasing_sha256=${phrasingSha}` };
 }
 
 const CONTROL_CHARS = /[^\P{Cc}\t\n]/gu;

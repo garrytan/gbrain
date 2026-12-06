@@ -39,7 +39,7 @@ import { refuse } from '../q1/scoreboard-errors.ts';
 import type { CampaignManifest } from '../shootout-cell.ts';
 
 const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9;
-const SETS = { bg1: { label: 'BG1', file: 'bg1-cells.json' }, bg1c: { label: 'BG1-C', file: 'bg1c-cells.json' }, cs1: { label: 'cost and speed', file: 'cs1-cells.json' }, weekly: { label: 'Set W', file: "the week's cells.json" }, 'weekly-pilot': { label: 'weekly pilot', file: 'the weekly pilot manifest' } } as const;
+const SETS = { bg1: { label: 'BG1', file: 'bg1-cells.json' }, bg1c: { label: 'BG1-C', file: 'bg1c-cells.json' }, bg1c2: { label: 'BG1-C2', file: 'bg1c2.ts' }, cs1: { label: 'cost and speed', file: 'cs1-cells.json' }, weekly: { label: 'Set W', file: "the week's cells.json" }, 'weekly-pilot': { label: 'weekly pilot', file: 'the weekly pilot manifest' } } as const;
 type SetId = keyof typeof SETS;
 /** Each set's unit leases as campaignCells prices them; the weekly line's from the running week's cells.json (cell.ts loadWeeklyCells), so a weekly campaign refuses where that file cannot be read. */
 const priced = (which: SetId, env: Record<string, string | undefined> = process.env) => new Map(campaignCells(loadCellManifest(which, env), { smoke: true, addons: true }).map(c => [c.id, c.lease_usd]));
@@ -57,18 +57,19 @@ function pilotBuildEnv(m: Pick<CampaignManifest, 'cells'>): Record<string, strin
 
 const inPilot = (c: Pick<CampaignManifest['cells'][number], 'block'>) => (WEEKLY_PILOT_BLOCK_IDS as readonly string[]).includes(c.block ?? '');
 /** The set a campaign's units come from: Set W when any unit runs bgw, the weekly pilot when any unit is in its blocks, cost and speed when any unit is one of cs1-cells.json's, BG1-C when any unit is one of bg1c-cells.json's, else BG1. */
-function setOf(m: Pick<CampaignManifest, 'cells'>, prices: Pick<Record<SetId, Map<string, number>>, 'bg1c' | 'cs1'>): SetId {
-  return m.cells.some(c => c.benchmark === 'bgw') ? 'weekly' : m.cells.some(inPilot) ? 'weekly-pilot' : m.cells.some(c => prices.cs1.has(c.id)) ? 'cs1' : m.cells.some(c => prices.bg1c.has(c.id)) ? 'bg1c' : 'bg1';
+function setOf(m: Pick<CampaignManifest, 'cells'>, prices: Pick<Record<SetId, Map<string, number>>, 'bg1c' | 'bg1c2' | 'cs1'>): SetId {
+  return m.cells.some(c => c.benchmark === 'bgw') ? 'weekly' : m.cells.some(inPilot) ? 'weekly-pilot' : m.cells.some(c => prices.cs1.has(c.id)) ? 'cs1' : m.cells.some(c => prices.bg1c2.has(c.id)) ? 'bg1c2' : m.cells.some(c => prices.bg1c.has(c.id)) ? 'bg1c' : 'bg1';
 }
 
-/** Why a BG1 or BG1-C campaign may not boot a unit; empty when it may, or when the campaign has no BG1 unit. */
+/** Why a BG1, BG1-C or BG1-C2 campaign may not boot a unit; empty when it may, or when the campaign has no BG1 unit. */
 export function bg1LaunchProblems(m: Pick<CampaignManifest, 'cap_usd' | 'cells' | 'blocks'>): string[] {
   if (!m.cells.some(c => isWindowedBenchmark(c.benchmark))) return [];
-  const prices = { bg1: priced('bg1'), bg1c: priced('bg1c'), cs1: priced('cs1') };
+  const prices = { bg1: priced('bg1'), bg1c: priced('bg1c'), bg1c2: priced('bg1c2'), cs1: priced('cs1') };
   const which = setOf(m, prices), { file } = SETS[which];
   const own = which === 'weekly' ? priced(which) : which === 'weekly-pilot' ? priced(which, pilotBuildEnv(m)) : prices[which];
-  const others = which === 'bg1c' ? m.cells.filter(c => prices.bg1.has(c.id)) : which === 'cs1' ? m.cells.filter(c => !prices.cs1.has(c.id)) : which === 'weekly' ? m.cells.filter(c => c.benchmark !== 'bgw') : which === 'weekly-pilot' ? m.cells.filter(c => !inPilot(c)) : [];
-  const problems = others.length ? [`the campaign holds ${SETS[which].label} units and ${others.length} ${which === 'bg1c' ? 'BG1 unit(s)' : 'unit(s) of another set'} (${others.map(c => c.id).slice(0, 3).join(', ')}); each set runs in its own campaign`] : [];
+  const others = which === 'bg1c2' ? m.cells.filter(c => !prices.bg1c2.has(c.id)) : which === 'bg1c' ? m.cells.filter(c => prices.bg1.has(c.id) || prices.bg1c2.has(c.id)) : which === 'cs1' ? m.cells.filter(c => !prices.cs1.has(c.id)) : which === 'weekly' ? m.cells.filter(c => c.benchmark !== 'bgw') : which === 'weekly-pilot' ? m.cells.filter(c => !inPilot(c)) : [];
+  const otherLabel = which === 'bg1c' && others.every(c => prices.bg1.has(c.id)) ? 'BG1 unit(s)' : 'unit(s) of another set';
+  const problems = others.length ? [`the campaign holds ${SETS[which].label} units and ${others.length} ${otherLabel} (${others.map(c => c.id).slice(0, 3).join(', ')}); each set runs in its own campaign`] : [];
   problems.push(...m.cells.flatMap(c => {
     const lease = own.get(c.id), cap = /--window-cap-usd (\S+)/.exec(c.command)?.[1];
     return [
@@ -92,7 +93,7 @@ export function bg1LaunchProblems(m: Pick<CampaignManifest, 'cap_usd' | 'cells' 
 export function requireBg1Launch(m: Pick<CampaignManifest, 'campaign_id' | 'cap_usd' | 'cells' | 'blocks'>, manifestPath: string): void {
   const problems = bg1LaunchProblems(m);
   if (!problems.length) return;
-  const which = setOf(m, { bg1c: priced('bg1c'), cs1: priced('cs1') }), { label } = SETS[which];
+  const which = setOf(m, { bg1c: priced('bg1c'), bg1c2: priced('bg1c2'), cs1: priced('cs1') }), { label } = SETS[which];
   throw refuse({ code: 'PREFLIGHT_FAILED', message: `${label} campaign ${m.campaign_id} refused before any VM boots: ${problems.slice(0, 3).join('; ')}${problems.length > 3 ? ` (and ${problems.length - 3} more)` : ''}`,
     why: `every ${label} unit runs inside one granted paid window on the lease pricing.ts gave it, so each lease is the priced one and together they fit that window's cap before the first VM boots`,
     fix: { next: 'ask_user', user_message: `plan the ${label} campaign again (bun eval/runner/q1/cell.ts plan --manifest ${which} --units <selection> --campaign-out ${manifestPath}) with fewer units or the granted window's cap` } });

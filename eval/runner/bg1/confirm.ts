@@ -56,13 +56,14 @@
  */
 import { resolve } from 'node:path';
 import { tCdf, tQuantile } from '../power/risk-ratio.ts';
-import { BG1C_MANIFEST } from '../memory-qa/corpus.ts';
+import { BG1C_MANIFEST, BG1C2_MANIFEST } from '../memory-qa/corpus.ts';
 import { OPUS, PARTICLE } from '../q1/cells/bg1.ts';
-import { BG1C_MANIFEST_PATH, BG1C_RATES, BG1C_READERS, BG1C_SOL } from '../q1/cells/bg1c.ts';
-import { BG1C_SETS, type CellDefinition } from '../q1/cells/definitions.ts';
+import { BG1C_GBRAIN_BUILD, BG1C_MANIFEST_PATH, BG1C_RATES, BG1C_READERS, BG1C_SOL } from '../q1/cells/bg1c.ts';
+import { BG1C2_ALL_READERS, BG1C2_NEON, BG1C2_RATES, BG1C2_READERS, BG1C2_REREAD_READERS } from '../q1/cells/bg1c2.ts';
+import { BG1C_SETS, bg1c2JudgeOf, type CellDefinition } from '../q1/cells/definitions.ts';
 import { normalQuantile } from '../stats/paired.ts';
 import { BG1_ALPHA, type PairedT } from './rule.ts';
-import { BG1_PRIMARY, BG1_SECONDARY, BG1_STRATA, BG1C_CONVERSATIONS, BG1C_FIRST_HALF_UNITS, BG1C_FIRST_SLOT, BG1C_KEPT_UNITS, BG1C_LAST_SLOT, BG1C_N_FINAL, type Bg1Stratum } from './types.ts';
+import { BG1_PRIMARY, BG1_SECONDARY, BG1_STRATA, BG1C_CONVERSATIONS, BG1C_FIRST_HALF_UNITS, BG1C_FIRST_SLOT, BG1C_KEPT_UNITS, BG1C_LAST_SLOT, BG1C_N_FINAL, BG1C2_CONVERSATIONS, BG1C2_FIRST_SLOT, BG1C2_LAST_SLOT, type Bg1Stratum } from './types.ts';
 import type { Bg1Row } from './verdict.ts';
 
 export const CONFIRM_N = BG1C_N_FINAL;
@@ -84,6 +85,27 @@ export const CONFIRM_LIVE_READERS: readonly string[] = BG1C_READERS;
 export const CONFIRM_READERS: readonly string[] = [...CONFIRM_LIVE_READERS, PARTICLE];
 /** The cost table's reader order: the primary models first (AGENTS.md), then gpt-6.2-sol. */
 export const CONFIRM_TABLE_READERS: readonly string[] = [OPUS, PARTICLE, CONFIRM_SOL];
+/** BG1-C2's slot range, manifest, readers and Table 1 order (primary pair Opus + particle-1 first, then gpt-6.2-sol and gemini-4-neon). */
+export const CONFIRM2_FIRST_SLOT = BG1C2_FIRST_SLOT;
+export const CONFIRM2_LAST_SLOT = BG1C2_LAST_SLOT;
+export const CONFIRM2_CONVERSATIONS: readonly string[] = BG1C2_CONVERSATIONS;
+export const CONFIRM2_MANIFEST_REL = BG1C2_MANIFEST;
+export const CONFIRM2_MANIFEST_PATH = resolve(import.meta.dir, '../../..', CONFIRM2_MANIFEST_REL);
+export const CONFIRM2_NEON = BG1C2_NEON;
+export const CONFIRM2_LIVE_READERS: readonly string[] = BG1C2_READERS;
+export const CONFIRM2_REREAD_READERS: readonly string[] = BG1C2_REREAD_READERS;
+export const CONFIRM2_READERS: readonly string[] = BG1C2_ALL_READERS;
+export const CONFIRM2_TABLE_READERS: readonly string[] = [OPUS, PARTICLE, CONFIRM_SOL, CONFIRM2_NEON];
+export const CONFIRM2_PANEL_SCHEMA = 'gbrain-evals/bg1-panel-check/v1';
+export const CONFIRM2_PANEL_MIN_DRAWN = 120;
+export const CONFIRM2_SYSTEM_ARMS: readonly string[] = ['gbrain-defaults', 'ext-memory-bank', 'ext-extract-first'];
+export const CONFIRM2_GATING_JUDGES: readonly string[] = ['openai:gpt-6.2-astra', OPUS];
+/** Preregistered voter-family exclusions beyond the judge's own family for BG1-C2's R138 blind 3-family panels:
+ * Astra excludes Google (zero Google voters on gemini-4-neon); Opus excludes OpenAI (zero OpenAI voters on gpt-6.2-sol). */
+export const CONFIRM2_PANEL_EXCLUDE_FAMILIES: Readonly<Record<string, readonly string[]>> = {
+  'openai:gpt-6.2-astra': ['google'],
+  [OPUS]: ['openai'],
+};
 export const CONFIRM_ROWS: readonly Bg1Row[] = ['gbrain', 'memory-bank', 'extract-first'];
 /** The build BG1's published rows measured, which they stay labelled with (R100). */
 export const BG1_RELEASE = 'v0.60.593.0';
@@ -101,6 +123,8 @@ export const CONFIRM_COMPARISONS: readonly ConfirmComparison[] = (['now', 'past'
 export const CONFIRM_BOUND_ALPHA = BG1_ALPHA / CONFIRM_COMPARISONS.length;
 /** The planned effects futility assumes, in points: the development effects, in the Power table's order. */
 export const CONFIRM_PLANNED_EFFECTS: Readonly<Record<string, number>> = { 'now|memory-bank': 2.6, 'now|extract-first': 1.1, 'past|memory-bank': 1.5, 'past|extract-first': 1.5 };
+/** BG1-C2's planned effects for Half-1 conditional power futility (gbrain v0.60.809.0 dev20 leads, GBEV-197). */
+export const CONFIRM2_PLANNED_EFFECTS: Readonly<Record<string, number>> = { 'now|memory-bank': 4.4, 'now|extract-first': 2.9, 'past|memory-bank': 2.9, 'past|extract-first': 2.9 };
 export const CONFIRM_FUTILITY_CP = 0.1;
 /** The sentence the results end with when the run stopped at its look. */
 export const CONFIRM_STOP_SENTENCE = 'The run stopped at its planned look, after 20 of its 40 worlds, so its estimates may be overstated.';
@@ -108,14 +132,14 @@ export const CONFIRM_STOP_SENTENCE = 'The run stopped at its planned look, after
 export const CONFIRM_WORDS = ['ahead', 'behind', 'level within 3 points', 'not behind by 3 points or more', 'no measurable difference'] as const;
 export type ConfirmWord = typeof CONFIRM_WORDS[number];
 
-/** Why a filled BG1-C manifest's kept list cannot be read: it must hold exactly 40 BG1-C slots in slot order, with n_final 40 when it sets one. */
-export function confirmKeptProblems(m: { kept?: readonly string[]; n_final?: number | null }): string[] {
+/** Why a filled BG1-C (or BG1-C2) manifest's kept list cannot be read: it must hold exactly 40 slots in slot order, with n_final 40 when it sets one. */
+export function confirmKeptProblems(m: { kept?: readonly string[]; n_final?: number | null }, convs: readonly string[] = CONFIRM_CONVERSATIONS, label = 'BG1-C'): string[] {
   const kept = m.kept ?? [];
   const p: string[] = [];
   if (kept.length !== CONFIRM_N) p.push(`the kept list holds ${kept.length} worlds, not ${CONFIRM_N}`);
-  const outside = kept.filter(id => !CONFIRM_CONVERSATIONS.includes(id));
-  if (outside.length) p.push(`the kept list holds ${outside.slice(0, 3).join(', ')}${outside.length > 3 ? ` (and ${outside.length - 3} more)` : ''}, outside BG1-C's slots ${CONFIRM_CONVERSATIONS[0]} to ${CONFIRM_CONVERSATIONS.at(-1)}`);
-  const slots = kept.map(id => CONFIRM_CONVERSATIONS.indexOf(id)).filter(i => i >= 0);
+  const outside = kept.filter(id => !convs.includes(id));
+  if (outside.length) p.push(`the kept list holds ${outside.slice(0, 3).join(', ')}${outside.length > 3 ? ` (and ${outside.length - 3} more)` : ''}, outside ${label}'s slots ${convs[0]} to ${convs.at(-1)}`);
+  const slots = kept.map(id => convs.indexOf(id)).filter(i => i >= 0);
   if (slots.some((s, i) => i > 0 && s <= slots[i - 1])) p.push('the kept list is not in slot order');
   if (m.n_final !== undefined && m.n_final !== null && m.n_final !== CONFIRM_N) p.push(`n_final is ${m.n_final}, not ${CONFIRM_N}`);
   return p;
@@ -224,10 +248,10 @@ function stepDown(tests: readonly ConfirmTest[], stage: 'look' | 'final') {
 }
 
 /** The look over the comparisons that run, on the first 20 worlds: stop is true only when every one has crossed or is futile. */
-export function confirmLook(tests: readonly ConfirmTest[]): { stop: boolean; comparisons: LookReading[] } {
+export function confirmLook(tests: readonly ConfirmTest[], plannedEffects: Readonly<Record<string, number>> = CONFIRM_PLANNED_EFFECTS): { stop: boolean; comparisons: LookReading[] } {
   const { z, ahead, behind } = stepDown(tests, 'look');
   const comparisons = tests.map((t, i): LookReading => {
-    const effect = CONFIRM_PLANNED_EFFECTS[t.key];
+    const effect = plannedEffects[t.key];
     if (effect === undefined) throw new Error(`no planned effect for ${t.key}`);
     const cp = conditionalPower(t.test.mean, t.test.sd, effect), b = confirmBounds(t.test);
     const status: LookStatus = t.descriptive ? 'descriptive' : ahead[i] || behind[i] ? 'crossed' : cp < CONFIRM_FUTILITY_CP ? 'futile' : 'open';
@@ -323,6 +347,8 @@ export const CONFIRM_LESSON_CAVEAT = 'The design compares one gbrain release wit
  * 5); and the tie-or-loss sentence with "did not" when one is behind or none is ahead (rows 2 and 6). An incomplete run
  * (row 1) has no lesson.
  */
+export const CONFIRM2_LESSON_LEAD = "We learned that gbrain's newest release, whose main changes since BG1-C1 add entity-slot time-indexed retrieval and cleaner current-state selection, answers questions about changing facts more accurately than two leading memory servers on fresh worlds nobody had seen.";
+
 export function confirmLesson(row: ConfirmRowNumber): string | null {
   if (row === 1) return null;
   if (row === 3) return `${CONFIRM_LESSON_LEAD} ${CONFIRM_LESSON_ADVICE}`;
@@ -330,8 +356,13 @@ export function confirmLesson(row: ConfirmRowNumber): string | null {
   return `We learned that the lead gbrain showed on development worlds did not carry over to worlds nobody had seen. ${CONFIRM_LESSON_ADVICE}`;
 }
 
+export function confirm2Lesson(row: ConfirmRowNumber): string | null {
+  if (row === 3) return `${CONFIRM2_LESSON_LEAD} ${CONFIRM_LESSON_ADVICE}`;
+  return confirmLesson(row);
+}
+
 /** The outcome table's row for the four readings and the sentences it publishes; worstCase holds the worst case's words, said first when they differ, and stopped says the run stopped at its look. */
-export function confirmOutcome(readings: readonly ConfirmReading[], o: { release: string; worstCase?: readonly Pick<ConfirmReading, 'key' | 'word'>[]; stopped?: boolean }): ConfirmOutcome {
+export function confirmOutcome(readings: readonly ConfirmReading[], o: { release: string; set?: 'BG1-C' | 'BG1-C2'; worstCase?: readonly Pick<ConfirmReading, 'key' | 'word'>[]; stopped?: boolean }): ConfirmOutcome {
   const rs = inOrder(readings);
   const row = confirmRow(rs);
   const worst = o.worstCase ? inOrder(o.worstCase) : null;
@@ -341,8 +372,11 @@ export function confirmOutcome(readings: readonly ConfirmReading[], o: { release
     .map(([server, reason]) => `${CONFIRM_SERVERS[server].replace(/^t/, 'T')} was left out: its pilot failed (${reason}).`);
   const last = [...leftOut, ...(o.stopped ? [CONFIRM_STOP_SENTENCE] : [])];
   const line = (r: ConfirmReading) => `${confirmPhrase(r)}.`;
-  const label = `gbrain ${o.release}, BG1-C`;
-  const below = `BG1's rows stay published below it, labelled "gbrain ${BG1_RELEASE}, BG1"`;
+  const set = o.set ?? 'BG1-C';
+  const label = `gbrain ${o.release}, ${set}`;
+  const below = set === 'BG1-C2'
+    ? `BG1-C's rows (gbrain ${BG1C_GBRAIN_BUILD.release}, BG1-C) and BG1's rows (gbrain ${BG1_RELEASE}, BG1) stay published below it`
+    : `BG1's rows stay published below it, labelled "gbrain ${BG1_RELEASE}, BG1"`;
   const next = (text: string, keys: readonly string[]) => {
     const sent = keys.filter(k => !rs.find(r => r.key === k)!.notRun);
     return { text, comparisons: sent, kinds: BG1_STRATA.filter(s => sent.some(k => (classOf(k).strata as readonly Bg1Stratum[]).includes(s))) };
@@ -350,14 +384,14 @@ export function confirmOutcome(readings: readonly ConfirmReading[], o: { release
   const stop = o.stopped ? [CONFIRM_STOP_SENTENCE] : [];
   const out = (headline: string | null, lines: readonly string[], readme: readonly string[], then: ConfirmOutcome['next'], replaces: string[] = []): ConfirmOutcome => ({
     row, result: CONFIRM_RESULTS[row], headline, publish: [...first, ...lines, ...last], readme: { line: [...readme, ...stop].join(' '), label, bg1_rows: below, replaces }, next: then,
-    lesson: confirmLesson(row), caveat: CONFIRM_LESSON_CAVEAT,
+    lesson: set === 'BG1-C2' ? confirm2Lesson(row) : confirmLesson(row), caveat: CONFIRM_LESSON_CAVEAT,
   });
   const ahead = rs.filter(r => r.word === 'ahead'), notAhead = rs.filter(r => r.word !== 'ahead');
   switch (row) {
     case 1: {
       const reasons = [...new Set(rs.flatMap(r => (r.descriptive ? [r.descriptive] : [])))];
       return { row, result: CONFIRM_RESULTS[row], headline: null, publish: [...first, ...rs.map(line), ...last],
-        readme: { line: `A confirmation on new sealed worlds (gbrain ${o.release}) was incomplete: ${reasons.join('; ')}.`, label: null, bg1_rows: "BG1's rows stay as they are", replaces: [] },
+        readme: { line: `A confirmation on new sealed worlds (gbrain ${o.release}) was incomplete: ${reasons.join('; ')}.`, label: null, bg1_rows: set === 'BG1-C2' ? "Prior BG1-C and BG1 rows stay as they are" : "BG1's rows stay as they are", replaces: [] },
         next: next('The cause is named and repaired by dated amendment. A rerun is never used to change a verdict.', []), lesson: confirmLesson(row), caveat: CONFIRM_LESSON_CAVEAT };
     }
     case 2: {
@@ -404,6 +438,14 @@ export const CONFIRM_SHARED_RATE = (3.34 + 0.46 + 0.73) / 3;
 /** A smoke cell's pilot spend line per world: 1.5 times its row's Budget rate, its own line from the cell set's rates (bg1c.ts BG1C_RATES) plus its third of the three-row lines. */
 export const confirmPilotSpendLine = (cell: Pick<CellDefinition, 'system' | 'configuration'>): number =>
   CONFIRM_PILOT_SPEND_FACTOR * ((BG1C_RATES.row_usd_per_world[`${cell.system}:${cell.configuration}`] ?? NaN) + CONFIRM_SHARED_RATE);
+/** BG1-C2 per-world re-read + gating judge rate across the 3 frozen-context re-read readers (particle-1, gpt-6.2-sol, gemini-4-neon). */
+export const CONFIRM2_REREAD_RATE_PER_WORLD = CONFIRM_PILOT_QUESTIONS * CONFIRM2_REREAD_READERS.reduce(
+  (s, r) => s + BG1C2_RATES.read_usd_per_answer[r] + BG1C2_RATES.judge_usd_per_answer[bg1c2JudgeOf(r)],
+  0,
+);
+/** BG1-C2 smoke cell pilot spend line per world: 1.5x live cell rate plus all 3 frozen-context re-reads + gating judge. */
+export const confirm2PilotSpendLine = (cell: Pick<CellDefinition, 'system' | 'configuration'>): number =>
+  CONFIRM_PILOT_SPEND_FACTOR * ((BG1C2_RATES.row_usd_per_world[`${cell.system}:${cell.configuration}`] ?? NaN) + CONFIRM2_REREAD_RATE_PER_WORLD);
 /** Pilot condition 2's judge checks by report schema: BG1's (gpt-6-astra on Opus's answers, claude-opus-5-5 on particle-1's) and this experiment's new one (claude-opus-5-5 on gpt-6.2-sol's answers). */
 export const CONFIRM_JUDGE_CHECKS: Readonly<Record<string, string>> = { 'gbrain-evals/bg1-judge-check/v1': 'BG1', 'gbrain-evals/bg1c-judge-check/v1': 'BG1-C' };
 /** BG1's published verdict. Its judge_check block is BG1's paid judge check, run in BG1's stage 1 and kept in the repo with no upstream.json beside it; the preregistration says that check stands, so the pilot reads this file's block as BG1's report. */

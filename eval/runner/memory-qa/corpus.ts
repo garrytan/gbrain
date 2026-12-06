@@ -23,6 +23,7 @@ import { appendAccessLog } from '../sealed-confirmation-lib.ts';
 import { beam10mManifestPath, beam10mRoot, loadBeam10mCorpus } from './beam10m-corpus.ts';
 import { loadBeam10mQuestions } from './beam10m-questions.ts';
 import { BG1_CONVERSATIONS, BG1_DEV_CONVERSATIONS, BG1_DEV_EXTRA_CONVERSATIONS, BG1_DEV_LONG_CONVERSATIONS, BG1_DEV_ALIAS_CONVERSATIONS, BG1_N_CAP, BG1_N_FLOOR, BG1_STRATA, BG1C_CAMPAIGN, BG1C_CONVERSATIONS, BG1C_DATASET, BG1C_N_FINAL,
+  BG1C2_CAMPAIGN, BG1C2_CONVERSATIONS, BG1C2_DATASET, BG1C2_N_FINAL,
   BGW_BATCH_KEPT, BGW_CAMPAIGN, BGW_DATASET_PREFIX, BGW_SPLIT, BGW_WEEKS_PER_BATCH, BGW_WORLDS_PER_WEEK, bgwBatchDataset, bgwBatchIds, bgwBatchManifest, bgwBatchName, bgwSlotOf,
   type Bg1QuestionFields } from './bg1-names.ts';
 
@@ -159,7 +160,7 @@ export function filesFor(benchmark: string, only?: ReadonlySet<string>): Dataset
       why: 'every D8 conversation is in the sealed split and lives only in owner custody (GBRAIN_EVALS_D8_SOURCE on the custodian host)', fix: d8Ask });
     case 'beam-rs1': throw decideError({ code: 'CUSTODY_MISSING', message: 'beam-rs1 is sealed: its files are never downloaded',
       why: 'every RS1 conversation is in the sealed split and lives only in owner custody (GBRAIN_EVALS_RS1_SOURCE on the custodian host)', fix: rs1Ask });
-    case 'bg1': case 'bg1c': case 'bgw': {
+    case 'bg1': case 'bg1c': case 'bg1c2': case 'bgw': {
       const set = bg1SealedSet(benchmark);
       throw decideError({ code: 'CUSTODY_MISSING', message: `${set.benchmark} is sealed: its files are never downloaded`,
         why: `every ${set.label} world is in the sealed split and lives only in owner custody (${set.env.source} on the custodian host)`, fix: bg1Ask(set) });
@@ -221,7 +222,7 @@ export async function fetchDataset(benchmark: string, opts: { force?: boolean; v
   if (benchmark === 'beam-10m') return { fetched: 0, verified: verifyBeam10mCustody(log) };
   if (benchmark === 'beam-d8') return { fetched: 0, verified: verifyD8Custody(log) };
   if (benchmark === 'beam-rs1') return { fetched: 0, verified: verifyRs1Custody(log) };
-  if (benchmark === 'bg1' || benchmark === 'bg1c' || benchmark === 'bgw') return { fetched: 0, verified: verifyBg1Custody(log, bg1SealedSet(benchmark)) };
+  if (benchmark === 'bg1' || benchmark === 'bg1c' || benchmark === 'bg1c2' || benchmark === 'bgw') return { fetched: 0, verified: verifyBg1Custody(log, bg1SealedSet(benchmark)) };
   const { mkdirSync, renameSync, rmSync, createWriteStream } = await import('node:fs');
   const { dirname } = await import('node:path');
   for (const f of filesFor(benchmark, opts.only)) {
@@ -942,7 +943,7 @@ export interface Bg1Manifest {
 
 /** One sealed changing-facts set: its world ids, manifest, custody variables, kept-list size and campaign. */
 export interface Bg1SealedSet {
-  benchmark: 'bg1' | 'bg1c' | 'bgw';
+  benchmark: 'bg1' | 'bg1c' | 'bg1c2' | 'bgw';
   label: string;
   /** The corpus source name, and for BG1-C the `dataset` its manifest must carry. */
   dataset: string;
@@ -955,19 +956,25 @@ export interface Bg1SealedSet {
   split: string;
 }
 export const BG1C_MANIFEST = 'eval/decisions/datasets/bg1c-manifest.json';
+export const BG1C2_MANIFEST = 'eval/decisions/datasets/bg1c2-manifest.json';
 export const BG1_SET: Bg1SealedSet = { benchmark: 'bg1', label: 'BG1', dataset: 'BG1 changing-facts set', ids: BG1_CONVERSATIONS, manifest: BG1_MANIFEST,
   env: { source: 'GBRAIN_EVALS_BG1_SOURCE', manifest: 'GBRAIN_EVALS_BG1_MANIFEST', unit: 'GBRAIN_EVALS_BG1_UNIT' }, nFloor: BG1_N_FLOOR, nCap: BG1_N_CAP,
   campaign: 'q1-scoreboard-bg1-changing-facts', split: 'eval/decisions/splits/bg1.json' };
 export const BG1C_SET: Bg1SealedSet = { benchmark: 'bg1c', label: 'BG1-C', dataset: BG1C_DATASET, ids: BG1C_CONVERSATIONS, manifest: BG1C_MANIFEST,
   env: { source: 'GBRAIN_EVALS_BG1C_SOURCE', manifest: 'GBRAIN_EVALS_BG1C_MANIFEST', unit: 'GBRAIN_EVALS_BG1C_UNIT' }, nFloor: BG1C_N_FINAL, nCap: BG1C_N_FINAL,
   campaign: BG1C_CAMPAIGN, split: 'eval/decisions/splits/bg1c.json' };
+export const BG1C2_SET: Bg1SealedSet = { benchmark: 'bg1c2', label: 'BG1-C2', dataset: BG1C2_DATASET, ids: BG1C2_CONVERSATIONS, manifest: BG1C2_MANIFEST,
+  env: { source: 'GBRAIN_EVALS_BG1C2_SOURCE', manifest: 'GBRAIN_EVALS_BG1C2_MANIFEST', unit: 'GBRAIN_EVALS_BG1C2_UNIT' }, nFloor: BG1C2_N_FINAL, nCap: BG1C2_N_FINAL,
+  campaign: BG1C2_CAMPAIGN, split: 'eval/decisions/splits/bg1c2.json' };
 export const bg1SealedSet = (benchmark: string, env: Record<string, string | undefined> = process.env): Bg1SealedSet => {
   if (benchmark === 'bg1') return BG1_SET;
   if (benchmark === 'bg1c') return BG1C_SET;
+  if (benchmark === 'bg1c2') return BG1C2_SET;
   if (benchmark === 'bgw') return bgwSet(bgwBatchOf(env));
   throw new Error(`${benchmark} is not a sealed changing-facts set`);
 };
 export const bg1cManifestPath = () => fromHome(process.env.GBRAIN_EVALS_BG1C_MANIFEST) ?? join(REPO_ROOT, BG1C_MANIFEST);
+export const bg1c2ManifestPath = () => fromHome(process.env.GBRAIN_EVALS_BG1C2_MANIFEST) ?? join(REPO_ROOT, BG1C2_MANIFEST);
 const bg1Fill = (set: Bg1SealedSet = BG1_SET) => ({ next: 'ask_user' as const, user_message: `the custodian fills (or refills) the ${set.label} manifest from the set root on the custody host: every file bg1ManifestFiles lists, with its SHA-256` });
 const bg1Ask = (set: Bg1SealedSet = BG1_SET) => ({ next: 'ask_user' as const, user_message: `run ${set.benchmark} on the custody host with ${set.env.source} set to the ${set.label} set root (mint.sh's <out>/set; it holds worlds/${set.benchmark === 'bgw' ? 'bgw-<NNNN> for the batch\'s' : 'bg1-<NNN> for the'} minted slots)` });
 
@@ -1180,7 +1187,7 @@ export function bg1Conversation(id: string, worldText: string, questionsText: st
 }
 
 /** The files one BG1 world is read from, as paths relative to the root; refuses an id outside the benchmark (or the given sealed set) and a missing file. */
-export function bg1WorldFiles(root: string, id: string, which: 'bg1' | 'bg1c' | 'bg1-dev' | Bg1SealedSet = 'bg1'): { world: string; questions: string } {
+export function bg1WorldFiles(root: string, id: string, which: 'bg1' | 'bg1c' | 'bg1c2' | 'bg1-dev' | Bg1SealedSet = 'bg1'): { world: string; questions: string } {
   const sealed = which === 'bg1-dev' ? null : typeof which === 'string' ? bg1SealedSet(which) : which;
   const benchmark = sealed?.benchmark ?? 'bg1-dev';
   const known = sealed ? sealed.ids : BG1_DEV_ALL;
@@ -1271,6 +1278,10 @@ export function loadBg1(custody: Bg1Custody, opts: Bg1LoadOpts = {}): Corpus {
  */
 export function loadBg1c(custody: Bg1Custody, opts: Bg1LoadOpts = {}): Corpus {
   return loadBg1Set(BG1C_SET, custody, opts);
+}
+
+export function loadBg1c2(custody: Bg1Custody, opts: Bg1LoadOpts = {}): Corpus {
+  return loadBg1Set(BG1C2_SET, custody, opts);
 }
 
 /**
@@ -1459,7 +1470,7 @@ export function loadCorpus(benchmark: string, corpusFile?: string, only?: Readon
       return loadRs1({ log, decisionId: process.env.GBRAIN_EVALS_DECISION_ID ?? 'q1-scoreboard', purpose: 'memory-qa loadCorpus beam-rs1' }, { only });
     }
     case 'bg1-dev': return loadBg1Dev({ only, keyless: opts.keyless });
-    case 'bg1': case 'bg1c': case 'bgw': {
+    case 'bg1': case 'bg1c': case 'bg1c2': case 'bgw': {
       const set = bg1SealedSet(benchmark);
       bg1Source(process.env, set);
       const log = process.env.GBRAIN_EVALS_CUSTODY_LOG;

@@ -55,6 +55,7 @@ export const DATASET_PINS: Readonly<Record<string, readonly string[]>> = {
   'eval/decisions/datasets/rs1-manifest.json': ['beam-rs1'],
   'eval/decisions/datasets/bg1-manifest.json': ['bg1'],
   'eval/decisions/datasets/bg1c-manifest.json': ['bg1c'],
+  'eval/decisions/datasets/bg1c2-manifest.json': ['bg1c2'],
 };
 
 /** The benchmarks that read a dataset pin: a DATASET_PINS entry, ['bgw'] for any Set W batch's manifest, else undefined (every system reads it). */

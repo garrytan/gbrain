@@ -19,13 +19,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ownerOnly, readPhrasing, readSeedLine, RenderRefusal, type SealedKind } from './render.ts';
 
-export type CommittedSet = 'bg1c' | 'bgw';
+export type CommittedSet = 'bg1c' | 'bg1c2' | 'bgw';
 const SPEC: Record<CommittedSet, { prefix: string; kind: SealedKind; seed: string; nonce: string; file: string; prereg: string }> = {
   bg1c: { prefix: 'gbrain-evals bg1-c seed commitment v1', kind: 'bg1', seed: '.bg1-seed', nonce: '.bg1c-nonce', file: '.bg1c-commitment.json', prereg: 'docs/benchmarks/2026-11-19-changing-facts-confirmation-preregistration.md' },
+  bg1c2: { prefix: 'gbrain-evals bg1-c2 seed commitment v1', kind: 'bg1', seed: '.bg1-seed', nonce: '.bg1c2-nonce', file: '.bg1c2-commitment.json', prereg: 'docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md' },
   bgw: { prefix: 'gbrain-evals weekly-line seed commitment v1', kind: 'bgw', seed: '.bgw-seed', nonce: '.bgw-nonce', file: '.bgw-commitment.json', prereg: 'docs/benchmarks/2026-11-23-weekly-outcome-line-preregistration.md' },
 };
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
-export const COMMITMENT_PREFIXES = { bg1c: SPEC.bg1c.prefix, bgw: SPEC.bgw.prefix } as const;
+export const COMMITMENT_PREFIXES = { bg1c: SPEC.bg1c.prefix, bg1c2: SPEC.bg1c2.prefix, bgw: SPEC.bgw.prefix } as const;
 export const COMMITMENT_SCHEMA = 'gbrain-evals/seed-commitment/v1';
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
 const sibling = (seedFile: string, set: CommittedSet, ext: string) => seedFile.slice(0, -SPEC[set].seed.length) + ext;
@@ -72,9 +73,9 @@ if (import.meta.main) {
   try {
     const argv = process.argv.slice(2);
     const flag = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
-    const sets = (['bg1c', 'bgw'] as const).filter(s => argv.includes(`--${s}`));
+    const sets = (['bg1c', 'bg1c2', 'bgw'] as const).filter(s => argv.includes(`--${s}`));
     const seedFile = flag('--seed-file'), phrasingFile = flag('--phrasing');
-    if (sets.length !== 1 || !seedFile || !phrasingFile) throw new RenderRefusal('usage: (--bg1c | --bgw) --seed-file <path> --phrasing <path>');
+    if (sets.length !== 1 || !seedFile || !phrasingFile) throw new RenderRefusal('usage: (--bg1c | --bg1c2 | --bgw) --seed-file <path> --phrasing <path>');
     console.log(checkCommitment(sets[0], seedFile, phrasingFile));
     process.exit(0);
   } catch (error) {

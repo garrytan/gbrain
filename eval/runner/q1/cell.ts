@@ -84,7 +84,7 @@ import { ndcgAtK, percentile, recallAllAtK, recallAnyAtK } from '../metrics.ts';
 import { HostingSampler, type HostingSample } from '../memory-qa/hosting-samples.ts';
 import { awaitIdle, finishDrained, probePassage, probeRecord, unlabelledMeterRoutes, type Poll, type ProbeRecord as WriteProbeRecord } from '../memory-qa/cost-speed-probes.ts';
 import { DEFAULT_ROUTE_CAPS, ProxyControl, upstreamTrouble, type Meter, type Phase } from '../metering-proxy.ts';
-import { BG1_SET, BG1C_SET, bg1RunClock, fromHome, bg1SealedSet, bg1UnitConversations, bg1WorldEnd, loadCorpus, readBg1Manifest, readRs1Manifest, rs1UnitConversations, type Bg1Manifest, type Corpus, type MemoryQuestion, type Rs1Manifest, type Session } from '../memory-qa/corpus.ts';
+import { BG1_SET, BG1C_SET, BG1C2_SET, bg1RunClock, fromHome, bg1SealedSet, bg1UnitConversations, bg1WorldEnd, loadCorpus, readBg1Manifest, readRs1Manifest, rs1UnitConversations, type Bg1Manifest, type Corpus, type MemoryQuestion, type Rs1Manifest, type Session } from '../memory-qa/corpus.ts';
 import { ContextStore } from '../memory-qa/arms.ts';
 import { instrumentFor, type Instrument } from '../memory-qa/instruments.ts';
 import { DEFAULT_MAX_ATTEMPTS, OUTCOMES, type Outcome } from '../memory-qa/outcomes.ts';
@@ -113,8 +113,9 @@ import { loadRS1Manifest, stage1OverCap, type RS1Manifest } from './cells/rs1.ts
 import { loadBN10Manifest } from './cells/bn10.ts';
 import { bg1Stage1OverCap, listPrice, loadBG1Manifest, type BG1Manifest } from './cells/bg1.ts';
 import { BG1C_MANIFEST_PATH, type BG1CManifest } from './cells/bg1c.ts';
+import { buildBG1C2Manifest, type BG1C2Manifest } from './cells/bg1c2.ts';
 import { CS1_CAMPAIGN, loadCS1Manifest } from './cells/cs1.ts';
-import { BG1C_BLOCK_IDS, CS1_BLOCK_IDS, isWindowedBenchmark, OWN_BUNDLE_CONFIGS, WEEKLY_PILOT_BLOCK_IDS } from './cells/definitions.ts';
+import { BG1C_BLOCK_IDS, BG1C2_BLOCK_IDS, CS1_BLOCK_IDS, isWindowedBenchmark, OWN_BUNDLE_CONFIGS, WEEKLY_PILOT_BLOCK_IDS } from './cells/definitions.ts';
 import { buildWeeklyPilotManifest, WEEKLY_PILOT_COUNTED, WEEKLY_PILOT_GBRAIN_ENV, WEEKLY_PILOT_LENGTH_ENV, weeklyPilotBuild, weeklyPilotLength, type WeeklyLineRereadPlan, type WeeklyPilotManifest } from './cells/weekly-line.ts';
 import { BG1_DEV_ALIAS_CONVERSATIONS, BG1_DEV_CONVERSATIONS, BG1_DEV_LONG_CONVERSATIONS, BGW_CAMPAIGN } from '../memory-qa/bg1-names.ts';
 import { ledgerCaps as bg1LedgerCaps, requireRs1Window as requireBg1Window, WindowRefusal as Bg1WindowRefusal } from '../paid-arm.ts';
@@ -964,7 +965,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
       fix: { next: 'run', argv: [...FRONT, 'run', '--cell', def.id, '--out', '<a fresh directory>'] } });
   }
   if (priorMode === null) writeFileSync(modePath, mode, { flag: 'wx' });
-  const unitConvs = week ? weeklyShardWorlds(def, shard) : !def.kept_units ? null : def.benchmark === 'bg1' || def.benchmark === 'bg1c' ? bg1KeptUnit(def, shard, deps.bg1Manifest) : keptUnit(def, shard, deps.rs1Manifest);
+  const unitConvs = week ? weeklyShardWorlds(def, shard) : !def.kept_units ? null : def.benchmark === 'bg1' || def.benchmark === 'bg1c' || def.benchmark === 'bg1c2' ? bg1KeptUnit(def, shard, deps.bg1Manifest) : keptUnit(def, shard, deps.rs1Manifest);
   const corpus = deps.corpus ?? loadCorpus(def.benchmark, undefined, unitConvs ? new Set(unitConvs) : devOnly(def) ?? undefined, { keyless: opts.keyless });
   const offWeek = weekCorpusProblems(def, corpus, week ? unitConvs! : undefined);
   if (offWeek) throw refuse({ code: 'PREFLIGHT_FAILED', message: offWeek, why: "a weekly cell answers only its own week's worlds", fix: { next: 'report' } });
@@ -2193,14 +2194,14 @@ const VM_VCPU = 4;
 /** The provider keys a cell's VM receives (ubi-runner --pass): only its metering proxy reads them; the cell sees dummy keys. */
 const PROVIDER_KEYS = { openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', voyage: 'VOYAGE_API_KEY', particle: COMPAT_PROVIDERS.particle.key_env, gemini: COMPAT_PROVIDERS.gemini.key_env } as const;
 /** Waves: T1 first (S1 shim shards packed under the overnight cap), then each T2 set after T1 settles, in the preregistered scope-reduction order reversed. */
-const T2_WAVES: Record<string, number> = { 'T2-S2b': 1, 'T2-S3': 2, 'T2-S2a': 3, 'T2-S4-S5': 4, 'F6-T2': 1, 'F6-D8': 2, 'F6-S4': 3, 'F6-dry': 1, 'F6-P1': 1, 'RS1-S1': 1, RS1: 1, 'BG1-S1': 1, BG1: 1, 'BG1C-smoke': 1, BG1C: 1, 'BN10-agent': 1, 'BN10-agent-dry': 1, 'BN10-agent-particle': 1, 'BN10-agent-particle-dry': 1, BGW: 1, 'BGW-pilot': 1, 'BGW-judge': 1, CS1: 1, 'CS1-pilot': 1, 'CS1-capacity': 1 };
+const T2_WAVES: Record<string, number> = { 'T2-S2b': 1, 'T2-S3': 2, 'T2-S2a': 3, 'T2-S4-S5': 4, 'F6-T2': 1, 'F6-D8': 2, 'F6-S4': 3, 'F6-dry': 1, 'F6-P1': 1, 'RS1-S1': 1, RS1: 1, 'BG1-S1': 1, BG1: 1, 'BG1C-smoke': 1, BG1C: 1, 'BG1C2-smoke': 1, BG1C2: 1, 'BN10-agent': 1, 'BN10-agent-dry': 1, 'BN10-agent-particle': 1, 'BN10-agent-particle-dry': 1, BGW: 1, 'BGW-pilot': 1, 'BGW-judge': 1, CS1: 1, 'CS1-pilot': 1, 'CS1-capacity': 1 };
 
 /** In-process systems whose adapter drives the bundle's own container: the unit builds it at setup and brings it up around the run like a shim stack (A19). */
 const IN_PROCESS_STACKS = new Set(['ext-agent-runtime']);
 
 /** One launch unit per cell, or per conversation shard for an S1 shim cell, in the shootout campaign's cell format; `addons` adds the manifest's addon_cells (a unit selection's campaign). */
-export type CellManifestId = 'q1' | 'f6' | 'rs1' | 'bg1' | 'bg1c' | 'bn10' | 'weekly' | 'weekly-pilot' | 'cs1';
-const CELL_MANIFESTS: readonly CellManifestId[] = ['q1', 'f6', 'rs1', 'bg1', 'bg1c', 'bn10', 'weekly', 'weekly-pilot', 'cs1'];
+export type CellManifestId = 'q1' | 'f6' | 'rs1' | 'bg1' | 'bg1c' | 'bg1c2' | 'bn10' | 'weekly' | 'weekly-pilot' | 'cs1';
+const CELL_MANIFESTS: readonly CellManifestId[] = ['q1', 'f6', 'rs1', 'bg1', 'bg1c', 'bg1c2', 'bn10', 'weekly', 'weekly-pilot', 'cs1'];
 
 const SAFE_SNAPSHOT_FLAG_PATH = /^[A-Za-z0-9._/@:+-]+$/;
 
@@ -2348,9 +2349,9 @@ export const BG1_DATA_PATHS = ['eval/data/changing-facts-v1'];
  */
 export function bg1CampaignManifest(m: Manifest, opts: { smoke?: boolean; sealed?: { cap_usd: number }; smokeOnly?: boolean; units?: Partial<Bg1UnitSelection>; worldEnd?: string; bg1Manifest?: string } = {}): Q1Campaign {
   const campaignId = (m as { campaign_id?: string }).campaign_id;
-  const bg1c = campaignId === BG1C_SET.campaign, cs1 = campaignId === CS1_CAMPAIGN;
-  const set = bg1c ? BG1C_SET : BG1_SET;
-  const which: CellManifestId = bg1c ? 'bg1c' : cs1 ? 'cs1' : 'bg1';
+  const bg1c = campaignId === BG1C_SET.campaign, bg1c2 = campaignId === BG1C2_SET.campaign, cs1 = campaignId === CS1_CAMPAIGN;
+  const set = bg1c2 ? BG1C2_SET : bg1c ? BG1C_SET : BG1_SET;
+  const which: CellManifestId = bg1c2 ? 'bg1c2' : bg1c ? 'bg1c' : cs1 ? 'cs1' : 'bg1';
   const label = cs1 ? 'cost-and-speed' : set.label;
   const u = opts.units;
   if (!u?.paid_window || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(u.paid_window) || !(Number(u.cap_usd) > 0)) throw refuse({ code: 'PAID_FLAGS_MISSING', message: `a ${label} campaign needs a unit selection (--units) naming its granted paid window as paid_window, with the window cap as cap_usd`,
@@ -2367,7 +2368,7 @@ export function bg1CampaignManifest(m: Manifest, opts: { smoke?: boolean; sealed
   };
   const filled = opts.bg1Manifest ?? process.env[set.env.manifest];
   const held = campaign.cells.some(c => c.sealed) && filled && existsSync(filled) ? sha256File(filled) : null;
-  const recorded = !held ? {} : bg1c ? { bg1c_manifest_sha256: held } : { bg1_manifest_sha256: held };
+  const recorded = !held ? {} : bg1c2 ? { bg1c2_manifest_sha256: held } : bg1c ? { bg1c_manifest_sha256: held } : { bg1_manifest_sha256: held };
   return { ...campaign, executes: [...(campaign.executes ?? []), ...BG1_DATA_PATHS], ...recorded, cells: campaign.cells.map(cell => {
     if (cell.command.split(out).length !== 2) throw new Error(`${label} unit ${cell.id} has no single${out} in its command to put the paid window before`);
     const { def, index } = defOf(cell.id);
@@ -2461,15 +2462,17 @@ export function renderPlan(m: Manifest): string {
 
 /** BG1-C's cell manifest (eval/runner/q1/cells/bg1c-cells.json, written by bg1c.ts). */
 export const loadBG1CManifest = (path = BG1C_MANIFEST_PATH) => JSON.parse(readFileSync(path, 'utf8')) as BG1CManifest;
+/** BG1-C2's cell manifest: built dynamically by bg1c2.ts unless an explicit JSON path is given. */
+export const loadBG1C2Manifest = (path?: string): BG1C2Manifest => (path ? JSON.parse(readFileSync(path, 'utf8')) as BG1C2Manifest : buildBG1C2Manifest());
 
 /**
- * The cell manifest `--manifest` names: q1 (default), f6, rs1, bg1, bg1c, bn10, weekly (the running week's cells.json,
+ * The cell manifest `--manifest` names: q1 (default), f6, rs1, bg1, bg1c, bg1c2, bn10, weekly (the running week's cells.json,
  * loadWeeklyCells), weekly-pilot (the weekly line's pilot and judge check, loadWeeklyPilotManifest) or cs1 (cost and
  * speed's, cs1-cells.json).
  */
 export function loadCellManifest(which?: string, env: Record<string, string | undefined> = process.env): Manifest {
-  if (which !== undefined && !(CELL_MANIFESTS as readonly string[]).includes(which)) throw refuse(usage(`--manifest takes q1 or f6 (or rs1 for RS1's cells, bg1 for BG1's, bg1c for BG1-C's, bn10 for the BEAM-10M re-measure's, weekly for the running week of the weekly line, weekly-pilot for its pilot and judge check, cs1 for cost and speed's), not ${which}`));
-  return which === 'cs1' ? loadCS1Manifest() : which === 'f6' ? loadF6Manifest() : which === 'rs1' ? loadRS1Manifest() : which === 'bg1' ? loadBG1Manifest() : which === 'bg1c' ? loadBG1CManifest() : which === 'bn10' ? loadBN10Manifest() : which === 'weekly' ? weeklyManifest(loadWeeklyCells(env)) : which === 'weekly-pilot' ? loadWeeklyPilotManifest(env) : loadManifest();
+  if (which !== undefined && !(CELL_MANIFESTS as readonly string[]).includes(which)) throw refuse(usage(`--manifest takes q1 or f6 (or rs1 for RS1's cells, bg1 for BG1's, bg1c for BG1-C's, bg1c2 for BG1-C2's, bn10 for the BEAM-10M re-measure's, weekly for the running week of the weekly line, weekly-pilot for its pilot and judge check, cs1 for cost and speed's), not ${which}`));
+  return which === 'cs1' ? loadCS1Manifest() : which === 'f6' ? loadF6Manifest() : which === 'rs1' ? loadRS1Manifest() : which === 'bg1' ? loadBG1Manifest() : which === 'bg1c' ? loadBG1CManifest() : which === 'bg1c2' ? loadBG1C2Manifest() : which === 'bn10' ? loadBN10Manifest() : which === 'weekly' ? weeklyManifest(loadWeeklyCells(env)) : which === 'weekly-pilot' ? loadWeeklyPilotManifest(env) : loadManifest();
 }
 
 /**
@@ -2522,8 +2525,8 @@ function weeklyManifest(w: WeeklyCellsFile, capUsd = 0): Manifest {
 }
 
 /** The cell manifest a BG1, BG1-C, weekly-line or cost-and-speed cell is defined in: weekly for the weekly line's block, weekly-pilot for its pilot and judge check, bg1c for BG1-C's blocks, cs1 for cost and speed's, else bg1. */
-export const bg1CellManifest = (def: Pick<CellDefinition, 'block'>): CellManifestId => ((CS1_BLOCK_IDS as readonly string[]).includes(def.block) ? 'cs1' : def.block === 'BGW' ? 'weekly' : (WEEKLY_PILOT_BLOCK_IDS as readonly string[]).includes(def.block) ? 'weekly-pilot' : (BG1C_BLOCK_IDS as readonly string[]).includes(def.block) ? 'bg1c' : 'bg1');
-const windowedLabel = (def: Pick<CellDefinition, 'block'>) => ({ weekly: 'Set W', 'weekly-pilot': 'weekly pilot', bg1c: 'BG1-C', bg1: 'BG1', cs1: 'cost-and-speed' } as Record<string, string>)[bg1CellManifest(def)];
+export const bg1CellManifest = (def: Pick<CellDefinition, 'block'>): CellManifestId => ((CS1_BLOCK_IDS as readonly string[]).includes(def.block) ? 'cs1' : def.block === 'BGW' ? 'weekly' : (WEEKLY_PILOT_BLOCK_IDS as readonly string[]).includes(def.block) ? 'weekly-pilot' : (BG1C2_BLOCK_IDS as readonly string[]).includes(def.block) ? 'bg1c2' : (BG1C_BLOCK_IDS as readonly string[]).includes(def.block) ? 'bg1c' : 'bg1');
+const windowedLabel = (def: Pick<CellDefinition, 'block'>) => ({ weekly: 'Set W', 'weekly-pilot': 'weekly pilot', bg1c: 'BG1-C', bg1c2: 'BG1-C2', bg1: 'BG1', cs1: 'cost-and-speed' } as Record<string, string>)[bg1CellManifest(def)];
 
 export function findCell(id: string, given?: Manifest, manifest?: string, env: Record<string, string | undefined> = process.env): CellDefinition {
   const m = given ?? loadCellManifest(manifest, env);
@@ -2686,7 +2689,7 @@ export async function main(argv: string[]): Promise<number> {
     const unitsFile = one('--units');
     if (unitsFile && !campaignOut) throw refuse(usage('--units needs --campaign-out <file>'));
     const units = unitsFile ? JSON.parse(readFileSync(resolve(unitsFile), 'utf8')) as UnitSelection : undefined;
-    if (campaignOut) { writeAtomic(resolve(campaignOut), JSON.stringify((['bg1', 'bg1c', 'cs1'].includes(one('--manifest') ?? '') ? bg1CampaignManifest : campaignManifest)(m, { smoke: smokeOnly || argv.includes('--with-smoke'), smokeOnly, sealed: sealedCap ? { cap_usd: Number(sealedCap) } : undefined, units }), null, 2) + '\n'); console.error(`campaign manifest written to ${campaignOut}; next: bun run eval:scoreboard plan --campaign ${campaignOut}`); }
+    if (campaignOut) { writeAtomic(resolve(campaignOut), JSON.stringify((['bg1', 'bg1c', 'bg1c2', 'cs1'].includes(one('--manifest') ?? '') ? bg1CampaignManifest : campaignManifest)(m, { smoke: smokeOnly || argv.includes('--with-smoke'), smokeOnly, sealed: sealedCap ? { cap_usd: Number(sealedCap) } : undefined, units }), null, 2) + '\n'); console.error(`campaign manifest written to ${campaignOut}; next: bun run eval:scoreboard plan --campaign ${campaignOut}`); }
     console.log(json ? JSON.stringify({ ...m, waves: campaignCells(m).map(c => ({ id: c.id, wave: c.wave, lease_usd: c.lease_usd })) }, null, 2) : renderPlan(m));
     return 0;
   }

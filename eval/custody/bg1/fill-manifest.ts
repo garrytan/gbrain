@@ -47,9 +47,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { BG1_TARGET_TOKENS } from '../../generators/changing-facts-gen.ts';
-import { BG1_WAVE_A, BG1C_N_FINAL, BGW_BATCH_KEPT, BGW_WORLDS_PER_WEEK, bgwFilledManifest } from '../../runner/bg1/types.ts';
+import { BG1_WAVE_A, BG1C_N_FINAL, BG1C2_N_FINAL, BGW_BATCH_KEPT, BGW_WORLDS_PER_WEEK, bgwFilledManifest } from '../../runner/bg1/types.ts';
 import { DecideError } from '../../runner/decisions/errors.ts';
-import { BG1_SET, BG1_TEMPLATE_RENDERERS, BG1C_SET, bg1Kept, bg1ManifestFiles, bg1Source, bgwCommittedProblems, bgwSet, readBg1Manifest, type Bg1Manifest } from '../../runner/memory-qa/corpus.ts';
+import { BG1_SET, BG1_TEMPLATE_RENDERERS, BG1C_SET, BG1C2_SET, bg1Kept, bg1ManifestFiles, bg1Source, bgwCommittedProblems, bgwSet, readBg1Manifest, type Bg1Manifest } from '../../runner/memory-qa/corpus.ts';
 import { sealedTargetTokens } from './render.ts';
 import { VALIDATION_SCHEMA, WORLD_FILES, type ValidationReport } from './validate.ts';
 
@@ -57,19 +57,21 @@ export class FillError extends Error {}
 
 export const FILLED_MANIFEST = 'bg1-manifest.json';
 export const FILLED_MANIFEST_BG1C = 'bg1c-manifest.json';
+export const FILLED_MANIFEST_BG1C2 = 'bg1c2-manifest.json';
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
 const inside = (child: string, parent: string) => { const rel = relative(parent, child); return rel !== '' && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel); };
 
 export interface FillResult { manifest_sha256: string; files: number; kept: number; first: string; last: string; n_final: number | null; earlier_fills: number }
 
-export function fillManifest(opts: { root: string; report: string; targetTokens?: number; tolerance?: number; now?: Date; bg1c?: boolean; bgwBatch?: number; drill?: boolean; repo?: string }): FillResult {
+export function fillManifest(opts: { root: string; report: string; targetTokens?: number; tolerance?: number; now?: Date; bg1c?: boolean; bg1c2?: boolean; bgwBatch?: number; drill?: boolean; repo?: string }): FillResult {
   const bgw = opts.bgwBatch !== undefined, repo = opts.repo ?? REPO_ROOT;
-  if (bgw && opts.bg1c) throw new FillError('--bgw and --bg1c name two different sealed sets; give one');
+  if ([bgw, !!opts.bg1c, !!opts.bg1c2].filter(Boolean).length > 1) throw new FillError('--bgw, --bg1c and --bg1c2 name different sealed sets; give one');
   const checked = new Map<string, string>();
   const uncommitted = bgw ? bgwCommittedProblems(opts.bgwBatch!, repo, { head: true, checked }) : [];
   if (uncommitted.length) throw new FillError(`batch bgw-${opts.bgwBatch} is not committed: ${uncommitted.join('; ')}; a fill pins only the batch's committed template`);
-  const set = bgw ? bgwSet(opts.bgwBatch!) : opts.bg1c ? BG1C_SET : BG1_SET, name = bgw ? bgwFilledManifest(opts.bgwBatch!) : opts.bg1c ? FILLED_MANIFEST_BG1C : FILLED_MANIFEST;
+  const set = bgw ? bgwSet(opts.bgwBatch!) : opts.bg1c2 ? BG1C2_SET : opts.bg1c ? BG1C_SET : BG1_SET;
+  const name = bgw ? bgwFilledManifest(opts.bgwBatch!) : opts.bg1c2 ? FILLED_MANIFEST_BG1C2 : opts.bg1c ? FILLED_MANIFEST_BG1C : FILLED_MANIFEST;
   const root = bg1Source({ [set.env.source]: opts.root }, set);
   const realRoot = realpathSync(root);
   const out = join(root, name);
@@ -85,6 +87,7 @@ export function fillManifest(opts: { root: string; report: string; targetTokens?
   if (JSON.stringify(kept) !== JSON.stringify(nFinal === null ? passing : passing.slice(0, nFinal))) throw new FillError('the kept list is not the report\'s first passing worlds in slot order');
   const listed = new Set(report.worlds.map(w => w.id));
   if (opts.bg1c && nFinal !== BG1C_N_FINAL) throw new FillError(`a BG1-C fill needs the report's n_final to be ${BG1C_N_FINAL}, the preregistered N, and it is ${nFinal ?? 'absent'}`);
+  if (opts.bg1c2 && nFinal !== BG1C2_N_FINAL) throw new FillError(`a BG1-C2 fill needs the report's n_final to be ${BG1C2_N_FINAL}, the preregistered N, and it is ${nFinal ?? 'absent'}`);
   if (bgw && nFinal !== null && nFinal !== BGW_BATCH_KEPT && !set.ids.every(id => listed.has(id))) throw new FillError(`a Set W fill with n_final ${nFinal}, under ${BGW_BATCH_KEPT}, is a short batch, and the report does not account for every one of the batch's ${set.ids.length} slots`);
   if (nFinal !== null && !(Number.isInteger(nFinal) && nFinal >= set.nFloor && nFinal <= set.nCap)) throw new FillError(`the report's n_final ${nFinal} is not a whole number from ${set.nFloor} to ${set.nCap}`);
   const floor = nFinal ?? (bgw ? BGW_WORLDS_PER_WEEK : BG1_WAVE_A);
@@ -140,10 +143,10 @@ export function fillManifest(opts: { root: string; report: string; targetTokens?
 export function main(argv: string[]): string {
   const flag = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
   const root = flag('--root'), report = flag('--report'), target = flag('--target-tokens'), tolerance = flag('--tolerance');
-  if (!root || !report) throw new FillError('usage: [--bg1c | --bgw --batch <first slot>] --root <out>/set --report <validation report> [--target-tokens <n>] [--tolerance <x>] [--fake]');
+  if (!root || !report) throw new FillError('usage: [--bg1c | --bg1c2 | --bgw --batch <first slot>] --root <out>/set --report <validation report> [--target-tokens <n>] [--tolerance <x>] [--fake]');
   const batch = flag('--batch');
   if (argv.includes('--bgw') !== (batch !== undefined) || (batch !== undefined && !/^\d{4}$/.test(batch))) throw new FillError('--bgw needs --batch <first slot>, the four-digit first slot of the batch, and --batch needs --bgw');
-  const r = fillManifest({ root, report, targetTokens: target === undefined ? undefined : Number(target), tolerance: tolerance === undefined ? undefined : Number(tolerance), bg1c: argv.includes('--bg1c'), drill: argv.includes('--fake'),
+  const r = fillManifest({ root, report, targetTokens: target === undefined ? undefined : Number(target), tolerance: tolerance === undefined ? undefined : Number(tolerance), bg1c: argv.includes('--bg1c'), bg1c2: argv.includes('--bg1c2'), drill: argv.includes('--fake'),
     ...(batch === undefined ? {} : { bgwBatch: Number(batch) }) });
   return `bg1-fill status=filled files=${r.files} kept=${r.kept} first=${r.first} last=${r.last} n_final=${r.n_final ?? 'absent'} earlier_fills=${r.earlier_fills} manifest_sha256=${r.manifest_sha256}`;
 }

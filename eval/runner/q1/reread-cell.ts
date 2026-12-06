@@ -5,7 +5,7 @@
  * arm with a per-reader frontier plan (RS1), the new reader's frontier judge. Nothing is retrieved or packed again.
  *
  *   bun eval/runner/q1/reread-cell.ts --cell <source cell id> --arm <arm id> --source <out>/runs/<cell id>... --reader particle:particle-1
- *     --out <dir> --budget-ledger <file> --run-id <id> --lease-usd <n> --ledger-cap-usd <n> [--manifest q1|f6|rs1|bg1|bg1c] [--half 1|2]
+ *     --out <dir> --budget-ledger <file> --run-id <id> --lease-usd <n> --ledger-cap-usd <n> [--manifest q1|f6|rs1|bg1|bg1c|bg1c2] [--half 1|2]
  *     (--keyless-upstream <url> | --paid-window <unit> --window-cap-usd <n>)
  *
  * A re-read that would spend real keys needs the granted paid window's unit and cap, and its --ledger-cap-usd never
@@ -76,12 +76,12 @@ import { DEFAULT_ROUTE_CAPS, keylessKeys, keylessUpstream, MeteringProxy, usageS
 import { DEFAULT_ROUTE_CLASSES } from '../shootout-cell.ts';
 import type { PackedContext } from '../systems/render-v2.ts';
 import { claimOut, keylessUpstreamArg } from './calibration-cell.ts';
-import { answerAppender, bg1CellManifest, bg1GeminiKey, custodyGate, devOnly, findCell, frontierInstrumentId, gatherStaging, JUDGED, latestBy, loadBG1CManifest, metering, needsCustody, onSlot, readerMaxTokens, readPrompt, refuseCompatJudges, requiredJudges, scheduledQuestions,
+import { answerAppender, bg1CellManifest, bg1GeminiKey, custodyGate, devOnly, findCell, frontierInstrumentId, gatherStaging, JUDGED, latestBy, loadBG1CManifest, loadBG1C2Manifest, metering, needsCustody, onSlot, readerMaxTokens, readPrompt, refuseCompatJudges, requiredJudges, scheduledQuestions,
   readingConfig, REREAD_LAUNCH_FIELDS, selectCellQuestions, splitScheduleProblems, weekCorpusProblems, weeklyRunStamp, weekScope, type CellManifestId, type MeterLine, type RequiredJudge, type StagedRetrieval } from './cell.ts';
 import { bg1JudgeOf, frontierJudgesFor, isWeeklyLineCell, isWindowedBenchmark, PER_READER_JUDGE_SETTINGS, pinnedJudgeRouteCaps, policyKey, type ArmDefinition, type CellDefinition } from './cells/definitions.ts';
 import { loadRS1Manifest } from './cells/rs1.ts';
 import { exitCodeOf, refuse, renderMessage, ScoreboardError } from './scoreboard-errors.ts';
-import { BG1C_SET, bg1SealedSet, bg1UnitConversations, readBg1Manifest, type Bg1Manifest } from '../memory-qa/corpus.ts';
+import { BG1C_SET, BG1C2_SET, bg1SealedSet, bg1UnitConversations, readBg1Manifest, type Bg1Manifest } from '../memory-qa/corpus.ts';
 
 export const REREAD_VERIFY_SCHEMA = 'gbrain-evals/q1-reread-verify/v1';
 export const REREAD_RECEIPT_SCHEMA = 'gbrain-evals/q1-reread-receipt/v1';
@@ -92,12 +92,14 @@ export const rereadCellId = (armCellId: string, reader: string) => `${armCellId}
 
 /**
  * The provider keys a re-read's lease proxy holds: placeholders when keyless; otherwise the shell's keys, and for a
- * windowed cell (BG1, BG1-C, Set W) Gemini's only from BG1_GEMINI_API_KEY and only when its answers get the Gemini view,
- * so no BG1-C or Set W re-read carries a Gemini key.
+ * windowed cell (BG1, BG1-C, BG1-C2, Set W) Gemini's only from BG1_GEMINI_API_KEY (never shell GEMINI_API_KEY) and
+ * only when its answers get the Gemini view or a BG1-C2 re-read runs a gemini: reader, so no BG1-C or Set W re-read
+ * carries a Gemini key.
  */
-export function rereadKeys(def: Pick<CellDefinition, 'benchmark' | 'descriptive_view'>, keyless: boolean, env: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+export function rereadKeys(def: Pick<CellDefinition, 'benchmark' | 'descriptive_view'> & { block?: string }, keyless: boolean, env: Record<string, string | undefined> = process.env, reader?: string): Record<string, string | undefined> {
   if (keyless) return keylessKeys();
-  return { ...env, ...(isWindowedBenchmark(def.benchmark) ? { GEMINI_API_KEY: def.descriptive_view === false ? undefined : bg1GeminiKey(env) } : {}) };
+  const bg1c2GeminiReader = !!reader && reader.startsWith('gemini:') && (def.benchmark === 'bg1c2' || def.block === 'BG1C2' || def.block === 'BG1C2-smoke');
+  return { ...env, ...(isWindowedBenchmark(def.benchmark) ? { GEMINI_API_KEY: def.descriptive_view === false ? (bg1c2GeminiReader ? bg1GeminiKey(env) : undefined) : bg1GeminiKey(env) } : {}) };
 }
 
 /** The arm a re-read reads: one whose readers read frozen packed contexts (packed or native-default). */
@@ -279,15 +281,19 @@ export function prepareReread(def: CellDefinition, arm: ArmDefinition, opts: Rer
   if (def.benchmark === 'beam-rs1' && (deps.corpus ? deps.corpus.source.revision === 'unfilled' : readRs1Manifest().manifest.status !== 'filled')) throw refuse({ code: 'PREFLIGHT_FAILED', message: `beam-rs1: the RS1 manifest is unfilled, so ${arm.cell_id} cannot be re-read`,
     why: 'a re-read is scored only against the filled manifest\'s pinned bytes, and verdict.ts checks the re-read receipt\'s dataset against it', fix: { next: 'ask_user', user_message: 'the custodian fills the RS1 manifest before any RS1 re-read' } });
   if (!hasChatRoute(opts.reader)) throw refuse({ code: 'USAGE', message: `reader ${opts.reader} has no chat route`, why: 'a re-read sends each frozen prompt to one provider:model reader', fix: { next: 'run', argv: [...FRONT, '--reader', 'particle:particle-1'] } });
-  const sealed = def.benchmark === 'bg1' || def.benchmark === 'bg1c' || def.benchmark === 'bgw' ? bg1SealedSet(def.benchmark, env) : null;
+  const sealed = def.benchmark === 'bg1' || def.benchmark === 'bg1c' || def.benchmark === 'bg1c2' || def.benchmark === 'bgw' ? bg1SealedSet(def.benchmark, env) : null;
   if (sealed && (deps.corpus ? deps.corpus.source.revision === 'unfilled' : readBg1Manifest(undefined, sealed).manifest.status !== 'filled')) throw refuse({ code: 'PREFLIGHT_FAILED', message: `${sealed.benchmark}: the ${sealed.label} manifest is unfilled, so ${arm.cell_id} cannot be re-read`,
     why: 'a re-read is scored only against the filled manifest\'s pinned bytes, and BG1\'s verdict.ts checks every receipt\'s dataset against it', fix: { next: 'ask_user', user_message: `the custodian fills the ${sealed.label} manifest before any ${sealed.label} re-read` } });
-  const halves = def.block === 'BG1C';
-  if (halves !== (opts.half !== undefined)) throw refuse({ code: 'USAGE', message: halves ? `${def.id} is a counted BG1-C cell, so its re-read names its half (--half 1 or 2)` : `--half is for a counted BG1-C cell's re-read, and ${def.id} is not one`,
-    why: 'BG1-C re-reads each half of its kept worlds apart (bg1c-cells.json reread_plans), so the first half is read at the look before units 5 to 8 run', fix: { next: 'run', argv: [...FRONT, '--cell', def.id, '--manifest', 'bg1c', ...(halves ? ['--half', '1'] : [])] } });
-  const planned = opts.half === undefined ? null : loadBG1CManifest().reread_plans.find(r => r.arm_cell_id === arm.cell_id && r.reader === opts.reader && r.half === opts.half) ?? null;
-  if (opts.half !== undefined && !planned) throw refuse({ code: 'USAGE', message: `bg1c-cells.json plans no re-read of ${arm.cell_id} by ${opts.reader} for half ${opts.half}`,
-    why: 'a BG1-C re-read runs only as its cell set plans it', fix: { next: 'run', argv: ['bun', 'eval/runner/q1/cell.ts', 'plan', '--manifest', 'bg1c', '--json'] } });
+  const isBg1c2 = def.block === 'BG1C2';
+  const halves = def.block === 'BG1C' || isBg1c2;
+  const halfManifest = isBg1c2 ? 'bg1c2' : 'bg1c';
+  const halfLabel = isBg1c2 ? 'BG1-C2' : 'BG1-C';
+  const halfSet = isBg1c2 ? BG1C2_SET : BG1C_SET;
+  if (halves !== (opts.half !== undefined)) throw refuse({ code: 'USAGE', message: halves ? `${def.id} is a counted ${halfLabel} cell, so its re-read names its half (--half 1 or 2)` : `--half is for a counted BG1-C cell's re-read (or BG1-C2's), and ${def.id} is not one`,
+    why: `${halfLabel} re-reads each half of its kept worlds apart, so the first half is read at the look before units 5 to 8 run`, fix: { next: 'run', argv: [...FRONT, '--cell', def.id, '--manifest', halfManifest, ...(halves ? ['--half', '1'] : [])] } });
+  const planned = opts.half === undefined ? null : (isBg1c2 ? loadBG1C2Manifest().reread_plans : loadBG1CManifest().reread_plans).find(r => r.arm_cell_id === arm.cell_id && r.reader === opts.reader && r.half === opts.half) ?? null;
+  if (opts.half !== undefined && !planned) throw refuse({ code: 'USAGE', message: `${halfManifest} plans no re-read of ${arm.cell_id} by ${opts.reader} for half ${opts.half}`,
+    why: `a ${halfLabel} re-read runs only as its cell set plans it`, fix: { next: 'run', argv: ['bun', 'eval/runner/q1/cell.ts', 'plan', '--manifest', halfManifest, '--json'] } });
   const half = planned ? { id: planned.id, half: planned.half as 1 | 2, units: [...planned.units] } : null;
   const cellId = half?.id ?? rereadCellId(arm.cell_id, opts.reader);
   if (!deps.corpus && needsCustody(def)) custodyGate(def, out, env, `q1 reread ${arm.cell_id} with ${opts.reader}`);
@@ -298,11 +304,11 @@ export function prepareReread(def: CellDefinition, arm: ArmDefinition, opts: Rer
   if (week && (offWeek.length || !staged!.size)) throw refuse({ code: 'USAGE', message: `${staged!.size ? `the sources stage ${offWeek.join(', ')}, outside` : 'the sources stage no world of'} week ${def.week!.launch}'s worlds (${week.join(', ')}) of ${def.id}`,
     why: "a weekly re-read reads only its own week's answers", fix: { next: 'run', argv: [...FRONT, '--cell', def.id, '--manifest', 'weekly', '--source', "<out>/runs/<cell id> of this week's unit>"] } });
   if (half) {
-    const kept = deps.bg1Manifest ?? readBg1Manifest(undefined, BG1C_SET).manifest;
-    const worlds = new Set(half.units.flatMap(i => bg1UnitConversations(kept, i, def.kept_units!, BG1C_SET)));
+    const kept = deps.bg1Manifest ?? readBg1Manifest(undefined, halfSet).manifest;
+    const worlds = new Set(half.units.flatMap(i => bg1UnitConversations(kept, i, def.kept_units!, halfSet)));
     const outside = [...staged!].filter(w => !worlds.has(w)).length;
     if (outside || !staged!.size) throw refuse({ code: 'USAGE', message: `${staged!.size ? `${outside} of the ${staged!.size} worlds` : 'no world'} the sources stage ${staged!.size ? 'are' : 'is'} outside half ${half.half}'s launch units (${half.units.join(', ')}) of ${def.id}`,
-      why: `re-read plan ${half.id} reads only its half's kept worlds, so each half's answers are read and scored apart`, fix: { next: 'run', argv: [...FRONT, '--cell', def.id, '--manifest', 'bg1c', '--half', String(half.half), '--source', '<out>/runs/<cell id> of one of those units>'] } });
+      why: `re-read plan ${half.id} reads only its half's kept worlds, so each half's answers are read and scored apart`, fix: { next: 'run', argv: [...FRONT, '--cell', def.id, '--manifest', halfManifest, '--half', String(half.half), '--source', '<out>/runs/<cell id> of one of those units>'] } });
   }
   const others = existsSync(join(out, 'cells')) ? readdirSync(join(out, 'cells')).sort().filter(d => d !== cellId) : [];
   if (others.length) throw refuse({ code: 'USAGE', message: `${out} already holds ${others.join(', ')}; give each arm and reader its own --out`,
@@ -330,8 +336,12 @@ export function prepareReread(def: CellDefinition, arm: ArmDefinition, opts: Rer
 }
 
 /** The re-read lease proxy's output caps: Q1's defaults, the arm's pinned judges' caps, and the gating judge's at PER_READER_JUDGE_SETTINGS, which grades every answer of a gated re-read (a weekly arm's map names no particle-1 judge, so its pinned caps leave it out). */
-export const rereadRouteCaps = (p: Pick<PreparedReread, 'arm' | 'gating'>): Record<string, number> =>
-  ({ ...DEFAULT_ROUTE_CAPS, ...pinnedJudgeRouteCaps([p.arm]), ...(p.gating ? { [`judge@${p.gating}`]: PER_READER_JUDGE_SETTINGS.max_tokens } : {}) });
+export const rereadRouteCaps = (p: Pick<PreparedReread, 'arm' | 'gating'> & { reader?: string }): Record<string, number> => {
+  const readerJudges = !p.gating && p.reader && p.arm.frontier?.per_reader && p.arm.frontier.settings
+    ? frontierJudgesFor(p.arm, p.reader).map(j => [`judge@${j}`, p.arm.frontier!.settings!.max_tokens] as const)
+    : [];
+  return { ...DEFAULT_ROUTE_CAPS, ...pinnedJudgeRouteCaps([p.arm]), ...Object.fromEntries(readerJudges), ...(p.gating ? { [`judge@${p.gating}`]: PER_READER_JUDGE_SETTINGS.max_tokens } : {}) };
+};
 
 export interface RereadResult { cell_id: string; dir: string; status: 'complete' | 'partial'; stopped: string | null; receipt: Record<string, unknown> }
 
@@ -449,7 +459,7 @@ if (import.meta.main) {
   const sources = argv.flatMap((a, i) => (a === '--source' && argv[i + 1] ? [argv[i + 1]] : []));
   const [cellArg, armArg, reader, outArg, ledger, runId, leaseUsd, ledgerCap] = [one('--cell'), one('--arm'), one('--reader'), one('--out'), one('--budget-ledger'), one('--run-id'), Number(one('--lease-usd')), Number(one('--ledger-cap-usd'))];
   if (!cellArg || !armArg || !sources.length || !reader || !outArg || !ledger || !runId || !(leaseUsd > 0) || !(ledgerCap > 0)) {
-    console.error(`usage: ${FRONT.join(' ')} --cell <source cell id> --arm <arm id> --source <out>/runs/<cell id>... --reader <provider:model> --out <dir> --budget-ledger <file> --run-id <id> --lease-usd <n> --ledger-cap-usd <n> [--manifest q1|f6|rs1|bg1|bg1c] [--half 1|2] (--keyless-upstream <url> | --paid-window <unit> --window-cap-usd <n>)`);
+    console.error(`usage: ${FRONT.join(' ')} --cell <source cell id> --arm <arm id> --source <out>/runs/<cell id>... --reader <provider:model> --out <dir> --budget-ledger <file> --run-id <id> --lease-usd <n> --ledger-cap-usd <n> [--manifest q1|f6|rs1|bg1|bg1c|bg1c2] [--half 1|2] (--keyless-upstream <url> | --paid-window <unit> --window-cap-usd <n>)`);
     process.exit(2);
   }
   let keyless: string | null;
@@ -469,7 +479,7 @@ if (import.meta.main) {
       why: 'stage 1\'s $60 cap covers the dry-run campaign and its particle-1 re-reads together: the campaign is capped at $60 less the re-reads\' estimate, and the re-reads share one ledger capped at that estimate', fix: { next: 'run', user_message: `rerun with --ledger-cap-usd ${stage1.toFixed(2)} or less, on the one ledger every stage 1 re-read shares` } });
     const arm = rereadArm(def, armArg);
     const out = resolve(outArg);
-    const keys = rereadKeys(def, !!keyless);
+    const keys = rereadKeys(def, !!keyless, process.env, reader);
     const prepared = prepareReread(def, arm, { sources, reader, out, manifest, keyless: !!keyless, ...(halfArg ? { half: Number(halfArg) as 1 | 2 } : {}) });
     const [cellToken, controlToken] = [randomUUID(), randomUUID()];
     Object.assign(process.env, { SHOOTOUT_CELL_TOKEN: cellToken, SHOOTOUT_PROXY_CONTROL_TOKEN: controlToken });
