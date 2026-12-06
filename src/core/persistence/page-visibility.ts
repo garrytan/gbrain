@@ -219,6 +219,23 @@ export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter:
 }
 
 /**
+ * Inside the write transaction: the folder rules a remote page write's readers rested on at preparation still hold. A
+ * new page a default-source member writer leaves unstamped because folder rules list it (`folderWriter`, from
+ * defaultSourceWriterFolderShared) still falls under rules that list it, and a labelled-only writer's new page is still
+ * named by its readers or by covering rules that list it (assertLabelledOnlyCreate, with its own refusal). The caller
+ * holds the source lock a folder-rule change takes (access/policy.ts lockSource), so a rule removed while the call ran
+ * refuses here and never leaves the page with no reader limit. `what` names the write in the refusal.
+ */
+export async function folderReadersStillHold(tx: BrainEngine, authority: WriteAuthority, slug: string,
+  stored: { deleted_at?: unknown } | null | undefined, frontmatter: unknown, folderWriter: string | null, what: string): Promise<void> {
+  if (folderWriter && !(stored && stored.deleted_at == null) && !hasReaders(frontmatter) && !await defaultSourceWriterFolderShared(tx, authority, authority.sourceId, slug, folderWriter)) {
+    throw opError('revision_conflict', `The folder rules that decide who reads ${slug} changed while ${what} ran, so it wrote nothing there.`,
+      `Run ${what} again: the page then takes the readers the folder rules give it now.`);
+  }
+  await assertLabelledOnlyCreate(tx, authority, slug, stored, frontmatter);
+}
+
+/**
  * The identities a stored write is checked under, re-resolved live: the principal's member, or (GBRA-231) every entry
  * of the audience it was accepted for, bounded by the principal's live may_act_for. An audience no longer permitted,
  * naming a disabled member or an actor no longer covered (a coded refusal) resolves to the guest identity, which reads

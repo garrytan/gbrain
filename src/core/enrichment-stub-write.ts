@@ -26,7 +26,7 @@ import { contentRefusalError, isContentRefusal, settleContentDisposition } from 
 import { isAvailable } from './ai/gateway.ts';
 import { authorizeWrite, submissionAuthority } from './persistence/authority.ts';
 import type { WriteAuthority } from './persistence/model.ts';
-import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
+import { defaultSourceMemberWriter, folderReadersStillHold, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
   remoteLabelsChecked } from './persistence/page-visibility.ts';
 import { deriveTrust, derivedMaintenanceTransaction, lowerDerivedPage } from './trust/taint.ts';
 import { derivedGateInput } from './trust/derived-gate.ts';
@@ -174,19 +174,22 @@ async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | un
   const folderShared = !isOwner && await defaultSourceWriterFolderShared(engine, authority, sourceId, slug, writer);
   defaultSourceWriterReaders(writer, frontmatter, stored, isOwner || folderShared);
   await remoteLabelsChecked(engine, authority, slug, stored, { parsedPage: { frontmatter } });
-  // A stub left with no readers because folder rules decide them is checked against those rules again at the write.
-  return { authority, folderWriter: folderShared && frontmatter.readable_by === undefined ? writer : null };
+  // The folder rules both checks rested on are read again at the write (folderReadersStillHold).
+  return { authority, folderWriter: folderShared ? writer : null, stored, frontmatter };
 }
 
-/** The caller's write authority, and the member whose folder rules decide the stub's readers (null when they do not). */
-interface StubWriter { authority: WriteAuthority; folderWriter: string | null }
+/**
+ * The caller's write authority, the member whose folder rules decide the stub's readers (null when they do not), and
+ * the stored base and stub frontmatter the readers checks ran on.
+ */
+interface StubWriter { authority: WriteAuthority; folderWriter: string | null; stored: { deleted_at?: unknown } | null; frontmatter: Record<string, unknown> }
 
 /**
  * Inside the write transaction: the source is still the one the call was granted (not archived or replaced) and the
  * caller's grant still allows this write, read under lock as put_page's publish reads them (persistence/journal.ts).
- * A stub whose readers folder rules decide still lands under rules that list its writer: the source lock above is the
- * one a folder-rule change takes (access/policy.ts lockSource), so a removed rule refuses here and never leaves a stub
- * with no reader limit.
+ * The folder rules the readers checks rested on still hold (folderReadersStillHold): the source lock above is the one
+ * a folder-rule change takes (access/policy.ts lockSource), so a removed rule refuses here and never leaves a stub
+ * with no reader limit, or a labelled-only member's stub it could not read back.
  */
 async function authorityStillHolds(tx: BrainEngine, writer: StubWriter, slug: string): Promise<void> {
   const { authority, folderWriter } = writer;
@@ -196,8 +199,5 @@ async function authorityStillHolds(tx: BrainEngine, writer: StubWriter, slug: st
       'Write to an active source (sources_list shows them), then run extract_entities again.');
   }
   await authorizeWrite(tx, authority, 'extract_entities', slug, true);
-  if (folderWriter && !await defaultSourceWriterFolderShared(tx, authority, authority.sourceId, slug, folderWriter)) {
-    throw opError('revision_conflict', `The folder rules that decide who reads ${slug} changed while extract_entities ran, so it wrote no stub page there.`,
-      'Run extract_entities again: the stub then takes the readers the folder rules give it now.');
-  }
+  await folderReadersStillHold(tx, authority, slug, writer.stored, writer.frontmatter, folderWriter, 'extract_entities');
 }
