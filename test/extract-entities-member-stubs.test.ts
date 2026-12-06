@@ -19,6 +19,8 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { enrichEntity } from '../src/core/enrichment-service.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
@@ -155,6 +157,32 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       outcome = { action: result.action };
     } catch (e) { outcome = { code: (e as { code?: string }).code }; }
     expect({ outcome, page: await engine.getPage(slug) }).toEqual({ outcome: { code: 'file_too_large' }, page: null });
+  }, 120_000);
+
+  test('a key fenced to other slugs is refused for a new stub even when a page it reads appears there meanwhile, and that page is unchanged', async () => {
+    const slug = 'people/kip-example';
+    const text = 'Kip Example notes everyone reads';
+    await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id,bound_slug_prefixes)
+      VALUES('fenced-example','Synthetic fenced client','read write','default',ARRAY['notes/'])`);
+    const ctx = { engine, config: { engine: 'pglite', embedding_disabled: true }, sourceId: 'default', remote: true, dryRun: false,
+      logger: { info() {}, warn() {}, error() {} },
+      auth: { token: 'synthetic', clientId: 'fenced-example', principal: { kind: 'oauth_client', id: 'fenced-example' }, scopes: ['read', 'write'],
+        sourceId: 'default', boundSlugPrefixes: ['notes/'] } } as unknown as OperationContext;
+    const original = engine.readPageHiddenFromCaller.bind(engine);
+    let raced = false;
+    const spy = spyOn(engine, 'readPageHiddenFromCaller').mockImplementation(async (sourceId, s, opts) => {
+      const hidden = await original(sourceId, s, opts);
+      if (!raced && s === slug) { raced = true; await put(engine, slug, {}, { title: 'Kip Example', text }); return false; }
+      return hidden;
+    });
+    let outcome: unknown;
+    try {
+      const out = await operations.find(o => o.name === 'extract_entities')!.handler(ctx, { text: 'Lunch with Kip Example went well.', source_slug: OPEN }) as { entities?: Array<{ action: string }> };
+      outcome = { actions: (out.entities ?? []).map(e => e.action) };
+    } catch (e) { outcome = { code: (e as { code?: string }).code }; } finally { spy.mockRestore(); }
+    const page = await engine.getPage(slug);
+    expect({ raced, outcome, text: page?.compiled_truth, timeline: (await engine.getTimeline(slug)).length })
+      .toEqual({ raced: true, outcome: { code: 'permission_denied' }, text, timeline: 0 });
   }, 120_000);
 
   test('a local call whose stub slug is taken twice while it runs is refused with revision_conflict and writes nothing', async () => {
