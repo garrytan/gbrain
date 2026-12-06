@@ -123,7 +123,7 @@ export function coverageScopeFilters(scope: ProjectionReadinessScope, params: un
  * on every search while the read itself took a fraction of that. The unclassed count stays a plain statement.
  */
 async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance,
-  join: string, where: string, classed = false): Promise<ScopedCount | null> {
+  join: string, where: string, classed = false, orderBy = ''): Promise<ScopedCount | null> {
   const params: unknown[] = [];
   const filters = coverageScopeFilters(scope, params);
   params.push(relevance.imageArm, relevance.all, relevance.types, relevance.patterns, relevance.pageIds);
@@ -143,7 +143,7 @@ async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: Proj
         FROM pages p JOIN sources s ON s.id = p.source_id ${join}${classed ? `
         CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS class OFFSET 0) cls` : ''}
         WHERE p.deleted_at IS NULL AND ${where}${classed ? ` AND cls.class NOT IN ('protected','archived')` : ''} AND ${filters.join(' AND ')}
-        LIMIT ${COVERAGE_COUNT_CAP}) x`,
+        ${orderBy ? `${orderBy} ` : ''}LIMIT ${COVERAGE_COUNT_CAP}) x`,
       params,
       classed ? { jitOff: true } : undefined,
     );
@@ -156,10 +156,17 @@ async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: Proj
   }
 }
 
-/** The pending pages the readiness probe found (unsealed, needing work) in the same scope. */
+/**
+ * The pending pages the readiness probe found (unsealed, needing work) in the same scope.
+ * Ordered by the `idx_pages_projection_waiting` key under `LIMIT` (matching `probeProjectionReadiness`):
+ * Postgres has no column-to-column selectivity for `IS DISTINCT FROM`, so an unordered bounded scan
+ * otherwise prices `idx_pages_source_id` or a sequential scan cheaper on sealed tables and after stale
+ * `pg_statistic` survives `TRUNCATE`.
+ */
 export function countPendingProjections(engine: Pick<BrainEngine, 'executeRaw'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
   return countInScope(engine, scope, relevance, '',
-    `p.text_projection_revision IS DISTINCT FROM p.knowledge_revision AND p.text_projection_revision IS DISTINCT FROM '${ACTIVATION_SERVED_REVISION}'::uuid`, true);
+    `p.text_projection_revision IS DISTINCT FROM p.knowledge_revision AND p.text_projection_revision IS DISTINCT FROM '${ACTIVATION_SERVED_REVISION}'::uuid`,
+    true, 'ORDER BY p.source_id, p.page_kind, p.slug');
 }
 
 /**
