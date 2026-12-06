@@ -8,6 +8,8 @@
  * itself, not what it tells the agent; (4) no production seam.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
@@ -72,4 +74,13 @@ describe('remote code reads stay suspended with a useful refusal', () => {
       await expect(mintLegacyToken(engine, { name: `code-read-grant-${name}`, scopes: ['read'], takesHolders: ['world'], allowedOperations: [name] })).rejects.toThrow('allowedOperations must contain only registered remote operation names');
     });
   }
+
+  test('scripts/tool-reference-notes.json clarifies code_* ops are local CLI only and suspended on remote MCP', () => {
+    const notes = JSON.parse(readFileSync(join(import.meta.dir, '..', 'scripts/tool-reference-notes.json'), 'utf8')) as {
+      search?: { description?: string };
+    };
+    const searchDesc = notes.search?.description ?? '';
+    expect(searchDesc).toContain('local CLI');
+    expect(searchDesc).toContain('suspended on remote MCP');
+  });
 });

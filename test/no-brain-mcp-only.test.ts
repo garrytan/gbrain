@@ -177,12 +177,43 @@ describe('noBrainError on MCP-only machines (#10975)', () => {
       );
       expect(noBrainError(sub).fix).toBeUndefined();
 
-      // Codex project config at repo root is detected from subdirectory, not from parent outside repo.
+      // Claude local-scope projects entry ABOVE repo root must not leak into nested repo.
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({ projects: { [cwd]: { mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } } } }),
+      );
+      expect(noBrainError(repo).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+      expect(noBrainError(sub).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+
+      // Codex project config at repo root requires trust_level = "trusted" on the repo root (not untrusted or unrecorded).
       rmSync(join(home, '.claude.json'));
       mkdirSync(join(repo, '.codex'), { recursive: true });
+      mkdirSync(join(sub, '.codex'), { recursive: true });
       writeFileSync(
         join(repo, '.codex', 'config.toml'),
         '[mcp_servers.gbrain]\nurl = "https://brain.example.test/mcp"\n',
+      );
+      writeFileSync(
+        join(sub, '.codex', 'config.toml'),
+        '[mcp_servers.gbrain]\nurl = "https://brain.example.test/mcp"\n',
+      );
+      // Unrecorded repo must NOT load .codex/config.toml (root or subdir).
+      expect(noBrainError(repo).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+      expect(noBrainError(sub).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+
+      // Explicitly untrusted repo root must block subdir .codex/config.toml too.
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      writeFileSync(
+        join(home, '.codex', 'config.toml'),
+        `[projects."${repo}"]\ntrust_level = "untrusted"\n`,
+      );
+      expect(noBrainError(sub).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+
+      // Trusted repo root loads repo-root .codex/config.toml from nested subdir, not outside repo.
+      rmSync(join(sub, '.codex'), { recursive: true, force: true });
+      writeFileSync(
+        join(home, '.codex', 'config.toml'),
+        `[projects."${repo}"]\ntrust_level = "trusted"\n`,
       );
       expect(noBrainError(sub).fix).toBeUndefined();
       expect(noBrainError(outside).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
@@ -224,6 +255,10 @@ describe('noBrainError on MCP-only machines (#10975)', () => {
       );
       expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
 
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        `[projects."${cwd}"]\ntrust_level = "trusted"\n`,
+      );
       mkdirSync(join(cwd, '.codex'), { recursive: true });
       writeFileSync(
         join(cwd, '.codex', 'config.toml'),
@@ -297,6 +332,128 @@ describe('noBrainError on MCP-only machines (#10975)', () => {
       mkdirSync(join(home, '.codex'), { recursive: true });
       writeFileSync(join(home, '.codex', 'config.toml'), '[[broken toml');
       expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+    });
+  });
+
+  test('recognizes self-hosted gbrain connect --install registrations under custom names (Astra #1)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      // Codex connect --agent codex --name team --install writes bearer_token_env_var = "GBRAIN_REMOTE_TOKEN".
+      const codexDir = join(home, '.codex');
+      mkdirSync(codexDir, { recursive: true });
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        '[mcp_servers.team]\nurl = "https://brain.team.example.test/mcp"\nbearer_token_env_var = "GBRAIN_REMOTE_TOKEN"\n',
+      );
+      expect(noBrainError(cwd).fix).toBeUndefined();
+      expect(noBrainError(cwd).message).toContain('Codex');
+      rmSync(join(codexDir, 'config.toml'));
+
+      // opencode connect --agent opencode --name team --install writes {env:GBRAIN_REMOTE_TOKEN} header.
+      const ocDir = join(home, '.config', 'opencode');
+      mkdirSync(ocDir, { recursive: true });
+      writeFileSync(
+        join(ocDir, 'opencode.jsonc'),
+        JSON.stringify({
+          mcp: {
+            team: {
+              type: 'remote',
+              url: 'https://brain.team.example.test/mcp',
+              headers: { Authorization: 'Bearer {env:GBRAIN_REMOTE_TOKEN}' },
+            },
+          },
+        }),
+      );
+      expect(noBrainError(cwd).fix).toBeUndefined();
+      expect(noBrainError(cwd).message).toContain('opencode');
+      rmSync(join(ocDir, 'opencode.jsonc'));
+
+      // Harness installer connection receipt beside ~/.claude.json recognizes custom-name OAuth/bearer server.
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({
+          mcpServers: {
+            team: { type: 'http', url: 'https://brain.team.example.test/mcp', headers: { Authorization: 'Bearer opaque-token' } },
+          },
+        }),
+      );
+      expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+      writeFileSync(
+        join(home, '.gbrain-connection-claude-code-team.json'),
+        JSON.stringify({ status: 'installed', mcp_url: 'https://brain.team.example.test/mcp' }),
+      );
+      expect(noBrainError(cwd).fix).toBeUndefined();
+      expect(noBrainError(cwd).message).toContain('Claude Code');
+    });
+  });
+
+  test('honors Claude user settings.json approval for .mcp.json and per-project disabled overrides across harnesses (Astra #2, #4; Opus #2)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      // Claude user settings.json approves .mcp.json via enabledMcpjsonServers.
+      writeFileSync(
+        join(cwd, '.mcp.json'),
+        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }),
+      );
+      expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+      mkdirSync(join(home, '.claude'), { recursive: true });
+      writeFileSync(
+        join(home, '.claude', 'settings.json'),
+        JSON.stringify({ enabledMcpjsonServers: ['gbrain'] }),
+      );
+      expect(noBrainError(cwd).fix).toBeUndefined();
+
+      // Claude per-project disabledMcpServers turns off a user-scope remote server for this project.
+      rmSync(join(cwd, '.mcp.json'));
+      rmSync(join(home, '.claude', 'settings.json'));
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({
+          mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } },
+          projects: { [cwd]: { disabledMcpServers: ['gbrain'] } },
+        }),
+      );
+      expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+      rmSync(join(home, '.claude.json'));
+
+      // Codex trusted project enabled = false overrides an enabled user-scope entry.
+      const codexDir = join(home, '.codex');
+      mkdirSync(codexDir, { recursive: true });
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        `[mcp_servers.gbrain]\nurl = "https://brain.example.test/mcp"\n[projects."${cwd}"]\ntrust_level = "trusted"\n`,
+      );
+      mkdirSync(join(cwd, '.codex'), { recursive: true });
+      writeFileSync(
+        join(cwd, '.codex', 'config.toml'),
+        '[mcp_servers.gbrain]\nenabled = false\n',
+      );
+      expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+      rmSync(join(codexDir, 'config.toml'));
+      rmSync(join(cwd, '.codex'), { recursive: true, force: true });
+
+      // opencode project enabled: false overrides an enabled user-scope entry.
+      const ocDir = join(home, '.config', 'opencode');
+      mkdirSync(ocDir, { recursive: true });
+      writeFileSync(
+        join(ocDir, 'opencode.jsonc'),
+        JSON.stringify({ mcp: { gbrain: { type: 'remote', url: 'https://brain.example.test/mcp' } } }),
+      );
+      writeFileSync(
+        join(cwd, 'opencode.json'),
+        JSON.stringify({ mcp: { gbrain: { enabled: false } } }),
+      );
+      expect(noBrainError(cwd).fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);
+    });
+  });
+
+  test('treats an oversized harness config (>cap) as inconclusive rather than offering consent-free gbrain init (Astra #3)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      // >2 MiB project opencode.json exceeds MAX_HARNESS_CONFIG_BYTES -> inconclusive, omit automatic fix.
+      writeFileSync(join(cwd, 'opencode.json'), ' '.repeat(2_200_000));
+      const err = noBrainError(cwd);
+      expect(err.code).toBe('no_brain');
+      expect(err.fix).toBeUndefined();
+      expect(err.suggestion).toContain('gbrain init --pglite --no-embedding');
+      expect(err.message).toContain('opencode');
     });
   });
 
