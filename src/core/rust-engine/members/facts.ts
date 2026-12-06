@@ -462,6 +462,8 @@ export const FACTS_MEMBERS = {
   listFactHoldingRefs: 'facts',
   listSlotRows: 'facts',
   listPoolUnbackedKeys: 'facts',
+  listEntityDatedFacts: 'facts',
+  listMentionedEntityDatedFacts: 'facts',
   listCallOffCueFacts: 'facts',
   listPoolEntityPairs: 'facts',
   readFactWrittenDates: 'facts',
