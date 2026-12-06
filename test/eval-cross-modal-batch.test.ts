@@ -312,6 +312,65 @@ describe('runEvalCrossModal --batch end-to-end (v0.40.1.0 Track D / T3, per D5+D
     }
   });
 
+  test('default batch (omitted --limit, default --max-usd 5, no --yes) caps implicit rows to fit budget instead of refusing', async () => {
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      question_id: `q${i + 1}`, question: `q${i + 1}`, hypothesis: `a${i + 1}`,
+    }));
+    const fixturePath = writeBatchFixture(tenRows);
+    const summaryPath = join(mkdtempSync(join(tmpdir(), 'cm-summary-')), 'summary.json');
+    try {
+      const exit = await runEvalCrossModal(
+        ['--batch', fixturePath, '--output', summaryPath],
+        { runEval: makeStubRunEval(Array(10).fill('pass')) },
+      );
+      expect(exit).toBe(0);
+      const summary = JSON.parse(readFileSync(summaryPath, 'utf8')) as BatchSummary;
+      expect(summary.total).toBe(8);
+      expect(summary.est_cost_usd).toBeLessThanOrEqual(5.0);
+    } finally {
+      rmSync(fixturePath, { recursive: true, force: true });
+      rmSync(summaryPath, { force: true });
+    }
+  });
+
+  test('explicit --limit 10 under default --max-usd 5 without --yes still refuses', async () => {
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      question_id: `q${i + 1}`, question: `q${i + 1}`, hypothesis: `a${i + 1}`,
+    }));
+    const fixturePath = writeBatchFixture(tenRows);
+    const summaryPath = join(mkdtempSync(join(tmpdir(), 'cm-summary-')), 'summary.json');
+    try {
+      const exit = await runEvalCrossModal(
+        ['--batch', fixturePath, '--output', summaryPath, '--limit', '10'],
+        { runEval: makeStubRunEval(Array(10).fill('pass')) },
+      );
+      expect(exit).toBe(1);
+    } finally {
+      rmSync(fixturePath, { recursive: true, force: true });
+      rmSync(summaryPath, { force: true });
+    }
+  });
+
+  test('omitted --limit with --yes preserves full 10-row default (nightly probe contract)', async () => {
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      question_id: `q${i + 1}`, question: `q${i + 1}`, hypothesis: `a${i + 1}`,
+    }));
+    const fixturePath = writeBatchFixture(tenRows);
+    const summaryPath = join(mkdtempSync(join(tmpdir(), 'cm-summary-')), 'summary.json');
+    try {
+      const exit = await runEvalCrossModal(
+        ['--batch', fixturePath, '--output', summaryPath, '--yes'],
+        { runEval: makeStubRunEval(Array(10).fill('pass')) },
+      );
+      expect(exit).toBe(0);
+      const summary = JSON.parse(readFileSync(summaryPath, 'utf8')) as BatchSummary;
+      expect(summary.total).toBe(10);
+    } finally {
+      rmSync(fixturePath, { recursive: true, force: true });
+      rmSync(summaryPath, { force: true });
+    }
+  });
+
   test('--max-usd refusal without --yes', async () => {
     const fixturePath = writeBatchFixture([
       { question_id: 'q1', question: 'a', hypothesis: 'a-ans' },

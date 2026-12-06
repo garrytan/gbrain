@@ -1244,10 +1244,11 @@ the same scoring over an entire LongMemEval JSONL output, with cost guardrails.
 gbrain eval longmemeval ~/datasets/longmemeval_s.jsonl \
   --limit 10 --output /tmp/run.jsonl
 
-# Step 2: batch-score those hypotheses (10 questions, 1 cycle, 3 model slots;
+# Step 2: batch-score those hypotheses (1 cycle, 3 model slots;
 # google:gemini-4-neon keeps thinking at low with a 32,000-token output cap, so
-# the pre-flight ceiling is ~$6.20 — pass --max-usd 7 or --yes; actual billed
-# spend is much lower because providers bill actual output tokens).
+# the pre-flight estimate is ~$0.62/question — ~$6.20 for 10 questions. Omitting
+# --limit and --yes fits the batch under --max-usd 5 automatically at 8 rows;
+# pass --max-usd 7 or --yes to run all 10).
 gbrain eval cross-modal --batch /tmp/run.jsonl \
   --limit 10 --cycles 1 --concurrent 3 --max-usd 7 --json
 echo "exit=$?"  # 0=all-pass, 1=any-fail, 2=any-error-or-inconclusive
@@ -1419,8 +1420,10 @@ agent reads the `detail` and `failures` of the latest
 
 Cost: two numbers that cover different calls, so neither bounds the other.
 - `est_cost_usd` is the batch's pre-flight estimate for its judge calls
-  only (an assumed 5,000 input and 4,000 output tokens per judge call). At
-  the fixture's 10 questions it depends on the panel: about $1.80 on the
+  only (an assumed 5,000 input tokens plus each judge's thinking-off output
+  cap per call: 32,000 for `google:gemini-4-neon`, 4,096 for
+  `anthropic:claude-opus-5-5`, and 4,000 for `deepseek:deepseek-v4-pro`). At
+  the fixture's 10 questions it depends on the panel: about $6.20 on the
   default three-provider panel and $2.80 on a sonnet/opus/sonnet panel (the
   #4636 substitute on an Anthropic-only brain). Unpriced judges such as
   `claude-cli:*` add nothing, and a row written without a batch summary (a

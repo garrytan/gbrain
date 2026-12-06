@@ -59,7 +59,7 @@ REQUIRED (batch mode, v0.40.1.0 Track D / T3):
                            are filtered out. Mutually exclusive with --task.
 
 BATCH FLAGS:
-  --limit N                Slice the first N rows (default 10).
+  --limit N                Slice the first N rows (default up to 10, capped to fit --max-usd when --limit and --yes are omitted).
   --concurrent N           Semaphore cap; max N questions in-flight at once
                            (default 3, ceiling = 3 questions x 3 model slots =
                            9 parallel API calls). Per D6.
@@ -759,7 +759,8 @@ function readBatchRows(path: string): BatchReadResult {
 
 async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promise<number> {
   // Defaults specific to batch mode.
-  const limit = parsed.limit ?? 10;
+  const DEFAULT_BATCH_LIMIT = 10;
+  let limit = parsed.limit ?? DEFAULT_BATCH_LIMIT;
   const concurrent = parsed.concurrent ?? 3;
   const cycles = parsed.cycles ?? 1; // default 1 in batch to bound cost
   const dimensions = parsed.dimensions ?? DEFAULT_DIMENSIONS;
@@ -779,8 +780,8 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     return 1;
   }
 
-  // Read + slice rows BEFORE configuring the gateway so a malformed batch
-  // file fails fast without spending any setup time.
+  // Read rows BEFORE configuring the gateway so a malformed batch file
+  // fails fast without spending any setup time.
   let rows: BatchRow[];
   let upstreamErrors: UpstreamErrorRow[];
   let malformedCount: number;
@@ -800,7 +801,6 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     process.stderr.write(`Error: --batch file has zero usable rows\n`);
     return 1;
   }
-  if (limit < rows.length) rows = rows.slice(0, limit);
 
   // Configure gateway (same path as single-task mode). When runEval is
   // injected (test mode), skip the gateway availability gate — the injected
@@ -824,8 +824,25 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     });
   }
 
-  // Pre-flight cost estimate. Refuse if over --max-usd without --yes.
+  // Pre-flight cost estimate. When --limit and --yes are both omitted, fit the
+  // implicit batch size under --max-usd (keeping the $5 default guard intact,
+  // while explicit --limit and --yes runs such as the nightly probe keep 10).
   const perQuestion = estimateCost(slots, cycles, maxTokens);
+  if (parsed.limit === undefined && !parsed.yes && perQuestion.perRunMaxUSD > 0) {
+    let budgetFit = Math.floor(maxUsd / perQuestion.perRunMaxUSD);
+    while (budgetFit > 0 && budgetFit * perQuestion.perRunMaxUSD > maxUsd) budgetFit--;
+    if (budgetFit >= 1 && budgetFit < limit) {
+      if (rows.length > budgetFit) {
+        process.stderr.write(
+          `[eval cross-modal batch] capping implicit --limit from ${limit} to ${budgetFit} to fit --max-usd $${maxUsd.toFixed(2)} ` +
+          `(pass --limit ${limit} --yes or raise --max-usd to score all ${Math.min(limit, rows.length)}).\n`,
+        );
+      }
+      limit = budgetFit;
+    }
+  }
+  if (limit < rows.length) rows = rows.slice(0, limit);
+
   const estTotal = perQuestion.perRunMaxUSD * rows.length;
   process.stderr.write(
     `[eval cross-modal batch] estimated cost: ~$${estTotal.toFixed(2)} ` +

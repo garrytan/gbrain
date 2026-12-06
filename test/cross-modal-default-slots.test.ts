@@ -124,7 +124,7 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
 
   test('all three default providers keyed: slots are untouched', () => {
     configureGateway({
-      chat_model: 'openai:gpt-5.2',
+      chat_model: 'anthropic:claude-sonnet-5-5',
       env: {
         GOOGLE_GENERATIVE_AI_API_KEY: 'sk-google-test',
         ANTHROPIC_API_KEY: 'sk-ant-test',

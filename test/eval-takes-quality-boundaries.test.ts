@@ -5,9 +5,10 @@
  *   - --source fs (reserved for v0.33+) → clear refusal
  *   - --budget-usd with model not in pricing.ts → fail-closed BEFORE any call
  */
-import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { describe, test, expect, beforeAll, afterAll, afterEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runEval } from '../src/core/takes-quality-eval/runner.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { checkJudgePanelQuorum, DEFAULT_MODEL_PANEL, runEval } from '../src/core/takes-quality-eval/runner.ts';
 
 let engine: PGLiteEngine;
 
@@ -17,7 +18,12 @@ beforeAll(async () => {
   await engine.initSchema();
 });
 
+afterEach(() => {
+  resetGateway();
+});
+
 afterAll(async () => {
+  resetGateway();
   await engine.disconnect();
 });
 
@@ -77,5 +83,31 @@ describe('runner boundaries — pre-LLM (no API calls fire)', () => {
       const msg = (e as Error).message;
       expect(msg).not.toContain('no pricing for chat model');
     }
+  });
+
+  test('default panel with only 1 usable provider (OpenAI + Anthropic, no Google/DeepSeek) refuses BEFORE any paid call', async () => {
+    configureGateway({
+      chat_model: 'anthropic:claude-sonnet-5-5',
+      env: { OPENAI_API_KEY: 'sk-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+    });
+    let errMsg = '';
+    try {
+      await runEval(engine, { limit: 1, cycles: 1 });
+    } catch (e) {
+      errMsg = (e as Error).message;
+    }
+    expect(errMsg).toContain('requires at least 2 usable judge models for quorum');
+    expect(errMsg).toContain('1/3');
+    expect(errMsg).toContain('GOOGLE_GENERATIVE_AI_API_KEY');
+    expect(errMsg).toContain('DEEPSEEK_API_KEY');
+    expect(errMsg).toContain('--models');
+  });
+
+  test('checkJudgePanelQuorum passes when at least 2 of 3 default panel providers are configured', () => {
+    configureGateway({
+      chat_model: 'anthropic:claude-sonnet-5-5',
+      env: { GOOGLE_GENERATIVE_AI_API_KEY: 'sk-google-test', ANTHROPIC_API_KEY: 'sk-ant-test' },
+    });
+    expect(() => checkJudgePanelQuorum(DEFAULT_MODEL_PANEL)).not.toThrow();
   });
 });

@@ -20,11 +20,14 @@
  * (the CLI wires receipt-write after the runner returns).
  */
 import type { BrainEngine } from '../engine.ts';
-import { chat, thinkingOffOutputCap } from '../ai/gateway.ts';
+import { chat, isAvailable, thinkingOffOutputCap } from '../ai/gateway.ts';
+import { getRecipe } from '../ai/recipes/index.ts';
 import { isNativeAnthropicAdaptiveOnly } from '../ai/thinking-off.ts';
+import { splitProviderModelId } from '../model-id.ts';
 import { parseModelJSON } from '../eval-shared/json-repair.ts';
 import { aggregate, slotFormatFailure, type SlotResult, type AggregateResult } from './aggregate.ts';
 import {
+  MIN_SUCCESSES_FOR_VERDICT,
   RUBRIC_VERSION,
   rubricSha8,
   renderJudgePrompt,
@@ -101,6 +104,37 @@ export const DEFAULT_MODEL_PANEL = [
   TIER_DEFAULTS.deep,
   'deepseek:deepseek-v4-pro',
 ] as const;
+
+function formatUnavailableJudgeHint(modelId: string): string {
+  const { provider } = splitProviderModelId(modelId);
+  const required = provider ? getRecipe(provider)?.auth_env?.required : undefined;
+  return required && required.length > 0 ? `${modelId} (set ${required.join(', ')})` : modelId;
+}
+
+/**
+ * Fail fast before any paid call when a multi-model panel cannot reach the
+ * aggregate quorum (`MIN_SUCCESSES_FOR_VERDICT`, 2) on the configured gateway.
+ */
+export function checkJudgePanelQuorum(
+  models: readonly string[],
+  available: (modelId: string) => boolean = (m) => isAvailable('chat', m),
+): void {
+  if (models.length < MIN_SUCCESSES_FOR_VERDICT) return;
+  const usable: string[] = [];
+  const unavailable: string[] = [];
+  for (const m of models) {
+    if (available(m)) usable.push(m);
+    else unavailable.push(m);
+  }
+  if (usable.length >= MIN_SUCCESSES_FOR_VERDICT) return;
+  const usableDesc = usable.length > 0 ? usable.join(', ') : 'none';
+  const missingDesc = unavailable.map(formatUnavailableJudgeHint).join(', ');
+  throw new Error(
+    `eval takes-quality requires at least ${MIN_SUCCESSES_FOR_VERDICT} usable judge models for quorum, ` +
+    `but only ${usable.length}/${models.length} can run (usable: ${usableDesc}). ` +
+    `Unavailable: ${missingDesc}. Configure the missing provider key(s) or pass --models <a,b,c> with at least ${MIN_SUCCESSES_FOR_VERDICT} configured models.`,
+  );
+}
 
 export interface RunOpts {
   /** Sample size from the takes table. Default 100. */
@@ -245,6 +279,11 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
   if (nTakes === 0) {
     throw new Error('no takes to evaluate (empty corpus). Run `gbrain extract takes` first or check --slug-prefix.');
   }
+
+  // Fail fast before any paid judge call when fewer than MIN_SUCCESSES_FOR_VERDICT
+  // panel models have usable providers (avoids billing a single model for a
+  // guaranteed INCONCLUSIVE receipt).
+  checkJudgePanelQuorum(models);
 
   const corpus_sha8 = corpusSha8(takesText);
   const { prompt, sha8: prompt_sha8 } = renderJudgePrompt(takesText);
