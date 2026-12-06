@@ -467,8 +467,8 @@ Claim your own sources first, so your notes are not treated as unverified.
   rows from before trust tiers, with `fix.next: tell_user_to_run` naming
   `gbrain trust claim-sources`. It also warns, with the resume command, while
   a claim's lift has not finished, and names `gbrain trust claim-sources
-  --relower` while claim-lifted rows rank above their own signals. A fresh or
-  empty brain is ok.
+  --relower` while rows a claim or backfill lifted rank above their own
+  signals or parent page. A fresh or empty brain is ok.
 - `trust_scan` warns while older rows at "written by an agent" or below have
   not been scanned. Its fix is yours to run (`tell_user_to_run`).
 - `trust_tiers` reports the tier mix and recommends `gbrain trust backfill`.
