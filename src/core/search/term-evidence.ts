@@ -156,7 +156,8 @@ function isUrlLikeToken(tok: string): boolean {
   if (protoIdx === 0 || (protoIdx > 0 && protoIdx <= 260 && !/[a-z0-9/]/i.test(tok[protoIdx - 1]!))) {
     const after = tok.slice(protoIdx + 2, protoIdx + 264);
     const sep = after.search(/[/?#]/);
-    const authority = sep > 0 ? after.slice(0, sep) : after.replace(/[^A-Za-z0-9\]]+$/u, '');
+    const rawAuth = sep > 0 ? after.slice(0, sep) : (after.split(/[^A-Za-z0-9._~:%@\[\]-]+/)[0] ?? '');
+    const authority = rawAuth.replace(/\.+$/, '');
     if (authority.length > 0) {
       const at = authority.lastIndexOf('@');
       const host = at >= 0 ? authority.slice(at + 1) : authority;
@@ -661,7 +662,7 @@ function fieldContainsUrl(field: string, id: Identifier): boolean {
       let p = tail;
       while (p < field.length && /[.,;:!?*]/.test(field[p]!)) p++;
       const afterTrail = p < field.length ? field[p]! : '';
-      const rightOk = afterTrail === '' || !/[A-Za-z0-9_~/?#&=%+@$-]/.test(afterTrail);
+      const rightOk = afterTrail === '' || !/[\p{L}\p{N}\p{M}_~/?#&=%+@$-]/u.test(afterTrail);
       if (hostLeftOk && rightOk) return true;
     }
     pos = field.indexOf(exactSuffix, pos + 1);
