@@ -341,22 +341,25 @@ export async function openRustStore(addon: object, databasePath: string, options
  */
 /**
  * Which seed owns the brain directory `dir`, read through a read-only open that writes no record (`Pool.storedSeedIdAt`; a record
- * file a crash left open gets redb's own recovery first, which rewrites pages but no record): `read` is false, with no seed id,
- * when that open cannot run (an addon built before it, a store another handle holds, or any other failure), so the caller asks
- * through its own open instead; `locked` says another handle held the store. Never throws.
+ * file a crash left open gets redb's own recovery first, which rewrites pages but no record). `read` is false, with no seed id,
+ * when that open cannot give an answer, so the caller asks through its own open instead. Then `probed` says whether the
+ * read-only open ran at all: it is false only for an addon built before `storedSeedIdAt`, and true when the addon has it and
+ * the ask failed for any reason (a held store, a short I/O error). `locked` says the failure was another handle holding the
+ * store. Never throws.
  */
-export async function storedSeedIdAt(addon: object, dir: string): Promise<{ read: true; seedId: string | null } | { read: false; locked: boolean }> {
+export type StoredSeedProbe = { read: true; seedId: string | null } | { read: false; locked: boolean; probed: boolean };
+export async function storedSeedIdAt(addon: object, dir: string): Promise<StoredSeedProbe> {
   const { Pool } = addon as { Pool?: new (threads: number) => StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> } };
-  if (typeof Pool !== 'function') return { read: false, locked: false };
+  if (typeof Pool !== 'function') return { read: false, locked: false, probed: false };
   let pool: (StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> }) | null = null;
   try {
     pool = new Pool(1);
-    if (typeof pool.storedSeedIdAt !== 'function') return { read: false, locked: false };
+    if (typeof pool.storedSeedIdAt !== 'function') return { read: false, locked: false, probed: false };
     const held = await pool.storedSeedIdAt(dir);
     if (held === null || typeof held === 'string') return { read: true, seedId: held };
-    return { read: false, locked: false };
+    return { read: false, locked: false, probed: true };
   } catch (error) { // silent-read-ok: a read-only open that cannot run hands the question to the caller's own open, which reports its error
-    return { read: false, locked: storeErrorCode(error) === 'store_locked' };
+    return { read: false, locked: storeErrorCode(error) === 'store_locked', probed: true };
   } finally {
     await pool?.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
   }

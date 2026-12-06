@@ -383,11 +383,13 @@ export class RustEngine implements BrainEngine {
    * record is moved to the seeded-store number by a writable open. The hook first asks a read-only open which seed the store
    * holds (`storedSeedIdAt`, which writes no record; a record file a crash left open gets redb's own recovery first), so a
    * refused store keeps every record and its format. Only when that read-only open cannot run (an addon without it, a store
-   * another handle holds) does the first ask go through a writable open that keeps the format number (`keepSeedFormat`): it is
-   * `rust_store_locked` while the other handle holds the store, and it refuses a store of an older build
-   * (`format_upgrade_refused`) rather than upgrade it. When the read-only open found the store held, that refusal stays
-   * `rust_store_locked`: the holder let go in between, and the next ask reads the seed read-only. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
-   * same admission still holds the lock and the store directory.
+   * another handle holds, a short I/O error) does the first ask go through a writable open that keeps the format number
+   * (`keepSeedFormat`): it is `rust_store_locked` while the other handle holds the store, and it refuses a store of an older build
+   * (`format_upgrade_refused`) rather than upgrade it. When the addon has the read-only open and it failed, for any reason, that
+   * refusal becomes `rust_store_locked`: the failure may have been a moment (the holder let go in between, or the I/O error passed),
+   * so the store is not shown to be the wrong one, and the next ask reads the seed read-only. Only an addon without the read-only
+   * open leaves `format_upgrade_refused` a refusal, since nothing could ask it. A store that is accepted is opened the usual way
+   * (which makes the move) and asked once more, since the same admission still holds the lock and the store directory.
    */
   private async _openVerified(): Promise<RustStore> {
     const verify = this._verifyStore;
@@ -401,8 +403,8 @@ export class RustEngine implements BrainEngine {
     if (held.read) await verify({ storedSeedId: async () => held.seedId });
     else {
       const kept = await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }).catch((error: unknown) => {
-        throw held.locked && storeErrorCode(error) === 'format_upgrade_refused'
-          ? mapStoreError(Object.assign(new Error('the store was held when its seed was asked read-only'), { code: 'store_locked' }), { member: 'connect' })
+        throw held.probed && storeErrorCode(error) === 'format_upgrade_refused'
+          ? mapStoreError(Object.assign(new Error('the read-only ask of the store seed failed, so this refusal is not final'), { code: 'store_locked' }), { member: 'connect' })
           : error;
       });
       await (await opened(kept)).close();

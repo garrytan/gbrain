@@ -64,6 +64,18 @@ const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() =>
 const connectRefusal = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string; reason?: string; details?: { reason?: string } }) =>
   [error.code, error.reason ?? error.details?.reason].filter(Boolean).join('/'));
 const storeFiles = (store: string): Buffer[] => ['FORMAT', 'records.redb'].map((name) => readFileSync(join(store, name)));
+/** The addon with a pool that has no read-only ask, as an addon built before `storedSeedIdAt`. */
+const noAsk = (): RustAddon => {
+  const { Pool } = addon as unknown as { Pool: new (threads: number) => Record<string, unknown> };
+  return {
+    ...addon,
+    Pool: function NoAsk(threads: number) {
+      const pool = new Pool(threads);
+      pool.storedSeedIdAt = undefined;
+      return pool;
+    },
+  } as unknown as RustAddon;
+};
 /** The addon with a pool whose read-only ask rejects with `code`: what the admission sees when that open cannot run. */
 const askRejects = (code: string): RustAddon => {
   const { Pool } = addon as unknown as { Pool: new (threads: number) => Record<string, unknown> };
@@ -197,16 +209,22 @@ const askRejects = (code: string): RustAddon => {
     expect(now[1]!.equals(before[1]!)).toBe(true); // records.redb
   }, 120_000);
 
-  // Only a held store turns a later `format_upgrade_refused` into `rust_store_locked`. A read-only ask that failed for another
-  // reason keeps the refusal of the open that keeps the format number, and a held store that open finds damaged stays damaged.
-  test('a read-only ask that fails for another reason keeps format_upgrade_refused, and a held damaged store stays store_corrupt', async () => {
+  // A read-only ask that ran and failed for any reason (here a short `store_io`) is no verdict on the store, so a later
+  // `format_upgrade_refused` from the open that keeps the format number stays `rust_store_locked`, which the shadow child asks
+  // again. Only an addon with no read-only ask keeps `format_upgrade_refused`, and a held damaged store stays damaged.
+  test('a read-only ask that failed is rust_store_locked, an addon without the ask keeps format_upgrade_refused, and a held damaged store stays store_corrupt', async () => {
     const older = await shadowWith(FIXTURE_SEED);
     const olderBefore = storeFiles(older.store);
     const guard = storeGuard(older.shadow, { waitMs: 150, pollMs: 10 });
     const rust = openRustEngine({ addon: askRejects('store_io'), databasePath: older.store, admit: guard.admit, verifyStore: guard.verifyStore });
     try {
-      expect(await connectCode(rust.connect({}))).toBe('format_upgrade_refused');
+      expect(await connectCode(rust.connect({}))).toBe('rust_store_locked');
     } finally { await rust.disconnect(); }
+    const unasked = storeGuard(older.shadow, { waitMs: 150, pollMs: 10 });
+    const oldAddon = openRustEngine({ addon: noAsk(), databasePath: older.store, admit: unasked.admit, verifyStore: unasked.verifyStore });
+    try {
+      expect(await connectCode(oldAddon.connect({}))).toBe('format_upgrade_refused');
+    } finally { await oldAddon.disconnect(); }
     const olderNow = storeFiles(older.store);
     expect(olderNow[0]!.equals(olderBefore[0]!)).toBe(true);
     expect(olderNow[1]!.equals(olderBefore[1]!)).toBe(true);
