@@ -4524,7 +4524,7 @@ Run: `cutter/proofrun.sh` (three lanes; round directory p11). Per id in chain or
 | 9.4 | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | 0(345pass/0fail) | - | yes |
 | C1-proof | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | none | 0(6pass/0fail) | yes |
 
-5.1e tsc: re-run on the tf18 cut at 9:12 PM PST Sat Dec 5 (`node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit`, 218 s): 0 errors. The 74 in earlier publishes was a stale row from round p9 (plan tf17), before the 5.1e/5.1f re-proof.
+5.1e tsc: re-run on the tf18 cut, finished 9:06 PM PST Sat Dec 5 (`node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit`, 218 s): 0 errors. The 74 in earlier publishes was a stale row from round p9 (plan tf17), before the 5.1e/5.1f re-proof.
 
 Green: 29 of 47.
 
