@@ -6165,7 +6165,7 @@
         "kind": "type",
         "name": "ReaderMode",
         "signature": [
-          "\"direct\" | \"notes\""
+          "\"direct\" | \"notes\" | \"terse\""
         ]
       },
       {
