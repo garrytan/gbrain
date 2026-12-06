@@ -33,6 +33,7 @@ export const PERSISTENCE_MEMBERS = {
   readSharedSkillPolicyRow: 'persistence_journal',
   writeSharedSkillPolicy: 'persistence_journal',
   writeSharedSkillRevision: 'persistence_journal',
+  readSharedSkillRevision: 'persistence_journal',
   readJournalLimitRows: 'persistence_journal',
   readHeldPageRows: 'persistence_journal',
   readHeldHitRows: 'persistence_journal',

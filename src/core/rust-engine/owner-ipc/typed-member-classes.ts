@@ -103,7 +103,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listEntityIdentityRows', 'listExactIdentityCandidates', 'listExactRescanChunks',
   'listExpirableFactIdsOfDeletedPage', 'listExpiredFactIds', 'listExportPageKeys', 'listExportWithdrawals', 'listPurgeTombstones',
   'listExtractionPendingPages', 'listExtractorFactsForClassification', 'listFactContextsForPurgeProbe',
-  'listFactHoldingRefs', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactQuotedPageMatches', 'listFactRelinkOutcomes', 'listFactSourcePages',
+  'listFactHoldingRefs', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactQuotedPageMatches', 'listFactRelinkOutcomes', 'listFactRowsByIds', 'listFactSourcePages',
   'listFactWithdrawalDates', 'listFactWithdrawalKeys', 'listFactsAbsorbJobsByKeyPrefix',
   'listFactsAbsorbJobsStillDead', 'listFactsForPage', 'listFactsForRelevance', 'listFactsFromQuotedPages',
   'listFactsPageBodies', 'listFactsReconcileBacklog', 'listFactsToRetireFromPage', 'listFenceFactRows',
@@ -299,7 +299,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readAtomOriginInput', 'readChronicleDepthRow', 'readEventProjectionId', 'readFactPreimages', 'readFenceHoldFiles',
   'readFenceOriginGone', 'readGenerationFenceBlocks', 'readGenerationItemsByIds',
   'readGenerationPageRows', 'readGenerationRestored',
-  'readHeldGenerationProposal', 'readLiveGenerationId', 'readLiveGenerationRow',
+  'readHeldGenerationProposal', 'readLiveGenerationId', 'readLiveGenerationRow', 'readTakePreimages',
   // the write-time chronicle decision's reads (engine-sql/chronicle-ledger.ts) and a page write's pre-admission reads
   // (engine-sql/page-mutation-reads.ts): SELECTs only
   'countRecentChronicleReservations', 'hasPendingAutoChronicleRow', 'readChronicleRow', 'readPageTruthLead', 'readStoredPageHead', 'readVersionSourcePath',
@@ -383,7 +383,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readRawProvenanceGaps', 'readReferrerGroupRows', 'readReferrerPageDetails', 'readReferrerRecordCandidates',
   'readReferrerRecordPages', 'readReferrerRows', 'readReferrerTargetCounts', 'readReferrerTypes',
   'readReflexLiveKeys', 'readReflexPages', 'readScopeSourceConfigs', 'readSessionCursor',
-  'readSharedSkillPackRow', 'readSharedSkillPolicyRow', 'readSharedSkillServingEpoch', 'readSharedSourceRows',
+  'readSharedSkillPackRow', 'readSharedSkillPolicyRow', 'readSharedSkillRevision', 'readSharedSkillServingEpoch', 'readSharedSourceRows',
   'readSoakCounterRows', 'readSoftDeletedAliasCounts', 'readSoleSourceId', 'readSourceArchivedForShare',
   'readSourceAttestState', 'readSourceLastCommit', 'readSourceSyncShape', 'readStaleEmbeddingCounts',
   'readSyncAdmissionSettingRow', 'readTakeRowTrust', 'readTerminalFailureGroups',
@@ -406,7 +406,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listPageTimelineReceipts', 'listPageVersionBodiesForPurge', 'listPageVersionSourcePaths', 'listPurgeClaimFacts',
   'listPurgeClaimTakes', 'listPurgeOrigins', 'listOwedPurgeRecords', 'listReleasedPurgeOrigins', 'listManagedPurgeCandidates', 'listExpiringOriginPages', 'listRederiveHeldConceptIds', 'listExpiredPages', 'listExpiredPageIds', 'listOwedExpiredPages', 'listPurgeSegmentClaims', 'listQueuedPagePurges', 'listRequestsForSlugs',
   'listTakeHorizons', 'lockHeldConcept', 'lockLiveConceptMembers',
-  'lockSourceForUpdate', 'readCatalogSchemaVersion', 'readDerivationPurgeState', 'readEffectBytes', 'readHeldConcept', 'readConceptStatedKinds', 'readRebuildAccess', 'readHeldConceptRows', 'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readJournalCeiling', 'readOpenPassWork', 'readLabelGuardTiers', 'readPageLabelRow', 'readPrivacyOrigin', 'readPurgePageBody', 'readTakeClaim', 'readTombstoneWindow',
+  'lockSourceForUpdate', 'readCatalogSchemaVersion', 'readDerivationPurgeState', 'readEffectBytes', 'readHeldConcept', 'readConceptStatedKinds', 'readRebuildAccess', 'readHeldConceptRows', 'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readJournalCeiling', 'readOpCheckpointDoc', 'readOpenPassWork', 'readLabelGuardTiers', 'readPageLabelRow', 'readPrivacyOrigin', 'readPurgePageBody', 'readTakeClaim', 'readTombstoneWindow',
   'relationExists', 'sweepJournalChunk',
   // the write-time chronicle decision's reads (engine-sql/chronicle-ledger.ts): SELECTs only
   'countRecentChronicleReservations', 'hasPendingAutoChronicleRow', 'readChronicleRow', 'readPageTruthLead',
