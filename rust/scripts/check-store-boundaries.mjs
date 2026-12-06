@@ -294,7 +294,8 @@ function scanFile(src, fileModPath, isRoot, topModules) {
       i = end - 1;
       continue;
     }
-    if (isRoot && toks[i + 1]?.t === '::' && topModules.has(tok) && prev !== '::' && prev !== '.') {
+    // Only the crate root module sees top-level modules by bare name; a nested inline module in lib.rs does not.
+    if (isRoot && top().mod.length === 0 && toks[i + 1]?.t === '::' && topModules.has(tok) && prev !== '::' && prev !== '.') {
       const { segs, end } = collectPath(i);
       imports.push({ segs: ['crate', ...segs], scope: top().mod, test: pendingTest || top().test, pos: toks[i].pos });
       i = end - 1;
@@ -389,14 +390,32 @@ export function analyzeCrate(crateDir) {
   const testAlias = new Map();
   const libScan = scans.get(lib);
   if (libScan) {
-    for (const imp of libScan.imports) {
-      if (!imp.isUse || imp.local || imp.scope.length !== 0) continue;
-      // In the root module `self::x` and `crate::x` name the same item.
-      const segs = imp.segs[0] === 'crate' || imp.segs[0] === 'self' ? imp.segs.slice(1) : imp.segs;
-      const last = segs[segs.length - 1];
-      const binding = imp.alias ?? last;
-      if (last === '*' || binding === '_' || segs.length === 0 || !topModules.has(segs[0])) continue;
-      if (segs.length >= 2 || imp.alias) (imp.test ? testAlias : rootAlias).set(binding, segs[0]);
+    // A re-export can name an earlier one (`pub use crate::SharedFact as OtherFact;`), in any order, so
+    // repeat until no new binding appears. Each pass adds at least one binding or stops.
+    let added = true;
+    while (added) {
+      added = false;
+      for (const imp of libScan.imports) {
+        if (!imp.isUse || imp.local || imp.scope.length !== 0) continue;
+        // In the root module `self::x` and `crate::x` name the same item.
+        const segs = imp.segs[0] === 'crate' || imp.segs[0] === 'self' ? imp.segs.slice(1) : imp.segs;
+        const last = segs[segs.length - 1];
+        const binding = imp.alias ?? last;
+        if (last === '*' || binding === '_' || segs.length === 0) continue;
+        const map = imp.test ? testAlias : rootAlias;
+        if (map.has(binding)) continue;
+        let target;
+        if (topModules.has(segs[0])) {
+          if (segs.length < 2 && !imp.alias) continue;
+          target = segs[0];
+        } else {
+          // A root name bound by another re-export; a test re-export may name a production one.
+          target = (imp.test ? testAlias.get(segs[0]) : undefined) ?? rootAlias.get(segs[0]);
+          if (target === undefined || (segs.length < 2 && !imp.alias && binding === segs[0])) continue;
+        }
+        map.set(binding, target);
+        added = true;
+      }
     }
   }
 
@@ -525,8 +544,15 @@ function selfTest() {
   for (const name of readdirSync(fixtures).filter((n) => n.startsWith('bad')).sort()) {
     const bad = run(name);
     // Every line of EXPECTED must appear in the output, and nothing else may fail.
-    const want = readFileSync(join(fixtures, name, 'EXPECTED'), 'utf8').split('\n').filter((l) => l.trim() !== '');
-    const fails = bad.stdout.split('\n').filter((l) => l.startsWith('FAIL'));
+    // Strip a trailing \r like readTsv does, so a CRLF checkout compares the same lines.
+    const want = readFileSync(join(fixtures, name, 'EXPECTED'), 'utf8')
+      .split('\n')
+      .map((l) => l.replace(/\r$/, ''))
+      .filter((l) => l.trim() !== '');
+    const fails = bad.stdout
+      .split('\n')
+      .map((l) => l.replace(/\r$/, ''))
+      .filter((l) => l.startsWith('FAIL'));
     const missing = want.filter((w) => !fails.some((l) => l.includes(w)));
     const extra = fails.filter((l) => !want.some((w) => l.includes(w)));
     if (bad.status !== 1 || missing.length || extra.length) {
