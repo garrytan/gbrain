@@ -49,12 +49,14 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
   // The base this create may replace: none, or a soft-deleted page at its revision. The storage write re-checks it
   // against the stored row, so a page the caller's reads hide still refuses there.
   const base = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-  if (base && base.page.deleted_at == null) throw new EntityCreateRaced(null);
-  const expectedRevision = base ? base.revision : null;
-  // The readers checks see the soft-deleted page as put_page does, so reviving it never drops the readers it names.
-  try { await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter, base?.page ?? null); }
+  const tombstone = base && base.page.deleted_at != null ? base.page : null;
+  // The grant and readers checks run first, so a page that appeared meanwhile never lets a key past its grant. They
+  // see a soft-deleted page as put_page does, so reviving it never removes the readable_by line it carries.
+  try { await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter, tombstone); }
   // A page the caller cannot see appeared since the call looked (put_page's own refusal): planned again, so it reads as missing.
   catch (error) { throw codeOf(error) === 'page_not_found' ? new EntityCreateRaced(error) : error; }
+  if (base && !tombstone) throw new EntityCreateRaced(null);
+  const expectedRevision = base ? base.revision : null;
   let result: ImportResult;
   try {
     // #3994: canonical import pipeline so the stub is chunked (+ embedded when a provider is configured) and reachable by the recall arms.

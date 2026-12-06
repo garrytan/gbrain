@@ -107,7 +107,8 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 
-  // put_page keeps a remote write's readable_by line (remoteReadersChecked); reviving the page needs its revision there.
+  // put_page refuses a remote write that removes a page's readable_by line (remoteReadersChecked); reviving the page
+  // needs its revision there. On the default source the member's own stamp would supply a line instead.
   test('a member\'s extract_entities stub over a soft-deleted page whose readers name it keeps that page and is refused as put_page refuses dropping readers, on every arm', async () => {
     const slug = 'people/kim-example';
     for (const arm of arms()) {
