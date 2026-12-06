@@ -26,7 +26,7 @@ import { portableSegment, RESERVED_DEVICE_NAME, segmentByteBudget, truncateUtf8 
 // engine.putPage, so fresh entity pages land in the retrieval surface
 // (content_chunks + embeddings) — the #2163 concept-page precedent.
 import { serializeMarkdown } from './markdown.ts';
-import { EntityCreateRaced, stubPlanSource, writeEntityStub } from './enrichment-stub-write.ts';
+import { EntityCreateRaced, onWrittenStub, stubPlanSource, writeEntityStub, type WrittenStub } from './enrichment-stub-write.ts';
 // #4222: shared generic-token reject list — same list gates the by-mention
 // gazetteer and drives the junk_entity_hubs doctor check.
 import { isJunkEntityName } from './entity-name-quality.ts';
@@ -327,6 +327,8 @@ async function planEntityOnce(
     if (live.slug !== slug) { slug = live.slug; existingPage = await engine.getPage(slug, { sourceId }); }
   }
   let action: 'created' | 'updated' | 'skipped';
+  // The stub this call saved: its timeline entry and backlink go to that row only (onWrittenStub).
+  let stub: WrittenStub | null = null;
 
   if (existingPage) {
     // UPDATE path — add timeline entry
@@ -370,7 +372,7 @@ async function planEntityOnce(
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
     }
     // A page that appeared at the slug since the call looked is never written over: the name skips or refuses (planEntity).
-    try { await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title }, plannedIncarnation }); }
+    try { stub = await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title }, plannedIncarnation }); }
     catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
@@ -388,7 +390,8 @@ async function planEntityOnce(
       if (added) await recordTimelineFlag(tx, assessment, { slug, source_id: sourceId, ...entry });
       return true;
     };
-    timelineAdded = timelineRowAllowed(assessment) && await maintenanceTransaction(engine, write, derivation.trust);
+    timelineAdded = timelineRowAllowed(assessment) && (stub ? (await onWrittenStub(engine, stub, write, derivation.trust))?.value === true
+      : await maintenanceTransaction(engine, write, derivation.trust));
   } catch {
     // Timeline add failed (page might not support it)
   }
@@ -396,8 +399,8 @@ async function planEntityOnce(
   // 5. Add backlink from entity to source
   let backlinkCreated = false;
   if (!opts?.sourceHidden) try {
-    await engine.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
-    backlinkCreated = true;
+    const link = (target: BrainEngine) => target.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
+    backlinkCreated = stub ? (await onWrittenStub(engine, stub, link)) !== null : (await link(engine), true);
   } catch {
     // Link might already exist
   }

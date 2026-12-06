@@ -14,6 +14,9 @@
  *  - One try: a page that appeared at the slug ends the name (EntityCreateRaced); the call never plans it again.
  *  - Gated as the import gates: the direct-write fallback applies the import's content and write-gate checks and saves
  *    their receipt in its own transaction, so a stub is never stored without its quarantine or flag record.
+ *  - Lowered by id: the stub's trust tier and taint edges are written in the transaction that saves it, to the row it
+ *    saved. The call's later steps (timeline entry, backlink) run on that row at that revision only (onWrittenStub), so
+ *    a page another writer saves over the stub meanwhile never takes them.
  */
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
@@ -28,7 +31,8 @@ import { authorizeWrite, submissionAuthority } from './persistence/authority.ts'
 import type { WriteAuthority } from './persistence/model.ts';
 import { defaultSourceMemberWriter, folderReadersStillHold, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
   remoteLabelsChecked } from './persistence/page-visibility.ts';
-import { deriveTrust, derivedMaintenanceTransaction, lowerDerivedPage } from './trust/taint.ts';
+import { deriveTrust, lowerToDerivedTier, recordTaintEdges } from './trust/taint.ts';
+import { maintenanceTransaction } from './persistence/attribution.ts';
 import { derivedGateInput } from './trust/derived-gate.ts';
 
 /** A page appeared at the stub's slug after the call looked: the stub is never written over that page. */
@@ -73,8 +77,15 @@ function junkRefusal(error: ContentSanityBlockError): OperationError {
     'The operator set content_sanity.junk_disposition to reject, so this text refuses on every retry. Remove the matched junk from the text, then run extract_entities again.');
 }
 
-/** Writes one new stub page; throws EntityCreateRaced when a page appeared at its slug, and the import's refusal when it refused the page. */
-export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promise<void> {
+/** The stub row a call saved, by id, and its revision after the call's last step on it. */
+export interface WrittenStub { sourceId: string; slug: string; id: number; revision: string }
+
+/**
+ * Writes one new stub page, lowers it to the derivation's tier and records its taint edges in the same transaction, and
+ * returns the row it saved. Throws EntityCreateRaced when a page appeared at its slug, and the import's refusal when it
+ * refused the page.
+ */
+export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promise<WrittenStub> {
   const { slug, sourceId, scope, derivation } = w;
   const { frontmatter, content, type, title } = w.stub;
   // The base this create may replace: none, or a soft-deleted page at its revision. The storage write re-checks it
@@ -92,6 +103,18 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
   const recheck = writer ? async (tx: BrainEngine) => {
     try { await authorityStillHolds(tx, writer!, slug); } catch (error) { refusedAtWrite = error; throw error; }
   } : undefined;
+  let written: WrittenStub | null = null;
+  // In the write transaction, after the page row is saved: the row this call saved is the one at the slug.
+  const lowerSaved = async (tx: BrainEngine, id: number) => {
+    await lowerToDerivedTier(tx, 'pages', [id], derivation.trust);
+    await recordTaintEdges(tx, { table: 'pages', id, sourceId }, derivation.inputs);
+    written = await writtenAt(tx, sourceId, slug, id);
+  };
+  const beforeCommit = async (tx: BrainEngine) => {
+    await recheck?.(tx);
+    const saved = await tx.readPageSnapshot(slug, { sourceId });
+    if (saved) await lowerSaved(tx, Number(saved.page.id));
+  };
   if (base && !tombstone) throw new EntityCreateRaced(null);
   const expectedRevision = base ? base.revision : null;
   const writeGate = derivedGateInput(derivation.trust);
@@ -100,7 +123,7 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     // #3994: canonical import pipeline so the stub is chunked (+ embedded when a provider is configured) and reachable by the recall arms.
     result = await importFromContent(engine, slug, serializeMarkdown(frontmatter, content, '', { type, title, tags: [] }), {
       noEmbed: !isAvailable('embedding'), writeGate: writeGate, expectedBaseRevision: expectedRevision,
-      ...(scope ? { sourceId: scope.sourceId } : {}), ...(recheck ? { beforeCommit: recheck } : {}),
+      ...(scope ? { sourceId: scope.sourceId } : {}), beforeCommit,
     });
   } catch (e) {
     if (refusedAtWrite) throw refusedAtWrite;
@@ -117,7 +140,7 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
       'falling back to a direct unchunked write — the page exists but is not chunked/embedded until re-imported.\n',
     );
     try {
-      await derivedMaintenanceTransaction(engine, derivation, async tx => {
+      await maintenanceTransaction(engine, async tx => {
         await recheck?.(tx);
         // The import's content and write-gate checks, applied here: their markers ride on the page and their receipt
         // is saved in this transaction, so the page is stored with its quarantine or flag record or not at all.
@@ -125,16 +148,46 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
         const disposition = await settleContentDisposition(tx, parsed, { slug, sourceId, stripped: true, writeGate });
         const page = await tx.putPage(slug, { title, type, compiled_truth: content, timeline: '', frontmatter: parsed.frontmatter }, { sourceId, expectedRevision });
         await disposition.persistReceipt(tx, { existed: tombstone !== null });
-        return { result: page, rows: [{ table: 'pages', id: page.id, sourceId }] };
-      });
+        await lowerSaved(tx, Number(page.id));
+      }, derivation.trust);
     } catch (error) {
       if (error instanceof ContentSanityBlockError) throw junkRefusal(error);
       throw raced(error) && !refusedAtWrite ? new EntityCreateRaced(error) : error;
     }
-    return;
+    return stubSaved(written, slug);
   }
   if (!importWrote(result, slug)) throw importRefusal(slug, result);
-  await lowerDerivedPage(engine, derivation, sourceId, slug);
+  return stubSaved(written, slug);
+}
+
+/** The saved row's id and its revision now, read in the caller's transaction. */
+async function writtenAt(tx: BrainEngine, sourceId: string, slug: string, id: number): Promise<WrittenStub | null> {
+  const now = await tx.readPageSnapshot(slug, { sourceId });
+  return now && Number(now.page.id) === id ? { sourceId, slug, id, revision: now.revision } : null;
+}
+
+/** The row a write that reported success saved; a write that never reached the saved row is a defect, never a silent success. */
+function stubSaved(written: WrittenStub | null, slug: string): WrittenStub {
+  if (written) return written;
+  throw opError('internal_error', `extract_entities saved the stub page ${slug} but could not read the saved row back in the same transaction.`,
+    'Run extract_entities again; if it fails again, report this with gbrain doctor --json.');
+}
+
+/**
+ * Runs `step` on the stub this call saved, only while the page at its slug is still that row at that revision: in one
+ * transaction that first locks the page key, as a page write does. Returns null, and runs nothing, when another writer
+ * saved, replaced or deleted the page since; otherwise `step`'s result, and the stub's revision moves to the one the
+ * step leaves.
+ */
+export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, step: (tx: BrainEngine) => Promise<T>,
+  trust?: Parameters<typeof maintenanceTransaction>[2]): Promise<{ value: T } | null> {
+  return maintenanceTransaction(engine, async tx => {
+    await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }]);
+    if (!await writtenAt(tx, stub.sourceId, stub.slug, stub.id).then(now => now?.revision === stub.revision)) return null;
+    const value = await step(tx);
+    stub.revision = (await writtenAt(tx, stub.sourceId, stub.slug, stub.id))?.revision ?? stub.revision;
+    return { value };
+  }, trust);
 }
 
 /** Whether the import stored the stub at its slug: imported, or skipped as unchanged with no refusal. */

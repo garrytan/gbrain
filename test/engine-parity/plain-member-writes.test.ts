@@ -12,6 +12,8 @@
  *    the Rust engine refuses, so every remote write on a Rust brain with a labelled-only member was refused.
  *  - Why existing coverage misses it: the write parity cases run on brains with no labelled-only member, where the
  *    check never reads the owner.
+ *  - Must-fix B: the steps after a stub is saved (trust lowering, taint edges, timeline entry, backlink) apply to the row
+ *    the call saved at the revision it saved, never to a page another writer saved over it at the same slug meanwhile.
  *  - Seam: none. Members through addMember, tokens through mintLegacyToken and bindCredential, the real bearer check
  *    and dispatchToolCall. A refusal is returned as a value: the harness counts a thrown typed refusal as a pass.
  */
@@ -29,6 +31,7 @@ import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { proposeRevision } from '../../src/core/access/policy.ts';
+import { maintenanceTransaction } from '../../src/core/persistence/attribution.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 const SRC = 'work';
@@ -193,6 +196,43 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
       const page = await arm.engine.getPage(slug, { sourceId: 'default' });
       expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
         .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+  // Must-fix B: the steps after a stub is saved used to find the page again by its slug. A page the owner saved over the
+  // stub meanwhile (same row, new revision) then took the derived trust tier, the timeline entry and the backlink.
+  test('a page the owner saves over a member\'s new extract_entities stub before its later steps run keeps its tier and takes no timeline entry or backlink, on every arm', async () => {
+    const slug = 'people/kim-example';
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      const target = arm.engine as unknown as { transaction: (fn: unknown) => Promise<unknown> };
+      const original = target.transaction;
+      const owner: { saved: { id: number; tier: string | undefined } | null } = { saved: null };
+      // The owner's save lands at the first transaction after the stub exists: the old slug-based trust step, or the
+      // first id-guarded step now.
+      target.transaction = async function (this: unknown, fn: unknown) {
+        if (!owner.saved && await arm.engine.getPage(slug, { sourceId: SRC })) {
+          owner.saved = { id: 0, tier: undefined };
+          const page = await maintenanceTransaction(arm.engine, tx => tx.putPage(slug, { type: 'person', title: 'Kim Example', compiled_truth: 'Private notes the owner keeps.',
+            timeline: '', frontmatter: { visibility: 'private' } } as never, { sourceId: SRC }), { tier: 'operator_curated', origin: { channel: 'cli' } });
+          const [row] = await arm.engine.readPageTrustRows({ ids: [Number(page.id)] });
+          owner.saved = { id: Number(page.id), tier: row?.trust_tier };
+        }
+        return original.call(this, fn);
+      };
+      let outcome: string;
+      try { outcome = await write(arm.engine, 'bob-example', 'extract_entities', 'notes/lunch'); } finally { target.transaction = original; }
+      const page = await arm.engine.getPage(slug, { sourceId: SRC });
+      const [row] = page ? await arm.engine.readPageTrustRows({ ids: [Number(page.id)] }) : [];
+      const seen = {
+        backend: arm.backend, outcome, replacedSameRow: owner.saved !== null && page !== null && Number(page.id) === owner.saved.id,
+        text: page?.compiled_truth, tierKept: row?.trust_tier === owner.saved?.tier,
+        timeline: (await arm.engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never)).length,
+        links: (await arm.engine.getLinks(slug, { sourceId: SRC } as never)).map(l => l.to_slug),
+      };
+      expect(seen).toEqual({ backend: arm.backend, outcome: 'written', replacedSameRow: true, text: 'Private notes the owner keeps.', tierKept: true, timeline: 0, links: [] });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
