@@ -268,6 +268,27 @@ describe('computeTermEvidence (pure)', () => {
     const midBytes = (midCheck.meta?.query_terms ?? []).reduce((n, s) => n + Buffer.byteLength(s, 'utf8'), 0);
     expect(midBytes).toBeLessThanOrEqual(1024);
 
+    // Two colliding 30 KB tokens sharing a huge prefix must disambiguate in linear time (no quadratic Array.from inside while loop).
+    const hugePrefix = 'a'.repeat(30_000);
+    const hugeTokA = hugePrefix + '1' + 'b'.repeat(200);
+    const hugeTokB = hugePrefix + '2' + 'b'.repeat(200);
+    const disambigStart = performance.now();
+    const hugeTerms = extractQueryContentTerms(`${hugeTokA} ${hugeTokB}`);
+    expect(performance.now() - disambigStart).toBeLessThan(500);
+    expect(hugeTerms.length).toBe(2);
+    expect(new Set(hugeTerms.map(t => t.term)).size).toBe(2);
+
+    // Colliding long URLs followed by enough terms + an embedded phone hitting the 12-term cap must still disambiguate labels.
+    const capPad = Array.from({ length: 9 }, (_, i) => `padword${i}`).join(' ');
+    const phoneCapTerms = extractQueryContentTerms(`${midUrlA} ${midUrlB} ${capPad} (415) 555-0142 extraword`);
+    expect(phoneCapTerms.length).toBe(12);
+    expect(new Set(phoneCapTerms.slice(0, 2).map(t => t.term)).size).toBe(2);
+
+    // Unit level: redaction markers in chunk text never falsely match query words.
+    expect(computeTermEvidence('heron openai', [makeRow({ title: 'Heron', chunk_text: 'Heron <REDACTED:openai> note.' })]).meta).toEqual({
+      missing_from_results: ['openai'],
+    });
+
     // Adversarial incomplete truncation marker with heavy whitespace must stay linear-time (no ReDoS).
     const startMs = performance.now();
     computeTermEvidence('atlas', [makeRow({ chunk_text: '… [truncated 10 chars — ' + ' '.repeat(20_000) })]);
@@ -546,32 +567,9 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     }
   });
 
-  test('secret redaction: redacted chunk secrets never match and query secrets never leak into term_evidence', async () => {
-    const fakeKey = 'sk-' + 'AbCdEf1234567890'.repeat(3);
-    await asOwner(engine, async tx => {
-      await importFromContent(tx, 'notes/heron-secret', [
-        '# Heron Secret Note',
-        `Heron deployment credential ${fakeKey} stored here.`,
-      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
-    });
-    // Querying the secret itself must NOT echo the raw secret in missing_from_results.
-    const res = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: `heron ${fakeKey} quantumflux` }, mcpOpts(false)));
-    const serialized = JSON.stringify(res);
-    expect(serialized).not.toContain(fakeKey);
-    expect((res._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-      missing_from_results: ['quantumflux'],
-    });
-
-    // Redaction marker "<REDACTED:openai>" in the chunk must NOT falsely match a query for "openai".
-    const markerRes = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: 'heron openai' }, mcpOpts(false)));
-    expect((markerRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-      missing_from_results: ['openai'],
-    });
-
-    // Query redaction must stay isolated from result-row redaction so an assignment-style query
-    // cannot contaminate row echoValues and redact unredacted tokens inside returned rows.
+  test('secret redaction: fail closed on redacted responses, isolate query redaction, and prevent hidden-evidence oracles', async () => {
+    // 1. Query redaction stays isolated from result-row redaction: an assignment-style query
+    //    never contaminates row redaction AND its query-local secret never leaks into term_evidence.
     const refToken = 'Zx9QwErTy7UiOp3AsDfGh';
     await asOwner(engine, async tx => {
       await importFromContent(tx, 'notes/heron-ref', [
@@ -592,79 +590,23 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
       expect(JSON.stringify(isoRes._meta).toLowerCase()).not.toContain(refToken.toLowerCase());
     }
 
-    // One-way row->query echoValues: a lowercase opaque bearer credential redacted from a row must NOT be
-    // echoed verbatim into _meta.retrieval.term_evidence or CLI stderr when queried bare.
-    const bearerSecret = 'opaquelowercasebearertoken1234567890';
-    await asOwner(engine, async tx => {
-      await importFromContent(tx, 'notes/heron-bearer', [
-        '# Heron Bearer Note',
-        `Heron header Authorization: Bearer ${bearerSecret} stored here.`,
-      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
-    });
-    for (const extra of [{}, { return_unit: 'page' as const }]) {
-      const bearerRes = await withEnv(KEYLESS_ENV, () =>
-        dispatchToolCall(engine, 'search', { query: `heron ${bearerSecret} quantumflux`, ...extra }, mcpOpts(false)));
-      expect(JSON.stringify(bearerRes).toLowerCase()).not.toContain(bearerSecret);
-      expect((bearerRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-        missing_from_results: ['quantumflux'],
-      });
-    }
+    // 2. Query-local secret scrubbing catches Unicode equivalents (İstanbul, Kelvin K, decomposed Hangul jamo) without row leakage.
+    const { hasRedactionMarker, redactQueryForDiagnostics, redactRetrievalOutput } = await import('../../src/core/search/output-redaction.ts');
+    const qSecret = 'querylocalbearersecret9876543210';
+    const qKelvin = qSecret.replace('k', 'K');
+    const qRedacted = redactQueryForDiagnostics(`İstanbul Bearer ${qSecret} repeat ${qSecret.toUpperCase()} ${qKelvin}`);
+    expect(qRedacted.toLowerCase()).not.toContain(qSecret);
+    const jamoHangul = '\u1112\u1161\u11ab\u1100\u1173\u11afZx9QwErTy7UiOp3AsDfGh';
+    const composedHangul = '한글Zx9QwErTy7UiOp3AsDfGh';
+    const hangulRedacted = redactQueryForDiagnostics(`api_key="${jamoHangul}" repeat ${composedHangul}`);
+    expect(hangulRedacted).not.toContain(composedHangul);
+    expect(hangulRedacted).not.toContain(jamoHangul);
+    const hangulReverse = redactQueryForDiagnostics(`api_key="${composedHangul}" repeat ${jamoHangul}`);
+    expect(hangulReverse).not.toContain(composedHangul);
+    expect(hangulReverse).not.toContain(jamoHangul);
 
-    // Query with Unicode length-changing lowercase (İstanbul) + differently-cased copy of a row bearer secret must still scrub it.
-    const istanbulRes = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: `İstanbul heron ${bearerSecret.toUpperCase()} quantumflux` }, mcpOpts(false)));
-    expect(JSON.stringify(istanbulRes).toLowerCase()).not.toContain(bearerSecret);
-
-    // Unicode Kelvin sign (K U+212A) or accented variant of a row bearer secret must NOT bypass redaction after term normalization.
-    const kelvinVariant = bearerSecret.replace('k', 'K');
-    const kelvinRes = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: `heron ${kelvinVariant} quantumflux` }, mcpOpts(false)));
-    expect(JSON.stringify(kelvinRes).toLowerCase()).not.toContain(bearerSecret);
-    expect((kelvinRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-      missing_from_results: ['quantumflux'],
-    });
-
-    // Transcript/conversation row copied by neutralizeTranscriptRows on page evidence path must still scrub its redacted bearer token.
-    const convSecret = 'transcriptlowercasetoken9876543210';
-    await asOwner(engine, async tx => {
-      await importFromContent(tx, 'conversations/heron-chat', [
-        '---',
-        'type: conversation',
-        '---',
-        '# Heron Chat',
-        `Heron shared Authorization: Bearer ${convSecret} in chat.`,
-      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
-    });
-    const convRes = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: `heron ${convSecret} quantumflux`, return_unit: 'page' }, mcpOpts(false)));
-    expect(JSON.stringify(convRes).toLowerCase()).not.toContain(convSecret);
-    expect((convRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-      missing_from_results: ['quantumflux'],
-    });
-    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'conversations/heron-chat'`);
-
-    // Two redactions on one line with snippet cut between them: ONLY the first (visible) marker contributes; hidden second secret does NOT alter query diagnostics.
-    const visLineSecret = 'firstvisiblesecrettoken1234567890';
-    const cutLineSecret = 'secondhiddenlinecuttoken1234567890';
-    await asOwner(engine, async tx => {
-      await importFromContent(tx, 'notes/heron-twosecrets', [
-        '# Heron Two Secrets',
-        `Heron Authorization: Bearer ${visLineSecret} ${'pad '.repeat(20)} Authorization: Bearer ${cutLineSecret} tail.`,
-      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
-    });
-    const cutRes = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: `heron ${visLineSecret} ${cutLineSecret}`, snippet_chars: 90 }, mcpOpts(false)));
-    expect(JSON.stringify(cutRes).toLowerCase()).not.toContain(visLineSecret);
-    // Second secret was cut before its marker was shown -> does NOT enter visible echoes (no hidden-suffix oracle).
-    expect((cutRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-      missing_from_results: [cutLineSecret],
-    });
-    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/heron-twosecrets'`);
-
-    // Nested projected field (follow_up.args.grep) redaction marker visible even when chunk_text is snippet-capped must still scrub query secret.
-    const { redactRetrievalOutput, collectVisibleSpanEchoes } = await import('../../src/core/search/output-redaction.ts');
+    // 3. Nested projected field (follow_up.args.grep) carrying a redaction marker triggers fail-closed detection even when chunk_text is capped.
     const nestedSecret = 'nestedfollowupbearertoken1234567890';
-    const spanSink = new Map();
     const nestedOut = redactRetrievalOutput([{
       slug: 'notes/nested',
       page_id: 99,
@@ -673,20 +615,12 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
       title: 'Nested',
       chunk_text: 'short prefix ' + 'pad '.repeat(30) + `Authorization: Bearer ${nestedSecret}`,
       follow_up: { op: 'facts', args: { grep: `Authorization: Bearer ${nestedSecret}` } },
-    }], {}, { spanSink });
+    }], {});
     const cappedRow = { ...nestedOut.results[0]!, chunk_text: 'short prefix… [truncated 100 chars — get_page notes/nested for full text]' };
-    const collectedNested = collectVisibleSpanEchoes([cappedRow], [cappedRow], spanSink);
-    expect(collectedNested.has(nestedSecret)).toBe(true);
+    expect(hasRedactionMarker([cappedRow])).toBe(true);
+    expect(hasRedactionMarker([{ ...cappedRow, follow_up: { op: 'facts', args: { grep: 'plain' } } }])).toBe(false);
 
-    // Exhausted row echo quota (64+ row bearers) must NOT starve query-local secret echo redaction.
-    const { redactQueryWithEchoValues } = await import('../../src/core/search/output-redaction.ts');
-    const fullRowEcho = new Map<string, string>();
-    for (let i = 0; i < 70; i++) fullRowEcho.set(`rowbearersecret${String(i).padStart(2, '0')}abcdefghij`, 'bearer');
-    const qSecret = 'querylocalbearersecret9876543210';
-    const qRedacted = redactQueryWithEchoValues(`Bearer ${qSecret} repeat ${qSecret}`, fullRowEcho);
-    expect(qRedacted).not.toContain(qSecret);
-
-    // Below-floor row dropped by stampPageTrust (min_trust) must NOT leak its redacted secret into query diagnostics.
+    // 4. Below-floor row dropped by stampPageTrust (min_trust) never affects caller term_evidence (zero withheld-row oracle).
     const withheldSecret = 'withheldworldbearertoken1234567890';
     await asOwner(engine, async tx => {
       await importFromContent(tx, 'notes/heron-withheld', [
@@ -699,11 +633,68 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
       dispatchToolCall(engine, 'search', { query: `heron ${withheldSecret} quantumflux`, return_unit: 'page', min_trust: 'operator_curated' }, mcpOpts(false)));
     const tfRows = JSON.parse(trustFiltered.content[0]!.text) as Array<{ slug: string }>;
     expect(tfRows.some(r => r.slug === 'notes/heron-withheld')).toBe(false);
-    // Because the withheld row was filtered out, its secret never enters caller diagnostics' echo dictionary.
     expect((trustFiltered._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
       missing_from_results: [withheldSecret, 'quantumflux'],
     });
     await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/heron-withheld'`);
+
+    // 5. Snippet truncation cutting BEFORE any redaction marker never exposes a hidden-suffix oracle.
+    const hiddenTailSecret = 'hiddentailsuffixbearertoken1234567890';
+    await asOwner(engine, async tx => {
+      await importFromContent(tx, 'notes/heron-hidden-tail', [
+        '# Heron Hidden Tail',
+        `Heron prefix ${'pad '.repeat(25)} Authorization: Bearer ${hiddenTailSecret} tail.`,
+      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+    });
+    const hiddenTailRes = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: `heron ${hiddenTailSecret} quantumflux`, snippet_chars: 60 }, mcpOpts(false)));
+    expect(JSON.stringify(hiddenTailRes.content)).not.toContain('<REDACTED:');
+    expect((hiddenTailRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+      missing_from_results: [hiddenTailSecret, 'quantumflux'],
+    });
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/heron-hidden-tail'`);
+
+    // 6. Visible redacted rows (API keys, lowercase bearer, padded share keys, neutralized transcripts, two secrets on one line):
+    //    fail closed by omitting term_evidence so zero redacted secret or alias ever echoes to _meta or CLI stderr.
+    const fakeKey = 'sk-' + 'AbCdEf1234567890'.repeat(3);
+    const bearerSecret = 'opaquelowercasebearertoken1234567890';
+    const convSecret = 'transcriptlowercasetoken9876543210';
+    const shareKeyUnpadded = 'A9zK7mPqR2xT8vW4yB6nC1dF3gH5jL0sU9eV2wX4yZ8';
+    try {
+      await asOwner(engine, async tx => {
+        await importFromContent(tx, 'notes/heron-secret', [
+          '# Heron Secret Note',
+          `Heron deployment credential ${fakeKey} stored here.`,
+        ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+        await importFromContent(tx, 'notes/heron-bearer', [
+          '# Heron Bearer Note',
+          `Heron header Authorization: Bearer ${bearerSecret} stored here.`,
+          `Heron share https://share.1password.com/s#${shareKeyUnpadded}== stored here.`,
+        ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+        await importFromContent(tx, 'conversations/heron-chat', [
+          '---',
+          'type: conversation',
+          '---',
+          '# Heron Chat',
+          `Heron shared <tool_call>run()</tool_call> Authorization: Bearer ${convSecret} in chat.`,
+        ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+      });
+      for (const [query, extra, forbidden] of [
+        [`heron ${fakeKey} quantumflux`, {}, fakeKey],
+        [`heron ${bearerSecret} quantumflux`, {}, bearerSecret],
+        [`heron ${bearerSecret} quantumflux`, { return_unit: 'page' as const }, bearerSecret],
+        [`heron ${bearerSecret.replace('k', 'K')} quantumflux`, {}, bearerSecret],
+        [`heron ${shareKeyUnpadded} quantumflux`, {}, shareKeyUnpadded],
+        [`heron ${convSecret} quantumflux`, { return_unit: 'page' as const }, convSecret],
+        [`heron ${bearerSecret} quantumflux`, { explain: true }, bearerSecret],
+      ] as const) {
+        const r = await withEnv(KEYLESS_ENV, () => dispatchToolCall(engine, 'search', { query, ...extra }, mcpOpts(false)));
+        expect(JSON.stringify(r).toLowerCase()).not.toContain(forbidden.toLowerCase());
+        expect((r._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence).toBeUndefined();
+      }
+    } finally {
+      await engine.executeRaw(`DELETE FROM pages WHERE slug IN ('notes/heron-secret', 'notes/heron-bearer', 'conversations/heron-chat', 'notes/heron-ref')`);
+    }
   });
 
   test('preserves _meta.retrieval.coverage alongside term_evidence without overwriting it', async () => {

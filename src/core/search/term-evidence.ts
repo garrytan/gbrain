@@ -357,16 +357,17 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
   };
 
   let cursor = 0;
+  let full = false;
   for (const m of trimmed.matchAll(EMBEDDED_PHONE_RE)) {
     const start = m.index ?? 0;
     if (start < cursor) continue;
     const id = parseIdentifier(m[0]);
     if (!id || id.kind !== 'phone') continue;
-    if (start > cursor && !pushWordsFromText(trimmed.slice(cursor, start))) return out;
-    if (!pushIdentifier(id)) return out;
+    if (start > cursor && !pushWordsFromText(trimmed.slice(cursor, start))) { full = true; break; }
+    if (!pushIdentifier(id)) { full = true; break; }
     cursor = start + m[0].length;
   }
-  if (cursor < trimmed.length) pushWordsFromText(trimmed.slice(cursor));
+  if (!full && cursor < trimmed.length) pushWordsFromText(trimmed.slice(cursor));
   return disambiguateDisplayLabels(out, rawTerms);
 }
 
@@ -383,16 +384,18 @@ function disambiguateDisplayLabels(terms: QueryContentTerm[], rawTerms: Readonly
   if (!hasCollision) return terms;
   const result = terms.map(t => ({ ...t }));
   const usedLabels = new Set(result.map(t => t.term));
+  let totalBytes = result.reduce((n, t) => n + utf8ByteLength(t.term), 0);
   for (const [, indices] of groups) {
     if (indices.length < 2) continue;
-    const baseChars = Array.from(rawTerms[indices[0]!]!);
+    const decoded = indices.map(idx => Array.from(rawTerms[idx]!));
+    const baseChars = decoded[0]!;
     let diffAt = 0;
-    while (diffAt < baseChars.length && indices.every(idx => Array.from(rawTerms[idx]!)[diffAt] === baseChars[diffAt])) {
+    while (diffAt < baseChars.length && decoded.every(chars => chars[diffAt] === baseChars[diffAt])) {
       diffAt++;
     }
     for (let rank = 0; rank < indices.length; rank++) {
       const idx = indices[rank]!;
-      const chars = Array.from(rawTerms[idx]!);
+      const chars = decoded[rank]!;
       const prevBytes = utf8ByteLength(result[idx]!.term);
       const headLen = 32;
       const tailLen = 30;
@@ -404,14 +407,19 @@ function disambiguateDisplayLabels(terms: QueryContentTerm[], rawTerms: Readonly
         const cArr = Array.from(core);
         return cArr.slice(0, MAX_TERM_EVIDENCE_TERM_CHARS - suffix.length).join('') + suffix;
       };
-      let candidate = buildCandidate(midLen, '');
-      if (usedLabels.has(candidate)) candidate = buildCandidate(midLen, `#${rank + 1}`);
+      let suffix = '';
+      let candidate = buildCandidate(midLen, suffix);
+      if (usedLabels.has(candidate)) {
+        suffix = `#${rank + 1}`;
+        candidate = buildCandidate(midLen, suffix);
+      }
       while (midLen > 4 && utf8ByteLength(candidate) > prevBytes) {
         midLen -= 2;
-        candidate = buildCandidate(midLen, usedLabels.has(candidate) ? `#${rank + 1}` : '');
+        candidate = buildCandidate(midLen, suffix);
       }
-      const totalBytes = result.reduce((n, t) => n + utf8ByteLength(t.term), 0);
-      if (totalBytes - prevBytes + utf8ByteLength(candidate) <= MAX_TERM_EVIDENCE_BYTES) {
+      const nextBytes = utf8ByteLength(candidate);
+      if (totalBytes - prevBytes + nextBytes <= MAX_TERM_EVIDENCE_BYTES) {
+        totalBytes = totalBytes - prevBytes + nextBytes;
         result[idx]!.term = candidate;
         usedLabels.add(candidate);
       }
