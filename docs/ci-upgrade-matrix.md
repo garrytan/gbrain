@@ -111,7 +111,13 @@ The old release's updater must only ever see the candidate:
   `HTTPS_PROXY` sends the GitHub hosts to a local TLS server whose certificate a
   per-run CA signs (`NODE_EXTRA_CA_CERTS`), tunnels only `registry.npmjs.org`
   to the internet for dependencies, and refuses every other host. Refused hosts
-  are listed in the receipt (`interposition.denied`).
+  are listed in the receipt (`interposition.denied`). Pinned external GitHub
+  release tarballs declared in active refs' `package.json` or `bun.lock`
+  (excluding `garrytan/gbrain`) are fetched once server-side across GitHub
+  release-asset hosts, SHA-512 verified against `bun.lock` when present, cached
+  under the shared archive directory, and served as `200` over the local TLS
+  proxy (logged distinctly with `external_dep`); unlisted `github.com` paths
+  still return `404`.
 
 Every from-version installs and upgrades through these paths today, so no
 from-version is listed as un-interposable. The binary updater

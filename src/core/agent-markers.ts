@@ -8,7 +8,7 @@
  * marker tokens lose their opening bracket, so a page title or model name
  * cannot open or close a block. Field names come from the fixed vocabulary.
  */
-import { commandUnavailable, inertText, invalidArgument, shellQuote, type Decision, type DecisionOption, type RenderedAction, type RenderedNotice } from './agent-output.ts';
+import { actionSteps, commandUnavailable, inertText, invalidArgument, shellQuote, type Decision, type DecisionOption, type RenderedAction, type RenderedNotice } from './agent-output.ts';
 
 /** What a capped line prints instead of a command that does not fit whole (GCH5-05: never a cut command). */
 export const COMMAND_TOO_LONG = '(the command is too long for this line; read it from --json)';
@@ -128,22 +128,34 @@ export function renderCliNotices(notices: readonly RenderedNotice[], opts: { jso
   if (notices.length === 0) return {};
   if (opts.json) return { json: [...notices] };
   if (opts.tty) {
-    const lines = notices.flatMap(n => [
-      `Note [${n.code}]: ${n.why}`,
-      // No cap on a TTY line, so the command prints whole; argv with no command says so (GCH5-05).
-      ...(n.fix ? (f => f ? [f] : [])(actionCommandField('  Fix: ', n.fix, Infinity)) : []),
-      ...(n.decisions ?? []).flatMap(d => [
-        `  ${inertText(d.question, MAX_FIELD)} (default: ${inertText(d.default, 80)})`,
-        ...d.options.map(o => `    - ${optionText(o)}`),
-      ]),
-    ]);
+    const lines = notices.flatMap(n => {
+      const steps = n.fix ? actionSteps(n.fix) : [];
+      // No cap on a TTY line, so each command prints whole; argv with no command says so (GCH5-05).
+      const unavailable = steps.length === 0 && n.fix ? actionCommandField('  Fix: ', n.fix, Infinity) : undefined;
+      return [
+        `Note [${n.code}]: ${n.why}`,
+        ...(steps.length > 0 ? [`  Fix: ${steps[0]}`, ...steps.slice(1).map(s => `  Then: ${s}`)] : unavailable ? [unavailable] : []),
+        ...(n.decisions ?? []).flatMap(d => [
+          `  ${inertText(d.question, MAX_FIELD)} (default: ${inertText(d.default, 80)})`,
+          ...d.options.map(o => `    - ${optionText(o)}`),
+        ]),
+      ];
+    });
     return { stderr: `${lines.join('\n')}\n` };
   }
-  const blocks = notices.map(n => agentBlock({
-    why: `[${n.code}] ${n.why}`,
-    next: n.fix ? actionCommandField(`${n.fix.next}: `, n.fix) ?? n.fix.next : undefined,
-    consent: n.fix?.consent.length ? n.fix.consent.join(', ') : undefined,
-    actor: n.fix?.actor,
-  }, { showUser: n.user_message, decisions: n.decisions })).join('');
+  const blocks = notices.map(n => {
+    const steps = n.fix ? actionSteps(n.fix) : [];
+    const cmdText = steps.join(' && ');
+    // A capped line prints the chained command whole or the too-long note, never a cut command (GCH5-05).
+    const next = !n.fix ? undefined
+      : cmdText ? commandField(`${n.fix.next}: `, cmdText)
+      : actionCommandField(`${n.fix.next}: `, n.fix) ?? n.fix.next;
+    return agentBlock({
+      why: `[${n.code}] ${n.why}`,
+      next,
+      consent: n.fix?.consent.length ? n.fix.consent.join(', ') : undefined,
+      actor: n.fix?.actor,
+    }, { showUser: n.user_message, decisions: n.decisions });
+  }).join('');
   return opts.stdoutIsData ? { stderr: blocks } : { stdout: blocks };
 }

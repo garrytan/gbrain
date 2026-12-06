@@ -373,6 +373,34 @@ async function legacyToolCall(name: string, args: Record<string, unknown>): Prom
 // ---------------------------------------------------------------------------
 
 describe('E5 truthful catalog — legacy bearer transport (real HTTP, PGLite)', () => {
+  e5test('suspended code reads are absent from HTTP tools/list and request_tools and denied as unknown_tool', async () => {
+    const names = ['code_callers', 'code_callees', 'code_def', 'code_refs', 'code_blast', 'code_flow'];
+    const listed = await legacyToolsList();
+    const catalogResult = await legacyRpc('tools/call', { name: 'request_tools', arguments: {} });
+    const catalog = JSON.parse((catalogResult.result as ToolResult).content[0]!.text) as {
+      catalog: Array<{ area: string; tools: Array<string | { name: string }> }>;
+    };
+    const catalogAreas = catalog.catalog.map(group => group.area);
+    const catalogNames = catalog.catalog.flatMap(group => group.tools.map(t => (typeof t === 'string' ? t : t.name)));
+    expect(catalogAreas).not.toContain('code');
+    const areaResult = await legacyRpc('tools/call', { name: 'request_tools', arguments: { area: 'code' } });
+    const areaDoc = JSON.parse((areaResult.result as ToolResult).content[0]!.text) as {
+      catalog: Array<{ area: string; tools: unknown[] }>;
+      did_you_mean?: string[];
+    };
+    expect(areaDoc.catalog.map(group => group.area)).not.toContain('code');
+    expect(areaDoc.did_you_mean ?? []).not.toContain('code');
+    const detailsResult = await legacyRpc('tools/call', { name: 'request_tools', arguments: { tools: [...names, 'get_health'] } });
+    const details = JSON.parse((detailsResult.result as ToolResult).content[0]!.text) as { tools: Array<{ name: string }> };
+    expect(details.tools.map(tool => tool.name)).toEqual(['get_health']);
+    for (const name of names) {
+      expect(listed.has(name)).toBe(false);
+      expect(catalogNames).not.toContain(name);
+      const denied = await legacyToolCall(name, name === 'code_flow' ? { entry_point: 'exampleFn' } : { symbol: 'exampleFn' });
+      expect(denied.kind).toBe('unknown');
+    }
+  });
+
   e5test('gates off: tools/list is exactly the expected honest set (no gated, no localOnly)', async () => {
     await setGates(false);
     const listed = await legacyToolsList();
@@ -525,6 +553,12 @@ describe('E5 truthful catalog — OAuth-path cells (serve-http seams over dispat
     }
     // …and agent-lane ops are NOT (admin does not imply agent, v0.38 D13).
     expect(listed.has('submit_agent')).toBe(false);
+    // Suspended code reads are localOnly and never advertised or callable on OAuth HTTP.
+    for (const codeOp of ['code_callers', 'code_callees', 'code_def', 'code_refs', 'code_blast', 'code_flow']) {
+      expect(listed.has(codeOp)).toBe(false);
+      const denied = await oauthToolCall(cell, codeOp, codeOp === 'code_flow' ? { entry_point: 'exampleFn' } : { symbol: 'exampleFn' });
+      expect(denied.kind).toBe('unknown');
+    }
 
     expect(await sweepCell(cell, listed)).toEqual([]);
 

@@ -175,8 +175,9 @@ there. The raw-SQL ratchet above accepts a raised row with any note and so
 cannot stop that. This guard parses the Rust-served surface (`src/core/ops/`,
 `src/core/search/`, `src/core/operations.ts`, `src/mcp/`, the
 `src/commands/{sources,sync,import,search,query,get,serve,init}*.ts` files and the
-`src/core/{page,sync,import,duplicate-import,source,search}*.ts` files; never the
-engine files the raw-SQL ratchet skips) and fails on every call to a raw entry
+`src/core/{page,sync,import,duplicate-import,source,search}*.ts` files, plus
+`src/core/page-state/projection-status.ts`, the projection-status cache a stdio
+serve starts; never the engine files the raw-SQL ratchet skips) and fails on every call to a raw entry
 point: `executeRaw`, `executeRawDirect`, `executeRawJsonb`, `scopedRawRead`, and
 each member the Rust member table (`src/core/rust-engine/members/`) classes
 `raw_sql`. Imports are not followed, because nearly every module is reachable
@@ -275,7 +276,14 @@ reason per entry, never a name prefix). A leading `rethrowCapabilityRefusal(err)
 the truth is "I could not look", and the Rust engine copies that answer. The
 header of the script lists the shapes it does not count.
 
-A third metric, `capability_refusal_swallowed` (rule in
+A third metric, `promise_catch_raw_closure`, counts the `.catch(fn)` that
+answers empty on a call to a local function with no read-verb name whose body
+runs raw SQL (`executeRaw`, `executeRawDirect`, `executeRawJsonb`,
+`scopedRawRead`), as in `refresh().catch(() => undefined)`. The two metrics
+above do not look through the call, so a Rust brain's refusal of that read was
+hidden. It was baselined once, at 15 rows; its rows only shrink.
+
+A fourth metric, `capability_refusal_swallowed` (rule in
 `scripts/capability-refusal-rule.ts`), counts a catch around a raw-SQL engine
 call (`executeRaw`, `executeRawDirect`, `executeRawJsonb`, including the bare
 `executeRawJsonb(engine, ...)` helper and a call inside a callback the try

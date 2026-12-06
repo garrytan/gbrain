@@ -35,7 +35,7 @@ src/commands/doctor/checks/function-search-path.ts	execute_raw	1
 src/commands/doctor/checks/git-convergence.ts	execute_raw	1
 src/commands/doctor/checks/graph-embedding.ts	execute_raw	1
 src/commands/doctor/checks/guest-source.ts	execute_raw	2
-src/commands/doctor/checks/keyword-plan.ts	execute_raw	3
+src/commands/doctor/checks/keyword-plan.ts	execute_raw	4	explain: applies transaction-local KEYWORD_STATEMENT_SETTINGS/enable_seqscan via searchSettingsStatement before EXPLAIN so canary matches runtime
 src/commands/doctor/checks/landing-gaps.ts	execute_raw	1
 src/commands/doctor/checks/learning-note.ts	execute_raw	3	nightly learning PR 4: the learning_items ledger (v334) has no typed engine methods yet; doctor learning_note reads the newest run, its items by kind and the 30-day kept and undone shares
 src/commands/doctor/checks/managed-guard.ts	execute_raw	1
@@ -443,6 +443,7 @@ src/core/persistence/searchable.ts	execute_raw	1
 src/core/persistence/segmented-apply.ts	execute_raw	6
 src/core/persistence/skill-activation.ts	execute_raw	11
 src/core/persistence/sync-drain.ts	execute_raw	1
+src/core/persistence/sync-hold-delete.ts	execute_raw	3	#11057 (GST-5187): extracted from sync-holds.ts with settledDeletionHolds moved over; converts with sync-holds.ts
 src/core/persistence/sync-pass-confirm.ts	execute_raw	8
 src/core/persistence/sync-run.ts	execute_raw	7
 src/core/persistence/unbound-source.ts	execute_raw	3
@@ -552,7 +553,7 @@ src/core/transcripts/hermes.ts	driver_call	1
 src/core/transcripts/ingest.ts	execute_raw	3
 src/core/transcripts/recover.ts	execute_raw	1
 src/core/transcripts/secret-audit.ts	execute_raw	1
-src/core/trust/backfill.ts	execute_raw	6
+src/core/trust/backfill.ts	execute_raw	7	relowerClaimedRows: the pass-0 candidate scan, propagation passes and apply (#11122) read classifier SQL on raw-SQL engines only; a Rust brain refuses by name after countClaimLiftedRows
 src/core/trust/claim.ts	execute_raw	7
 src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/held-removals.ts	execute_raw	4

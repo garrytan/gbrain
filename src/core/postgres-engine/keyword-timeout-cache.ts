@@ -173,7 +173,7 @@ export class KeywordTimeoutNegativeCache {
    * throws KeywordSkippedAfterTimeoutError without running anything, and a
    * genuine statement timeout records the key before the error propagates.
    */
-  async run<T>(enabled: boolean, db: KeywordTimeoutDb, keyParts: unknown[], exec: () => Promise<T>): Promise<T> {
+  async run<T>(enabled: boolean, db: KeywordTimeoutDb, keyParts: unknown[], exec: () => Promise<T>, rerunExec: () => Promise<unknown> = exec): Promise<T> {
     if (!enabled) return exec();
     const key = createHash('sha256').update(JSON.stringify(keyParts)).digest('hex');
     const entry = this.entries.get(key);
@@ -188,7 +188,7 @@ export class KeywordTimeoutNegativeCache {
     try {
       return await exec();
     } catch (error) {
-      if (isGenuineStatementTimeout(error)) await this.recordTimeout(key, db, exec);
+      if (isGenuineStatementTimeout(error)) await this.recordTimeout(key, db, rerunExec);
       throw error;
     }
   }

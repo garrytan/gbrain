@@ -16,6 +16,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isOptMemoryRecord, serializeOptMemoryRecord as coreSerializeOptMemoryRecord } from '@gskills/core/safety';
 import { redactFindings, scanText } from '../secret-scan.ts';
 import { assertLegacySkillFilesystemWrite } from '../skillpack/writer-guard.ts';
 
@@ -63,7 +64,7 @@ export function validateOptMemoryRecord(value: unknown): { ok: true; record: Opt
   for (const key of REQUIRED_STRINGS) {
     if (typeof v[key] !== 'string' || !(v[key] as string).trim()) return { ok: false, error: `missing_or_invalid: ${key}` };
   }
-  if (!ISO_UTC.test(v.ts as string)) return { ok: false, error: 'invalid_ts' };
+  if (!ISO_UTC.test(v.ts as string) || Number.isNaN(Date.parse(v.ts as string))) return { ok: false, error: 'invalid_ts' };
   if (!(OPT_MEMORY_SOURCES as readonly string[]).includes(v.source as string)) return { ok: false, error: 'invalid_source' };
   if (!('observed_outcome' in v) || (v.observed_outcome !== null && typeof v.observed_outcome !== 'string')) return { ok: false, error: 'missing_or_invalid: observed_outcome' };
   if (!('benchmark' in v) || (v.benchmark !== null && typeof v.benchmark !== 'string')) return { ok: false, error: 'missing_or_invalid: benchmark' };
@@ -92,7 +93,8 @@ function canonicalRecord(r: OptMemoryRecord): OptMemoryRecord {
 }
 
 export function serializeOptMemoryRecord(record: OptMemoryRecord): string {
-  return JSON.stringify(canonicalRecord(record));
+  const canonical = canonicalRecord(record);
+  return isOptMemoryRecord(canonical) ? coreSerializeOptMemoryRecord(canonical) : JSON.stringify(canonical);
 }
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
@@ -122,7 +124,7 @@ export function redactOptMemoryRecord(record: OptMemoryRecord): { record: OptMem
     r.kinds.forEach((k) => kinds.add(k));
     return r.text;
   };
-  const out: OptMemoryRecord = {
+  const out: OptMemoryRecord = canonicalRecord({
     ...record,
     skill: clean(record.skill),
     root_cause: clean(record.root_cause),
@@ -133,7 +135,7 @@ export function redactOptMemoryRecord(record: OptMemoryRecord): { record: OptMem
     model: clean(record.model),
     benchmark: record.benchmark === null ? null : clean(record.benchmark),
     ...(typeof record.base_commit === 'string' ? { base_commit: clean(record.base_commit) } : {}),
-  };
+  });
   if (scanText(serializeOptMemoryRecord(out)).length > 0) return null;
   return { record: out, kinds: [...kinds] };
 }

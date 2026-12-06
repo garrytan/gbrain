@@ -721,6 +721,12 @@ type FallibleKeySeam = std::cell::RefCell<Option<Box<dyn FnMut(&[u8]) -> Result<
 
 #[cfg(test)]
 thread_local! {
+    /// Test probe: the most bytes one batch of a merged scan copied on this thread.
+    static MAX_BATCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
     /// Test seam: runs before each write a statement's merge sends to the base, with its key and
     /// the transaction's aborted flag; a test panics from it to stand for a store that panics part
     /// way through the merge.
@@ -791,10 +797,6 @@ fn counter_value(key: &[u8], value: &[u8]) -> Option<u64> {
     keys::be8(value)
 }
 
-fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
-    key >= start && key < end
-}
-
 /// The counters an end without a commit writes forward: each counter's highest value, and each
 /// sequence's highest allocation unless its ids went back (`given_back`).
 fn forward_counters(
@@ -845,6 +847,108 @@ fn raise_forward(
     }
 }
 
+/// One layer's writes in a key range, in scan order: a key and its operation.
+type LayerEntries<'a> = Box<dyn Iterator<Item = (&'a Vec<u8>, &'a LayerOp)> + 'a>;
+
+/// The writes of a transaction's overlay layers in one key range, merged in scan order without copying a value: the
+/// layers are given top first. A key several layers wrote yields their operations top first, up to the first `Set`
+/// (what is below a `Set` cannot show).
+struct Overlay<'a> {
+    layers: Vec<std::iter::Peekable<LayerEntries<'a>>>,
+    reverse: bool,
+}
+
+impl<'a> Overlay<'a> {
+    fn new(
+        layers: impl Iterator<Item = &'a Layer>,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+    ) -> Self {
+        let range = (
+            Bound::Included(start.to_vec()),
+            Bound::Excluded(end.to_vec()),
+        );
+        let layers = layers
+            .map(|layer| {
+                let entries = layer.writes.range::<Vec<u8>, _>(range.clone());
+                let entries: LayerEntries<'a> = if reverse {
+                    Box::new(entries.rev())
+                } else {
+                    Box::new(entries)
+                };
+                entries.peekable()
+            })
+            .collect();
+        Overlay { layers, reverse }
+    }
+
+    /// The layer holding the next key in scan order (the top one on a tie), if any is left.
+    fn leader(&mut self) -> Option<usize> {
+        let reverse = self.reverse;
+        let mut best: Option<(usize, &'a Vec<u8>)> = None;
+        for (i, layer) in self.layers.iter_mut().enumerate() {
+            if let Some(&(key, _)) = layer.peek() {
+                let first = match best {
+                    None => true,
+                    Some((_, b)) => {
+                        if reverse {
+                            key > b
+                        } else {
+                            key < b
+                        }
+                    }
+                };
+                if first {
+                    best = Some((i, key));
+                }
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// The next key in scan order, without consuming it.
+    fn peek_key(&mut self) -> Option<&'a [u8]> {
+        let i = self.leader()?;
+        self.layers[i].peek().map(|&(key, _)| key.as_slice())
+    }
+
+    /// Consumes the next key in scan order from every layer that wrote it, with those operations, top layer first,
+    /// ending at the first `Set`.
+    fn take(&mut self) -> Option<(&'a [u8], Vec<&'a LayerOp>)> {
+        let i = self.leader()?;
+        let key: &'a Vec<u8> = self.layers[i].peek().map(|&(key, _)| key)?;
+        let mut ops: Vec<&'a LayerOp> = Vec::new();
+        let mut set = false;
+        for layer in &mut self.layers {
+            if layer.peek().is_some_and(|&(k, _)| k == key)
+                && let Some((_, op)) = layer.next()
+                && !set
+            {
+                set = matches!(op, LayerOp::Set(_));
+                ops.push(op);
+            }
+        }
+        Some((key.as_slice(), ops))
+    }
+}
+
+/// The value the operations `ops` (top first) leave on a key whose value below them is `below`, borrowed when the top
+/// operation is a `Set`.
+fn effective<'a>(
+    ops: &[&'a LayerOp],
+    below: Option<&[u8]>,
+) -> Result<Option<std::borrow::Cow<'a, [u8]>>> {
+    if let Some(LayerOp::Set(value)) = ops.first() {
+        return Ok(value.as_deref().map(std::borrow::Cow::Borrowed));
+    }
+    let mut value: Option<Vec<u8>> = below.map(<[u8]>::to_vec);
+    for op in ops.iter().rev() {
+        value = resolve(op, value.as_deref())?;
+    }
+    Ok(value.map(std::borrow::Cow::Owned))
+}
+
 impl State {
     /// The base, while the transaction is open and not aborted.
     fn base(&self) -> Result<&dyn KvWrite> {
@@ -858,11 +962,6 @@ impl State {
     /// The overlay layers, top first.
     fn layers_top_down(&self) -> impl Iterator<Item = &Layer> {
         self.statement.iter().chain(self.savepoints.iter().rev())
-    }
-
-    /// The overlay layers, bottom first.
-    fn layers_bottom_up(&self) -> impl Iterator<Item = &Layer> {
-        self.savepoints.iter().chain(self.statement.iter())
     }
 
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -901,39 +1000,23 @@ impl State {
         if start >= end {
             return Ok(());
         }
-        // The overlay entries in range, each layer applied over the ones below it.
-        let mut overlay: BTreeMap<Vec<u8>, LayerOp> = BTreeMap::new();
-        let range = (
-            Bound::Included(start.to_vec()),
-            Bound::Excluded(end.to_vec()),
-        );
-        for layer in self.layers_bottom_up() {
-            for (key, op) in layer.writes.range::<Vec<u8>, _>(range.clone()) {
-                let combined = match overlay.get(key) {
-                    Some(lower) => compose(lower, op.clone())?,
-                    None => op.clone(),
-                };
-                overlay.insert(key.clone(), combined);
-            }
-        }
-        if overlay.is_empty() {
+        // The overlay entries in range, read in place, the higher layer winning; nothing is copied before `f` runs.
+        let mut overlay = Overlay::new(self.layers_top_down(), start, end, reverse);
+        if overlay.peek_key().is_none() {
             return base.scan(start, end, reverse, f);
         }
-        let entries: Vec<(Vec<u8>, LayerOp)> = if reverse {
-            overlay.into_iter().rev().collect()
-        } else {
-            overlay.into_iter().collect()
-        };
         // `before(a, b)`: `a` comes first in scan order.
         let before = |a: &[u8], b: &[u8]| if reverse { a > b } else { a < b };
-        let mut next = 0usize;
         let mut stopped = false;
         let mut failure: Option<StoreError> = None;
         base.scan(start, end, reverse, &mut |key, value| {
-            while next < entries.len() && before(&entries[next].0, key) {
-                let (k, op) = &entries[next];
-                next += 1;
-                match resolve(op, None) {
+            while let Some(k) = overlay.peek_key()
+                && before(k, key)
+            {
+                let Some((k, ops)) = overlay.take() else {
+                    break;
+                };
+                match effective(&ops, None) {
                     Ok(Some(v)) => {
                         if !f(k, &v) {
                             stopped = true;
@@ -948,10 +1031,10 @@ impl State {
                     }
                 }
             }
-            if next < entries.len() && entries[next].0 == key {
-                let (k, op) = &entries[next];
-                next += 1;
-                return match resolve(op, Some(value)) {
+            if overlay.peek_key() == Some(key)
+                && let Some((k, ops)) = overlay.take()
+            {
+                return match effective(&ops, Some(value)) {
                     Ok(Some(v)) => {
                         let go = f(k, &v);
                         stopped = !go;
@@ -973,11 +1056,8 @@ impl State {
             return Err(e);
         }
         if !stopped {
-            for (key, op) in &entries[next..] {
-                if !in_range(key, start, end) {
-                    continue;
-                }
-                if let Some(v) = resolve(op, None)?
+            while let Some((key, ops)) = overlay.take() {
+                if let Some(v) = effective(&ops, None)?
                     && !f(key, &v)
                 {
                     break;
@@ -1334,6 +1414,9 @@ impl State {
 
 /// Entries a scan copies out under the state lock before it hands them to the caller.
 const SCAN_BATCH: usize = 256;
+/// The most bytes of entries one batch of a merged scan copies (a batch always holds at least one entry): a scan over
+/// large values, such as segment texts, would otherwise copy `SCAN_BATCH` of them at once.
+const SCAN_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// A merged scan that holds the state lock only while it copies a batch of entries, never while
 /// `f` runs, so `f` may read through the same transaction (a vector scan reads each take's row).
@@ -1348,11 +1431,16 @@ fn scan_unlocked(
     let (mut lo, mut hi) = (start.to_vec(), end.to_vec());
     loop {
         let mut batch: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut bytes = 0usize;
+        let mut full = false;
         lock(state).scan(&lo, &hi, reverse, &mut |k, v| {
+            bytes += k.len() + v.len();
             batch.push((k.to_vec(), v.to_vec()));
-            batch.len() < SCAN_BATCH
+            full = batch.len() >= SCAN_BATCH || bytes >= SCAN_BATCH_BYTES;
+            #[cfg(test)]
+            MAX_BATCH_BYTES.with(|m| m.set(m.get().max(bytes)));
+            !full
         })?;
-        let full = batch.len() == SCAN_BATCH;
         let Some((last, _)) = batch.last() else {
             return Ok(());
         };
@@ -2131,7 +2219,8 @@ impl Store {
     /// Publishes the seeded format after a durable commit (`commit_owned_at`). Neither a failure nor
     /// a panic there fails the commit: the caller would roll back a commit that is already durable.
     /// The panic's payload is dropped inside its own catch, since a payload's destructor may panic
-    /// too.
+    /// too; the payload that destructor panics with is forgotten, not dropped, since its destructor
+    /// may panic again and nothing would catch that one.
     fn publish_seeded_format_after_commit(&self) {
         let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
@@ -2140,8 +2229,11 @@ impl Store {
             }
             self.publish_seeded_format()
         }));
-        if let Err(payload) = published {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)));
+        if let Err(payload) = published
+            && let Err(second) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)))
+        {
+            std::mem::forget(second);
         }
     }
 
@@ -2368,6 +2460,82 @@ mod tests {
         })
         .unwrap();
         out
+    }
+
+    /// MF-2: a scan inside a transaction copies a batch of entries at a time; over large values (segment texts of up to
+    /// 1 MiB, twice that as stored hex) a batch of 256 entries would be hundreds of MiB. A batch stops at its byte bound.
+    #[test]
+    fn a_merged_scan_over_large_values_copies_a_bounded_batch_and_still_visits_every_entry() {
+        let s = store();
+        let value = vec![7u8; 1024 * 1024];
+        s.write(|tx| {
+            for i in 0..20u8 {
+                tx.put(&[b'y', i], &value)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"yz", b"overlay")).unwrap();
+        MAX_BATCH_BYTES.with(|m| m.set(0));
+        let read = t.read().unwrap();
+        let keys = collect(&*read, b"y", b"z", false);
+        assert_eq!(keys.len(), 21);
+        assert!(keys.windows(2).all(|w| w[0] < w[1]), "in key order");
+        let most = MAX_BATCH_BYTES.with(|m| m.get());
+        assert!(
+            most <= SCAN_BATCH_BYTES + value.len() + 16,
+            "a batch copied {most} bytes"
+        );
+        assert!(most >= SCAN_BATCH_BYTES, "the bound was reached: {most}");
+    }
+
+    /// The merged scan reads the transaction's own writes in place, layer by layer (tests/transaction_scan_memory.rs
+    /// measures that it copies none of them up front): the top layer wins, a delete hides the key, both directions hold
+    /// key order, and a scan that stops early stops.
+    #[test]
+    fn a_merged_scan_over_writes_in_several_layers_keeps_order_deletes_and_early_stops() {
+        let s = store();
+        let value = vec![7u8; 1024 * 1024];
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| {
+            for i in 0..10u8 {
+                tx.put(&[b'y', i], &value)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        t.savepoint().unwrap();
+        t.write(|tx| {
+            for i in 10..20u8 {
+                tx.put(&[b'y', i], &value)?;
+            }
+            tx.delete(&[b'y', 3])
+        })
+        .unwrap();
+        MAX_BATCH_BYTES.with(|m| m.set(0));
+        let read = t.read().unwrap();
+        let mut first = Vec::new();
+        crate::kv::scan_prefix(&*read, b"y", false, &mut |k, _| {
+            first.push(k.to_vec());
+            false
+        })
+        .unwrap();
+        assert_eq!(first, vec![vec![b'y', 0]]);
+        let keys = collect(&*read, b"y", b"z", false);
+        assert_eq!(
+            keys.len(),
+            19,
+            "every write but the deleted one, in key order"
+        );
+        assert!(keys.windows(2).all(|w| w[0] < w[1]));
+        let reversed = collect(&*read, b"y", b"z", true);
+        assert_eq!(reversed, keys.iter().rev().cloned().collect::<Vec<_>>());
+        let most = MAX_BATCH_BYTES.with(|m| m.get());
+        assert!(
+            most <= SCAN_BATCH_BYTES + value.len() + 16,
+            "a batch copied {most} bytes"
+        );
     }
 
     #[test]
@@ -3021,6 +3189,42 @@ mod tests {
         );
         assert_eq!(
             s.read().unwrap().get(b"pb").unwrap(),
+            Some(b"kept".to_vec())
+        );
+    }
+
+    /// A post-commit panic whose payload panics on drop with a second payload that panics on drop
+    /// too still reports the commit: the second payload is never dropped, so the caller does not
+    /// roll back (or retry) a commit that is already durable.
+    #[test]
+    fn a_post_commit_panic_whose_second_payload_panics_on_drop_still_reports_the_commit() {
+        struct SecondPanicsOnDrop;
+        impl Drop for SecondPanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the second payload panics when it is dropped");
+            }
+        }
+        struct FirstPanicsOnDrop;
+        impl Drop for FirstPanicsOnDrop {
+            fn drop(&mut self) {
+                std::panic::panic_any(SecondPanicsOnDrop);
+            }
+        }
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"pc", b"kept")).unwrap();
+        PUBLISH_AFTER_COMMIT.with(|seam| {
+            *seam.borrow_mut() = Some(Box::new(|| std::panic::panic_any(FirstPanicsOnDrop)))
+        });
+        let committed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.commit_transaction()));
+        PUBLISH_AFTER_COMMIT.with(|seam| seam.borrow_mut().take());
+        assert!(
+            matches!(committed, Ok(Ok(_))),
+            "a durable commit was not reported as committed"
+        );
+        assert_eq!(
+            s.read().unwrap().get(b"pc").unwrap(),
             Some(b"kept".to_vec())
         );
     }

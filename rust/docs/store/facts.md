@@ -359,7 +359,7 @@ Each member is one store call (a scan of the fact rows, no SQL). The TypeScript 
 | --- | --- | --- |
 | `listActiveFactsForEntity` | an entity's unexpired, unlapsed facts, highest confidence then newest id first, at most `limit` | served |
 | `listFreshExtractionOutcomes` | the unexpired `audit:` rows of named pages, the preferred source first within a page | served (exact ties break by id) |
-| `listFenceRowGroups` | per page coordinate with fenced rows (no `cli:` rows): row numbers and whether all are expired | served (no set order) |
+| `listFenceRowGroups` | per page coordinate with `row_num` rows: fence-owned `row_nums`, conversation-miner `cli_rows` (`{ row_num, fact, visibility, expired }`), and whether all fence-owned rows are expired | served (no set order) |
 | `readFactSubject` | a fact's source and page slug (its page, else its entity), or null | served |
 | `listFactProvenance` | `{ id, source }` of each listed fact of the source, by id | served |
 | `factsOrAliasesMayMatch` | whether a fact slug segment of the source starts with a token, or a page alias of the source is listed | served |
@@ -1254,7 +1254,7 @@ Thirty members, the statements `facts/conversation-publication.ts`, `relink-publ
 | `listActiveDerivedOwnerEntities` | `store.list_active_derived_owner_entities`: for each distinct slug, the entity's fact rows (`entity_rows`) that are active and derived (`conversation_slot` and not an audit-row source); the slugs with one, in byte order. Not page-scoped: no page, visibility or soft-delete filter applies (the `owner_identity` check's owner-flip read, `engine-sql/doctor-join.ts`). |
 | `countConversationPagesToExtract`, `listMergedEntityAliases`, `listEntityHintPages` | The source's live pages by type, the slug alias records, and hint pages with `retired` and `folder_restricted`. |
 | `findSameClaimFenceRow`, `findOntologyTwin`, `readRelinkSource`, `readReextractOutcomeRow` | Fence rows (`row_num`), the twin with the same (dimension, `value_hash`) preferring an active row, the source record, and the newest active terminal outcome row with the live page's content hash. |
-| `listUnbackedConversationRows`, `listUnlinkedConversationRows`, `listClearedRelinkedFacts`, `countEmbeddedFactsAmong` | Derived rows by page slug in byte order then id; the page's expired conversation rows newest first with a `carried` flag for a relinked row whose entity page is live; distinct ids that carry an embedding. |
+| `listUnbackedConversationRows`, `listUnlinkedConversationRows`, `listClearedRelinkedFacts`, `countEmbeddedFactsAmong` | Derived rows by page slug in byte order then id; the page's expired conversation rows newest first with a `carried` flag for a relinked row whose entity page is live (`candidates` keeps only those claims; with `activeScope` active rows are read too, a retiring one first, and only an expired or retiring row is carried); distinct ids that carry an embedding. |
 | `lockPageById`, `factRelinkAttemptsTableExists` | No store call. A store write runs alone, so there is no row lock to take; the store always keeps the relink attempts records, so the table exists. |
 
 Two parity cases stop on Rust because their fixtures write through `executeRaw` (a compacted request; a restricted

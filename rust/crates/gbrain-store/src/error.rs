@@ -104,6 +104,11 @@ pub const PROBE_TOO_LARGE: &str = "probe_too_large";
 /// the SQL engines' `managed_writer_guard` trigger). The message is JSON
 /// `{message, table, constraint, detail}`; nothing was written.
 pub const MANAGED_WRITER_GUARD: &str = "managed_writer_guard";
+/// An open that keeps the format number (`OpenOptions::keep_seed_format`) found a store this build would upgrade: one an
+/// older build wrote, a partial seed or not. No record was written, so the build that wrote it still opens it (a
+/// record file a crash left open gets redb's own recovery first, which rewrites pages but no record). The message names
+/// the store's format number and this build's.
+pub const FORMAT_UPGRADE_REFUSED: &str = "format_upgrade_refused";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {

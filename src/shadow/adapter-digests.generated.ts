@@ -135,7 +135,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-brain.ts", "e0140c759122cc1ae5de40ac0f4c1989918800f50acead7bf962d7b56a6fda8c"],
 
-  ["store-members/doctor-checkpoints.ts", "89bb183a9f92e2b5d3c8748a0eacb5b2f640920cb51b19ac11cfc50be9c5ecac"],
+  ["store-members/doctor-checkpoints.ts", "e2419b8e1cbf38f208791ddb2072eb7f2bc1d60b17e8bc98d7080a559afb6244"],
 
   ["store-members/doctor-derived.ts", "da831f620b29049b807aaf1dbdb985e72d0e21b80376b0834be97bb7ac6728d4"],
 
@@ -501,7 +501,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/sweep-reads.ts", "3f803f434bd7b2972f0d25046c64e91c08ea46cd575f612f7b2065466daad308"],
 
-  ["store-members/sync-hold-store.ts", "b3489734a716a74a471c62ddde29ee0ec9dd23cb00a15b31c3ad265fff1462eb"],
+  ["store-members/sync-hold-store.ts", "6a276bd6dedaffa95794e0c8c5a2beb2af35e6c261ad53f403819a92a4cd2b2a"],
 
   ["store-members/sync-run-reads.ts", "5873d205b1ab9d5a0527b5ba00a5fd8fa2da536481ae21246456a6c4e808e2ae"],
 

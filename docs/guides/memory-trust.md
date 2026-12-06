@@ -300,13 +300,18 @@ records when it was claimed and when its lift finished.
 
 Atoms extracted before gbrain recorded `extracted_by` as an agent signal
 could be lifted to "your notes" by an earlier claim (#6533).
-`gbrain trust claim-sources --relower --dry-run` lists the claim-lifted rows
-whose own signals now say lower, and `gbrain trust claim-sources --relower`
-lowers them. It only lowers: it never raises a row, it touches only rows with
-`write_origin.channel = "trust_claim"`, rows on a lowered page follow it, and
-each lowered row records `write_origin.channel = "trust_relower"`. It leaves
-alone a row you confirmed or lowered with `gbrain trust confirm` or `lower`,
-and the facts on a page you confirmed.
+`gbrain trust claim-sources --relower --dry-run` lists the claim-lifted or
+backfilled rows whose own signals or parent page now say lower, and
+`gbrain trust claim-sources --relower` lowers them. It only lowers: it never
+raises a row, direct re-lowering touches only rows classified by `trust_claim`,
+`trust_backfill`, or an earlier `trust_relower` with no `owner_decision`, rows
+on a lowered page follow it, and each lowered row records
+`write_origin.channel = "trust_relower"`. Direct re-lowering leaves alone rows
+you confirmed with `gbrain trust confirm` (or settled with an owner decision),
+rows written by a direct owner sync, and rows at or below "your notes" on a
+page you confirmed; as with any tier lowering, rows linked via
+`derivation_inputs` still follow a lowered input through derived-tier
+propagation.
 
 Legacy Life Chronicle event pages (`captured_via: life-chronicle:auto`) are
 model summaries of another page (#9284). A claim caps them at "written by an
@@ -462,8 +467,8 @@ Claim your own sources first, so your notes are not treated as unverified.
   rows from before trust tiers, with `fix.next: tell_user_to_run` naming
   `gbrain trust claim-sources`. It also warns, with the resume command, while
   a claim's lift has not finished, and names `gbrain trust claim-sources
-  --relower` while claim-lifted rows rank above their own signals. A fresh or
-  empty brain is ok.
+  --relower` while rows a claim or backfill lifted rank above their own
+  signals or parent page. A fresh or empty brain is ok.
 - `trust_scan` warns while older rows at "written by an agent" or below have
   not been scanned. Its fix is yours to run (`tell_user_to_run`).
 - `trust_tiers` reports the tier mix and recommends `gbrain trust backfill`.

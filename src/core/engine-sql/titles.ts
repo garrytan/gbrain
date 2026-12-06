@@ -86,8 +86,8 @@ export async function searchTitles(
   if (opts?.limit && opts.limit > searchLimitCap()) {
     console.warn(`[gbrain] Warning: search limit clamped from ${opts.limit} to ${searchLimitCap()}`);
   }
-  type Attempt = { text: string; kind: 'whole' | 'title' | 'complete' };
-  const statementFor = (chunkManifest: boolean, kind: Attempt['kind'] = 'whole') => buildSearchTitlesStatement(query, opts, { ...dialect, chunkManifest, relaxed: kind === 'title', completeOnly: kind === 'complete' });
+  type Attempt = { text: string; kind: 'whole' | 'title' | 'complete' | 'rare' };
+  const statementFor = (chunkManifest: boolean, kind: Attempt['kind'] = 'whole') => buildSearchTitlesStatement(query, opts, { ...dialect, chunkManifest, relaxed: kind === 'title' || kind === 'rare', completeOnly: kind === 'complete', rareOnly: kind === 'rare' });
   const statement = statementFor(true);
   /** One scoped read running one statement per attempt, in order; `top` replaces the caller's limit and offset. */
   const run = (attempts: Attempt[], anyWord: boolean, top?: number) => {
@@ -120,7 +120,7 @@ export async function searchTitles(
   const terms = orFallbackTokens(strictQuery);
   const rarity = terms.length <= RARITY_MAX_TERMS && !opts?.offset;
   const anyWord = boundWebsearchQuery(orQuery);
-  const wordAttempts: Attempt[] = rarity ? terms.map(text => ({ text, kind: 'title' })) : [];
+  const wordAttempts: Attempt[] = rarity ? terms.map(text => ({ text, kind: 'rare' })) : [];
   // A local caller's retry matches timelines too while every matching page fits the cap; otherwise, and for remote callers, titles alone.
   let [orRows, ...wordLists] = await run([{ text: anyWord, kind: statement.safeChunks ? 'title' : 'complete' }, ...wordAttempts], true);
   if (orRows[0]?.candidates_cut === true && !statement.safeChunks) [orRows] = await run([{ text: anyWord, kind: 'title' }], true);

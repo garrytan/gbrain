@@ -19,10 +19,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { buildSkillIndex, resolveSkills } from '../src/core/skills/resolver/index.ts';
+import { buildSkillIndex, openCatalog, resolveSkills } from '../src/core/skills/resolver/index.ts';
 import { CJK_SLUG_CHARS } from '../src/core/cjk.ts';
-import { encodeIndex, IndexReader, RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
-import { rankIndex } from '../src/core/skills/resolver/rank.ts';
+import { RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { TOKENIZER_ID } from '../src/core/skills/resolver/tokenize.ts';
 
 interface Golden {
@@ -92,19 +91,26 @@ describe.skipIf(!EVAL)('full Step 1 catalog regression (GBRAIN_TEST_SKILL_RANKER
     try {
       for (const variant of ['D', 'T'] as const) {
         for (const size of ['250', '750', '1500']) {
-          const cat = all.filter(s => tiers[size]!.includes(s.tier)).map(s => ({ id: s.id, name: s.name as string, description: s.description as string, triggers: s.triggers as string[], routing: s.routing as string[], body: s.body as string }));
-          const file = join(home, `full-${variant}-${size}.bin`);
-          writeFileSync(file, encodeIndex(cat, variant).bytes);
-          const ix = IndexReader.open(file);
+          const cat = all.filter(s => tiers[size]!.includes(s.tier)).map(s => ({ id: s.id, name: s.name as string, description: s.description as string, triggers: variant === 'T' ? (s.triggers as string[]) : [], body: s.body as string }));
+          const catName = `full-${variant.toLowerCase()}-${size}`;
+          const file = join(home, `${catName}.json`);
+          writeFileSync(file, JSON.stringify(cat));
+          await buildSkillIndex({ catalog: catName, fromJson: file }, { home });
+          const handle = openCatalog([catName], { home });
           const inCat = new Set(cat.map(s => s.id));
           let n = 0;
           let hits = 0;
-          for (const t of turns) {
-            const acc = t.acceptable.filter(id => inCat.has(id));
-            if (!acc.length) continue;
-            n++;
-            const top5 = rankIndex(ix, t.text).ranked.slice(0, 5).map(r => ix.meta(r.doc).id);
-            if (top5.some(id => acc.includes(id))) hits++;
+          try {
+            for (const t of turns) {
+              const acc = t.acceptable.filter(id => inCat.has(id));
+              if (!acc.length) continue;
+              n++;
+              const res = await handle.resolve({ message: t.text, top_k: 5, top_gate: 0 });
+              const top5 = res.output.suggestions.slice(0, 5).map(s => s.id);
+              if (top5.some(id => acc.includes(id))) hits++;
+            }
+          } finally {
+            handle.close();
           }
           const baseHits = Math.round((arms[variant][size].per_turn.A5.hit5 as number) * n);
           report.push(`${variant} ${size}: ${hits}/${n} vs v1 ${baseHits}/${n}`);
