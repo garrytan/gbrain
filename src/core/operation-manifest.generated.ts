@@ -8520,7 +8520,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_callers",
       "hidden": true
     },
-    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8555,7 +8554,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_callees",
       "hidden": true
     },
-    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8586,7 +8584,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_def",
       "hidden": true
     },
-    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8617,7 +8614,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_refs",
       "hidden": true
     },
-    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8656,7 +8652,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_blast",
       "hidden": true
     },
-    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8695,7 +8690,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_flow",
       "hidden": true
     },
-    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false

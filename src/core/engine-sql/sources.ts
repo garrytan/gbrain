@@ -177,6 +177,11 @@ function advanceSyncCheckpointFragment(input: SyncCheckpointAdvance): SqlFragmen
       AND (${input.keepPinnedSlugMode}::boolean OR config->>'slug_root_mode' IS NULL OR config->>'slug_root_mode' = ${input.slugMode})
     RETURNING id`;
 }
+/** Every statement `advanceSyncCheckpoint` can send (the checkpoint update of `sources` and the pinned-mode read; the fragment's values are placeholders, its text is fixed): the shadow write sampler judges the member by them (shadow/write-capture.ts). */
+export const ADVANCE_SYNC_CHECKPOINT_SQL: readonly string[] = [
+  renderFragment(advanceSyncCheckpointFragment({ sourceId: '', incarnation: '', commit: null, from: null, acceptAtCommit: false, slugMode: '', keepPinnedSlugMode: false } as SyncCheckpointAdvance)).text,
+  PINNED_SLUG_MODE_SQL,
+];
 
 /** One source with the columns import and contextual retrieval read, or null for an unknown id. Rows come back as the driver returns them. */
 export async function getSource(exec: RawQuery, sourceId: string): Promise<SourceDetailRow | null> {

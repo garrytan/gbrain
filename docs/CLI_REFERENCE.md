@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **274 commands**, **787 flags**, **4 `--json` fields**, **558 config keys**, and **961 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **274 commands**, **788 flags**, **4 `--json` fields**, **558 config keys**, and **961 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -30,7 +30,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain anomalies` | — | v0.29: cohort-based statistical anomalies (tag, type) |
 | `gbrain append` | — | Run `gbrain append --help`. |
 | `gbrain apple-contacts` | — | Change Apple Contacts through GBrain Helper; writes off by default |
-| `gbrain apply-migrations` | `--accept-reviewed-inventory`, `--acknowledge-no-backup`, `--backup-confirmed`, `--confirm-quiesced`, `--content-root`, `--dry-run`, `--export-db-only`, `--export-source`, `--force`, `--force-all`, `--force-orchestrator`, `--force-retry`, `--force-schema`, `--host-dir`, `--json`, `--list`, `--migration`, `--mode`, `--no-autopilot-install`, `--non-interactive`, `--require-db`, `--yes` | Run pending migration orchestrators (schema, data and host-file migrations). |
+| `gbrain apply-migrations` | `--accept-reviewed-inventory`, `--acknowledge-no-backup`, `--backup-confirmed`, `--confirm-quiesced`, `--content-root`, `--dry-run`, `--export-db-only`, `--export-source`, `--force`, `--force-all`, `--force-orchestrator`, `--force-retry`, `--force-schema`, `--host-dir`, `--json`, `--list`, `--migration`, `--mode`, `--no-autopilot-install`, `--non-interactive`, `--require-db`, `--skip-verify`, `--yes` | Run pending migration orchestrators (schema, data and host-file migrations). |
 | `gbrain at-risk` | `--as-of`, `--audience`, `--include`, `--kinds`, `--limit`, `--source-id`, `--team`, `--window-days` | What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. |
 | `gbrain attribution` | `--fact`, `--slug`, `--take`, `--timeline`, `--versions` | Admin read: who created and who last changed a page, or one of its facts, takes or timeline entries. |
 | `gbrain auth` | — | Manage legacy tokens + OAuth 2.1 clients |

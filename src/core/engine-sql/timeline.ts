@@ -10,12 +10,6 @@
  * `LegacyUnscopedRead`.
  */
 import type { TimelineBatchInput } from '../engine.ts';
-import type {
-  PageReadScope,
-  TimelineEntry, TimelineInput, TimelineOpts,
-  ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult,
-} from '../types.ts';
-import { executeRawJsonb } from '../sql-query.ts';
 import { sanitizeForJsonb, buildTimelineRows } from '../batch-rows.ts';
 import { finalizeLastSeen } from '../chronicle/last-seen.ts';
 import { privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from '../search/private-visibility.ts';
@@ -24,6 +18,8 @@ import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
+import type { PageReadScope, TimelineEntry, TimelineInput, TimelineOpts, ChronicleTimelineRow, ChronicleTimelineOpts, LastSeenResult } from '../types.ts';
+import { executeRawJsonb } from '../sql-query.ts';
 
 export async function addTimelineEntry(
   exec: SqlExecutor,
@@ -125,14 +121,6 @@ export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?:
       ORDER BY te.date DESC, te.id DESC LIMIT ${limit}`)).rows;
     return rows as unknown as TimelineEntry[];
   }
-
-
-  // ── v0.42.x Life Chronicle (#2390) timeline reads ───────────────────────
-  // Shared shape: timeline_entries JOIN depth page (deleted_at IS NULL) LEFT
-  // JOIN event page; hide soft-deleted event projections (read-time, not just
-  // doctor); order by COALESCE(event effective_date, date) for intra-day
-  // sequence. Source scope: federated sourceIds[] > scalar sourceId > unscoped.
-  // ep=true: the ep LEFT JOIN carries the same scope so out-of-scope event fields null out (#2200 origin-join shape).
 function chronicleSourceCond(opts?: PageReadScope, ep = false) {
     const privacy = opts?.excludePrivate && !ep
       ? trustedSql(`AND ${privatePagesFilterForCaller('p')} AND ${privateTimelineEventFilterForCaller('te')}`)
@@ -280,11 +268,11 @@ export interface TimelineRowRemoval { id: number; date: string; source: string; 
 /** One stored non-event timeline row whose detail a write refreshes: `detail` is the preimage, `next` the new text. */
 export interface TimelineDetailRefresh { id: number; detail: string; next: string | undefined }
 
-const REMOVE_TIMELINE_ROWS_SQL = `DELETE FROM timeline_entries t USING jsonb_to_recordset($2::text::jsonb) AS d(id integer,date date,source text,summary text,detail text,removed boolean)
+export const REMOVE_TIMELINE_ROWS_SQL = `DELETE FROM timeline_entries t USING jsonb_to_recordset($2::text::jsonb) AS d(id integer,date date,source text,summary text,detail text,removed boolean)
         WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=d.id AND t.date=d.date AND t.source=d.source
           AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`;
 
-const UPDATE_TIMELINE_DETAILS_SQL = `UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
+export const UPDATE_TIMELINE_DETAILS_SQL = `UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
         WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`;
 
 /**

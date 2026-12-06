@@ -15,7 +15,7 @@ import type { ExplicitReadBinding } from './ops/contract.ts';
 import { configReadiness } from './readiness.ts';
 import { affectsRecall, type DegradedStage } from './types.ts';
 import type { RerankFailedReason } from './search/rerank.ts';
-import { isPendingProjectionCappedZero, type RetrievalCoverage } from './search/retrieval-coverage.ts';
+import type { RetrievalCoverage } from './search/retrieval-coverage.ts';
 import { localTranscriptsFix } from './transcripts.ts';
 
 // ── degraded recall (F3) ───────────────────────────────────────────────────
@@ -196,10 +196,9 @@ export function degradedRecallNotice(
 ): Notice | null {
   const entries = stages.map(s => (typeof s === 'string' ? { stage: s } : s));
   const pendingTotal = opts.coverage?.pending_projection, pendingCould = opts.coverage?.could_affect?.pending_projection;
-  const pendingCappedZero = isPendingProjectionCappedZero(opts.coverage);
-  const pendingCounted = typeof pendingTotal === 'number' && typeof pendingCould === 'number' && !pendingCappedZero;
+  const pendingCounted = typeof pendingTotal === 'number' && typeof pendingCould === 'number';
   const names = [...new Set(entries
-    .filter(s => affectsRecall(s) && (s.stage as string) in DEGRADED_STAGE_GUIDANCE && !(s.stage === 'projection_pending' && pendingCould === 0 && !pendingCappedZero))
+    .filter(s => affectsRecall(s) && (s.stage as string) in DEGRADED_STAGE_GUIDANCE && !(s.stage === 'projection_pending' && pendingCould === 0))
     .map(s => s.stage as RecallStage))];
   if (names.length === 0) return null;
   const pairs = [...new Set(entries.filter(s => names.includes(s.stage as RecallStage)).map(s => `${s.stage}:${s.reason ?? ''}`))].sort();

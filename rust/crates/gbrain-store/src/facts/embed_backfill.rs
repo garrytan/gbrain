@@ -132,7 +132,6 @@ impl Store {
     /// `readStaleFactEmbeddingCensus({ sourceId, model, dims })`: `{ count, lastId }`, the number
     /// of stale embeddable facts of the source and the largest of their ids (`'0'` when none).
     pub fn read_stale_fact_embedding_census(&self, q: &StaleFactQuery) -> Result<Value> {
-        let _turn = self.statement_turn();
         let read = self.read()?;
         let (mut count, mut last) = (0u64, 0u64);
         self.stale_source_facts(
@@ -163,10 +162,6 @@ impl Store {
             )));
         }
         let limit = q.limit as usize;
-        // On a transaction's store shared across threads, a plain read is live, not a snapshot:
-        // hold the statement turn so a fact's text and its version come from one state, never
-        // old text paired with the version of a claim a sibling statement wrote in between.
-        let _turn = self.statement_turn();
         let read = self.read()?;
         let mut out = Vec::new();
         let Some(last) = last else { return Ok(out) };
@@ -314,70 +309,5 @@ mod tests {
             .unwrap();
         assert_eq!(census(&s), json!({ "count": 0, "lastId": "0" }));
         assert!(s.list_stale_fact_embedding_batch(&q).unwrap().is_empty());
-    }
-
-    /// A batch read on a transaction's store that another thread shares waits for a sibling
-    /// statement still running, so each row's text and version come from one state: a statement
-    /// that removes the fact and then fails never shows the batch a half-made state, and the
-    /// version the batch returns is the one `installFactEmbeddings` checks against.
-    #[test]
-    fn a_batch_on_a_shared_transaction_waits_for_a_running_statement() {
-        use std::sync::Arc;
-        let s = store();
-        s.upsert_source(&SourceInput {
-            id: "default".into(),
-            ..SourceInput::default()
-        })
-        .unwrap();
-        s.set_config("embedding_model", "m1").unwrap();
-        s.set_config("embedding_dimensions", "4").unwrap();
-        let args: InsertFactArgs = serde_json::from_value(json!({
-            "input": { "fact": "plain claim", "visibility": "world", "source": "chat" },
-            "sourceId": "default",
-        }))
-        .unwrap();
-        let id = s.insert_fact(&args).unwrap()["id"].as_u64().unwrap();
-        let q: StaleFactQuery = serde_json::from_value(json!({
-            "sourceId": "default", "model": "m1", "dims": 4.0,
-            "afterId": "0", "lastId": i64::MAX.to_string(), "limit": 5.0,
-        }))
-        .unwrap();
-        let bound = Arc::new(s.begin_transaction(false).unwrap());
-        let (waiting_tx, waiting) = std::sync::mpsc::channel::<()>();
-        let (started_tx, started) = std::sync::mpsc::channel::<()>();
-        let reader = {
-            let bound = Arc::clone(&bound);
-            let q = q.clone();
-            std::thread::spawn(move || {
-                started.recv().unwrap();
-                crate::transactions::WAITING_FOR_STATEMENT.with(|seam| {
-                    *seam.borrow_mut() = Some(Box::new(move || waiting_tx.send(()).unwrap()));
-                });
-                bound
-                    .list_stale_fact_embedding_batch(&q)
-                    .map_err(|e| e.code.to_string())
-            })
-        };
-        let statement = bound.write(|w| {
-            w.delete(&fact_key(id))?;
-            started_tx.send(()).unwrap();
-            // A bound, not a sleep: a batch that never waits fails here rather than hangs.
-            waiting
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .expect("the batch waits for the running statement");
-            Err::<(), _>(StoreError::new(
-                crate::error::INVALID_STATE,
-                "the statement fails",
-            ))
-        });
-        drop(started_tx);
-        assert!(statement.is_err());
-        let rows = reader.join().unwrap().unwrap();
-        let version = row_version(&*bound.read().unwrap(), id).unwrap().unwrap();
-        assert_eq!(
-            rows,
-            vec![json!({ "id": id.to_string(), "fact": "plain claim", "version": version })]
-        );
-        bound.rollback_transaction().unwrap();
     }
 }

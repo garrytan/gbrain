@@ -19,6 +19,15 @@ export async function listActiveFactsForEntity(raw: EngineRawRead, sourceId: str
   );
 }
 
+/** The source and page slug a fact row sits on (its provenance page, else its entity). */
+export interface FactSubjectRow { source_id: string; slug: string | null }
+
+/** purge's owner release: the source and page slug of fact `id`, or null when no such row. */
+export async function readFactSubject(raw: EngineRawRead, id: number): Promise<FactSubjectRow | null> {
+  const [row] = await raw<FactSubjectRow>('SELECT source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts WHERE id = $1', [id]);
+  return row ?? null;
+}
+
 const LIVE_STORED_BODY_SQL = 'SELECT compiled_truth, timeline FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL';
 const LIVE_STORED_BODY_LOCKED_SQL = 'SELECT compiled_truth, timeline FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR UPDATE';
 

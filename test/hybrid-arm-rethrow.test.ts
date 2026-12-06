@@ -203,9 +203,11 @@ describe('no PGLite or Postgres path raises engine_capability_missing', () => {
       }
     };
     walk(root);
+    // topology-stop.ts raises it only behind `!servesRawSql(engine)`, which is false on PGLite and Postgres: the Rust engine's named
+    // refusal of a topology change (unbound-claim-rust).
     // mcp/engine-access-refusal.ts refuses a remote caller only on an engine without `access_control`; PGLite and
     // Postgres report it, so they never reach that call (pinned by the next test).
-    expect(callers.sort()).toEqual(['core/sql-engine-kind.ts', 'mcp/engine-access-refusal.ts']);
+    expect(callers.sort()).toEqual(['core/persistence/topology-stop.ts', 'core/sql-engine-kind.ts', 'mcp/engine-access-refusal.ts']);
   });
 
   test('the MCP remote-caller refusal never fires on PGLite or Postgres', () => {

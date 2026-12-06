@@ -166,8 +166,7 @@ export async function scanRowsBehind(engine: BrainEngine, sourceId: string,
       ids = batch.map(key => Number(key.id));
       const listed: Array<{ key: Key; rel: string; blob: TreeBlob }> = [];
       for (const key of batch) {
-        let path: string | null;
-        try { path = canonicalPath(context, key); } catch { skip(key.id, 'unsafe_path'); continue; } // silent-read-ok: ambiguous slug path skips this row instead of aborting the scan
+        const path = canonicalPath(context, key);
         if (!path) { skip(key.id, 'unsafe_path'); continue; }
         const rel = relative(root, path).split(sep).join('/');
         if (rel.startsWith('../') || rel === '..') { skip(key.id, 'unsafe_path'); continue; }

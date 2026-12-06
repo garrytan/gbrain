@@ -1,71 +1,7 @@
 
-import type { LegacyUnscopedRead } from './brands.ts';
+import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
-import { retiredPageSql } from '../entities/resolve.ts';
-import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
-import { quarantineFilterFragment } from '../quarantine.ts';
 import { ignoredPrivacyLabelSql, NOTICE_READ_TIMEOUT_MS, privacyLabelKeySql, SCAN_CAP } from '../search/ignored-privacy-labels.ts';
-
-/**
- * An engine's own `executeRaw`, for the reads whose call sites bound them with `timeoutMs` (a transaction-local
- * `statement_timeout` on Postgres; PGLite ignores it). The engine passes itself so the bound holds as before.
- */
-export interface TimedRawRead {
-  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]>;
-}
-
-export interface SiblingCandidateRow { slug: string; title: string | null; type: string | null; identity: string | null }
-
-export interface SiblingCandidateQuery {
-  /** Linkable entity types a candidate must have. */
-  types: readonly string[];
-  /** The normalized title subject: a candidate's lowercased title is it, or ends with `: ` and it. */
-  subject: string;
-  limit: number;
-  /** Apply the private-page predicate (untrusted callers). */
-  excludePrivate?: boolean;
-  excludeQuarantined?: boolean;
-}
-
-/** Live pages of one source whose titles may name `subject`, by slug, with frontmatter `identity` as text. */
-export async function readIdentitySiblingCandidates(exec: LegacyUnscopedRead, sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]> {
-  const priv = q.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
-  const quarantined = q.excludeQuarantined ? sqlFragment` AND ${trustedSql(quarantineFilterFragment('pages'))}` : sqlFragment``;
-  const like = `%: ${q.subject.replace(/[\\%_]/g, m => `\\${m}`)}`;
-  const limit = Math.max(0, Math.floor(q.limit));
-  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
-      WHERE source_id = ${sourceId} AND deleted_at IS NULL AND type = ANY(${[...q.types]}::text[])
-        AND (lower(title) = ${q.subject} OR lower(title) LIKE ${like})${priv}${quarantined}
-      ORDER BY slug COLLATE "C" LIMIT ${limit}`);
-  return exec.executeRaw<SiblingCandidateRow>(text, params);
-}
-
-/**
- * The live pages of one source at `slugs`, in no set order, with frontmatter `identity` as text (mentions/siblings.ts
- * `siblingCanonical`: whether two or three pages one name resolved to form one identity-sibling group).
- */
-export async function readSiblingGroupRows(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: { excludePrivate?: boolean } = {}): Promise<SiblingCandidateRow[]> {
-  const priv = opts.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
-  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
-        WHERE source_id = ${sourceId} AND deleted_at IS NULL AND slug = ANY(${[...slugs]}::text[])${priv}`);
-  return exec.executeRaw<SiblingCandidateRow>(text, params);
-}
-
-/**
- * The first of `slugs` at which a live page sits in the source and is (`retired: true`) or is not (`retired: false`) a
- * retired page (entities/resolve.ts `retiredPageSql`), or is either when `retired` is omitted; null otherwise.
- */
-export async function findExactSlug(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[], opts: { retired?: boolean } = {}): Promise<string | null> {
-  if (slugs.length === 0) return null;
-  const retired = opts.retired === undefined ? sqlFragment``
-    : opts.retired ? sqlFragment` AND ${trustedSql(retiredPageSql('pages'))}` : sqlFragment` AND NOT ${trustedSql(retiredPageSql('pages'))}`;
-  // An ordered join, not ORDER BY array_position: the planner then stops at the first index hit.
-  const { text, params } = renderFragment(sqlFragment`SELECT pages.slug FROM unnest(${[...slugs]}::text[]) WITH ORDINALITY AS wanted(slug, n)
-    JOIN pages ON pages.source_id = ${sourceId} AND pages.slug = wanted.slug AND pages.deleted_at IS NULL${retired}
-    ORDER BY wanted.n LIMIT 1`);
-  const [row] = await exec.executeRaw<{ slug: string }>(text, params);
-  return row?.slug ?? null;
-}
 
 /**
  * The page policy a retirement hop applies to the page it reads (alias `p`), rendered in the caller's access record:
@@ -73,8 +9,6 @@ export async function findExactSlug(exec: LegacyUnscopedRead, sourceId: string, 
  * member access alone (`callerAccessAllowedSql`).
  */
 export type RetirementPrivacy = 'none' | 'caller' | 'floor' | 'member_access';
-
-export interface IgnoredLabelPageRow { type: string | null; frontmatter: Record<string, unknown> | null }
 
 /**
  * Live pages of one source, by slug (`slugs`) or updated since a database timestamp (`since`), that carry a privacy
@@ -103,4 +37,14 @@ export async function readLivePageFrontmatter(exec: TimedRawRead, sourceId: stri
     'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug],
     { timeoutMs: opts.timeoutMs ?? NOTICE_READ_TIMEOUT_MS });
   return page ?? null;
+}
+
+export interface IgnoredLabelPageRow { type: string | null; frontmatter: Record<string, unknown> | null }
+
+/**
+ * An engine's own `executeRaw`, for the reads whose call sites bound them with `timeoutMs` (a transaction-local
+ * `statement_timeout` on Postgres; PGLite ignores it). The engine passes itself so the bound holds as before.
+ */
+export interface TimedRawRead {
+  executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number }): Promise<R[]>;
 }

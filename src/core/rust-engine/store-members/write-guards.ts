@@ -15,3 +15,6 @@ import type { StoreMember } from './common.ts';
 export const listRevivalPages: StoreMember<[slug: string, sourceId: string | null], RevivalPageRow[]> = async (brain, slug, sourceId) =>
   ((await storeCall({ member: 'listRevivalPages', slug, sourceId: sourceId ?? undefined }, () => brain.listRevivalPages(slug, sourceId))) as Array<{ id: number; source_id: string }>)
     .map(row => ({ id: Number(row.id), source_id: row.source_id }));
+
+/** True once a segment text or a body staging is stored; the store keeps neither until the page-body family lands. */
+export const hasSegmentStorage: StoreMember<[], boolean> = (brain) => storeCall({ member: 'hasSegmentStorage' }, () => brain.hasSegmentStorage());

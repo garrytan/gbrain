@@ -62,13 +62,15 @@ import { join } from 'node:path';
 //     contradiction PROPOSAL only when the user runs `gbrain decide proposals
 //     accept|undo <id>` (local CLI); the sweep and the inline fact write path
 //     never call it, so a probe still never mutates (auto-supersession.ts:4).
-//   - persistence/loop-fact-retirement.ts (#5869) — retires a commitment fact
+//   - engine-sql/repair-bookkeeping.ts expireSourceFactNow, called only by
+//     persistence/loop-fact-retirement.ts (#5869) — retires a commitment fact
 //     only when its loop is closed through `loops_close` or `gbrain repair
 //     loop-facts` (expired_at + valid_until with the struck fence row); the
 //     contradiction sweep and probes never call it.
-//   - repair/consolidate-ties.ts (#6023) — `gbrain repair consolidate-ties`
-//     reopens (valid_until back to NULL) only the preview-approved facts the
-//     pre-#6023 consolidate writeback closed at their own instant; local CLI,
+//   - engine-sql/repair-applies.ts (#6023) — `gbrain repair consolidate-ties`'
+//     restoreConsolidationTie (moved from repair/consolidate-ties.ts) reopens
+//     (valid_until back to NULL) only the preview-approved facts the pre-#6023
+//     consolidate writeback closed at their own instant; local CLI,
 //     explicit-only, and the contradiction probe never calls it.
 //   - generations/adapters/fact-rows.ts (GBRA-161 PR 2) — `restoreFactRow`
 //     writes back a fact's recorded before-state (valid_until included) only in
@@ -86,23 +88,23 @@ const VALID_UNTIL_WRITE_ALLOWLIST: ReadonlySet<string> = new Set([
   'src/core/engine-sql/facts.ts', // #7214: insertFact's supersede closes the retired interval at the replacement's valid_from
   'src/core/engine-sql/facts-purge.ts', // the withdrawal expiry statement (expireFactsByWithdrawal), the same explicit user retraction as facts/withdrawal.ts
   'src/core/engine-sql/facts-trust.ts', // the decide supersede and its undo and the forget expiries, the same user-run writes as facts/proposal-supersede.ts and facts/forget.ts
-  'src/core/engine-sql/fence-projection.ts', // the fence projection's field refresh (refreshFenceFactFields), moved from persistence/canonical-projections.ts
   'src/core/facts/forget.ts',
   'src/core/facts/insert-guard-schema.ts',
   'src/core/facts/proposal-supersede.ts',
-  'src/core/facts/withdrawal.ts',
+  'src/core/facts/withdrawal.ts', // the fence projection's field refresh (refreshFenceFactFields), moved from persistence/canonical-projections.ts
+  'src/core/engine-sql/dream-cycle.ts', // the decide supersede and its undo (expireSupersededFact, restoreSupersededFact, moved from facts/proposal-supersede.ts) and the forget expiries (expireFactSuperseded, expireFactAtDate, moved from facts/forget.ts)
   'src/core/facts/withdrawal-schema.ts',
   'src/core/generations/adapters/fact-rows.ts',
   'src/core/persistence/canonical-projections.ts',
   'src/core/persistence/connector-fact-retirement.ts', // GST-3256: a connector expires only rows whose source is exactly its own provenance; no withdrawal record
   'src/core/persistence/facts-prepare.ts', // #7214: a published supersession closes the retired interval (supersededValidUntil)
-  'src/core/persistence/loop-fact-retirement.ts',
-  'src/core/persistence/memory-prepare.ts', // #7214: remember (replaces or cosine) closes the retired interval (supersededValidUntil)
+  'src/core/persistence/loop-fact-retirement.ts', // #7214: a published supersession closes the retired interval (supersededValidUntil)
+  'src/core/persistence/memory-prepare.ts', // restoreConsolidationTie, moved from repair/consolidate-ties.ts (#6023): reopens a preview-approved tie
   'src/core/persistence/prepared-maintenance.ts',
   'src/core/postgres-engine.ts',
   'src/core/pglite-engine.ts',
   'src/core/pglite-fresh-schema.generated.ts', // GST-4901: generated fresh-PGLite SQL mirror of allow-listed facts/withdrawal-schema.ts and facts/insert-guard-schema.ts triggers
-  'src/core/repair/consolidate-ties.ts',
+  'src/core/repair/consolidate-ties.ts', // GST-4901: generated fresh-PGLite SQL mirror of allow-listed facts/withdrawal-schema.ts and facts/insert-guard-schema.ts triggers
   'src/core/repair/unwithdrawn-facts.ts',
 ]);
 

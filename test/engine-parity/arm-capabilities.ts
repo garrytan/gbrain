@@ -27,8 +27,6 @@ export type ParityArmName = typeof PARITY_ARMS[number];
 
 /** Capabilities a parity case can require (a subset of the planned engine capability set). */
 export type EngineCapability = 'raw_sql' | 'schema_migration_lock';
-/** A capability the Rust store refuses until its member lands. */
-export type RustStoreCapability = 'belief_ledger';
 
 export interface MissingCapability {
   /** `refuses`: the arm throws `engine_capability_missing`; `n/a`: the case does not run on the arm. */
@@ -63,10 +61,8 @@ export function armHas(arm: ParityArmName, capability: EngineCapability | undefi
  * `engine_capability_missing` and that capability as its reason. The code and
  * reason may sit on the error, its `detail`, or a structured `envelope`
  * (src/core/errors.ts), because the Rust error class is not written yet.
- * `capability` may also name a Rust store capability (src/core/rust-engine/members/),
- * such as `belief_ledger`, that no parity arm grants.
  */
-export function isCapabilityRefusal(error: unknown, capability: EngineCapability | RustStoreCapability): boolean {
+export function isCapabilityRefusal(error: unknown, capability: EngineCapability): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const holders = [error, (error as { detail?: unknown }).detail, (error as { envelope?: unknown }).envelope,
     ((error as { envelope?: { detail?: unknown } }).envelope)?.detail]

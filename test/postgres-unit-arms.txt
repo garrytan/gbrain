@@ -62,6 +62,7 @@ test/backup-restore-brain-id.test.ts
 test/behavior-change-notice.test.ts
 test/belief-ledger-append-owner.test.ts
 test/belief-ledger-coverage.test.ts
+test/belief-ledger-fingerprint-v3.test.ts
 test/belief-ledger-group.test.ts
 test/belief-ledger-identity.test.ts
 test/belief-ledger-lifecycle.test.ts
@@ -157,7 +158,6 @@ test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
-test/engine-parity/belief-purge-privacy.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
@@ -209,7 +209,6 @@ test/engine-parity/source-suggestion.test.ts
 test/engine-parity/stats-vectors.test.ts
 test/engine-parity/stats.test.ts
 test/engine-parity/sync-aliases.test.ts
-test/engine-parity/sync-pass-row-first-lease.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
 test/engine-parity/takes.test.ts
 test/engine-parity/timeline-reads.test.ts
@@ -248,7 +247,6 @@ test/extraction-watermark-atoms.test.ts
 test/fact-embedding-oversized-7211.test.ts
 test/fact-fence-adoption-exits.test.ts
 test/fact-fingerprint-corpus.test.ts
-test/fact-fingerprint-v3-upgrade.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
 test/facts-absorb-stalled-receipt-7439.test.ts
@@ -270,7 +268,6 @@ test/fence-first-generation-8819.test.ts
 test/fence-hold-clears-in-sync-10067.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
-test/file-drift-ghost-retire-and-delete-holds-11057.test.ts
 test/file-drift-normalisation-gst2568.test.ts
 test/file-drift-soft-delete-hold-release-gbra133.test.ts
 test/file-upload-follows-rename.test.ts
@@ -579,7 +576,6 @@ test/page-prepare-shared-origin-6517.test.ts
 test/page-purge-batch-sweep-6884.test.ts
 test/page-purge-claim-sweep-9743.test.ts
 test/page-purge-journal-timeout-6511.test.ts
-test/page-purge-text-sweep-parity.test.ts
 test/page-spend-reservation.test.ts
 test/page-state-engine.test.ts
 test/pages-prune-history-9737.test.ts
@@ -989,7 +985,6 @@ test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
-test/trust-backfill-relower-and-inherit-cap.test.ts
 test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts
 test/trust-claim-chronicle-timeline-10176.test.ts

@@ -115,14 +115,6 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
   // The fence overlay, stored-body and purge-ledger reads a page preparation makes (page-prepare.ts): raw statements before they became typed members.
   'readFenceOverlayRows', 'readLiveStoredBody', 'readSourcePurgeFlags', 'listPurgedTakeRows']);
 
-/**
- * Engine members that return a store over the engine. The view binds them to itself, so the store's raw statements go
- * through the view's `executeRaw` and end at the deadline, as the raw statements they replaced did.
- * groupPublishStore: an owner-source import reads its source's trust config through it (trust/channel.ts ownerImportTrust),
- * the statement that ran through this view's `executeRaw` before managed mode on Rust moved it into the store.
- */
-export const VIEW_BOUND_STORES: ReadonlySet<string> = new Set(['publicationJournalStore', 'groupPublishStore']);
-
 /** Test seam (test/e2e/typed-preparation-reads-guard-postgres.test.ts): told of every engine method a bounded view hands out. */
 type PreparationMemberObserver = (member: string, typed: boolean, engineReads: boolean) => void;
 let memberObserver: PreparationMemberObserver | undefined;
@@ -154,10 +146,6 @@ export function boundedReads(engine: BrainEngine, clock: ClaimPhaseClock | undef
     };
     const value = Reflect.get(target, key, target);
     if (typeof value !== 'function') return value;
-    if (typeof key === 'string' && VIEW_BOUND_STORES.has(key)) {
-      memberObserver?.(key, true, opts.engineReads === true);
-      return value.bind(view);
-    }
     const typedRead = typeof key === 'string' && TYPED_PREPARATION_READS.has(key);
     if (memberObserver && typeof key === 'string') memberObserver(key, typedRead, opts.engineReads === true);
     if (!opts.engineReads && !typedRead) return value.bind(target);

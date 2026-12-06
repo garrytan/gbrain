@@ -15,10 +15,7 @@ import type {
   TakesScorecard, TakesScorecardOpts, CalibrationBucket, CalibrationCurveOpts,
 } from '../engine.ts';
 import { clampSearchLimit } from '../engine.ts';
-import type { SearchOpts } from '../types.ts';
-import { GBrainError } from '../types.ts';
 import type { BatchAuditSite } from '../retry.ts';
-import { executeRawJsonb } from '../sql-query.ts';
 import { deriveResolutionTuple, finalizeScorecard } from '../takes-resolution.ts';
 import { normalizeWeightForStorage } from '../takes-fence.ts';
 import { buildTakeRows } from '../batch-rows.ts';
@@ -29,6 +26,9 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
+import type { SearchOpts } from '../types.ts';
+import { GBrainError } from '../types.ts';
+import { executeRawJsonb } from '../sql-query.ts';
 
 /** The engine's batch retry wrapper (audit JSONL + backoff + reconnect live on the engine). */
 export type BatchRetry = <T>(
@@ -721,7 +721,7 @@ export const TAKE_COLLISIONS_SQL = `SELECT k.row_num FROM takes k
     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3`;
 
-const DELETE_TAKE_ROWS_SQL = 'DELETE FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])';
+export const DELETE_TAKE_ROWS_SQL = 'DELETE FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])';
 
 /** The row numbers of the page's stored takes that differ from the fence row of the same number, ascending, at most `limit` (`BrainEngine.matchTakeRows`). */
 export async function matchTakeRows(exec: LegacyUnscopedRead, pageId: number, rows: readonly TakeFenceRow[], limit: number): Promise<number[]> {

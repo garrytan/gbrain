@@ -100,6 +100,17 @@
         ],
         "flagOnScopes": []
       },
+      "advanceSyncCheckpoint#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "applyTransactionSettings#default": {
         "flagOffLanes": [
           "tx"
@@ -123,6 +134,28 @@
         "flagOnScopes": []
       },
       "batchLoadEmotionalInputs#slugs": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "cancelWriteRow#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "chargeTransientInterruption#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -527,6 +560,28 @@
         "flagOnScopes": []
       },
       "expireFactRows#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "expireStaleWriteClaims#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "expireStaleWriteClaims#direct": {
         "flagOffLanes": [
           "pool"
         ],
@@ -1782,6 +1837,28 @@
         ],
         "flagOnScopes": []
       },
+      "hasClaimableWrite#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "hasClaimableWrite#priority": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "holdPageEmbedding#default": {
         "flagOffLanes": [
           "pool"
@@ -1866,6 +1943,50 @@
         "flagOn": "unscoped",
         "flagOnLanes": [
           "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "insertSource#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "insertTopologyChange#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "insertWithdrawalEffects#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "insertWriteRequestGroup#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
         ],
         "flagOnScopes": []
       },
@@ -2012,6 +2133,17 @@
         "flagOnScopes": [
           "*"
         ]
+      },
+      "listCompactableReceipts#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
       },
       "listCorpusSample#default": {
         "flagOffLanes": [
@@ -2396,6 +2528,28 @@
         ],
         "flagOnScopes": []
       },
+      "listLocalWriters#before": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listLocalWriters#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listOverdueHeldWrites#import": {
         "flagOffLanes": [
           "pool"
@@ -2408,6 +2562,28 @@
         "flagOnScopes": []
       },
       "listOverdueHeldWrites#refresh": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listOwnerRecoveryHeads#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listOwnerRecoveryHeads#excluded": {
         "flagOffLanes": [
           "pool"
         ],
@@ -2612,6 +2788,28 @@
         "flagOnScopes": [
           "src-a,src-b"
         ]
+      },
+      "listSourceLastCommits#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listSourceLastCommits#none": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
       },
       "listSourceLocalPaths#default": {
         "flagOffLanes": [
@@ -2824,6 +3022,50 @@
         ],
         "flagOnScopes": []
       },
+      "listTopologyRecoveries#after": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listTopologyRecoveries#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listWriteRequestRows#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listWriteRequestRows#fenced": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "loadContradictionsTrend#default": {
         "flagOffLanes": [
           "pool"
@@ -2946,6 +3188,17 @@
         "flagOnScopes": []
       },
       "migrateFactsToCanonical#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "probeIdleWork#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -3282,6 +3535,28 @@
         ],
         "flagOnScopes": []
       },
+      "readTopologyChange#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "readTopologyChangeDigest#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "readTransactionSettings#default": {
         "flagOffLanes": [
           "tx"
@@ -3290,6 +3565,17 @@
         "flagOn": "unscoped",
         "flagOnLanes": [
           "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "reclaimReleasedWrite#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
         ],
         "flagOnScopes": []
       },
@@ -3835,6 +4121,72 @@
           "src-a"
         ]
       },
+      "selectClaimableLaneHead#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "selectClaimableLaneHead#fifo": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "selectClaimableLaneHead#priority": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "selectClaimableWrite#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "selectClaimableWrite#fifo-holder": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "selectClaimableWrite#priority": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
       "setEmotionalWeightBatch#default": {
         "flagOffLanes": [
           "pool"
@@ -3920,6 +4272,17 @@
         "flagOnScopes": []
       },
       "stampEffectClaim#default": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
+      "stampLaneHeadClaim#default": {
         "flagOffLanes": [
           "tx"
         ],
@@ -4340,6 +4703,7 @@
         "addTimelineEntriesBatch": "none",
         "addTimelineEntry": "none",
         "adjustGitHoldSummary": "none",
+        "advanceSyncCheckpoint": "none",
         "aliasCanonicalRefs": "none",
         "aliasFanoutRead": "none",
         "allocateBodyOccurrenceIds": "none",
@@ -4353,13 +4717,17 @@
         "batchLoadEmotionalInputs": "none",
         "batchRetry": "none",
         "beginSnapshotRead": "none",
+        "blankPurgeCoreEditNotices": "none",
         "bumpSourcePurgeEpoch": "none",
+        "cancelWriteRow": "none",
+        "chargeTransientInterruption": "none",
         "chunkRead": "none",
         "claimHousekeepingTurn": "none",
         "cleanupSql": "none",
         "clearChunkVectors": "none",
         "clearCodeTraversalCache": "none",
-        "clearOntologySlots": "none",
+        "clearFenceCandidateParts": "none",
+        "clearQueryCache": "none",
         "clearTieHeldGenerationRows": "none",
         "clearUnkeptChunkVectors": "none",
         "cliReads": "none",
@@ -4367,21 +4735,26 @@
         "compactTerminalIntent": "none",
         "completeEffectRow": "none",
         "completeHousekeepingTurn": "none",
+        "completeSyncedRefresh": "none",
         "completeWriteRow": "none",
+        "computeFactFingerprints": "none",
         "configRead": "none",
         "connRetry": "none",
         "connect": "none",
         "connectedDatabaseUrl": "none",
         "consolidateFact": "none",
+        "continueDerivationSweep": "none",
         "cosinesByChunkIds": "none",
         "countChunklessPagesWithContent": "direct",
         "countDefaultSourceSplit": "none",
         "countFactFingerprintLeftovers": "none",
         "countGitHolds": "none",
+        "countHeldBehindImport": "none",
         "countKeywordPages": "direct",
         "countLegacyDerivedPages": "none",
         "countOnboardSignal": "none",
         "countOpenLoopsByCounterpartyEmail": "none",
+        "countOutstandingBySource": "none",
         "countPagePurgeTombstones": "none",
         "countPagesBy": "direct",
         "countPendingTextChunks": "none",
@@ -4422,11 +4795,19 @@
         "deletePages": "none",
         "deleteProjectionJob": "none",
         "deletePurgeDecideProposals": "none",
+        "deletePurgeOpenLoops": "none",
         "deletePurgeReviewProposals": "none",
         "deletePurgeReviewQueue": "none",
         "deletePurgeTakeProposals": "none",
+        "deletePurgeTrustProposals": "none",
+        "deletePurgeWriteGateHolds": "none",
+        "deletePurgeWriteGateReceipts": "none",
+        "deletePurgedChunks": "none",
+        "deletePurgedFacts": "none",
+        "deletePurgedFeedbackRows": "none",
+        "deletePurgedNameStoreRows": "none",
         "deletePurgedStagingParts": "none",
-        "deleteRekeyLosers": "none",
+        "deletePurgedTakes": "none",
         "deleteRewrittenSegmentDerivations": "none",
         "deleteTakeRows": "none",
         "deleteTimelineRows": "none",
@@ -4451,6 +4832,7 @@
         "expireFactRows": "none",
         "expireFactSuperseded": "none",
         "expireMemoryProposals": "none",
+        "expireStaleWriteClaims": "none",
         "explainVectorSearch": "via:runVectorAttempt",
         "failEffectRow": "none",
         "findAnomalies": "none",
@@ -4526,14 +4908,17 @@
         "gitDurabilityStore": "none",
         "groupPublishStore": "none",
         "hasBeliefEvents": "none",
+        "hasClaimableWrite": "none",
         "hasCompanyBrainReceipt": "none",
         "hasCoveringFactWithdrawal": "none",
+        "hasDeferralRoom": "none",
         "hasDrainableProjectionJob": "none",
         "hasExtractedEvents": "none",
         "hasLabelledOnlyMember": "none",
         "hasNonOwnerAccessHolder": "none",
         "hasNotifierCoverage": "none",
         "hasPersistenceTable": "none",
+        "hasSegmentStorage": "none",
         "hasSharedSkillPack": "none",
         "hasSupersedeEdges": "none",
         "hasUnsealedPages": "none",
@@ -4554,26 +4939,28 @@
         "insertFacts": "none",
         "insertHoldingPagePurges": "none",
         "insertLocalWriterRow": "none",
+        "insertOpCheckpointIfAbsent": "none",
         "insertPublicationEffects": "none",
         "insertPurgeEffects": "none",
-        "insertRetrievalEvents": "none",
+        "insertRemirrorEffects": "none",
+        "insertSource": "none",
         "insertTakePurge": "none",
+        "insertTopologyChange": "none",
         "insertTrustProposal": "none",
+        "insertWithdrawalEffects": "none",
         "insertWriteRequest": "none",
+        "insertWriteRequestGroup": "none",
         "installChunkEmbeddings": "none",
         "invalidateContentDriftEmbeddings": "none",
         "invalidateStaleSignatureEmbeddings": "none",
         "invalidateWithdrawnPages": "none",
-        "isAccessStateUnreadable": "none",
         "isDeferredReplacementHeld": "none",
         "isFactPurged": "none",
-        "isFactWithdrawn": "none",
         "isFolderRestricted": "none",
         "jitOffRead": "none",
         "keywordBoundedRead": "direct",
         "keywordStatementTimeoutSetting": "none",
         "linkRead": "none",
-        "listAccessMemberRows": "none",
         "listAccessPolicySourceIds": "none",
         "listAccessTokens": "none",
         "listActiveAccessMembers": "none",
@@ -4584,10 +4971,13 @@
         "listAllSources": "none",
         "listAmendmentsNotApplied": "none",
         "listAwaitingMemoryProposals": "none",
+        "listBeliefCarrierEvents": "none",
         "listBeliefEventsForPurgeProbe": "none",
+        "listBeliefQuotingRows": "none",
         "listCapacityCounters": "none",
         "listChunklessPagesWithContent": "direct",
         "listClaimPendingSourceIds": "none",
+        "listCompactableReceipts": "none",
         "listConfigKeys": "none",
         "listCorePageRows": "none",
         "listCorpusSample": "direct",
@@ -4603,8 +4993,10 @@
         "listDecideReviewProposalIds": "none",
         "listDecideReviewProposals": "none",
         "listDecideSpendBySlot": "none",
+        "listDerivationClaimForms": "none",
         "listDerivedOriginParks": "none",
         "listDerivedRows": "none",
+        "listDerivedStreamSlugs": "none",
         "listDueDecideReviewQueue": "none",
         "listDueDecideSweepDeferred": "none",
         "listEmbeddingStateRows": "direct",
@@ -4621,6 +5013,9 @@
         "listFactsBySession": "none",
         "listFactsKeyset": "none",
         "listFactsSince": "none",
+        "listFenceCandidateRecords": "none",
+        "listFenceCensusPagesById": "none",
+        "listFenceCensusPagesUpdated": "none",
         "listFenceCensusSources": "none",
         "listFenceHoldRows": "none",
         "listFenceRetireCandidates": "none",
@@ -4630,37 +5025,53 @@
         "listGuestSourceIds": "none",
         "listHeldFenceCells": "none",
         "listHeldGenerationRows": "none",
+        "listHostConsumerRows": "none",
         "listIdentityDecisions": "none",
         "listImportOriginDirs": "none",
+        "listKnownBeliefSubjectKeys": "none",
         "listKnownNames": "direct",
+        "listLifetimeClaimEvents": "none",
         "listLinkSources": "direct",
         "listLiveChunksByIds": "none",
+        "listLiveFencePageIds": "none",
+        "listLivePageTitles": "none",
         "listLiveSlugSourceIds": "none",
         "listLiveTakesByIds": "none",
         "listLocalPathSources": "none",
+        "listLocalWriters": "none",
         "listManagedRootBindings": "none",
         "listMemoryProposalRows": "none",
+        "listMissingPreimages": "none",
         "listNearestFactsForPurge": "none",
         "listOpenLoops": "none",
         "listOverdueHeldWrites": "none",
         "listOwnerProposalRows": "none",
+        "listOwnerRecoveryHeads": "none",
+        "listPageBeliefLifetimes": "none",
         "listPageChangeReasons": "none",
         "listPageGitEffectsForStrip": "none",
         "listPageProseHits": "none",
+        "listPagePurgeLiveClaims": "none",
         "listPageRefsByIds": "none",
         "listPageSourcePathsForPurge": "none",
         "listPageTrustTiersByKey": "none",
+        "listPageVersionFenceBodies": "none",
         "listPages": "direct",
+        "listPagesForPurgeRewrite": "none",
         "listPendingCoreEditNotices": "none",
         "listPrefixSampledPages": "direct",
         "listPrivateQueueHealth": "none",
+        "listPurgeCarrierVersions": "none",
         "listPurgeEffects": "none",
+        "listPurgeMatchCandidates": "none",
+        "listPurgePagesById": "none",
         "listPurgeProbeItems": "none",
         "listPurgeStreamSlugs": "none",
+        "listPurgeVersionBodies": "none",
         "listPurgedPageRevisions": "none",
         "listPurgedTakeRows": "none",
         "listQueueWedgeCounts": "none",
-        "listRekeyLosers": "none",
+        "listRequestsCarryingClaim": "none",
         "listRequestsForSlugs": "none",
         "listRequestsHoldingStagings": "none",
         "listRequestsRecordingReasons": "none",
@@ -4674,9 +5085,12 @@
         "listSlotRows": "none",
         "listSlugAliases": "none",
         "listSourceCheckpointRecords": "none",
+        "listSourceLastCommits": "none",
         "listSourceLocalPaths": "none",
         "listSourceRecords": "none",
         "listSourceRoutingRows": "none",
+        "listStagingPartEdges": "none",
+        "listStagingsHoldingClaim": "none",
         "listStaleChunkVectors": "none",
         "listStaleChunks": "direct",
         "listStaleFrontmatterKeyPages": "direct",
@@ -4688,6 +5102,7 @@
         "listSynopsisSourceIds": "none",
         "listTakes": "none",
         "listTimelineOrphanPages": "none",
+        "listTopologyRecoveries": "none",
         "listTrustProposals": "none",
         "listTrustScanRows": "none",
         "listUnattributedFacts": "none",
@@ -4699,6 +5114,8 @@
         "listWantedPages": "none",
         "listWriteGateHoldRows": "none",
         "listWriteGateReceiptsFor": "none",
+        "listWriteRequestRows": "none",
+        "listWriteRequestsByRequestIds": "none",
         "livePageIdsAt": "none",
         "loadContradictionsTrend": "none",
         "loadPurgeTarget": "none",
@@ -4710,6 +5127,7 @@
         "lockLivePagesByKey": "none",
         "lockPageKeys": "none",
         "lockPersistenceCounters": "none",
+        "lockPurgeSource": "none",
         "lockRegisteredSourceIds": "none",
         "lockSourceForUpdate": "none",
         "lockSourceRow": "none",
@@ -4728,7 +5146,6 @@
         "mergeOntologyFact": "none",
         "migrateFactsToCanonical": "none",
         "moveChunkIndexes": "none",
-        "moveFactWithdrawalSubject": "none",
         "nextLivePageAfter": "none",
         "normalizeFenceLines": "none",
         "onCheckout": "none",
@@ -4740,8 +5157,12 @@
         "pageAwaitsRederive": "none",
         "pageCollapseFacts": "none",
         "pagesLinkingTo": "none",
+        "persistenceUpkeepStore": "none",
         "pickValidTimeEdition": "none",
+        "planFactPurgeIds": "none",
+        "planFactPurgeTakes": "none",
         "preparationRead": "none",
+        "probeIdleWork": "none",
         "probePurgeDerivations": "none",
         "pruneDecideReceipts": "none",
         "pruneFrontmatterTags": "none",
@@ -4750,21 +5171,23 @@
         "purgeDeletedPages": "none",
         "purgeMemoryProposals": "none",
         "purgeStaleAppliedCaptures": "none",
+        "purgeSubjectPageLive": "none",
         "putCodeTraversalCache": "none",
         "putContradictionCacheEntry": "none",
         "putDreamVerdict": "none",
         "putPage": "none",
         "putRawData": "none",
         "queuePageProjectionJob": "none",
-        "rawTransaction": "none",
         "readAccessMembers": "none",
         "readAccessTokenWriteGrant": "none",
         "readAdmissionRate": "none",
         "readAdmissionSource": "none",
         "readAdmittedWriteRequests": "none",
         "readAudiencePrincipals": "none",
+        "readBeliefEventValue": "none",
         "readBeliefFactsById": "none",
         "readBeliefHistoryRows": "none",
+        "readBeliefRedactions": "none",
         "readBeliefStateRows": "none",
         "readBeliefTombstones": "none",
         "readBodyManifestMeta": "none",
@@ -4781,6 +5204,8 @@
         "readDatabaseClock": "none",
         "readDecideState": "none",
         "readDeletePageRequest": "none",
+        "readDerivationPurgeState": "none",
+        "readEffectBytes": "none",
         "readEmbeddingCompletion": "none",
         "readEmbeddingStateCounts": "direct",
         "readEntityAliasRows": "none",
@@ -4789,7 +5214,11 @@
         "readExportWithdrawalLedgerBytes": "none",
         "readFactActivity": "none",
         "readFactPreimages": "none",
+        "readFactSubject": "none",
         "readFenceOverlayRows": "none",
+        "readFencePassHorizon": "none",
+        "readFenceScanRecord": "none",
+        "readFenceTrendRecords": "none",
         "readFieldUsageSamples": "none",
         "readFolderAccess": "none",
         "readGenerationRestored": "none",
@@ -4805,6 +5234,7 @@
         "readIgnoredPrivacyLabelPages": "none",
         "readIncompleteSyncReceipt": "none",
         "readIncompleteSyncReceiptRows": "none",
+        "readJournalCeiling": "none",
         "readJournalLimitRows": "none",
         "readLatestVersionId": "none",
         "readLedgerSource": "none",
@@ -4865,9 +5295,9 @@
         "readReflexLiveKeys": "none",
         "readReflexPages": "none",
         "readRefreshTiming": "none",
+        "readRemirrorEffects": "none",
         "readRequestEffects": "none",
         "readRequestIndexStates": "none",
-        "readRetrievalEvent": "none",
         "readRowTrustRows": "none",
         "readScopeSourceConfigs": "none",
         "readSegmentDerivations": "none",
@@ -4876,46 +5306,61 @@
         "readSegmentedGateEvidence": "none",
         "readSegmentedPageHead": "none",
         "readSegmentedVersionBodyBytes": "none",
+        "readSourceCheckoutRoot": "none",
         "readSourceIncarnation": "none",
         "readSourceMembership": "none",
         "readSourcePurgeEpoch": "none",
         "readSourcePurgeFlags": "none",
         "readSourceRow": "none",
         "readSourceState": "none",
+        "readSourceWriteRow": "none",
         "readStoredBodyBytes": "none",
         "readStoredConfigValue": "none",
         "readSyncAdmissionEffects": "none",
         "readSyncAdmissionSettingRow": "none",
         "readSyncConversionRows": "none",
         "readSyncPassRow": "none",
+        "readTopologyChange": "none",
+        "readTopologyChangeDigest": "none",
         "readTransaction": "none",
         "readTransactionSettings": "none",
         "readTrustScanCeilings": "none",
         "readTrustScanCursor": "none",
+        "readUnembeddedPageSummary": "none",
         "readWedgeSignals": "none",
         "readWithdrawalDiscovery": "none",
+        "readWorktreeAdmission": "none",
         "readWorktreeManifest": "none",
         "readWriteRequest": "none",
         "readWriteRequestById": "none",
+        "readWriteRequestProgress": "none",
         "readWriteRequestsByRequestIds": "none",
         "readWriteVisibilityProbe": "none",
+        "readWriteWatermarkRow": "none",
         "readWriterAdminState": "none",
         "readWriterSlugFence": "none",
         "rearmLinksEffects": "none",
+        "rechainBeliefPriorHash": "none",
+        "reclaimReleasedWrite": "none",
         "reconnect": "none",
+        "recordDerivationPurgeRow": "none",
         "recordPageEmbeddingHold": "none",
-        "recordRenameAlias": "none",
         "recordSyncConversion": "none",
+        "redactPurgedBeliefKeys": "none",
         "redactVersionChangeReasons": "none",
+        "redactWriteRequestRow": "none",
         "refreshCycleLock": "none",
         "refreshPageBody": "none",
         "refreshPageOrigin": "none",
         "registerBeforeDisconnect": "none",
+        "registerPurgeRedaction": "none",
+        "relationExists": "none",
         "relationalChainHop": "none",
         "relationalFanout": "none",
         "releaseCycleLock": "none",
         "releaseDeferredReplacementClaim": "none",
         "releasePageEmbeddingLease": "none",
+        "releasePurgeRedactionsForField": "none",
         "releaseTerminalBytes": "none",
         "releaseUnpublishedClaim": "none",
         "removeLink": "none",
@@ -4931,7 +5376,6 @@
         "replaceDerivedLinksBatch": "none",
         "replaceGitHoldRow": "none",
         "replaceWantedLinkRows": "none",
-        "repointSupersededToKept": "none",
         "requestGitHoldRetry": "none",
         "requireSynchronousCommit": "none",
         "reservePageEmbedding": "none",
@@ -4948,6 +5392,8 @@
         "restorePage": "none",
         "retireSegmentDerivations": "none",
         "revertToVersion": "none",
+        "revokeLocalWriterRow": "none",
+        "rewriteBeliefEventFields": "none",
         "rewriteLinks": "none",
         "rlsScopeBindingEnabled": "none",
         "runMigration": "none",
@@ -4970,6 +5416,8 @@
         "searchTakesVector": "none",
         "searchTitles": "direct",
         "searchVector": "direct",
+        "selectClaimableLaneHead": "none",
+        "selectClaimableWrite": "none",
         "setBodyStagingState": "none",
         "setChunkerVersion": "none",
         "setConfig": "none",
@@ -4995,7 +5443,9 @@
         "stageSegmentChunks": "none",
         "stageSegmentTexts": "none",
         "stampEffectClaim": "none",
+        "stampLaneHeadClaim": "none",
         "stampVersionChangeReason": "none",
+        "stampWorktreeHeartbeats": "none",
         "stampWriteClaim": "none",
         "storeDecideQualification": "none",
         "storeSegmentDerivationsIfLive": "none",
@@ -5006,11 +5456,12 @@
         "supersedingPageSlugs": "none",
         "sweepContradictionCache": "none",
         "sweepDreamVerdicts": "none",
+        "sweepJournalChunk": "none",
         "sweepSegments": "none",
         "takePageEmbeddingLease": "none",
-        "telemetryRead": "none",
         "timelineBoundedRead": "none",
         "timelineRead": "none",
+        "topologyStore": "none",
         "transaction": "none",
         "transactionDirect": "none",
         "transactionOn": "none",
@@ -5021,6 +5472,7 @@
         "traversePathsDetailed": "none",
         "twinRead": "none",
         "unsetConfig": "none",
+        "updatePageBodyForPurge": "none",
         "updatePageContextualRetrievalState": "none",
         "updateSlug": "none",
         "updateSourceConfig": "none",
@@ -5030,6 +5482,8 @@
         "upsertChunks": "via:_upsertChunksOnce",
         "upsertDecideState": "none",
         "upsertEventProjection": "none",
+        "upsertFenceCandidatePart": "none",
+        "upsertFenceTrendRunRecord": "none",
         "upsertFile": "none",
         "upsertOpenLoop": "none",
         "upsertPagePurges": "none",
@@ -5043,6 +5497,7 @@
         "withScopedReadTransaction": "none",
         "worktreeClaimStore": "none",
         "writeContradictionsRun": "none",
+        "writeFenceScanRecord": "none",
         "writeGitHoldRow": "none",
         "writeMiscRead": "none",
         "writeMiscReads": "none",
@@ -5051,7 +5506,8 @@
         "writeSyncPassRow": "none",
         "writeTextProjectionSeal": "none",
         "writeTrustScanCursor": "none",
-        "writerAdminStore": "none"
+        "writerAdminStore": "none",
+        "writerReleaseStore": "none"
       }
     }
   },

@@ -27,9 +27,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // SELECTs only. They stay closed to remote callers, as the decide reads below do.
   'readEntityAliasRows', 'readPageAliasRows', 'readPageTitle', 'resolveCaseSensitiveAliases',
   'listAccessPolicySourceIds', 'listExportPageKeys', 'listExportWithdrawals', 'listForcedCutSeqs', 'normalizeFenceLines',
-  'readBodyManifestMeta', 'readBodyManifestOutline', 'readBodyManifestRows', 'readExportPageRows', 'readExportWithdrawalLedgerBytes',
-  'readSegmentedPageHead', 'readSegmentedVersionBodyBytes', 'listPageTypesByIds', 'listVersionReasonWriters', 'listVersionTrustTiers',
-  'readWithdrawalDiscovery', 'listCoveredSources', 'countSearchVectorRows',
+  'readBodyManifestMeta', 'readBodyManifestOutline', 'readBodyManifestRows', 'readExportPageRows', 'readExportWithdrawalLedgerBytes', 'readSegmentedVersionBodyBytes', 'listPageTypesByIds', 'listVersionReasonWriters', 'listVersionTrustTiers',
+  'readWithdrawalDiscovery', 'countSearchVectorRows',
   'readQueueHealthSignals', 'listPrivateQueueHealth', 'listQueueWedgeCounts', 'listStuckActiveJobsByName', 'listWaitingByQueue',
   'readOldestWaitingAge', 'readQueueDivergence', 'readWedgeSignals',
   // The core-edit notice read (engine-sql/trust-tier-reads.ts): a SELECT only, closed to remote callers like the other trust-tier reads.

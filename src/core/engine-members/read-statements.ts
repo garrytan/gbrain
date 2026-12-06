@@ -1,6 +1,12 @@
-
+/**
+ * The read-command, embedding-catalog, entity, takes, trust-tier and memory-mutation statements of BrainEngine.
+ * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
+ */
+import type { PurgeTakesSpec } from '../engine-sql/takes-reads.ts';
+import type { SegmentedPageHead } from '../engine-sql/export-reads.ts';
 import type { ExactBatchRow, ExactScanOpts } from '../search/exact-scan.ts';
 import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFenceCellRow, UnattributedFactRow, WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
+import type { SourceWriteRow } from '../engine.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
 import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRowQuery, CorePageRow, CorePageRowSpec, CursorEditionRow, PageIdRef, PageVersionEditionRow, TrustScanRow, TrustScanRowSpec, TrustScanTable, UnscannedTrustSpec, ValidTimeIdentityRow, ValidTimeIdentitySpec, ValidTimePickSpec, PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 import type { ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
@@ -15,6 +21,8 @@ export interface ReadStatementMembers {
   scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null>;
   /** The first live page after `afterPageId` in id order, in any source, or null. */
   nextLivePageAfter(afterPageId: number): Promise<{ id: number; slug: string; source_id: string } | null>;
+  /** A segmented body read: page `pageId`'s body columns and revision, deleted or not, or undefined (engine-sql/export-reads.ts). */
+  readSegmentedPageHead(pageId: number): Promise<SegmentedPageHead | undefined>;
   /** GST-2891: the fence cells among `keys` held from the current world-only fact reader (eligibility/fence-overlay.ts heldRowSql), one row per distinct held cell. */
   listHeldFenceCells(keys: readonly HeldFenceCellKey[]): Promise<HeldFenceCellRow[]>;
   /** #5575 ENG-1: the fence overlay's read of one page's incoming world fence rows (eligibility/fence-overlay.ts loadFenceChunkOverlay), one row per incoming row in order; `hideHeld` adds heldRowSql for the caller in context. */
@@ -29,6 +37,8 @@ export interface ReadStatementMembers {
   readReflexLiveKeys(scope: ReflexScope, slugs: readonly string[]): Promise<Array<{ slug: string; source_id: string }>>;
   /** The retrieval reflex's candidate pages in the scope that `match` names, with the bounded body prefix (engine-sql/reflex-reads.ts). */
   readReflexPages(scope: ReflexScope, match: ReflexPageMatch): Promise<ReflexPageRow[]>;
+  /** The takes a fact purge removes: consolidated from a purged fact, or echoing the purged claim. */
+  planFactPurgeTakes(spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>>;
   // `gbrain extract takes` reads and delete (engine-sql/takes-reads.ts).
   /** The id of the live page `slug` in `sourceId`, or null. */
   readLivePageIdBySlug(slug: string, sourceId: string): Promise<number | null>;
@@ -71,4 +81,7 @@ export interface ReadStatementMembers {
   readCursorEdition(spec: { pageId: number; revision: string }): Promise<CursorEditionRow | null>;
   /** Whether a purge hid the page until it is derived again (a `needs_rederive` row names it). */
   pageAwaitsRederive(pageId: number): Promise<boolean>;
+  // Memory mutation reads (engine-sql/memory-mutation-reads.ts): the reads remember and forget make before admission.
+  /** The source row a memory write admits against; null for an unknown id. */
+  readSourceWriteRow(sourceId: string): Promise<SourceWriteRow | null>;
 }

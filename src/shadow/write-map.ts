@@ -134,6 +134,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   replaceDerivedLinks: { tables: ['links', 'wanted_links', 'pages', 'link_relationships', 'link_transitions'], plan: (a) => [...derivedLinks(a[0]), ...LINK_STATE] },
   replaceDerivedLinksBatch: { tables: ['links', 'wanted_links', 'pages', 'link_relationships', 'link_transitions'], plan: (a) => [...each<any>(a[0], (item) => derivedLinks(item.origin)), ...LINK_STATE] },
   replaceWantedLinkRows: { tables: ['wanted_links'], plan: (a) => [{ relation: 'wanted_links', sel: { origin_page_id: id(a[0]?.pageId) }, del: true }] },
+  stampWorktreeHeartbeats: { tables: ['persistence_worktrees'] },
+  expireStaleWriteClaims: { tables: ['persistence_requests'] },
   // Timeline
   addTimelineEntry: { tables: ['timeline_entries'], plan: (a) => [child('timeline_entries', a[0], a[2]?.sourceId)] },
   addTimelineEntriesBatch: { tables: ['timeline_entries'], plan: (a) => each<any>(a[0], (e) => [child('timeline_entries', e.slug, e.source_id)]) },
@@ -247,39 +249,66 @@ export const RAW_MEMBERS: ReadonlySet<string> = new Set(['executeRaw', 'executeR
 const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosines|traverse|relational|batchLoad|discover|load)/;
 /** Read-only members whose names do not start with a read prefix (search-read helpers). */
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
-  'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
+  'probePurgeDerivations',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
   'dailyDecideSpend', 'decideConflictNoEntityCounts', 'decideSlotUsage',
   'normalizeFenceLines', 'hasNotifierCoverage', 'sampleDefaultHashTwinSlugs', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sampleImportedDirSlugs', 'sharedSkillPackTablePresent',
   'storedTimelineRowsByPageIds',
-  // Whether this role owns the schema tables (a catalog read; the import's guest lookup asks it).
-  'ownsSchemaTables',
   // Sets transaction-local settings (the persistence identity and write context) and writes no row: the raw set_config statement it replaced was never a write to follow or compare.
-  'setWriteContext',
-  // Typed reads added with the Rust engine store members (the later parts list them the same way).
-  'lockSourceForUpdate', 'nextLivePageAfter', 'scanExactBatch',
+  'setWriteContext', 'lockSourceForUpdate', 'relationExists', 'sweepJournalChunk', 'computeFactFingerprints', 'lockLivePagesByKey',
+  'nextLivePageAfter',
+  'ownsSchemaTables', 'pageAwaitsRederive', 'pickValidTimeEdition', 'planFactPurgeIds',
+  'planFactPurgeTakes', 'probeIdleWork',
+  'purgeSubjectPageLive', 'scanExactBatch', 'selectClaimableLaneHead', 'selectClaimableWrite',
+]);
+
+/**
+ * The trunk's typed write members the write map does not cover yet (TODOS.md, loss row 46 in internal/docs/designs/RUST_ENGINE.md).
+ * Each one writes through its own statement, so a write through it is unmapped: the wrapper publishes `invalid`
+ * (`unmapped_write:<member>`) and reconcile re-reads what changed, as for any member outside the map. The set is exact
+ * (test/shadow-follow-producer.test.ts): a member that gains a write plan leaves it, and an engine member that is
+ * in none of the classes fails the test, so a new typed write is never added without a decision.
+ */
+export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'abortPurgedStagings', 'addPersistenceCounters', 'adjustGitHoldSummary', 'advanceSyncCheckpoint', 'beginSnapshotRead', 'blankPurgeCoreEditNotices',
+  'bumpSourcePurgeEpoch', 'cancelWriteRow',
+  'chargeTransientInterruption', 'claimHousekeepingTurn', 'clearChunkVectors', 'clearFenceCandidateParts', 'clearTieHeldGenerationRows', 'clearUnkeptChunkVectors', 'compactTerminalIntent',
+  'completeEffectRow', 'completeHousekeepingTurn', 'completeSyncedRefresh',
+  'completeWriteRow', 'deactivateDerivedTakes',
+  'declarePersistence',
+  'deleteGitHoldRow', 'deleteOpCheckpoint', 'deleteOwnedLinks',
+  'deletePageViewDigests', 'deleteProjectionJob', 'deletePurgeDecideProposals', 'deletePurgeOpenLoops',
+  'deletePurgeReviewProposals', 'deletePurgeReviewQueue', 'deletePurgeTakeProposals', 'deletePurgeTrustProposals',
+  'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgedChunks', 'deletePurgedFacts',
+  'deletePurgedStagingParts', 'deletePurgedTakes', 'deleteRewrittenSegmentDerivations', 'deleteUnkeptChunks', 'deleteUnreferencedPurgedTexts', 'endBeliefLifetime',
+  'expireDerivedFacts', 'expireFactAtDate', 'expireFactRows', 'expireFactSuperseded', 'failEffectRow', 'gitDurabilityStore', 'groupPublishStore', 'holdPageEmbedding', 'insertBeliefEvents', 'insertCalibrationProfile',
+  'insertFactPurge', 'insertFactWithdrawal', 'insertHoldingPagePurges',
+  'insertPublicationEffects', 'insertPurgeEffects', 'insertSource', 'insertTakePurge', 'insertTopologyChange', 'insertTrustProposal',
+  'insertWithdrawalEffects', 'insertWriteRequest', 'insertWriteRequestGroup', 'installChunkEmbeddings', 'lockEffectClaimRow', 'lockEffectGuard',
+  'lockEmbeddingSwitch', 'lockGenerationKey', 'lockGitHoldSummary', 'lockPersistenceCounters', 'lockPurgeSource',
+  'lockSourceRow', 'lockWriteRequest', 'lockWriteRequestsById', 'markBeliefCommits', 'markNeedsRederive',
+  'openPageEmbeddingHold',
+  'persistenceUpkeepStore', 'publicationJournalStore', 'purgeCalibrationProfilesByWave', 'queuePageProjectionJob', 'rearmLinksEffects', 'reclaimReleasedWrite', 'recordPageEmbeddingHold', 'redactVersionChangeReasons', 'registerPurgeRedaction', 'releaseDeferredReplacementClaim',
+  'releasePageEmbeddingLease', 'releasePurgeRedactionsForField', 'releaseUnpublishedClaim',
+  'renewDeferredReplacementClaim', 'renewEffectClaim', 'renewPageEmbeddingLease', 'renewWriteClaim',
+  'replaceGitHoldRow', 'requestGitHoldRetry', 'requireSynchronousCommit',
+  'reservePageEmbedding', 'restoreFactPreimage', 'revokeLocalWriterRow',
+  'runSyncStatement', 'sealImportedPage',
+  'setEffectTransactionLimits', 'setLocalStatementTimeout', 'setProjectionChunkerVersion',
+  'setPurgeProbeTimeout', 'setPurgeVersionBody', 'settlePageEmbeddingReservation', 'shareLockWriteCredential', 'softDeleteDerivedPages',
+  'stampEffectClaim', 'stampLaneHeadClaim', 'stampVersionChangeReason',
+  'stampWriteClaim', 'storeSegmentDerivationsIfLive', 'takePageEmbeddingLease', 'topologyStore', 'updatePageBodyForPurge', 'upsertFenceCandidatePart', 'upsertPagePurges', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
+  'insertFactPurge', 'insertTakePurge', 'upsertPagePurges', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'queuePageProjectionJob', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'redactVersionChangeReasons', 'abortPurgedStagings', 'deletePurgedStagingParts', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'insertHoldingPagePurges', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeTakeProposals', 'insertPurgeEffects', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'declarePersistence', 'requireSynchronousCommit', 'shareLockWriteCredential', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'lockWriteRequestsById', 'compactTerminalIntent', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'deleteProjectionJob', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard', 'beginSnapshotRead', 'insertBeliefEvents', 'markBeliefCommits', 'endBeliefLifetime', 'bumpSourcePurgeEpoch', 'storeSegmentDerivationsIfLive', 'lockSourceRow', 'worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore', 'addPersistenceCounters', 'deleteOpCheckpoint', 'deleteRewrittenSegmentDerivations', 'sealImportedPage', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings', 'setEffectTransactionLimits', 'deleteOwnedLinks', 'rearmLinksEffects', 'insertTrustProposal', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'writeTrustScanCursor', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
+  'insertFactPurge', 'insertTakePurge', 'upsertPagePurges', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'queuePageProjectionJob', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'redactVersionChangeReasons', 'abortPurgedStagings', 'deletePurgedStagingParts', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'insertHoldingPagePurges', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeTakeProposals', 'insertPurgeEffects', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'declarePersistence', 'requireSynchronousCommit', 'shareLockWriteCredential', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'lockWriteRequestsById', 'compactTerminalIntent', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'deleteProjectionJob', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard', 'beginSnapshotRead', 'insertBeliefEvents', 'markBeliefCommits', 'endBeliefLifetime', 'bumpSourcePurgeEpoch', 'storeSegmentDerivationsIfLive', 'lockSourceRow', 'worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore', 'addPersistenceCounters', 'deleteOpCheckpoint', 'deleteRewrittenSegmentDerivations', 'sealImportedPage', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings', 'setEffectTransactionLimits', 'deleteOwnedLinks', 'rearmLinksEffects', 'insertTrustProposal', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'writeTrustScanCursor', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
+  'upsertWriteGateReceipt', 'vacuumPurgedTables', 'worktreeClaimStore', 'writeFenceScanRecord', 'writeGitHoldRow', 'writeOpCheckpointRecords', 'writeSyncAdmissionStamp', 'writeSyncPassRow', 'writeTrustScanCursor',
+  'writerAdminStore', 'writerReleaseStore', 'clearQueryCache', 'continueDerivationSweep', 'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows', 'recordDerivationPurgeRow', 'recordSyncConversion', 'redactWriteRequestRow', 'releaseTerminalBytes', 'insertOpCheckpointIfAbsent', 'insertRemirrorEffects', 'upsertFenceTrendRunRecord',
+  // Lane 3 (purge-ledger-sites) typed writes (engine-sql/belief-purge-ledger.ts: the belief ledger's purge redaction and prior_hash re-chain): not mapped to a write plan yet.
+  'rechainBeliefPriorHash', 'redactPurgedBeliefKeys', 'rewriteBeliefEventFields',
 ]);
 export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema' | 'mapped' | 'unmapped';
 
 /** How the follow wrapper treats a member name (mirrored reads and transactions are decided before this). */
-/**
- * Typed write members the write map does not cover yet (as on the main branch). Each one writes through its own statement, so a
- * write through it is unmapped: the wrapper publishes `invalid` (`unmapped_write:<member>`) and reconcile re-reads what
- * changed, as for any member outside the map. The set is exact (test/shadow-follow-producer.test.ts).
- */
-export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
-  'insertFactPurge', 'insertTakePurge', 'upsertPagePurges', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'queuePageProjectionJob', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'redactVersionChangeReasons', 'abortPurgedStagings', 'deletePurgedStagingParts', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'insertHoldingPagePurges', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeTakeProposals', 'insertPurgeEffects', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'declarePersistence', 'requireSynchronousCommit', 'shareLockWriteCredential', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'lockWriteRequestsById', 'compactTerminalIntent', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'deleteProjectionJob', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard', 'beginSnapshotRead', 'insertBeliefEvents', 'markBeliefCommits', 'endBeliefLifetime', 'bumpSourcePurgeEpoch', 'storeSegmentDerivationsIfLive', 'lockSourceRow', 'worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore', 'addPersistenceCounters', 'deleteOpCheckpoint', 'deleteRewrittenSegmentDerivations', 'sealImportedPage', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings', 'setEffectTransactionLimits', 'deleteOwnedLinks', 'rearmLinksEffects', 'insertTrustProposal', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'writeTrustScanCursor', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
-  'insertFactPurge', 'insertTakePurge', 'upsertPagePurges', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'queuePageProjectionJob', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'redactVersionChangeReasons', 'abortPurgedStagings', 'deletePurgedStagingParts', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'insertHoldingPagePurges', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeTakeProposals', 'insertPurgeEffects', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'declarePersistence', 'requireSynchronousCommit', 'shareLockWriteCredential', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'lockWriteRequestsById', 'compactTerminalIntent', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'deleteProjectionJob', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard', 'beginSnapshotRead', 'insertBeliefEvents', 'markBeliefCommits', 'endBeliefLifetime', 'bumpSourcePurgeEpoch', 'storeSegmentDerivationsIfLive', 'lockSourceRow', 'worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore', 'addPersistenceCounters', 'deleteOpCheckpoint', 'deleteRewrittenSegmentDerivations', 'sealImportedPage', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings', 'setEffectTransactionLimits', 'deleteOwnedLinks', 'rearmLinksEffects', 'insertTrustProposal', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'writeTrustScanCursor', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
-  'insertFactPurge', 'insertTakePurge', 'upsertPagePurges', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'queuePageProjectionJob', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'redactVersionChangeReasons', 'abortPurgedStagings', 'deletePurgedStagingParts', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'insertHoldingPagePurges', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeTakeProposals', 'insertPurgeEffects', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'declarePersistence', 'requireSynchronousCommit', 'shareLockWriteCredential', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'lockWriteRequestsById', 'compactTerminalIntent', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'deleteProjectionJob', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard', 'beginSnapshotRead', 'insertBeliefEvents', 'markBeliefCommits', 'endBeliefLifetime', 'bumpSourcePurgeEpoch', 'storeSegmentDerivationsIfLive', 'lockSourceRow', 'worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore', 'addPersistenceCounters', 'deleteOpCheckpoint', 'deleteRewrittenSegmentDerivations', 'sealImportedPage', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings', 'setEffectTransactionLimits', 'deleteOwnedLinks', 'rearmLinksEffects', 'insertTrustProposal', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'writeTrustScanCursor', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
-  // Typed writes added with the Rust engine store members that the map does not cover yet (the later parts list them the same way).
-  'adjustGitHoldSummary', 'claimHousekeepingTurn', 'clearOntologySlots', 'clearTieHeldGenerationRows', 'completeHousekeepingTurn',
-  'deleteGitHoldRow', 'deleteRekeyLosers', 'expireFactAtDate', 'expireFactRows', 'expireFactSuperseded', 'gitDurabilityStore', 'groupPublishStore',
-  'holdPageEmbedding', 'insertRetrievalEvents', 'lockGenerationKey', 'lockGitHoldSummary', 'moveFactWithdrawalSubject', 'recordRenameAlias',
-  'recordSyncConversion', 'releaseTerminalBytes', 'replaceGitHoldRow', 'repointSupersededToKept', 'requestGitHoldRetry', 'restoreFactPreimage',
-  'runSyncStatement', 'setLocalStatementTimeout', 'stampEffectClaim', 'stampVersionChangeReason', 'writeGitHoldRow', 'writeOpCheckpointRecords',
-  'writeSyncAdmissionStamp', 'writeSyncPassRow',
-]);
 
 export function memberKind(name: string): MemberKind {
   if (name.startsWith('_')) return 'ignored';

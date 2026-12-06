@@ -13,6 +13,7 @@ import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-s
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { refuseMember, storeCall, takeOptions } from './common.ts';
 import type { StoreMember } from './common.ts';
+import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 
 function requireInteger(member: string, name: string, value: number): void {
@@ -56,3 +57,8 @@ export const stampVersionChangeReason: StoreMember<[spec: { pageId: number; afte
   if (typeof spec.reason !== 'string') refuseMember(member, 'a reason that is not text');
   return storeCall({ member }, () => brain.stampVersionChangeReason({ pageId: spec.pageId, afterVersionId: spec.afterVersionId, reason: spec.reason }));
 };
+
+/** The fact purge's read of saved inline version bodies (engine-sql/segmented-purge-writes.ts): one batch in id order. */
+export const listPurgeVersionBodies: StoreMember<[query: PurgeVersionBodyQuery], PurgeVersionBodyRow[]> = async (brain, query) =>
+  storeCall({ member: 'listPurgeVersionBodies' }, () => brain.listPurgeVersionBodies({ sourceId: query.sourceId, pageIds: [...query.pageIds],
+    after: query.after, needle: query.needle, escaped: query.escaped }));

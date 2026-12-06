@@ -14,7 +14,6 @@ import { PAGES_MEMBERS } from './members/pages.ts';
 import { CONTENT_MEMBERS } from './members/content.ts';
 import { FACTS_MEMBERS } from './members/facts.ts';
 import { DOCTOR_MEMBERS } from './members/doctor.ts';
-import { RECORDS_MEMBERS } from './members/records.ts';
 import { CYCLE_MEMBERS } from './members/cycle.ts';
 import { PERSISTENCE_MEMBERS } from './members/persistence.ts';
 import { ACCESS_MEMBERS } from './members/access.ts';
@@ -317,10 +316,7 @@ export const RUST_ENGINE_MEMBERS = {
   // persistence_journal
   readManagedModeRows: 'persistence_journal',
   readPersistenceBrainId: 'persistence_journal',
-  readLocalWriterRow: 'persistence_journal',
-  insertLocalWriterRow: 'persistence_journal',
   ownsSchemaTables: 'persistence_journal',
-  readLedgerSource: 'persistence_journal',
   // minion_queue (the Rust plan ships cycle locks with the minion queue: docs/designs/RUST_ENGINE.md, "Cycle locks")
   acquireCycleLock: 'minion_queue',
   refreshCycleLock: 'minion_queue',
@@ -433,7 +429,6 @@ export const RUST_ENGINE_MEMBERS = {
   ...CONTENT_MEMBERS,
   ...FACTS_MEMBERS,
   ...DOCTOR_MEMBERS,
-  ...RECORDS_MEMBERS,
   ...CYCLE_MEMBERS,
   ...PERSISTENCE_MEMBERS,
   ...ACCESS_MEMBERS,

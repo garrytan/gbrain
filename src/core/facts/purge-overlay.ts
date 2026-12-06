@@ -34,10 +34,10 @@ async function purgedFenceRows(engine: BrainEngine, sourceId: string, facts: rea
   }
   for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
     const rows = await engine.executeRaw<{ row_num: number }>(`WITH incoming AS MATERIALIZED (
-      SELECT i.row_num, i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v2(i.claim) AS fp_v2
+      SELECT i.row_num, i.visibility, gbrain_fact_fingerprint(i.claim) AS fp
       FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer, claim text, visibility text))
     SELECT DISTINCT incoming.row_num FROM incoming JOIN fact_purges p ON p.source_id=$1
-      AND p.visibility=incoming.visibility AND p.fact_hash IN (incoming.fp, incoming.fp_v2)
+      AND p.visibility=incoming.visibility AND p.fact_hash=incoming.fp
       AND ($3::text IS NULL OR p.subject='*' OR p.subject=$3::text)`,
     [sourceId, JSON.stringify(batch), subject ?? null]);
     for (const row of rows) drop.add(Number(row.row_num));

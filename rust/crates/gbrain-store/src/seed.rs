@@ -27,8 +27,6 @@ mod format_5;
 #[cfg(test)]
 mod format_tests;
 mod history;
-#[cfg(test)]
-mod kept_class_tests;
 mod not_copied;
 #[cfg(test)]
 mod number_text_tests;

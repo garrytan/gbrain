@@ -239,7 +239,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   await removeRows();
   const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !walk.truncated ? 'complete' : 'partial';
   if (!ledger) return outcome;
-  await redactPurgedKeys(tx, { sourceId: src, claimFps: fps, lifetimes, claims });
+  await redactPurgedKeys(tx, { sourceId: src, claimFps: fps, lifetimes });
   if (claims.length) {
     await redactCarryingFields(tx, { sourceId: src, request: intent.request, claims });
     await registerLiveCarriers(tx, { sourceId: src, request: intent.request, claims });

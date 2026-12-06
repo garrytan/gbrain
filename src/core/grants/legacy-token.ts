@@ -285,9 +285,8 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
   }
   if (args.takesHolders !== undefined) next.takesHolders = args.takesHolders;
   const { all, grantable } = await grantableOperations(args.scopes ?? current.scopes);
-  const retained = base.allowedOperations ? new Set(base.allowedOperations) : undefined;
   if (args.operations !== undefined) {
-    const unknown = args.operations.filter(op => !all.has(op) && !retained?.has(op));
+    const unknown = args.operations.filter(op => !all.has(op));
     if (unknown.length) throw new GrantError('invalid_grant', `Unknown remote operation: ${unknown.join(', ')}`);
     next.allowedOperations = args.operations;
   }
@@ -319,10 +318,7 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
     ...current, ...next,
     sources: args.sources !== undefined ? next.sources : { kind: 'default' },
     allowedOperations: opsEdited ? next.allowedOperations : null,
-  }, {
-    operationNames: all,
-    ...(retained ? { retainedOperationNames: retained } : {}),
-  });
+  }, { operationNames: all });
 
   const privatePages = args.privatePages ?? current.privatePages;
   const privateFacts = args.privateFacts ?? current.privateFacts;

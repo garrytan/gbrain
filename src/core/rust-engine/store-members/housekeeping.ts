@@ -15,6 +15,7 @@
  * What each member answers and why: rust/docs/store/persistence.md ("Housekeeping").
  */
 import type { HousekeepingTurnClaim, ReceiptBudget } from '../../engine-sql/persistence-housekeeping.ts';
+import { requestRow } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 /** Leases this host's turn when it is free; no resident consumer is ever live on this engine. */
@@ -28,3 +29,9 @@ export const completeHousekeepingTurn: StoreMember<[turn: { op: string; hostId: 
 
 export const readReceiptBudget: StoreMember<[retentionKey: string, floorDays: number], ReceiptBudget> = (brain, retentionKey, floorDays) =>
   storeCall({ member: 'readReceiptBudget' }, () => brain.readReceiptBudget(retentionKey, floorDays));
+
+/** No effect is ever unsettled and no managed sync cursor is ever open here, so only the age and refusal tests apply. */
+export const listCompactableReceipts: StoreMember<[retentionDays: number], Record<string, unknown>[]> = async (brain, retentionDays) => {
+  const rows = await storeCall({ member: 'listCompactableReceipts' }, () => brain.listCompactableReceipts(retentionDays)) as unknown[];
+  return rows.map(row => requestRow<Record<string, unknown>>(row)!);
+};

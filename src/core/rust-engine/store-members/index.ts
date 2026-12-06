@@ -11,7 +11,6 @@ import * as versions from './versions.ts';
 // only its own file.
 import * as pageOps from './page-ops.ts';
 import * as fenceRepairRecords from './fence-repair-records.ts';
-import * as aliases from './aliases.ts';
 import * as pageBody from './page-body.ts';
 import * as facts from './facts.ts';
 import * as ontology from './ontology.ts';
@@ -31,21 +30,32 @@ import * as listReads from './list-reads.ts';
 import * as cliReadsOps from './cli-reads-ops.ts';
 import * as cliReadsSearchPages from './cli-reads-search-pages.ts';
 import * as wantedLinks from './wanted-links.ts';
+import * as persistence from './persistence.ts';
 import * as syncHoldStore from './sync-hold-store.ts';
 import * as cliEntities from './cli-entities.ts';
 import * as fenceHolds from './fence-holds.ts';
 import * as derivedGenerations from './derived-generations.ts';
 import * as factsCycle from './facts-cycle.ts';
-import * as ontologyRepair from './ontology-repair.ts';
+import * as factsPurge from './facts-purge.ts';
+import * as purgePlan from './purge-plan.ts';
+import * as beliefPurge from './belief-purge.ts';
+import * as beliefPurgeLedger from './belief-purge-ledger.ts';
+import * as factsWritePath from './facts-write-path.ts';
 import * as factsRemember from './facts-remember.ts';
 import * as checkpointValidation from './checkpoint-validation.ts';
 import * as pagePurgeJournal from './page-purge-journal.ts';
+import * as pagePurgeScrubs from './page-purge-scrubs.ts';
+import * as purgeReceipt from './purge-receipt.ts';
+import * as memoryMutationReads from './memory-mutation-reads.ts';
 import * as jobs from './jobs.ts';
 import * as housekeeping from './housekeeping.ts';
 import * as ownerScans from './owner-scans.ts';
 import * as effectWorker from './effect-worker.ts';
 import * as writeMisc from './write-misc.ts';
+import * as writerRelease from './writer-release.ts';
+import * as persistenceUpkeep from './persistence-upkeep.ts';
 import * as gitDurability from './git-durability.ts';
+import * as topologyStore from './topology-store.ts';
 import * as groupPublishStore from './group-publish-store.ts';
 import * as managedSyncStore from './managed-sync-store.ts';
 import * as opCheckpoint from './op-checkpoint.ts';
@@ -59,13 +69,11 @@ import * as fieldUsage from './field-usage.ts';
 import * as decideStore from './decide-store.ts';
 import * as writeContext from './write-context.ts';
 import * as doctorPersistence from './doctor-persistence.ts';
-import * as doctorAcc from './doctor-acc.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
 import * as fenceCensus from './fence-census.ts';
 import * as cliReadsExport from './cli-reads-export.ts';
 import * as beliefLedger from './belief-ledger.ts';
 import * as gitHolds from './git-holds.ts';
-import * as retrievalFeedback from './retrieval-feedback.ts';
 import * as access from './access.ts';
 import type { StoreMember } from './common.ts';
 import * as chunks from './chunks.ts';
@@ -75,6 +83,7 @@ import * as pages from './pages.ts';
 import * as tags from './tags.ts';
 import * as timeline from './timeline.ts';
 import * as extraction from './extraction.ts';
+import * as aliases from './aliases.ts';
 import * as evalCapture from './eval-capture.ts';
 import * as codeEdges from './code-edges.ts';
 import * as salience from './salience.ts';
@@ -85,11 +94,12 @@ import * as vectors from './vectors.ts';
 import * as embeddings from './embeddings.ts';
 import * as jobsHealth from './jobs-health.ts';
 import * as persistenceIdentity from './persistence-identity.ts';
-import * as persistence from './persistence.ts';
 import * as writerAdmin from './writer-admin.ts';
 
 /** Schema is created when the store opens (rust/README.md, `brain.open`), so there is nothing left for initSchema to run. */
 const initSchema: StoreMember<[], void> = async () => undefined;
+
+const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
 
 export const STORE_MEMBERS = {
   initSchema,
@@ -109,13 +119,16 @@ export const STORE_MEMBERS = {
   ...jobsHealth,
   // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
   ...cliReadsExport,
-  ...cliEntities, ...fenceHolds, ...derivedGenerations, ...factsCycle,
-  ...ontologyRepair, ...factsRemember,
+  ...cliEntities, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...beliefPurge, ...beliefPurgeLedger, ...factsRemember, ...factsWritePath,
   // Belief ledger writes and the append's reads (rust/docs/store/trust.md, "The belief ledger").
   ...beliefLedger,
   ...checkpointValidation,
   // The journal statements of a page purge's sweep and intent redaction (rust/docs/store/persistence.md).
   ...pagePurgeJournal,
+  ...pagePurgeScrubs,
+  // The reads a page purge's receipt and verification make on the brain's own tables (rust/docs/store/pages.md).
+  ...purgeReceipt,
+  ...memoryMutationReads,
   // The persistence brain identity the store already keeps (rust/docs/store/journal.md).
   ...persistenceIdentity,
   ...persistence, ...housekeeping, ...ownerScans, ...effectWorker,
@@ -124,7 +137,13 @@ export const STORE_MEMBERS = {
   ...writeMisc,
   // Writer administration: the reviewed state digest, the operator lock, transfer prepare and cancel (same section).
   ...writerAdmin,
+  // Writer activation, deactivation and the pre-activation release over the stored brain mode (same doc, "Writer release").
+  // `readBrainMode` is the module's shared brain-mode read for other members, not a BrainEngine member, so it is not served.
+  ...writerReleaseMembers,
+  // The write journal's upkeep statements (rust/docs/store/persistence.md, "Upkeep").
+  ...persistenceUpkeep,
   ...gitDurability,
+  ...topologyStore,
   ...groupPublishStore,
   ...managedSyncStore,
   ...opCheckpoint,
@@ -142,14 +161,11 @@ export const STORE_MEMBERS = {
   ...fieldUsage,
   // The persistence checks' request journal and counter reads (rust/docs/store/cli-reads-doctor-per.md).
   ...doctorPersistence,
-  ...doctorAcc,
   // The op_checkpoints and ingest_log statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-checkpoints.md).
   ...doctorCheckpoints,
   ...fenceCensus,
   // Group A: the decide store (rust/docs/store/decide-store.md).
   ...decideStore,
-  // The retrieval event log, its read and a rating batch (rust/docs/store/retrieval-feedback.md).
-  ...retrievalFeedback,
   // The page-list, slug-source, access and connector-status reads (rust/docs/store/list-reads.md).
   ...listReads,
   // Access reads the store answers (rust/docs/store/access-members.md).

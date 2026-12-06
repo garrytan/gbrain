@@ -163,6 +163,23 @@ export async function readTopologyChange(exec: LegacyUnscopedRead, principalId: 
   return row ?? null;
 }
 
+/** Records one topology change and returns the stored row; (principal, request id) is unique, so a reused id refuses. */
+export async function insertTopologyChange(exec: SqlExecutor, row: TopologyChangeInsert): Promise<TopologyChange> {
+  const [inserted] = await exec.executeRaw<TopologyChange>(INSERT_TOPOLOGY_CHANGE_SQL, [row.principalId, row.requestId, row.digest, row.operation,
+    row.sourceId, row.sourceIncarnation, row.worktreeIds, row.state, row.recovery ? JSON.stringify(row.recovery) : null, row.recoveryBytes ?? 0,
+    row.terminalBytes, row.outcome ? JSON.stringify(row.outcome) : null, row.intentBytes ?? 0]);
+  return inserted!;
+}
+
+/**
+ * The digest a topology change with request id `requestId` recorded for source `sourceId`, whichever principal wrote
+ * it, or null: the `sources add` replay read (source-default-search.ts acceptedChoice).
+ */
+export async function readTopologyChangeDigest(exec: LegacyUnscopedRead, requestId: string, sourceId: string): Promise<string | null> {
+  const [prior] = await exec.executeRaw<{ digest: string }>('SELECT digest FROM persistence_topology_changes WHERE request_id = $1::uuid AND source_id = $2', [requestId, sourceId]);
+  return prior ? prior.digest : null;
+}
+
 /** The first of `requestIds` a topology change of local writer `principalId` already used (a lifecycle id), as `[{ request_id }]`, or []. */
 export function findTopologyChanges(exec: LegacyUnscopedRead, principalId: string, requestIds: string[]): Promise<Array<{ request_id: string }>> {
   return exec.executeRaw<{ request_id: string }>('SELECT request_id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=ANY($2::uuid[]) LIMIT 1',
@@ -203,6 +220,11 @@ export async function releaseUnpublishedClaim(exec: { executeRaw(sql: string, pa
   await exec.executeRaw(RELEASE_CLAIM_SQL, [release.id, release.token, release.reason, release.charge]);
 }
 
+/** Returns expired claims (and claims of dead owners) to queued, at most 100 per call. */
+export async function expireStaleWriteClaims(exec: SqlExecutor, expiry: ClaimExpiry, opts?: QueryOpts): Promise<void> {
+  await exec.executeRaw(EXPIRE_CLAIMS_SQL, [expiry.hostId, expiry.charge, expiry.deadOwners], opts);
+}
+
 /** Every consumer row of a host, oldest first, with its liveness ages read on the database clock: $1 host id. */
 export const LIST_HOST_CONSUMERS_SQL = `SELECT host_id::text AS host_id,pid,nonce,pid_ns,kind,mode,started_at::text AS started_at,renewed_at::text AS renewed_at,restart_required,root_barrier_age_ms,pool,
   host_json_path,persistence_home,minted_under,version,boot_id,process_start,(EXTRACT(EPOCH FROM (now()-renewed_at))*1000)::bigint::text AS renewed_age_ms,
@@ -217,11 +239,23 @@ export interface ConsumerRowRead {
   restart_required: boolean; root_barrier_age_ms: number | null; pool: unknown; host_json_path: string; persistence_home: string;
   minted_under: unknown; version: string; boot_id?: string | null; process_start?: string | null; renewed_age_ms: string; age_ms: string;
 }
+/** The live-owner probe's filter. */
+export interface ConsumerProbe { hostId: string; kinds: readonly string[]; pid: number; nonce: string; liveMs: number }
 /** One heartbeat renewal: the row the caller owns, with its report. `pool` and `mintedUnder` are JSON text or null. */
 export interface ConsumerRenewal {
   hostId: string; pid: number; nonce: string; pidNs: string | null; kind: string; mode: string; restartRequired: boolean; rootBarrierAgeMs: number | null;
   pool: string | null; hostJsonPath: string; persistenceHome: string; mintedUnder: string | null; version: string; purgeMs: number;
   bootId: string | null; processStart: string | null;
+}
+/** The row a stopping consumer deletes. */
+export interface ConsumerRowKey { hostId: string; pid: number; nonce: string }
+
+export function listHostConsumerRows(exec: LegacyUnscopedRead, hostId: string, opts?: QueryOpts): Promise<ConsumerRowRead[]> {
+  return exec.executeRaw<ConsumerRowRead>(LIST_HOST_CONSUMERS_SQL, [hostId], opts);
+}
+
+export async function stampWorktreeHeartbeats(exec: SqlExecutor, hostId: string, opts?: QueryOpts): Promise<void> {
+  await exec.executeRaw(STAMP_WORKTREE_HEARTBEATS_SQL, [hostId], opts);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -443,6 +477,13 @@ export function laneHeadStatement(spec: LaneHeadSpec): { sql: string; params: un
   return { sql: laneHeadText(spec.priority), params: [spec.hostId, spec.worktreeId, spec.run, spec.seenSequence, spec.nonce] };
 }
 
+/** The request the lane head claim takes next, locked until its transaction ends, or null. */
+export async function selectClaimableLaneHead<R = Record<string, unknown>>(exec: LegacyUnscopedRead, spec: LaneHeadSpec): Promise<R | null> {
+  const { sql, params } = laneHeadStatement(spec);
+  const [row] = await exec.executeRaw<R>(sql, params);
+  return row ?? null;
+}
+
 /**
  * The lane head's claim stamp: running under a token with its lease and first phase, returning the row with the newest
  * request sequence as `seen_sequence`. $1 id, $2 token, $3 lease ms, $4 the claim phase.
@@ -454,6 +495,12 @@ export const LANE_HEAD_STAMP_SQL = `UPDATE persistence_requests SET state='runni
 /** A lane head claim stamp: request `id`, its new claim `token`, the lease and the phase to record. */
 export interface LaneHeadStamp { id: string; token: string; leaseMs: number; phaseJson: string }
 
+/** Stamps the lane head claim; the claimed row with `seen_sequence`, or null when no request has the id. */
+export async function stampLaneHeadClaim<R = Record<string, unknown>>(exec: SqlExecutor, stamp: LaneHeadStamp): Promise<R | null> {
+  const [claimed] = await exec.executeRaw<R>(LANE_HEAD_STAMP_SQL, [stamp.id, stamp.token, stamp.leaseMs, stamp.phaseJson]);
+  return claimed ?? null;
+}
+
 /**
  * `reclaimReleasedWrite` (#6007; the protocol predicate and `BACKOFF_ELAPSED('persistence_requests')` written out): claims
  * again a request this owner pass released to the queue itself, never before its backoff. $1 id, $2 token, $3 lease ms, $4 phase.
@@ -461,6 +508,12 @@ export interface LaneHeadStamp { id: string; token: string; leaseMs: number; pha
 export const RECLAIM_RELEASED_SQL = `UPDATE persistence_requests SET state='running',execution_token=$2::uuid,
     claim_expires_at=now()+($3::double precision*interval '1 millisecond'),updated_at=now(),blocked_reason=NULL,claim_phase=$4::text::jsonb
     WHERE id=$1::uuid AND state='queued' AND recovery IS NULL AND (persistence_requests.next_attempt_at IS NULL OR persistence_requests.next_attempt_at<=now()) AND set_config('gbrain.persistence_protocol','2',true)='2' RETURNING *`;
+
+/** Reclaims request `id` under a fresh `token`: the claimed row, or null when it is not queued, holds a recovery or is still backing off. */
+export async function reclaimReleasedWrite<R = Record<string, unknown>>(exec: SqlExecutor, stamp: LaneHeadStamp): Promise<R | null> {
+  const [claimed] = await exec.executeRaw<R>(RECLAIM_RELEASED_SQL, [stamp.id, stamp.token, stamp.leaseMs, stamp.phaseJson]);
+  return claimed ?? null;
+}
 
 /**
  * `chargeTransientInterruption` (persistence/transient-retry.ts; the protocol predicate written out): counts one transient
@@ -473,3 +526,9 @@ export const CHARGE_TRANSIENT_SQL = `UPDATE persistence_requests SET transient_i
 
 /** A transient interruption charged to claim `token` of request `id`, with the backoff's base and ceiling. */
 export interface TransientCharge { id: string; token: string | null; baseMs: number; maxMs: number }
+
+/** The count after the charge, or null when the request is no longer running under the token. */
+export async function chargeTransientInterruption(exec: SqlExecutor, charge: TransientCharge): Promise<{ transient_interruptions: number } | null> {
+  const [charged] = await exec.executeRaw<{ transient_interruptions: number }>(CHARGE_TRANSIENT_SQL, [charge.id, charge.token, charge.baseMs, charge.maxMs]);
+  return charged ?? null;
+}

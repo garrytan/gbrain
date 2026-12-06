@@ -198,6 +198,14 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
     write path (`legacy_write_writers`). The column is added by an additive migration (nullable, no default, no
     backfill); a brain where it has not run yet cannot read the evidence, so the swap refuses until it has.
 
+<a id="write-fence"></a>
+### The write fence on the Rust store
+
+A swap run can put a write fence on the Rust store. While the fence is in place, the store refuses every write with
+`engine_swap_write_fenced`, in every process that opens it: a cron sync, a served writer or a second `gbrain`.
+Reads still work. The fence is a marker inside the store, bound to the run, so it survives a kill and a restart.
+A store that another run still fences refuses a new fence; nothing changes.
+
 <a id="refusals"></a>
 ## Refusals: `engine_swap_refused`
 

@@ -152,24 +152,13 @@ fn trusted_rows(read: &dyn KvRead, table: TrustedTable) -> Result<Vec<TrustedRow
     Ok(out)
 }
 
-/// `write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND write_origin->'owner_decision' IS NULL`:
-/// a row a claim, backfill, or earlier relower classified that no owner decision settled since (#10178, #11106).
-/// A present `owner_decision` key counts as settled whatever its value, as `->` answers a JSON null and not SQL NULL for it.
+/// `write_origin->>'channel' = 'trust_claim'`: a row a source claim lifted.
+/// `write_origin->>'channel' = 'trust_claim' AND write_origin->'owner_decision' IS NULL`: a row a claim lifted that no
+/// owner decision settled since (#10178). A present `owner_decision` key counts as settled whatever its value, as `->`
+/// answers a JSON null and not SQL NULL for it.
 fn origin_is_relowerable_claim(origin: &Option<Value>) -> bool {
     matches!(origin, Some(Value::Object(map))
-        if matches!(
-            map.get("channel").and_then(Value::as_str),
-            Some("trust_claim" | "trust_backfill" | "trust_relower")
-        ) && !map.contains_key("owner_decision"))
-}
-
-/// `write_origin IS NOT NULL AND (COALESCE(write_origin->>'channel', '') = 'trust_relower' OR write_origin ? 'owner_decision' OR write_origin ? 'input_lowered')`:
-/// an explicit lowering or owner settlement at `unknown` that `trust backfill` / `claim-sources` never re-raises (#11106).
-fn origin_is_explicitly_lowered(origin: &Option<Value>) -> bool {
-    matches!(origin, Some(Value::Object(map))
-        if map.get("channel").and_then(Value::as_str) == Some("trust_relower")
-            || map.contains_key("owner_decision")
-            || map.contains_key("input_lowered"))
+        if map.get("channel").and_then(Value::as_str) == Some("trust_claim") && !map.contains_key("owner_decision"))
 }
 
 /// `countRowTrustTiers`, `countClaimLiftedRows`: the table to read.
@@ -210,9 +199,8 @@ impl Store {
             .collect())
     }
 
-    /// `countClaimLiftedRows(table)`: the rows of pages, facts, takes or timeline entries a source claim,
-    /// deterministic backfill, or prior relower classified (`write_origin.channel` in `trust_claim`,
-    /// `trust_backfill`, `trust_relower`) that no owner decision settled since (#10178, #11106). One number.
+    /// `countClaimLiftedRows(table)`: the rows of pages, facts, takes or timeline entries a source claim lifted
+    /// (`write_origin.channel` `trust_claim`) that no owner decision settled since (#10178). One number.
     pub fn count_claim_lifted_rows(&self, spec: &TrustTableSpec) -> Result<Value> {
         let table = trusted_table("countClaimLiftedRows", &spec.table)?;
         let read = self.read()?;
@@ -245,12 +233,7 @@ impl Store {
                     .as_ref()
                     .is_none_or(|ids| ids.contains(&row.source_id));
                 let legacy = ceiling.is_none_or(|c| i128::from(row.id) <= i128::from(c));
-                if row.live
-                    && row.tier == TrustTier::Unknown
-                    && !origin_is_explicitly_lowered(&row.origin)
-                    && in_scope
-                    && legacy
-                {
+                if row.live && row.tier == TrustTier::Unknown && in_scope && legacy {
                     *per_source.entry(row.source_id).or_default() += 1;
                 }
             }

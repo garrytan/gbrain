@@ -29,3 +29,13 @@ export async function insertOpCheckpointIfAbsent(exec: Raw, op: string, fingerpr
     [op, fingerprint, JSON.stringify(completedKeys)]);
   return rows.length === 1;
 }
+
+/**
+ * The fence trend row of one sync run (fence-repair/census-store.ts recordSyncRunTrend): stored as `record` when the
+ * parent is new; a rewrite of the run replaces the record but keeps the `day` of the first write, so a run counts once.
+ */
+export async function upsertFenceTrendRunRecord(exec: Raw, op: string, fingerprint: string, record: unknown): Promise<void> {
+  await exec.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,$3::text::jsonb,now())
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array((EXCLUDED.completed_keys->0)||jsonb_build_object('day',op_checkpoints.completed_keys->0->'day')),updated_at=now()`,
+  [op, fingerprint, JSON.stringify([record])]);
+}

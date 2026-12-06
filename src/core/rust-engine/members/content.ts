@@ -9,6 +9,7 @@ export const CONTENT_MEMBERS = {
   readLatestVersionId: 'page_versions',
   stampVersionChangeReason: 'page_versions',
   readSegmentedEmbedPage: 'page_body',
+  hasSegmentStorage: 'page_body',
   deleteRewrittenSegmentDerivations: 'page_body',
   hasUnsealedPages: 'chunks',
   readPageEmbeddingBudget: 'pages',

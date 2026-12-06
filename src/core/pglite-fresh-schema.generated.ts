@@ -6907,8 +6907,6 @@ CREATE INDEX persistence_effects_pending ON public.persistence_effects USING btr
 
 CREATE INDEX persistence_effects_recovery ON public.persistence_effects USING btree (worktree_id) WHERE (recovery IS NOT NULL);
 
-CREATE INDEX persistence_effects_unfinished ON public.persistence_effects USING btree (request_id) WHERE (state <> 'committed'::text);
-
 CREATE INDEX persistence_requests_atom_run ON public.persistence_requests USING btree (source_id, ((intent ->> 'runKey'::text))) WHERE ((intent ->> 'kind'::text) ~~ 'managed_atom_%'::text);
 
 CREATE INDEX persistence_requests_committed_seen ON public.persistence_requests USING btree (COALESCE(published_at, completed_at)) WHERE (state = 'committed'::text);
@@ -7600,8 +7598,6 @@ ANALYZE public.open_loops;
 ANALYZE public.page_projection_jobs;
 
 ANALYZE public.pages;
-
-ANALYZE public.persistence_effects;
 
 ANALYZE public.persistence_requests;
 

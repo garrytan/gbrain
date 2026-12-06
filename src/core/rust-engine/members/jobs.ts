@@ -7,7 +7,5 @@ export const JOBS_MEMBERS = {
   renewPageEmbeddingLease: 'minion_queue',
   releasePageEmbeddingLease: 'minion_queue',
   readOauthClient: 'minion_queue',
-  insertRetrievalEvents: 'telemetry',
-  readRetrievalEvent: 'telemetry',
   readScopeSourceConfigs: 'minion_queue',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

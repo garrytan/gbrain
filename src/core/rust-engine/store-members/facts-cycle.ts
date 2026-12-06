@@ -7,3 +7,6 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 
 export const listActiveFactsForEntity: Member<'listActiveFactsForEntity'> = (brain, sourceId, entitySlug, limit) =>
   storeCall({ member: 'listActiveFactsForEntity' }, () => brain.listActiveFactsForEntity({ sourceId, entitySlug, limit }));
+
+export const readFactSubject: Member<'readFactSubject'> = (brain, id) =>
+  storeCall({ member: 'readFactSubject' }, () => brain.readFactSubject(id));

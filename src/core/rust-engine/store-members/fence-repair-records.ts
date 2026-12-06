@@ -22,3 +22,11 @@ export const listSourceCheckpointRecords: StoreMember<[op: string, sourceIds: re
     .filter(row => wanted === null || (typeof firstRecord(row)?.source_id === 'string' && wanted.has(firstRecord(row)!.source_id as string)))
     .map(row => ({ fingerprint: row.fingerprint, record: firstRecord(row) ?? null }));
 };
+
+export const insertOpCheckpointIfAbsent: StoreMember<[op: string, fingerprint: string, completedKeys: readonly unknown[]], boolean> = (brain, op, fingerprint, completedKeys) =>
+  storeCall({ member: 'insertOpCheckpointIfAbsent' }, () => brain.insertOpCheckpointIfAbsent(op, fingerprint, [...completedKeys])) as Promise<boolean>;
+
+/** The sync run's trend row: stored as given, or rewritten keeping the first write's `day` (one store write). */
+export const upsertFenceTrendRunRecord: StoreMember<[op: string, fingerprint: string, record: unknown], void> = async (brain, op, fingerprint, record) => {
+  await storeCall({ member: 'upsertFenceTrendRunRecord' }, () => brain.upsertFenceTrendRunRecord(op, fingerprint, record));
+};

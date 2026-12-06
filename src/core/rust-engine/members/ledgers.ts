@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  planFactPurgeTakes: 'takes',
   readLivePageIdBySlug: 'pages',
   findTakeId: 'takes',
   // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).
@@ -23,6 +24,7 @@ export const LEDGER_MEMBERS = {
   // belief ledger writes (engine-sql/belief-ledger.ts): the append guards and insert, the commit marks and the page lifetimes
   readBeliefTombstones: 'belief_ledger',
   readLegacyClaimFingerprints: 'belief_ledger',
+  readBeliefRedactions: 'belief_ledger',
   insertBeliefEvents: 'belief_ledger',
   markBeliefCommits: 'belief_ledger',
   readOpenBeliefLifetimes: 'belief_ledger',
@@ -31,6 +33,23 @@ export const LEDGER_MEMBERS = {
   readBeliefFactsById: 'belief_ledger',
   bumpSourcePurgeEpoch: 'pages',
   hasBeliefEvents: 'belief_ledger',
+  registerPurgeRedaction: 'belief_ledger',
+  // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts; store-members/belief-purge-ledger.ts).
+  listDerivedStreamSlugs: 'belief_ledger',
+  listMissingPreimages: 'belief_ledger',
+  redactPurgedBeliefKeys: 'belief_ledger',
+  listBeliefCarrierEvents: 'belief_ledger',
+  readBeliefEventValue: 'belief_ledger',
+  rewriteBeliefEventFields: 'belief_ledger',
+  rechainBeliefPriorHash: 'belief_ledger',
+  listBeliefQuotingRows: 'belief_ledger',
+  listPageBeliefLifetimes: 'belief_ledger',
+  listPagePurgeLiveClaims: 'belief_ledger',
+  listPageVersionFenceBodies: 'belief_ledger',
+  listLifetimeClaimEvents: 'belief_ledger',
+  listPurgeCarrierVersions: 'belief_ledger',
+  listKnownBeliefSubjectKeys: 'belief_ledger',
+  releasePurgeRedactionsForField: 'belief_ledger',
   listVersionTrustTiers: 'pages',
   listPageRefsByIds: 'pages',
   listPageTrustTiersByKey: 'pages',
@@ -41,4 +60,5 @@ export const LEDGER_MEMBERS = {
   readPageVersionEdition: 'pages',
   readCursorEdition: 'pages',
   pageAwaitsRederive: 'pages',
+  readSourceWriteRow: 'sources',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

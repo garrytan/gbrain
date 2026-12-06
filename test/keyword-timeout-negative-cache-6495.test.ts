@@ -77,10 +77,10 @@ function harness(opts: { ttl?: string | null } = {}): Harness {
       return /SHOW enable_seqscan/i.test(sql) ? [{ enable_seqscan: 'on' }] : [];
     },
     {
-      unsafe: async (sql: string, params?: unknown[]) => {
+      unsafe: async (sql: string) => {
         all.push(sql);
         keywordStatements++;
-        const relaxed = inRelaxed && typeof params?.[0] === 'string' && params[0].includes(' OR ');
+        const relaxed = inRelaxed;
         inRelaxed = false;
         if (failure && (!relaxedOnly || relaxed)) throw failure;
         return [];

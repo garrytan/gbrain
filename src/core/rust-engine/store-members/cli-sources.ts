@@ -16,7 +16,7 @@
  * sources.rs).
  */
 import type { SourceRecordRow } from '../../engine.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LocalPathSourceRow, PageSizeRow, SourceCheckRow, SourceRoutingRow } from '../../engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LocalPathSourceRow, PageSizeRow, SourceCheckRow, SourceInsert, SourceRoutingRow } from '../../engine-sql/sources.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
@@ -57,4 +57,13 @@ export const readPageSizeRows: StoreMember<[sourceId: string, maxBytes: number, 
 
 export const holdPageEmbedding: StoreMember<[pageId: number, reason: string], void> = async (brain, pageId, reason) => {
   await storeCall({ member: 'holdPageEmbedding' }, () => brain.holdPageEmbedding(pageId, reason));
+};
+
+/**
+ * A taken id or name refuses `constraint_violation`, as the SQL unique keys do; the store also refuses an id outside
+ * `[a-z0-9-]{1,32}`. The binding drops a config key set to `undefined`, as
+ * the SQL engines' JSON binding does.
+ */
+export const insertSource: StoreMember<[row: SourceInsert], void> = async (brain, row) => {
+  await storeCall({ member: 'insertSource', sourceId: row.id }, () => brain.insertSource(row.id, row.name, row.local_path, row.config));
 };

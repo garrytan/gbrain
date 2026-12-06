@@ -16,3 +16,44 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 
 export const listFenceCensusSources: Member<'listFenceCensusSources'> = (brain, sourceIds) =>
   storeCall({ member: 'listFenceCensusSources' }, () => brain.listFenceCensusSources({ sourceIds: sourceIds ? [...sourceIds] : null }));
+
+export const readFencePassHorizon: Member<'readFencePassHorizon'> = (brain, graceMs) =>
+  storeCall({ member: 'readFencePassHorizon' }, () => brain.readFencePassHorizon({ graceMs: Math.max(0, Math.floor(graceMs)) }));
+
+export const listFenceCensusPagesById: Member<'listFenceCensusPagesById'> = (brain, sourceId, afterId, limit) =>
+  storeCall({ member: 'listFenceCensusPagesById' }, () => brain.listFenceCensusPages({ sourceId, mode: 'id', afterId, limit }));
+
+export const listFenceCensusPagesUpdated: Member<'listFenceCensusPagesUpdated'> = (brain, sourceId, lower, after, limit) =>
+  storeCall({ member: 'listFenceCensusPagesUpdated' }, () => brain.listFenceCensusPages({ sourceId, mode: 'updated', lower, after, limit }));
+
+export const listLiveFencePageIds: Member<'listLiveFencePageIds'> = async (brain, pageIds) => {
+  if (!pageIds.length) return [];
+  const ids = (await storeCall({ member: 'listLiveFencePageIds' }, () => brain.listLiveFencePageIds({ pageIds: [...pageIds] }))) as unknown[];
+  return ids.map(Number);
+};
+
+export const readFenceScanRecord: Member<'readFenceScanRecord'> = (brain, op, fingerprint) =>
+  storeCall({ member: 'readFenceScanRecord' }, async () => (await brain.readFenceCheckpointRecord({ op, fingerprint })) ?? null);
+
+export const writeFenceScanRecord: Member<'writeFenceScanRecord'> = async (brain, op, fingerprint, record) => {
+  await storeCall({ member: 'writeFenceScanRecord' }, () => brain.writeFenceScanRecord({ op, fingerprint, record }));
+};
+
+export const upsertFenceCandidatePart: Member<'upsertFenceCandidatePart'> = async (brain, op, fingerprint, ids, part, finding) => {
+  await storeCall({ member: 'upsertFenceCandidatePart' }, () =>
+    brain.upsertFenceCandidatePart({ op, fingerprint, sourceId: ids.sourceId, incarnation: ids.incarnation, key: ids.key, part, finding }));
+};
+
+export const clearFenceCandidateParts: Member<'clearFenceCandidateParts'> = async (brain, op, fingerprints, part) => {
+  if (!fingerprints.length) return;
+  await storeCall({ member: 'clearFenceCandidateParts' }, () => brain.clearFenceCandidateParts({ op, fingerprints: [...fingerprints], part }));
+};
+
+export const readFenceTrendRecords: Member<'readFenceTrendRecords'> = async (brain, op, sourceIds, fromDay) => {
+  const wanted = new Set(sourceIds);
+  const rows = (await storeCall({ member: 'readFenceTrendRecords' }, () => brain.listOpCheckpointRecords(op))) as Array<{ completed_keys: unknown }>;
+  return rows.flatMap(row => {
+    const record = Array.isArray(row.completed_keys) ? row.completed_keys[0] as { source_id?: unknown; day?: unknown } | undefined : undefined;
+    return record && typeof record.source_id === 'string' && wanted.has(record.source_id) && typeof record.day === 'string' && record.day >= fromDay ? [record as never] : [];
+  });
+};

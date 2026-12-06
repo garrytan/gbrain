@@ -29,17 +29,19 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
+import type { TestBackend } from '../helpers/test-backends.ts';
+import { archiveRustSource, createRustSource, newRustBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal } from './rust-arm.ts';
+import type { DivergenceRow } from './rust-arm.ts';
+import { setupStep } from './rust-refusals.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
 import type { EngineConfig } from '../../src/core/types.ts';
-import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
-import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
-import type { TestBackend } from '../helpers/test-backends.ts';
-import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
-import {
-  archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
-} from './rust-arm.ts';
+import { armHas, isCapabilityRefusal, missingCapability } from './arm-capabilities.ts';
+import type { EngineCapability } from './arm-capabilities.ts';
+import { refreshRustPageOrigin } from './rust-arm.ts';
 
 /** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
 export type ParityBackend = TestBackend | 'rust';
@@ -161,7 +163,7 @@ async function resetPostgres(engine: BrainEngine): Promise<void> {
   );
 }
 
-/** Return the arm to an empty brain (default source only). Harness-only SQL: cases never use it. */
+/** Return the arm to an empty brain (default source and the seeded config only). Harness-only SQL: cases never use it. */
 export async function resetArm(arm: ParityArm): Promise<void> {
   switch (arm.backend) {
     case 'rust':
@@ -244,23 +246,6 @@ export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend,
 }
 
 /**
- * Fixture: start belief-ledger coverage on a source, so its ledger probe reports a coverage event. The ledger has no
- * typed enable method; this runs the production enable path behind the backend switch, as `createSource` does.
- */
-export async function enableBeliefCoverage(engine: BrainEngine, backend: ParityBackend, sourceId: string): Promise<void> {
-  switch (backend) {
-    case 'rust':
-      throw new Error('enableBeliefCoverage: the Rust store has no belief ledger; a case reaching this fixture on the Rust arm must stop on a typed refusal first');
-    case 'pglite':
-    case 'postgres':
-      await enableBeliefLedger(engine, sourceId);
-      return;
-    default:
-      return assertNever(backend);
-  }
-}
-
-/**
  * Fixture: put a folder access rule (`kind: 'rule'`) or a pending coverage prefix (`kind: 'pending'`) on `prefix` of a
  * source, so the folder-restriction read has something to find. Harness-only SQL behind the backend switch.
  */
@@ -281,6 +266,24 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
       return assertNever(backend);
   }
 }
+
+/**
+ * Fixture: start belief-ledger coverage on a source, so its ledger probe reports a coverage event. The ledger has no
+ * typed enable method; this runs the production enable path behind the backend switch, as `createSource` does.
+ */
+async function enableBeliefCoverageImpl(engine: BrainEngine, backend: ParityBackend, sourceId: string): Promise<void> {
+  switch (backend) {
+    // The Rust arm runs the same production path, a page's baseline included.
+    case 'rust':
+    case 'pglite':
+    case 'postgres':
+      await enableBeliefLedger(engine, sourceId);
+      return;
+    default:
+      return assertNever(backend);
+  }
+}
+export const enableBeliefCoverage: typeof enableBeliefCoverageImpl = (...args) => setupStep('enableBeliefCoverage', () => enableBeliefCoverageImpl(...args));
 
 /** Wrap an engine so every direct method call on the handle is recorded. */
 function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
@@ -413,7 +416,9 @@ function callerTestFile(stack: string | undefined): string {
 }
 
 /** What the Rust arm did with each case of one file, printed when the file finishes. */
-export interface RustTally { compared: number; refused: number; diverged: number }
+export interface RustTally {
+  compared: number; refused: number; diverged: number
+}
 
 export interface RustCase<T> {
   name: string;
@@ -430,11 +435,15 @@ export interface RustCase<T> {
 /**
  * The Rust arm's check for one case (rust-arm.ts). A case has exactly three acceptable outcomes on Rust:
  *  - it ends on the typed refusal of a capability it reaches (a member Rust does not serve, or an option a served
- *    member declines): counted as refused;
+ *    member declines), or on the error its `rustStop` pin names: counted as refused. A refusal by a member the engine
+ *    serves, or by a fixture step of the case's setup whose own members are all served, fails the case with that member
+ *    named, unless the case has a row in test/rust-stop-pins/ (owner and due date): such a row stops the case without
+ *    hiding the gap;
  *  - it returns the value the reference arm returned: counted as equal;
  *  - it returns a value that differs from the reference in exactly the way its row in test/rust-expected-divergence/
  *    names (a named normaliser maps both sides to one value, and the raw values must still differ so a stale row
  *    fails): counted as diverged.
+ * A case with a `rustPendingStop` pin has one outcome instead: write_pending behind exactly the pinned refusal.
  * Anything else fails: a refusal the case caught on its way to some other failure, or to a value, does not make it pass,
  * and a divergence row never excuses a thrown error.
  */
