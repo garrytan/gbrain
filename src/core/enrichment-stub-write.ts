@@ -73,9 +73,13 @@ export async function stubPlanSource(engine: BrainEngine, ctx: OperationContext 
   return (await engine.readSourceIncarnationArchived(sourceId))?.incarnation ?? null;
 }
 
-/** A remote caller with a credential, or a stdio caller (its member is the one its serve binds, as put_page reads it). */
+/**
+ * A remote caller with a credential, or a stdio caller: its own serve, or a registered stdio writer the live owner
+ * dispatches with grant ceilings and no principal (persistence/provider.ts). Either way put_page reads the verified
+ * stdio writer and the member its serve binds (submissionAuthority), and so does the stub write.
+ */
 const checksWriter = (ctx: OperationContext | undefined): ctx is OperationContext =>
-  !!ctx && ctx.remote !== false && (!!ctx.auth?.principal || (!ctx.auth && ctx.transport === 'stdio'));
+  !!ctx && ctx.remote !== false && (!!ctx.auth?.principal || ctx.transport === 'stdio');
 
 /** The operator's junk refusal as the content_rejected code put_page answers it with, never an internal error. */
 function junkRefusal(error: ContentSanityBlockError): OperationError {

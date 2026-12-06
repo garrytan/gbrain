@@ -585,4 +585,27 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       expect({ putCode, extractCode, page: await stored(engine, slug) }).toEqual({ putCode: 'access_labelled_only_unnamed', extractCode: putCode, page: null });
     } finally { await engine.setAccessMemberLabelledOnly(FIXTURE_MEMBER, false); }
   }, 120_000);
+
+  // The live owner's IPC lane (persistence/provider.ts) dispatches a registered stdio writer with an auth object that
+  // carries the grant's ceilings but no principal; the verified principal stays in async context, where put_page reads it.
+  test('a labelled-only member on a registered stdio writer reached through the live owner gets put_page\'s refusal, and no stub is stored', async () => {
+    const slug = 'people/pim-example';
+    const { registerLocalWriter, readLocalWriter, withVerifiedLocalRegistration } = await import('../src/core/persistence/identity.ts');
+    await registerLocalWriter(engine, 'stdio');
+    const registration = await readLocalWriter(engine, 'stdio');
+    const owner = (op: string, params: Record<string, unknown>) => withVerifiedLocalRegistration(engine, registration, async v => dispatchToolCall(engine, op, params,
+      { remote: v.remote, transport: 'stdio', sourceId: 'default', admissionOrigin: 'interactive', pendingAsError: true,
+        auth: { token: '', clientId: v.principal.id, scopes: [...v.grant.scopes], sourceId: 'default', allowedOperations: v.grant.operations } } as never));
+    const codeOf = (out: { content: Array<{ text: string }>; isError?: boolean }) => {
+      if (!out.isError) return null;
+      try { return (JSON.parse(out.content.map(c => c.text).join('\n')) as { code?: string }).code ?? 'unknown'; } catch { return 'unparsed'; }
+    };
+    await engine.setConfig('mcp.stdio_member', FIXTURE_MEMBER);
+    await engine.setAccessMemberLabelledOnly(FIXTURE_MEMBER, true);
+    try {
+      const putCode = codeOf(await owner('put_page', { slug: 'people/pim-control-example', content: '---\ntitle: Pim Control Example\n---\nPim Control Example notes.' }));
+      const extractCode = codeOf(await owner('extract_entities', { text: 'Lunch with Pim Example went well.', source_slug: OPEN }));
+      expect({ putCode, extractCode, page: await stored(engine, slug) }).toEqual({ putCode: 'access_labelled_only_unnamed', extractCode: putCode, page: null });
+    } finally { await engine.setAccessMemberLabelledOnly(FIXTURE_MEMBER, false); await engine.unsetConfig('mcp.stdio_member'); }
+  }, 120_000);
 });
