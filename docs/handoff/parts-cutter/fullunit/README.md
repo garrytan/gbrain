@@ -11,7 +11,7 @@ The gate for part 5's first PR uses them: 5.1a-5.1c does not open and does not a
 
 ## Exact command
 
-The machine needs Bun 1.4.4 or newer, a Rust toolchain, Python 3 and about 4 GB of RAM per shard at once. Use a full clone, not a partial one: cut.ts reads blobs of both plan commits.
+The machine needs Bun 1.4.4 or newer, a Rust toolchain and Python 3. Memory sets FU_P × FU_J: one shard's bun reached 9.8 GB of RSS here, so allow about 10 GB per shard at once (FU_P=3 on a 30 GB machine). A shard that the kernel kills for memory runs only part of its files; run.sh finds it (`xargs: bun: terminated by signal 9` in the shard log) and runs it again alone. Use a full clone, not a partial one: cut.ts reads blobs of both plan commits.
 
 ```bash
 git clone https://github.com/garrytan/gbrain gbrain-fu && cd gbrain-fu

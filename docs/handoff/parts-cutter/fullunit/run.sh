@@ -68,6 +68,14 @@ export W D
 T0=$(date +%s)
 printf '%s\n' ${FU_SHARD_LIST:-$(seq 1 "$FU_SHARDS")} | xargs -P"$FU_P" -I{} bash -c 'cd "$W" && timeout -k 30 3600 $FU_CLEAN bash scripts/test-shard.sh {} '"$FU_SHARDS"' > "$D/shards/{}.log" 2>&1; echo -e "{}\t$?" >> "$D/shards.rc"'
 say "shards done in $(( $(date +%s)-T0 ))s; rc!=0: $(awk '$2!=0' "$D/shards.rc" | wc -l)"
+# a shard whose bun was killed (out of memory: "xargs: bun: terminated by signal 9", rc 125) ran only part of its files:
+# run each such shard again, one at a time, and keep the second log. FU_RERUN_KILLED=0 turns this off.
+killed=$(grep -l 'terminated by signal' "$D"/shards/*.log 2>/dev/null | sed 's#.*/##; s#\.log$##' | sort -n | tr '\n' ' ')
+if [ -n "$killed" ] && [ "${FU_RERUN_KILLED:-1}" = 1 ]; then
+  say "shards killed (out of memory?): $killed- running each again alone"
+  for i in $killed; do mv "$D/shards/$i.log" "$D/shards/$i.killed"; ( cd "$W" && timeout -k 30 3600 $FU_CLEAN bash scripts/test-shard.sh "$i" "$FU_SHARDS" ) > "$D/shards/$i.log" 2>&1; echo -e "$i\t$?\trerun" >> "$D/shards.rc"; done
+  still=$(grep -l 'terminated by signal' "$D"/shards/*.log 2>/dev/null | wc -l); say "killed-shard reruns done; still killed: $still"
+fi
 # failing files: bun prints the file path line before its tests
 for l in "$D"/shards/*.log; do awk '/^[0-9]+ tests? failed:$/{exit} /^(\.\/)?(test|evals)\/.*\.test\.ts:$/{f=substr($0,1,length($0)-1); sub(/^\.\//,"",f)} /^\(fail\)/{if(f!="")print f}' "$l"; done | sort | uniq -c | awk '{print $2"\t"$1}' > "$D/failing.tsv"
 tot(){ grep -hE '^ *[0-9]+ (pass|fail|skip)$' "$D"/shards/*.log | awk '{a[$2]+=$1}END{print a["pass"]" pass / "a["fail"]" fail / "a["skip"]" skip"}'; }
