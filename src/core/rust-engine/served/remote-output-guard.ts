@@ -66,7 +66,7 @@ export async function readablePageIds(engine: BrainEngine, ids: readonly number[
 
 interface QuotedMatch { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean }
 
-function refused(member: string, why: string, hint = 'A remote caller asks for the quoted pages with the server\'s own page types; this is a client bug if it repeats.'): Error {
+function refused(member: string, why: string, hint: string): Error {
   return opError('permission_denied', `${member} was refused: ${why}, so nothing was read.`, hint,
     { reason: 'read_out_of_scope', retryable: false, detail: `member=${member} via=served read=nothing` });
 }
@@ -81,7 +81,7 @@ function quotedMatches(engine: object, member: string, factGuarded: Member): Mem
     const { quotedPageMatchSpec } = await import('../../search/transcript-quote.ts');
     const spec = quotedPageMatchSpec();
     if (!q || typeof q !== 'object' || !sameList(q.pageTypes, spec.pageTypes) || !sameList(q.backstop, spec.backstop)) {
-      throw refused(member, 'its page types or session prefixes are not the server\'s');
+      throw refused(member, 'its page types or session prefixes are not the server\'s', 'A remote caller asks for the quoted pages with the server\'s own page types; this is a client bug if it repeats.');
     }
     const rows = await factGuarded(...args) as QuotedMatch[];
     const readable = await readablePageIds(engine as BrainEngine, rows.map(r => r.page_id));

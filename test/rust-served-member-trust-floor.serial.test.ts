@@ -13,6 +13,7 @@
  * 1. Protects (both served call paths: an ordinary call frame and a call in a transaction the caller holds):
  *    - a member key whose floor is above a fact's tier: the fact-date read refuses an id of that fact
  *      (permission_denied/read_out_of_scope) and answers the date of a fact at or above the floor;
+ *    - the quoted page matches read (listFactQuotedPageMatches, Ask B) refuses the same way and runs for ids at or above it;
  *    - the pool reads (listPooledFactRows, listPoolEntityPairs) leave the fact out, when the client sends no floor and
  *      when it sends a lower one; a stricter floor the client sends still applies;
  *    - the same member's key with no floor reads the fact (the control: the floor, not the brain policy, hides it).
@@ -38,6 +39,7 @@ import { setMinTrust } from '../src/core/trust/min-trust.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+import { quotedPageMatchSpec } from '../src/core/search/transcript-quote.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
@@ -182,6 +184,17 @@ describeAddon('a member key\'s trust floor on the served wire', () => {
       flooredAbove: both({ high: day('high'), mid: day('mid') }),
       plain: both({ high: day('high'), low: day('low') }),
     });
+  });
+
+  test('the quoted page matches read refuses an id below the key\'s floor and answers one at or above it', async () => {
+    const spec = quotedPageMatchSpec();
+    const ran = (o: Outcome) => (o.code !== 'ok' ? o.code : Array.isArray(o.value) ? 'ok' : `not a list: ${JSON.stringify(o.value)}`);
+    const got = {
+      floored: each(await sendMember(keys.floored, 'listFactQuotedPageMatches', [{ ids: [id.high!, id.low!], ...spec }]), ran),
+      flooredAbove: each(await sendMember(keys.floored, 'listFactQuotedPageMatches', [{ ids: [id.high!, id.mid!], ...spec }]), ran),
+      plain: each(await sendMember(keys.plain, 'listFactQuotedPageMatches', [{ ids: [id.high!, id.low!], ...spec }]), ran),
+    };
+    expect(got).toEqual({ floored: both(REFUSED), flooredAbove: both('ok'), plain: both('ok') });
   });
 
   test('the pooled fact rows leave out a fact below the key\'s floor, whatever lower floor the client sends', async () => {
