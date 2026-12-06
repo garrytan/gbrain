@@ -34042,6 +34042,7 @@
 "5.1c": {
 "docs/architecture/canonical-writers.tsv": "4b675b45bcdfa6438716a32089506943b4b05370",
 "docs/architecture/system-of-record.md": "33ff2e22b085f595c5b641d03a8026f63bebed56",
+"src/core/persistence/bounded-reads.ts": "6b3693044388979e31912e5df221e07fa603f3b9",
 "src/shadow/adapter-digests.generated.ts": "acfd20225a4f2327aacb6828f0e9ae95bb59d38d",
 "test/engine-parity/coverage.tsv": "0958889d5970f071c55ad49ad1f8af8121820c50",
 "test/engine-surface-coverage.test.ts": "29ce85e7f3cdf9762d32e61775ddb1d69330e1df",

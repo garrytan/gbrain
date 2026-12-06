@@ -74,3 +74,4 @@ PR-B	.github/workflows/rust-engine.yml	1221219ce9dca3a8af7997d40510eb5d8748d313	
 5.1d	test/helpers/shadow-write-compare-scenarios.ts	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
 5.1d	test/hybrid-arm-rethrow.test.ts	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
 5.1d	test/postgres-unit-arms.txt	null	-	override proven on 5.1a-5.1c only; from 5.1d the p15 rules apply again
+5.1c	src/core/persistence/bounded-reads.ts	6b3693044388979e31912e5df221e07fa603f3b9	git 7002fe888c83338ca800234d47250cc6600cfa96:src/core/persistence/bounded-reads.ts	p16.1: master's text plus the 12 VIEW_BOUND_STORES lines of the merged head's copy (part 5 commit 7002fe888c), so an owner-source import's trust-config read through groupPublishStore ends at the preparation deadline; files cut stays 6.7 (G text)

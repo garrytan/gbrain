@@ -1,8 +1,8 @@
-# Parts cutter: plan p16
+# Parts cutter: plan p16.1
 
 This directory holds the plan that cuts the merged Rust trunk head into the part 5-9 PRs, and the tool that makes each cut.
 
-- `cut-plan.json`: plan p16 (sha1 starts fa62a8ed7d). It places every unit and file of the merged head in one cut.
+- `cut-plan.json`: plan p16.1 (sha1 starts e7973f246f). It places every unit and file of the merged head in one cut. p16.1 is plan p16 (sha1 fa62a8ed7d) plus one override text: `src/core/persistence/bounded-reads.ts` from cut 5.1c (manifest section 0, "Round p16.1"). `generator/p16_1.py` applies it to plan p16.
 - `cut.ts`: the cutter. It writes one cut's tree and checks that every copied file hashes to its source blob.
 - `overrides.tsv` and `overrides/<cut>/<path>.blob`: override texts. One path can carry several texts, each from a named cut on. The latest text at or before the cut wins, and a `null` entry ends the override. An override can name a path that is otherwise master's, and it wins over a rebuilt hub file. Each `.blob` file holds the exact text, so its git blob hash is the hash in `overrides.tsv`. The `.blob` suffix keeps `bun test` from finding the test texts.
 - `moves-p16.tsv`: the unit and file moves of plan p16. `generator/p16.py` rebuilds the plan from plan p15 and these inputs.

@@ -53,19 +53,20 @@ const jobs = Math.max(1, Math.min(3, +(opt('--jobs') ?? 3)));
 const testJobs = Math.max(1, Math.min(4, +(opt('--test-jobs') ?? 1)));
 const retry = +(opt('--retry') ?? 1), fanin = +(opt('--fanin') ?? 40);
 const ahead = flag('--ahead'), selectOnly = flag('--select-only'), keep = flag('--keep') || !!process.env.KEEP;
-const LATECHK = '/var/tmp/trunk2/latechk';
+const SCRATCH = process.env.DYNCHECK_SCRATCH ?? '/var/tmp/t3';
+const LATECHK = join(SCRATCH, 'latechk');
 const outRoot = resolve(opt('--out') ?? join(LATECHK, 'dyn', new Date().toISOString().replace(/[:.]/g, '-')));
 const cacheDir = join(LATECHK, 'trunk-cache');
 const ADDONS = '/var/tmp/trunk-target/r5-addons';
-const NODE_MODULES = '/var/tmp/trunk2/ms7/node_modules';
-mkdirSync(outRoot, { recursive: true }); mkdirSync(cacheDir, { recursive: true });
+const NODE_MODULES = process.env.DYNCHECK_NODE_MODULES ?? '/code/garrytan/gbrain/node_modules';
+mkdirSync(outRoot, { recursive: true }); mkdirSync(cacheDir, { recursive: true }); mkdirSync(join(SCRATCH, 'tmp'), { recursive: true });
 
 const baseEnv = (): Record<string, string> => {
   const e: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'DATABASE_URL' && !k.startsWith('GBRAIN_TEST_RUST_ARM')) e[k] = v;
   e.PATH = `${process.env.HOME}/.bun/bin:${process.env.HOME}/.cargo/bin:${e.PATH ?? ''}`;
   e.CUT_TYPESCRIPT = process.env.CUT_TYPESCRIPT ?? join(NODE_MODULES, 'typescript/lib/typescript.js');
-  e.TMPDIR = process.env.TMPDIR ?? '/var/tmp/trunk2/s8tmp';
+  e.TMPDIR = process.env.TMPDIR ?? join(SCRATCH, 'tmp');
   return e;
 };
 const sh = async (cmd: string[], o: { cwd?: string; env?: Record<string, string>; log?: string; timeoutMs?: number } = {}) => {
@@ -88,7 +89,7 @@ async function attachAddon(tree: string, tag: string, logDir: string): Promise<s
   if (!existsSync(addon)) {
     const td = `/var/tmp/trunk-target/dyn-${tag}-${process.pid}`;
     const host = (await sh(['rustc', '-vV'])).out.match(/host: (.*)/)?.[1] ?? 'x86_64-unknown-linux-gnu';
-    const b = await sh(['bash', '-c', `cd ${tree}/rust && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=${td} flock /var/tmp/trunk2/cargo.lock cargo build --release -p gbrain-napi --target ${host} && cp ${td}/${host}/release/libgbrain_napi.so ${addon}.$$ && mv ${addon}.$$ ${addon}`], { log: join(logDir, `addon-${tag}.log`) });
+    const b = await sh(['bash', '-c', `cd ${tree}/rust && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=${td} flock ${SCRATCH}/cargo.lock cargo build --release -p gbrain-napi --target ${host} && cp ${td}/${host}/release/libgbrain_napi.so ${addon}.$$ && mv ${addon}.$$ ${addon}`], { log: join(logDir, `addon-${tag}.log`) });
     await sh(['rm', '-rf', td]);
     if (b.rc !== 0 || !existsSync(addon)) throw new Error(`addon build for ${tag} (rust hash ${rh}) failed, see ${logDir}/addon-${tag}.log`);
   }
