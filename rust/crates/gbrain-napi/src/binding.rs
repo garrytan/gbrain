@@ -59,6 +59,10 @@ pub fn module_exports(mut exports: Object, env: Env) -> napi::Result<()> {
     // Plain data properties, so the loader reads them without calling anything.
     exports.set("target", crate::target())?;
     exports.set("engineAbi", crate::ENGINE_ABI)?;
+    exports.set(
+        "abortedTransactionRevision",
+        crate::ABORTED_TRANSACTION_REVISION,
+    )?;
     exports.set("engineBuild", crate::ENGINE_BUILD)?;
     exports.set("catalogVersion", crate::CATALOG_VERSION)?;
     let mut formats = env.create_array(0)?;

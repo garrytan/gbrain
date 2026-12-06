@@ -10,6 +10,14 @@
 /** The engine_abi this gbrain source loads. Bumped with the crate's ENGINE_ABI when the JS side of the binding changes. */
 export const RUST_ENGINE_ABI = 1;
 
+/**
+ * The rollback-only transaction revision this gbrain source needs (the crate's ABORTED_TRANSACTION_REVISION, exported as
+ * `abortedTransactionRevision`). 1: every member the binding runs, the write trust reads and writes and `checkTransaction`
+ * included, refuses on a transaction a panic left rollback-only. A build from older source reports the same engine_abi
+ * and no revision, or an older one.
+ */
+export const RUST_ABORTED_TRANSACTION_REVISION = 1;
+
 /** One target's entry: the release asset to download and what its bytes must hash to. */
 export interface RustAddonManifestTarget {
   /** The release asset name, which is also the subject name in its build-provenance attestation. */

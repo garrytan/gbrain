@@ -24,12 +24,13 @@ import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { openRustStore, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
-import { mapStoreError } from './rust-engine/store-errors.ts';
+import { isAbortedTransaction, mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
 import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/owner-ipc/client.ts';
+import { snapshotArrayArgs } from './rust-engine/call-snapshot.ts';
 import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
 import type { OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
 
@@ -123,6 +124,8 @@ export interface RustTransactionScope {
   pendingChildren: number;
   /** The attribution and source-scope settings applied in it (store-members/transactions.ts); trust ones live in the store. */
   readonly settings: Map<string, string>;
+  /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
+  settingsTail?: Promise<unknown>;
 }
 
 /** An open transaction as the writer gate holds it (RustEngine `_writer`). */
@@ -704,6 +707,9 @@ export class RustEngine implements BrainEngine {
         // A nested transaction that failed and could not be rolled back alone, or whose release was refused, leaves its
         // writes in this one: it rolls back (the catch below) instead of committing them.
         if (scope.savepointRollbackFailed !== undefined) {
+          // A panic inside the nested transaction left the whole transaction rollback-only, so its savepoint could not
+          // be rolled back alone: the caller gets the aborted error every later call gets, not this one.
+          await Promise.resolve().then(() => brain.checkTransaction()).catch((error: unknown) => { if (isAbortedTransaction(error)) throw mapStoreError(error, { member: 'transaction' }); });
           throw opError('internal_error', 'A nested transaction failed and its writes could not be rolled back on their own, so the whole transaction was rolled back; nothing was written.',
             'Let every nested transaction(fn) finish before its parent ends, then retry.', { reason: 'savepoint_rollback_failed', detail: 'member=transaction' });
         }
@@ -847,7 +853,16 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
     configurable: true,
     writable: true,
     enumerable: false,
-    value: function served(this: RustEngine, ...args: unknown[]): Promise<unknown> {
+    value: function served(this: RustEngine, ...callArgs: unknown[]): Promise<unknown> {
+      // A settings call keeps the names and values it was given: the caller may reuse its arrays while the call waits
+      // for admission or its turn, so they are copied here, before the first await. A copy that fails (an array the
+      // caller revoked) ends the call as a rejection, as every other failure of a served member does, not as a throw.
+      let args: unknown[];
+      try {
+        args = snapshotArrayArgs(member, callArgs);
+      } catch (error) {
+        return Promise.reject(error);
+      }
       // On a transaction-bound clone the call keeps its order with the clone's nested transactions (clone-calls.ts).
       const run = () => runServedCall(this, member, async () => {
         const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
