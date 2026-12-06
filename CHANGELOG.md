@@ -10,6 +10,66 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.810.0] - 2026-12-06
+
+**Adopted the shared `@gskills/core@1.0.0` package for skill routing, dormancy tracking, and optimizer safety checks, removing duplicated internal implementations while keeping all CLI and on-disk formats compatible.**
+
+**Ghost-page retirement apply no longer fails with false revision conflicts, file-drift compare hints match the `--state file_gone` filter, and deleting pages clears orphaned sync holds atomically.**
+
+**Receipt compaction and 7-day capacity snapshots now use indexed scans instead of full-table scans on large persistence journals.**
+
+**The optional Rust engine now refuses to go on with a transaction after a statement in it panics, so the half-made writes of that statement are never read or committed.**
+
+**The optional Rust engine now refuses every transaction setting on a transaction a panic left rollback-only, as PGLite and Postgres do, and keeps settings calls in the order they were made.**
+
+### Changed
+- Replaced duplicated skill-resolver, hook-lane, dormancy, safety-gate, and optimization-memory internals with thin host wrappers over the pinned `@gskills/core@1.0.0` release package, preserving `index.bin` v3, `receipt.json`, `router-spend.json`, `skill-surfaced.json`, and engine-free execution.
+- Stamped `GSKILLS_CORE_ROUTER=1` on wired Claude Code and Codex skill-resolver hooks so hosts can coexist cleanly across carriers.
+- Bumped the OpenClaw skill-resolver plugin to code version 18 (preserving v17 asynchronous worker reload) to record verified non-automated skill activations into `skill-activated.json` alongside `skill-surfaced.json`, and updated `gbrain skills candidates` to treat recently activated skills as active and fail closed if the activation record is unreadable.
+- Mapped `bundled_content_changed`, `picker_prompt_changed`, and `tokenizer_changed` stale reasons in the OpenClaw worker rebuild classifier.
+
+### Fixed
+- Fixed ghost-page retirement preparation (`gbrain repair file-drift --held --side deleted --state file_gone --prefer file --apply` and `gbrain repair ghost-pages --apply`) so root metafiles, non-Markdown files in subdirectory `git-root` sources, and pages without a recorded `source_path` in subdirectory sources retire cleanly instead of failing back to back with `revision_conflict`.
+- Aligned `canonicalPath` with `prepareFileTarget` (using `slugPathFile` and `withheld_source_path`), separated preparer refusals (such as move vetoes) from `changed_since_preview` conflicts, and preserved the concrete conflict reason in persisted error messages while keeping optimistic concurrency and file-restoration protections intact.
+- Shared one `file_gone` filter and eligibility predicate between `gbrain repair file-drift --held` compare hints and `--held --side deleted --state file_gone --prefer file` preview selection so compare never recommends `--state file_gone --prefer file` for holds or states that command does not select.
+- Cleared orphaned `worktree_dirty`, `file_unreadable`, and other sync holds atomically during `delete_page` (soft delete and `--purge`) and ghost retirement when the deleted page's file is absent or removed, while preserving holds on live pages, shared-origin files, and database-only deletes whose files still exist on disk.
+- Extended managed sync deletion settlement and `gbrain sync unblock --apply` to release already-stuck holds whose pages are deleted and whose files are gone from HEAD and the working tree, with zero side effects on repo-less brains.
+- Reported by @rkis-bot (#11057).
+
+<!-- behavior-change: file_drift_ghost_retire_delete_holds_11057 -->
+
+- Ordered receipt compaction listings (`COMPACTABLE_RECEIPTS_SQL`, `compactWriteReceiptsDetailed`, `housekeepReceipts`, and the native Rust store's `list_compactable_receipts`) by `(completed_at, sequence)` and added partial index `persistence_effects_unfinished` (migration v349) so PostgreSQL uses `persistence_requests_compactable` and an index-only unfinished-effects lookup instead of scanning `persistence_requests_sequence_key` and every row of `persistence_effects`. Also aligned Rust's `list_compactable_receipts` to skip receipts with unfinished effects.
+- Replaced the per-principal recursive `CAPACITY_PRINCIPAL_DAYS_SQL` walk with a single indexed scan over `persistence_requests_created` using a literal 7-day interval and `LEFT JOIN LATERAL` effect aggregation, cutting forecast reads to one principal-days query across all principals instead of one per principal.
+- Contributed by @snilssonb12 and @Masashi-Ono0611 (Fixes #11043, Fixes #8810, Supersedes #11045).
+
+- Rust engine (off by default): a statement that panicked inside a transaction left its writes in place. Later reads on that transaction saw them, and a panic part way through a merge into the stored records could commit half of the statement. The transaction is now rollback-only after a panic, as Postgres leaves a transaction after an error. Every later read, write, savepoint and commit is refused with `invalid_state`, and the rollback keeps nothing. While the panic unwinds, the engine touches only memory, never the store.
+- Rust engine (off by default): a store call that panicked after its own statement had finished (for example while it published its result) left that statement's writes ready to commit. The transaction is now rollback-only after such a panic too.
+- Rust engine (off by default): a statement whose merge into the stored records failed part way could leave the transaction usable for a moment. The transaction is now rollback-only for the whole merge, until every write is in.
+- Rust engine (off by default): `readTransactionSettings` and `applyTransactionSettings` calls that name a trust setting kept working on a rollback-only transaction. Calls that reach the store now refuse with the same `invalid_state` error as reads and writes.
+- Rust engine (off by default): `createVersion` and `updateSlug` reported a rollback-only transaction as a missing engine feature. They now pass the transaction's own error through.
+- Rust engine (off by default): a panic after a commit was already saved could report the commit as failed. The commit is now reported as done.
+- Rust engine (off by default): when a failed statement's id counters could not be written back, the transaction could hand out an id that a rolled-back statement had already used. That transaction is now rollback-only, and its rollback still moves the counters forward.
+- Rust engine (off by default): after a failed statement inside a savepoint had set an id counter directly, the next id from that sequence was refused with `invalid_state`. The sequence now keeps allocating, from at or above the counter, with one writer or with several writers at once.
+- Rust engine (off by default): a panic while a store call's result was turned into a JavaScript value left the transaction usable, with that call's writes ready to commit. The transaction is now rollback-only after such a panic too.
+- Rust engine (off by default): with several writers at once, a transaction could hand out an id below a counter it had raised itself. The next id is now at or above that counter, and a sequence that has reached the largest id refuses the next id with `invalid_state` instead of wrapping to zero.
+- Rust engine (off by default): a panic after a saved commit could still report the commit as failed when the panic's own payload panicked as it was dropped. The commit is now reported as done.
+- Rust engine (off by default): an addon built from older source than this release now fails to load with `rust_engine_addon_mismatch`, instead of loading without the transaction checks this release adds.
+
+- Rust engine (off by default): on a rollback-only transaction, custom transaction settings and `plan_cache_mode` could still be read and set. Every `readTransactionSettings` and `applyTransactionSettings` call there now refuses with the transaction's aborted error (`invalid_state`) and changes nothing; an invalid `plan_cache_mode` value gets the aborted error too, as on Postgres.
+- Rust engine (off by default): a settings call that set a trust setting and a custom setting together changed the custom one only after the store answered, so a read made right after it could miss the change, and of two such calls the earlier one could win. Settings calls on one transaction now take effect in the order they were made.
+- Rust engine (off by default): reading the brain's identity and the cycle listing's instant still answered on a rollback-only transaction. Every store call on such a transaction now refuses, except the rollback itself.
+- Rust engine (off by default): a nested transaction that panicked reported `internal_error` at the end of its parent. The parent now reports the transaction's aborted error (`invalid_state`), as every other call on it does.
+- Rust engine (off by default): a commit that was already saved could still be reported as failed when a panic after it carried a payload whose destructor panicked twice. The commit is now reported as done.
+- Rust engine (off by default): a local addon build (`GBRAIN_RUST_ENGINE_ADDON`) from source that had `checkTransaction` but still let the trust settings run on a rollback-only transaction loaded. The loader now also requires the addon's `abortedTransactionRevision` and refuses an older build with `rust_engine_addon_mismatch`.
+- Rust engine (off by default): a transaction settings call now copies its names and values when the public call is made, before it waits for admission, so a caller that reuses its arrays cannot change a call still waiting its turn (the owner client's rerun of the election copies them too), and an array the caller revoked ends the call as a rejection, not a throw; a setting name this engine does not keep gets the aborted error on a rollback-only transaction, as on PGLite.
+- Rust engine (off by default): the loader now refuses an addon whose `abortedTransactionRevision` is not a whole number at least the one this gbrain needs (`NaN`, `Infinity` and `1.5` are refused).
+
+### Known limits
+- Rust engine (off by default): if the store's own commit panics, the outcome is unknown, as with a lost Postgres COMMIT, and a later rollback does nothing. That commit's id counters can be lost, so an id can be reused.
+- Rust engine (off by default): after a failed statement, only the `next_*` id counters are restored. The trust-proposal seed counter is not, so one of its ids can repeat. A fix is tracked before the Rust engine can be switched on by default.
+- Rust engine (off by default): with one writer, an id counter very close to its largest value can wrap around when a batch of ids is taken. A fix is tracked before the Rust engine can be switched on by default.
+- Rust engine (off by default): a native `Brain` that runs a transaction on more than one worker thread can commit before a panicked statement on another thread marks the transaction rollback-only. Every shipped path uses one transaction worker, and a test pins it. A fix is tracked before the Rust engine can be switched on by default and before a multi-user Rust server.
+
 ## [0.60.809.0] - 2026-12-05
 
 **Capture off-topic entity updates buried in long conversations, recover cross-entity leadership and vendor history, and close prior slot windows at unslotted state transitions.**
