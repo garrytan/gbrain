@@ -47,6 +47,7 @@ insertOpCheckpointIfAbsent
 insertRemirrorEffects
 insertRetrievalEvents
 isAccessStateUnreadable
+isFactWithdrawn
 issueOauthTokens
 listAccessMemberRows
 listAccessTokenRows
@@ -66,6 +67,7 @@ listFenceFactRows
 listFenceRetireCandidates
 listGuardedTakeRows
 listHandoverReaderPages
+listHeldGenerationRows
 listHeldRows
 listHostConsumerRows
 listLiveFencePageIds
@@ -123,6 +125,7 @@ readCallerPageAccess
 readChatCensusRows
 readDatabaseClock
 readEntityNewestFacts
+readFactActivity
 readFactsEmbeddingColumn
 readFeedbackStatus
 readFencePassHorizon
@@ -149,6 +152,7 @@ readMcpLifetimeUsage
 readOauthClientForUpdate
 readOauthCodeForUpdate
 readOauthRefreshTokenForUpdate
+readOpCheckpointDoc
 readOpCheckpointRecord
 readOpCheckpointRecords
 readOpenPassWork

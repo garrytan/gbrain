@@ -14,7 +14,7 @@ for ord in fwd rev; do
   restore
   bun $C/smoke-validate.ts "$T" "$@" $([ $ord = rev ] && echo --reverse) > $O/$ord.fill 2>&1 || { echo "FILLFAIL $(cat $O/$ord.fill)"; exit 1; }
   ( cd "$T" && timeout 900 bun test $F -t 'smoke|shape pin|kind' ) > $O/$ord.test 2>&1; r=$?
-  p=$(grep -oE '^ *[0-9]+ pass' $O/$ord.test | grep -oE '[0-9]+'); f=$(grep -oE '^ *[0-9]+ fail' $O/$ord.test | grep -oE '[0-9]+')
+  p=$(grep -aoE '^ *[0-9]+ pass' $O/$ord.test | grep -oE '[0-9]+'); f=$(grep -aoE '^ *[0-9]+ fail' $O/$ord.test | grep -oE '[0-9]+')
   res="$res $ord=$r(${p:-0}p/${f:-0}f)"; [ $r = 0 ] || rc=1
 done
 printf '{ "extends": "./tsconfig.json", "include": ["src/**/*.d.ts", "test/**/*.d.ts", "scripts/**/*.d.ts"], "files": ["%s"] }\n' $F > "$T/tsconfig.smoke.json"
@@ -24,7 +24,7 @@ while :; do
   for s in 1 2 3; do flock -n -E 200 /var/tmp/trunk2/smk/tsc.$s.lock bash -c tscrun > $O/tsc 2>&1; r=$?; [ $r != 200 ] && break 2; done
   sleep 5
 done
-n=$(grep -c 'error TS' $O/tsc); res="$res tsc=$n"; [ "$n" = 0 ] || rc=1
+n=$(grep -ac 'error TS' $O/tsc); res="$res tsc=$n"; [ "$n" = 0 ] || rc=1
 echo "smoke-check:$res logs=$O"
-[ $rc = 0 ] || { grep -E '^\(fail\)|error:|error TS' $O/fwd.test $O/rev.test $O/tsc | head -40; }
+[ $rc = 0 ] || { grep -aE '^\(fail\)|error:|error TS' $O/fwd.test $O/rev.test $O/tsc | head -40; }
 exit $rc

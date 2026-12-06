@@ -157,6 +157,7 @@ listCheckoutFiles
 listChronicleEventVisibilityRows
 listChunkTextsForRedaction
 listClearDependents
+listClosedConsolidationTies
 listConceptInputRows
 listConceptLineageRows
 listContextualRetrievalModes
@@ -175,6 +176,7 @@ listExpiringOriginPages
 listFactIdsStillOnPage
 listFactQuotedPageMatches
 listFactsAboveWriter
+listFactsForPage
 listFactsForRelevance
 listFenceCandidateRecords
 listFenceCensusPagesById
@@ -190,6 +192,7 @@ listGitPushHoldRows
 listGuardedTakeRows
 listHandoverPrefixPages
 listHandoverReaderPages
+listHeldGenerationRows
 listHeldRows
 listHostRepositoryRoots
 listHostTopologyRows
@@ -368,6 +371,7 @@ readEffectBytes
 readEmbeddingIdentity
 readEngineMigrationHistory
 readEntityNewestFacts
+readFactActivity
 readFactForOwnerAction
 readFactLiveVisibility
 readFactsEmbeddingColumn
@@ -409,10 +413,13 @@ readMcpLifetimeUsage
 readMcpLogPruneCutoff
 readMcpRollupPrunedBefore
 readMeetingPage
+readNotifierLease
+readNotifierSources
 readOauthAccessTokenRows
 readOauthClientColumns
 readOauthCodeChallenge
 readOauthCodeForUpdate
+readOpCheckpointDoc
 readOpCheckpointRecord
 readOpenPassWork
 readPageChunkerVersion
@@ -442,6 +449,7 @@ readSecretEntry
 readSharedSkillCatalogIdentity
 readSharedSkillPackRow
 readSharedSkillPolicyRow
+readSharedSkillRevision
 readSourceCheckoutRoot
 readSourceLocalPath
 readSourceMaxPageId
@@ -453,11 +461,13 @@ readSyncDispatchRow
 readSyncPassRow
 readSyncStatusSourceRow
 readSynopsisTierSources
+readTakePreimages
 readTextMentionPages
 readTierProjectionPage
 readTimelineVersionBody
 readTokenLifetimeClampedClients
 readUnembeddedPageSummary
+readWantedMarkers
 readWorktreeAdmission
 readWriteRequestProgress
 readWriteWatermarkRow
@@ -513,6 +523,7 @@ settleWakeWatch
 softDeleteOauthClient
 stampPageFrontmatter
 stampVersionChangeReason
+sumClientSpendSince
 summarizeSubagentToolExecutions
 swapFactsFtsIndex
 sweepJournalChunk

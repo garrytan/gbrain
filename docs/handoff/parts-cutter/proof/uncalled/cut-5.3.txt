@@ -144,6 +144,7 @@ listGlobalPurgeWithdrawals
 listGuardedTakeRows
 listHandoverPrefixPages
 listHandoverReaderPages
+listHeldGenerationRows
 listHeldRows
 listKnownBeliefSubjectKeys
 listLabelledOnlyMemberIds
@@ -271,10 +272,12 @@ readCredentialMemberId
 readDatabaseClock
 readDerivationPurgeState
 readDrainRunStart
+readDreamJobStatus
 readEffectBytes
 readEmbeddingIdentity
 readEngineMigrationHistory
 readEntityNewestFacts
+readFactActivity
 readFactsEmbeddingColumn
 readFactsFtsIndexState
 readFeedbackStatus
@@ -306,11 +309,14 @@ readLiveSyncPassRows
 readMcpLifetimeUsage
 readMcpRollupPrunedBefore
 readMeetingPage
+readNotifierLease
+readNotifierSources
 readOauthAccessTokenRows
 readOauthClientColumns
 readOauthClientForUpdate
 readOauthCodeChallenge
 readOauthCodeForUpdate
+readOpCheckpointDoc
 readOpCheckpointRecord
 readOpCheckpointRecords
 readOpenPassWork
@@ -345,10 +351,13 @@ readSearchStats
 readSeedTitleSlugs
 readSegmentChunkInputHashes
 readSegmentedLivePage
+readSegmentedRechunkPage
 readSegmentedRewritePage
+readSessionCursor
 readSharedSkillCatalogIdentity
 readSharedSkillPackRow
 readSharedSkillPolicyRow
+readSharedSkillRevision
 readSharedSourceRows
 readSourceArchivedForShare
 readSourceAttestState
@@ -364,6 +373,7 @@ readSyncPassRow
 readTimelineVersionBody
 readTokenLifetimeClampedClients
 readUnembeddedPageSummary
+readWantedMarkers
 readWorktreeAdmission
 readWriteRequestProgress
 readWriteWatermarkRow

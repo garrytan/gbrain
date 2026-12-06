@@ -52,7 +52,7 @@ source	src/core/engine-sql/doctor-acc.ts	5.8	5.5	5.1b	agree	earliest user B:isAc
 source	src/core/engine-sql/page-view-digests.ts	5.6	5.5	5.6	differ	differs: earliest user B:readPageViewDigest in 5.6 (import PageViewDigestKey from src/core/engine-sql/page-view-digests.ts)
 source	src/core/engine-sql/reflex-reads.ts	5.6	5.1	5.6	differ	differs: earliest user F:src/core/rust-engine/store-members/reflex-reads.ts in 5.6 (import BriefEntityPageOpts from src/core/engine-sql/reflex-reads.ts)
 source	src/core/engine-sql/admin-reads.ts	5.6	5.5	5.6	differ	differs: earliest user B:readPagesForVersionHistory in 5.6 (import VersionPageRow from src/core/engine-sql/admin-reads.ts)
-source	src/core/engine-sql/facts-cycle.ts	7.1	5.5	5.1e	agree	earliest user B:listActiveFactsForEntity in 5.1f (import EvidenceFactRow from src/core/engine-sql/facts-cycle.ts)
+source	src/core/engine-sql/facts-cycle.ts	7.1	5.5	5.1b,5.1e	split	cut by unit/case across 5.1b, 5.1e
 source	src/core/engine-sql/synopsis-tier.ts	5.8	5.5	5.6	differ	differs: earliest user F:src/core/rust-engine/store-members/synopsis-tier.ts in 5.6 (import SynopsisTierSources from src/core/engine-sql/synopsis-tier.ts)
 source	src/core/engine-sql/slug-spelling-repair.ts	6.8	5.5	5.6	differ	differs: earliest user B:readRowSecurityTables in 5.6 (import readRowSecurityTables from src/core/engine-sql/slug-spelling-repair.ts)
 source	src/core/engine-sql/handover-reads.ts	6.5	5.7	5.1c	agree	earliest user U:src/core/engine-members/handover-reads.ts#interface:HandoverReadMembers / #shell in 5.1d (import HandoverReaderPage from src/core/engine-sql/handover-reads.ts)
@@ -225,7 +225,7 @@ test-no-pr	test/engine-swap-cli.test.ts	9.2	NONE (split by case; each case lands
 test-no-pr	test/doctor-rust-owner-client.serial.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test-no-pr	test/openclaw-compact-node-loadable.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test-no-pr	test/rust-owner-forwarded-writes.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i,5.4	split	cut by unit/case across 5.1i, 5.4
-test-no-pr	test/rust-owner-ipc-confirming-reads.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i,7.1	split	cut by unit/case across 5.1i, 7.1
+test-no-pr	test/rust-owner-ipc-confirming-reads.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	7.1,9.4	split	cut by unit/case across 7.1, 9.4
 test-no-pr	test/scripts/rust-cli-parity-workflow.test.ts	9.3	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test-no-pr	test/fix-wave-structural.test.ts	9.4	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i
 test-no-pr	test/rust-parity-tally.test.ts	9.4	NONE (split by case; each case lands with the latest PR whose members it needs)	5.1i	split	cut by unit/case across 5.1i

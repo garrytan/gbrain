@@ -122,7 +122,7 @@ deleteOauthCode	5.1d-5.1f	9.1-9.4	5.1e
 deleteOauthRefreshToken	5.1d-5.1f	5.1g-5.3	5.1e
 deleteOauthTokenByHash	5.1d-5.1f	6.1-6.8	5.1e
 deleteOpCheckpointPaths	5.1g-5.3	8.1-8.7	5.1h
-deleteOriginHoldRows	5.1g-5.3	7.1-7.6	5.1g
+deleteOriginHoldRows	5.1g-5.3	8.1-8.7	5.1g
 deleteOrphanBinding	6.1-6.8	8.1-8.7	6.7
 deleteOrphanConnectorCheckpoint	6.1-6.8	8.1-8.7	6.7
 deleteOrphanedAliases	5.4-5.10	8.1-8.7	5.4
@@ -176,7 +176,7 @@ findPagesByTitles	5.1g-5.3	6.1-6.8	5.1h
 findSecretEntryByMac	5.4-5.10	8.1-8.7	5.7
 getFailedJobForRetry	6.1-6.8	8.1-8.7	6.3
 getJobAttachment	5.4-5.10	8.1-8.7	5.10
-gitDurabilityStore	5.1a-5.1c	6.1-6.8	5.1c
+gitDurabilityStore	5.1a-5.1c	8.1-8.7	5.1c
 gitEffectStore	5.1g-5.3	8.1-8.7	5.1h
 groupPublishStore	5.1a-5.1c	8.1-8.7	5.1b
 hasActiveAuditMarker	7.1-7.6	9.1-9.4	7.4
@@ -224,7 +224,7 @@ isAccessStateUnreadable	5.1a-5.1c	6.1-6.8	5.1c
 isCalibrationProfileUnchanged	5.4-5.10	8.1-8.7	5.10
 isConceptStillHeld	6.1-6.8	8.1-8.7	6.7
 isDrainClockPast	5.1g-5.3	5.4-5.10	5.2
-isFactWithdrawn	5.1g-5.3	7.1-7.6	5.1h
+isFactWithdrawn	5.1a-5.1c	7.1-7.6	5.1b
 isSharedSkillPackMember	5.1g-5.3	5.4-5.10	5.1h
 issueOauthTokens	5.1d-5.1f	9.1-9.4	5.1e
 killTimedOutJobs	5.4-5.10	8.1-8.7	5.10
@@ -236,8 +236,8 @@ listAccessMemberRows	5.1a-5.1c	6.1-6.8	5.1c
 listAccessReaderDrift	7.1-7.6	8.1-8.7	7.5
 listAccessTokenRows	5.1d-5.1f	6.1-6.8	5.1e
 listActiveFactIdsOfPage	5.4-5.10	7.1-7.6	5.10
-listActiveFactsForEntity	5.1d-5.1f	7.1-7.6	5.1f
-listActivePositionedFactIds	7.1-7.6	8.1-8.7	7.4
+listActiveFactsForEntity	5.1a-5.1c	7.1-7.6	5.1b
+listActivePositionedFactIds	7.1-7.6	8.1-8.7	7.3
 listActiveSourceIds	5.1g-5.3	7.1-7.6	5.1g
 listActiveWorktreeRefreshRows	5.4-5.10	6.1-6.8	5.6
 listAdminClientRows	5.4-5.10	6.1-6.8	5.5
@@ -266,6 +266,7 @@ listChronicleEventVisibilityRows	5.4-5.10	8.1-8.7	5.8
 listChunkTextsForRedaction	5.4-5.10	8.1-8.7	5.8
 listChunkedOccurrences	5.1g-5.3	5.4-5.10	5.1h
 listClearDependents	5.4-5.10	9.1-9.4	5.8
+listClosedConsolidationTies	5.4-5.10	7.1-7.6	5.8
 listCommittedRestorePages	7.1-7.6	8.1-8.7	7.4
 listConceptIncomingLinks	6.1-6.8	8.1-8.7	6.7
 listConceptInputRows	5.4-5.10	7.1-7.6	5.8
@@ -297,10 +298,13 @@ listExtractionInputReceipts	6.1-6.8	7.1-7.6	6.8
 listExtractionPendingPages	5.1g-5.3	5.4-5.10	5.3
 listFactIdsStillOnPage	5.4-5.10	7.1-7.6	5.10
 listFactQuotedPageMatches	5.1g-5.3	7.1-7.6	5.1h
+listFactRelinkOutcomes	6.1-6.8	7.1-7.6	6.8
+listFactRowsByIds	7.1-7.6	8.1-8.7	7.4
 listFactWithdrawalDates	5.1g-5.3	5.4-5.10	5.1h
 listFactsAboveWriter	5.1d-5.1f	7.1-7.6	5.1f
 listFactsAbsorbJobsByKeyPrefix	6.1-6.8	7.1-7.6	6.3
 listFactsAbsorbJobsStillDead	6.1-6.8	7.1-7.6	6.3
+listFactsForPage	5.4-5.10	7.1-7.6	5.10
 listFactsForRelevance	5.1d-5.1f	7.1-7.6	5.1d
 listFactsHomeCandidates	7.1-7.6	8.1-8.7	7.2
 listFactsOnValidDay	7.1-7.6	8.1-8.7	7.4
@@ -325,6 +329,7 @@ listGuardedTakeRows	5.1d-5.1f	8.1-8.7	5.1f
 listGuestSourceRows	6.1-6.8	8.1-8.7	6.8
 listHandoverPrefixPages	5.1g-5.3	6.1-6.8	5.1g
 listHandoverReaderPages	5.1d-5.1f	6.1-6.8	5.1e
+listHeldGenerationRows	5.1a-5.1c	7.1-7.6	5.1a
 listHeldGenerations	6.1-6.8	7.1-7.6	6.8
 listHeldHomeRows	7.1-7.6	8.1-8.7	7.2
 listHeldRows	5.1d-5.1f	7.1-7.6	5.1f
@@ -640,6 +645,7 @@ readCycleListingInstant	5.4-5.10	8.1-8.7	5.10
 readDatabaseClock	5.1a-5.1c	5.4-5.10	5.1a
 readDerivationPurgeState	5.1g-5.3	6.1-6.8	5.1g
 readDrainRunStart	5.1g-5.3	5.4-5.10	5.2
+readDreamJobStatus	5.1g-5.3	5.4-5.10	5.1g
 readDriftConflictBounds	6.1-6.8	7.1-7.6	6.7
 readDriftConflictDetails	6.1-6.8	8.1-8.7	6.7
 readDriftSchema	5.4-5.10	6.1-6.8	5.8
@@ -649,7 +655,7 @@ readEmbeddingIdentity	5.1g-5.3	8.1-8.7	5.1h
 readEngineMigrationHistory	5.1g-5.3	6.1-6.8	5.2
 readEntityNewestFacts	5.1d-5.1f	6.1-6.8	5.1e
 readExtractRollup7d	6.1-6.8	7.1-7.6	6.8
-readFactActivity	7.1-7.6	8.1-8.7	7.2
+readFactActivity	5.1a-5.1c	8.1-8.7	5.1a
 readFactEntitySlug	6.1-6.8	8.1-8.7	6.7
 readFactEntitySlugById	6.1-6.8	7.1-7.6	6.7
 readFactForForget	7.1-7.6	8.1-8.7	7.1
@@ -719,12 +725,15 @@ readMcpLogPruneCutoff	5.4-5.10	8.1-8.7	5.10
 readMcpRollupPrunedBefore	5.1g-5.3	8.1-8.7	5.1h
 readMeetingPage	5.1g-5.3	6.1-6.8	5.3
 readMemberPageWithdrawal	7.1-7.6	8.1-8.7	7.2
+readNotifierLease	5.1g-5.3	6.1-6.8	5.1h
+readNotifierSources	5.1g-5.3	6.1-6.8	5.1h
 readOauthAccessTokenRows	5.1g-5.3	6.1-6.8	5.1g
 readOauthClientColumns	5.1g-5.3	6.1-6.8	5.1g
 readOauthClientForUpdate	5.1d-5.1f	5.4-5.10	5.1e
 readOauthCodeChallenge	5.1g-5.3	6.1-6.8	5.1g
 readOauthCodeForUpdate	5.1d-5.1f	6.1-6.8	5.1e
 readOauthRefreshTokenForUpdate	5.1d-5.1f	5.1g-5.3	5.1e
+readOpCheckpointDoc	5.1d-5.1f	8.1-8.7	5.1f
 readOpCheckpointRecord	5.1a-5.1c	6.1-6.8	5.1c
 readOpCheckpointRecords	5.1a-5.1c	5.4-5.10	5.1b
 readOpenPassWork	5.1a-5.1c	6.1-6.8	5.1c
@@ -774,17 +783,20 @@ readRequestIndexStates	5.1a-5.1c	9.1-9.4	5.1c
 readRestorePageHit	5.4-5.10	8.1-8.7	5.8
 readRetainedSources	5.1d-5.1f	8.1-8.7	5.1e
 readRetiredChunkVectors	5.1g-5.3	5.4-5.10	5.1h
-readRetrievalEvent	5.1d-5.1f	9.1-9.4	5.1d
+readRetrievalEvent	5.1a-5.1c	9.1-9.4	5.1c
 readReviewAcceptedMark	7.1-7.6	8.1-8.7	7.2
 readSearchStats	5.1d-5.1f	8.1-8.7	5.1d
 readSecretEntry	5.4-5.10	8.1-8.7	5.7
 readSeedTitleSlugs	5.1g-5.3	5.4-5.10	5.3
 readSegmentChunkInputHashes	5.1g-5.3	5.4-5.10	5.1g
 readSegmentedLivePage	5.1g-5.3	5.4-5.10	5.1g
+readSegmentedRechunkPage	5.1g-5.3	5.4-5.10	5.1g
 readSegmentedRewritePage	5.1g-5.3	5.4-5.10	5.1g
+readSessionCursor	5.1g-5.3	5.4-5.10	5.1h
 readSharedSkillCatalogIdentity	5.1g-5.3	8.1-8.7	5.1g
 readSharedSkillPackRow	5.1g-5.3	8.1-8.7	5.1h
 readSharedSkillPolicyRow	5.1g-5.3	8.1-8.7	5.1h
+readSharedSkillRevision	5.1g-5.3	8.1-8.7	5.1h
 readSharedSourceRows	5.1d-5.1f	5.4-5.10	5.1e
 readSoftDeletedAliasCounts	6.1-6.8	8.1-8.7	6.8
 readSourceArchivedForShare	5.1d-5.1f	5.4-5.10	5.1e
@@ -805,6 +817,7 @@ readSyncPassRow	5.1a-5.1c	6.1-6.8	5.1b
 readSyncStatusSourceRow	5.4-5.10	6.1-6.8	5.8
 readSynopsisTierSources	5.4-5.10	8.1-8.7	5.6
 readTakeClaim	7.1-7.6	9.1-9.4	7.6
+readTakePreimages	5.4-5.10	8.1-8.7	5.10
 readTakeRowTier	7.1-7.6	9.1-9.4	7.5
 readTakeRowTierByClaim	7.1-7.6	8.1-8.7	7.2
 readTakeRowTrust	6.1-6.8	8.1-8.7	6.7
@@ -820,6 +833,7 @@ readVersionContent	7.1-7.6	9.1-9.4	7.5
 readVoiceGateHealth	6.1-6.8	8.1-8.7	6.8
 readWaitingQueueDepths	6.1-6.8	7.1-7.6	6.3
 readWaitingScopeState	6.1-6.8	7.1-7.6	6.3
+readWantedMarkers	5.1g-5.3	6.1-6.8	5.1h
 readWithdrawalAnchor	7.1-7.6	8.1-8.7	7.2
 readWorktreeAdmission	5.1d-5.1f	8.1-8.7	5.1d
 readWriteRequestProgress	5.1d-5.1f	8.1-8.7	5.1e
@@ -908,6 +922,7 @@ stampDeferredProjectionJob	5.1g-5.3	5.4-5.10	5.2
 stampPageFrontmatter	5.4-5.10	6.1-6.8	5.10
 stampVersionChangeReason	5.1a-5.1c	8.1-8.7	5.1c
 stampWorktreeHeartbeats	5.1d-5.1f	5.1g-5.3	5.1e
+sumClientSpendSince	5.4-5.10	6.1-6.8	5.10
 summarizeSubagentToolExecutions	5.4-5.10	6.1-6.8	5.10
 supersedeDuplicateFacts	7.1-7.6	8.1-8.7	7.4
 swapFactsFtsIndex	5.1g-5.3	8.1-8.7	5.1h

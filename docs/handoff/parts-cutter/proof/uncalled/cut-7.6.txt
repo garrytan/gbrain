@@ -52,6 +52,7 @@ deleteManagedSyncFailureRow
 deleteManagedSyncManifest
 deleteOauthCode
 deleteOpCheckpointPaths
+deleteOriginHoldRows
 deleteOrphanBinding
 deleteOrphanConnectorCheckpoint
 deleteOrphanedAliases
@@ -75,6 +76,7 @@ failParentJob
 findSecretEntryByMac
 getFailedJobForRetry
 getJobAttachment
+gitDurabilityStore
 gitEffectStore
 groupPublishStore
 hasActiveAuditMarker
@@ -132,6 +134,7 @@ listEmbedPendingProjections
 listEmbedProjectionRepairPages
 listEmbeddingStores
 listExpiredArchivedSources
+listFactRowsByIds
 listFactsHomeCandidates
 listFactsOnValidDay
 listFactsToRetireFromPage
@@ -311,6 +314,7 @@ readMcpLifetimeUsage
 readMcpLogPruneCutoff
 readMcpRollupPrunedBefore
 readMemberPageWithdrawal
+readOpCheckpointDoc
 readOriginIndexState
 readPageIsSegmented
 readPageProvenanceComplete
@@ -339,6 +343,7 @@ readSecretEntry
 readSharedSkillCatalogIdentity
 readSharedSkillPackRow
 readSharedSkillPolicyRow
+readSharedSkillRevision
 readSoftDeletedAliasCounts
 readSourceCloneRow
 readSourceLocalPath
@@ -347,6 +352,7 @@ readSourceWriteRow
 readStaleFactEmbeddingCensus
 readSynopsisTierSources
 readTakeClaim
+readTakePreimages
 readTakeRowTier
 readTakeRowTierByClaim
 readTakeRowTrust

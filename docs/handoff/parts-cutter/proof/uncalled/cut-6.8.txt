@@ -118,6 +118,7 @@ findActiveSingleFact
 findSecretEntryByMac
 getFailedJobForRetry
 getJobAttachment
+gitDurabilityStore
 gitEffectStore
 groupPublishStore
 hasCoveringFactWithdrawal
@@ -169,6 +170,7 @@ listCheckoutRoots
 listChronicleEventVisibilityRows
 listChunkTextsForRedaction
 listClearDependents
+listClosedConsolidationTies
 listConceptIncomingLinks
 listConceptInputRows
 listConceptLineageRows
@@ -185,9 +187,11 @@ listEmbeddingStores
 listExtractionInputReceipts
 listFactIdsStillOnPage
 listFactQuotedPageMatches
+listFactRelinkOutcomes
 listFactsAboveWriter
 listFactsAbsorbJobsByKeyPrefix
 listFactsAbsorbJobsStillDead
+listFactsForPage
 listFactsForRelevance
 listFenceCensusPagesById
 listFenceCensusPagesUpdated
@@ -201,6 +205,7 @@ listGitEffectsCarryingReason
 listGitImageHoldCounts
 listGuardedTakeRows
 listGuestSourceRows
+listHeldGenerationRows
 listHeldGenerations
 listHeldRows
 listHostTopologyRows
@@ -396,6 +401,7 @@ readEffectBytes
 readEmbedBackfillBySource
 readEmbeddingIdentity
 readExtractRollup7d
+readFactActivity
 readFactEntitySlug
 readFactEntitySlugById
 readFactForOwnerAction
@@ -433,6 +439,7 @@ readMaxRequestSequence
 readMcpLifetimeUsage
 readMcpLogPruneCutoff
 readMcpRollupPrunedBefore
+readOpCheckpointDoc
 readOriginIndexState
 readPageCompiledTruths
 readPageInlineBody
@@ -466,12 +473,14 @@ readSecretEntry
 readSharedSkillCatalogIdentity
 readSharedSkillPackRow
 readSharedSkillPolicyRow
+readSharedSkillRevision
 readSoftDeletedAliasCounts
 readSourceJobCounts
 readSourceLocalPath
 readSourceRequestById
 readSourceWriteRow
 readSynopsisTierSources
+readTakePreimages
 readTakeRowTrust
 readTerminalFailureGroups
 readTierProjectionPage
