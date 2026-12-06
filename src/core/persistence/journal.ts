@@ -279,6 +279,13 @@ export function assertReplayIntent(row: WriteRequest, expectedDigest: string): W
       : { mcp: { tool: 'get_write_request', arguments: { request_id: row.client_request_id ?? row.request_id } } }) });
   return row;
 }
+const ADMITTED_REPLAY_ROW = Symbol('gbrain.admitted_replay_row');
+
+/** True when admitWrite returned an existing journal row inside the locked admission transaction. */
+export function isReplayedAdmissionRow(row: unknown): boolean {
+  return typeof row === 'object' && row !== null && (row as Record<symbol, unknown>)[ADMITTED_REPLAY_ROW] === true;
+}
+
 export async function admitWrite(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>,
   transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration })): Promise<WriteRequest> {
   const { requestId, apply } = await prepareAdmission(engine, input, overrides);
@@ -339,7 +346,10 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
           `Request ID ${requestId} was already accepted for a ${prior.target_kind ?? 'page'} write (protocol ${prior.protocol_version ?? 1}), so this ${input.targetKind ?? 'page'} write was not admitted. Read the original request${prior.principal_kind === 'local_cli' ? ' with the command in fix' : ' with get_write_request'} if you meant to replay it; otherwise submit this write with a new request_id.`,
           prior.principal_kind === 'local_cli' ? { fix: requestInspectFix(prior) } : {});
       }
-      return assertReplayIntent(prior, fingerprint);
+      const verified = assertReplayIntent(prior, fingerprint);
+      const copy = { ...verified };
+      Object.defineProperty(copy, ADMITTED_REPLAY_ROW, { value: true, enumerable: false, configurable: true });
+      return copy;
     }
     // #6904: only after a replay returned, so an accepted request id reconciles whatever the schema reads.
     const schemaRefusal = await schemaAdmissionRefusal(tx);

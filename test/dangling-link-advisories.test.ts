@@ -30,7 +30,7 @@ import {
   type DanglingLinksAdvisory,
 } from '../src/core/persistence/page-advisories.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
-import { admitWrite, claimNextWrite } from '../src/core/persistence/journal.ts';
+import { admitWrite, claimNextWrite, isReplayedAdmissionRow } from '../src/core/persistence/journal.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { readServesPolicy, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { heldRowsForCaller } from '../src/core/eligibility/fence-overlay.ts';
@@ -39,6 +39,7 @@ import { bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { CORE_OPS } from '../src/mcp/surface.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -1629,6 +1630,471 @@ for (const backend of testBackends()) {
       const throwingDedup = { filterWriteResponse: () => { throw new Error('dedup boom'); } } as any;
       const committed = { slug: 'notes/safe', revision: 'rev-1' };
       expect(applySessionAdvisoryDedup(throwingDedup, 'put_page', committed, { transport: 'http', sessionId: 's' }, {})).toBe(committed);
+    });
+
+    test('Pass 4 Astra regressions: visibility-before-limit suffix lookup, O(n) backtick scan, concurrency slot retention on error, cross_source 3rd source, concurrent replay, core-surface fix, and skipped-scan dedup preservation', async () => {
+      const { danglingLinksForCommittedWrite, MAX_INFLIGHT_ADVISORIES_PER_ENGINE } = await import('../src/core/persistence/page-advisories.ts');
+
+      // 1) Visibility applied BEFORE LIMIT on basename & dirPathSuffix for memory_confirm + excludePrivate callers
+      await harness.engine.setConfig('link_resolution.global_basename', 'true');
+      await harness.engine.putPage('a/hidden-one/shared-item', {
+        type: 'concept', title: 'Hidden 1', compiled_truth: 'Private 1.', frontmatter: { visibility: 'private' },
+      });
+      await harness.engine.putPage('b/hidden-two/shared-item', {
+        type: 'concept', title: 'Hidden 2', compiled_truth: 'Private 2.', frontmatter: { visibility: 'private' },
+      });
+      await harness.engine.putPage('z/public-three/shared-item', {
+        type: 'concept', title: 'Public 3', compiled_truth: 'Public.',
+      });
+      await harness.engine.putPage('a/hidden-one/sub/report', {
+        type: 'concept', title: 'Hidden Dir 1', compiled_truth: 'Private dir 1.', frontmatter: { visibility: 'private' },
+      });
+      await harness.engine.putPage('b/hidden-two/sub/report', {
+        type: 'concept', title: 'Hidden Dir 2', compiled_truth: 'Private dir 2.', frontmatter: { visibility: 'private' },
+      });
+      await harness.engine.putPage('z/public-three/sub/report', {
+        type: 'concept', title: 'Public Dir 3', compiled_truth: 'Public dir.',
+      });
+      await seedOAuthClient('confirm-client', 'read write memory_confirm');
+      const memConfirmCtx = makeCtx({
+        remote: true,
+        transport: 'http',
+        auth: {
+          token: 'test',
+          clientId: 'confirm-client',
+          scopes: ['read', 'write', 'memory_confirm'],
+          principal: { kind: 'oauth_client', id: 'confirm-client' },
+        },
+      });
+      const confirmRes = await put_page.handler(memConfirmCtx, {
+        slug: 'notes/confirm-suffix-check',
+        content: md('Valid [[shared-item]] and [[sub/report]].'),
+      }) as { dangling_links?: DanglingLinksAdvisory };
+      expect(confirmRes.dangling_links).toBeUndefined();
+
+      const validatorConfirmFindings = await linkValidator.validate({
+        slug: 'notes/confirm-suffix-check',
+        type: 'concept',
+        compiledTruth: 'Valid [[shared-item]] and [[sub/report]].',
+        timeline: '',
+        frontmatter: {},
+        engine: harness.engine,
+        sourceId: 'default',
+        excludePrivate: true,
+        canReadQuarantined: true,
+      });
+      expect(validatorConfirmFindings.filter(f => f.severity === 'error')).toEqual([]);
+
+      // Zero oracle: when ONLY hidden suffix matches exist, memory_confirm caller sees identical target_unavailable to missing
+      await harness.engine.putPage('a/hidden-only/secret-leaf', {
+        type: 'concept', title: 'Secret Leaf 1', compiled_truth: 'Private.', frontmatter: { visibility: 'private' },
+      });
+      await harness.engine.putPage('b/hidden-only/secret-leaf', {
+        type: 'concept', title: 'Secret Leaf 2', compiled_truth: 'Private.', frontmatter: { visibility: 'private' },
+      });
+      const hiddenOnly = await put_page.handler(memConfirmCtx, {
+        slug: 'notes/confirm-hidden-only',
+        content: md('Ref [[secret-leaf]].'),
+      }) as { dangling_links?: DanglingLinksAdvisory };
+      const missingLeaf = await put_page.handler(memConfirmCtx, {
+        slug: 'notes/confirm-missing-leaf',
+        content: md('Ref [[never-leaf]].'),
+      }) as { dangling_links?: DanglingLinksAdvisory };
+      expect(normalizeOracleShape(hiddenOnly.dangling_links, 'secret-leaf'))
+        .toEqual(normalizeOracleShape(missingLeaf.dangling_links, 'never-leaf'));
+      await harness.engine.setConfig('link_resolution.global_basename', 'false');
+
+      // 2) Strictly O(n) inline-code backtick-run scanner (no quadratic stall on distinct unmatched run lengths + long run)
+      const distinctRuns = Array.from({ length: 180 }, (_, k) => '`'.repeat(k + 3) + 'x').join('');
+      const adversarialTicks = 'prefix ' + distinctRuns + '`'.repeat(180_000) + ' ``[[masked-by-code]]`` [[broken-after-ticks]]';
+      const t0 = performance.now();
+      const extractedTicks = extractInternalLinkTargets('notes/ticks', adversarialTicks, { maxChars: Infinity });
+      const validatorTickFindings = await linkValidator.validate({
+        slug: 'notes/ticks',
+        type: 'concept',
+        compiledTruth: adversarialTicks,
+        timeline: '',
+        frontmatter: {},
+        engine: harness.engine,
+        sourceId: 'default',
+      });
+      const elapsedTicks = performance.now() - t0;
+      expect(elapsedTicks).toBeLessThan(500);
+      expect(extractedTicks.targets.map(t => t.target)).toEqual(['broken-after-ticks']);
+      expect(validatorTickFindings.filter(f => f.severity === 'error').map(f => f.message)).toEqual([
+        expect.stringContaining('broken-after-ticks'),
+      ]);
+
+      // 3) runWithConcurrency stops assigning work on worker error and retains concurrency slot until sibling settles
+      const slotTargets = Array.from({ length: 12 }, (_, i) => `[[people/slot-target-${i + 1}]]`).join(' ');
+      const slotPut = await put_page.handler(makeCtx({ remote: false }), {
+        slug: 'notes/slot-retention',
+        content: md(slotTargets),
+      }) as { revision: string };
+      let releaseSibling!: () => void;
+      const siblingGate = new Promise<void>(r => { releaseSibling = r; });
+      let siblingStarted!: () => void;
+      const siblingStartedReady = new Promise<void>(r => { siblingStarted = r; });
+      let readCalls = 0;
+      // Seed targets so exact batch returns 10 rows and runWithConcurrency runs readLivePageFrontmatter
+      for (let i = 1; i <= 10; i++) {
+        await harness.engine.putPage(`people/slot-target-${i}`, {
+          type: 'person', title: `Slot ${i}`, compiled_truth: 'Bio.',
+        });
+      }
+      const sqlErrorProxy = new Proxy(harness.engine, {
+        get(target, prop, receiver) {
+          if (prop === 'readLivePageFrontmatter') {
+            return async (sourceId: string, slug: string, opts?: unknown) => {
+              readCalls++;
+              if (readCalls === 1) throw new Error('simulated frontmatter worker error');
+              if (readCalls === 2) {
+                siblingStarted();
+                await siblingGate;
+              }
+              return target.readLivePageFrontmatter(sourceId, slug, opts as any);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      // Force lineage=false/excludePrivate=true path with frontmatter reads via executeRaw returning exact rows
+      readCalls = 0;
+      let callsWhileHeld = 0;
+      const slotRow = {
+        state: 'committed' as const,
+        operation: 'put_page',
+        source_id: 'default',
+        slug: 'notes/slot-retention',
+        outcome: { revision: slotPut.revision },
+        intent: {},
+      };
+      // Hold 3 other slots on the same proxy so MAX_INFLIGHT (4) saturates if the failing scan still holds its 4th slot
+      const holdGates: Array<() => void> = [];
+      let heldGetCalls = 0;
+      const cappedSqlErrorProxy = new Proxy(sqlErrorProxy, {
+        get(target, prop, receiver) {
+          if (prop === 'getPage') {
+            return async (slug: string, opts?: unknown) => {
+              if (slug === 'notes/slot-hold') {
+                heldGetCalls++;
+                await new Promise<void>(r => { holdGates.push(r); });
+                return null;
+              }
+              return target.getPage(slug, opts as any);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      // Run failing scan with excludePrivate=true so readPageFrontmatter workers run via runWithConcurrency
+      const failingScan = danglingLinksForCommittedWrite(
+        { ...makeCtx({ remote: true }), engine: cappedSqlErrorProxy },
+        slotRow,
+      );
+      await siblingStartedReady;
+      // Wait one macrotask so Promise.all would have rejected early if buggy
+      await new Promise(r => setTimeout(r, 15));
+      callsWhileHeld = readCalls;
+      // Fill the remaining 3 slots and prove the 5th scan is skipped because the failing scan STILL holds its slot
+      const holdScans = Array.from({ length: MAX_INFLIGHT_ADVISORIES_PER_ENGINE - 1 }, () =>
+        danglingLinksForCommittedWrite(
+          { ...makeCtx({ remote: false }), engine: cappedSqlErrorProxy },
+          { ...slotRow, slug: 'notes/slot-hold' },
+        ),
+      );
+      await new Promise(r => setTimeout(r, 10));
+      let probeGetCalled = false;
+      const probeProxy = new Proxy(cappedSqlErrorProxy, {
+        get(target, prop, receiver) {
+          if (prop === 'getPage') {
+            return async (slug: string, opts?: unknown) => {
+              if (slug === 'notes/slot-probe') probeGetCalled = true;
+              return target.getPage(slug, opts as any);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      const saturatedProbe = await danglingLinksForCommittedWrite(
+        { ...makeCtx({ remote: false }), engine: probeProxy },
+        { ...slotRow, slug: 'notes/slot-probe' },
+      );
+      expect(saturatedProbe).toBeUndefined();
+      expect(probeGetCalled).toBe(false);
+      // Release the blocked sibling and held slots; verify failing scan settles cleanly and no extra items were pulled after error
+      releaseSibling();
+      expect(await failingScan).toBeUndefined();
+      expect(readCalls).toBe(callsWhileHeld);
+      for (const release of holdGates) release();
+      await Promise.all(holdScans);
+
+      void heldGetCalls;
+
+      // 4) link_resolution.cross_source resolves third-source targets without false warnings AND preserves zero oracle
+      await harness.engine.executeRaw(
+        `INSERT INTO sources (id, name, config) VALUES ('origin-s', 'Origin S', '{}'::jsonb), ('third-s', 'Third S', '{}'::jsonb), ('a-hidden-s', 'Hidden S', '{}'::jsonb) ON CONFLICT (id) DO NOTHING`,
+      );
+      await harness.engine.setConfig('link_resolution.cross_source', 'true');
+      await harness.engine.putPage('shared-third', {
+        type: 'concept', title: 'Shared Third', compiled_truth: 'Lives in third-s.',
+      }, { sourceId: 'third-s' });
+      await harness.engine.putPage('shared-third', {
+        type: 'concept', title: 'Hidden Shadow', compiled_truth: 'Private in a-hidden-s.',
+        frontmatter: { visibility: 'private' },
+      }, { sourceId: 'a-hidden-s' });
+      await harness.engine.putPage('only-in-hidden', {
+        type: 'concept', title: 'Only Hidden', compiled_truth: 'Private only.',
+        frontmatter: { visibility: 'private' },
+      }, { sourceId: 'a-hidden-s' });
+
+      const allThreeReadableCtx = makeCtx({
+        remote: true,
+        sourceId: 'origin-s',
+        localFederatedSourceIds: ['origin-s', 'default', 'third-s'],
+      });
+      const thirdOk = await put_page.handler(allThreeReadableCtx, {
+        slug: 'notes/cross-third-ok',
+        source_id: 'origin-s',
+        content: md('Links to [[shared-third]].'),
+      }) as { dangling_links?: DanglingLinksAdvisory };
+      expect(thirdOk.dangling_links).toBeUndefined();
+
+      const validatorThirdFindings = await linkValidator.validate({
+        slug: 'notes/cross-third-ok',
+        type: 'concept',
+        compiledTruth: 'Links to [[shared-third]].',
+        timeline: '',
+        frontmatter: {},
+        engine: harness.engine,
+        sourceId: 'origin-s',
+        sourceIds: ['origin-s', 'default', 'third-s'],
+        excludePrivate: true,
+      });
+      expect(validatorThirdFindings.filter(f => f.severity === 'error')).toEqual([]);
+      const validatorUnscopedThird = await linkValidator.validate({
+        slug: 'notes/cross-third-ok',
+        type: 'concept',
+        compiledTruth: 'Links to [[shared-third]].',
+        timeline: '',
+        frontmatter: {},
+        engine: harness.engine,
+        sourceId: 'origin-s',
+        excludePrivate: true,
+      });
+      expect(validatorUnscopedThird.filter(f => f.severity === 'error')).toEqual([]);
+
+      const hiddenThirdWarn = await put_page.handler(allThreeReadableCtx, {
+        slug: 'notes/cross-hidden-only',
+        source_id: 'origin-s',
+        content: md('Links to [[only-in-hidden]].'),
+      }) as { dangling_links?: DanglingLinksAdvisory };
+      expect(hiddenThirdWarn.dangling_links?.findings.map(f => f.target)).toEqual(['only-in-hidden']);
+      await harness.engine.setConfig('link_resolution.cross_source', 'false');
+
+      // 5) Concurrent same-request_id admission propagates replay bit from locked admitWrite
+      const dedupConcurrent = createSessionAdvisoryDedup();
+      const raceReqId = randomUUID();
+      const firstRace = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/concurrent-replay',
+        content: md('See [[people/race-missing]].'),
+        request_id: raceReqId,
+      }, { remote: true, transport: 'http', sessionId: 'sess-race', sourceId: 'default', advisoryDedup: dedupConcurrent });
+      const firstRaceJson = JSON.parse(firstRace.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(firstRaceJson.dangling_links?.findings.map(f => f.target)).toEqual(['people/race-missing']);
+
+      // Simulate concurrent delivery missing the preliminary pre-admit lookup by hitting locked admitWrite directly
+      const origExec = harness.engine.executeRaw.bind(harness.engine);
+      let skippedFirstLookup = false;
+      const raceProxy = new Proxy(harness.engine, {
+        get(target, prop, receiver) {
+          if (prop === 'executeRaw') {
+            return async (sql: string, params?: unknown[]) => {
+              if (!skippedFirstLookup && sql.includes('FROM persistence_requests') && !sql.includes('FOR UPDATE') && Array.isArray(params) && params.includes(raceReqId)) {
+                skippedFirstLookup = true;
+                return [];
+              }
+              return origExec(sql, params);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      const secondRace = await dispatchToolCall(raceProxy, 'put_page', {
+        slug: 'notes/concurrent-replay',
+        content: md('See [[people/race-missing]].'),
+        request_id: raceReqId,
+      }, { remote: true, transport: 'http', sessionId: 'sess-race', sourceId: 'default', advisoryDedup: dedupConcurrent });
+      const secondRaceJson = JSON.parse(secondRace.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(skippedFirstLookup).toBe(true);
+      expect(secondRaceJson.dangling_links?.findings.map(f => f.target)).toEqual(['people/race-missing']);
+      // Direct check on isReplayedAdmissionRow
+      await seedOAuthClient('admit-replay-client', 'read write');
+      const admitInc = (await harness.engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', ['default']))[0]!.incarnation;
+      const admitAuth = {
+        version: 1 as const,
+        principal: { kind: 'oauth_client' as const, id: 'admit-replay-client' },
+        remote: true,
+        excludePrivate: true,
+        sourceId: 'default',
+        sourceIncarnation: String(admitInc),
+        scopes: ['read', 'write'],
+        operations: null,
+        slugPrefixes: null,
+      };
+      const directReplayed = await admitWrite(harness.engine, {
+        principal: admitAuth.principal,
+        requestId: randomUUID(),
+        operation: 'put_page',
+        sourceId: 'default',
+        sourceIncarnation: admitInc,
+        pageId: null,
+        slug: 'notes/admit-flag-test',
+        worktreeId: null,
+        topologyGeneration: null,
+        intent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
+        callerIntent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
+        authority: admitAuth,
+      });
+      expect(isReplayedAdmissionRow(directReplayed)).toBe(false);
+      const directReplaySecond = await admitWrite(harness.engine, {
+        principal: admitAuth.principal,
+        requestId: directReplayed.request_id,
+        operation: 'put_page',
+        sourceId: 'default',
+        sourceIncarnation: admitInc,
+        pageId: null,
+        slug: 'notes/admit-flag-test',
+        worktreeId: null,
+        topologyGeneration: null,
+        intent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
+        callerIntent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
+        authority: admitAuth,
+      });
+      expect(isReplayedAdmissionRow(directReplaySecond)).toBe(true);
+
+      // 6) Surface-callable fix on core MCP surface (put_page, edit_page, get_write_request) + full + uncallable fallback
+      await seedOAuthClient('core-surface-client', 'read write');
+      const coreAuth = {
+        token: 'test',
+        clientId: 'core-surface-client',
+        scopes: ['read', 'write'],
+        principal: { kind: 'oauth_client' as const, id: 'core-surface-client' },
+      };
+      const coreReqId = randomUUID();
+      const corePut = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/core-surface-fix',
+        content: md('Broken [[people/core-miss]].'),
+        request_id: coreReqId,
+      }, { remote: true, transport: 'http', sessionId: 'sess-core', sourceId: 'default', surface: 'core', allowedOps: CORE_OPS, auth: coreAuth });
+      const corePutJson = JSON.parse(corePut.content.map(c => c.text).join('\n')) as { revision: string; dangling_links?: DanglingLinksAdvisory };
+      expect(corePutJson.dangling_links?.fix.mcp?.tool).toBe('search');
+      expect((corePutJson.dangling_links?.fix as { next?: string }).next).toBe('run');
+      // Prove the suggested MCP call actually succeeds on CORE_OPS!
+      const coreFixExec = await dispatchToolCall(
+        harness.engine,
+        corePutJson.dangling_links!.fix.mcp!.tool,
+        corePutJson.dangling_links!.fix.mcp!.arguments as Record<string, unknown>,
+        { remote: true, transport: 'http', sessionId: 'sess-core', sourceId: 'default', surface: 'core', allowedOps: CORE_OPS, auth: coreAuth },
+      );
+      expect(coreFixExec.isError).not.toBe(true);
+
+      // get_write_request on CORE_OPS also emits callable search fix (not uncallable find_pages)
+      const corePoll = await dispatchToolCall(harness.engine, 'get_write_request', {
+        request_id: coreReqId,
+      }, { remote: true, transport: 'http', sessionId: 'sess-core', sourceId: 'default', surface: 'core', allowedOps: CORE_OPS, auth: coreAuth });
+      const corePollJson = JSON.parse(corePoll.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(corePollJson.dangling_links?.fix.mcp?.tool).toBe('search');
+
+      // Full surface keeps find_pages when callable
+      const fullPut = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/full-surface-fix',
+        content: md('Broken [[people/full-miss]].'),
+      }, { remote: true, transport: 'http', sessionId: 'sess-full', sourceId: 'default', surface: 'full', auth: coreAuth });
+      const fullPutJson = JSON.parse(fullPut.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(fullPutJson.dangling_links?.fix.mcp?.tool).toBe('find_pages');
+
+      // Connection with neither find_pages nor search callable omits fix.mcp and degrades to tell_user_to_run
+      const lockedSurface = new Set(['put_page', 'edit_page', 'get_write_request']);
+      const lockedPut = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/locked-surface-fix',
+        content: md('Broken [[people/locked-miss]].'),
+      }, { remote: true, transport: 'http', sessionId: 'sess-locked', sourceId: 'default', allowedOps: lockedSurface, auth: coreAuth });
+      const lockedPutJson = JSON.parse(lockedPut.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(lockedPutJson.dangling_links?.fix.mcp).toBeUndefined();
+      expect((lockedPutJson.dangling_links?.fix as { next?: string }).next).toBe('tell_user_to_run');
+
+      // 7) Skipped scan (concurrency saturation) preserves standing session dedup instead of erasing it
+      const dedupSkip = createSessionAdvisoryDedup();
+      const sk1 = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/skip-preserve',
+        content: md('Keep [[people/standing-miss]].'),
+      }, { remote: true, transport: 'http', sessionId: 'sess-skip', sourceId: 'default', advisoryDedup: dedupSkip });
+      const sk1Json = JSON.parse(sk1.content.map(c => c.text).join('\n')) as { revision: string; dangling_links?: DanglingLinksAdvisory };
+      expect(sk1Json.dangling_links?.findings.map(f => f.target)).toEqual(['people/standing-miss']);
+
+      // Saturate MAX_INFLIGHT on harness.engine during edit #2 so advisory scan is skipped
+      const skipGates: Array<() => void> = [];
+      const busyProxy = new Proxy(harness.engine, {
+        get(target, prop, receiver) {
+          if (prop === 'getPage') {
+            return async (slug: string, opts?: unknown) => {
+              if (slug === 'notes/skip-hold') {
+                await new Promise<void>(r => { skipGates.push(r); });
+                return null;
+              }
+              return target.getPage(slug, opts as any);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      const busyScans = Array.from({ length: MAX_INFLIGHT_ADVISORIES_PER_ENGINE }, () =>
+        danglingLinksForCommittedWrite(
+          { ...makeCtx({ remote: false }), engine: busyProxy },
+          { ...slotRow, slug: 'notes/skip-hold' },
+        ),
+      );
+      await new Promise(r => setTimeout(r, 15));
+      const sk2 = await dispatchToolCall(busyProxy, 'put_page', {
+        slug: 'notes/skip-preserve',
+        content: md('Keep [[people/standing-miss]] edited during saturation.'),
+        expected_revision: sk1Json.revision,
+      }, { remote: true, transport: 'http', sessionId: 'sess-skip', sourceId: 'default', advisoryDedup: dedupSkip });
+      const sk2Json = JSON.parse(sk2.content.map(c => c.text).join('\n')) as { revision: string; dangling_links?: DanglingLinksAdvisory };
+      expect(sk2Json.dangling_links).toBeUndefined();
+      for (const release of skipGates) release();
+      await Promise.all(busyScans);
+
+      // Edit #3 succeeds normally with the SAME unchanged broken link: standing warning MUST still be suppressed!
+      const sk3 = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/skip-preserve',
+        content: md('Keep [[people/standing-miss]] edited after saturation.'),
+        expected_revision: sk2Json.revision,
+      }, { remote: true, transport: 'http', sessionId: 'sess-skip', sourceId: 'default', advisoryDedup: dedupSkip });
+      const sk3Json = JSON.parse(sk3.content.map(c => c.text).join('\n')) as { revision: string; dangling_links?: DanglingLinksAdvisory };
+      expect(sk3Json.dangling_links).toBeUndefined();
+
+      // Edit #4 removes the broken link (genuinely clean scan) -> clears standing set -> Edit #5 re-introduces it and warns again!
+      const sk4 = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/skip-preserve',
+        content: md('Clean page now.'),
+        expected_revision: sk3Json.revision,
+      }, { remote: true, transport: 'http', sessionId: 'sess-skip', sourceId: 'default', advisoryDedup: dedupSkip });
+      const sk4Json = JSON.parse(sk4.content.map(c => c.text).join('\n')) as { revision: string; dangling_links?: DanglingLinksAdvisory };
+      expect(sk4Json.dangling_links).toBeUndefined();
+      const sk5 = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/skip-preserve',
+        content: md('Reintroduced [[people/standing-miss]].'),
+        expected_revision: sk4Json.revision,
+      }, { remote: true, transport: 'http', sessionId: 'sess-skip', sourceId: 'default', advisoryDedup: dedupSkip });
+      const sk5Json = JSON.parse(sk5.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(sk5Json.dangling_links?.findings.map(f => f.target)).toEqual(['people/standing-miss']);
     });
   });
 }

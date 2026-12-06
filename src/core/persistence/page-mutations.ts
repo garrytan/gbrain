@@ -31,7 +31,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentSizeHold, frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
-import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, type WriteAdmission } from './journal.ts';
+import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, isReplayedAdmissionRow, type WriteAdmission } from './journal.ts';
 import { submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
 import { currentVerifiedLocalWriter, hostIdFor, readLocalWriter, registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -48,7 +48,7 @@ import { colonSlugWindowsRefusal, isWindowsColonTarget } from './native-file-tar
 import { CALLER_CONTENT_OPERATIONS, publishesDatabaseOnly } from './page-prepare.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { liveSearchable } from './searchable.ts';
-import { markReplayedWriteResponse, withLiveDanglingLinks } from './page-advisories.ts';
+import { copyWriteAdvisoryMarkers, markReplayedWriteResponse, withLiveDanglingLinks } from './page-advisories.ts';
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
@@ -294,8 +294,9 @@ export async function submitPageMutation(ctx: OperationContext,
     if (prepared.prior) return finishSettled(await waitForWrite(ctx.engine, prepared.prior, ctx.config, waitMs()), true);
     row = await admit(prepared.admission);
   }
+  const replayedAtAdmit = isReplayedAdmissionRow(row);
   const settled = await waitForWrite(ctx.engine, row, ctx.config, waitMs());
-  const response = await finishSettled(settled);
+  const response = await finishSettled(settled, replayedAtAdmit);
   emitFenceNotice(ctx, response, row.slug);
   if (!isInternalPut) {
     await extractIncrementalF6ForMutation(ctx, settled, {
@@ -303,8 +304,8 @@ export async function submitPageMutation(ctx: OperationContext,
       deadlineAtMs: wireWaitMs !== undefined ? arrivedEpochMs + wireWaitMs : undefined,
     });
   }
-  return { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
-    ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) };
+  return copyWriteAdvisoryMarkers(response, { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
+    ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) });
 }
 
 /**

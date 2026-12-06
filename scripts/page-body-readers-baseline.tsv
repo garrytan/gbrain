@@ -499,7 +499,7 @@ src/core/persistence/origin-twins.ts	readOriginClaimants	sql	STREAM	#6948 twin v
 src/core/persistence/overwritten-edits.ts	CONTENT_COLUMNS	sql	STREAM	selects body_storage beside the inline body columns; a segmented version or page has NULL bodies and its overwrite is reported unknown (reason segmented), never compared or restored
 src/core/persistence/overwritten-edits.ts	overwriteContent	field	STREAM	returns null for a segmented row (body_storage segmented or NULL compiled_truth); the scan reports that overwrite unknown (reason segmented)
 src/core/persistence/overwritten-edits.ts	overwriteDigest	field	STREAM	inline content only: called on overwriteContent results, which are null for a segmented row
-src/core/persistence/page-advisories.ts	danglingLinksForCommittedWrite	field	INLINE	segmented pages are skipped via isSegmentedPage before reading inline body fields
+src/core/persistence/page-advisories.ts	scanDanglingLinksForCommittedWrite	field	INLINE	segmented pages are skipped via isSegmentedPage before reading inline body fields
 src/core/persistence/page-advisories.ts	lineGrammarAdvisory	field	STREAM	
 src/core/persistence/page-advisories.ts	preparePageAdvisories	field	STREAM	
 src/core/persistence/page-append.ts	prepareAppendMutation	call:serializePageToMarkdown	SEGW	inline append, or a segmented page the splice declined within PAGE_MAX_BYTES (materializedSnapshot); over it the append refuses page_body_segmented

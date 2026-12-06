@@ -11,15 +11,18 @@
  * cannot read produce the exact same unavailable finding as a nonexistent slug.
  */
 
+import { lacksRawSql } from '../../engine-capabilities.ts';
 import {
   isGlobalBasenameEnabled,
   normalizeBasename,
   pageRelativeMarkdownSlugs,
   resolveMarkdownLinkSlug,
 } from '../../link-extraction.ts';
+import { loadLinkSourcePolicy } from '../../link-reconciliation.ts';
 import { maskRanges } from '../../mask-ranges.ts';
 import { isQuarantined } from '../../quarantine.ts';
 import { isPrivatePageForCaller } from '../../search/private-visibility.ts';
+import { escapeLikePattern } from '../../search/sql-ranking.ts';
 import { slugifyPath } from '../../sync.ts';
 import { normalizeSlug } from '../../utils.ts';
 import type { PageValidator, PageValidationContext, ValidationFinding } from '../writer.ts';
@@ -75,32 +78,42 @@ function targetDedupKey(candidates: readonly string[], explicitSourceId?: string
   return `${explicitSourceId ?? ''}\0${needsResolution ? 'b' : 'e'}\0${candidates.join('\x1f')}`;
 }
 
-/** Strictly O(n) single-pass inline-code span finder (UTF-16 offsets). */
+/** Strictly O(n) single-pass CommonMark inline-code span finder (UTF-16 offsets). */
 function findInlineCodeRanges(line: string): Array<[number, number]> {
-  const ranges: Array<[number, number]> = [];
   const len = line.length;
-  const unclosedTickLens = new Set<number>();
+  const runs: Array<{ start: number; len: number }> = [];
+  const byLen = new Map<number, number[]>();
   let i = 0;
   while (i < len) {
     if (line.charCodeAt(i) !== 96 /* ` */) { i++; continue; }
-    let tickEnd = i + 1;
-    while (tickEnd < len && line.charCodeAt(tickEnd) === 96) tickEnd++;
-    const ticks = tickEnd - i;
-    if (unclosedTickLens.has(ticks)) { i = tickEnd; continue; }
-    const fence = line.slice(i, tickEnd);
-    let close = line.indexOf(fence, tickEnd);
-    while (close !== -1) {
-      const beforeOk = close === 0 || line.charCodeAt(close - 1) !== 96;
-      const afterOk = close + ticks >= len || line.charCodeAt(close + ticks) !== 96;
-      if (beforeOk && afterOk) break;
-      close = line.indexOf(fence, close + 1);
-    }
-    if (close !== -1) {
-      ranges.push([i, close + ticks]);
-      i = close + ticks;
+    const start = i;
+    while (i < len && line.charCodeAt(i) === 96) i++;
+    const runLen = i - start;
+    const runIdx = runs.length;
+    runs.push({ start, len: runLen });
+    let list = byLen.get(runLen);
+    if (!list) { list = []; byLen.set(runLen, list); }
+    list.push(runIdx);
+  }
+  if (runs.length < 2) return [];
+
+  const ranges: Array<[number, number]> = [];
+  const cursor = new Map<number, number>();
+  let r = 0;
+  while (r < runs.length) {
+    const opener = runs[r]!;
+    const list = byLen.get(opener.len)!;
+    let pos = cursor.get(opener.len) ?? 0;
+    while (pos < list.length && list[pos]! <= r) pos++;
+    cursor.set(opener.len, pos);
+    if (pos < list.length) {
+      const closeIdx = list[pos]!;
+      const closer = runs[closeIdx]!;
+      ranges.push([opener.start, closer.start + closer.len]);
+      cursor.set(opener.len, pos + 1);
+      r = closeIdx + 1;
     } else {
-      unclosedTickLens.add(ticks);
-      i = tickEnd;
+      r++;
     }
   }
   return ranges;
@@ -484,9 +497,12 @@ export const linkValidator: PageValidator = {
     const globalBasename = hasBare
       ? await isGlobalBasenameEnabled(context.engine).catch(() => false) // silent-read-ok: default global_basename off when config is unreadable
       : false;
+    const originSourceId = context.sourceId ?? context.sourceIds?.[0] ?? 'default';
     const defaultSources = context.sourceIds?.length
       ? context.sourceIds
-      : [context.sourceId ?? 'default'];
+      : [originSourceId];
+    const crossSources = await resolveValidatorCrossSources(context, originSourceId, defaultSources);
+    const isSqlEngine = !lacksRawSql(context.engine) && typeof context.engine.findPages === 'function';
 
     for (const item of extracted.targets) {
       const isSelf = !item.explicitSourceId && item.candidates.includes(selfSlug);
@@ -499,8 +515,20 @@ export const linkValidator: PageValidator = {
           }
         }
       }
+      if (!found && !item.explicitSourceId && crossSources.length > 0) {
+        outerCross: for (const src of crossSources) {
+          for (const candidate of item.candidates) {
+            if (await checkCached(candidate, src)) {
+              found = true;
+              break outerCross;
+            }
+          }
+        }
+      }
       if (!found && typeof context.engine.resolveSlugWithAliasDetailed === 'function') {
-        const aliasSources = item.explicitSourceId ? [item.explicitSourceId] : defaultSources;
+        const aliasSources = item.explicitSourceId
+          ? [item.explicitSourceId]
+          : [...defaultSources, ...crossSources];
         for (const candidate of item.candidates) {
           const alias = await context.engine.resolveSlugWithAliasDetailed(candidate, aliasSources, { excludePrivate }).catch(() => null); // silent-read-ok: pre-migration engines without slug_aliases fall through cleanly
           if (alias && await checkCached(alias.canonical_slug, alias.source_id)) {
@@ -509,29 +537,17 @@ export const linkValidator: PageValidator = {
           }
         }
       }
-      if (!found && item.dirPathSuffix && typeof context.engine.slugsEndingIn === 'function') {
+      if (!found && item.dirPathSuffix) {
         const suffixSources = item.explicitSourceId ? [item.explicitSourceId] : defaultSources;
-        outerSuffix: for (const src of suffixSources) {
-          const slugs = await context.engine.slugsEndingIn(src, item.dirPathSuffix);
-          for (const s of slugs) {
-            if (s.toLowerCase().endsWith(`/${item.dirPathSuffix}`) && await checkCached(s, src)) {
-              found = true;
-              break outerSuffix;
-            }
-          }
-        }
+        found = await hasValidatorSuffixMatch(context.engine, suffixSources, item.dirPathSuffix, 'dirPathSuffix', {
+          isSqlEngine, excludePrivate, canReadQuarantined, checkCached,
+        });
       }
-      if (!found && globalBasename && item.needsResolution && item.basename && typeof context.engine.slugsEndingIn === 'function') {
+      if (!found && globalBasename && item.needsResolution && item.basename) {
         const baseSources = item.explicitSourceId ? [item.explicitSourceId] : defaultSources;
-        outerBase: for (const src of baseSources) {
-          const slugs = await context.engine.slugsEndingIn(src, item.basename);
-          for (const s of slugs) {
-            if (normalizeBasename(s.split('/').pop() ?? s) === item.basename && await checkCached(s, src)) {
-              found = true;
-              break outerBase;
-            }
-          }
-        }
+        found = await hasValidatorSuffixMatch(context.engine, baseSources, item.basename, 'basename', {
+          isSqlEngine, excludePrivate, canReadQuarantined, checkCached,
+        });
       }
       if (!found) {
         for (const occ of item.occurrences) {
@@ -551,6 +567,75 @@ export const linkValidator: PageValidator = {
     return findings;
   },
 };
+
+async function resolveValidatorCrossSources(
+  context: PageValidationContext,
+  originSourceId: string,
+  defaultSources: readonly string[],
+): Promise<string[]> {
+  if (typeof context.engine.getConfig !== 'function') return [];
+  const policy = await loadLinkSourcePolicy(context.engine, originSourceId).catch(() => null); // silent-read-ok: cross-source fallback defaults off when policy is unreadable
+  if (!policy || (!policy.allowCrossSource && !policy.crossSource)) return [];
+  const allowedSet = context.sourceIds?.length ? new Set(context.sourceIds) : null;
+  const seen = new Set(defaultSources);
+  const out: string[] = [];
+  if (policy.defaultSourceId && !seen.has(policy.defaultSourceId) && (!allowedSet || allowedSet.has(policy.defaultSourceId))) {
+    seen.add(policy.defaultSourceId);
+    out.push(policy.defaultSourceId);
+  }
+  if (policy.crossSource && typeof context.engine.listAllSources === 'function') {
+    const sources = await context.engine.listAllSources().catch(() => []); // silent-read-ok: degrade to default-source fallback if sources cannot be listed
+    const others = sources
+      .filter(s => !seen.has(s.id) && (!allowedSet || allowedSet.has(s.id)))
+      .map(s => s.id)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const id of others) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+async function hasValidatorSuffixMatch(
+  engine: PageValidationContext['engine'],
+  sources: readonly string[],
+  suffix: string,
+  mode: 'basename' | 'dirPathSuffix',
+  opts: {
+    isSqlEngine: boolean;
+    excludePrivate: boolean;
+    canReadQuarantined: boolean;
+    checkCached: (slug: string, explicitSourceId?: string) => Promise<boolean>;
+  },
+): Promise<boolean> {
+  const matches = (slug: string): boolean => mode === 'basename'
+    ? normalizeBasename(slug.split('/').pop() ?? slug) === suffix
+    : slug.toLowerCase().endsWith(`/${suffix}`);
+  const findUntrusted = opts.excludePrivate || !opts.canReadQuarantined
+    ? { excludePrivate: opts.excludePrivate, ...(opts.canReadQuarantined ? { includeQuarantined: true } : {}) }
+    : undefined;
+  for (const src of sources) {
+    if (opts.isSqlEngine && typeof engine.findPages === 'function') {
+      const found = await engine.findPages({
+        pattern: { kind: 'glob', like: `%/${escapeLikePattern(suffix)}`, lead: '' },
+        sourceId: src,
+        limit: 25,
+        untrusted: findUntrusted,
+        excludeSlugPrefixes: [],
+      });
+      for (const r of found.rows) {
+        if (matches(r.slug) && await opts.checkCached(r.slug, src)) return true;
+      }
+    } else if (typeof engine.slugsEndingIn === 'function') {
+      const slugs = await engine.slugsEndingIn(src, suffix);
+      for (const s of slugs) {
+        if (matches(s) && await opts.checkCached(s, src)) return true;
+      }
+    }
+  }
+  return false;
+}
 
 function* iterateNonCodeLines(content: string): Generator<{ cleanedLine: string; line: number }> {
   const lines = content.split('\n');

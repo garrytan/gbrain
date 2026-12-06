@@ -2,7 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { Page } from '../types.ts';
-import type { Action } from '../agent-output.ts';
+import { renderAction, type Action, type RenderContext, type RenderedAction } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { federatedSearchScope, readHolders } from '../ops/context.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
@@ -46,7 +46,6 @@ import { boundIdentity } from '../access/caller.ts';
 import { audienceMemberIds } from '../access/members.ts';
 import { boundMemberId, memberFloorScope } from '../access/member-sources.ts';
 import { credentialScopeFor, requesterScopeRefuses, withServesReread } from '../access/requester-scope.ts';
-import type { FindPattern } from '../page-find.ts';
 import type { WriterReadPolicy } from '../engine-sql/remote-links.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
 import { MEMORY_CONFIRM_SCOPE } from '../trust/confirm.ts';
@@ -98,17 +97,17 @@ export interface DanglingLinksAdvisory {
   targets_capped?: true;
   suppressed_count?: number;
   message: string;
-  fix: Action;
+  fix: Action | RenderedAction;
 }
 
 /**
- * Non-enumerable symbol attaching full (pre-cap) unavailable findings onto each
- * built advisory so MCP per-session dedup remembers standing targets beyond the
- * 5-finding display cap without module-level mutable state or wire-shape changes.
+ * Non-enumerable symbols carrying internal advisory metadata without mutating wire
+ * JSON or using module-level state.
  */
 const FULL_FINDINGS = Symbol('dangling_links_full_findings');
 const CAN_READ_SOURCE = Symbol('dangling_links_can_read_source');
 const REPLAYED_WRITE_SYMBOL = Symbol('gbrain.write_replayed');
+const SKIPPED_SCAN_SYMBOL = Symbol('gbrain.dangling_links_scan_skipped');
 const ADVISORY_INFLIGHT_SYMBOL = Symbol('gbrain.advisory_inflight_count');
 export const MAX_INFLIGHT_ADVISORIES_PER_ENGINE = 4;
 type AdvisoryWithMeta = DanglingLinksAdvisory & {
@@ -124,6 +123,31 @@ export function markReplayedWriteResponse<T extends Record<string, unknown>>(res
     Object.defineProperty(response.dangling_links, REPLAYED_WRITE_SYMBOL, { value: true, enumerable: false, configurable: true });
   }
   return response;
+}
+
+function markSkippedAdvisoryScan<T extends Record<string, unknown>>(response: T): T {
+  Object.defineProperty(response, SKIPPED_SCAN_SYMBOL, { value: true, enumerable: false, configurable: true });
+  return response;
+}
+
+function hasSkippedScanSymbol(value: unknown): boolean {
+  return isPlainObject(value) && (value as Record<symbol, unknown>)[SKIPPED_SCAN_SYMBOL] === true;
+}
+
+function isSkippedAdvisoryScanResponse(response: Record<string, unknown>): boolean {
+  if (hasSkippedScanSymbol(response)) return true;
+  if (isPlainObject(response.receipt) && hasSkippedScanSymbol(response.receipt)) return true;
+  return false;
+}
+
+/** Preserve non-enumerable write advisory markers (replay + skipped-scan) across response wrappers. */
+export function copyWriteAdvisoryMarkers<T extends Record<string, unknown>>(from: unknown, to: T): T {
+  if (!isPlainObject(from) || from === to) return to;
+  if (hasReplaySymbol(from) || (isPlainObject(from.dangling_links) && hasReplaySymbol(from.dangling_links))) {
+    markReplayedWriteResponse(to);
+  }
+  if (hasSkippedScanSymbol(from)) markSkippedAdvisoryScan(to);
+  return to;
 }
 
 /**
@@ -179,10 +203,6 @@ function withAdvisoryDeadline<T>(
     if (timer !== undefined) clearTimeout(timer);
     void work.catch(() => undefined); // silent-read-ok: discard late rejection after advisory deadline timeout
   });
-}
-
-function suffixGlobPattern(suffix: string): FindPattern {
-  return { kind: 'glob', like: `%/${escapeLikePattern(suffix)}`, lead: '' };
 }
 
 function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): boolean {
@@ -254,6 +274,37 @@ async function resolveAdvisoryReadContext(
   return { readCtx: ctx, readAccess };
 }
 
+function buildDanglingFix(
+  target: string,
+  fixSource: string,
+  render?: RenderContext,
+): Action | RenderedAction {
+  const findFix = readFix(
+    `Searches readable pages matching "${target}" in source "${fixSource}", read-only.`,
+    {
+      argv: ['gbrain', 'find', '--source', fixSource, '--', target],
+      mcp: {
+        tool: 'find_pages',
+        arguments: { pattern: target, source_id: fixSource },
+      },
+    },
+  );
+  if (!render) return findFix;
+  if (render.isCallable('find_pages', findFix.mcp!.arguments)) return renderAction(findFix, render);
+  const searchArgs = { query: target, match: 'keyword', source_id: fixSource };
+  if (render.isCallable('search', searchArgs)) {
+    const searchFix = readFix(
+      `Searches readable pages matching "${target}" in source "${fixSource}", read-only.`,
+      {
+        argv: ['gbrain', 'search', '--match', 'keyword', '--source', fixSource, '--', target],
+        mcp: { tool: 'search', arguments: searchArgs },
+      },
+    );
+    return renderAction(searchFix, render);
+  }
+  return renderAction(findFix, render);
+}
+
 function buildDanglingLinksAdvisory(
   pageSourceId: string,
   allFindings: readonly DanglingLinkFinding[],
@@ -262,6 +313,7 @@ function buildDanglingLinksAdvisory(
     targetsCapped: boolean;
     suppressedCount?: number;
     canReadSource?: (sourceId: string) => boolean;
+    render?: RenderContext;
   },
 ): DanglingLinksAdvisory | undefined {
   if (allFindings.length === 0) return undefined;
@@ -287,16 +339,7 @@ function buildDanglingLinksAdvisory(
       ...(meta.targetsCapped ? { targets_capped: true as const } : {}),
       ...(suppressedCount !== undefined ? { suppressed_count: suppressedCount } : {}),
       message: `Page saved; ${allFindings.length} link ${allFindings.length === 1 ? 'target is' : 'targets are'} unavailable (${shownList}${suffix}). Verify the slug or create the target page.`,
-      fix: readFix(
-        `Searches readable pages matching "${first.target}" in source "${fixSource}", read-only.`,
-        {
-          argv: ['gbrain', 'find', '--source', fixSource, '--', first.target],
-          mcp: {
-            tool: 'find_pages',
-            arguments: { pattern: first.target, source_id: fixSource },
-          },
-        },
-      ),
+      fix: buildDanglingFix(first.target, fixSource, meta.render),
     };
     const redacted = redactRetrievalOutput([rawAdvisory], {}, { uncapped: false }).results[0]!;
     if (Buffer.byteLength(JSON.stringify(redacted), 'utf8') <= DANGLING_LINKS_MAX_BYTES) {
@@ -317,14 +360,22 @@ async function runWithConcurrency<T>(
 ): Promise<boolean> {
   let idx = 0;
   let timedOut = false;
+  let failed = false;
+  let firstError: unknown;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (idx < items.length) {
+    while (idx < items.length && !failed) {
       if (Date.now() > deadline) { timedOut = true; return; }
       const item = items[idx++]!;
-      await fn(item);
+      try {
+        await fn(item);
+      } catch (err) {
+        if (!failed) { failed = true; firstError = err; }
+        return;
+      }
     }
   });
-  await Promise.all(workers);
+  await Promise.allSettled(workers);
+  if (failed) throw firstError;
   return !timedOut;
 }
 
@@ -566,9 +617,9 @@ async function resolveAvailableTargets(
     return true;
   };
 
-  // Cross-source default-source fallback (mirrors link-reconciliation.ts) + live slug_aliases retargeting,
+  // Cross-source fallback (mirrors link-reconciliation.ts) + live slug_aliases retargeting,
   // both gated through full caller visibility so hidden canonical targets never become existence oracles.
-  const resolvedFallback = await resolveAliasAndCrossSourceTargets(unresolved, policy, verifySlugVisible);
+  const resolvedFallback = await resolveAliasAndCrossSourceTargets(unresolved, policy, isSqlEngine, verifySlugVisible);
   if (!resolvedFallback) return null;
   for (const item of resolvedFallback) available.add(item);
 
@@ -598,17 +649,94 @@ async function resolveAvailableTargets(
  *  - Non-blocking and bounded (50-target cap, 5-finding cap, 4 KiB wire cap, 500ms budget):
  *    errors or budget expiry return `undefined`, never failing or rolling back a save.
  */
+async function resolveCrossSourceThirdSources(
+  items: readonly ExtractedInternalLink[],
+  policy: TargetResolutionPolicy,
+  isSqlEngine: boolean,
+  fallbackSourceId: string | undefined,
+  isVisibleCached: (sourceId: string, slug: string) => Promise<boolean>,
+): Promise<Set<ExtractedInternalLink> | null> {
+  const { engine, pageSourceId, access, excludePrivate, canReadSource, deadline } = policy;
+  const resolved = new Set<ExtractedInternalLink>();
+  if (items.length === 0 || typeof engine.listAllSources !== 'function') return resolved;
+  if (Date.now() > deadline) return null;
+
+  const allSources = await engine.listAllSources().catch(() => []); // silent-read-ok: degrade to default-source fallback if sources cannot be listed
+  const otherSources = allSources
+    .filter(s => s.id !== pageSourceId && s.id !== fallbackSourceId && canReadSource(s.id))
+    .map(s => s.id)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (otherSources.length === 0) return resolved;
+
+  if (isSqlEngine && !access.lineage && typeof engine.readLinkTargetPages === 'function') {
+    const writerPolicy: WriterReadPolicy | null = excludePrivate
+      ? {
+          identities: access.audienceIdentities.length > 0 ? access.audienceIdentities : [access.identity],
+          satisfiedRuleIds: access.satisfiedRuleIds,
+          folderCoverage: access.folderCoverage,
+          owner: access.owner,
+          labelledOnly: access.labelledOnly,
+        }
+      : null;
+    const remaining = new Set(items);
+    for (const src of otherSources) {
+      if (remaining.size === 0) break;
+      if (Date.now() > deadline) return null;
+      const slugs = [...new Set([...remaining].flatMap(i => i.candidates))];
+      const rows = await engine.readLinkTargetPages(src, slugs, writerPolicy);
+      const sourceWidened = access.privateReadableSources.includes(src);
+      const hitSlugs = new Set<string>();
+      for (const row of rows) {
+        if (excludePrivate) {
+          if (!row.readable) continue;
+          if (access.hidePrivate && !row.visible && !sourceWidened) continue;
+        }
+        hitSlugs.add(row.slug);
+      }
+      if (hitSlugs.size === 0) continue;
+      for (const item of [...remaining]) {
+        for (const candidate of item.candidates) {
+          if (!hitSlugs.has(candidate)) continue;
+          if (Date.now() > deadline) return null;
+          if (await isVisibleCached(src, candidate)) {
+            resolved.add(item);
+            remaining.delete(item);
+            break;
+          }
+        }
+      }
+    }
+    return resolved;
+  }
+
+  for (const item of items) {
+    outer: for (const src of otherSources) {
+      for (const candidate of item.candidates) {
+        if (Date.now() > deadline) return null;
+        if (await isVisibleCached(src, candidate)) {
+          resolved.add(item);
+          break outer;
+        }
+      }
+    }
+  }
+  return resolved;
+}
+
 async function resolveAliasAndCrossSourceTargets(
   unresolved: readonly ExtractedInternalLink[],
   policy: TargetResolutionPolicy,
+  isSqlEngine: boolean,
   verifySlugVisible: (sourceId: string, slug: string) => Promise<boolean>,
 ): Promise<Set<ExtractedInternalLink> | null> {
   const { engine, pageSourceId, access, excludePrivate, canReadSource, deadline } = policy;
   const resolved = new Set<ExtractedInternalLink>();
   let fallbackSourceId: string | undefined;
+  let crossSourceEnabled = false;
   if (unresolved.some(i => !i.explicitSourceId) && typeof engine.getConfig === 'function') {
     if (Date.now() > deadline) return null;
     const linkPolicy = await loadLinkSourcePolicy(engine, pageSourceId).catch(() => null); // silent-read-ok: cross-source fallback defaults off when policy is unreadable
+    crossSourceEnabled = linkPolicy?.crossSource === true;
     // Mirrors resolveCandidateSources in link-reconciliation.ts: default-source fallback applies
     // when either the origin source is federated (allowCrossSource) or link_resolution.cross_source is on.
     if (
@@ -631,14 +759,10 @@ async function resolveAliasAndCrossSourceTargets(
     return ok;
   };
 
-  const hasAliasResolver = typeof engine.resolveSlugWithAliasDetailed === 'function';
-  for (const item of unresolved) {
-    if (Date.now() > deadline) return null;
-    const primarySource = item.explicitSourceId ?? pageSourceId;
-    if (!canReadSource(primarySource)) continue;
-
-    // 1) Cross-source default-source exact lookup for unqualified links on federated sources.
-    if (!item.explicitSourceId && fallbackSourceId) {
+  // 1a) Cross-source default-source exact lookup for unqualified links on federated / cross-source brains.
+  if (fallbackSourceId) {
+    for (const item of unresolved) {
+      if (item.explicitSourceId || !canReadSource(pageSourceId)) continue;
       for (const candidate of item.candidates) {
         if (Date.now() > deadline) return null;
         if (await isVisibleCached(fallbackSourceId, candidate)) {
@@ -646,13 +770,34 @@ async function resolveAliasAndCrossSourceTargets(
           break;
         }
       }
-      if (resolved.has(item)) continue;
     }
+  }
 
-    // 2) Live slug_aliases retargeting in the target source (and cross-source fallback if applicable).
-    if (hasAliasResolver) {
-      const aliasSources = !item.explicitSourceId && fallbackSourceId
-        ? [primarySource, fallbackSourceId]
+  // 1b) Third-source exact lookup when link_resolution.cross_source is enabled (caller-readable visible sources only).
+  if (crossSourceEnabled) {
+    const remainingUnqualified = unresolved.filter(i => !i.explicitSourceId && !resolved.has(i) && canReadSource(pageSourceId));
+    const thirdResolved = await resolveCrossSourceThirdSources(remainingUnqualified, policy, isSqlEngine, fallbackSourceId, isVisibleCached);
+    if (!thirdResolved) return null;
+    for (const item of thirdResolved) resolved.add(item);
+  }
+
+  // 2) Live slug_aliases retargeting in the target source (and cross-source fallback sources if applicable).
+  if (typeof engine.resolveSlugWithAliasDetailed === 'function') {
+    let extraCrossSources: string[] = [];
+    if (crossSourceEnabled && typeof engine.listAllSources === 'function') {
+      const allSources = await engine.listAllSources().catch(() => []); // silent-read-ok: degrade to primary/default alias lookup if sources cannot be listed
+      extraCrossSources = allSources
+        .filter(s => s.id !== pageSourceId && s.id !== fallbackSourceId && canReadSource(s.id))
+        .map(s => s.id)
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    }
+    for (const item of unresolved) {
+      if (resolved.has(item)) continue;
+      if (Date.now() > deadline) return null;
+      const primarySource = item.explicitSourceId ?? pageSourceId;
+      if (!canReadSource(primarySource)) continue;
+      const aliasSources = !item.explicitSourceId
+        ? [primarySource, ...(fallbackSourceId ? [fallbackSourceId] : []), ...extraCrossSources]
         : [primarySource];
       outerAlias: for (const src of aliasSources) {
         const aliasExcludePrivate = excludePrivate && !access.privateReadableSources.includes(src);
@@ -689,9 +834,16 @@ async function resolveBasenameAndSuffixTargets(
   const fallbackCandidates = unresolved.filter(i => (globalBasename && i.needsResolution && i.basename) || Boolean(i.dirPathSuffix));
   if (fallbackCandidates.length === 0) return resolved;
 
-  const canUseFindPages = isSqlEngine && typeof engine.findPages === 'function' && !(canReadQuarantined && (excludePrivate || minTrustFloor));
+  // On SQL engines, engine.findPages applies visibility predicates (excludePrivate, minTrust,
+  // rederiveHidden, and optional quarantine filtering via includeQuarantined) BEFORE LIMIT 25
+  // so hidden/private rows never crowd out readable suffix matches (including memory_confirm callers).
+  const canUseFindPages = isSqlEngine && typeof engine.findPages === 'function';
   const findUntrusted = excludePrivate || minTrustFloor || !canReadQuarantined
-    ? { excludePrivate, ...(minTrustFloor ? { minTrust: minTrustFloor } : {}) }
+    ? {
+        excludePrivate,
+        ...(minTrustFloor ? { minTrust: minTrustFloor } : {}),
+        ...(canReadQuarantined ? { includeQuarantined: true } : {}),
+      }
     : undefined;
 
   for (const item of fallbackCandidates) {
@@ -699,16 +851,18 @@ async function resolveBasenameAndSuffixTargets(
     const src = item.explicitSourceId ?? pageSourceId;
     if (globalBasename && item.needsResolution && item.basename) {
       if (canUseFindPages) {
-        // Exact suffix glob (`%/basename`) prevents substring siblings (e.g. a00-name-sync) from crowding out LIMIT 25.
         const found = await engine.findPages({
-          pattern: suffixGlobPattern(item.basename),
+          pattern: { kind: 'glob', like: `%/${escapeLikePattern(item.basename)}`, lead: '' },
           sourceId: src,
           limit: 25,
           untrusted: findUntrusted,
           excludeSlugPrefixes: [],
         });
-        if (found.rows.some(r => normalizeBasename(r.slug.split('/').pop() ?? r.slug) === item.basename)) {
-          resolved.add(item);
+        for (const r of found.rows) {
+          if (normalizeBasename(r.slug.split('/').pop() ?? r.slug) === item.basename && await verifySlugVisible(src, r.slug)) {
+            resolved.add(item);
+            break;
+          }
         }
       } else if (typeof engine.slugsEndingIn === 'function') {
         const slugs = await engine.slugsEndingIn(src, item.basename);
@@ -723,14 +877,17 @@ async function resolveBasenameAndSuffixTargets(
       const suffix = item.dirPathSuffix;
       if (canUseFindPages) {
         const found = await engine.findPages({
-          pattern: suffixGlobPattern(suffix),
+          pattern: { kind: 'glob', like: `%/${escapeLikePattern(suffix)}`, lead: '' },
           sourceId: src,
-          limit: 10,
+          limit: 25,
           untrusted: findUntrusted,
           excludeSlugPrefixes: [],
         });
-        if (found.rows.some(r => r.slug.toLowerCase().endsWith(`/${suffix}`))) {
-          resolved.add(item);
+        for (const r of found.rows) {
+          if (r.slug.toLowerCase().endsWith(`/${suffix}`) && await verifySlugVisible(src, r.slug)) {
+            resolved.add(item);
+            break;
+          }
         }
       } else if (typeof engine.slugsEndingIn === 'function') {
         const slugs = await engine.slugsEndingIn(src, suffix);
@@ -746,53 +903,58 @@ async function resolveBasenameAndSuffixTargets(
   return resolved;
 }
 
-export async function danglingLinksForCommittedWrite(
+type DanglingScanResult =
+  | { status: 'advisory'; advisory: DanglingLinksAdvisory }
+  | { status: 'clean' }
+  | { status: 'skipped' };
+
+async function scanDanglingLinksForCommittedWrite(
   ctx: OperationContext,
   row: Pick<WriteRequest, 'state' | 'operation' | 'source_id' | 'slug' | 'outcome' | 'intent'>,
-): Promise<DanglingLinksAdvisory | undefined> {
-  if (row.state !== 'committed') return undefined;
-  if (!isDanglingLinksOperation(row.operation)) return undefined;
+): Promise<DanglingScanResult> {
+  if (row.state !== 'committed') return { status: 'skipped' };
+  if (!isDanglingLinksOperation(row.operation)) return { status: 'skipped' };
   const intentKind = typeof (row.intent as { kind?: unknown } | null)?.kind === 'string'
     ? (row.intent as { kind: string }).kind
     : undefined;
-  if (intentKind && INTERNAL_MANAGED_INTENT_KINDS.has(intentKind)) return undefined;
-  if (!row.slug || !row.source_id) return undefined;
+  if (intentKind && INTERNAL_MANAGED_INTENT_KINDS.has(intentKind)) return { status: 'skipped' };
+  if (!row.slug || !row.source_id) return { status: 'skipped' };
 
   try {
-    return await withAdvisoryDeadline(ctx.engine, DANGLING_LINKS_BUDGET_MS, async (deadline) => {
+    const outcome = await withAdvisoryDeadline<DanglingScanResult>(ctx.engine, DANGLING_LINKS_BUDGET_MS, async (deadline) => {
       const access = currentCallerAccess();
       const resolvedRead = await resolveAdvisoryReadContext(ctx, access);
-      if (!resolvedRead) return undefined;
+      if (!resolvedRead) return { status: 'skipped' };
       const { readCtx, readAccess } = resolvedRead;
-      if (!isSourceReadableByCaller(readCtx, row.source_id)) return undefined;
+      if (!isSourceReadableByCaller(readCtx, row.source_id)) return { status: 'skipped' };
 
-      return await withCallerAccess(readAccess, async () => {
+      return await withCallerAccess(readAccess, async (): Promise<DanglingScanResult> => {
         const trustedLocal = ctx.remote === false && !ctx.applyRemoteReadPolicy;
         const excludePrivate = (await resolveExcludePrivatePages(ctx.engine, ctx.remote)) || ctx.applyRemoteReadPolicy === true;
         const scopes = ctx.auth?.scopes ?? [];
         const canReadQuarantined = trustedLocal || hasScope(scopes, 'admin') || hasScope(scopes, MEMORY_CONFIRM_SCOPE);
         const eligibility = await resolveReadEligibility(readCtx);
-        if (Date.now() > deadline) return undefined;
+        if (Date.now() > deadline) return { status: 'skipped' };
 
         const committedRevision = typeof row.outcome?.revision === 'string' && row.outcome.revision.length > 0
           ? row.outcome.revision
           : undefined;
-        if (!committedRevision) return undefined;
+        if (!committedRevision) return { status: 'skipped' };
 
         const committedPage = await ctx.engine.getPage(row.slug, { sourceId: row.source_id, excludePrivate });
-        if (!committedPage || (excludePrivate && isPrivatePageForCaller(committedPage))) return undefined;
+        if (!committedPage || (excludePrivate && isPrivatePageForCaller(committedPage))) return { status: 'skipped' };
         // Remote receipts never auto-scan quarantined origin bodies (get_page requires explicit include_quarantined + audit).
-        if ((ctx.remote !== false || !canReadQuarantined) && isQuarantined(committedPage.frontmatter)) return undefined;
-        if (committedPage.knowledge_revision !== committedRevision) return undefined;
+        if ((ctx.remote !== false || !canReadQuarantined) && isQuarantined(committedPage.frontmatter)) return { status: 'skipped' };
+        if (committedPage.knowledge_revision !== committedRevision) return { status: 'skipped' };
 
-        if (await isPageHiddenByRederive(ctx.engine, committedPage)) return undefined;
+        if (await isPageHiddenByRederive(ctx.engine, committedPage)) return { status: 'skipped' };
         if (eligibility.floor && typeof ctx.engine.readPageTrustRows === 'function') {
           const ownTrust = (await loadPageTrust(ctx.engine, [{ page_id: committedPage.id, source_id: committedPage.source_id, slug: committedPage.slug }]))
             .byId.get(committedPage.id) ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
-          if (!admitsTrust(ownTrust.trust_tier, eligibility.floor)) return undefined;
+          if (!admitsTrust(ownTrust.trust_tier, eligibility.floor)) return { status: 'skipped' };
         }
 
-        if (isSegmentedPage(committedPage)) return undefined;
+        if (isSegmentedPage(committedPage)) return { status: 'skipped' };
 
         // For untrusted callers, apply the same body projection as get_page (protected
         // takes/private-facts fences + heldRowsForCaller omitRows) before scanning links.
@@ -819,7 +981,7 @@ export async function danglingLinksForCommittedWrite(
           maxUniqueTargets: DANGLING_LINK_TARGET_CAP,
           maxChars: DANGLING_LINK_SCAN_MAX_CHARS,
         });
-        if (extracted.targets.length === 0) return undefined;
+        if (extracted.targets.length === 0) return { status: 'clean' };
 
         const sourceAllowedCache = new Map<string, boolean>([[row.source_id, true]]);
         const canReadSource = (sourceId: string): boolean => {
@@ -842,7 +1004,7 @@ export async function danglingLinksForCommittedWrite(
           canReadSource,
           deadline,
         });
-        if (!available) return undefined;
+        if (!available) return { status: 'skipped' };
 
         const findings: DanglingLinkFinding[] = [];
         for (const item of extracted.targets) {
@@ -862,16 +1024,27 @@ export async function danglingLinksForCommittedWrite(
           });
         }
 
-        return buildDanglingLinksAdvisory(row.source_id, findings, {
+        if (findings.length === 0) return { status: 'clean' };
+        const advisory = buildDanglingLinksAdvisory(row.source_id, findings, {
           targetsChecked: extracted.targets.length,
           targetsCapped: extracted.targetsCapped,
           canReadSource,
         });
+        return advisory ? { status: 'advisory', advisory } : { status: 'skipped' };
       });
     });
+    return outcome ?? { status: 'skipped' };
   } catch { // silent-read-ok: best-effort non-blocking write advisory; save already committed and read errors must never fail or roll back the write
-    return undefined;
+    return { status: 'skipped' };
   }
+}
+
+export async function danglingLinksForCommittedWrite(
+  ctx: OperationContext,
+  row: Pick<WriteRequest, 'state' | 'operation' | 'source_id' | 'slug' | 'outcome' | 'intent'>,
+): Promise<DanglingLinksAdvisory | undefined> {
+  const scan = await scanDanglingLinksForCommittedWrite(ctx, row);
+  return scan.status === 'advisory' ? scan.advisory : undefined;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -913,10 +1086,15 @@ export async function withLiveDanglingLinks(
   opts: { internal?: boolean; replayed?: boolean } = {},
 ): Promise<Record<string, unknown>> {
   if (opts.internal || row.state !== 'committed') {
-    return opts.replayed ? markReplayedWriteResponse(response) : response;
+    const skipped = markSkippedAdvisoryScan({ ...response });
+    return opts.replayed ? markReplayedWriteResponse(skipped) : skipped;
   }
-  const advisory = await danglingLinksForCommittedWrite(ctx, row);
-  const next = attachDanglingLinksToResponse(response, advisory);
+  const scan = await scanDanglingLinksForCommittedWrite(ctx, row);
+  const next = scan.status === 'advisory'
+    ? attachDanglingLinksToResponse(response, scan.advisory)
+    : scan.status === 'skipped'
+      ? markSkippedAdvisoryScan({ ...response })
+      : response;
   return opts.replayed ? markReplayedWriteResponse(next) : next;
 }
 
@@ -978,6 +1156,39 @@ function callerAccessFingerprint(
   ]);
 }
 
+function renderAdvisoryForConnection(
+  advisory: DanglingLinksAdvisory,
+  sourceId: string,
+  render: RenderContext,
+): DanglingLinksAdvisory | undefined {
+  const advisoryMeta = advisory as AdvisoryWithMeta;
+  const fullFindings = advisoryMeta[FULL_FINDINGS] ?? advisory.findings;
+  return buildDanglingLinksAdvisory(sourceId, fullFindings, {
+    targetsChecked: advisory.targets_checked,
+    targetsCapped: advisory.targets_capped === true,
+    suppressedCount: advisory.suppressed_count,
+    canReadSource: advisoryMeta[CAN_READ_SOURCE],
+    render,
+  });
+}
+
+function renderAdvisoryOnResponse<T>(
+  result: T,
+  fallbackSourceId: string,
+  render?: RenderContext,
+): T {
+  if (!render || !isPlainObject(result)) return result;
+  const advisory = extractResponseAdvisory(result);
+  if (!advisory) return result;
+  const sourceId = typeof result.source_id === 'string'
+    ? result.source_id
+    : isPlainObject(result.receipt) && typeof result.receipt.source_id === 'string'
+      ? result.receipt.source_id
+      : fallbackSourceId;
+  const rendered = renderAdvisoryForConnection(advisory, sourceId, render);
+  return replaceDanglingLinksOnResponse(result, rendered) as T;
+}
+
 export interface SessionDedupScope {
   principal: string;
   /** Effective caller access identity (on_behalf_of audience, actor, member scope, read policy). */
@@ -985,6 +1196,7 @@ export interface SessionDedupScope {
   sessionId?: string;
   sourceId?: string;
   slug?: string;
+  render?: RenderContext;
 }
 
 /**
@@ -1015,9 +1227,15 @@ export class SessionAdvisoryDedup {
   }
 
   filterWriteResponse<T>(result: T, scope: SessionDedupScope): T {
-    if (!scope.sessionId || !isPlainObject(result)) return result;
+    if (!isPlainObject(result)) return result;
+    const sourceId = typeof result.source_id === 'string'
+      ? result.source_id
+      : isPlainObject(result.receipt) && typeof result.receipt.source_id === 'string'
+        ? result.receipt.source_id
+        : scope.sourceId ?? 'default';
+    if (!scope.sessionId) return renderAdvisoryOnResponse(result, sourceId, scope.render);
     // Never suppress warnings on idempotent request_id replays (a client retrying a dropped response).
-    if (isReplayedWriteResponse(result)) return result;
+    if (isReplayedWriteResponse(result)) return renderAdvisoryOnResponse(result, sourceId, scope.render);
     // Never update standing state for pending/non-committed responses.
     if (result.status === 'write_pending' || result.state === 'accepted' || result.state === 'running') {
       return result;
@@ -1028,20 +1246,16 @@ export class SessionAdvisoryDedup {
       : isPlainObject(result.receipt) && typeof result.receipt.slug === 'string'
         ? result.receipt.slug
         : scope.slug;
-    const sourceId = typeof result.source_id === 'string'
-      ? result.source_id
-      : isPlainObject(result.receipt) && typeof result.receipt.source_id === 'string'
-        ? result.receipt.source_id
-        : scope.sourceId ?? 'default';
-    if (!rawSlug) return result;
+    if (!rawSlug) return renderAdvisoryOnResponse(result, sourceId, scope.render);
 
     const accessKey = scope.callerAccessKey ?? '';
     const key = `${scope.principal}\0${accessKey}\0${scope.sessionId}\0${sourceId}\0${normalizeSlug(rawSlug)}`;
     const advisory = extractResponseAdvisory(result);
 
     if (!advisory) {
-      // Page committed cleanly with zero dangling links -> clear standing set so re-introduced links warn again.
-      this.standing.delete(key);
+      // Only clear standing warnings after an observed clean scan; skipped scans (timeout,
+      // concurrency cap saturation, internal puts, read errors) preserve standing state.
+      if (!isSkippedAdvisoryScanResponse(result)) this.standing.delete(key);
       return result;
     }
 
@@ -1053,21 +1267,25 @@ export class SessionAdvisoryDedup {
 
     // Track only targets that were actually shown to the agent (never hide unshown post-cap findings).
     if (!prevShown || prevShown.size === 0) {
-      this.standing.delete(key);
-      this.standing.set(key, { targets: new Set(advisory.findings.map(findingTargetKey)), at: now });
-      this.prune();
-      return result;
+      const rendered = scope.render ? renderAdvisoryForConnection(advisory, sourceId, scope.render) : advisory;
+      if (rendered) {
+        this.standing.delete(key);
+        this.standing.set(key, { targets: new Set(rendered.findings.map(findingTargetKey)), at: now });
+        this.prune();
+      }
+      return scope.render ? replaceDanglingLinksOnResponse(result, rendered) as T : result;
     }
 
     const unshown = fullFindings.filter(f => !prevShown.has(findingTargetKey(f)));
     const suppressedCount = fullFindings.length - unshown.length;
     const filtered = suppressedCount === 0
-      ? advisory
+      ? (scope.render ? renderAdvisoryForConnection(advisory, sourceId, scope.render) : advisory)
       : buildDanglingLinksAdvisory(sourceId, unshown, {
           targetsChecked: advisory.targets_checked,
           targetsCapped: advisory.targets_capped === true,
           suppressedCount,
           canReadSource: advisoryMeta[CAN_READ_SOURCE],
+          render: scope.render,
         });
     const nextShown = new Set<string>();
     for (const f of fullFindings) {
@@ -1079,7 +1297,7 @@ export class SessionAdvisoryDedup {
     this.standing.set(key, { targets: nextShown, at: now });
     this.prune();
 
-    if (suppressedCount === 0) return result;
+    if (suppressedCount === 0 && !scope.render) return result;
     return replaceDanglingLinksOnResponse(result, filtered) as T;
   }
 }
@@ -1088,7 +1306,7 @@ export function createSessionAdvisoryDedup(now: () => number = Date.now): Sessio
   return new SessionAdvisoryDedup(now);
 }
 
-/** Apply optional per-MCP-session dangling-link deduplication to a write op response. */
+/** Apply optional per-MCP-session dangling-link deduplication and connection-callable fix rendering. */
 export function applySessionAdvisoryDedup<T>(
   dedup: SessionAdvisoryDedup | undefined,
   operation: string,
@@ -1099,11 +1317,17 @@ export function applySessionAdvisoryDedup<T>(
     sessionId?: string;
     sourceId?: string;
     applyRemoteReadPolicy?: boolean;
+    render?: RenderContext;
   },
   params: Record<string, unknown>,
 ): T {
-  if (!dedup || !isDanglingLinksOperation(operation)) return result;
+  const isWrite = isDanglingLinksOperation(operation);
+  if (!isWrite && operation !== 'get_write_request') return result;
   try {
+    const fallbackSourceId = typeof params.source_id === 'string' ? params.source_id : ctx.sourceId ?? 'default';
+    if (!dedup || !isWrite) {
+      return renderAdvisoryOnResponse(result, fallbackSourceId, ctx.render);
+    }
     const principal = ctx.auth?.principal
       ? `${ctx.auth.principal.kind}:${ctx.auth.principal.id}`
       : ctx.auth?.clientId ?? 'local';
@@ -1116,8 +1340,9 @@ export function applySessionAdvisoryDedup<T>(
       principal,
       callerAccessKey,
       sessionId,
-      sourceId: typeof params.source_id === 'string' ? params.source_id : ctx.sourceId,
+      sourceId: fallbackSourceId,
       slug: typeof params.slug === 'string' ? params.slug : undefined,
+      render: ctx.render,
     });
   } catch { // silent-read-ok: best-effort post-commit session dedup must never turn a committed write into an error
     return result;
