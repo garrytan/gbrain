@@ -589,6 +589,19 @@ const REMOTE_REASON_CODE: Record<string, string> = {
 const named = (name: string) => (e: unknown) => e instanceof Error && e.name === name;
 
 /** The normaliser table: first matching row wins; the last row is the unknown-throw fallback. */
+/** Leaf check for raw Postgres/PGLite trust_raise_refused trigger errors without pulling persistence modules into CLI leaf graphs. */
+function trustRaiseRefusalMessage(error: unknown): string | null {
+  if (error instanceof OperationError || !error || typeof error !== 'object') return null;
+  const e = error as Record<string, unknown>;
+  if (e.code !== 'P0001') return null;
+  const message = typeof e.message === 'string' ? e.message : '';
+  const constraint = typeof (e.constraint_name ?? e.constraint) === 'string' ? String(e.constraint_name ?? e.constraint) : '';
+  if (!message.startsWith('trust_raise_refused:') && constraint !== 'trust_tier_guard') return null;
+  const rawTable = e.table_name ?? e.table;
+  const table = typeof rawTable === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(rawTable) ? rawTable : undefined;
+  return `The trust-tier guard refused a write${table ? ` on ${table}` : ''}: raising a tier needs the owner's confirmation. Nothing was committed.`;
+}
+
 const ROWS: Row[] = [
   {
     match: e => e instanceof OperationError,
@@ -623,6 +636,15 @@ const ROWS: Row[] = [
     match: isReadOnlyTransactionError,
     map: (e: Error) => ({ error: 'connection_inherited_read_only', code: 'connection_inherited_read_only', message: e.message,
       fix: registryTemplateFix('connection_inherited_read_only', {}) }),
+  },
+  {
+    match: e => trustRaiseRefusalMessage(e) !== null,
+    map: (e: unknown) => ({
+      error: 'trust_raise_refused',
+      code: 'trust_raise_refused',
+      message: trustRaiseRefusalMessage(e)!,
+      suggestion: codeEntry('trust_raise_refused')?.suggestion,
+    }),
   },
   {
     match: e => e instanceof Error && (e as { tag?: unknown }).tag === 'BUDGET_EXHAUSTED',
