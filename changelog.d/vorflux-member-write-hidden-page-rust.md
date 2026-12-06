@@ -18,10 +18,8 @@
 - New error code `write_resubmit_required` (retryable). The refusal and the later write receipt both say that a subject role may already be saved, and that the resend needs a new `request_id`.
 
 ### Known limitations
-- extract_entities tells a member whether a hidden page exists (missing vs hidden, and soft-deleted private pages answer skipped) on every engine; this predates the Rust work.
-  The missing-vs-hidden answer predates it; the skipped answer for soft-deleted private pages comes with this release.
+- extract_entities tells a member whether a hidden page exists (missing vs hidden) on every engine, which predates this release; with this release, soft-deleted private pages also answer skipped.
 - Several write tools (`put_page`, `ontology_propose`, tags, `append_page`, `edit_page`, `delete_page`, `restore_page` and `takes_add`) answer a private page and a slug with no page differently, so a member can still tell that a page exists at a slug it names.
 - On a brain without managed writes, a member's `extract_entities` can still write a stub over a private page the owner creates while the call runs. A fix is planned.
-- household_add: if a page's visibility changes between the reply and the queued write, the stored audience can differ from the one the reply named; a retry recomputes it.
-  A retry with the same `request_id` does not change the stored record; it can answer `idempotency_conflict` when the record would now go to a different folder.
+- household_add: if a page's visibility changes between the reply and the queued write, the stored audience can differ from the one the reply named; a retry with a new request_id recomputes it, and a retry with the same request_id leaves the stored record unchanged.
 - Remote admin sync places household records by the subject page's stored role, even when the caller cannot read that page; the file's author, not the caller, decides placement.
