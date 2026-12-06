@@ -79,4 +79,41 @@ const relevance: CoverageRelevance = { all: false, types: ['note'], patterns: ['
       expect(statements[0]!.opts).toBeUndefined();
     } finally { await reader.disconnect(); }
   }, 60_000);
+
+  test('countPendingProjections matches partial index idx_pages_projection_waiting and computes projection class once per row', async () => {
+    const reader = await oneConnection(['SET jit = off', 'SET enable_seqscan = off']);
+    try {
+      const statements = await capture(reader, async spy => expect(await countPendingProjections(spy, scope, relevance)).not.toBeNull());
+      expect(statements.length).toBe(1);
+      const sql = statements[0]!.sql;
+      expect(sql).toContain('OFFSET 0) cls');
+      expect(sql).toContain("cls.class NOT IN ('protected','archived')");
+      const { projectionClassSql } = await import('../../src/core/page-state/projection-class.ts');
+      const classExpr = projectionClassSql('p', 's');
+      expect(sql.split(classExpr).length - 1).toBe(1);
+      // Seed pending image pages inside a rolled-back transaction so EXPLAIN ANALYZE executes the
+      // correlated image-chunk subplan and verifies OFFSET 0 fences cls.class to one evaluation per row.
+      const rollbackSentinel = Symbol('rollback');
+      type PlanNode = { 'Node Type': string; 'Alias'?: string; 'Relation Name'?: string; 'Index Name'?: string; 'Actual Loops'?: number; Plans?: PlanNode[] };
+      const flatten = (n: PlanNode): PlanNode[] => [n, ...(n.Plans ?? []).flatMap(flatten)];
+      let analyzed: { 'QUERY PLAN': Array<{ Plan: PlanNode }> } | undefined;
+      let seededImages = 0;
+      await reader.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL jit = off`);
+        await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
+        const updated = await tx.executeRaw<{ id: number }>(`UPDATE pages SET page_kind = 'image', text_projection_revision = NULL WHERE id IN (SELECT id FROM pages WHERE deleted_at IS NULL LIMIT 5) RETURNING id`);
+        seededImages = updated.length;
+        [analyzed] = await tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: PlanNode }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, statements[0]!.params);
+        throw rollbackSentinel;
+      }).catch(e => { if (e !== rollbackSentinel) throw e; });
+      expect(seededImages).toBeGreaterThan(0);
+      const allNodes = flatten(analyzed!['QUERY PLAN'][0]!.Plan);
+      expect(allNodes.some(n => n['Index Name'] === 'idx_pages_projection_waiting')).toBe(true);
+      expect(allNodes.some(n => n['Node Type'] === 'Subquery Scan' && n['Alias'] === 'cls')).toBe(true);
+      const chunkScans = allNodes.filter(n => n['Relation Name'] === 'content_chunks');
+      expect(chunkScans.length).toBe(1);
+      expect(chunkScans[0]!['Actual Loops'] ?? 0).toBeGreaterThan(0);
+      expect(chunkScans[0]!['Actual Loops'] ?? 0).toBeLessThanOrEqual(seededImages);
+    } finally { await reader.disconnect(); }
+  }, 60_000);
 });

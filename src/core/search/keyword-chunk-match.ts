@@ -119,14 +119,17 @@ export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean 
  * filter (`pageFiltered`), and a source scope (`scope`: the parameter index of
  * the source id or ids) that leaves no live source out, decided per execution
  * by a one-time filter over the UNION ALL (a NULL id in the scope counts as
- * leaving sources out). Local callers keep the join, which plans well without
- * the visibility subplans.
+ * leaving sources out). Owner-scope (`!excludePrivate`) callers use the same
+ * chunk-driven path when unfiltered: on large or skewed brains, the unfenced
+ * join hashed every page or seq-scanned content_chunks before the bound
+ * applied, and OR retries with `enable_seqscan = off` walked pages into
+ * `idx_chunks_page` while ignoring `idx_chunks_search_vector`.
  */
 export function keywordCandidatesSql(ftsLang: string, c: {
   excludePrivate?: boolean; pageFiltered: boolean; score: string; pageJoin: string; chunkFilters: string; pageFilters: string;
   scope: { idx: number; many: boolean } | null;
 }): string {
-  if (!c.excludePrivate || c.pageFiltered) return c.pageJoin;
+  if (c.pageFiltered) return c.pageJoin;
   // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied to every candidate in the page probe
   const chunkDriven = `SELECT p.id AS page_id, cc.id AS chunk_id, ${c.score} AS score
         FROM (
@@ -146,4 +149,33 @@ export function keywordCandidatesSql(ftsLang: string, c: {
   return `SELECT * FROM (${chunkDriven} WHERE ${allSources}
         UNION ALL
         ${c.pageJoin} AND NOT ${allSources}) arms`;
+}
+
+/** Narrow chunk-grain ranking query for PostgresEngine.searchKeywordChunks: ranks (page_id, chunk_id, score) before probing display columns by key. */
+export function keywordChunksQuerySql(candidates: string, limitParam: string, offsetParam: string): string {
+  // chunk-visibility-ok: joins by id only the chunks ranked_chunks selected under the statement's visibility clause
+  return `
+      WITH ranked_chunks AS (
+        SELECT page_id, chunk_id, score
+        FROM (${candidates}) matched
+        ORDER BY score DESC, page_id ASC, chunk_id ASC
+        LIMIT ${limitParam}
+        OFFSET ${offsetParam}
+      )
+      SELECT
+        p.slug, rc.page_id, p.title, p.type, p.source_id,
+        p.effective_date, p.effective_date_source,
+        CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
+          THEN p.frontmatter->>'message_id' END AS message_id, p.frontmatter->>'thread_id' AS thread_id,
+        CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
+          THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
+        rc.chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
+        rc.score,
+        false AS stale
+      FROM ranked_chunks rc
+      CROSS JOIN LATERAL (SELECT c.chunk_index, c.chunk_text, c.chunk_source FROM content_chunks c WHERE c.id = rc.chunk_id LIMIT 1) cc
+      CROSS JOIN LATERAL (SELECT pg.slug, pg.title, pg.type, pg.source_id, pg.effective_date, pg.effective_date_source, pg.frontmatter
+        FROM pages pg WHERE pg.id = rc.page_id LIMIT 1) p
+      ORDER BY rc.score DESC, rc.page_id ASC, rc.chunk_id ASC
+    `;
 }
