@@ -781,6 +781,8 @@ export async function importFromContent(
             // Empty-overwrite escape hatch only when the caller vouched (file
             // import / explicit allow_empty); otherwise the engine guard stays on.
           }, { ...txOpts, ...(opts.allowEmptyOverwrite === true ? { allowEmptyOverwrite: true } : {}), inline: true,
+            // The base check above read before the write; the store checks the row it writes against the same base.
+            ...(opts.expectedBaseRevision !== undefined ? { expectedRevision: opts.expectedBaseRevision } : {}),
             ...(effectiveCRMode !== 'none' ? { contextualRetrieval: { mode: effectiveCRMode, corpusGeneration } } : {}) });
           // v0.40.3.0: the contextual retrieval state is stamped with the page write (the `none` tier's
           // stamp, which also clears tier vectors, follows it). Deferred embedders reproduce it; every

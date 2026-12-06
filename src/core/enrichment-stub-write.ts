@@ -1,0 +1,114 @@
+/**
+ * extract_entities' new stub page on a brain without managed writes (enrichment-service.ts planEntity). A managed brain
+ * submits the stub as a put_page instead, which runs every check below itself.
+ *
+ *  - Readers: a remote member's stub takes the readers put_page gives a page it creates (defaultSourceWriterReaders) and
+ *    passes put_page's readers and labelled-only checks (remoteLabelsChecked), so its writer can read it back.
+ *  - Create only: the write names the base it expects (no page, or the soft-deleted page's revision) at the storage write
+ *    itself, so a page that appeared after the call looked is never replaced, even one the caller's own reads cannot see.
+ *  - A truthful result: an import that refused the stub stops here with its refusal; it never reports a stub it did not write.
+ */
+import type { BrainEngine } from './engine.ts';
+import type { OperationContext } from './ops/contract.ts';
+import { OperationError, opError } from './ops/contract.ts';
+import { CODES, type RegistryCode } from './error-registry.ts';
+import { importFromContent, type ImportResult } from './import-file.ts';
+import { serializeMarkdown } from './markdown.ts';
+import { isAvailable } from './ai/gateway.ts';
+import { submissionAuthority } from './persistence/authority.ts';
+import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
+  remoteLabelsChecked } from './persistence/page-visibility.ts';
+import { deriveTrust, derivedMaintenanceTransaction, lowerDerivedPage } from './trust/taint.ts';
+import { derivedGateInput } from './trust/derived-gate.ts';
+
+/** A page appeared at the stub's slug after the call looked: the entity is planned again, never written over that page. */
+export class EntityCreateRaced extends Error {
+  /** The entity's not-found skip, which planEntity answers a remote caller with when the page appears again. */
+  skip: unknown = undefined;
+  constructor(readonly original: unknown) { super('A page appeared at the entity slug while extract_entities ran.'); this.name = 'EntityCreateRaced'; }
+}
+
+const RACE_CODES = new Set(['revision_conflict', 'revision_required', 'page_identity_changed']);
+const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code;
+const raced = (error: unknown) => RACE_CODES.has(String(codeOf(error)));
+
+export interface StubWrite {
+  ctx: OperationContext | undefined;
+  derivation: Awaited<ReturnType<typeof deriveTrust>>;
+  sourceId: string;
+  /** The caller's own source option: absent writes to the default source, as before. */
+  scope: { sourceId: string } | undefined;
+  slug: string;
+  stub: { frontmatter: Record<string, unknown>; content: string; type: 'person' | 'company'; title: string };
+}
+
+/** Writes one new stub page; throws EntityCreateRaced when a page appeared at its slug, and the import's refusal when it refused the page. */
+export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promise<void> {
+  const { slug, sourceId, scope, derivation } = w;
+  const { frontmatter, content, type, title } = w.stub;
+  try { await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter); }
+  // A page the caller cannot see appeared since the call looked (put_page's own refusal): planned again, so it reads as missing.
+  catch (error) { throw codeOf(error) === 'page_not_found' ? new EntityCreateRaced(error) : error; }
+  // The base this create may replace: none, or a soft-deleted page at its revision. The storage write re-checks it
+  // against the stored row, so a page the caller's reads hide still refuses there.
+  const base = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  if (base && base.page.deleted_at == null) throw new EntityCreateRaced(null);
+  const expectedRevision = base ? base.revision : null;
+  let result: ImportResult;
+  try {
+    // #3994: canonical import pipeline so the stub is chunked (+ embedded when a provider is configured) and reachable by the recall arms.
+    result = await importFromContent(engine, slug, serializeMarkdown(frontmatter, content, '', { type, title, tags: [] }), {
+      noEmbed: !isAvailable('embedding'), writeGate: derivedGateInput(derivation.trust), expectedBaseRevision: expectedRevision,
+      ...(scope ? { sourceId: scope.sourceId } : {}),
+    });
+  } catch (e) {
+    if (raced(e)) throw new EntityCreateRaced(e);
+    // Fail-open fallback: a pipeline error (parse edge case, size guard) must never regress the batch — the pre-#3994
+    // direct write still produces a page (unchunked, but present + reviewable), under the same create-only base. Warn
+    // loudly: silence here would hide that the stub is invisible to vector recall until the next `gbrain embed --stale`.
+    process.stderr.write(
+      `[enrich] import pipeline failed for stub ${slug} (${e instanceof Error ? e.message : String(e)}); ` +
+      'falling back to a direct unchunked write — the page exists but is not chunked/embedded until re-imported.\n',
+    );
+    try {
+      await derivedMaintenanceTransaction(engine, derivation, async tx => {
+        const page = await tx.putPage(slug, { title, type, compiled_truth: content, timeline: '', frontmatter }, { sourceId, expectedRevision });
+        return { result: page, rows: [{ table: 'pages', id: page.id, sourceId }] };
+      });
+    } catch (error) { throw raced(error) ? new EntityCreateRaced(error) : error; }
+    return;
+  }
+  if (!importWrote(result, slug)) throw importRefusal(slug, result);
+  await lowerDerivedPage(engine, derivation, sourceId, slug);
+}
+
+/** Whether the import stored the stub at its slug: imported, or skipped as unchanged with no refusal. */
+function importWrote(result: ImportResult, slug: string): boolean {
+  if (result.status === 'imported') return result.slug === slug;
+  return result.status === 'skipped' && result.slug === slug && !result.refusal && !result.skip_reason && !result.error;
+}
+
+function importRefusal(slug: string, result: ImportResult): OperationError {
+  const code = String(result.refusal?.code ?? result.skip_reason ?? '');
+  const known = (code in CODES ? code : 'tool_error') as RegistryCode;
+  const why = result.refusal?.message ?? result.error ?? (result.slug !== slug ? `the import stored it as ${result.slug}` : 'the import stored nothing');
+  return opError(known, `extract_entities did not write the stub page ${slug}: ${why}`,
+    'Nothing was written for this name. Shorten the context passed for it, or create the page with put_page, then run extract_entities again.');
+}
+
+/**
+ * The readers put_page gives a page a remote member creates, and its readers and labelled-only checks (page-prepare.ts
+ * runs the same three steps for put_page). A local caller, and a remote caller with no credential of its own (stdio),
+ * are left as before: put_page stamps no reader for them either.
+ */
+async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string, slug: string,
+  frontmatter: Record<string, unknown>): Promise<void> {
+  if (!ctx || ctx.remote === false || !ctx.auth?.principal) return;
+  const source = await engine.readSourceIncarnationArchived(sourceId);
+  if (!source || source.archived) return; // the write itself refuses an inactive source, as before
+  const authority = await submissionAuthority(ctx, 'extract_entities', sourceId, source.incarnation, slug);
+  const writer = await defaultSourceMemberWriter(engine, authority);
+  const owner = await defaultSourceWriterIsOwner(engine, writer) || await defaultSourceWriterFolderShared(engine, authority, sourceId, slug, writer);
+  defaultSourceWriterReaders(writer, frontmatter, null, owner);
+  await remoteLabelsChecked(engine, authority, slug, null, { parsedPage: { frontmatter } });
+}

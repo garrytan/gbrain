@@ -15,7 +15,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
-import { OperationError } from './ops/contract.ts';
+import { OperationError, opError } from './ops/contract.ts';
 import { waitForCapacity } from './backoff.ts';
 import { quarantineMarkers } from './extraction-review.ts';
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
@@ -25,9 +25,8 @@ import { portableSegment, RESERVED_DEVICE_NAME, segmentByteBudget, truncateUtf8 
 // (the same parse→chunk→embed pipeline put_page uses) instead of a bare
 // engine.putPage, so fresh entity pages land in the retrieval surface
 // (content_chunks + embeddings) — the #2163 concept-page precedent.
-import { importFromContent } from './import-file.ts';
 import { serializeMarkdown } from './markdown.ts';
-import { isAvailable } from './ai/gateway.ts';
+import { EntityCreateRaced, writeEntityStub } from './enrichment-stub-write.ts';
 // #4222: shared generic-token reject list — same list gates the by-mention
 // gazetteer and drives the junk_entity_hubs doctor check.
 import { isJunkEntityName } from './entity-name-quality.ts';
@@ -39,7 +38,7 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { remoteTargetHidden } from './persistence/page-visibility.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
-import { deriveTrust, derivedMaintenanceTransaction, lowerDerivedPage, lowerDerivedPageIn, lowerToDerivedTier } from './trust/taint.ts';
+import { deriveTrust, lowerDerivedPageIn, lowerToDerivedTier } from './trust/taint.ts';
 import { derivedGateConfig, derivedGateInput, recordTimelineFlag, timelineRowAllowed } from './trust/derived-gate.ts';
 import { assessTimelineForGate } from './write-gate.ts';
 import { renderTimelineEntry, spliceTimelineBlock } from './timeline-write-through.ts';
@@ -215,8 +214,23 @@ interface ManagedEntity {
   inline: boolean;
 }
 
-/** Everything enrichEntity decides and, on an unmanaged brain, writes; a managed entity comes back as its planned write. */
-async function planEntity(
+/**
+ * Everything enrichEntity decides and, on an unmanaged brain, writes; a managed entity comes back as its planned write.
+ * A stub whose slug a page took while the call ran (EntityCreateRaced) is planned once more against that page: a page
+ * the caller reads takes the timeline entry, and one it cannot read skips as not found. A page that appears again
+ * skips as not found for a remote caller and refuses with the conflict for a local one.
+ */
+async function planEntity(engine: BrainEngine, request: EnrichmentRequest, opts?: EnrichmentTrustOptions): Promise<EnrichmentResult | ManagedEntity> {
+  try { return await planEntityOnce(engine, request, opts); } catch (e) { if (!(e instanceof EntityCreateRaced)) throw e; }
+  try { return await planEntityOnce(engine, request, opts); } catch (e) {
+    if (!(e instanceof EntityCreateRaced)) throw e;
+    if (opts?.ctx && opts.ctx.remote !== false && e.skip) return e.skip as EnrichmentResult;
+    throw e.original ?? opError('revision_conflict', `A page appeared at ${request.entityName}'s slug twice while extract_entities ran; nothing was written for it.`,
+      'Read the page that holds the slug now, then run extract_entities again.');
+  }
+}
+
+async function planEntityOnce(
   engine: BrainEngine,
   request: EnrichmentRequest,
   opts?: EnrichmentTrustOptions,
@@ -353,30 +367,10 @@ async function planEntity(
       return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: { frontmatter, content, type, title }, entry: null, inline: false,
         result: { slug, action: 'created', ...(!trusted ? { quarantined: true } : {}), tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
-    } else try {
-      // #3994: canonical import pipeline so the stub is chunked (+ embedded
-      // when a provider is configured) and reachable by the recall arms.
-      const md = serializeMarkdown(frontmatter, content, '', { type, title, tags: [] });
-      await importFromContent(engine, slug, md, {
-        noEmbed: !isAvailable('embedding'), writeGate: derivedGateInput(derivation.trust),
-        ...(opts?.sourceId ? { sourceId: opts.sourceId } : {}),
-      });
-      await lowerDerivedPage(engine, derivation, sourceId, slug);
-    } catch (e) {
-      // Fail-open fallback: a pipeline error (parse edge case, size guard)
-      // must never regress the batch — the pre-#3994 direct write still
-      // produces a page (unchunked, but present + reviewable). Warn loudly:
-      // silence here would hide that the stub is invisible to vector recall
-      // until the next `gbrain embed --stale` / re-import sweep.
-      process.stderr.write(
-        `[enrich] import pipeline failed for stub ${slug} (${e instanceof Error ? e.message : String(e)}); ` +
-        'falling back to a direct unchunked write — the page exists but is not chunked/embedded until re-imported.\n',
-      );
-      await derivedMaintenanceTransaction(engine, derivation, async tx => {
-        const page = await tx.putPage(slug, { title, type, compiled_truth: content, timeline: '', frontmatter }, scope);
-        return { result: page, rows: [{ table: 'pages', id: page.id, sourceId }] };
-      });
     }
+    // A page that appeared at the slug since the call looked plans the entity again (planEntity): never written over.
+    try { await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title } }); }
+    catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
   if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: null, entry: null, inline: false,

@@ -1,0 +1,12 @@
+**A member's new page from name extraction is now readable by that member and the owner, the same as a normal page save; before, every member could read it.**
+
+<!-- behavior-change: extract_entities_member_stub_readers -->
+
+### Fixed
+- extract_entities no longer replaces a page that another writer saves at the same name while it runs. A page the caller cannot read keeps its text and its label, and that name is reported as skipped (`page_not_found`). A page the caller can read keeps its body and its label and gets the timeline entry.
+- When the import refuses a new page from name extraction (for example, text over the page size limit), extract_entities now returns that refusal. Before, it reported the page as created although nothing was saved.
+- A labelled-only member can now read back the new page that name extraction creates for it. On a source where no reader label applies, a labelled-only member gets the same `access_labelled_only_unnamed` refusal that put_page gives.
+- A key limited to some slug prefixes or sources is now refused for a new page from name extraction outside its grant, as put_page refuses it.
+
+### Known limit
+- On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.
