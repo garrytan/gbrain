@@ -19,6 +19,7 @@ import { canonicalCodeFor, codeEntry, codeClass, codeRetryable, exitCodeForCode 
 import { VERB_NAMES } from './verbs.ts';
 import { classifyPgAccessError, formatDbAccessMarker } from './pg-access-classify.ts';
 import { isReadOnlyTransactionError } from './postgres-engine/read-write-transactions.ts';
+import { databaseRefusal } from './persistence/publication-failure.ts';
 import { redactConnectionInfo } from './audit/redact-connection-info.ts';
 import { redactUrlsInText } from './url-redact.ts';
 import { parseRepoBase } from './repo-base.ts';
@@ -602,6 +603,13 @@ const ROWS: Row[] = [
     match: isReadOnlyTransactionError,
     map: (e: Error) => ({ error: 'connection_inherited_read_only', code: 'connection_inherited_read_only', message: e.message,
       fix: registryTemplateFix('connection_inherited_read_only', {}) }),
+  },
+  {
+    match: e => databaseRefusal(e)?.code === 'trust_raise_refused',
+    map: (e: unknown) => {
+      const refusal = databaseRefusal(e)!;
+      return { error: 'trust_raise_refused', code: 'trust_raise_refused', message: refusal.message };
+    },
   },
   {
     match: e => e instanceof Error && (e as { tag?: unknown }).tag === 'BUDGET_EXHAUSTED',

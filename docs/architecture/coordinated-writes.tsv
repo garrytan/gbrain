@@ -42,7 +42,7 @@ src/core/secret-store/restore.ts	applyRestore	1	projection	Puts a preview-approv
 src/core/shared-skills/publication.ts	validate	1	operational	Prunes retained shared-skill revisions inside a skill-bundle publication; retention bookkeeping, the bundle files are published separately.
 src/core/shared-skills/retention.ts	pruneSharedSkillRevisions	1	operational	Prunes retained shared-skill revisions past the retention limits; retention bookkeeping, not memory content.
 src/core/timeline-extract.ts	retractCoordinated	1	projection	Retracts timeline rows the page text no longer supports, against the text read in the same transaction; the indexer reproduces the result.
-src/core/trust/backfill.ts	relowerClaimedRows	2	metadata	Lowers trust tiers a claim lifted and propagates the lowering; trust tier is metadata beside the row, never content of record.
+src/core/trust/backfill.ts	relowerClaimedRows	1	metadata	Lowers trust tiers a claim or backfill set and propagates the lowering atomically; trust tier is metadata beside the row, never content of record.
 src/core/trust/backfill.ts	runTrustBackfill	1	metadata	Backfills trust tiers computed from page rules; trust tier is metadata beside the row, never content of record.
 src/core/trust/held-removals.ts	acceptHeldRemoval	1	projection	An accepted held removal re-derives the take from its fence row or the timeline row from the page body; the rows follow the text.
 src/core/trust/owner-actions.ts	publishReleasedFact	1	facts_lane	A released held fact with no entity slug, or whose entity page is missing, is inserted database-only (G4, GBRA-190, owns that class); every other managed fact release publishes its fence row through the door as a journaled trust_release request (trust/release-publish.ts).
