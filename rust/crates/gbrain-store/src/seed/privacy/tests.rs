@@ -439,6 +439,127 @@ fn a_withdrawal_needs_a_source_and_a_visibility() {
     assert_eq!(err.code, INVALID_ARGUMENT);
 }
 
+/// A Postgres primary on glibc `en_US.utf8` folds whitespace and case by its locale: it leaves U+0085 in a claim, folds
+/// U+1680, and lowercases code points PGLite keeps (U+24B6 and others). Its `gbrain_fact_fingerprint` and
+/// `gbrain_fact_fingerprint_v1` of such a claim differ from the store's, and the seed copies its ledger hashes as they
+/// are. A later insert of the claim must still be saved expired at the withdrawal time, as the primary's
+/// `facts_preserve_withdrawal` trigger saves it.
+fn assert_seeded_withdrawal_covers(claim: &str, primary_hash: &str) {
+    const AT: &str = "2026-03-04 05:06:07.123456+00";
+    let s = crate::test_support::store();
+    let r = import(
+        &s,
+        "fact_withdrawals",
+        vec![row(&[
+            ("source_id", "default"),
+            ("visibility", "private"),
+            ("subject", "*"),
+            ("fact_hash", primary_hash),
+            ("withdrawn_at", AT),
+        ])],
+    );
+    assert_eq!((r.imported, r.skipped), (1, 0), "{claim:?}");
+    // Repair, label repair and open facts ask `withdrawn_claim`, as the primary's EXISTS over the same row.
+    assert!(
+        crate::trust::withdrawals::withdrawn_claim(
+            &*s.read().unwrap(),
+            "default",
+            "private",
+            claim,
+            None
+        )
+        .unwrap(),
+        "withdrawn_claim {claim:?}"
+    );
+    let expiry = |id: u64| {
+        let read = s.read().unwrap();
+        let row = crate::facts::read_fact(&*read, id).unwrap().unwrap();
+        (row.expired_at_us, row.valid_until_us)
+    };
+    let withdrawn = Some(us(AT));
+    // insertFact: write_fact runs the trigger's twin.
+    let one: crate::facts::InsertFactArgs = serde_json::from_value(json!({
+        "input": { "fact": claim, "visibility": "private", "source": "chat" },
+        "sourceId": "default",
+    }))
+    .unwrap();
+    let id = s.insert_fact(&one).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(
+        expiry(id),
+        (withdrawn, withdrawn),
+        "insertFact row {claim:?}"
+    );
+    // insertFacts: the fence batch runs the same guard.
+    let batch: InsertFactsArgs = serde_json::from_value(json!({
+        "rows": [{ "fact": claim, "visibility": "private", "source": "mcp:put_page", "row_num": 1,
+            "source_markdown_slug": "notes/a" }],
+        "sourceId": "default",
+    }))
+    .unwrap();
+    let ids: Vec<u64> =
+        serde_json::from_value(s.insert_facts(&batch).unwrap()["ids"].clone()).unwrap();
+    assert_eq!(
+        expiry(ids[0]),
+        (withdrawn, withdrawn),
+        "insertFacts row {claim:?}"
+    );
+}
+
+/// The hashes were probed on Postgres 16 in a database with `datcollate` and `datctype` `en_US.utf8` (glibc 2.39).
+#[test]
+fn a_seeded_en_us_withdrawal_still_expires_a_new_row_of_its_claim() {
+    for (claim, primary_hash) in [
+        // gbrain_fact_fingerprint: U+0085 kept, the sentence dot dropped.
+        (
+            "Alpha\u{85}Beta.",
+            "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec",
+        ),
+        // gbrain_fact_fingerprint_v1 (a ledger row from before v174): U+0085 and the dot kept.
+        (
+            "Alpha\u{85}Beta.",
+            "1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d",
+        ),
+        // U+1680 folds to a space.
+        (
+            "Alpha\u{1680}Beta.",
+            "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1",
+        ),
+        (
+            "Alpha\u{1680}Beta.",
+            "1764b1b906e9be477ba15605fb175e52ddfd4126ced91a4382af71b2c0f6207a",
+        ),
+        // U+24B6 lowercases to U+24D0, which PGLite keeps.
+        (
+            "\u{24B6}lpha Beta.",
+            "cd57259eaff5d4e5cfd1628ed5da065f1b98afdfb79ca296b57174dbbe95d0f9",
+        ),
+        (
+            "\u{24B6}lpha Beta.",
+            "ff67afe19b76c13047c36475d91c269a5c98758715e019622ee2776fe78dffe2",
+        ),
+        // Code points above the BMP and the single-code-point ranges of the table.
+        (
+            "\u{10570} x \u{2C2F}\u{A7F5}.",
+            "763524609a0e26f9481506a683b146e0fa639745b01a39b3d456303acacf8dc0",
+        ),
+        (
+            " \u{10570}\u{85}x\u{2C2F}\u{1680}\u{A7C0} ",
+            "2a983942761ba688ca70423a16b670931c8357ffa7dda9655d0bc40d846ea0e7",
+        ),
+        // The last two ranges of the table, alone in a claim.
+        (
+            "\u{1058C}",
+            "233cc7723542d8a639a56c60c8b300771699697954f36a4968e4ee96d9350ad2",
+        ),
+        (
+            "x \u{10595} y.",
+            "f759f081c8ab9edffcfa96138f14ccb7951ccc34fb189f83cdb6933690fbee6a",
+        ),
+    ] {
+        assert_seeded_withdrawal_covers(claim, primary_hash);
+    }
+}
+
 #[test]
 fn page_purges_keep_the_tombstone_the_purge_count_reads() {
     let s = crate::test_support::store();
