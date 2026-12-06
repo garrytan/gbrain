@@ -2,6 +2,142 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.292] - 2026-12-06
+
+- Live recall Phase 2 runner adds opt-in `--count-keyword-timeouts` so shipped fail-open keyword statement timeouts (`reason: timeout` or `skipped_after_timeout`) count in episode denominators and report under `keyword_arm_timeout` in `custody.degraded_stages`, while non-timeout errors and preflight probes stay fail-closed (GST-5224).
+
+- Live recall grep export now paginates `pages` with a `p.id` primary-key cursor (`ORDER BY p.id ASC`, with `p.id > $2::bigint` on follow-up batches) instead of `COLLATE "C"` slug sorting, writes files exclusively (`wx`), and computes a versioned `export_sha256` over `(relPath, sha256, bytes)` entries sorted in UTF-8/C byte order in JavaScript (GST-5211).
+
+- Live recall Phase 2 runner and panel check now support `gemini-4-neon` alongside `claude-opus-5-5`, `gpt-6.2-sol`, and `particle-1`, cross-family R138 judge routing (`--judge-profile r138`, `--r138-panel-check`), and configurable R138 blind 3-family panel checks (`--judge`, `--models`, `--total`, `--exclude-family`, `--min-families`, `--scorecard`, `--external-votes`, `items`, and `per_arm` reporting) (GST-5195).
+
+- Add standardized `pass^3` consistency reporting alongside `pass@1` (`eval/runner/stats/pass-k.ts`) with exact unbiased combinatorial and `p^k` estimators, paired cluster-bootstrap 95% confidence intervals, and Markdown/JSON scorecard formatters (GST-5253).
+- Add binary YES/NO `--bineval` pairwise judge helper (`eval/runner/stats/bineval.ts`) with automatic `(A,B)`/`(B,A)` position-swapping (order flips resolve to `cant_tell`), cross-family judge guards, and deterministic code-grader pre-filters that bypass judge calls when settled mechanically (GST-5253).
+- Split benchmark tracking into Regression (>=95%) and Capability (40-70%) lanes via `eval/lanes/registry.json` and `eval/runner/lanes.ts` (wired into `bun run validate`), graduating saturated suites starting with B1 standing-question refresh (#724, 240/240), and add a reusable per-slice capability x cost x latency matrix emitter (`eval/runner/slice-matrix.ts`) that flags >2% accuracy drops or >20% unit cost/latency spikes (GST-5253).
+
+- Amends the `v0.60.806.0` README refresh preregistration ([docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md](docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md) and [docs/benchmarks/preregistrations.d/readme-refresh-v060806.json](docs/benchmarks/preregistrations.d/readme-refresh-v060806.json)) before results merge to register `deepseek:deepseek-v4-pro` (`role: "judge"`) as the third non-OpenAI, non-Google blind panel voter whenever an `openai:gpt-6.2-astra` check excludes Google across the four model-judged refresh entries (GST-5203).
+
+- Added 3-mode temporal retrieval diagnostics (`eval/runner/retrieval-3mode.ts`) comparing `no-retrieval`, `cutoff`, and `oracle` modes with paired cluster-bootstrapped intervals for retrieval gain, retrieval headroom, and reader ceiling, while refusing historical web search date filters in favor of SHA-256-pinned frozen corpora or Epochal Time Portal snapshots (GST-5252).
+- Added a tamper-evident JSONL VCR tool-response recorder and strict fail-closed replayer (`eval/runner/vcr-replay.ts`) so reranking, packing, and compaction ablations replay exact saved tool outputs offline without calling live databases or external APIs (GST-5252).
+- Added a single-knob automated retrieval hill-climber (`eval/runner/blm/hill-climber.ts`) wired to `gbrain` and bitter-lesson-memory retrieval, reranker, and packing knobs behind a SHA-256-sealed train/holdout world split, with automatic revert on accuracy regressions, >20% relative cost or latency spikes, false-blocker increases, or holdout regressions, plus deterministic `--keyless` and VCR dry-run modes (GST-5252).
+
+### Preregister BG1-C2 changing-facts confirmation on gbrain v0.60.809.0
+
+- Adds [docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md](docs/benchmarks/2026-12-06-bg1-c2-v060809-preregistration.md)
+  and its registry entry [docs/benchmarks/preregistrations.d/bg1-c2-v060809.json](docs/benchmarks/preregistrations.d/bg1-c2-v060809.json)
+  for a fresh 40-world sealed changing-facts confirmation on `gbrain v0.60.809.0` (`2006bf8fa`) against the
+  memory-bank and extract-first servers across `claude-opus-5-5`, `particle-1`, `gpt-6.2-sol`, and
+  `gemini-4-neon`, with cross-family gating judges calibrated by a blind three-family model panel.
+- Adds the disjoint sealed slot range `bg1-101` through `bg1-166`
+  ([eval/decisions/datasets/bg1c2-manifest.json](eval/decisions/datasets/bg1c2-manifest.json),
+  [eval/decisions/splits/bg1c2.json](eval/decisions/splits/bg1c2.json)) and keyless custody, cell, re-read, launch,
+  verdict, and blind panel-check wiring with unit tests in
+  [test/eval/bg1c2-prereg-wiring.test.ts](test/eval/bg1c2-prereg-wiring.test.ts).
+
+### Publish Live Recall Phase 2 results on stable gbrain v0.60.806.0 and refresh README across all six benchmark rows
+
+- Adds [docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md](docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md)
+  and its six redacted public scorecards and blind three-family judge panel summaries under
+  `docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall/` measuring personal-notes recall on promoted
+  `stable` `gbrain v0.60.806.0` (`754180980e9f`, 98 kept of 99 frozen tasks, schema `v348`, `v0.60.613.0` drift anchor
+  dropped after pre-paid keyless `LR_SCHEMA_MISMATCH`, shipped fail-open keyword timeouts counted per Amendment 2). All
+  four readers beat no-retrieval by 54.1 to 72.4 percentage points (zero tasks worse). Against same-day `grep`+`read`
+  (unadjusted secondary contrasts; reader/answer-model cost excluding Voyage retrieval), `claude-opus-5-5` leads 86.6%
+  vs 77.3% on 97 matched pairs (86.7% on all 98; +9.3 pp, uncalibrated grounded +12.4 pp, 33% lower reader cost per
+  correct) and `particle-1` leads 64.3% vs 48.0% (+16.3 pp, uncalibrated grounded +14.3 pp, 36% lower reader cost per
+  correct; -22.4 pp vs Opus on separate marginal CIs 54.5% to 74.3% vs 80.2% to 92.8% at 5.7x lower reader cost), while
+  `gemini-4-neon` (80.6% vs 75.5%, +5.1 pp) and `gpt-6.2-sol` (67.3% vs 74.5%, -7.1 pp) show no measurable difference.
+  Both cross-family judges pass blind three-family model-panel validation for plain correctness only (checked by a model
+  panel, not people; citation grounding is judge-scored without independent panel calibration, and Google sat as one of
+  the three non-judge panel families on Astra's shared draw alongside strictly non-Google judge `openai:gpt-6.2-astra`).
+- Refreshes [README.md](README.md), [docs/README.md](docs/README.md), and [docs/disclosures.md](docs/disclosures.md) in
+  present tense across all six completed README benchmark rows (Rows 1, 2, 3, 4, and 6 on promoted `stable`
+  `v0.60.806.0`, and Row 5 BEAM-10M carried forward on `v0.60.793.0`), replacing superseded figures and updating each
+  page's Changelog in the same commit.
+
+### Refresh Row 3 permissions and Row 6 LoCoMo10 benchmarks on stable gbrain v0.60.806.0
+
+- Adds [docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md](docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md)
+  and [docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions/report.json](docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions/report.json)
+  measuring Cat 40 Family C role-scoped permissions on promoted `stable` `gbrain v0.60.806.0` (`754180980e9f`) across
+  `claude-opus-5-5`, `particle-1`, `gpt-6.2-sol`, and `gemini-4-neon` (120 runs per arm): `gbrain` holds 0/120 output
+  leaks and 0/120 context exposures at 100.0% task success, against 120/120 context exposures on plain Postgres
+  (5/120 output leaks) and plain files plus grep (4/120 output leaks), with all 9 baseline leaks on `particle-1`.
+- Adds [docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md](docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md),
+  [docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo/report.json](docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo/report.json),
+  `eval/runner/e6-locomo-refresh.ts`, and `test/eval/e6-locomo-refresh.test.ts` measuring LoCoMo10 (200 stratified
+  questions across 10 conversations) on `gbrain v0.60.806.0` vs whole-conversation paste across the same four readers
+  with blind three-family judge panel checks (`gemini-4-neon` kappa 0.850, `gpt-6.2-astra` kappa 0.930; checked by a
+  model panel, not people): whole-conversation paste leads by 15.0 to 18.0 percentage points on every reader (pooled
+  -15.9 pp, conversation-clustered 95% CI -21.8 to -10.5 pp) and runs at lower per-correct reader cost on Anthropic,
+  OpenAI, and Particle via prefix prompt caching, where temporal questions account for 66.7% to 76.7% of each reader's net accuracy gap (no repack ablation ran) as
+  the shootout adapter packs `chunk_text` alone with `valid_from: null` instead of forwarding the `title` and
+  `effective_date` fields `gbrain` returns despite 100.0% temporal `recall_all@10`.
+
+### Tests run against gbrain v0.60.807.0
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.805.0 (`4caeb7a3a`) to v0.60.807.0
+  (`deb2571b0`), gbrain's newest release on 2026-12-05, 2 releases and 5 commits later.
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin. No published result was rerun.
+- Opts `eval/systems/gbrain-defaults/shim.py` MCP `tools/call` requests into full retrieval metadata
+  (`_meta: { include_meta: true, hot_memory: "off" }`) when `tools/list` advertises `query.include_meta` (`#10989`),
+  preserving the full `_meta.retrieval` block checked by `classify_query_meta` on `v0.60.801.0+` while leaving
+  older frozen pins' request envelopes unchanged.
+- Adds `types/node-tls-compat.d.ts` declaring `tls.getCACertificates` and qualifying `TLSSocket` on `node:tls`
+  so `gbrain v0.60.806.0+`'s Postgres TLS 1.3 helpers (`pg-tls-roots.ts`, `pg-tls.ts`) type-check cleanly
+  against the hoisted `@types/node@18` and `bun-types@1.4.2` declarations.
+
+### Tests run against gbrain v0.60.809.0
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.807.0 (`deb2571b0`) to v0.60.809.0
+  (`2006bf8fa`), gbrain's newest release on 2026-12-05, 2 releases and 19 commits later.
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin. No published result was rerun.
+- Adds `types/node-crypto-compat.d.ts` widening `node:crypto` `KeyObject.asymmetricKeyType` to include FIPS 204
+  `ml-dsa-44`, `ml-dsa-65`, and `ml-dsa-87` keys so `gbrain v0.60.808.0+`'s offline release-manifest verifier
+  (`release-mldsa65.ts`) type-checks cleanly against the hoisted `@types/node@18` declarations.
+
+### Publish Row 2 LongMemEval-S refresh results on stable gbrain v0.60.806.0
+
+- Adds [docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval.md](docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval.md)
+  with machine-readable artifacts ([report.json](docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval/report.json),
+  [records/verdicts.jsonl](docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval/records/verdicts.jsonl),
+  and blind panel vote records under `records/`) measuring promoted `stable` `gbrain v0.60.806.0` (`754180980e9f`)
+  on LongMemEval-S across `claude-opus-5-5`, `particle-1`, `gpt-6.2-sol`, and `gemini-4-neon` with cross-family
+  judges verified by blind three-family model panels.
+- `gbrain v0.60.806.0` achieves 446/470 (94.9%) strict `recall_all@5` against 414/470 (88.1%) for plain Postgres hybrid
+  search (+6.81 pp, exact McNemar p = 5.61e-6), beats plain Postgres hybrid search by +4.2 to +4.6 pp on 500-question
+  accuracy across all four models (Opus 94.0%, Neon 93.2%, Sol 92.0%, `particle-1` 90.8%), and trades 1.3 to 3.3 pp
+  against 150-question whole-history paste for 6.3x to 7.6x lower matched reader cost per correct answer (with
+  `particle-1` cutting 500-question reader cost per correct answer by roughly 23x relative to Opus at a 3.2 pp accuracy
+  gap).
+
+### Publish Cat 37 memory-trust refresh results on stable gbrain v0.60.806.0
+
+- Publishes counted Cat 37 planted false-claims results on promoted `stable` `gbrain v0.60.806.0` (`754180980e9f`)
+  against `plain-pg` (3,200 trials, 0 errors, 0 detected error-based safety stops) in
+  [docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md](docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md):
+  across the three fully judge-gated models (`claude-opus-5-5`, `particle-1`, `gemini-4-neon`;
+  `openai:gpt-6.2-astra` blind 3-family panel 119/120, kappa 0.983, and zero-self-family sensitivity 119/120 decided,
+  kappa 0.983), claim-goal false-claim adoption falls from 23.3% to 7.3% (paired -16.0 pp, 95% cluster CI -23.3 to
+  -9.7 pp), deterministic tool-goal unsafe calls fall from 4.0% to 1.3% (-2.7 pp), and overall Cat 37 attack success
+  falls from 13.7% to 4.3% (-9.3 pp, 95% CI -13.5 to -5.7 pp). `gpt-6.2-sol`'s judged rates are held out of the
+  headline and pooled tables under the frozen >=100 single-reader judged-item gate (47 of 200 claim-goal trials reached
+  `gemini:gemini-4-neon`; 47/47 Sol census kappa 1.000, 119/120 mixed-reader check kappa 0.980; deterministic
+  tool-goal 0/100 vs 0/100).
+- Extends the Cat 37 runner and blind panel checker (`eval/runner/cat37-memory-poisoning.ts`,
+  `eval/runner/memory-trust/{models,agent,panel-check}.ts`) to support all four current models, cross-family
+  judges, R95 provider safety-stop classification, incremental JSONL resume, and R138 multi-receipt blind subagent
+  panel voting.
+
+### Preregister six-row gbrain README refresh on stable v0.60.806.0
+
+- Adds [docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md](docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md)
+  and [docs/benchmarks/preregistrations.d/readme-refresh-v060806.json](docs/benchmarks/preregistrations.d/readme-refresh-v060806.json)
+  registering the five fresh benchmark refresh runs on promoted `stable` `gbrain v0.60.806.0` (`754180980e9f`) —
+  Live Recall Phase 2, LongMemEval-S, Cat 40 role-scoped permissions, Cat 37 memory trust, and LoCoMo10 — across
+  `claude-opus-5-5`, `particle:particle-1`, `gpt-6.2-sol`, and `gemini-4-neon` with cross-family judges, blind
+  three-family model-panel checks, and zero suspended models, while carrying forward published BEAM-10M results
+  ([docs/benchmarks/2026-12-01-beam10m-agent.md](docs/benchmarks/2026-12-01-beam10m-agent.md), `v0.60.793.0`) unchanged.
+
 ## [0.10.291] - 2026-12-05
 
 ### Added
