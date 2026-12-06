@@ -260,28 +260,46 @@ async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<
 async function splicedPageFile(engine: BrainEngine, snapshot: PageSnapshot, frontmatter: Record<string, unknown>, replacements: readonly BodyReplacement[],
   appendTo?: 'truth' | 'timeline'): Promise<StreamedFileContent | null> {
   const ledger = snapshotLedger(snapshot);
-  if (!appendTo && (ledgerApplies(ledger) || replacements.some(r => r.start === r.end))) return null;
+  if (!appendTo && ledgerApplies(ledger)) return null;
   const head = serializePageToMarkdown({ ...withoutBody(snapshot.page), frontmatter, compiled_truth: '', timeline: '' } as never, snapshot.tags).slice(0, -1);
   const pageId = Number(snapshot.page.id);
   const produce = async function* (exec: BrainEngine): AsyncIterable<Uint8Array | string> {
     const body = await openSegmentedBody(exec, { pageId, ledger });
+    // Exact same region ownership rule as page-body/splice.ts: an insertion at truthBytes appends to truth.
+    const regionOf = (r: BodyReplacement): 'truth' | 'timeline' =>
+      body.bodyBytes > body.truthBytes && (r.start === r.end ? r.start > body.truthBytes : r.start >= body.truthBytes) ? 'timeline' : 'truth';
     yield head;
     let separated = false;
     for (const region of ['truth', 'timeline'] as const) {
       const pieces = async function* (): AsyncIterable<Uint8Array> {
+        let first = true;
         for await (const piece of readBodyRange(exec, { pageId, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region, body })) {
           if (appendTo) { yield piece.bytes; continue; }
+          if (!piece.bytes.length) continue;
           const start = piece.storedStart, end = start + piece.bytes.length;
-          let at = 0;
-          for (const r of replacements) {
-            if (r.start >= end || r.end <= start) continue;
-            if (r.start > start + at) yield piece.bytes.subarray(at, r.start - start);
-            if (r.start >= start) yield r.bytes;
-            at = Math.max(at, Math.min(r.end, end) - start);
+          const mine = replacements.filter(r => r.start === r.end
+            ? regionOf(r) === region && (r.start > start || (first && r.start === start)) && r.start <= end
+            : r.start < end && r.end > start);
+          first = false;
+          let cur = start;
+          for (const r of mine) {
+            if (r.start === r.end || r.start >= start) {
+              if (r.start > cur) yield piece.bytes.subarray(cur - start, r.start - start);
+              if (r.bytes.length) yield r.bytes;
+              cur = r.start === r.end ? r.start : Math.min(r.end, end);
+            } else {
+              cur = Math.max(cur, Math.min(r.end, end));
+            }
           }
-          if (at < piece.bytes.length) yield piece.bytes.subarray(at);
+          if (cur < end) yield piece.bytes.subarray(cur - start);
         }
-        if (appendTo === region) for (const r of replacements) yield r.bytes;
+        if (appendTo === region) {
+          for (const r of replacements) yield r.bytes;
+        } else if (!appendTo && first) {
+          for (const r of replacements) {
+            if (r.start === r.end && regionOf(r) === region && r.bytes.length) yield r.bytes;
+          }
+        }
       };
       for await (const bytes of pieces()) {
         if (!bytes.length) continue;

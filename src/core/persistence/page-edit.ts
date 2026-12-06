@@ -18,7 +18,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { sanitizeText } from '../batch-rows.ts';
-import { needsEmptyTimelineSentinel, serializePageToMarkdown } from '../markdown.ts';
+import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal.ts';
@@ -163,6 +163,36 @@ export function parsePageEdits(value: unknown): PageEdit[] {
   });
 }
 
+const timelineDelimiterError = () => editError(
+  'edit_invalid',
+  'section edit contains a timeline delimiter that would split compiled_truth.',
+  'Edit compiled_truth sections without timeline delimiters; use append_page with region: \'timeline\' to add timeline entries.',
+);
+
+function lastNonBlankTrimmedLine(text: string): string {
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i]!.trim();
+    if (t.length > 0) return t;
+  }
+  return '';
+}
+
+function assertSectionTextNoTimelineDelimiter(heading: string, content: string): void {
+  const headingLines = heading.split(/\r?\n/);
+  const contentLines = content.split(/\r?\n/);
+  if (headingLines.some(l => timelineSentinelKind(l.trim()) === 'marker')
+    || contentLines.some(l => timelineSentinelKind(l.trim()) === 'marker')) {
+    throw timelineDelimiterError();
+  }
+  if (findTimelineSplitIndex(['prior', ...contentLines]) !== -1) {
+    throw timelineDelimiterError();
+  }
+  if (needsEmptyTimelineSentinel(`prior\n\n${content}`)) {
+    throw timelineDelimiterError();
+  }
+}
+
 /** Validates `section`: `{ heading, mode: 'replace'|'append'|'prepend', content, occurrence?, create_if_missing? }`. */
 export function parseEditSection(value: unknown): PageSectionEdit {
   const record = value as Record<string, unknown> | null;
@@ -204,6 +234,7 @@ export function parseEditSection(value: unknown): PageSectionEdit {
     throw editError('edit_protected_span', 'section edit would write a protected fence marker.',
       'Use the takes_* operations or remember/forget for takes and facts.');
   }
+  assertSectionTextNoTimelineDelimiter(record.heading as string, record.content as string);
   return {
     heading: record.heading,
     mode: record.mode as SectionEditMode,
@@ -392,8 +423,8 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
     });
     const inside = (at: number) => ranges.find(r => segments[r.index].editable && at >= r.start && at + edit.old_text.length <= r.end);
     const expected = edit.expect_matches ?? 1;
-    const nonOverlapping = expected > 1;
-    // Bounded count: stop at expected + 1 when expect_matches > 1, or scan exact count when expected === 1 on inline pages.
+    // Explicit expect_matches (1..100) uses non-overlapping counting; omitting expect_matches retains legacy uniqueness semantics.
+    const nonOverlapping = edit.expect_matches !== undefined;
     const cap = edit.expect_matches !== undefined ? expected + 1 : Number.POSITIVE_INFINITY;
     const allowed: Array<{ at: number; range: { start: number; end: number; index: number; canonical: number } }> = [];
     let protectedHit = false;
@@ -480,6 +511,12 @@ function resolveSectionReplacement(
     }
     const explicitHash = /^\s*(#{1,6})[ \t]+(.+)$/.exec(section.heading.trim());
     const headingLine = explicitHash ? `${explicitHash[1]} ${explicitHash[2]!.trim()}` : `## ${stripLeadingHeadingHashes(section.heading)}`;
+    if (scan.truthEndsWithDash && isTimelineHeadingAfterDash(headingLine)) {
+      throw timelineDelimiterError();
+    }
+    if (truthEndByte > 0 && needsEmptyTimelineSentinel(`prior\n\n${headingLine}\n\n${bodyText}`)) {
+      throw timelineDelimiterError();
+    }
     const sep = truthEndByte === 0 ? ''
       : truthTailBytes.length >= 2 && truthTailBytes[0] === 0x0a && truthTailBytes[1] === 0x0a ? ''
         : truthTailBytes.length >= 1 && truthTailBytes[truthTailBytes.length - 1] === 0x0a ? '\n'
@@ -523,6 +560,17 @@ function resolveSectionReplacement(
     if (leadingHeading && normalizeSectionHeading(leadingHeading[2]!) === normalizeSectionHeading(span.heading)) {
       effectiveBody = nlIdx === -1 ? '' : effectiveBody.slice(nlIdx + 1).replace(/^(?:\r?\n)+/, '');
     }
+  }
+  const placedTail = section.mode === 'replace' ? effectiveBody
+    : (section.mode === 'append' || !span.hasBody) ? bodyText : '';
+  if (placedTail.length > 0 && lastNonBlankTrimmedLine(placedTail) === '---'
+    && span.nextHeadingLine !== null && isTimelineHeadingAfterDash(span.nextHeadingLine.trim())) {
+    throw timelineDelimiterError();
+  }
+  if (span.level === 2 && span.byteStart > 0 && isBareTimelineHeading(`## ${span.heading}`)
+    && (section.mode === 'replace' || !span.hasBody)
+    && needsEmptyTimelineSentinel(`prior\n\n## ${span.heading}\n\n${effectiveBody}`)) {
+    throw timelineDelimiterError();
   }
   const hasNextAfterSpan = span.byteEnd < truthEndByte || span.endedAtTimeline;
   const prefixNl = span.headingHasNewline ? '' : '\n';
@@ -994,12 +1042,13 @@ export async function locateSegmentedEdits(engine: BrainEngine, input: { sourceI
     { lo: page.truthBytes, hi: page.bodyBytes, rows: rows.filter(r => r.region === 'timeline') }];
   const scanBudget = { scanned: 0, maxScanBytes };
   let reps: BodyReplacement[] = [];
+  let cumulativeNetGrowth = 0;
   for (const [index, edit] of input.edits.entries()) {
     if (edit.old_text.includes('<!-- timeline -->') || (!within && input.head.includes(edit.old_text))) return null;
     const needle = Buffer.from(edit.old_text, 'utf8');
     const expected = edit.expect_matches ?? 1;
     const limit = expected + 1;
-    const nonOverlapping = expected > 1;
+    const nonOverlapping = edit.expect_matches !== undefined;
     // A match into protected text is never kept (a remote caller's view hides it: absent); expected + 1 kept matches settle mismatch, so the scan stops there.
     let protectedHit = false;
     const keep = (m: Match) => {
@@ -1038,6 +1087,9 @@ export async function locateSegmentedEdits(engine: BrainEngine, input: { sourceI
           : `Read the page again and update expect_matches to ${allowed.length} or adjust old_text.`,
         `edit_index=${index} ${atLeast ? `match_count={"at_least":${allowed.length}}` : `match_count=${allowed.length}`} expect_matches=${expected}`);
     }
+    const projectedGrowth = cumulativeNetGrowth + allowed.length * (Buffer.byteLength(edit.new_text, 'utf8') - needle.length);
+    if (projectedGrowth > maxGrowthBytes) throw growthCeilingError(projectedGrowth, maxGrowthBytes);
+    cumulativeNetGrowth = projectedGrowth;
     const newBytes = Buffer.from(edit.new_text, 'utf8');
     // Fuse consecutive matches that share a prior BodyReplacement, preserving untouched interior bytes.
     const nextReps: BodyReplacement[] = [];
@@ -1074,9 +1126,11 @@ export async function locateSegmentedEdits(engine: BrainEngine, input: { sourceI
       }
     }
     flushGroup();
-    reps = [...reps.filter(r => !absorbed.has(r)), ...nextReps].sort((a, b) => a.start - b.start || a.end - b.end);
-    const netGrowth = reps.reduce((n, r) => n + r.bytes.length - (r.end - r.start), 0);
-    if (netGrowth > maxGrowthBytes) throw growthCeilingError(netGrowth, maxGrowthBytes);
+    // Also absorb prior zero-length deletions (skipped by regionMatches) enclosed by any new replacement.
+    const enclosedByNext = (r: BodyReplacement) => nextReps.some(n =>
+      r.start >= n.start && r.end <= n.end && (r.start < r.end || (r.start > n.start && r.end < n.end)),
+    );
+    reps = [...reps.filter(r => !absorbed.has(r) && !enclosedByNext(r)), ...nextReps].sort((a, b) => a.start - b.start || a.end - b.end);
   }
   return { replacements: reps, diff: await segmentedEditDiff(engine, { ...input, ...src }, rows, regions, reps) };
 }

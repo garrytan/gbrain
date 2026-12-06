@@ -7,7 +7,8 @@
  * heading_path, duplicate count, code-fence rules, and `<!-- timeline -->`
  * boundary.
  */
-import { FENCE, HEADING, HEADING_MAX_CHARS, clip } from './page-window/window.ts';
+import { HEADING, HEADING_MAX_CHARS, clip } from './page-window/window.ts';
+import { stepCodeFence } from './fence-scan.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from './facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from './takes-fence.ts';
 
@@ -59,6 +60,10 @@ export interface MarkdownSectionSpan {
   byteEnd: number;
   /** True when the section terminated at `<!-- timeline -->`. */
   endedAtTimeline: boolean;
+  /** True when this heading was matched after `<!-- timeline -->` (only possible with timelinePolicy: 'continue-if-unmatched'). */
+  inTimeline: boolean;
+  /** Raw text of the next heading line that closed this section, or null when ended at timeline/EOF. */
+  nextHeadingLine: string | null;
 }
 
 export interface ScanSectionsOptions {
@@ -68,6 +73,12 @@ export interface ScanSectionsOptions {
   skipProtectedFences?: boolean;
   /** Stop scanning once the first matched section closes (used by segmented get_page section: to bound read bytes). */
   stopAfterFirstMatch?: boolean;
+  /**
+   * How to behave at `<!-- timeline -->`:
+   * - 'stop' (default, used by edit_page): truth-only; stop scanning immediately at the separator.
+   * - 'continue-if-unmatched' (used by get_page section:): stop if a truth match was already found, otherwise reset heading_path and keep searching inside timeline.
+   */
+  timelinePolicy?: 'stop' | 'continue-if-unmatched';
   /** Callback invoked for every line (and continuation piece) inside the FIRST matched section. */
   onFirstMatchLine?: (text: string, line: number, continued: boolean) => void;
   /** Explicit scan byte ceiling; throws when exceeded (guard for segmented scans). */
@@ -83,6 +94,8 @@ export interface ScanSectionsResult {
   truthEndByte: number;
   /** Last up to 2 raw bytes immediately preceding truthEndByte (for create_if_missing spacing). */
   truthTailBytes: number[];
+  /** True when the last non-blank line before truthEndByte was a bare `---` rule. */
+  truthEndsWithDash: boolean;
   /** True when the scan encountered `<!-- timeline -->`. */
   sawTimeline: boolean;
   /** Total UTF-8 bytes scanned. */
@@ -103,6 +116,7 @@ export class SectionScanner {
   private readonly want: string | null;
   private readonly skipProtectedFences: boolean;
   private readonly stopAfterFirstMatch: boolean;
+  private readonly timelinePolicy: 'stop' | 'continue-if-unmatched';
   private readonly onFirstMatchLine?: (text: string, line: number, continued: boolean) => void;
   private readonly maxScanBytes?: number;
   private readonly onScanLimitExceeded?: (scannedBytes: number, maxScanBytes: number) => Error;
@@ -113,7 +127,7 @@ export class SectionScanner {
   private lineByteStart = 0;
   private byteOffset = 0;
   private continued = false;
-  private codeFence = false;
+  private codeFence: string | null = null;
   private protectedFence: 'facts' | 'takes' | null = null;
 
   private readonly stack: Array<{ level: number; text: string }> = [];
@@ -125,6 +139,8 @@ export class SectionScanner {
 
   private truthEndByte: number | null = null;
   private truthTailBytes: number[] = [];
+  private truthEndsWithDash = false;
+  private inTimeline = false;
   private sawTimeline = false;
   private stopped = false;
 
@@ -132,6 +148,7 @@ export class SectionScanner {
     this.want = opts.targetHeading !== undefined ? normalizeSectionHeading(opts.targetHeading) : null;
     this.skipProtectedFences = opts.skipProtectedFences === true;
     this.stopAfterFirstMatch = opts.stopAfterFirstMatch === true;
+    this.timelinePolicy = opts.timelinePolicy ?? 'stop';
     this.onFirstMatchLine = opts.onFirstMatchLine;
     this.maxScanBytes = opts.maxScanBytes;
     this.onScanLimitExceeded = opts.onScanLimitExceeded;
@@ -181,15 +198,16 @@ export class SectionScanner {
         this.byteOffset += raw.length;
       }
     }
-    const endByte = this.truthEndByte ?? this.byteOffset;
-    this.closeOpenFromLevel(0, endByte, false);
+    const endByte = this.inTimeline ? this.byteOffset : (this.truthEndByte ?? this.byteOffset);
+    this.closeOpenFromLevel(0, endByte, false, null);
     this.matches.sort((a, b) => a.byteStart - b.byteStart);
     return {
       matches: this.matches,
       listedHeadings: this.listedHeadings,
       totalHeadings: this.totalHeadings,
-      truthEndByte: endByte,
+      truthEndByte: this.truthEndByte ?? this.byteOffset,
       truthTailBytes: this.truthTailBytes,
+      truthEndsWithDash: this.truthEndsWithDash,
       sawTimeline: this.sawTimeline,
       scannedBytes: this.byteOffset,
     };
@@ -259,12 +277,13 @@ export class SectionScanner {
     return wasProtected || sawMarker || this.protectedFence !== null;
   }
 
-  private closeOpenFromLevel(level: number, endByte: number, endedAtTimeline: boolean): void {
+  private closeOpenFromLevel(level: number, endByte: number, endedAtTimeline: boolean, nextHeadingLine: string | null): void {
     for (let i = this.openMatches.length - 1; i >= 0; i--) {
       const m = this.openMatches[i]!;
       if (level > 0 && m.span.level < level) continue;
       m.span.byteEnd = endByte;
       m.span.endedAtTimeline = endedAtTimeline;
+      m.span.nextHeadingLine = nextHeadingLine;
       this.matches.push(m.span);
       this.openMatches.splice(i, 1);
       if (m.isFirst && this.stopAfterFirstMatch) {
@@ -282,13 +301,19 @@ export class SectionScanner {
     if (!this.continued) {
       const inProtected = this.updateProtectedFence(matchText);
       if (!inProtected) {
-        if (FENCE.test(matchText)) {
-          this.codeFence = !this.codeFence;
-        } else if (!this.codeFence) {
+        const fenceStep = stepCodeFence(matchText, this.codeFence);
+        if (fenceStep.isFenceLine) {
+          this.codeFence = fenceStep.open;
+        } else if (this.codeFence === null) {
           if (matchText.trim() === TIMELINE_SENTINEL_LINE) {
             this.sawTimeline = true;
-            this.truthEndByte = this.lineByteStart;
-            this.closeOpenFromLevel(0, this.lineByteStart, true);
+            if (this.truthEndByte === null) this.truthEndByte = this.lineByteStart;
+            this.closeOpenFromLevel(0, this.lineByteStart, true, null);
+            if (this.timelinePolicy === 'continue-if-unmatched' && !this.sawFirstMatch) {
+              this.stack.length = 0;
+              this.inTimeline = true;
+              return;
+            }
             this.stopped = true;
             return;
           }
@@ -299,13 +324,21 @@ export class SectionScanner {
       this.updateProtectedFence(matchText);
     }
 
-    this.updateTailBytes(raw, hasNewline);
+    if (!this.inTimeline) {
+      this.updateTailBytes(raw, hasNewline);
+      if (!this.continued) {
+        const trimmed = matchText.trim();
+        if (trimmed.length > 0) this.truthEndsWithDash = trimmed === '---';
+      } else if (matchText.trim().length > 0) {
+        this.truthEndsWithDash = false;
+      }
+    }
 
     let openedNow: OpenMatch | null = null;
     if (headingMatch) {
       const level = headingMatch[1]!.length;
       const headingText = headingMatch[2]!;
-      this.closeOpenFromLevel(level, this.lineByteStart, false);
+      this.closeOpenFromLevel(level, this.lineByteStart, false, matchText);
       if (this.stopped) return;
       while (this.stack.length && this.stack[this.stack.length - 1]!.level >= level) this.stack.pop();
       this.totalHeadings++;
@@ -334,6 +367,8 @@ export class SectionScanner {
           blankAfterHeading: false,
           byteEnd: lineEndByte,
           endedAtTimeline: false,
+          inTimeline: this.inTimeline,
+          nextHeadingLine: null,
         };
         openedNow = { span, sawLineAfterHeading: false, isFirst };
         this.openMatches.push(openedNow);

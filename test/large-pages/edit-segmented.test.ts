@@ -15,6 +15,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { conversationBody } from '../helpers/conversation-page.ts';
 import { FACTS_BLOCK } from '../helpers/segment-bodies.ts';
 import { openAppendBrain, type AppendBrain } from '../helpers/append-brain.ts';
@@ -537,6 +539,114 @@ for (const kind of testBackends()) {
         remote: false, head: fm('Seg EM'), ledger: emptyLedger,
         limits: { maxScanBytes: 64 * 1024 },
       })).rejects.toMatchObject({ code: 'edit_invalid' });
+    }, 600_000);
+
+    test('deletion edit followed by spanning edit absorbs zero-length replacement without duplicating bytes, and explicit expect_matches: 1 counts non-overlapping', async () => {
+      const SEG_DEL = 'notes/edit-seg-del-span';
+      const doc = fm('Del Span') + [
+        'Marker: AAA_MIDDLE_BBB.',
+        'Overlap: zzaaazz.',
+        conversationBody(1_200_000, { seed: 41 }),
+      ].join('\n\n') + '\n';
+      await brain.seed(SEG_DEL, doc);
+      expect((await brain.body(SEG_DEL)).storage).toBe('segmented');
+      const rev0 = await revision(SEG_DEL);
+
+      // Edit 1 deletes '_MIDDLE_' (zero-length BodyReplacement), edit 2 spans across it matching 'AAABBB'
+      const res = await brain.call('edit_page', {
+        slug: SEG_DEL, expected_revision: rev0, request_id: randomUUID(),
+        edits: [
+          { old_text: '_MIDDLE_', new_text: '' },
+          { old_text: 'AAABBB', new_text: 'REPLACED' },
+        ],
+      });
+      expect({ isError: res.isError, body: res.body }).toMatchObject({ isError: false });
+      const truth1 = (await brain.body(SEG_DEL)).truth;
+      expect(truth1).toContain('Marker: REPLACED.');
+      expect(truth1).not.toContain('REPLACEDBBB');
+      expect(truth1).not.toContain('_MIDDLE_');
+
+      // Omitted expect_matches refuses overlapping 'aa' in 'zzaaazz', explicit expect_matches: 1 succeeds non-overlapping
+      const rev1 = await revision(SEG_DEL);
+      const legacy = await brain.call('edit_page', {
+        slug: SEG_DEL, expected_revision: rev1, request_id: randomUUID(),
+        edits: [{ old_text: 'aa', new_text: 'X' }],
+      });
+      expect(legacy.isError).toBe(true);
+      expect(legacy.body.error).toBe('edit_ambiguous_match');
+
+      const explicit1 = await brain.call('edit_page', {
+        slug: SEG_DEL, expected_revision: rev1, request_id: randomUUID(),
+        edits: [{ old_text: 'aa', new_text: 'X', expect_matches: 1 }],
+      });
+      expect({ isError: explicit1.isError, body: explicit1.body }).toMatchObject({ isError: false });
+      expect((await brain.body(SEG_DEL)).truth).toContain('Overlap: zzXazz.');
+    }, 600_000);
+
+    test('Git-backed segmented section append and create_if_missing stream through splicedPageFile without whole-body fallback and reject timeline delimiters', async () => {
+      const repoBrain = await openAppendBrain(kind, { repo: true });
+      try {
+        const SLUG = 'notes/git-seg-section';
+        const timeline = '- 2026-01-01 Git segmented timeline entry.';
+        const doc = [
+          fm('Git Seg Sections').trimEnd(),
+          '',
+          '## Goals',
+          '',
+          '- Goal 1',
+          '',
+          '## Archive',
+          '',
+          conversationBody(1_200_000, { seed: 51 }),
+          '',
+          '<!-- timeline -->',
+          '',
+          timeline,
+          '',
+        ].join('\n');
+        expect(await repoBrain.call('put_page', { slug: SLUG, content: doc, request_id: randomUUID() })).toMatchObject({ isError: false });
+        expect((await repoBrain.body(SLUG)).storage).toBe('segmented');
+
+        // Timeline delimiter inside section content is refused identically to inline
+        const rev0 = (await repoBrain.call('get_page', { slug: SLUG, body: 'none' })).body.revision as string;
+        const bad = await repoBrain.call('edit_page', {
+          slug: SLUG, expected_revision: rev0, request_id: randomUUID(),
+          section: { heading: 'Goals', mode: 'append', content: '<!-- timeline -->\n- Hijack' },
+        });
+        expect(bad.isError).toBe(true);
+        expect(bad.body.error).toBe('edit_invalid');
+
+        // Section append (zero-width insertion mid-truth) MUST splice directly through splicedPageFile (spliceWork.segmented > 0)
+        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0 });
+        const app = await repoBrain.call('edit_page', {
+          slug: SLUG, expected_revision: rev0, request_id: randomUUID(),
+          section: { heading: 'Goals', mode: 'append', content: '- Goal 2' },
+        });
+        expect({ isError: app.isError, body: app.body }).toMatchObject({ isError: false });
+        expect(spliceWork.segmented).toBeGreaterThan(0);
+
+        // create_if_missing (zero-width insertion at exact truth/timeline boundary) MUST splice directly through splicedPageFile
+        const rev1 = (await repoBrain.call('get_page', { slug: SLUG, body: 'none' })).body.revision as string;
+        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0 });
+        const created = await repoBrain.call('edit_page', {
+          slug: SLUG, expected_revision: rev1, request_id: randomUUID(),
+          section: { heading: 'Follow-ups', mode: 'append', content: '- Verify disk file', create_if_missing: true },
+        });
+        expect({ isError: created.isError, body: created.body }).toMatchObject({ isError: false });
+        expect(spliceWork.segmented).toBeGreaterThan(0);
+
+        const storedBody = await repoBrain.body(SLUG);
+        expect(storedBody.truth).toContain('- Goal 1\n- Goal 2');
+        expect(storedBody.truth).toContain('## Follow-ups\n\n- Verify disk file');
+        expect(storedBody.timeline).toContain(timeline);
+
+        const onDisk = readFileSync(join(repoBrain.root!, `${SLUG}.md`), 'utf8');
+        expect(onDisk).toContain('- Goal 1\n- Goal 2');
+        expect(onDisk).toContain('## Follow-ups\n\n- Verify disk file\n\n<!-- timeline -->\n\n' + timeline);
+        expect(onDisk.split('## Follow-ups').length).toBe(2);
+      } finally {
+        await repoBrain.close();
+      }
     }, 600_000);
   });
 }

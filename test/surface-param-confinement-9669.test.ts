@@ -456,6 +456,16 @@ describe('nested fullSurfaceOnly param confinement and STARTER_CALLABLE_NESTED_P
       { surface: 'starter', ceiling: 'full', transport: 'stdio', canWiden: true, readOnly: false, isCallable: () => true });
     expect(refused?.code).toBe(CODE);
     expect(refused?.message).toContain('edits[].secret_knob');
+
+    // filterCallableNestedParamDef retains allowlisted nested fullSurfaceOnly fields (edits[].expect_matches)
+    // and strips unallowlisted nested fullSurfaceOnly properties (edits[].secret_knob) on starter.
+    const filteredStarter = surfaces.filterCallableNestedParamDef(syntheticOp, syntheticOp.params.edits!, 'edits', 'starter');
+    expect(filteredStarter.items?.properties).toHaveProperty('old_text');
+    expect(filteredStarter.items?.properties).toHaveProperty('expect_matches');
+    expect(filteredStarter.items?.properties).not.toHaveProperty('secret_knob');
+    const filteredFull = surfaces.filterCallableNestedParamDef(syntheticOp, syntheticOp.params.edits!, 'edits', 'full');
+    expect(filteredFull.items?.properties).toHaveProperty('expect_matches');
+    expect(filteredFull.items?.properties).toHaveProperty('secret_knob');
   });
 });
 

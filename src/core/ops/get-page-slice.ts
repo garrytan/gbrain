@@ -176,6 +176,7 @@ export async function readSectionWithSpan(
   const scan = await scanMarkdownSectionsStream(stream, {
     targetHeading: heading,
     stopAfterFirstMatch: opts?.stopAfterFirstMatch === true,
+    timelinePolicy: 'continue-if-unmatched',
     onFirstMatchLine: (lineText, line, continued) => {
       if (!lineText.trim()) return;
       lastText = line;

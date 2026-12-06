@@ -537,6 +537,82 @@ describe('edit_page section edits and expect_matches guard (ossgb-1206 A1)', () 
     expect(() => applyPageSectionEdit(snap.page, snap.tags, false, { heading: 'Goals', mode: 'replace', content: 'X'.repeat(2000) }, undefined, { maxGrowthBytes: 512 })).toThrow(/net byte growth/);
     expect(() => applyPageSectionEdit(snap.page, snap.tags, false, { heading: 'Goals', mode: 'replace', content: 'ok' }, undefined, { maxScanBytes: 4 })).toThrow(/scan work/);
   });
+
+  test('section edit refuses timeline delimiters (marker, dash+Timeline, cross-boundary dash, bare dated Timeline) and preserves siblings past nested code fences', async () => {
+    const doc = [
+      '---',
+      'title: Delimiter Guard',
+      'type: note',
+      '---',
+      '',
+      '## Example',
+      '',
+      '````markdown',
+      '```',
+      'inside fence',
+      '~~~',
+      '````',
+      '',
+      '## Timeline',
+      '',
+      'Prose timeline notes in truth.',
+      '',
+      '<!-- timeline -->',
+      '',
+      '- 2026-01-01: Real timeline entry.',
+      '',
+    ].join('\n');
+    await seed('notes/sec-delim', doc);
+    const rev0 = (await read('notes/sec-delim')).revision;
+
+    // 1. Explicit timeline marker in section.content
+    for (const badContent of [
+      'Before\n<!-- timeline -->\nAfter',
+      'Before\n--- timeline ---\nAfter',
+      'Before\n---\n\n## Timeline\n\n- 2026-01-02: Split',
+      'Before\n\n## Timeline\n\n- 2026-01-02: Bare dated split',
+      'Horizontal rule right before existing Timeline heading\n\n---',
+    ]) {
+      const r = await call('edit_page', {
+        slug: 'notes/sec-delim', expected_revision: rev0, request_id: randomUUID(),
+        section: { heading: 'Example', mode: 'replace', content: badContent },
+      });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('edit_invalid');
+    }
+
+    // 2. Replace ## Example (which has nested 4-backtick + 3-backtick + ~~~ fence) MUST NOT swallow ## Timeline sibling
+    const okReplace = await call('edit_page', {
+      slug: 'notes/sec-delim', expected_revision: rev0, request_id: randomUUID(),
+      section: { heading: 'Example', mode: 'replace', content: 'Clean updated example.' },
+    });
+    expect({ isError: okReplace.isError, text: okReplace.text }).toMatchObject({ isError: false });
+    const after = await read('notes/sec-delim');
+    expect(after.content).toContain('## Example\n\nClean updated example.');
+    expect(after.content).toContain('## Timeline\n\nProse timeline notes in truth.');
+    expect(after.content).toContain('- 2026-01-01: Real timeline entry.');
+  });
+
+  test('explicit expect_matches: 1 uses non-overlapping count while omitted expect_matches keeps legacy uniqueness refusal', async () => {
+    await seed('notes/em-overlap', '---\ntitle: Overlap\ntype: note\n---\n\nValue: aaa.\n');
+    const rev0 = (await read('notes/em-overlap')).revision;
+
+    // Omitted expect_matches retains legacy overlapping ambiguity check ("aa" matches at 0 and 1 in "aaa")
+    const legacy = await call('edit_page', {
+      slug: 'notes/em-overlap', expected_revision: rev0, request_id: randomUUID(),
+      edits: [{ old_text: 'aa', new_text: 'X' }],
+    });
+    expect(legacy.isError).toBe(true);
+    expect(legacy.text).toContain('edit_ambiguous_match');
+
+    // Explicit expect_matches: 1 counts non-overlapping matches (1 match of "aa" in "aaa")
+    const explicit1 = await call('edit_page', {
+      slug: 'notes/em-overlap', expected_revision: rev0, request_id: randomUUID(),
+      edits: [{ old_text: 'aa', new_text: 'X', expect_matches: 1 }],
+    });
+    expect({ isError: explicit1.isError, text: explicit1.text }).toMatchObject({ isError: false });
+    expect((await read('notes/em-overlap')).content).toContain('Value: Xa.');
+  });
 });
 
 describe('repo-less keyless PGLite parity for get_page section + edit_page section & expect_matches', () => {

@@ -130,4 +130,78 @@ describe('markdown-sections shared byte-range scanner', () => {
     expect(buf.subarray(res.matches[0]!.byteStart, res.matches[0]!.byteEnd).toString('utf8')).toBe('## Notes\n\nOuter.\n\n### Notes\n\nInner.\n\n');
     expect(buf.subarray(res.matches[1]!.byteStart, res.matches[1]!.byteEnd).toString('utf8')).toBe('### Notes\n\nInner.\n\n');
   });
+
+  test('CommonMark code fence rules keep shorter/mismatched inner fences closed and never hide following real headings', async () => {
+    const doc = [
+      '## Example',
+      '',
+      '````markdown',
+      '```',
+      '## Fake Heading Inside Nested Backticks',
+      '~~~',
+      '````',
+      '',
+      'Inline code line ```foo`bar``` is not a fence opener.',
+      '',
+      '## Next Real Section',
+      '',
+      'Survives intact.',
+      '',
+      '---',
+      '',
+    ].join('\n');
+    const buf = Buffer.from(doc, 'utf8');
+    const ex = scanMarkdownSectionsSync(buf, { targetHeading: 'Example' });
+    expect(ex.matches).toHaveLength(1);
+    expect(ex.listedHeadings).toEqual(['Example', 'Next Real Section']);
+    expect(ex.matches[0]!.nextHeadingLine).toBe('## Next Real Section');
+    expect(buf.subarray(ex.matches[0]!.byteStart, ex.matches[0]!.byteEnd).toString('utf8')).not.toContain('Survives intact.');
+    expect(ex.truthEndsWithDash).toBe(true);
+
+    // Identical across tiny streaming chunk boundaries
+    const streamed = await scanMarkdownSectionsStream(chunksOf(buf, 5), { targetHeading: 'Example' });
+    expect(streamed).toEqual(ex);
+  });
+
+  test('timelinePolicy continue-if-unmatched finds timeline headings with timeline-local headingPath while truth-only stop ignores them', () => {
+    const doc = [
+      '# Top Truth',
+      '',
+      '## Goals',
+      '',
+      'Ship A1.',
+      '',
+      '<!-- timeline -->',
+      '',
+      '## Timeline',
+      '',
+      '### Q1 2026',
+      '',
+      '- 2026-01-10: Started.',
+      '',
+      '## Timeline',
+      '',
+      '- 2026-02-01: Second timeline heading.',
+      '',
+    ].join('\n');
+    const buf = Buffer.from(doc, 'utf8');
+
+    const truthOnly = scanMarkdownSectionsSync(buf, { targetHeading: 'Timeline' });
+    expect(truthOnly.matches).toHaveLength(0);
+
+    const cont = scanMarkdownSectionsSync(buf, { targetHeading: 'Timeline', timelinePolicy: 'continue-if-unmatched' });
+    expect(cont.matches).toHaveLength(2);
+    expect(cont.matches[0]!.inTimeline).toBe(true);
+    expect(cont.matches[0]!.headingPath).toEqual(['Timeline']);
+
+    const sub = scanMarkdownSectionsSync(buf, { targetHeading: 'Q1 2026', timelinePolicy: 'continue-if-unmatched' });
+    expect(sub.matches).toHaveLength(1);
+    expect(sub.matches[0]!.inTimeline).toBe(true);
+    expect(sub.matches[0]!.headingPath).toEqual(['Timeline', 'Q1 2026']);
+
+    const truthHit = scanMarkdownSectionsSync(buf, { targetHeading: 'Goals', timelinePolicy: 'continue-if-unmatched' });
+    expect(truthHit.matches).toHaveLength(1);
+    expect(truthHit.matches[0]!.inTimeline).toBe(false);
+    expect(truthHit.matches[0]!.headingPath).toEqual(['Top Truth', 'Goals']);
+  });
 });

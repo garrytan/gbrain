@@ -398,6 +398,72 @@ for (const kind of testBackends()) {
         expect(dupSeg.edit_target).toMatchObject({ revision: dupNone.revision, byte_start: 0 });
         expect(segmentedReadWork.bytes).toBeLessThan(Number(dupNone.size.total_bytes) / 4);
       });
+
+      test('section reads headings inside timeline with timeline-local heading_path and omits truth edit_target, and respects CommonMark nested fences', async () => {
+        // Inline page with standard ## Timeline heading and nested subheading past <!-- timeline -->
+        const tlDoc = [
+          '---',
+          'title: Timeline Read',
+          'type: note',
+          '---',
+          '# Top Truth',
+          '',
+          '## Overview',
+          '',
+          '````markdown',
+          '```',
+          '## Fake Timeline',
+          '~~~',
+          '````',
+          '',
+          '## Real Sibling',
+          '',
+          'Still in truth.',
+          '',
+          '<!-- timeline -->',
+          '',
+          '## Timeline',
+          '',
+          '### Q1',
+          '',
+          '- 2026-01-15: Launched alpha.',
+          '',
+        ].join('\n');
+        await importFromContent(engine, 'notes/timeline-section-read', tlDoc, { noEmbed: true });
+        for (const remote of [false, true]) {
+          const tl = await get({ slug: 'notes/timeline-section-read', section: 'Timeline' }, remote);
+          expect(tl.section.heading).toBe('Timeline');
+          expect(tl.section.heading_path).toEqual(['Timeline']);
+          expect(tl.section.text).toContain('2026-01-15: Launched alpha.');
+          expect(tl.edit_target).toBeUndefined();
+
+          const q1 = await get({ slug: 'notes/timeline-section-read', section: 'Q1' }, remote);
+          expect(q1.section.heading_path).toEqual(['Timeline', 'Q1']);
+          expect(q1.edit_target).toBeUndefined();
+
+          const sib = await get({ slug: 'notes/timeline-section-read', section: 'Real Sibling' }, remote);
+          expect(sib.section.text).toContain('Still in truth.');
+          expect(sib.edit_target).toBeDefined();
+        }
+
+        // Segmented page with nested 4-backtick fence containing fake duplicate ## Summary + real ## Timeline
+        await engine.setConfig('pages.segmented_storage', 'on');
+        const segNested = [
+          '---\ntitle: Nested Fence Seg\ntype: note\n---',
+          '## Summary\n\nReal summary.\n',
+          '````markdown\n```\n## Summary\n~~~\n````\n',
+          ...Array.from({ length: 240 }, (_, d) => `## Block ${d}\n\n` + Array.from({ length: 100 }, (_, i) => `- ${d}.${i} alice-example nested fence padding for segmenting`).join('\n') + '\n'),
+          '<!-- timeline -->\n\n## Timeline\n\n- 2026-03-01: Segmented timeline event.\n',
+        ].join('\n');
+        await importSegmented(engine, 'logs/nested-fence-seg', segNested);
+        const segSum = await get({ slug: 'logs/nested-fence-seg', section: 'Summary' }, true);
+        expect(segSum.duplicate_headings_count).toBeUndefined();
+        expect(segSum.edit_target).toBeDefined();
+        const segTl = await get({ slug: 'logs/nested-fence-seg', section: 'Timeline' }, true);
+        expect(segTl.section.heading_path).toEqual(['Timeline']);
+        expect(segTl.section.text).toContain('Segmented timeline event.');
+        expect(segTl.edit_target).toBeUndefined();
+      });
     });
   });
 }

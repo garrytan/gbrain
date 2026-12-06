@@ -187,6 +187,14 @@ for (const kind of testBackends()) {
         const edited = await cli('edit_page', editParams);
         expect(edited).toContain('## More notes');
         expect(edited).not.toContain(h.canary);
+        await expect(checkEnforcedWrite(engine, 'edit', 'edit_page', {
+          slug: h.slug,
+          section: { heading: 'More notes', mode: 'append', content: 'visibility: public' },
+        }, 'default')).rejects.toMatchObject({ code: 'label_change' });
+        await expect(checkEnforcedWrite(engine, 'edit', 'edit_page', {
+          slug: h.slug,
+          section: { heading: 'share_with: team-example', mode: 'replace', content: 'Plain note.' },
+        }, 'default')).rejects.toMatchObject({ code: 'label_change' });
       });
       expect(await stored(h.slug)).toContain('| 2 | ' + h.claim + ' | fact | 1.0 | world |');
       expect(await live()).toEqual(liveBefore);

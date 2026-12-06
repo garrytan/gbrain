@@ -502,13 +502,14 @@ async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument
 }
 
 /**
- * Count ATX headings matching `heading` across a segmented page's truth region without reading segment texts
- * when manifest outlines are complete (keeping early section reads O(section) in segmentedReadWork.bytes).
+ * Count ATX headings matching `heading` across one region of a segmented page without reading segment texts
+ * when manifest outlines are complete and CommonMark-aligned (keeping early section reads O(section) in segmentedReadWork.bytes).
  */
 async function countSegmentedSectionMatches(
   ctx: OperationContext,
   doc: WindowDocument,
   heading: string,
+  region: 'truth' | 'timeline',
   timelineCutoffByte?: number,
 ): Promise<number> {
   const seg = doc.segments;
@@ -516,16 +517,20 @@ async function countSegmentedSectionMatches(
   const want = normalizeSectionHeading(heading);
   const { body } = seg;
   const layout = await projectedLayout(ctx.engine, body);
-  const visibleTruth = body.rows
+  const visibleRows = body.rows
     .map((row, i) => ({ row, i }))
-    .filter(({ row, i }) => row.region === 'truth' && layout.rowStart[i]! >= 0);
+    .filter(({ row, i }) => row.region === region && layout.rowStart[i]! >= 0);
   const canUseOutline = !body.stale
+    && body.flags.outline_commonmark === true
     && want.length < HEADING_MAX_CHARS
-    && visibleTruth.every(({ row }) => row.outlineCount < OUTLINE_MAX_HEADINGS);
+    && visibleRows.every(({ row }) => row.outlineCount < OUTLINE_MAX_HEADINGS);
   if (!canUseOutline) {
-    return (await scanMarkdownSectionsStream(doc.stream(), { targetHeading: heading })).matches.length;
+    return (await scanMarkdownSectionsStream(doc.stream(), {
+      targetHeading: heading,
+      timelinePolicy: region === 'timeline' ? 'continue-if-unmatched' : 'stop',
+    })).matches.length;
   }
-  const withHeadings = visibleTruth.filter(({ row }) => row.outlineCount > 0);
+  const withHeadings = visibleRows.filter(({ row }) => row.outlineCount > 0);
   if (withHeadings.length === 0) return 0;
   const rows = await ctx.engine.readBodyManifestOutline(
     body.pageId,
@@ -624,12 +629,18 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       page, doc.stream(), req.slice.heading, budget, wrap,
       { stopAfterFirstMatch: Boolean(doc.segments) },
     );
-    const target = await editTarget(ctx, page, doc, {
+    const target = hit.inTimeline ? undefined : await editTarget(ctx, page, doc, {
       text: '', byte_start: hit.byteStart, byte_end: hit.byteEnd, line_start: hit.lineStart, line_end: hit.lineEnd,
     }, revision);
     let totalMatches = matchCount;
     if (doc.segments) {
-      totalMatches = await countSegmentedSectionMatches(ctx, doc, req.slice.heading, hit.endedAtTimeline ? hit.byteEnd : undefined);
+      totalMatches = await countSegmentedSectionMatches(
+        ctx,
+        doc,
+        req.slice.heading,
+        hit.inTimeline ? 'timeline' : 'truth',
+        !hit.inTimeline && hit.endedAtTimeline ? hit.byteEnd : undefined,
+      );
     }
     return confirmed({
       ...out,
