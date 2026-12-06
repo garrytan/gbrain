@@ -47,7 +47,6 @@ const ALLOWLIST = new Map([
   ['src/core/shared-skills/rust-publication.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/memory-mutation-reads.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/projection-backlog.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
-  ['src/core/belief/legacy-fingerprint.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
   ['src/core/engine-sql/access-policy.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
   ['src/core/engine-sql/access-setup.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1d-5.1f landing PR wires it in and removes this entry'],
   ['src/core/engine-sql/content-setup.ts', 'held: Rust engine 5.1a-5.1c lands this module ahead of its caller; the 5.1g-5.3 landing PR wires it in and removes this entry'],
