@@ -254,11 +254,13 @@ export const cases: Case[] = [
       assert.equal(addon.engineAbi, 1);
       assert.match(addon.engineBuild, /^[0-9a-f]{64}$/);
       assert.equal(addon.catalogVersion, 0);
-      // Formats 1 to 9, then 12, 13 and 14, then the seeded-store number 19, then the newest this build writes (never
-      // pinned as a literal); formats 10, 11 and 15 to 18 are allotted to other lanes and are not opened.
-      const newest = Math.max(...(addon.formatVersions as number[]));
-      assert.ok(newest > 19, `newest store format ${newest}`);
-      const own = [...Array.from({ length: 9 }, (_, i) => i + 1), 12, 13, 14, 19, newest];
+      // Formats 1 to 9, then 12, 13 and 14, then the older seeded-store number 19 and the older native number 20, then
+      // the native number this build writes and the seeded-store number, the highest (neither pinned as a literal);
+      // formats 10, 11, 15 to 18 and 21 to 24 are allotted to other lanes and are not opened.
+      const [native, seeded] = (addon.formatVersions as number[]).slice(-2);
+      assert.ok(native > 20, `native store format ${native}`);
+      assert.ok(seeded > native, `seeded store format ${seeded}`);
+      const own = [...Array.from({ length: 9 }, (_, i) => i + 1), 12, 13, 14, 19, 20, native, seeded];
       assert.deepEqual(addon.formatVersions, own);
     },
   },
@@ -570,7 +572,7 @@ export const cases: Case[] = [
         assert.equal(first.isOpen, false);
         const opened = await first.open(dir, { schemaVersion: 319 });
         assert.equal(opened.created, true);
-        assert.equal(opened.format_version, addon.formatVersions.at(-1)); // the store's current format, from the addon's own list (the metadata case pins the whole list)
+        assert.equal(opened.format_version, addon.formatVersions.at(-2)); // the store's native format, the one before the seeded number in the addon's own list (the metadata case pins the whole list)
         assert.match(opened.brain_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
         assert.equal(first.isOpen, true);
 
@@ -866,7 +868,7 @@ export const cases: Case[] = [
         console.log(`        ${calls} hostile calls, outcomes: ${[...seen].sort().map(([code, n]) => `${code}=${n}`).join(' ')}`);
 
         // 3. The brain still works after all of it.
-        assert.equal((await brain.info()).format_version, addon.formatVersions.at(-1));
+        assert.equal((await brain.info()).format_version, addon.formatVersions.at(-2)); // the native format, before the seeded number
         await brain.setConfig('fuzz.after', 'fine');
         assert.equal(await brain.getConfig('fuzz.after'), 'fine');
         // (The fuzz may have soft-deleted people/alice, so write and read a new page.)

@@ -554,6 +554,31 @@ describe('the shadow child opens the store only through admission', () => {
     await done;
   });
 
+  // A seeded store of an older build that the admission could ask only through the open that keeps the format number is refused
+  // there (`format_upgrade_refused`): that open will not upgrade it. It is no transient state and no store this child verified, so
+  // the child is refused as for a store of another seed: it names no evidence epoch from seed.json alone and does not ask again.
+  test('a child whose admission meets format_upgrade_refused is refused: it names no evidence epoch and does not ask the store again', async () => {
+    const dir = tmp();
+    writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: true, started_at: 's1', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' } as ShadowState);
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, seedRecord('first'));
+    let heartbeats = 0; let tries = 0;
+    const input = new PassThrough(); // left open: this is a child that is still running
+    const done = runShadowChild(dir, {
+      input, writeControl: () => { heartbeats++; }, ...BASE, heartbeatMs: 20,
+      openEngine: (_addon, _path, admit) => ({
+        async connect() { tries++; (await admit())(); throw Object.assign(new Error('the store is at format 19, which an older gbrain build wrote'), { code: 'format_upgrade_refused' }); },
+        async disconnect() {},
+      }) as never,
+    });
+    await waitUntil(() => heartbeats > 3, 3_000);
+    expect(heartbeats).toBeGreaterThan(3); // refused but alive
+    expect(tries).toBe(1); // it does not ask the same store again
+    expect(existsSync(epochPath(dir))).toBe(false); // and names no evidence epoch
+    input.end();
+    await done;
+  });
+
   // A store whose FORMAT or records this build cannot read is no transient state and no store this child can verify: it is refused like
   // one that holds another seed, so the child names no evidence epoch from seed.json alone.
   test('a child whose store cannot be read is refused: it answers unavailable and writes no evidence epoch', async () => {
