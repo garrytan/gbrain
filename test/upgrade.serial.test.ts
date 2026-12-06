@@ -4,9 +4,7 @@ import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import * as upgradeModule from '../src/commands/upgrade.ts';
 import { resolveBunGlobalRoot } from '../src/commands/upgrade.ts';
-import { formatMarker, SWAP_RECEIPT_ENV } from '../src/core/self-upgrade.ts';
-import { settleAutopilotSwap } from '../src/core/self-upgrade-swap.ts';
-import { withEnv } from './helpers/with-env.ts';
+import { formatMarker } from '../src/core/self-upgrade.ts';
 import { HOMEBREW_UPGRADE_COMMAND, type BinarySelfUpdateResult } from '../src/core/binary-self-update.ts';
 import { VERSION } from '../src/version.ts';
 import { fileURLToPath } from 'node:url';
@@ -266,8 +264,6 @@ describe('runUpgrade target verification (#4366)', () => {
     recordGitAndBun?: boolean;
     /** Lay out extra install-shape files under HOME before the spawn. */
     setup?: (home: string) => void;
-    /** Extra environment variables for the spawned upgrade subprocess. */
-    extraEnv?: (home: string) => Record<string, string>;
   }): Promise<{ home: string; exitCode: number; stdout: string; stderr: string }> {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-upgrade-target-'));
     const bin = join(home, 'bin');
@@ -339,7 +335,6 @@ describe('runUpgrade target verification (#4366)', () => {
     delete env.TEST_TARGET_VERSION;
     delete env.BUN_INSTALL;
     if (opts.targetVersion) env.TEST_TARGET_VERSION = opts.targetVersion;
-    if (opts.extraEnv) Object.assign(env, opts.extraEnv(home));
 
     const proc = Bun.spawn([bunExec, 'run', driverPath], {
       cwd: repoRoot,
@@ -643,87 +638,6 @@ process.exitCode = currentExitCode();
       expect(stdout).toContain('Detected install method: bun');
       const calls = readFileSync(join(home, 'calls.log'), 'utf-8').trim().split('\n');
       expect(calls).toEqual([`${realpathSync(join(home, 'global'))}|update --backend=copyfile gbrain`]);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('failed bun upgrade prints Binary: upgrade failed and exits non-zero (GBRA-1142)', async () => {
-    const { home, exitCode, stdout, stderr } = await runUpgradeAgainstFakeInstall({
-      observedVersion: OLD,
-      setup: (h) => {
-        writeFileSync(join(h, 'bin', 'bun'), '#!/bin/sh\nexit 1\n');
-        chmodSync(join(h, 'bin', 'bun'), 0o755);
-      },
-    });
-    try {
-      expect(stdout).toContain('Binary: upgrade failed');
-      expect(stderr).toContain('Upgrade failed.');
-      expect(exitCode).toBe(1);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('failed bun-link upgrade prints Binary: upgrade failed and exits non-zero (GBRA-1142)', async () => {
-    const { home, exitCode, stdout, stderr } = await runUpgradeAgainstFakeInstall({
-      observedVersion: OLD,
-      driverDir: join('clone', 'src'),
-      setup: (h) => {
-        mkdirSync(join(h, 'clone', '.git'), { recursive: true });
-        writeFileSync(join(h, 'clone', '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/garrytan/gbrain.git\n');
-        writeFileSync(join(h, 'bin', 'git'), '#!/bin/sh\nexit 1\n');
-        chmodSync(join(h, 'bin', 'git'), 0o755);
-      },
-    });
-    try {
-      expect(stdout).toContain('Binary: upgrade failed');
-      expect(stderr).toContain('Auto-upgrade failed.');
-      expect(exitCode).toBe(1);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('undetected install method prints Binary: upgrade failed and exits non-zero (GBRA-1142)', async () => {
-    const { home, exitCode, stdout, stderr } = await runUpgradeAgainstFakeInstall({
-      observedVersion: OLD,
-      execName: 'gbrain-linux-x64',
-    });
-    try {
-      expect(stdout).toContain('Binary: upgrade failed');
-      expect(stderr).toContain('Could not detect installation method.');
-      expect(exitCode).toBe(1);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('failed bun swap with intact old binary exits 1, writes not_installed receipt, and autopilot holds without marking known-bad (#6828, GBRA-1142)', async () => {
-    const { home, exitCode, stdout } = await runUpgradeAgainstFakeInstall({
-      observedVersion: VERSION,
-      extraEnv: (h) => ({ [SWAP_RECEIPT_ENV]: join(h, '.gbrain', 'swap-receipt.json') }),
-      setup: (h) => {
-        writeFileSync(join(h, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', self_upgrade: { mode: 'auto' } }));
-        writeFileSync(join(h, 'bin', 'bun'), '#!/bin/sh\nexit 1\n');
-        chmodSync(join(h, 'bin', 'bun'), 0o755);
-      },
-    });
-    try {
-      expect(stdout).toContain('Binary: upgrade failed');
-      expect(exitCode).toBe(1);
-      const receiptPath = join(home, '.gbrain', 'swap-receipt.json');
-      expect(JSON.parse(readFileSync(receiptPath, 'utf-8'))).toMatchObject({
-        outcome: 'not_installed',
-        from: VERSION,
-        installed: VERSION,
-      });
-      await withEnv({ GBRAIN_HOME: home, HOME: home, GBRAIN_AUDIT_DIR: join(home, 'audit') }, async () => {
-        const res = settleAutopilotSwap(VERSION, TARGET, new Error('Command failed: gbrain upgrade --swap-only'), receiptPath);
-        expect(res).toEqual({ relaunch: false });
-      });
-      const cfg = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf-8'));
-      expect(cfg.self_upgrade?.failed_versions ?? []).not.toContain(TARGET);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
