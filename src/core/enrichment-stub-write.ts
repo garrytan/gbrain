@@ -99,7 +99,7 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
   try {
     // #3994: canonical import pipeline so the stub is chunked (+ embedded when a provider is configured) and reachable by the recall arms.
     result = await importFromContent(engine, slug, serializeMarkdown(frontmatter, content, '', { type, title, tags: [] }), {
-      noEmbed: !isAvailable('embedding'), writeGate, expectedBaseRevision: expectedRevision,
+      noEmbed: !isAvailable('embedding'), writeGate: writeGate, expectedBaseRevision: expectedRevision,
       ...(scope ? { sourceId: scope.sourceId } : {}), ...(recheck ? { beforeCommit: recheck } : {}),
     });
   } catch (e) {
