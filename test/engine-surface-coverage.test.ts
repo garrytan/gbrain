@@ -363,7 +363,6 @@ const UNCALLED: readonly string[] = [
   'gitDurabilityStore',
   'groupPublishStore',
   'hasCoveringFactWithdrawal',
-  'hasSharedSkillPack',
   'insertRetrievalEvents',
   'isAccessStateUnreadable',
   'isFactWithdrawn',
@@ -757,13 +756,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
     } finally {
       await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
     }
-  },
-
-  hasSharedSkillPack: async () => {
-    // False for a source incarnation that publishes no shared skillpack, the seeded source's included.
-    const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
-    expect(await engine.hasSharedSkillPack('default', incarnation)).toBe(false);
-    expect(await engine.hasSharedSkillPack('smoke-g00-no-such-source', '00000000-0000-4000-8000-0000000000a3')).toBe(false);
   },
 
   insertRetrievalEvents: async () => {
