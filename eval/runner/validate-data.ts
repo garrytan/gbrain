@@ -34,6 +34,7 @@ import { canonicalJson, renderCalendarIcs } from '../generators/amara-life-gen.t
 import { buildSkeleton } from '../generators/amara-life.ts';
 import { checkManifest } from '../generators/messy-company/manifest.ts';
 import { checkManifest as checkSkilloptMethodManifest } from '../generators/skillopt-method/gen.ts';
+import { DEFAULT_DATASET_PATH as NEGATION_PAIRS_DATASET_PATH, DatasetValidationError, loadNegationPairsDataset } from '../benchmarks/negation-pairs/loader.ts';
 
 const sha256Hex = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
@@ -282,10 +283,24 @@ export function checkSkilloptMethod(version: 'v1' | 'v2' | 'v3', root = join(REP
   return { check: `skillopt-method-${version}`, failures: checkSkilloptMethodManifest(root, version), warnings: [] };
 }
 
+// ─── 8. negation-pairs ──────────────────────────────────────────────
+
+export function checkNegationPairs(path = NEGATION_PAIRS_DATASET_PATH): CheckResult {
+  try {
+    loadNegationPairsDataset(path);
+    return { check: 'negation-pairs', failures: [], warnings: [] };
+  } catch (err) {
+    const failures = err instanceof DatasetValidationError
+      ? [...err.problems]
+      : [err instanceof Error ? err.message : String(err)];
+    return { check: 'negation-pairs', failures, warnings: [] };
+  }
+}
+
 // ─── CLI ────────────────────────────────────────────────────────────
 
 export function runAllChecks(): CheckResult[] {
-  return [checkSyntheticV1(), checkAmaraLife(), checkQrels(), checkBaseline(), checkMultimodalFixtures(), checkGold(), checkMessyCompany(), checkSkilloptMethod('v1'), checkSkilloptMethod('v2'), checkSkilloptMethod('v3')];
+  return [checkSyntheticV1(), checkAmaraLife(), checkQrels(), checkBaseline(), checkMultimodalFixtures(), checkGold(), checkMessyCompany(), checkSkilloptMethod('v1'), checkSkilloptMethod('v2'), checkSkilloptMethod('v3'), checkNegationPairs()];
 }
 
 if (import.meta.main) {
