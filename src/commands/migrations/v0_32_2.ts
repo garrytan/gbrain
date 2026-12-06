@@ -47,7 +47,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import type { Page } from '../../core/types.ts';
 import { loadConfig, toEngineConfig } from '../../core/config.ts';
 import { createEngine } from '../../core/engine-factory.ts';
-import { parseFactsFenceFor, type FactsFenceParseResult } from '../../core/facts-fence.ts';
+import { normalizeClaimWhitespace, parseFactsFenceFor, type FactsFenceParseResult } from '../../core/facts-fence.ts';
 import { duplicateActiveFenceRows } from '../../core/facts/extract-from-fence.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../../core/write-through.ts';
 import { serializePageToMarkdown } from '../../core/markdown.ts';
@@ -243,10 +243,25 @@ async function readSegmentedFactsFence(
   const pinnedBody = { ...body, pin: { ...pin, generation: body.generation } };
   const { view } = await segmentedFactsFence(engine, { id: Number(page.id), slug, source_id: sourceId });
   await confirmBodyPin(engine, pinnedBody);
-  if (view.sections.body) return view.body;
-  const fallback = (Object.entries(view.sections) as Array<[keyof typeof view.sections, boolean]>)
-    .find(([section, holds]) => section !== 'body' && holds)?.[0];
-  return fallback ? view[fallback] : view.body;
+  const sectionKeys = Object.keys(view.sections) as Array<keyof typeof view.sections>;
+  const warnings: string[] = [];
+  const facts: FactsFenceParseResult['facts'] = [];
+  const seenRowNums = new Set<number>();
+  for (const key of sectionKeys) {
+    if (view.repeated[key]) warnings.push('FACTS_FENCE_REPEATED: multiple facts fences in section');
+    const sec = view[key];
+    warnings.push(...sec.warnings);
+    if (!view.sections[key]) continue;
+    for (const fact of sec.facts) {
+      if (seenRowNums.has(fact.rowNum)) {
+        warnings.push(`FACTS_ROW_NUM_COLLISION: duplicate row_num ${fact.rowNum}`);
+      } else {
+        seenRowNums.add(fact.rowNum);
+      }
+      facts.push(fact);
+    }
+  }
+  return { facts, warnings };
 }
 
 async function phaseCVerify(
@@ -266,11 +281,12 @@ async function phaseCVerify(
     const localPathById = new Map<string, string | null>();
     for (const s of sources) localPathById.set(s.id, s.local_path);
 
-    // Split ordinary and cli: rows per page so cli:-origin rows present in a
-    // page's ## Facts fence compare like-for-like by (row_num, fact, visibility)
-    // (#10995) while unrelated conversation-miner rows stay excluded and
-    // all_expired (#6685) keeps tracking only ordinary fence-owned rows.
-    type CliRow = { row_num: number; fact: string; visibility: string };
+    // Split fence-owned rows (including cli:remember) from conversation-miner
+    // rows (cli:extract-conversation-facts%) so miner rows present in a page's
+    // ## Facts fence compare like-for-like by (row_num, claim, visibility,
+    // expiry) (#10995) while fence-less miner rows stay excluded and
+    // all_expired (#6685) keeps tracking only fence-owned rows.
+    type CliRow = { row_num: number; fact: string; visibility: string; expired: boolean };
     const groups = await engine.executeRaw<{
       source_id: string;
       source_markdown_slug: string;
@@ -280,15 +296,15 @@ async function phaseCVerify(
     }>(
       `SELECT source_id,
               source_markdown_slug,
-              COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:%'), ARRAY[]::integer[]) AS row_nums,
+              COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), ARRAY[]::integer[]) AS row_nums,
               COALESCE(
                 json_agg(
-                  json_build_object('row_num', row_num, 'fact', fact, 'visibility', visibility)
+                  json_build_object('row_num', row_num, 'fact', fact, 'visibility', visibility, 'expired', expired_at IS NOT NULL)
                   ORDER BY row_num
-                ) FILTER (WHERE COALESCE(source, '') LIKE 'cli:%'),
+                ) FILTER (WHERE COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'),
                 '[]'::json
               ) AS cli_rows,
-              COALESCE(bool_and(expired_at IS NOT NULL) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:%'), true) AS all_expired
+              COALESCE(bool_and(expired_at IS NOT NULL) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), true) AS all_expired
          FROM facts
         WHERE row_num IS NOT NULL
         GROUP BY source_id, source_markdown_slug
@@ -355,11 +371,13 @@ async function phaseCVerify(
       }
       if (!hasOrdinary && parsed.facts.length === 0) continue;
       const fenced = new Set(parsed.facts.map(f => f.rowNum));
-      const fencedIdentities = new Set(parsed.facts.map(f => `${f.rowNum}\0${f.claim}\0${f.visibility}`));
+      const fencedIdentities = new Set(
+        parsed.facts.map(f => `${f.rowNum}\0${normalizeClaimWhitespace(f.claim)}\0${f.visibility}\0${f.active ? 0 : 1}`),
+      );
       const indexed = new Set([
         ...ordinaryRows,
         ...cliRows
-          .filter(r => fencedIdentities.has(`${Number(r.row_num)}\0${r.fact}\0${r.visibility}`))
+          .filter(r => fencedIdentities.has(`${Number(r.row_num)}\0${normalizeClaimWhitespace(r.fact)}\0${r.visibility}\0${r.expired ? 1 : 0}`))
           .map(r => Number(r.row_num)),
       ]);
       // #5814: a duplicate active row may be absent from the index.

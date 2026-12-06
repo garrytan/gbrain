@@ -395,6 +395,38 @@ for (const backend of testBackends()) {
     } });
   }, 120_000);
 
+  test(`${backend}: segmented page with fences in both body and timeline detects unindexed timeline rows and repeated markers (#10996)`, async () => {
+    const makeRow = (rowNum: number, claim: string): ParsedFact => ({
+      rowNum, claim, kind: 'fact', confidence: 1, visibility: 'private',
+      notability: 'medium', validFrom: '2026-01-01', source: 'manual', active: true,
+    });
+    const bodyFence = replaceOrInsertFactsFence('# Dual Section Example\n', renderFactsTable([makeRow(1, 'Body claim')]));
+    const timelineFence = `## Facts\n\n${renderFactsTable([makeRow(2, 'Timeline claim')])}\n`;
+
+    await managedBrain(async ({ engine }) => {
+      const dualMissing = await __testing.phaseCVerify(engine, OPTS);
+      expect(dualMissing.status).toBe('failed');
+      expect(dualMissing.detail).toContain('people/seg-dual-example');
+      expect(dualMissing.detail).toContain('not indexed: 2');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await createSegmentedPage(engine, { slug: 'people/seg-dual-example', truth: bodyFence, timeline: timelineFence });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/seg-dual-example', 'Body claim', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/seg-dual-example')`);
+    } });
+
+    await managedBrain(async ({ engine }) => {
+      const repeated = await __testing.phaseCVerify(engine, OPTS);
+      expect(repeated.status).toBe('failed');
+      expect(repeated.detail).toContain('people/seg-repeated-example');
+      expect(repeated.detail).toContain('FACTS_FENCE_REPEATED');
+    }, { databaseUrl, setup: async ({ engine }) => {
+      const twoFences = `# Repeated Example\n\n${renderFactsTable([makeRow(1, 'First claim')])}\n\n${renderFactsTable([makeRow(2, 'Second claim')])}\n`;
+      await createSegmentedPage(engine, { slug: 'people/seg-repeated-example', truth: twoFences });
+      await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, valid_from, source, confidence, row_num, source_markdown_slug)
+        VALUES ('default', 'people/seg-repeated-example', 'First claim', 'fact', 'private', 'medium', now(), 'manual', 1.0, 1, 'people/seg-repeated-example')`);
+    } });
+  }, 120_000);
+
   test(`${backend}: segmented page drift still fails for missing and extra indexed rows (#10996)`, async () => {
     const makeRow = (rowNum: number, claim: string): ParsedFact => ({
       rowNum, claim, kind: 'fact', confidence: 1, visibility: 'private',

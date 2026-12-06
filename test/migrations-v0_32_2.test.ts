@@ -775,6 +775,48 @@ describe('phaseCVerify', () => {
     expect(r.detail).toContain('FACTS_TABLE_MALFORMED');
     expect(r.detail).not.toContain(secretText);
   });
+
+  test('live non-miner cli:remember row whose fence or page disappeared reports drift (#10995)', async () => {
+    const slug = 'people/remember-lost-example';
+    const filePath = join(brainDir, `${slug}.md`);
+    mkdirSync(join(brainDir, 'people'), { recursive: true });
+    writeFileSync(filePath, '---\ntype: person\ntitle: Lost Fence\n---\n\n# Lost Fence\n\nNo fence here.\n', 'utf-8');
+    await seedIndexedFact(slug, { rowNum: 1, claim: 'Remembered fact', source: 'cli:remember' });
+
+    const lostFence = await __testing.phaseCVerify(engine, OPTS);
+    expect(lostFence.status).toBe('failed');
+    expect(lostFence.detail).toBe(`1 pages drifted: ${slug} (fence=0, db=1; not in fence: 1)`);
+
+    rmSync(filePath, { force: true });
+    const lostPage = await __testing.phaseCVerify(engine, OPTS);
+    expect(lostPage.status).toBe('failed');
+    expect(lostPage.detail).toBe(`1 pages drifted: ${slug} (file missing)`);
+  });
+
+  test('conversation-miner cli: row expiry state must match fence active state (#10995)', async () => {
+    const struckCli: ParsedFact = {
+      ...fenceRow(2, 'Used to live in Rome'),
+      source: 'cli:extract-conversation-facts',
+      active: false,
+      forgotten: true,
+    };
+    await writeFencedPage([fenceRow(1, 'Lives in Paris'), struckCli]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Lives in Paris', source: 'manual' });
+    await seedIndexedFact(SLUG, { rowNum: 2, claim: 'Used to live in Rome', source: 'cli:extract-conversation-facts', expired: false });
+
+    const liveForStruck = await __testing.phaseCVerify(engine, OPTS);
+    expect(liveForStruck.status).toBe('failed');
+    expect(liveForStruck.detail).toBe(`1 pages drifted: ${SLUG} (fence=2, db=1; not indexed: 2)`);
+  });
+
+  test('conversation-miner cli: row matches fence claim across CRLF/whitespace normalization (#10995)', async () => {
+    const cliRow: ParsedFact = { ...fenceRow(2, 'Prefers morning\nstandups'), source: 'cli:extract-conversation-facts' };
+    await writeFencedPage([fenceRow(1, 'Lives in Paris'), cliRow]);
+    await seedIndexedFact(SLUG, { rowNum: 1, claim: 'Lives in Paris', source: 'manual' });
+    await seedIndexedFact(SLUG, { rowNum: 2, claim: '  Prefers morning\r\nstandups  ', source: 'cli:extract-conversation-facts' });
+
+    expect(await __testing.phaseCVerify(engine, OPTS)).toMatchObject({ status: 'complete', detail: 'pages_checked=1' });
+  });
 });
 
 describe('orchestrator end-to-end', () => {

@@ -348,9 +348,10 @@ impl Store {
     }
 
     /// `listFenceRowGroups` (src/commands/migrations/v0_32_2.ts): per `(source_id, source_markdown_slug)` the rows
-    /// that hold a `row_num`, split into ordinary (`row_nums`) and `cli:` (`cli_rows`, each `{ row_num, fact, visibility }`),
-    /// each group `{ source_id, source_markdown_slug, row_nums, cli_rows, all_expired }` sorted by `row_num` with
-    /// `all_expired` computed over ordinary non-`cli:` rows (`true` when none). By `(source, slug)`.
+    /// that hold a `row_num`, split into fence-owned (`row_nums`) and conversation-miner `cli:extract-conversation-facts*`
+    /// (`cli_rows`, each `{ row_num, fact, visibility, expired }`), each group
+    /// `{ source_id, source_markdown_slug, row_nums, cli_rows, all_expired }` sorted by `row_num` with
+    /// `all_expired` computed over fence-owned rows (`true` when none). By `(source, slug)`.
     pub fn list_fence_row_groups(&self) -> Result<Vec<Value>> {
         #[derive(Default, Deserialize)]
         #[serde(default)]
@@ -365,21 +366,24 @@ impl Store {
         }
 
         let read = self.read()?;
-        type Group = (Vec<i32>, Vec<(i32, String, String)>, bool);
+        type Group = (Vec<i32>, Vec<(i32, String, String, bool)>, bool);
         let mut groups: BTreeMap<(String, Option<String>), Group> = BTreeMap::new();
         let mut failure = None;
         scan_prefix(&*read, &[keys::FACT, ROW], false, &mut |_, v| {
             match serde_json::from_slice::<FenceGroupRow>(v) {
                 Ok(row) => {
                     if let Some(row_num) = row.row_num {
+                        let is_expired = row.expired_at_us.is_some();
                         let group = groups
                             .entry((row.source_id, row.source_markdown_slug))
                             .or_insert_with(|| (Vec::new(), Vec::new(), true));
-                        if row.source.starts_with("cli:") {
-                            group.1.push((row_num, row.fact, row.visibility));
+                        if row.source.starts_with("cli:extract-conversation-facts") {
+                            group
+                                .1
+                                .push((row_num, row.fact, row.visibility, is_expired));
                         } else {
                             group.0.push(row_num);
-                            group.2 &= row.expired_at_us.is_some();
+                            group.2 &= is_expired;
                         }
                     }
                 }
@@ -394,14 +398,15 @@ impl Store {
             .into_iter()
             .map(|((source_id, slug), (mut nums, mut cli_rows, expired))| {
                 nums.sort_unstable();
-                cli_rows.sort_by_key(|(row_num, _, _)| *row_num);
+                cli_rows.sort_by_key(|(row_num, _, _, _)| *row_num);
                 let cli_json: Vec<Value> = cli_rows
                     .into_iter()
-                    .map(|(row_num, fact, visibility)| {
+                    .map(|(row_num, fact, visibility, row_expired)| {
                         json!({
                             "row_num": row_num,
                             "fact": fact,
                             "visibility": visibility,
+                            "expired": row_expired,
                         })
                     })
                     .collect();
