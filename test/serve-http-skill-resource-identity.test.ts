@@ -1,6 +1,6 @@
 /**
- * Shared skill resource reads over `gbrain serve --http` (serve-http-mcp.ts) and the legacy bearer transport
- * (http-transport.ts) apply the request's identity declarations
+ * Shared skill resource reads over `gbrain serve --http` (serve-http-mcp.ts), the legacy bearer transport
+ * (http-transport.ts) and a real `gbrain serve` stdio process (server.ts) apply the request's identity declarations
  * (X-Gbrain-On-Behalf-Of, X-Gbrain-Room, X-Gbrain-Guest and the matching request `_meta` keys) exactly as a tool call does.
  *
  * 1. Protects: a shared agent cannot read a skill body through resources/read that the same request is refused through
@@ -9,15 +9,18 @@
  * 2. Fails when: the resource read context drops the on-behalf-of, room or guest channels, or the request `_meta`.
  * 3. Existing coverage: test/e2e/serve-http-on-behalf-of.test.ts drives tools/call only; the shared-skills transport
  *    cases read resources with no identity declaration.
- * 4. No production seam: the real serve-http app, a minted token bound with may_act_for, real skill publication.
+ * 4. No production seam: the real serve-http app, a minted token bound with may_act_for, real skill publication, and a
+ *    spawned stdio server with a registered local writer, --stdio-member and config mcp.stdio_may_act_for.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import express from 'express';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -33,6 +36,11 @@ import { sharedSkillResourceUri } from '../src/mcp/skill-resources.ts';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
 import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { RateLimiter } from '../src/mcp/rate-limit.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { STDIO_MAY_ACT_FOR_KEY } from '../src/core/access/audience.ts';
+import { keylessBrainEnv } from './helpers/provider-env.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { READ_OPERATIONS } from './fixtures/shared-skills-transports.ts';
 
 const CANARY = 'canaryprincipalonlyskillbody';
 let engine: PGLiteEngine;
@@ -158,4 +166,84 @@ describe('serve --http shared skill resources apply the request identity declara
     expect(await outcome('resource', audience)).not.toBe('body');
     expect(await outcome('resource', DECLARATIONS['permitted audience _meta'])).not.toBe('body');
   }, 60_000);
+});
+
+describe('a stdio server applies the request _meta identity declarations to shared skill resource reads', () => {
+  let home = '';
+  let env: Record<string, string> = {};
+  beforeAll(async () => {
+    home = join(dir, 'stdio-home');
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    const databasePath = join(home, '.gbrain', 'brain.pglite');
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: databasePath,
+      embedding_disabled: true, mcp: { surface: 'full' } }), { mode: 0o600 });
+    env = keylessBrainEnv(process.env, home, { DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SOURCE: 'default',
+      GBRAIN_ENGINE: undefined, GBRAIN_MCP_FORCE_SURFACE: undefined, GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_REMOTE_CLIENT_SECRET: undefined });
+    await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
+      const brain = new PGLiteEngine();
+      await brain.connect({ database_path: databasePath });
+      try {
+        await brain.initSchema();
+        await brain.setConfig('eval.capture', 'false');
+        const root = join(home, 'content');
+        mkdirSync(root);
+        await brain.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, 'default']);
+        await claimWorktree(brain, 'default', root);
+        await activateSharedSkillPersistence(brain, { confirmQuiesced: true });
+        await brain.setConfig('mcp.publish_skills', 'true');
+        for (const member of ['alice-example', 'dan-example']) await addMember(brain, member);
+        await brain.setConfig(STDIO_MAY_ACT_FOR_KEY, 'alice-example');
+        await setOwner(brain, 'dan-example');
+        await brain.executeRaw(`UPDATE sources SET config = jsonb_set(COALESCE(config, '{}'::jsonb), '{${OWNER_ONLY_FLAG}}', 'true'::jsonb) WHERE id = 'default'`);
+        const writer = await registerLocalWriter(brain, 'stdio', { sourceIds: ['default'], scopes: ['read'], operations: READ_OPERATIONS, slugPrefixes: null }, true);
+        const principal = `local_stdio:${writer.id}`;
+        const local: OperationContext = { engine: brain, config: { engine: 'pglite', embedding_disabled: true }, remote: false, sourceId: 'default',
+          dryRun: false, logger: { info() {}, warn() {}, error() {} } };
+        await setSharedSkillPolicy(local, 'default', { version: 1, enabled: true, classes: ['prose'], audiences: ['readers', principal], requirements: [], allow_follow: true });
+        const [source] = await brain.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', ['default']);
+        await submitSharedSkillMutation(local, 'put_skill', { request_id: randomUUID(), expected_revision: null, source_id: 'default',
+          source_incarnation: source.incarnation, name: 'alpha', pack_id: 'example-pack',
+          files: [{ path: 'skills/alpha/SKILL.md', content: `---\nname: alpha\ndescription: Synthetic principal-only skill\ntriggers: [example task]\n---\n\n${CANARY}\n`, file_class: 'prose', audience: [principal] }] });
+      } finally {
+        await disposePersistenceConsumer(brain);
+        await brain.disconnect();
+      }
+    });
+  }, 120_000);
+
+  test('an audience outside mcp.stdio_may_act_for is refused, and an owner speaking for an audience gets no owner-only skill', async () => {
+    const transport = new StdioClientTransport({ command: process.execPath, args: ['--no-env-file', join(process.cwd(), 'src', 'cli.ts'), 'serve', '--surface', 'full', '--stdio-member', 'dan-example'],
+      cwd: home, env, stderr: 'pipe' });
+    let stderr = '';
+    transport.stderr?.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-4000); });
+    const client = new Client({ name: 'skill-resource-identity-stdio', version: '1' }, { capabilities: {} });
+    try {
+      await client.connect(transport, { signal: AbortSignal.timeout(60_000) });
+      const answer = async (kind: 'tool' | 'resource', meta?: Record<string, unknown>): Promise<string> => {
+        const extra = meta ? { _meta: meta } : {};
+        const out = kind === 'tool'
+          ? await client.callTool({ name: 'get_skill', arguments: { schema_version: 2, name: 'alpha' }, ...extra }, undefined, { timeout: 30_000 }).catch(e => e)
+          : await client.readResource({ uri: stdioUri, ...extra }, { timeout: 30_000 }).catch(e => e);
+        const text = out instanceof Error ? `${out.message} ${JSON.stringify(out)}` : JSON.stringify(out);
+        if (text.includes(CANARY)) return 'body';
+        const code = /on_behalf_of_[a-z_]+/.exec(text);
+        return code ? code[0] : 'refused';
+      };
+      const tool = await client.callTool({ name: 'get_skill', arguments: { schema_version: 2, name: 'alpha' } }, undefined, { timeout: 30_000 });
+      const skill = JSON.parse((tool.content as Array<{ text: string }>)[0].text);
+      const stdioUri = sharedSkillResourceUri(skill.qualified_id, skill.revision);
+      // The owner with no audience reads its owner-only source on both paths.
+      expect({ tool: await answer('tool'), resource: await answer('resource') }).toEqual({ tool: 'body', resource: 'body' });
+      // An audience outside mcp.stdio_may_act_for: refused on both paths, with the code.
+      expect({ tool: await answer('tool', { on_behalf_of: ['eve-example'] }), resource: await answer('resource', { on_behalf_of: ['eve-example'] }) })
+        .toEqual({ tool: 'on_behalf_of_not_permitted', resource: 'on_behalf_of_not_permitted' });
+      // The owner speaking for a permitted audience: owner-only sources hide the skill on both paths.
+      expect(await answer('tool', { on_behalf_of: ['alice-example'] })).not.toBe('body');
+      expect(await answer('resource', { on_behalf_of: ['alice-example'] })).not.toBe('body');
+    } catch (error) {
+      throw new Error(`${String(error)}\n${stderr}`);
+    } finally {
+      await client.close().catch(() => {});
+    }
+  }, 180_000);
 });
