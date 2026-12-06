@@ -53,7 +53,7 @@ import {
   ALL_ARMS, ARMS, EFFORT, FORMS, KEYWORD_TIMEOUT_STAGE, MAX_ATTEMPTS, MAX_OUTPUT_TOKENS, MAX_TURNS, PASTE_CHARS, PASTE_PAGES, SECOND_JUDGE_ARMS, TOOL_RESULT_CHARS, episodeKey, judgeEpisode, openReader, runEpisode,
   type AnswerRecord, type EpisodeContext, type GbrainReader, type JudgeRecord, type Task, type TaskArm, type TaskForm,
 } from './task-arms.ts';
-import { JUDGE_PAGE_CHARS, JUDGE_PROFILES, LABELLERS, LABEL_EFFORT, MODELS, SUPPORTED_MODELS, judgeFor, normalizeModelId, secondJudgeFor, type JudgeProfile } from './task-judge.ts';
+import { JUDGE_PAGE_CHARS, JUDGE_PROFILES, LABELLERS, LABEL_EFFORT, MODELS, SUPPORTED_MODELS, defaultModelsFor, judgeFor, normalizeModelId, secondJudgeFor, type JudgeProfile } from './task-judge.ts';
 import { JUDGE_CHECK_KAPPA, JUDGE_CHECK_MIN_LABELS, JUDGE_CHECK_SCHEMA, SEED, TRUNCATION_CAP, TYPES, buildTaskScorecard, checkOutbound, goldClusterSummary, judgeCheck, primaryMdd, renderTaskMarkdown, taskNeedles } from './task-scorecard.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
@@ -1565,10 +1565,10 @@ export async function main(argv: string[]): Promise<number> {
         const kept = parsed.filter(t => lines.has(t.line)).map(t => t.task);
         let estModels: string[], estArms: TaskArm[], estForms: TaskForm[], estJudgeProfile: JudgeProfile;
         try {
-          estModels = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', MODELS, normalizeModelId);
+          estJudgeProfile = estJudgeProfilePre;
+          estModels = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', defaultModelsFor(estJudgeProfile), normalizeModelId);
           estArms = list(flag(argv, '--arms'), ALL_ARMS, '--arms', ARMS);
           estForms = list(flag(argv, '--forms'), FORMS, '--forms');
-          estJudgeProfile = estJudgeProfilePre;
         } catch (err) {
           console.error('live-recall: ' + (err as Error).message);
           return 2;
@@ -1656,10 +1656,10 @@ export async function main(argv: string[]): Promise<number> {
   const out = resolve(flag(argv, '--out') ?? join(REPO_ROOT, 'eval/reports/live-recall-tasks', new Date().toISOString().replace(/[:.]/g, '-') + (checking ? '-judge-check' : '') + (fixture ? '-fixture' : '')));
   let models: string[], forms: TaskForm[], arms: TaskArm[], judgeProfile: JudgeProfile;
   try {
-    models = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', MODELS, normalizeModelId);
+    judgeProfile = parseJudgeProfile(flag(argv, '--judge-profile'));
+    models = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', defaultModelsFor(judgeProfile), normalizeModelId);
     forms = checking ? ['paraphrase'] : list(flag(argv, '--forms'), FORMS, '--forms');
     arms = list(flag(argv, '--arms'), ALL_ARMS, '--arms', ARMS);
-    judgeProfile = parseJudgeProfile(flag(argv, '--judge-profile'));
   } catch (e) { console.error('live-recall: ' + (e as Error).message); return 2; }
   const concurrency = flag(argv, '--concurrency') !== undefined ? Number(flag(argv, '--concurrency')) : TASK_CONCURRENCY;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) { console.error('live-recall: --concurrency must be an integer between 1 and ' + MAX_CONCURRENCY); return 2; }

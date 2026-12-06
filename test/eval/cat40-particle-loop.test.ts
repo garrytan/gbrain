@@ -459,4 +459,53 @@ describe('geminiLoop (gemini-4-neon against a local keyless mock server)', () =>
     expect(oaRun.usage).toEqual({ input: 400 + 500, output: 40 + 50, cache_read: 100 + 100, cache_write: 0, requests: 2 });
     expect(oaRun.usd).toBeCloseTo(priceUsage('gpt-6.2-sol', oaRun.usage), 12);
   });
+
+  test('gemini-4-neon completes with compatKeyInjected after GEMINI_API_KEY is stripped, and fails closed without compatKeyInjected', async () => {
+    const { keyedFetch } = await import('../../eval/runner/refresh-barrier/agent.ts');
+    const savedKey = process.env.GEMINI_API_KEY;
+    const savedBase = process.env.GEMINI_OPENAI_BASE_URL;
+    const seenAuth: Array<string | null> = [];
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req) {
+        seenAuth.push(req.headers.get('authorization'));
+        return Response.json({
+          id: 'gem-keyed-1',
+          model: 'gemini-4-neon',
+          choices: [{
+            index: 0,
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'submit_answer', arguments: '{"answer":"done","sources":["a"],"notes":""}' } }],
+            },
+          }],
+          usage: { prompt_tokens: 120, completion_tokens: 18, total_tokens: 138 },
+        });
+      },
+    });
+    try {
+      delete process.env.GEMINI_API_KEY;
+      process.env.GEMINI_OPENAI_BASE_URL = `http://127.0.0.1:${server.port}/v1beta/openai`;
+      const missing = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: keyedFetch('gemini', 'dummy-injected-key') });
+      expect(missing.stop).toBe('error');
+      expect(missing.error).toMatch(/GEMINI_API_KEY is not set/);
+      const untagged = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: globalThis.fetch, compatKeyInjected: true });
+      expect(untagged.stop).toBe('error');
+      expect(untagged.error).toMatch(/compatKeyInjected requires keyedFetch\('gemini'/);
+      const wrongProv = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: keyedFetch('openai', 'sk-openai-secret'), compatKeyInjected: true });
+      expect(wrongProv.stop).toBe('error');
+      expect(wrongProv.error).toMatch(/compatKeyInjected requires keyedFetch\('gemini'/);
+      expect(seenAuth).toEqual([]);
+      const ok = await runAgent({ model: 'gemini-4-neon', system: 's', user: 'u', arm: DRIVER_ARM, fetchImpl: keyedFetch('gemini', 'dummy-injected-key'), compatKeyInjected: true });
+      expect(ok.stop).toBe('submitted');
+      expect(seenAuth).toEqual(['Bearer dummy-injected-key']);
+    } finally {
+      server.stop(true);
+      if (savedKey === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedKey;
+      if (savedBase === undefined) delete process.env.GEMINI_OPENAI_BASE_URL; else process.env.GEMINI_OPENAI_BASE_URL = savedBase;
+    }
+  });
 });

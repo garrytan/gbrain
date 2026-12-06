@@ -102,7 +102,7 @@ export function hardRefusals(o: { models: string[]; judge: string | undefined; a
     try { jp = provider(o.judge); } catch { jp = null; }
     if (jp === 'particle' || jp === 'gemini') {
       throw new HardStop('HARD_MODEL_EXCLUDED', `--judge ${o.judge} is not supported for Cat 40 claims judging (runAgentText routes OpenAI and Anthropic judges only)`,
-        'pass an OpenAI or Anthropic claims judge such as gpt-6.2-sol or claude-opus-5-5');
+        'pass an OpenAI or Anthropic claims judge such as gpt-6.2-astra or claude-opus-5-5');
     }
   }
   for (const m of o.models) {

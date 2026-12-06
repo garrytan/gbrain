@@ -11,9 +11,9 @@
 #
 # Windows, whose steps vm-run.sh runs in order:
 #   rehearse      keyless: the VM setup and every plan step, with no key on the VM and no ledger run
-#   oracle-dev    oracle rows: A4's gpt-6.1-sol rows on BEAM-1M (imported, never bought), then the Opus and gpt-6.2-sol
+#   oracle-dev    oracle rows: A4's gpt-6.1-sol rows on BEAM-1M (imported, never bought), then the Opus and Gemini 4 Neon
 #                 rows the cache lacks on BEAM-1M and LongMemEval (sota/oracle.ts)
-#   dev-agent     the SOTA dev test's Opus and Sol rows on both agents (q1 cells sota-dev.*, arm whole-agent), then the
+#   dev-agent     the SOTA dev test's Opus and Gemini 4 Neon rows on both agents (q1 cells sota-dev.*, arm whole-agent), then the
 #                 grep agent's rows into the leader cache (sota/leader.ts import)
 #   particle      particle-1's oracle rows on the dev pool, then the SOTA dev test's particle-1 rows on both agents (arm
 #                 whole-agent-particle; the gbrain agent's ingest needs VOYAGE_API_KEY); PARTICLE_API_KEY goes to the VM

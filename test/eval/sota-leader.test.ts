@@ -90,12 +90,10 @@ describe('leader cells in the q1 manifest', () => {
     expect(lme.only_conversations).toBeUndefined();
     expect(beam.arms.map(a => [a.id, a.mode, a.readers, a.frontier?.judges, a.frontier?.per_reader])).toEqual([
       ['whole-agent-opus', 'agent', [OPUS], [CLAUDE_ROW_JUDGE], true],
-      ['whole-agent-sol', 'agent', [SOL], [OPUS], true],
       ['whole-agent-neon', 'agent', [NEON], [OPUS], true],
     ]);
     expect(lme.arms.map(a => [a.id, a.mode, a.readers, a.frontier?.judges])).toEqual([
       ['whole-full-context-opus', 'full-context', [OPUS], [CLAUDE_ROW_JUDGE]],
-      ['whole-full-context-sol', 'full-context', [SOL], [OPUS]],
       ['whole-full-context-neon', 'full-context', [NEON], [OPUS]],
     ]);
     const pool = poolItems('beam-1m');
@@ -110,16 +108,16 @@ describe('leader cells in the q1 manifest', () => {
 
 describe('leaderSpec', () => {
   test('pins the leader code, the reader output limit each leader sends, the nightly\'s QA judge and the instrument and judge prompt versions, for the nightly frontier readers only', () => {
-    for (const b of ['beam-1m', 'lme-s']) for (const r of [OPUS, SOL, NEON]) {
+    for (const b of ['beam-1m', 'lme-s']) for (const r of [OPUS, NEON]) {
       const s = leaderSpec(b, r)!;
       expect(s).toMatchObject({ kind: 'leader', benchmark: b, reader: r, judge: judgeFor(r), pass_threshold: 0.5, effort: 'medium',
         judge_prompt: `${instrumentFor(b).sha256.slice(0, 16)}:${qaPromptVersion()}` });
       expect(s.judge.split(':')[0]).not.toBe(r.split(':')[0]);
     }
-    expect([leaderSpec('beam-1m', OPUS)!.max_tokens, leaderSpec('beam-1m', SOL)!.max_tokens, leaderSpec('beam-1m', NEON)!.max_tokens]).toEqual([AGENT_ARM_PARITY.output_tokens.anthropic, AGENT_ARM_PARITY.output_tokens.openai, AGENT_ARM_PARITY.output_tokens.gemini]);
-    expect([leaderSpec('lme-s', OPUS)!.max_tokens, leaderSpec('lme-s', SOL)!.max_tokens, leaderSpec('lme-s', NEON)!.max_tokens]).toEqual([readerMaxTokens(OPUS), readerMaxTokens(SOL), readerMaxTokens(NEON)]);
+    expect([leaderSpec('beam-1m', OPUS)!.max_tokens, leaderSpec('beam-1m', NEON)!.max_tokens]).toEqual([AGENT_ARM_PARITY.output_tokens.anthropic, AGENT_ARM_PARITY.output_tokens.gemini]);
+    expect([leaderSpec('lme-s', OPUS)!.max_tokens, leaderSpec('lme-s', NEON)!.max_tokens]).toEqual([readerMaxTokens(OPUS), readerMaxTokens(NEON)]);
     expect([leaderSpec('beam-1m', OPUS)!.system, leaderSpec('lme-s', OPUS)!.system]).toEqual(['grep-agent', 'whole-history']);
-    expect([leaderSpec('cat40-hard-m', OPUS), leaderSpec('beam-1m', PARTICLE), leaderSpec('lme-s', 'fake')]).toEqual([null, null, null]);
+    expect([leaderSpec('cat40-hard-m', OPUS), leaderSpec('beam-1m', SOL), leaderSpec('lme-s', SOL), leaderSpec('beam-1m', PARTICLE), leaderSpec('lme-s', 'fake')]).toEqual([null, null, null, null, null]);
   });
 
   test('the leader judge is the nightly\'s QA judge for the reader\'s family, and q1\'s frontier judge stays as the frozen cells name it', () => {
@@ -161,13 +159,13 @@ describe('leaderSpec', () => {
 describe('leaderRunCell', () => {
   test('narrows the leader cell to the items, their conversations and the reader\'s arm, and stays a valid definition', () => {
     const items = [SOTA_LEADER_BEAM_IDS[5]!, SOTA_DEV_IDS[0]!];
-    const beam = leaderRunCell('beam-1m', SOL, items);
+    const beam = leaderRunCell('beam-1m', NEON, items);
     expect(beam.selection).toEqual({ kind: 'ids', ids: [...items].sort() });
     expect(beam.only_conversations).toEqual([...new Set(items.map(id => id.split(':')[0]))].sort());
-    expect(beam.arms.map(a => a.id)).toEqual(['whole-agent-sol']);
+    expect(beam.arms.map(a => a.id)).toEqual(['whole-agent-neon']);
     expect(definitionProblems(beam, kinds)).toEqual([]);
     const opus = leaderRunCell('beam-1m', OPUS, items);
-    expect([frontierJudgesFor(opus.arms[0]!, OPUS), opus.arms[0]!.frontier!.judges, frontierJudgesFor(beam.arms[0]!, SOL)]).toEqual([[NIGHTLY_CLAUDE_JUDGE], [NIGHTLY_CLAUDE_JUDGE], [OPUS]]);
+    expect([frontierJudgesFor(opus.arms[0]!, OPUS), opus.arms[0]!.frontier!.judges, frontierJudgesFor(beam.arms[0]!, NEON)]).toEqual([[NIGHTLY_CLAUDE_JUDGE], [NIGHTLY_CLAUDE_JUDGE], [NIGHTLY_CLAUDE_JUDGE]]);
     expect(definitionProblems(opus, kinds)).toEqual([]);
     const lme = leaderRunCell('lme-s', OPUS, [SOTA_LEADER_LME_IDS[3]!]);
     expect([lme.arms.map(a => a.id), lme.only_conversations, lme.selection]).toEqual([['whole-full-context-opus'], undefined, { kind: 'ids', ids: [SOTA_LEADER_LME_IDS[3]] }]);
@@ -178,13 +176,12 @@ describe('leaderRunCell', () => {
     const { judge_by_reader: _leaderJudge, ...q1Frontier } = rest.arms[0]!.frontier!;
     const q1Priced = estimateCell({ ...rest, arms: [{ ...rest.arms[0]!, frontier: q1Frontier }] });
     expect(estimate.lines.frontier_judges).toBeCloseTo(4 * q1Priced.lines.frontier_judges!, 1);
-    const { estimate: solEstimate, ...solRest } = leaderRunCell('lme-s', SOL, [SOTA_LEADER_LME_IDS[3]!]);
-    expect(solEstimate).toEqual(estimateCell(solRest));
     const { estimate: neonEstimate, ...neonRest } = leaderRunCell('lme-s', NEON, [SOTA_LEADER_LME_IDS[3]!]);
     expect(neonEstimate).toEqual(estimateCell(neonRest));
     const { judge_by_reader: _neonLeaderJudge, ...neonQ1Frontier } = neonRest.arms[0]!.frontier!;
     const neonQ1Priced = estimateCell({ ...neonRest, arms: [{ ...neonRest.arms[0]!, frontier: neonQ1Frontier }] });
-    expect(q1Priced.usd + solEstimate.usd + neonQ1Priced.usd).toBeCloseTo(cellOf(LME_CELL).estimate.usd, 1);
+    expect(q1Priced.usd + neonQ1Priced.usd).toBeCloseTo(cellOf(LME_CELL).estimate.usd, 1);
+    expect(() => leaderRunCell('lme-s', SOL, [SOTA_LEADER_LME_IDS[0]!])).toThrow(/no arm for openai:gpt-6\.2-sol/);
     expect(() => leaderRunCell('lme-s', PARTICLE, [SOTA_LEADER_LME_IDS[0]!])).toThrow(/no arm for particle/);
     expect(() => leaderRunCell('cat40-hard-m', OPUS, ['x'])).toThrow(/has no leader/);
     expect(() => leaderRunCell('lme-s', OPUS, [])).toThrow(/no items/);
@@ -201,7 +198,7 @@ describe('leaderRebuyUsd', () => {
     context_digest: 'c', score: 1, pass: true, finish_reason: null, usage: { reader_input: 16, reader_output: 300, judge_input: 0, judge_output: 0 }, at: '2026-11-16T00:00:00.000Z', source: 'old' }));
 
   test('a stale re-buy\'s window request is q1\'s cell estimate for those items plus 25%, never the rows\' uncached input', () => {
-    for (const [benchmark, n] of [['beam-1m', 37], ['lme-s', 19]] as const) for (const reader of [OPUS, SOL]) {
+    for (const [benchmark, n] of [['beam-1m', 37], ['lme-s', 19]] as const) for (const reader of [OPUS, NEON]) {
       const items = poolItems(benchmark).slice(0, n);
       const guard = guardUsd(leaderRunCell(benchmark, reader, items), items.length);
       const cap = leaderRebuyUsd(leaderSpec(benchmark, reader)!, items);
@@ -245,19 +242,19 @@ describe('leaderRows and importLeader', () => {
       { item: L[9]!, reader: OPUS, judge: OPUS },
       { item: L[10]!, reader: OPUS, replicate: 1 },
     ]);
-    publish(out, def, 'whole-full-context-sol', [{ item: L[0]!, reader: SOL, score: 0.5 }, { item: L[1]!, reader: SOL, finish: 'length', truncated: true }]);
+    publish(out, def, 'whole-full-context-neon', [{ item: L[0]!, reader: NEON, score: 0.5 }, { item: L[1]!, reader: NEON, finish: 'length', truncated: true }]);
     const { rows, unknown, skipped } = leaderRows(out, LME_CELL, '2026-11-12T00:00:00.000Z');
     expect(rows.map(r => [r.item, r.reader, r.score, r.pass, r.finish_reason])).toEqual([
-      [L[0], OPUS, 1, true, null], [L[1], OPUS, 0, false, null], [L[2], OPUS, 0.4, false, null], [L[3], OPUS, 0, false, 'does_not_fit'], [L[0], SOL, 0.5, true, null]]);
+      [L[0], NEON, 0.5, true, null], [L[0], OPUS, 1, true, null], [L[1], OPUS, 0, false, null], [L[2], OPUS, 0.4, false, null], [L[3], OPUS, 0, false, 'does_not_fit']]);
     for (const r of rows) {
       const { kind, benchmark, system, reader, system_version, effort, max_tokens, judge, judge_prompt, pass_threshold, dataset, validator_version, harness_digest } = r;
       expect({ kind, benchmark, system, reader, system_version, effort, max_tokens, judge, judge_prompt, pass_threshold, dataset, validator_version, harness_digest }).toEqual(leaderSpec('lme-s', r.reader)!);
-      expect(r).toMatchObject({ schema: 'sota-cache/1', context_digest: sha(`context ${r.item}`), usage: { reader_input: 1000, reader_output: 50, judge_input: 0, judge_output: 0 }, source: `q1 ${LME_CELL}.whole-full-context-${r.reader === OPUS ? 'opus' : 'sol'}` });
+      expect(r).toMatchObject({ schema: 'sota-cache/1', context_digest: sha(`context ${r.item}`), usage: { reader_input: 1000, reader_output: 50, judge_input: 0, judge_output: 0 }, source: `q1 ${LME_CELL}.whole-full-context-${r.reader === OPUS ? 'opus' : 'neon'}` });
     }
     expect(unknown).toEqual([
+      { item: L[1], reader: NEON, outcome: 'cut off at its output limit' },
       { item: L[4], reader: OPUS, outcome: 'cut off at its output limit' }, { item: L[5], reader: OPUS, outcome: 'empty answer' }, { item: L[6], reader: OPUS, outcome: 'harness_invalid' },
-      { item: L[7], reader: OPUS, outcome: 'no frontier judgment' }, { item: L[8], reader: OPUS, outcome: 'no frontier judgment' }, { item: L[9], reader: OPUS, outcome: `judged by ${OPUS}, not the leader judge ${NIGHTLY_CLAUDE_JUDGE}` },
-      { item: L[1], reader: SOL, outcome: 'cut off at its output limit' }]);
+      { item: L[7], reader: OPUS, outcome: 'no frontier judgment' }, { item: L[8], reader: OPUS, outcome: 'no frontier judgment' }, { item: L[9], reader: OPUS, outcome: `judged by ${OPUS}, not the leader judge ${NIGHTLY_CLAUDE_JUDGE}` }]);
     expect(skipped).toBe(1);
 
     const cache = new OutcomeCache(fresh('cache'));
@@ -265,7 +262,7 @@ describe('leaderRows and importLeader', () => {
     expect(importLeader(cache, rows)).toBe(0);
     const f = freshness(cache, leaderSpec('lme-s', OPUS)!, L.slice(0, 6));
     expect([[...f.hits.keys()].sort(), f.unknown, f.stale]).toEqual([L.slice(0, 4).sort(), [L[4], L[5]], []]);
-    expect(freshness(cache, leaderSpec('lme-s', SOL)!, [L[0]!]).hits.get(L[0]!)?.pass).toBe(true);
+    expect(freshness(cache, leaderSpec('lme-s', NEON)!, [L[0]!]).hits.get(L[0]!)?.pass).toBe(true);
   });
 
   test('the dev test\'s grep-agent rows are BEAM-1M leader rows for both nightly readers; an agent out of turns or context fails, particle-1 and a degraded ingest are left out', () => {
@@ -273,12 +270,12 @@ describe('leaderRows and importLeader', () => {
     const def = cellOf(DEV_GREP);
     const [a, b, c, d] = SOTA_DEV_IDS as [string, string, string, string];
     publish(out, def, 'whole-agent', [
-      { item: a, reader: OPUS, score: 1 }, { item: a, reader: SOL, score: 0 }, { item: b, reader: OPUS, outcome: 'turn_cap', text: '' }, { item: c, reader: SOL, outcome: 'context_overflow', text: '' },
+      { item: a, reader: OPUS, score: 1 }, { item: a, reader: NEON, score: 0 }, { item: b, reader: OPUS, outcome: 'turn_cap', text: '' }, { item: c, reader: NEON, outcome: 'context_overflow', text: '' },
       { item: d, reader: OPUS, outcome: 'ingest_degraded' }]);
     publish(out, def, 'whole-agent-particle', [{ item: a, reader: PARTICLE, score: 1 }]);
     const { rows, unknown, skipped } = leaderRows(out, DEV_GREP);
     expect(rows.map(r => [r.item, r.reader, r.system, r.score, r.pass, r.finish_reason])).toEqual([
-      [a, OPUS, 'grep-agent', 1, true, 'submitted'], [a, SOL, 'grep-agent', 0, false, 'submitted'], [b, OPUS, 'grep-agent', 0, false, 'turn_cap'], [c, SOL, 'grep-agent', 0, false, 'context_overflow']]);
+      [a, OPUS, 'grep-agent', 1, true, 'submitted'], [a, NEON, 'grep-agent', 0, false, 'submitted'], [b, OPUS, 'grep-agent', 0, false, 'turn_cap'], [c, NEON, 'grep-agent', 0, false, 'context_overflow']]);
     expect(rows.map(r => r.max_tokens)).toEqual([8192, 16_000, 8192, 16_000]);
     expect(unknown).toEqual([{ item: d, reader: OPUS, outcome: 'ingest_degraded' }]);
     expect(skipped).toBe(1);
@@ -309,28 +306,28 @@ describe('the command line', () => {
     const cacheDir = fresh('cli-cache');
     const lines: string[] = [];
     expect(await main(['plan', '--cache', cacheDir], s => lines.push(s))).toBe(0);
-    expect(lines).toHaveLength(6);
+    expect(lines).toHaveLength(4);
     expect(lines[0]).toMatch(/^beam-1m grep-agent anthropic:claude-opus-5-5: 126 items, 0 fresh, 126 unknown, 0 stale; to buy: /);
-    expect(readFileSync(join(cacheDir, 'plan', 'leader-lme-s-openai_gpt-6.2-sol.txt'), 'utf8').trim().split('\n')).toEqual([...poolItems('lme-s')].sort());
+    expect(existsSync(join(cacheDir, 'plan', 'leader-lme-s-openai_gpt-6.2-sol.txt'))).toBe(false);
     expect(readFileSync(join(cacheDir, 'plan', 'leader-lme-s-gemini_gemini-4-neon.txt'), 'utf8').trim().split('\n')).toEqual([...poolItems('lme-s')].sort());
 
     const out = fresh('cli-out');
-    publish(out, cellOf(LME_CELL), 'whole-full-context-sol', [{ item: SOTA_LEADER_LME_IDS[0]!, reader: SOL, score: 1 }, { item: SOTA_LEADER_LME_IDS[1]!, reader: SOL, outcome: 'reader_error', text: '' }]);
+    publish(out, cellOf(LME_CELL), 'whole-full-context-neon', [{ item: SOTA_LEADER_LME_IDS[0]!, reader: NEON, score: 1 }, { item: SOTA_LEADER_LME_IDS[1]!, reader: NEON, outcome: 'reader_error', text: '' }]);
     lines.length = 0;
     expect(await main(['import', '--from', out, '--cell', LME_CELL, '--cache', cacheDir], s => lines.push(s))).toBe(0);
-    expect(lines).toEqual([`import: 1 rows written, 1 read; 1 left unknown: ${SOTA_LEADER_LME_IDS[1]} openai:gpt-6.2-sol (reader_error)`]);
+    expect(lines).toEqual([`import: 1 rows written, 1 read; 1 left unknown: ${SOTA_LEADER_LME_IDS[1]} gemini:gemini-4-neon (reader_error)`]);
     lines.length = 0;
     await main(['plan', '--cache', cacheDir], s => lines.push(s));
-    expect(lines.find(l => l.startsWith('lme-s whole-history openai:gpt-6.2-sol:'))).toMatch(/^lme-s whole-history openai:gpt-6.2-sol: 50 items, 1 fresh, 49 unknown, 0 stale/);
+    expect(lines.find(l => l.startsWith('lme-s whole-history gemini:gemini-4-neon:'))).toMatch(/^lme-s whole-history gemini:gemini-4-neon: 50 items, 1 fresh, 49 unknown, 0 stale/);
 
     const items = join(cacheDir, 'items.txt');
     writeFileSync(items, `${SOTA_LEADER_LME_IDS[0]}\n`);
-    await expect(main(['run', '--benchmark', 'lme-s', '--system', 'whole-history', '--reader', SOL, '--items', items, '--cache', cacheDir, '--work', fresh('work')])).rejects.toThrow(/pass --paid/);
-    const fromRun = await runLeader({ benchmark: 'lme-s', system: 'whole-history', reader: SOL, items: [SOTA_LEADER_LME_IDS[0]!], cache: cacheDir, work: fresh('work'), argv: [] });
+    await expect(main(['run', '--benchmark', 'lme-s', '--system', 'whole-history', '--reader', NEON, '--items', items, '--cache', cacheDir, '--work', fresh('work')])).rejects.toThrow(/pass --paid/);
+    const fromRun = await runLeader({ benchmark: 'lme-s', system: 'whole-history', reader: NEON, items: [SOTA_LEADER_LME_IDS[0]!], cache: cacheDir, work: fresh('work'), argv: [] });
     expect(fromRun).toEqual({ bought: 0, fresh: 1, unknown: [] });
-    await expect(runLeader({ benchmark: 'lme-s', system: 'grep-agent', reader: SOL, items: [SOTA_LEADER_LME_IDS[0]!], cache: cacheDir, work: fresh('work'), argv: [] })).rejects.toThrow(/leader is whole-history, not grep-agent/);
-    await expect(runLeader({ benchmark: 'lme-s', system: 'whole-history', reader: SOL, items: ['not-in-the-pool'], cache: cacheDir, work: fresh('work'), argv: [] })).rejects.toThrow(/1 items are not in the lme-s dev pool/);
-    await expect(runLeader({ benchmark: 'lme-s', system: 'whole-history', reader: SOL, items: [SOTA_LEADER_LME_IDS[2]!], cache: cacheDir, work: fresh('work'), argv: [] })).rejects.toThrow(/--paid|PAID|paid/);
+    await expect(runLeader({ benchmark: 'lme-s', system: 'grep-agent', reader: NEON, items: [SOTA_LEADER_LME_IDS[0]!], cache: cacheDir, work: fresh('work'), argv: [] })).rejects.toThrow(/leader is whole-history, not grep-agent/);
+    await expect(runLeader({ benchmark: 'lme-s', system: 'whole-history', reader: NEON, items: ['not-in-the-pool'], cache: cacheDir, work: fresh('work'), argv: [] })).rejects.toThrow(/1 items are not in the lme-s dev pool/);
+    await expect(runLeader({ benchmark: 'lme-s', system: 'whole-history', reader: NEON, items: [SOTA_LEADER_LME_IDS[2]!], cache: cacheDir, work: fresh('work'), argv: [] })).rejects.toThrow(/--paid|PAID|paid/);
     expect(existsSync(join(cacheDir, 'leader', 'beam-1m.ndjson'))).toBe(false);
     expect(network).toEqual([]);
   });
@@ -340,7 +337,7 @@ describe('no canonical instrument judge in the SOTA loop', () => {
   test('every SOTA dev and leader cell, and every leader run cell, names no gpt-4o or gpt-4.1-mini in any role (R116)', () => {
     const banned = /gpt-4o|gpt-4\.1-mini/;
     const sota = buildManifest().addon_cells!.filter(c => c.set.startsWith('SOTA-'));
-    const runCells = [OPUS, SOL].flatMap(r => [leaderRunCell('beam-1m', r, [SOTA_LEADER_BEAM_IDS[0]!]), leaderRunCell('lme-s', r, [SOTA_LEADER_LME_IDS[0]!])]);
+    const runCells = [OPUS, NEON].flatMap(r => [leaderRunCell('beam-1m', r, [SOTA_LEADER_BEAM_IDS[0]!]), leaderRunCell('lme-s', r, [SOTA_LEADER_LME_IDS[0]!])]);
     expect(sota.map(c => c.id).sort()).toEqual([BEAM_CELL, LME_CELL, 'sota-dev.baseline-file-agent.baseline', 'sota-dev.gbrain-defaults.agent-tools'].sort());
     for (const c of [...sota, ...runCells]) {
       const instrument = instrumentFor(c.canonical_instrument);

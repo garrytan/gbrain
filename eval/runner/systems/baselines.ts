@@ -227,13 +227,15 @@ export class PlainHybridSystem implements MemorySystem {
 // ─── True full context: reader windows, fit check, cached reading ───
 
 /**
- * The newest frontier readers, Opus, GPT and Gemini Neon (CLAUDE.md "Choose models"). gbrain and gstack are built for
- * frontier models, so Sonnet and Haiku are never readers under test (Garry, 2026-11-01); Q1's sealed campaign keeps its
- * preregistered three-reader list (COUNTED_READERS in q1/cells/definitions.ts). Fable is smoke-test only (Garry,
- * 2026-10-07): it never reads a counted cell, practice round or held-out run, so it is not in this list. Its window
- * stays in READER_WINDOWS for labeled smoke cells.
+ * The newest active frontier readers for new and upcoming evals: Opus and Gemini Neon (CLAUDE.md "Choose models";
+ * gemini-4-neon replaces gpt-6.2-sol per Garry's 2026-12-06 direction). gbrain and gstack are built for frontier
+ * models, so Sonnet and Haiku are never readers under test (Garry, 2026-11-01); Q1's sealed campaign keeps its
+ * preregistered three-reader list (COUNTED_READERS in q1/cells/definitions.ts), and openai:gpt-6.2-sol stays in
+ * READER_WINDOWS for frozen/in-flight campaigns, historical recounts, and explicit OpenAI runs. Fable is smoke-test
+ * only (Garry, 2026-10-07): it never reads a counted cell, practice round or held-out run, so it is not in this list.
+ * Its window stays in READER_WINDOWS for labeled smoke cells.
  */
-export const FRONTIER_READERS = ['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol', 'gemini:gemini-4-neon'] as const;
+export const FRONTIER_READERS = ['anthropic:claude-opus-5-5', 'gemini:gemini-4-neon'] as const;
 /** Readers allowed only in a labeled smoke cell, never in a counted one. */
 export const SMOKE_ONLY_READERS = ['anthropic:claude-fable-5-1'] as const;
 

@@ -24,6 +24,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { budgetOptionsFrom, startPaidRun } from '../budget-ledger.ts';
+import { provider } from '../cat40/loop.ts';
 import { ERRORED_STOPS, generateTask, keyedFetch, runEpisode, type EpisodeOptions } from '../refresh-barrier/agent.ts';
 import { isCapStop } from '../refresh-barrier/ledger.ts';
 import { PROVIDER_KEY_ENV, stripKeys } from './keyless.ts';
@@ -46,8 +47,11 @@ async function agents(): Promise<number> {
   const tasks = need('--tasks').split(',').map(Number), k = Number(flag('--k') ?? 1);
   let providerFetch: typeof fetch | undefined, paid: ReturnType<typeof startPaidRun> | null = null, budget: EpisodeOptions['budget'] = null;
   if (model !== 'fake') {
-    const prov = model.slice(0, model.indexOf(':'));
-    if (prov !== 'anthropic' && prov !== 'openai') throw new Error(`Part C's loop runs anthropic and openai models; got ${model}`);
+    const colon = model.indexOf(':');
+    const prov = colon > 0 ? model.slice(0, colon) : '';
+    const bare = colon > 0 ? model.slice(colon + 1) : '';
+    if (prov !== 'anthropic' && prov !== 'openai' && prov !== 'gemini') throw new Error(`Part C's loop runs anthropic, openai and gemini models; got ${model}`);
+    if (!bare || provider(bare) !== prov) throw new Error(`${model}: provider prefix ${prov} does not match model route ${bare ? provider(bare) : 'missing'}`);
     const key = process.env[PROVIDER_KEY_ENV[prov]];
     if (!key) throw new Error(`${PROVIDER_KEY_ENV[prov]} is not set`);
     if (!flag('--budget-run-id') || !flag('--budget-ledger')) throw new Error('a paid episode joins the night\'s ledger run: pass --budget-run-id and --budget-ledger');

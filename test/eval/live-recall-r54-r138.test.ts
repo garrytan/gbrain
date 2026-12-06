@@ -10,7 +10,7 @@ import { openBudgetItem } from '../../eval/runner/refresh-barrier/ledger.ts';
 import { redactScorecardFiles, redactTaskMarkdown, redactTaskScorecard } from '../../eval/runner/live-recall/redact-scorecard.ts';
 import { buildFixtureBrain, FAILURE_STAGES, useFixtureTransports } from '../../eval/runner/live-recall/run.ts';
 import { episodeKey, extractDegradedStages, judgeEpisode, KEYWORD_TIMEOUT_STAGE, openReader, parseDegradedStages, runEpisode, type AnswerRecord, type GbrainReader, type JudgeRecord, type Task } from '../../eval/runner/live-recall/task-arms.ts';
-import { judgeFor, normalizeModelId, secondJudgeFor, SUPPORTED_JUDGES, SUPPORTED_MODELS } from '../../eval/runner/live-recall/task-judge.ts';
+import { DEFAULT_R138_MODELS, defaultModelsFor, judgeFor, MODELS, normalizeModelId, secondJudgeFor, SUPPORTED_JUDGES, SUPPORTED_MODELS } from '../../eval/runner/live-recall/task-judge.ts';
 import { buildTaskScorecard, renderTaskMarkdown, validateTaskScorecard } from '../../eval/runner/live-recall/task-scorecard.ts';
 import { FIXTURE_TASKS, harnessDigest, ledgerRunner, loadRecords, main as tasksMain, parseTasks, PHASE2_PAGES, preflight, readJudgeCheck, runTaskSet, type Paid } from '../../eval/runner/live-recall/tasks.ts';
 
@@ -18,7 +18,10 @@ const tmp = mkdtempSync(join(tmpdir(), 'lr-r54-r138-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 describe('live-recall R54 readers and R138 cross-family judges (GST-5195)', () => {
-  test('supports all four R54 models and normalizes matching provider prefixes fail-closed', () => {
+  test('defaults r138 runs to Opus, Gemini 4 Neon, and particle-1 while keeping explicit gpt-6.2-sol and legacy defaults intact', () => {
+    expect(DEFAULT_R138_MODELS).toEqual(['claude-opus-5-5', 'gemini-4-neon', 'particle-1']);
+    expect(defaultModelsFor('r138')).toEqual(DEFAULT_R138_MODELS);
+    expect(defaultModelsFor('legacy')).toEqual(MODELS);
     for (const m of ['claude-opus-5-5', 'particle-1', 'gpt-6.2-sol', 'gemini-4-neon']) {
       expect(SUPPORTED_MODELS).toContain(m as any);
     }

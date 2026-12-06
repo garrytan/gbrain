@@ -9665,13 +9665,11 @@
           "questions": null,
           "readers": [
             "anthropic:claude-opus-5-5",
-            "openai:gpt-6.2-sol",
             "gemini:gemini-4-neon"
           ],
           "reader_replicates": {},
           "frontier": {
             "judges": [
-              "anthropic:claude-opus-5-5",
               "openai:gpt-6.2-astra"
             ],
             "readers": null,
@@ -9683,7 +9681,6 @@
             },
             "judge_by_reader": {
               "anthropic:claude-opus-5-5": "openai:gpt-6.2-astra",
-              "openai:gpt-6.2-sol": "anthropic:claude-opus-5-5",
               "gemini:gemini-4-neon": "openai:gpt-6.2-astra"
             }
           },
@@ -9723,10 +9720,10 @@
         }
       ],
       "estimate": {
-        "usd": 56.34,
+        "usd": 44.43,
         "lines": {
-          "agent": 50.64,
-          "frontier_judges": 5.7
+          "agent": 39.68,
+          "frontier_judges": 4.75
         }
       }
     },
@@ -9841,13 +9838,11 @@
           "questions": null,
           "readers": [
             "anthropic:claude-opus-5-5",
-            "openai:gpt-6.2-sol",
             "gemini:gemini-4-neon"
           ],
           "reader_replicates": {},
           "frontier": {
             "judges": [
-              "anthropic:claude-opus-5-5",
               "openai:gpt-6.2-astra"
             ],
             "readers": null,
@@ -9859,7 +9854,6 @@
             },
             "judge_by_reader": {
               "anthropic:claude-opus-5-5": "openai:gpt-6.2-astra",
-              "openai:gpt-6.2-sol": "anthropic:claude-opus-5-5",
               "gemini:gemini-4-neon": "openai:gpt-6.2-astra"
             }
           },
@@ -9899,12 +9893,12 @@
         }
       ],
       "estimate": {
-        "usd": 61.46,
+        "usd": 48.39,
         "lines": {
-          "agent": 50.64,
-          "frontier_judges": 5.7,
+          "agent": 39.68,
+          "frontier_judges": 4.75,
           "ingest": 0.47,
-          "system_queries": 4.65
+          "system_queries": 3.48
         }
       }
     },
@@ -10031,34 +10025,6 @@
           "label": "file agent, uncapped grep, 40 turns (anthropic:claude-opus-5-5)"
         },
         {
-          "id": "whole-agent-sol",
-          "cell_id": "sota-leader-beam.baseline-file-agent.baseline.whole-agent-sol",
-          "set": "SOTA-leader-beam",
-          "arm": "whole-system",
-          "mode": "agent",
-          "policy": null,
-          "budget": null,
-          "questions": null,
-          "readers": [
-            "openai:gpt-6.2-sol"
-          ],
-          "reader_replicates": {},
-          "frontier": {
-            "judges": [
-              "anthropic:claude-opus-5-5"
-            ],
-            "readers": null,
-            "sample": null,
-            "per_reader": true,
-            "settings": {
-              "effort": "medium",
-              "max_tokens": 8000
-            }
-          },
-          "judge_repeats": null,
-          "label": "file agent, uncapped grep, 40 turns (openai:gpt-6.2-sol)"
-        },
-        {
           "id": "whole-agent-neon",
           "cell_id": "sota-leader-beam.baseline-file-agent.baseline.whole-agent-neon",
           "set": "SOTA-leader-beam",
@@ -10088,10 +10054,10 @@
         }
       ],
       "estimate": {
-        "usd": 46.98,
+        "usd": 36.16,
         "lines": {
-          "agent": 44.82,
-          "frontier_judges": 2.16
+          "agent": 34.86,
+          "frontier_judges": 1.3
         }
       }
     },
@@ -10202,34 +10168,6 @@
           "label": "whole history (anthropic:claude-opus-5-5)"
         },
         {
-          "id": "whole-full-context-sol",
-          "cell_id": "sota-leader-lme.baseline-full-context.baseline.whole-full-context-sol",
-          "set": "SOTA-leader-lme",
-          "arm": "whole-system",
-          "mode": "full-context",
-          "policy": null,
-          "budget": null,
-          "questions": null,
-          "readers": [
-            "openai:gpt-6.2-sol"
-          ],
-          "reader_replicates": {},
-          "frontier": {
-            "judges": [
-              "anthropic:claude-opus-5-5"
-            ],
-            "readers": null,
-            "sample": null,
-            "per_reader": true,
-            "settings": {
-              "effort": "medium",
-              "max_tokens": 8000
-            }
-          },
-          "judge_repeats": null,
-          "label": "whole history (openai:gpt-6.2-sol)"
-        },
-        {
           "id": "whole-full-context-neon",
           "cell_id": "sota-leader-lme.baseline-full-context.baseline.whole-full-context-neon",
           "set": "SOTA-leader-lme",
@@ -10259,10 +10197,10 @@
         }
       ],
       "estimate": {
-        "usd": 90.39,
+        "usd": 68.9,
         "lines": {
-          "frontier_judges": 0.34,
-          "full_context": 90.05
+          "frontier_judges": 0.2,
+          "full_context": 68.7
         }
       }
     }

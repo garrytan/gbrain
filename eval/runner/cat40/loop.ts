@@ -182,6 +182,8 @@ export interface LoopConfig {
   wrapUpTurn?: boolean;
   /** Opt-in per-tool-call observer receiving turn and parallel batch metadata. */
   onToolEvent?: (ev: ToolCallEvent) => void;
+  /** True when a custom fetchImpl (such as keyedFetch after stripKeys) injects the provider's bearer key. */
+  compatKeyInjected?: boolean;
 }
 
 export interface ToolCallEvent extends ToolEvent {
@@ -651,10 +653,18 @@ async function compatLoop(prov: 'particle' | 'gemini', cfg: LoopConfig, run: Age
   const promptCacheKey = cfg.promptCachePrefix !== undefined
     ? sharedPromptCacheKey(cfg.model, cfg.system, cfg.promptCachePrefix)
     : createHash('sha256').update(`cat40\u0000${cfg.model}\u0000${cfg.system}\u0000${cfg.user}`).digest('hex').slice(0, 32);
+  const KEYED_FETCH_PROVIDER = Symbol.for('gbrain-evals.keyedFetch.provider');
+  if (cfg.compatKeyInjected) {
+    const bound = (cfg.fetchImpl as { [KEYED_FETCH_PROVIDER]?: string } | undefined)?.[KEYED_FETCH_PROVIDER];
+    if (bound !== prov) throw new Error(`${prov}:${cfg.model}: compatKeyInjected requires keyedFetch('${prov}', ...)`);
+  }
+  const reqEnv = cfg.compatKeyInjected && !process.env[table.key_env]
+    ? { ...process.env, [table.key_env]: 'injected-by-fetch' }
+    : process.env;
   let nudged = false;
   for (let turn = 0; turn < maxTurns; turn++) {
     run.turns++;
-    const req = compatRequest(`${prov}:${cfg.model}`, messages, { effort: cfg.effort ?? 'high', maxOutputTokens: cfg.maxOutputTokens ?? 16_000, tools: currentTools(), toolChoice: 'auto', promptCacheKey });
+    const req = compatRequest(`${prov}:${cfg.model}`, messages, { effort: cfg.effort ?? 'high', maxOutputTokens: cfg.maxOutputTokens ?? 16_000, tools: currentTools(), toolChoice: 'auto', promptCacheKey }, reqEnv);
     assertMetered(req);
     const s = Date.now();
     const onAttempt = attemptHook(cfg, run, () => req.sent);
@@ -699,7 +709,7 @@ async function compatLoop(prov: 'particle' | 'gemini', cfg: LoopConfig, run: Age
   messages.push({ role: 'user', content: WRAP_UP_PROMPT });
   for (let w = 0; w < 2; w++) {
     run.turns++;
-    const req = compatRequest(`${prov}:${cfg.model}`, messages, { effort: cfg.effort ?? 'high', maxOutputTokens: cfg.maxOutputTokens ?? 16_000, tools: currentTools(), toolChoice: 'auto', promptCacheKey });
+    const req = compatRequest(`${prov}:${cfg.model}`, messages, { effort: cfg.effort ?? 'high', maxOutputTokens: cfg.maxOutputTokens ?? 16_000, tools: currentTools(), toolChoice: 'auto', promptCacheKey }, reqEnv);
     assertMetered(req);
     const s = Date.now();
     const onAttempt = attemptHook(cfg, run, () => req.sent);
@@ -769,7 +779,7 @@ export function attemptReceipt(model: string, a: ProviderAttempt, ids: Pick<Usag
 /** One plain text completion (the claims judges), priced like an agent call. particle-1 never judges, so it is refused. */
 export async function runAgentText(model: string, system: string, user: string): Promise<{ text: string; usd: number }> {
   if (provider(model) === 'particle') throw new Error(`${model} never judges (plan GST-605: particle-1 answers and acts, it does not grade); pass a judge such as gpt-6.1-sol`);
-  if (provider(model) === 'gemini') throw new Error(`${model} is not a Cat 40 claims judge (runAgentText routes OpenAI and Anthropic judges only); pass a cross-family judge such as claude-opus-5-5 or gpt-6.2-sol`);
+  if (provider(model) === 'gemini') throw new Error(`${model} is not a Cat 40 claims judge (runAgentText routes OpenAI and Anthropic judges only); pass a cross-family judge such as claude-opus-5-5 or gpt-6.2-astra`);
   if (provider(model) === 'openai') {
     const res = await fetch('https://api.openai.com/v1/responses', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
       body: JSON.stringify({ model, instructions: system, input: user, max_output_tokens: 8000, reasoning: { effort: 'low' } }) });

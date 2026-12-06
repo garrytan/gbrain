@@ -336,4 +336,19 @@ describe('Part C analysis (analyzePartC)', () => {
     expect(analyzePartC(out, undefined).reasons.fix_method).toHaveLength(2);
     rmSync(out, { recursive: true, force: true });
   });
+
+  test('runEpisode refuses provider/model mismatches and wrong-provider keyedFetch before opening a brain', async () => {
+    const { generateTask, keyedFetch, runEpisode } = await import('../../eval/runner/refresh-barrier/agent.ts');
+    const out = mkdtempSync(join(tmpdir(), 'rb-mismatch-'));
+    try {
+      await expect(runEpisode(generateTask(1), { arm: 'off', gbrainRoot: out, out, model: 'openai:gemini-4-neon', smoke: true, providerFetch: keyedFetch('openai', 'sk-wrong') }))
+        .rejects.toThrow(/provider prefix openai does not match model route gemini/);
+      await expect(runEpisode(generateTask(1), { arm: 'off', gbrainRoot: out, out, model: 'gemini:gemini-4-neon', smoke: true, providerFetch: keyedFetch('openai', 'sk-wrong') }))
+        .rejects.toThrow(/providerFetch must come from keyedFetch\('gemini'/);
+      await expect(runEpisode(generateTask(1), { arm: 'off', gbrainRoot: out, out, model: 'anthropic:claude-opus-5-5', smoke: true, providerFetch: globalThis.fetch }))
+        .rejects.toThrow(/providerFetch must come from keyedFetch\('anthropic'/);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
 });

@@ -4,8 +4,10 @@
  * Model ids are placeholders until the preregistration freezes them. The
  * project rule: one fixed reader for every cell (the newest frontier Opus,
  * a primary model); a preregistered subset of questions swept across the
- * newest frontier Opus and GPT models, plus particle-1 (a primary model,
- * plan GST-605); one fixed judge, never particle-1. Sonnet and Haiku are
+ * newest active frontier models (Opus and Gemini Neon, replacing GPT-6.2 Sol
+ * per Garry's 2026-12-06 direction), plus particle-1 (a primary model,
+ * plan GST-605); one cross-family fixed judge, never particle-1 and never
+ * Google judging Gemini Neon. Sonnet and Haiku are
  * never readers under test (frontier first, 2026-11-01). Fable reads only in
  * a labeled smoke run, never a counted cell. Older generations and
  * gpt-5.4-mini are never run. Before a paid run, check which models are
@@ -29,17 +31,16 @@ export const workloadModelsNotRun = (routed: readonly string[] = ROUTED_PROVIDER
 
 export const MODEL_CONFIG = {
   status: 'placeholder: confirm newest models and freeze in the preregistration before any paid cell',
-  checked: '2026-12-01',
+  checked: '2026-12-06',
   fixed_reader: { id: 'anthropic:claude-opus-5-5', family: 'opus' } as ModelRef,
   frontier_sweep: [
     { id: 'anthropic:claude-opus-5-5', family: 'opus' },
-    { id: 'openai:gpt-6.2-sol', family: 'gpt' },
     { id: 'gemini:gemini-4-neon', family: 'gemini' },
     { id: 'particle:particle-1', family: 'particle' },
   ] as ModelRef[],
   /** Readers allowed only in a labeled smoke run (`bench.ts --smoke N --models ...`), never in a counted cell: Fable (CLAUDE.md). */
   smoke_only_readers: [...SMOKE_ONLY_READERS] as string[],
-  /** gpt-6-astra re-reads the same frontier subset when the budget allows. It is an alternate reader, never a counted frontier reader: the sweep's GPT is gpt-6.2-sol (CLAUDE.md). */
+  /** gpt-6-astra re-reads the same frontier subset when the budget allows. It is an alternate reader, never a counted frontier reader (CLAUDE.md). */
   alternate_readers: [{ id: 'openai:gpt-6-astra', family: 'gpt' }] as ModelRef[],
   /** Judges only answers the deterministic scorer marks `ambiguous` (both the gold and a stale or distractor value named). */
   judge: { id: 'openai:gpt-6.1-sol', family: 'gpt' } as ModelRef,

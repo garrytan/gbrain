@@ -1,9 +1,8 @@
 /**
  * The monthly SOTA scorecard (SOTA plan item 9, decision D1a). One row per benchmark and leader: gbrain minus the leader
- * on questions gbrain was never tuned on, in the answerable classes, as the mean over the four readers under test
- * (claude-opus-5-5, gpt-6.2-sol, gemini-4-neon, particle-1; beam-rs1 rows count only with RS1's frozen readers,
- * gpt-6.1-sol in place of gpt-6.2-sol and without gemini-4-neon, unless RS1's plan gets a dated amendment registering
- * another)
+ * on questions gbrain was never tuned on, in the answerable classes, as the mean over the three active readers under test
+ * (claude-opus-5-5, gemini-4-neon, particle-1; beam-rs1 rows count only with RS1's frozen readers,
+ * claude-opus-5-5, gpt-6.1-sol and particle-1, unless RS1's plan gets a dated amendment registering another)
  * with a conversation-clustered 95% interval, in points.
  *
  *   bun eval/runner/sota/scorecard.ts --rows <rows.json> [--previous <last month's scorecard.json>] [--quarter-call <2027-Q1>]
@@ -25,7 +24,7 @@ import { assertNoSealedIds } from './sealed-guard.ts';
 
 export const SCORECARD_SCHEMA = 'sota-scorecard/1';
 export const MARGIN = 3.5;
-export const READERS = ['claude-opus-5-5', 'gpt-6.2-sol', 'gemini-4-neon', 'particle-1'] as const;
+export const READERS = ['claude-opus-5-5', 'gemini-4-neon', 'particle-1'] as const;
 export const RS1_FROZEN_READERS = ['claude-opus-5-5', 'gpt-6.1-sol', 'particle-1'] as const;
 const REPO = resolve(import.meta.dir, '../../..');
 
@@ -52,7 +51,7 @@ export function status(d: Interval | null, margin = MARGIN): Status {
 }
 
 const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every(x => b.includes(x)) && b.every(x => a.includes(x)) && new Set(a).size === a.length && new Set(b).size === b.length;
-const rosterFor = (row: ScoreRow) => (row.benchmark === 'beam-rs1' ? { readers: RS1_FROZEN_READERS, name: "RS1's frozen readers" } : { readers: READERS, name: 'the four under test' });
+const rosterFor = (row: ScoreRow) => (row.benchmark === 'beam-rs1' ? { readers: RS1_FROZEN_READERS, name: "RS1's frozen readers" } : { readers: READERS, name: 'the three under test' });
 
 /** A row's status, whether this month calls it, and its change since last month's row for the same benchmark and leader. */
 export function scoreRow(row: ScoreRow, o: { quarterCall: string | null; previous: readonly ScoreRow[] }): ScoredRow {

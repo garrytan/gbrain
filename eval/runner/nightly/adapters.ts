@@ -65,8 +65,17 @@ export const callsModels = (s: Pick<Suite, 'kind'>) => s.kind === 'agent' || s.k
  */
 export const judgeFor = (reader: string) => (qualifiedModel(reader).startsWith('openai:') ? 'anthropic:claude-opus-5-5' : 'openai:gpt-6.2-astra');
 
-/** The Cat 40 claims judge for a reader's cells: GPT-6.2 Sol for every family's but OpenAI's, which Claude Opus 5.5 judges. */
-export const cat40JudgeFor = (reader: string) => (qualifiedModel(reader).startsWith('openai:') ? 'claude-opus-5-5' : 'gpt-6.2-sol');
+/** The Cat 40 claims judge for a reader's cells: GPT-6.2 Astra for every family's (Anthropic, Google, Particle) except OpenAI's, which Claude Opus 5.5 judges. */
+export const cat40JudgeFor = (reader: string) => (qualifiedModel(reader).startsWith('openai:') ? 'claude-opus-5-5' : 'gpt-6.2-astra');
+
+/** Per-reader judge map recorded in night.json so compareNights starts a new baseline whenever a suite's judge changes. */
+export function suiteJudges(suite: Pick<Suite, 'id' | 'kind'>, readers: ReadonlyArray<string | null>): Record<string, string> | undefined {
+  const real = readers.filter((r): r is string => r !== null && r !== 'fake');
+  if (!real.length) return undefined;
+  if (suite.id === 'cat40-hard-m') return Object.fromEntries(real.map(r => [r, cat40JudgeFor(r)]));
+  if (suite.kind === 'qa') return Object.fromEntries(real.map(r => [r, judgeFor(r)]));
+  return undefined;
+}
 
 const providerOf = (model: string) => model.slice(0, model.indexOf(':')) as Provider;
 const slug = (s: string) => s.replace(/[^A-Za-z0-9.-]+/g, '_');
@@ -254,20 +263,22 @@ export const cat40Adapter: Adapter = async (run, ctx) => {
   const world = join(ctx.cache.root, 'cat40', 'world-m', 'world', 'world.json');
   const dirs = { root: join(ctx.cache.root, 'cat40', 'gbrain'), slots: join(base, 'slots'), cells: join(base, 'cells') };
   const cmds = cat40Commands(run, ctx, world, dirs);
-  const env = envFor(ctx, run.suite, ['anthropic', 'openai', 'voyage']);
+  const readers = ctx.fake ? ['fake'] : run.readers.filter((r): r is string => r !== null);
+  const slotEnv = envFor(ctx, run.suite, ['anthropic', 'openai', 'voyage']);
+  const cellProviders: Provider[] = ctx.fake ? [] : ['anthropic', 'openai', 'voyage', ...readers.map(r => providerOf(qualifiedModel(r)))];
+  const cellEnv = envFor(ctx, run.suite, cellProviders);
   const step = async (name: string, cmd: string[], childEnv: Record<string, string>) => {
     const r = await runChild({ cmd, env: childEnv, log: join(base, `${name}.log`), signal: ctx.signal });
     return r.code === 0 ? null : { capStop: capStopIn(r.tail), why: `${name} exited ${r.code ?? r.signal}: ${r.tail.split('\n').slice(-3).join(' ')}` };
   };
   if (!existsSync(world)) for (const cmd of cmds.world) { const f = await step('world', cmd, keylessEnv()); if (f) return { status: 'error', reason: f.why, rows: [] }; }
-  const built = await Promise.all(cmds.slots.map((cmd, i) => step(`slots-${i}`, cmd, env)));
+  const built = await Promise.all(cmds.slots.map((cmd, i) => step(`slots-${i}`, cmd, slotEnv)));
   const failed = built.filter((f): f is NonNullable<typeof f> => f !== null);
   if (failed.length) return { status: 'error', reason: failed.map(f => f.why).join('; '), capStop: failed.some(f => f.capStop), rows: [] };
-  const readers = ctx.fake ? ['fake'] : run.readers.filter((r): r is string => r !== null);
   const groups = cat40CellGroups(run, ctx, world, dirs);
   const failures: Array<{ capStop: boolean; why: string }> = [];
   for (const [i, g] of groups.entries()) {
-    const f = await step(groups.length > 1 ? `cells-${i}` : 'cells', g.cmd, env);
+    const f = await step(groups.length > 1 ? `cells-${i}` : 'cells', g.cmd, cellEnv);
     if (f) failures.push(f);
     if (f?.capStop) break;
   }

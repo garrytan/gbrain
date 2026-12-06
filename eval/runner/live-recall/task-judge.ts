@@ -15,11 +15,18 @@
 import { provider, type ToolSpec } from '../cat40/loop.ts';
 
 export const MODELS = ['claude-opus-5-5', 'gpt-6.1-sol', 'particle-1'] as const;
+/** Default active roster for new R138 live-recall runs (Garry 2026-12-06: gemini-4-neon replaces gpt-6.2-sol). */
+export const DEFAULT_R138_MODELS = ['claude-opus-5-5', 'gemini-4-neon', 'particle-1'] as const;
 export const SUPPORTED_MODELS = ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gemini-4-neon', 'particle-1'] as const;
 export type Model = (typeof SUPPORTED_MODELS)[number];
 export const JUDGE_PROFILES = ['legacy', 'r138'] as const;
 export type JudgeProfile = (typeof JUDGE_PROFILES)[number];
 export const SUPPORTED_JUDGES = ['gpt-6-astra', 'gpt-6.2-astra', 'claude-opus-5-5', 'gemini-4-neon'] as const;
+
+/** Default reader roster for a judge profile: active R138 roster (Opus, Gemini 4 Neon, particle-1) vs frozen Phase 2 legacy. */
+export function defaultModelsFor(profile: JudgeProfile = 'legacy'): readonly string[] {
+  return profile === 'r138' ? DEFAULT_R138_MODELS : MODELS;
+}
 
 /** Strip an explicit matching provider prefix (`particle:particle-1` -> `particle-1`) when the bare model id is supported. */
 export function normalizeModelId(raw: string): string {

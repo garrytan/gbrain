@@ -14,14 +14,14 @@ import { resolveGbrainUnderTest } from '../../eval/runner/gbrain-under-test.ts';
 import type { HardTask } from '../../eval/generators/hard/schema.ts';
 import type { MemoryQuestion } from '../../eval/runner/memory-qa/corpus.ts';
 import { classify, nightlyFailure } from '../../eval/runner/failure-causes/index.ts';
-import { cat40CellGroups, cat40Commands, cat40DevSet, cat40JudgeFor, cat40Rows, episodeRows, judgeFor, latestRowPerItem, outcome, qaCommand, qaRows, replayAdapter, seedRanges, skippedRows, smokeRows, SUITE_FACTS, toolErrorFromText,
+import { cat40CellGroups, cat40Commands, cat40DevSet, cat40JudgeFor, cat40Rows, episodeRows, judgeFor, latestRowPerItem, outcome, qaCommand, qaRows, replayAdapter, seedRanges, skippedRows, smokeRows, SUITE_FACTS, suiteJudges, toolErrorFromText,
   trialRows, type NightContext, type SuiteRun } from '../../eval/runner/nightly/adapters.ts';
 import { canonicalDigest, loadDevSet } from '../../eval/runner/nightly/devset.ts';
 import { NightlyCache } from '../../eval/runner/nightly/judge-cache.ts';
 import { buildDevSet } from '../../eval/runner/nightly/select-devset.ts';
 import { keylessEnv } from '../../eval/runner/nightly/keyless.ts';
 import { harnessCause, qualifiedModel, readOutcomes, resumable, type Outcome } from '../../eval/runner/nightly/outcome.ts';
-import { main, nightCommit, parseArgs, planSuites, remoteTags, requirementGap, resolveRef, resolveStable, STABLE_SKIP_RELEASES, stableLegSkip } from '../../eval/runner/nightly/run.ts';
+import { main, nightCommit, parseArgs, planSuites, remoteTags, requirementGap, resolveRef, resolveStable, resumePlan, runsReader, STABLE_SKIP_RELEASES, stableLegSkip, TIERS } from '../../eval/runner/nightly/run.ts';
 import { isContentMiss, isExpectedRefusal, recordedCalls, replayItems } from '../../eval/runner/nightly/tool-contract.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -49,12 +49,19 @@ describe('tiers and the ancestor check', () => {
     expect(plan('--tier', 'nightly', '--suites', 'refused-write-agents')).toEqual([]);
   });
 
-  test('matrix: every suite, both frontier readers, k = 3 on agent suites and 1 on QA; smoke: every item once', () => {
+  test('matrix: every suite, both frontier readers, k = 3 on agent suites and 1 on QA; smoke: every item once; nightly tier defaults to gemini-4-neon', () => {
     const m = plan('--tier', 'matrix');
     expect(m.length).toBe(devset.suites.length);
-    expect(m.find(r => r.suite.id === 'cat40-hard-m')).toMatchObject({ readers: ['claude-opus-5-5', 'gpt-6.2-sol'], k: 3, items: devset.suites.find(s => s.id === 'cat40-hard-m')!.items });
-    expect(m.find(r => r.suite.id === 'lme-s-hard')).toMatchObject({ k: 1 });
+    expect(m.find(r => r.suite.id === 'cat40-hard-m')).toMatchObject({ readers: ['claude-opus-5-5', 'gemini-4-neon'], k: 3, items: devset.suites.find(s => s.id === 'cat40-hard-m')!.items });
+    expect(m.find(r => r.suite.id === 'lme-s-hard')).toMatchObject({ readers: ['claude-opus-5-5', 'gemini-4-neon'], k: 1 });
     expect(plan('--tier', 'smoke').every(r => r.k === 1)).toBe(true);
+    expect(plan('--tier', 'smoke', '--suites', 'cat40-hard-m')[0]?.readers).toEqual(['claude-opus-5-5', 'gemini-4-neon']);
+    expect(TIERS.nightly.readers).toEqual(['gemini-4-neon']);
+    expect(runsReader({ kind: 'agent' }, 'gemini-4-neon')).toBe(true);
+    expect(runsReader({ kind: 'agent' }, 'particle-1')).toBe(false);
+    const saved = { fake: false, suites: [{ id: 'cat40-hard-m', digest: 'd', k: 3, readers: ['claude-opus-5-5', 'gpt-6.2-sol'], status: 'pending' as const }] };
+    expect(resumePlan(m, saved).find(r => r.suite.id === 'cat40-hard-m')?.readers).toEqual(['claude-opus-5-5', 'gpt-6.2-sol']);
+    expect(suiteJudges({ id: 'cat40-hard-m', kind: 'agent' }, ['claude-opus-5-5', 'gemini-4-neon'])).toEqual({ 'claude-opus-5-5': 'gpt-6.2-astra', 'gemini-4-neon': 'gpt-6.2-astra' });
   });
 
   test('matrix on stable: Cat 40 world M runs one trial (its config\'s stable_trials), the write-agent suites keep three, master keeps three, and --k still wins', () => {
@@ -112,9 +119,9 @@ describe('adapter commands', () => {
     expect(qualifiedModel('gemini-4-neon')).toBe('gemini:gemini-4-neon');
     expect(judgeFor('gemini-4-neon')).toBe('openai:gpt-6.2-astra');
     expect(judgeFor('gemini:gemini-4-neon')).toBe('openai:gpt-6.2-astra');
-    expect(cat40JudgeFor('claude-opus-5-5')).toBe('gpt-6.2-sol');
+    expect(cat40JudgeFor('claude-opus-5-5')).toBe('gpt-6.2-astra');
     expect(cat40JudgeFor('gpt-6.2-sol')).toBe('claude-opus-5-5');
-    expect(cat40JudgeFor('gemini-4-neon')).toBe('gpt-6.2-sol');
+    expect(cat40JudgeFor('gemini-4-neon')).toBe('gpt-6.2-astra');
   });
 
   test('Cat 40: the gbrain-hard arm on world M with the dev set\'s tasks; scripted on keyword-only slots on a fake night; the paid night joins the ledger run', () => {
@@ -146,14 +153,16 @@ describe('adapter commands', () => {
     expect(paid.cells).not.toContain('--slot-ref');
   });
 
-  test('Cat 40 on a paid night: one cells run per reader in its own directory, each judged by the other family; a fake night runs one scripted command', () => {
-    const run = suiteRun('cat40-hard-m', ['H1-02'], { k: 3, readers: ['claude-opus-5-5', 'gpt-6.2-sol'] });
+  test('Cat 40 on a paid night: one cells run per reader in its own directory, each judged by another family; a fake night runs one scripted command', () => {
+    const run = suiteRun('cat40-hard-m', ['H1-02'], { k: 3, readers: ['claude-opus-5-5', 'gemini-4-neon'] });
     const dirs = { root: '/r', slots: '/s', cells: '/c' };
     const groups = cat40CellGroups(run, ctx(), '/w', dirs);
-    expect(groups.map(g => g.cells)).toEqual(['/c/claude-opus-5-5', '/c/gpt-6.2-sol']);
-    expect(groups[0]!.cmd.join(' ')).toContain('--models claude-opus-5-5 --judge gpt-6.2-sol');
-    expect(groups[1]!.cmd.join(' ')).toContain('--models gpt-6.2-sol --judge claude-opus-5-5');
-    expect(groups.map(g => g.cmd.at(g.cmd.indexOf('--out') + 1))).toEqual(['/c/claude-opus-5-5', '/c/gpt-6.2-sol']);
+    expect(groups.map(g => g.cells)).toEqual(['/c/claude-opus-5-5', '/c/gemini-4-neon']);
+    expect(groups[0]!.cmd.join(' ')).toContain('--models claude-opus-5-5 --judge gpt-6.2-astra');
+    expect(groups[1]!.cmd.join(' ')).toContain('--models gemini-4-neon --judge gpt-6.2-astra');
+    expect(groups.map(g => g.cmd.at(g.cmd.indexOf('--out') + 1))).toEqual(['/c/claude-opus-5-5', '/c/gemini-4-neon']);
+    const solGroups = cat40CellGroups(suiteRun('cat40-hard-m', ['H1-02'], { k: 1, readers: ['gpt-6.2-sol'] }), ctx(), '/w', dirs);
+    expect(solGroups[0]!.cmd.join(' ')).toContain('--models gpt-6.2-sol --judge claude-opus-5-5');
     const fake = cat40CellGroups(run, ctx({ fake: true, paid: null }), '/w', dirs);
     expect(fake).toHaveLength(1);
     expect(fake[0]!.cells).toBe('/c');

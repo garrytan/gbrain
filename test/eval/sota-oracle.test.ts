@@ -126,7 +126,7 @@ describe('oracle specs', () => {
     expect(oracleSpec('beam-1m', 'gemini:gemini-4-neon')).toMatchObject({ max_tokens: 16_000, judge: 'openai:gpt-6.2-astra' });
     expect(oracleSpec('beam-1m', 'particle:particle-1')).toMatchObject({ max_tokens: 16_000, judge: 'openai:gpt-6.2-astra' });
     expect(ORACLE_READERS).toEqual([...FRONTIER_READERS, 'particle:particle-1']);
-    expect(ORACLE_READERS).toEqual(['anthropic:claude-opus-5-5', 'openai:gpt-6.2-sol', 'gemini:gemini-4-neon', 'particle:particle-1']);
+    expect(ORACLE_READERS).toEqual(['anthropic:claude-opus-5-5', 'gemini:gemini-4-neon', 'particle:particle-1']);
     expect(EXPORT_READER).toBe('openai:gpt-6.1-sol');
     expect([poolItems('beam-1m').length, poolItems('lme-s').length]).toEqual([126, 50]);
   });
@@ -142,12 +142,14 @@ describe('oracle specs', () => {
     expect(loadSplit('beam-1m').dev).toContain(`1m-${missing}`);
   });
 
-  test('plan lists the nightly\'s gpt-6.2-sol beside Opus and particle-1 on both benchmarks, and lists gpt-6.1-sol for the answerability files without a buy file no window reads', async () => {
+  test('plan lists gemini-4-neon beside Opus and particle-1 on both benchmarks, and lists gpt-6.1-sol for the answerability files without a buy file no window reads', async () => {
     const cache = scratch(), lines: string[] = [];
     expect(await main(['plan', '--cache', cache], s => lines.push(s))).toBe(0);
     expect(lines.map(l => l.split(':').slice(0, 2).join(':'))).toEqual(['beam-1m', 'lme-s'].flatMap(b => [...ORACLE_READERS, EXPORT_READER].map(r => `${b} ${r}`)));
-    expect(lines).toContain(`beam-1m openai:gpt-6.2-sol: 126 items, 0 fresh, 126 unknown, 0 stale; to buy: ${join(cache, 'plan', 'oracle-beam-1m-openai_gpt-6.2-sol.txt')}`);
-    expect(lines).toContain(`lme-s openai:gpt-6.2-sol: 50 items, 0 fresh, 50 unknown, 0 stale; to buy: ${join(cache, 'plan', 'oracle-lme-s-openai_gpt-6.2-sol.txt')}`);
+    expect(lines).toContain(`beam-1m gemini:gemini-4-neon: 126 items, 0 fresh, 126 unknown, 0 stale; to buy: ${join(cache, 'plan', 'oracle-beam-1m-gemini_gemini-4-neon.txt')}`);
+    expect(lines).toContain(`lme-s gemini:gemini-4-neon: 50 items, 0 fresh, 50 unknown, 0 stale; to buy: ${join(cache, 'plan', 'oracle-lme-s-gemini_gemini-4-neon.txt')}`);
+    expect(lines.some(l => l.includes('openai:gpt-6.2-sol'))).toBe(false);
+    expect(existsSync(join(cache, 'plan', 'oracle-lme-s-openai_gpt-6.2-sol.txt'))).toBe(false);
     expect(lines).toContain('lme-s openai:gpt-6.1-sol: 50 items, 0 fresh, 50 unknown, 0 stale');
     expect(existsSync(join(cache, 'plan', 'oracle-lme-s-openai_gpt-6.1-sol.txt'))).toBe(false);
     expect(lines).toContain('beam-1m openai:gpt-6.1-sol: 126 items, 0 fresh, 126 unknown, 0 stale');

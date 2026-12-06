@@ -44,7 +44,7 @@ Each invocation runs one gbrain ref (`--ref master`, `--ref stable` or a commit)
 
 - **nightly** runs the keyless suites that are cheap to repeat every night: `tool-contract-replay`,
   `concurrent-writers` and `system-smokes`.
-- **matrix** runs every suite with both frontier readers, `claude-opus-5-5` and `gpt-6.2-sol`, the two write-agent
+- **matrix** runs every suite with both frontier readers, `claude-opus-5-5` and `gemini-4-neon`, the two write-agent
   suites (`refresh-barrier-agents` and `refused-write-agents`) included, so those run once a week. On matrix nights the
   report also compares master with stable, unless stable is close to master: when gbrain has two or fewer release
   tags newer than the one `stable` points to, the stable leg is skipped and master is compared with last week's
@@ -68,25 +68,29 @@ the commit the night started on, even if the tag has moved since.
 ## Readers and k
 
 A reader is the model that answers or acts in a suite. The matrix and smoke tiers read with `claude-opus-5-5` and
-`gpt-6.2-sol`, the nightly tier uses `gpt-6.2-sol` alone, and keyless suites have no reader. The dev set file still
-names `claude-opus-5-5` and `gpt-6.1-sol`, the readers its items were selected from, and a run with no tier readers
-(a bisect without `--reader`) falls back to them.
+`gemini-4-neon`, the nightly tier defaults to `gemini-4-neon` when a paid suite is selected, and keyless suites have no
+reader. The dev set file still names `claude-opus-5-5` and `gpt-6.1-sol`, the readers its items were selected from,
+and a run with no tier readers (a bisect without `--reader`) falls back to them.
 
 k is the number of trials per item. Agent suites run each item 3 times; QA suites, the replay, the trials and the
 smokes run once, and the smoke tier runs everything once. One exception: Cat 40 world M's stable leg runs each item
 once (`stable_trials` in its suite config) while master keeps 3, so master and stable are compared at pass^1 over all
 trials and no strong flip is filed between them. The QA suites are judged across model families, so no judge
-grades its own family: GPT-6.2 Astra judges every family's answers except OpenAI's, which Claude Opus 5.5 judges. So
-claude-opus-5-5 and particle-1 share a judge, and their agreement compares the two readers, not two reader-and-judge
-pairs. Cat 40 world M follows the same rule with one cells run per reader: `gpt-6.2-sol` grades the claims of Claude's
-and particle-1's rows, and Claude Opus 5.5 grades `gpt-6.2-sol`'s, so no Sol row is judged by Sol. QA judgments and provider calls are cached by content, so a resumed night repeats none of them.
+grades its own family: GPT-6.2 Astra judges every family's answers except OpenAI's, which Claude Opus 5.5 judges (so
+Google never judges `gemini-4-neon`). Thus `claude-opus-5-5`, `gemini-4-neon` and `particle-1` share a cross-family
+judge. Cat 40 world M follows the same rule with one cells run per reader: `gpt-6.2-astra` grades the claims of Claude's,
+Gemini's and `particle-1`'s rows, and Claude Opus 5.5 grades OpenAI rows, so no family judges itself. QA judgments and
+provider calls are cached by content, so a resumed night repeats none of them.
 
 The QA reader may write up to 8,192 output tokens per answer. The limit is `qa_max_tokens` in each QA suite's config,
 so it is part of the suite digest, and memory-qa's receipt records the limit it sent. 8,192 is what the BEAM rows of
 the file agent (a model with list, grep and read tools over the sessions as files) give Claude on every turn, and at
 half that no frontier answer on BEAM-1M dev reached the limit ([S1 fixes](benchmarks/2026-10-12-beam-1m-s1-fixes.md)). memory-qa's own default is 1,024 tokens, and Claude's
 adaptive thinking counts against it. On the 2026-11-10 master night, at that default, 19 of Opus's 25 BEAM failures
-were answers cut off before they finished. particle-1 keeps its own floor of 16,000 tokens.
+were answers cut off before they finished. `gemini-4-neon` keeps its 16,000-token thinking output floor on both QA and write-agent suites (write-agent episode
+records log both the 4,096 suite request and the sent `max_output_tokens_sent`), and `particle-1` keeps its
+16,000-token floor on QA suites. Each night's manifest also records the per-reader judge for judged suites, so
+`compareNights` starts a new baseline automatically whenever a suite's judge changes.
 
 ## What the report shows
 
@@ -406,6 +410,14 @@ Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, whic
 [disclosures](disclosures.md).
 
 ## Changelog
+
+### 2026-12-06: Nightly and SOTA tiers replace GPT-6.2 Sol with Gemini 4 Neon
+
+The matrix, smoke and nightly tiers now read with `gemini-4-neon` in place of `gpt-6.2-sol` beside `claude-opus-5-5`,
+and Cat 40 world M's cross-family claims judge for non-OpenAI readers (`claude-opus-5-5`, `gemini-4-neon`, `particle-1`)
+is now `gpt-6.2-astra` (matching the QA judge; `claude-opus-5-5` still judges OpenAI readers). Write-agent workers
+accept `gemini:` models behind `keyedFetch` while keeping gbrain keyless. Nights before this change aren't comparable
+with nights after it.
 
 ### 2026-12-04: Nightly VM command sets UBI_GC_HOURS=0
 

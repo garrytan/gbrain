@@ -12,7 +12,7 @@ import { clusterBootstrapProportion, wilson } from '../q2/stats.ts';
 import { ABORT_CODES, LiveRecallAbort } from './brain.ts';
 import { scanForLeaks } from './scorecard.ts';
 import { ALL_ARMS, ARMS, COUNTED, FORMS, KEYWORD_TIMEOUT_STAGE, MAX_ATTEMPTS, SECOND_JUDGE_ARMS, STATUSES, type AnswerRecord, type JudgeRecord, type Task, type TaskArm, type TaskForm } from './task-arms.ts';
-import { LABELLERS, MODELS, SUPPORTED_JUDGES, SUPPORTED_MODELS, judgeFor, type JudgeProfile } from './task-judge.ts';
+import { LABELLERS, SUPPORTED_JUDGES, SUPPORTED_MODELS, defaultModelsFor, judgeFor, type JudgeProfile } from './task-judge.ts';
 
 export const TASK_SCHEMA = 'live-recall-task-scorecard/v1';
 export const SEED = 20261108;
@@ -307,7 +307,7 @@ export function judgeCheck(records: Array<AnswerRecord | JudgeRecord>, plannedMo
   };
   const judges: Record<string, unknown> = {};
   let passed = answers.length > 0;
-  const baseModels: readonly string[] = plannedModels && plannedModels.length > 0 ? plannedModels : MODELS;
+  const baseModels: readonly string[] = plannedModels && plannedModels.length > 0 ? plannedModels : defaultModelsFor(judgeProfile);
   const checkModels: string[] = [...baseModels, ...[...new Set(answers.map(a => a.model))].filter(m => !baseModels.includes(m))];
   for (const judge of [...new Set(checkModels.map(m => judgeFor(m, judgeProfile)))]) {
     const models = checkModels.filter(m => judgeFor(m, judgeProfile) === judge);

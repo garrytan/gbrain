@@ -81,6 +81,8 @@ export function signalRose(name: keyof Signals, x: number, ranT: number, y: numb
 
 export interface SuiteStatus {
   id: string; digest: string; k: number; readers: Array<string | null>;
+  /** Per-reader judge recorded when the night ran; when this changes between nights, compareNights starts a new baseline for that reader. */
+  judges?: Record<string, string>;
   /** How many items the plan scheduled; nights recorded before this field existed lack it. */
   items?: number;
   /** pending while the suite runs; a night that stops leaves it pending, and a finished night records it as error. */
@@ -234,6 +236,9 @@ export function compareNights(tonight: { manifest: NightManifest; rows: Outcome[
         const x = t.signals[name], y = p.signals[name];
         if (signalRose(name, x, ranT, y, ranP)) flags.push({ kind: 'signal', against, suite: id, reader, detail: `${name.replace('_', ' ')} rose from ${perTrial(y, ranP)} to ${perTrial(x, ranT)}` });
       }
+      const judgeT = reader !== null ? a.judges?.[reader] : undefined;
+      const judgeP = reader !== null ? b.judges?.[reader] : undefined;
+      if (judgeT !== judgeP) { suites.push({ suite: id, reader, compared: false, reason: `judge changed (${judgeP ?? 'unrecorded'} to ${judgeT ?? 'unrecorded'}), so tonight starts a new baseline` }); continue; }
       const passDrop = (base: Record<string, { c: number; n: number }>) => {
         const common = Object.keys(t.per_item).filter(i => base[i]).sort();
         const boot = pairedBootstrap(common.map(i => t.per_item[i]!.c / t.per_item[i]!.n - base[i]!.c / base[i]!.n));
