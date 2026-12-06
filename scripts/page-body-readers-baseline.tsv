@@ -150,7 +150,6 @@ src/core/cycle/phantom-redirect.ts	mergeIntoCanonicalFile	call:contentHash	META	
 src/core/cycle/propose-takes.ts	proposalKey	call:contentHash	META	prose-only cache key over publicBody(body).trim()
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	call:contentHash	META	legacy full-body fallback hash for unchanged pre-upgrade rows
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	field	STREAM	
-src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	call:contentHash	META	
 src/core/cycle/synthesize-child-verify.ts	readTranscript	field	INLINE	a segmented conversation transcript is skipped: the child writes unverified and postprocessing verifies
 src/core/cycle/synthesize-child-verify.ts	verifyChildPages	field	INLINE	a segmented page it would replace skips child verification: postprocessing verifies
 src/core/cycle/synthesize-child-verify.ts	verifyChildPages	call:serializeMarkdown	INLINE	serializes the child's own model output, never a stored body

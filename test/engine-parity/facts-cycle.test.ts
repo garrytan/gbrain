@@ -79,7 +79,7 @@ describe('engine parity: facts command, cycle and fence reads', () => {
     return { rows, nothing };
   });
 
-  parityTest('listFenceRowGroups groups fenced rows per page with their row numbers and whether all are expired, and name a page's cli rows apart from the row numbers', { methods: ['listFenceRowGroups'] }, async (engine, backend) => {
+  parityTest('listFenceRowGroups groups fenced rows per page with their row numbers and whether all are expired, and name each page\'s cli rows apart from the row numbers', { methods: ['listFenceRowGroups'] }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     await fenced(engine, [
       { fact: 'a3', row_num: 3, source_markdown_slug: 'n/a' },
