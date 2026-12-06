@@ -1203,13 +1203,14 @@ export async function locateSegmentedSectionEdit(engine: BrainEngine, input: {
 async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug: string; remote: boolean; head: string; omitRows?: ReadonlySet<number> }, rows: readonly ManifestRow[],
   regions: ReadonlyArray<{ lo: number; hi: number; rows: ManifestRow[] }>, reps: readonly BodyReplacement[]): Promise<Record<string, unknown>> {
   let scoped = reps;
-  if (reps[reps.length - 1]!.end - reps[0]!.start > DIFF_SCOPE_MAX_BYTES || regions.some(r => reps[0]!.start < r.hi && reps[reps.length - 1]!.end > r.hi)) scoped = reps.slice(0, 1);
+  const totalInserted = reps.reduce((sum, r) => sum + r.bytes.length, 0);
+  if (reps[reps.length - 1]!.end - reps[0]!.start > DIFF_SCOPE_MAX_BYTES || totalInserted > DIFF_SCOPE_MAX_BYTES || regions.some(r => reps[0]!.start < r.hi && reps[reps.length - 1]!.end > r.hi)) scoped = reps.slice(0, 1);
   const first = scoped[0]!;
   const isTruth = first.start === first.end ? first.start <= regions[0]!.hi : first.start < regions[0]!.hi;
   const region = isTruth ? regions[0]! : (regions[1] ?? regions[0]!);
-  // Cap single oversized replacement (e.g. replacing a multi-MiB section) to DIFF_SCOPE_MAX_BYTES so the 8 KiB diff preview never materializes the whole old section.
+  // Cap single oversized replacement (either removed span or inserted bytes > DIFF_SCOPE_MAX_BYTES) so the 8 KiB diff preview never materializes or passes oversized payloads to editDiff.
   let previewClipped = false;
-  if (scoped.length === 1 && first.end - first.start > DIFF_SCOPE_MAX_BYTES) {
+  if (scoped.length === 1 && (first.end - first.start > DIFF_SCOPE_MAX_BYTES || first.bytes.length > DIFF_SCOPE_MAX_BYTES)) {
     previewClipped = true;
     const clippedBytes = first.bytes.length > DIFF_SCOPE_MAX_BYTES
       ? (() => {
@@ -1219,7 +1220,7 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
         return first.bytes.subarray(0, cut);
       })()
       : first.bytes;
-    scoped = [{ start: first.start, end: first.start + DIFF_SCOPE_MAX_BYTES, bytes: clippedBytes }];
+    scoped = [{ start: first.start, end: Math.min(first.end, first.start + DIFF_SCOPE_MAX_BYTES), bytes: clippedBytes }];
   }
   let from = Math.max(region.lo, scoped[0]!.start - DIFF_CONTEXT_BYTES), to = Math.min(region.hi, scoped[scoped.length - 1]!.end + DIFF_CONTEXT_BYTES);
   // Context never starts at or inside hidden text, nor ends inside it: line rounding would cut a fence's marker off, and a slice of a fence is not sanitized as the fence is.

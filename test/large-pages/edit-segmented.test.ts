@@ -659,6 +659,7 @@ for (const kind of testBackends()) {
           '## History',
           '',
           '- 2024-01-01: Founded acme-example. ' + 'historical detail '.repeat(4000),
+          ' '.repeat(513) + 'wrapped continuation past 512 leading spaces',
           '- 2025-06-01: Shipped v1.',
           '',
           '## Archive',
@@ -692,6 +693,96 @@ for (const kind of testBackends()) {
       } finally {
         await repoBrain.close();
       }
+    }, 600_000);
+
+    test('segmented get_page section omits edit_target across interior or trailing zero-byte hidden rows, and oversized insertion sets diff_truncated', async () => {
+      // Interior hidden takes row between two clean rows of the same section + trailing zero-byte hidden takes row at EOF
+      const SLUG_HID = 'notes/seg-hidden-section-target';
+      const padA = 'BEFORE_INTERIOR_TAKES\n' + 'Plain interior filler paragraph alpha line.\n'.repeat(120);
+      const padB = 'AFTER_INTERIOR_TAKES\n' + 'Plain interior filler paragraph beta line.\n'.repeat(120);
+      const takesFence = '<!--- gbrain:takes:begin -->\n' + Array.from({ length: 3000 }, (_, i) => `Private interior take line ${i}.\n`).join('') + '<!--- gbrain:takes:end -->';
+      const trailingTakes = '<!--- gbrain:takes:begin -->\n' + Array.from({ length: 3000 }, (_, i) => `Private trailing take line ${i}.\n`).join('') + '<!--- gbrain:takes:end -->';
+      const doc = [
+        fm('Seg Hidden Section').trimEnd(),
+        '',
+        '## Archive',
+        '',
+        conversationBody(1_050_000, { seed: 61 }),
+        '',
+        '## SpanWithInteriorTakes',
+        '',
+        padA,
+        '',
+        takesFence,
+        '',
+        padB,
+        '',
+        '## LastSectionBeforeHiddenTail',
+        '',
+        'REPLACE_ONE_BYTE_MARKER: X',
+        '',
+        trailingTakes,
+        '',
+      ].join('\n');
+      await brain.seed(SLUG_HID, doc);
+      expect((await brain.body(SLUG_HID)).storage).toBe('segmented');
+
+      // Local (remote=false) section read spanning an interior hidden takes row MUST omit edit_target
+      const localInterior = await brain.call('get_page', { slug: SLUG_HID, section: 'SpanWithInteriorTakes' });
+      expect(localInterior.isError).toBe(false);
+      expect(localInterior.body.section.text).toContain('BEFORE_INTERIOR_TAKES');
+      expect(localInterior.body.section.text).toContain('AFTER_INTERIOR_TAKES');
+      expect(localInterior.body.section.text).not.toContain('Private interior take line');
+      expect(localInterior.body.edit_target).toBeUndefined();
+
+      // Local AND remote section read ending at projected EOF before trailing hidden takes MUST omit edit_target
+      const localEof = await brain.call('get_page', { slug: SLUG_HID, section: 'LastSectionBeforeHiddenTail' });
+      expect(localEof.isError).toBe(false);
+      expect(localEof.body.section.text).toContain('REPLACE_ONE_BYTE_MARKER: X');
+      expect(localEof.body.section.text).not.toContain('Private trailing take line');
+      expect(localEof.body.edit_target).toBeUndefined();
+
+      const remoteEof = await brain.call('get_page', { slug: SLUG_HID, section: 'LastSectionBeforeHiddenTail' }, { remote: true });
+      expect(remoteEof.isError).toBe(false);
+      expect(remoteEof.body.section.text).toContain('REPLACE_ONE_BYTE_MARKER: X');
+      expect(remoteEof.body.edit_target).toBeUndefined();
+
+      // Remote plain window read reaching projected EOF before trailing zero-byte hidden takes MUST also omit edit_target
+      const totalProj = localEof.body.size.total_bytes as number;
+      const remoteWinEof = await brain.call('get_page', { slug: SLUG_HID, body: 'window', bytes: { offset: Math.max(0, totalProj - 200), length: 400 } }, { remote: true });
+      expect(remoteWinEof.isError).toBe(false);
+      expect(remoteWinEof.body.window.byte_end).toBe(totalProj);
+      expect(remoteWinEof.body.edit_target).toBeUndefined();
+
+      // Replacing a short span with >DIFF_SCOPE_MAX_BYTES (256 KiB) on a clean segmented page MUST clip diff preview and set diff_truncated: true
+      const SLUG_BIG = 'notes/seg-big-insert-diff';
+      const bigDoc = [
+        fm('Seg Big Insert').trimEnd(),
+        '',
+        '## Intro',
+        '',
+        'REPLACE_ONE_BYTE_MARKER: X',
+        '',
+        '## Archive',
+        '',
+        conversationBody(1_050_000, { seed: 64 }),
+        '',
+      ].join('\n');
+      await brain.seed(SLUG_BIG, bigDoc);
+      expect((await brain.body(SLUG_BIG)).storage).toBe('segmented');
+      const rev0 = await revision(SLUG_BIG);
+      const bigInsert = Array.from({ length: 6500 }, (_, i) => `Inserted prose line ${i} with ordinary words.`).join('\n');
+      const bigEdit = await brain.call('edit_page', {
+        slug: SLUG_BIG,
+        expected_revision: rev0,
+        request_id: randomUUID(),
+        edits: [{ old_text: 'REPLACE_ONE_BYTE_MARKER: X', new_text: bigInsert }],
+      });
+      expect({ isError: bigEdit.isError, body: { diff_truncated: bigEdit.body.diff_truncated } }).toMatchObject({
+        isError: false,
+        body: { diff_truncated: true },
+      });
+      expect(String(bigEdit.body.diff ?? '')).not.toContain('exceeded size limit');
     }, 600_000);
   });
 }

@@ -471,10 +471,17 @@ async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument
   if (doc.segments) {
     const seg = doc.segments;
     const { rows, truthBytes, bodyBytes } = seg.body;
+    const atEof = win.byte_end >= seg.total;
+    const hiddenTimelineAtEof = atEof && seg.timelineByte < 0 && bodyBytes > truthBytes;
+    const isExactUnit = (u: { row: number; bytes: number }) => {
+      if (u.row < 0) return false;
+      const row = rows[u.row]!;
+      return u.bytes === row.byteLen && !row.hasFacts;
+    };
     /** Stored offset of read-view byte `p`: a window start (the unit holding p) or end (the unit holding p - 1). */
     const map = (p: number, side: 'start' | 'end'): number | undefined => {
       if (p >= seg.total) {
-        if (exactOnly && seg.timelineByte < 0 && bodyBytes > truthBytes) return undefined;
+        if (exactOnly && hiddenTimelineAtEof) return undefined;
         return bodyBytes;
       }
       const u = seg.units[seg.unitAt(side === 'end' ? Math.max(0, p - 1) : p)];
@@ -486,10 +493,26 @@ async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument
       const last = rows[u.last ?? u.row]!;
       return side === 'start' ? row.byteStart : last.byteStart + last.byteLen;
     };
-    if (remote && await hiddenBefore(ctx.engine, seg.body, win.byte_end, 'projected')) return undefined;
+    if (remote && (hiddenTimelineAtEof || await hiddenBefore(ctx.engine, seg.body, atEof ? seg.total + 1 : win.byte_end, 'projected'))) return undefined;
+    if (exactOnly) {
+      if (hiddenTimelineAtEof) return undefined;
+      if (win.byte_end > win.byte_start) {
+        const sIdx = seg.unitAt(win.byte_start);
+        const eIdx = atEof ? seg.units.length - 1 : seg.unitAt(Math.max(0, win.byte_end - 1));
+        if (sIdx < 0 || eIdx < sIdx) return undefined;
+        for (let k = sIdx; k <= eIdx; k++) {
+          if (!isExactUnit(seg.units[k]!)) return undefined;
+        }
+      } else if (atEof && bodyBytes > 0) {
+        for (let k = 0; k < seg.units.length; k++) {
+          if (!isExactUnit(seg.units[k]!)) return undefined;
+        }
+      }
+    }
     const start = map(win.byte_start, 'start');
     const end = map(win.byte_end, 'end');
     if (start === undefined || end === undefined) return undefined;
+    if (exactOnly && Math.max(start, end) - start !== win.byte_end - win.byte_start) return undefined;
     return { revision, byte_start: start, byte_end: Math.max(start, end) };
   }
   const { truth, timeline } = await inlineRegions(ctx.engine, page.id);

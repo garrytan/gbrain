@@ -263,6 +263,8 @@ async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<
  */
 class StreamedTruthSentinelTracker {
   private static readonly PREFIX_BYTES = 512;
+  private static readonly MAX_LEADING_WS = 4;
+  private wsPrefix: number[] = [];
   private carry: Buffer[] = [];
   private carryBytes = 0;
   private oversized = false;
@@ -274,29 +276,35 @@ class StreamedTruthSentinelTracker {
 
   private appendPiece(piece: Buffer): void {
     if (piece.length === 0) return;
-    if (!this.oversized) {
-      const room = StreamedTruthSentinelTracker.PREFIX_BYTES - this.carryBytes;
-      if (piece.length <= room) {
-        this.carry.push(piece);
-        this.carryBytes += piece.length;
-        return;
+    let at = 0;
+    if (!this.sawNonWs) {
+      // Preserve up to 4 leading whitespace bytes (exact for ^ {0,3} fences and ^\s{2,}\S continuations)
+      // and collapse any excess leading whitespace before capturing the first 512 non-leading bytes.
+      while (at < piece.length) {
+        const b = piece[at]!;
+        if (b === 0x20 || b === 0x09 || b === 0x0d) {
+          if (this.wsPrefix.length < StreamedTruthSentinelTracker.MAX_LEADING_WS) this.wsPrefix.push(b);
+          at++;
+        } else {
+          this.sawNonWs = true;
+          break;
+        }
       }
-      if (room > 0) {
-        this.carry.push(piece.subarray(0, room));
-        this.carryBytes += room;
-      }
-      this.oversized = true;
-      this.scanNonWs(piece.subarray(room));
+      if (at >= piece.length) return;
+    }
+    if (this.oversized) return;
+    const slice = at === 0 ? piece : piece.subarray(at);
+    const room = StreamedTruthSentinelTracker.PREFIX_BYTES - this.carryBytes;
+    if (slice.length <= room) {
+      this.carry.push(slice);
+      this.carryBytes += slice.length;
       return;
     }
-    if (!this.sawNonWs) this.scanNonWs(piece);
-  }
-
-  private scanNonWs(tail: Buffer): void {
-    for (let i = 0; i < tail.length; i++) {
-      const b = tail[i]!;
-      if (b !== 0x20 && b !== 0x09 && b !== 0x0d) { this.sawNonWs = true; return; }
+    if (room > 0) {
+      this.carry.push(slice.subarray(0, room));
+      this.carryBytes += room;
     }
+    this.oversized = true;
   }
 
   private flushLine(): void {
@@ -309,8 +317,9 @@ class StreamedTruthSentinelTracker {
       if (cut > 0 && raw[cut - 1]! >= 0xc0) cut--;
       end = cut;
     }
-    const prefix = raw.subarray(0, end).toString('utf8');
-    const line = this.oversized && this.sawNonWs && prefix.trim().length === 0 ? 'x' : prefix;
+    const ws = this.wsPrefix.length > 0 ? Buffer.from(this.wsPrefix).toString('latin1') : '';
+    const line = ws + raw.subarray(0, end).toString('utf8');
+    this.wsPrefix = [];
     this.carry = [];
     this.carryBytes = 0;
     this.oversized = false;
@@ -337,7 +346,7 @@ class StreamedTruthSentinelTracker {
 
   finish(): boolean {
     if (!this.foundBareSection) {
-      if (this.carryBytes > 0 || this.oversized) this.flushLine();
+      if (this.wsPrefix.length > 0 || this.carryBytes > 0 || this.oversized) this.flushLine();
       if (this.candidate && this.candidate.datedBullets > 0) this.foundBareSection = true;
     }
     return this.foundBareSection;
