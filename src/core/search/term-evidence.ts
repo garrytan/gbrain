@@ -132,7 +132,7 @@ const EMBEDDED_PHONE_RE = /(?<![\p{L}\p{N}])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[
 const NEGATED_OR_QUOTED_RE = /(?:^|(?<=\s))(-+)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s"'()-][^\s"'()]*)|"[^"]*"|(?:^|(?<=\s))'[^']*'/gu;
 const OUTER_PUNCT_START_RE = /^["'`([{<「」『』（）【】《》“”‘’,;:!?。，、？！；：…]+/u;
 const OUTER_PUNCT_END_RE = /["'`)\]}>「」『』（）【】《》“”‘’,;:!?。，、？！；：….]+$/u;
-const REDACTED_MARKER_RE = /<REDACTED:[^>]+>/g;
+const REDACTED_MARKER_RE = /<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/g;
 const DOUBLED_FINAL_CONSONANT_RE = /([bcdfghjklmnpqrstvwxyz])\1$/;
 const FLOSS_DOUBLED_RE = /(?:ff|ll|ss|zz)$/;
 const SINGLE_SYLLABLE_CVC_RE = /^[^aeiouy]*[aeiou][bcdfghjklmnpqrstvz]$/;
@@ -147,6 +147,21 @@ function stripSnippetMarkerSuffix(text: string): string {
   const cutBody = tail.endsWith('\n\n[…]') ? tail.slice(0, -5) : tail.endsWith('[…]') ? tail.slice(0, -3) : '';
   if (cutBody && !cutBody.includes('\n') && /^… \[truncated \d+ chars — /.test(cutBody)) return text.slice(0, idx);
   return text;
+}
+
+/** Display label for a URL identifier: keeps scheme/host while stripping paths, queries, fragments, and credentials so sign-in or reset links cannot be reproduced. */
+function safeUrlDisplayLabel(rawUrl: string): string {
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl);
+  try {
+    const u = new URL(hasScheme ? rawUrl : `https://${rawUrl}`);
+    const prefix = hasScheme ? `${u.protocol}//${u.host}` : u.host;
+    const hasDetails = (u.pathname && u.pathname !== '/') || u.search.length > 0 || u.hash.length > 0;
+    return hasDetails ? `${prefix}/…` : prefix;
+  } catch {
+    const stripped = rawUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+    const hostPart = stripped.split(/[/?#]/)[0]?.replace(/^[^@]*@/, '') ?? '';
+    return hostPart ? `${hostPart}/…` : '[url]';
+  }
 }
 
 /** Cap individual diagnostic term display strings on code-point boundaries (middle-truncating long strings to keep distinguishing tails). */
@@ -293,8 +308,9 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
 
   const wholeId = parseIdentifier(trimmed);
   if (wholeId) {
+    const display = wholeId.kind === 'url' ? safeUrlDisplayLabel(wholeId.raw) : wholeId.raw;
     return [{
-      term: truncateDisplayTerm(wholeId.raw),
+      term: truncateDisplayTerm(display),
       key: 'id:' + wholeId.kind + ':' + wholeId.needle,
       normalized: wholeId.needle,
       matchKeys: [wholeId.needle],
@@ -320,7 +336,7 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
     return out.length < MAX_TERM_EVIDENCE_TERMS && usedBytes < MAX_TERM_EVIDENCE_BYTES;
   };
   const pushIdentifier = (id: Identifier): boolean => push({
-    term: id.raw,
+    term: id.kind === 'url' ? safeUrlDisplayLabel(id.raw) : id.raw,
     key: 'id:' + id.kind + ':' + id.needle,
     normalized: id.needle,
     matchKeys: [id.needle],
@@ -406,6 +422,22 @@ function disambiguateDisplayLabels(terms: QueryContentTerm[], rawTerms: Readonly
   let totalBytes = result.reduce((n, t) => n + utf8ByteLength(t.term), 0);
   for (const [, indices] of groups) {
     if (indices.length < 2) continue;
+    if (indices.some(idx => result[idx]!.identifier?.kind === 'url')) {
+      for (let rank = 0; rank < indices.length; rank++) {
+        const idx = indices[rank]!;
+        const prevBytes = utf8ByteLength(result[idx]!.term);
+        const suffix = `#${rank + 1}`;
+        const baseArr = Array.from(result[idx]!.term);
+        const candidate = baseArr.slice(0, MAX_TERM_EVIDENCE_TERM_CHARS - suffix.length).join('') + suffix;
+        const nextBytes = utf8ByteLength(candidate);
+        if (totalBytes - prevBytes + nextBytes <= MAX_TERM_EVIDENCE_BYTES) {
+          totalBytes = totalBytes - prevBytes + nextBytes;
+          result[idx]!.term = candidate;
+          usedLabels.add(candidate);
+        }
+      }
+      continue;
+    }
     const decoded = indices.map(idx => Array.from(rawTerms[idx]!));
     const baseChars = decoded[0]!;
     let diffAt = 0;
@@ -448,39 +480,41 @@ function disambiguateDisplayLabels(terms: QueryContentTerm[], rawTerms: Readonly
 }
 
 interface RowTextIndex {
-  raw: string;
-  nfkcLower: string;
+  fields: string[];
+  nfkcLowerFields: string[];
   wordKeys: Set<string>;
 }
 
-function rowVisibleText(row: TermEvidenceRow): string {
+function rowVisibleFields(row: TermEvidenceRow): string[] {
   const parts: string[] = [];
   if (typeof row.title === 'string' && row.title) parts.push(row.title);
   if (typeof row.source_subject === 'string' && row.source_subject) parts.push(row.source_subject);
   if (typeof row.chunk_text === 'string' && row.chunk_text) {
     parts.push(stripSnippetMarkerSuffix(row.chunk_text));
   }
-  return parts.join('\n').replace(REDACTED_MARKER_RE, ' ');
+  return parts.map(p => p.replace(REDACTED_MARKER_RE, ' ').normalize('NFC'));
 }
 
 function indexRowText(row: TermEvidenceRow): RowTextIndex {
-  const raw = rowVisibleText(row).normalize('NFC');
-  const nfkcLower = raw.normalize('NFKC').toLowerCase();
+  const fields = rowVisibleFields(row);
+  const nfkcLowerFields = fields.map(f => f.normalize('NFKC').toLowerCase());
   const wordKeys = new Set<string>();
-  const cleaned = raw.replace(/['’]s(?![\p{L}\p{N}])/giu, '');
-  for (const match of cleaned.matchAll(SCRIPT_SEGMENTS_RE)) {
-    const seg = match[0];
-    if (!seg || CJK_ANY_RE.test(seg)) continue;
-    const folded = foldNonCjkWord(seg);
-    if (!folded) continue;
-    for (const k of inflectionKeys(folded)) wordKeys.add(k);
+  for (const field of fields) {
+    const cleaned = field.replace(/['’]s(?![\p{L}\p{N}])/giu, '');
+    for (const match of cleaned.matchAll(SCRIPT_SEGMENTS_RE)) {
+      const seg = match[0];
+      if (!seg || CJK_ANY_RE.test(seg)) continue;
+      const folded = foldNonCjkWord(seg);
+      if (!folded) continue;
+      for (const k of inflectionKeys(folded)) wordKeys.add(k);
+    }
   }
-  return { raw, nfkcLower, wordKeys };
+  return { fields, nfkcLowerFields, wordKeys };
 }
 
 function termMatchesRow(term: QueryContentTerm, row: RowTextIndex): boolean {
-  if (term.identifier) return textContainsIdentifier(row.raw, term.identifier);
-  if (term.isCjk) return row.nfkcLower.includes(term.normalized);
+  if (term.identifier) return row.fields.some(f => textContainsIdentifier(f, term.identifier!));
+  if (term.isCjk) return row.nfkcLowerFields.some(f => f.includes(term.normalized));
   for (const k of term.matchKeys) {
     if (row.wordKeys.has(k)) return true;
   }

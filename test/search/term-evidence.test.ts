@@ -96,7 +96,10 @@ describe('extractQueryContentTerms (pure)', () => {
     expect(extractQueryContentTerms('INV-2026-00417').map(t => t.term)).toEqual(['INV-2026-00417']);
     expect(extractQueryContentTerms('(415) 555-0142').map(t => t.term)).toEqual(['(415) 555-0142']);
     expect(extractQueryContentTerms('alice@acme-example.com').map(t => t.term)).toEqual(['alice@acme-example.com']);
-    expect(extractQueryContentTerms('https://acme-example.com/pricing').map(t => t.term)).toEqual(['https://acme-example.com/pricing']);
+    // URL identifiers match on full URL while displaying only scheme + host (never reproducing reset/sign-in paths or query tokens).
+    expect(extractQueryContentTerms('https://acme-example.com/pricing').map(t => t.term)).toEqual(['https://acme-example.com/…']);
+    expect(extractQueryContentTerms('https://acme-example.com').map(t => t.term)).toEqual(['https://acme-example.com']);
+    expect(extractQueryContentTerms('https://app.acme-example.com/reset?token=opaque999#frag').map(t => t.term)).toEqual(['https://app.acme-example.com/…']);
     expect(extractQueryContentTerms('deadbeef42').map(t => t.term)).toEqual(['deadbeef42']);
     expect(extractQueryContentTerms('987654321').map(t => t.term)).toEqual(['987654321']);
 
@@ -106,7 +109,7 @@ describe('extractQueryContentTerms (pure)', () => {
 
     expect(
       extractQueryContentTerms('See https://www.acme-example.com/api/v2, commit a1b2c3d4ef, order 987654321.').map(t => t.term),
-    ).toEqual(['see', 'https://www.acme-example.com/api/v2', 'commit', 'a1b2c3d4ef', 'order', '987654321']);
+    ).toEqual(['see', 'https://www.acme-example.com/…', 'commit', 'a1b2c3d4ef', 'order', '987654321']);
   });
 
   test('skips websearch exclusion terms (-word) and caps deduplicated content terms at 12', () => {
@@ -227,16 +230,28 @@ describe('computeTermEvidence (pure)', () => {
     });
     expect(computeTermEvidence('दिन', [makeRow({ title: 'नोट', chunk_text: 'आज का दिन अच्छा है' })]).meta).toBeUndefined();
 
-    // URL and code identifiers containing phone-like digit runs must NOT be split by the phone pre-pass.
+    // URL and code identifiers containing phone-like digit runs must NOT be split by the phone pre-pass,
+    // and URL display labels must never reproduce path/query access tokens on misses.
     expect(computeTermEvidence('status https://example.com/555-555-0142', [
       makeRow({ title: 'Status', chunk_text: 'Status for example.com and phone 555-555-0142 separately.' }),
-    ]).meta).toEqual({ missing_from_results: ['https://example.com/555-555-0142'] });
+    ]).meta).toEqual({ missing_from_results: ['https://example.com/…'] });
     expect(computeTermEvidence('status https://example.com/555-555-0142', [
       makeRow({ title: 'Status', chunk_text: 'Status at https://example.com/555-555-0142.' }),
     ]).meta).toBeUndefined();
+    expect(computeTermEvidence('https://app.example.com/magic?token=secretlink123', []).meta).toEqual({
+      missing_from_results: ['https://app.example.com/…'],
+    });
     expect(computeTermEvidence('INV-555-555-0142', [
       makeRow({ title: 'Invoice', chunk_text: 'Phone 555-555-0142 only.' }),
     ]).meta).toEqual({ missing_from_results: ['INV-555-555-0142'] });
+
+    // Identifier and CJK matching must NOT bridge across title, source_subject, and chunk_text boundaries.
+    expect(computeTermEvidence('(212) 555-0100', [
+      makeRow({ title: 'Office 212', chunk_text: '555-0100 main desk' }),
+    ]).meta).toEqual({ missing_from_results: ['(212) 555-0100'] });
+    expect(computeTermEvidence('サーバー', [
+      makeRow({ title: 'サー', chunk_text: 'バーの案内' }),
+    ]).meta).toEqual({ missing_from_results: ['サーバー'] });
   });
 
   test('strips negated quoted phrases and numbers, bounds diagnostic term bytes, and skips evidence_omitted rows', () => {
@@ -269,22 +284,22 @@ describe('computeTermEvidence (pure)', () => {
       expect(Array.from(t.term).length).toBeLessThanOrEqual(128);
     }
 
-    // Two distinct long URLs sharing a 130-char prefix must NOT collide before matching.
+    // Two distinct URLs on the same host match independently while disambiguating with #1/#2 without reproducing raw paths.
     const urlPrefix = 'https://acme-example.com/' + 'segment/'.repeat(18);
     const urlA = urlPrefix + 'alpha-endpoint';
     const urlB = urlPrefix + 'beta-endpoint';
     const urlCheck = computeTermEvidence(`${urlA} ${urlB}`, [makeRow({ chunk_text: `Docs at ${urlA}.` })], { explain: true });
-    expect(urlCheck.meta?.query_terms?.length).toBe(2);
-    expect(urlCheck.meta?.matched_in_results?.length).toBe(1);
-    expect(urlCheck.meta?.missing_from_results?.length).toBe(1);
-    expect(urlCheck.meta?.missing_from_results[0]).toContain('beta-endpoint');
+    expect(urlCheck.meta?.query_terms).toEqual(['https://acme-example.com/…#1', 'https://acme-example.com/…#2']);
+    expect(urlCheck.meta?.matched_in_results).toEqual(['https://acme-example.com/…#1']);
+    expect(urlCheck.meta?.missing_from_results).toEqual(['https://acme-example.com/…#2']);
+    expect(JSON.stringify(urlCheck)).not.toContain('beta-endpoint');
 
-    // Two distinct long URLs differing ONLY in the middle must produce distinct display labels within the 1024-byte budget.
-    const midHead = 'https://acme-example.com/' + 'alpha/'.repeat(12);
-    const midTail = '/' + 'omega/'.repeat(12) + 'index.html';
-    const midUrlA = midHead + 'version-one' + midTail;
-    const midUrlB = midHead + 'version-two' + midTail;
-    const midCheck = computeTermEvidence(`${midUrlA} ${midUrlB}`, [makeRow({ chunk_text: `Docs at ${midUrlA}.` })], { explain: true });
+    // Two distinct long non-URL tokens differing ONLY in the middle produce distinct display labels within the 1024-byte budget.
+    const midHead = 'prefix' + 'alpha'.repeat(16);
+    const midTail = 'omega'.repeat(16) + 'tail';
+    const midTokA = midHead + 'versionone' + midTail;
+    const midTokB = midHead + 'versiontwo' + midTail;
+    const midCheck = computeTermEvidence(`${midTokA} ${midTokB}`, [makeRow({ chunk_text: `Docs at ${midTokA}.` })], { explain: true });
     expect(midCheck.meta?.query_terms?.length).toBe(2);
     expect(new Set(midCheck.meta?.query_terms).size).toBe(2);
     expect(midCheck.meta?.matched_in_results).not.toEqual(midCheck.meta?.missing_from_results);
@@ -301,9 +316,9 @@ describe('computeTermEvidence (pure)', () => {
     expect(hugeTerms.length).toBe(2);
     expect(new Set(hugeTerms.map(t => t.term)).size).toBe(2);
 
-    // Colliding long URLs followed by enough terms + an embedded phone hitting the 12-term cap must still disambiguate labels.
+    // Colliding long tokens followed by enough terms + an embedded phone hitting the 12-term cap must still disambiguate labels.
     const capPad = Array.from({ length: 9 }, (_, i) => `padword${i}`).join(' ');
-    const phoneCapTerms = extractQueryContentTerms(`${midUrlA} ${midUrlB} ${capPad} (415) 555-0142 extraword`);
+    const phoneCapTerms = extractQueryContentTerms(`${midTokA} ${midTokB} ${capPad} (415) 555-0142 extraword`);
     expect(phoneCapTerms.length).toBe(12);
     expect(new Set(phoneCapTerms.slice(0, 2).map(t => t.term)).size).toBe(2);
 
@@ -607,41 +622,40 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
       const refRow = isoRows.find(r => r.slug === 'notes/heron-ref');
       expect(refRow?.chunk_text).toContain(refToken);
       expect(refRow?.chunk_text).not.toContain('<REDACTED:');
-      expect((isoRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-        missing_from_results: ['api', 'key', 'quantumflux'],
-      });
-      expect(JSON.stringify(isoRes._meta).toLowerCase()).not.toContain(refToken.toLowerCase());
+      // Query itself held a recognized credential -> fail closed (omit term_evidence) without touching row redaction.
+      expect((isoRes._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence).toBeUndefined();
+      expect(JSON.stringify(isoRes._meta ?? {}).toLowerCase()).not.toContain(refToken.toLowerCase());
     }
 
-    // 2. Query-local secret scrubbing catches labeled short/digitless passwords AND Unicode equivalents without row leakage.
+    // 2. Any query containing a recognized credential (short password, spaced passphrase + bare repeat, bearer, Hangul, URL password)
+    //    fails closed and omits term_evidence so zero repeat or partial secret ever echoes to MCP _meta or CLI stderr.
     const { atomicRedactionSplit, hasRedactionMarker, redactQueryForDiagnostics, redactRetrievalOutput } = await import('../../src/core/search/output-redaction.ts');
     const shortPwMiss = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: 'zzzmissing password: shortpw passphrase: "amber velvet maple"' }, mcpOpts(false)));
+      dispatchToolCall(engine, 'search', { query: 'zzzmissing password: shortpw repeat shortpw passphrase: "amber velvet maple" amber' }, mcpOpts(false)));
     expect(JSON.stringify(shortPwMiss).toLowerCase()).not.toContain('shortpw');
     expect(JSON.stringify(shortPwMiss).toLowerCase()).not.toContain('amber');
-    expect(JSON.stringify(shortPwMiss).toLowerCase()).not.toContain('velvet');
-    expect(JSON.stringify(shortPwMiss).toLowerCase()).not.toContain('maple');
-    expect((shortPwMiss._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-      missing_from_results: ['zzzmissing', 'password', 'passphrase'],
-    });
+    expect((shortPwMiss._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence).toBeUndefined();
 
-    // Atomic redaction span splitting never emits half-markers across snippet or budget caps.
+    // Bounded O(1) atomic redaction span splitting + strict marker validation (literal prose '<REDACTED: example ...>' never bypasses snippet_chars).
     expect(atomicRedactionSplit('Heron <REDACTED:bearer> tail', 12, { keepLeading: true })).toBe(6);
     expect(atomicRedactionSplit('<REDACTED:openai> safe suffix', 12, { keepLeading: true })).toBe(17);
+    expect(atomicRedactionSplit('<REDACTED:openai:ss_0123456789ab> safe', 12, { keepLeading: true })).toBe(33);
     expect(atomicRedactionSplit('<REDACTED:openai> safe suffix', 12)).toBe(0);
     expect(atomicRedactionSplit('Heron <REDACTED:bearer> tail', 23)).toBe(23);
+    expect(atomicRedactionSplit('<REDACTED: example prose ' + 'x'.repeat(200) + '>', 20, { keepLeading: true })).toBe(20);
+    const { splitPieces } = await import('../../src/core/search/evidence-delivery.ts');
+    const splitStart = performance.now();
+    splitPieces('x'.repeat(250_000));
+    expect(performance.now() - splitStart).toBeLessThan(200);
+
     const qSecret = 'querylocalbearersecret9876543210';
     const qKelvin = qSecret.replace('k', 'K');
-    const qRedacted = redactQueryForDiagnostics(`İstanbul Bearer ${qSecret} repeat ${qSecret.toUpperCase()} ${qKelvin}`);
-    expect(qRedacted.toLowerCase()).not.toContain(qSecret);
+    expect(redactQueryForDiagnostics(`İstanbul Bearer ${qSecret} repeat ${qSecret.toUpperCase()} ${qKelvin}`)).toBe('');
     const jamoHangul = '\u1112\u1161\u11ab\u1100\u1173\u11afZx9QwErTy7UiOp3AsDfGh';
     const composedHangul = '한글Zx9QwErTy7UiOp3AsDfGh';
-    const hangulRedacted = redactQueryForDiagnostics(`api_key="${jamoHangul}" repeat ${composedHangul}`);
-    expect(hangulRedacted).not.toContain(composedHangul);
-    expect(hangulRedacted).not.toContain(jamoHangul);
-    const hangulReverse = redactQueryForDiagnostics(`api_key="${composedHangul}" repeat ${jamoHangul}`);
-    expect(hangulReverse).not.toContain(composedHangul);
-    expect(hangulReverse).not.toContain(jamoHangul);
+    expect(redactQueryForDiagnostics(`api_key="${jamoHangul}" repeat ${composedHangul}`)).toBe('');
+    expect(redactQueryForDiagnostics(`api_key="${composedHangul}" repeat ${jamoHangul}`)).toBe('');
+    expect(redactQueryForDiagnostics('heron pricing quantumflux')).toBe('heron pricing quantumflux');
 
     // 3. Nested projected field (follow_up.args.grep) carrying a redaction marker triggers fail-closed detection even when chunk_text is capped.
     const nestedSecret = 'nestedfollowupbearertoken1234567890';

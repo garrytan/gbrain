@@ -16,9 +16,9 @@ const MAX_TEXT_FIELDS = 8192;
 const DEGRADED_STAGE_CODES = new Set<string>(DEGRADED_STAGES);
 const DEGRADED_REASON_CODES = new Set<string>(DEGRADED_REASONS);
 const GUEST_STAMP = Symbol('gbrain.guest_stamp');
-const REDACTED_MARKER_TEST_RE = /<REDACTED:[^>]+>/;
-const LATIN_GRAPHEME_RE = /^[\p{Script=Latin}\p{N}\p{M}]+$/u;
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const MAX_REDACTION_MARKER_CHARS = 96;
+const REDACTED_MARKER_TEST_RE = /<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/;
+const REDACTED_MARKER_AT_START_RE = /^<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/;
 
 /**
  * Registers a guest mark built by the guest stamp (guests/stamp.ts), so its `writer`, a principal id read from
@@ -100,17 +100,30 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
   return output;
 }
 
-/** Keep `<REDACTED:...>` markers atomic when slicing text for snippet or token-budget caps. */
+/**
+ * Keep valid bounded `<REDACTED:...>` markers atomic when slicing text for snippet
+ * or token-budget caps. Scans only a bounded window around `cut` (O(1) time).
+ */
 export function atomicRedactionSplit(text: string, cut: number, opts: { keepLeading?: boolean } = {}): number {
   if (cut <= 0 || cut >= text.length) return cut;
-  const open = text.lastIndexOf('<REDACTED:', cut - 1);
-  if (open < 0) return cut;
-  const close = text.indexOf('>', open + 10);
-  if (close <= open + 10 || close < cut) return cut;
-  return open === 0 && opts.keepLeading ? close + 1 : open;
+  const searchStart = Math.max(0, cut - MAX_REDACTION_MARKER_CHARS);
+  const window = text.slice(searchStart, Math.min(text.length, cut + MAX_REDACTION_MARKER_CHARS));
+  const relCut = cut - searchStart;
+  let rel = window.indexOf('<REDACTED:');
+  while (rel >= 0 && rel < relCut) {
+    const m = REDACTED_MARKER_AT_START_RE.exec(window.slice(rel));
+    if (m) {
+      const relEnd = rel + m[0].length;
+      if (relEnd > relCut) return searchStart + rel === 0 && opts.keepLeading ? searchStart + relEnd : searchStart + rel;
+      rel = window.indexOf('<REDACTED:', relEnd);
+    } else {
+      rel = window.indexOf('<REDACTED:', rel + 10);
+    }
+  }
+  return cut;
 }
 
-/** True when any string leaf in a finalized caller-visible response carries a `<REDACTED:...>` marker. */
+/** True when any string leaf in a finalized caller-visible response carries a valid `<REDACTED:...>` marker. */
 export function hasRedactionMarker(value: unknown, depth = 0): boolean {
   if (typeof value === 'string') return REDACTED_MARKER_TEST_RE.test(value);
   if (typeof value !== 'object' || value === null) return false;
@@ -122,79 +135,18 @@ export function hasRedactionMarker(value: unknown, depth = 0): boolean {
   return false;
 }
 
-function foldGraphemeForSecret(grapheme: string): string {
-  const nfc = grapheme.normalize('NFC');
-  return LATIN_GRAPHEME_RE.test(nfc)
-    ? nfc.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
-    : nfc.normalize('NFKC').toLowerCase();
-}
-
-function foldSequenceForSecret(text: string): { folded: string; starts: number[]; ends: number[] } {
-  let folded = '';
-  const starts: number[] = [];
-  const ends: number[] = [];
-  for (const { segment, index } of GRAPHEME_SEGMENTER.segment(text)) {
-    const piece = foldGraphemeForSecret(segment);
-    const end = index + segment.length;
-    for (let k = 0; k < piece.length; k++) {
-      folded += piece[k];
-      starts.push(index);
-      ends.push(end);
-    }
-  }
-  return { folded, starts, ends };
-}
-
-function scrubQueryNormalizedEchoes(text: string, echoValues: ReadonlyMap<string, string>): string {
-  if (echoValues.size === 0) return text;
-  const foldedEntries: Array<{ folded: string; pattern: string }> = [];
-  for (const [secret, pattern] of echoValues) {
-    const f = foldSequenceForSecret(secret).folded;
-    if (f) foldedEntries.push({ folded: f, pattern });
-  }
-  foldedEntries.sort((a, b) => b.folded.length - a.folded.length);
-  if (foldedEntries.length === 0) return text;
-  const parts = text.split(/(<REDACTED:[^>]+>)/g);
-  for (let i = 0; i < parts.length; i += 2) {
-    const seg = parts[i]!;
-    if (!seg) continue;
-    const { folded, starts, ends } = foldSequenceForSecret(seg);
-    if (!folded) continue;
-    const spans: Array<{ start: number; end: number; pattern: string }> = [];
-    for (const entry of foldedEntries) {
-      let pos = folded.indexOf(entry.folded);
-      while (pos >= 0) {
-        spans.push({ start: starts[pos]!, end: ends[pos + entry.folded.length - 1]!, pattern: entry.pattern });
-        pos = folded.indexOf(entry.folded, pos + entry.folded.length);
-      }
-    }
-    if (spans.length === 0) continue;
-    spans.sort((a, b) => a.start - b.start || b.end - a.end);
-    let rebuilt = '';
-    let cur = 0;
-    for (const s of spans) {
-      if (s.start < cur) continue;
-      rebuilt += seg.slice(cur, s.start) + `<REDACTED:${s.pattern}>`;
-      cur = s.end;
-    }
-    parts[i] = rebuilt + seg.slice(cur);
-  }
-  return parts.join('');
-}
-
 /**
- * Redact a caller's query text independently of row redaction (zero shared echo
- * state with result rows). Runs NFC normalization first so decomposed Hangul/Latin
- * sequences match consistently with term extraction, then scrubs both direct
- * matches and normalized/Unicode-equivalent repeats of query-local secrets.
+ * Validate a caller's query independently of row redaction (zero shared echo
+ * state with result rows). Fails closed (returns empty string, suppressing
+ * `term_evidence`) whenever the query exceeds the scan cap or contains any
+ * recognized credential, API key, secret URL, or labeled password/passphrase.
  */
 export function redactQueryForDiagnostics(query: string): string {
-  if (!query) return '';
-  if (query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return OUTPUT_REDACTION_LIMIT;
+  if (!query || query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return '';
   const nfc = query.normalize('NFC');
-  if (nfc.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return OUTPUT_REDACTION_LIMIT;
+  if (nfc.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return '';
   const plan = planRedaction(nfc, { highEntropy: true, labeledCredentials: true });
-  return scrubQueryNormalizedEchoes(applyRedaction(plan), plan.echoValues);
+  return plan.claimed.length > 0 ? '' : nfc;
 }
 
 /**
