@@ -1,19 +1,1128 @@
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import type { ParsedPage } from '../import-file.ts';
+import type { Page } from '../types.ts';
+import type { Action } from '../agent-output.ts';
+import type { OperationContext } from '../ops/contract.ts';
+import { federatedSearchScope, readHolders } from '../ops/context.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { writerLintForPutPage } from '../output/post-write.ts';
+import {
+  DANGLING_LINK_SCAN_MAX_CHARS,
+  DANGLING_LINK_TARGET_CAP,
+  QUALIFIED_WIKILINK_SOURCE_RE,
+  extractInternalLinkTargets,
+  type ExtractedInternalLink,
+} from '../output/validators/link.ts';
 import type { WriteRequest } from './model.ts';
 import type { TimelineRowsRemoved } from './canonical-projections.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { prepareFactsBackstop } from './effect-facts.ts';
 import { parseLineGrammar } from '../line-grammar.ts';
 import { lineGrammarReport } from '../line-grammar-report.ts';
-import { isAutoLinkEnabled } from '../link-extraction.ts';
+import { isAutoLinkEnabled, isGlobalBasenameEnabled, normalizeBasename } from '../link-extraction.ts';
 import { findSimilarPages } from '../similar-pages.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { readFix } from '../ops/op-fix.ts';
+import {
+  currentCallerAccess,
+  isPrivatePageForCaller,
+  ownerFenceView,
+  requestRemotePolicy,
+  resolveExcludePrivatePages,
+  withCallerAccess,
+  type CallerAccess,
+} from '../search/private-visibility.ts';
+import { redactRetrievalOutput } from '../search/output-redaction.ts';
+import { applyRedaction, planRedaction } from '../secret-scan.ts';
+import { escapeLikePattern } from '../search/sql-ranking.ts';
+import { loadLinkSourcePolicy } from '../link-reconciliation.ts';
+import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { loadPageTrust } from '../eligibility/stamp.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
+import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
+import { singleMemberAudience } from '../access/audience.ts';
+import { boundIdentity } from '../access/caller.ts';
+import { audienceMemberIds } from '../access/members.ts';
+import { boundMemberId, memberFloorScope } from '../access/member-sources.ts';
+import { credentialScopeFor, requesterScopeRefuses, withServesReread } from '../access/requester-scope.ts';
+import type { FindPattern } from '../page-find.ts';
+import type { WriterReadPolicy } from '../engine-sql/remote-links.ts';
+import { admitsTrust, type TrustTier } from '../trust/tier.ts';
+import { MEMORY_CONFIRM_SCOPE } from '../trust/confirm.ts';
+import { hasScope } from '../scope.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { isValidSourceId } from '../source-id.ts';
+import { normalizeSlug } from '../utils.ts';
 
 const LINE_GRAMMAR_FINDINGS_MAX = 5;
+export const DANGLING_LINKS_FINDINGS_MAX = 5;
+export const DANGLING_LINKS_MAX_BYTES = 4096;
+const DANGLING_LINKS_BUDGET_MS = 500;
+const FRONTMATTER_CONCURRENCY = 8;
+
+const DANGLING_LINKS_OPERATIONS: ReadonlySet<string> = new Set([
+  'put_page',
+  'capture',
+  'edit_page',
+  'append_page',
+  'restore_page',
+  'revert_version',
+]);
+
+const INTERNAL_MANAGED_INTENT_KINDS: ReadonlySet<string> = new Set([
+  'managed_file_import',
+  'managed_file_repair',
+  'managed_quarantine_clear',
+]);
+
+export function isDanglingLinksOperation(operation: string): boolean {
+  return DANGLING_LINKS_OPERATIONS.has(operation);
+}
+
+export interface DanglingLinkFinding {
+  code: 'target_unavailable';
+  target: string;
+  source_id?: string;
+  syntax: 'markdown' | 'wikilink';
+  line: number;
+  message: string;
+}
+
+export interface DanglingLinksAdvisory {
+  code: 'target_unavailable';
+  findings: DanglingLinkFinding[];
+  total: number;
+  truncated_count: number;
+  targets_checked: number;
+  targets_capped?: true;
+  suppressed_count?: number;
+  message: string;
+  fix: Action;
+}
+
+/**
+ * Non-enumerable symbol attaching full (pre-cap) unavailable findings onto each
+ * built advisory so MCP per-session dedup remembers standing targets beyond the
+ * 5-finding display cap without module-level mutable state or wire-shape changes.
+ */
+const FULL_FINDINGS = Symbol('dangling_links_full_findings');
+const CAN_READ_SOURCE = Symbol('dangling_links_can_read_source');
+const REPLAYED_WRITE_SYMBOL = Symbol('gbrain.write_replayed');
+const ADVISORY_INFLIGHT_SYMBOL = Symbol('gbrain.advisory_inflight_count');
+export const MAX_INFLIGHT_ADVISORIES_PER_ENGINE = 4;
+type AdvisoryWithMeta = DanglingLinksAdvisory & {
+  [FULL_FINDINGS]?: readonly DanglingLinkFinding[];
+  [CAN_READ_SOURCE]?: (sourceId: string) => boolean;
+  [REPLAYED_WRITE_SYMBOL]?: true;
+};
+
+/** Mark a write response (and its attached advisory, if any) as an idempotent replay of an earlier request_id. */
+export function markReplayedWriteResponse<T extends Record<string, unknown>>(response: T): T {
+  Object.defineProperty(response, REPLAYED_WRITE_SYMBOL, { value: true, enumerable: false, configurable: true });
+  if (isPlainObject(response.dangling_links)) {
+    Object.defineProperty(response.dangling_links, REPLAYED_WRITE_SYMBOL, { value: true, enumerable: false, configurable: true });
+  }
+  return response;
+}
+
+/**
+ * Only allow strict, low-entropy source identifiers into `findings[].source_id` because
+ * `redactRetrievalOutput` treats `source_id` as an opaque identity field and does not scan it.
+ */
+function sanitizeExplicitSourceId(raw: string | undefined): string | undefined {
+  if (!raw || !isValidSourceId(raw) || !QUALIFIED_WIKILINK_SOURCE_RE.test(raw)) return undefined;
+  const plan = planRedaction(raw, { highEntropy: true });
+  if (plan.claimed.length > 0 || applyRedaction(plan) !== raw) return undefined;
+  return raw;
+}
+
+function getEngineInflight(engine: object): number {
+  const count = (engine as Record<symbol, unknown>)[ADVISORY_INFLIGHT_SYMBOL];
+  return typeof count === 'number' && count > 0 ? count : 0;
+}
+
+function setEngineInflight(engine: object, count: number): void {
+  Object.defineProperty(engine, ADVISORY_INFLIGHT_SYMBOL, {
+    value: Math.max(0, count),
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+}
+
+/**
+ * Hard wall-clock deadline + per-engine concurrency cap (max 4 outstanding scans, matching health.ts).
+ * A timed-out scan holds its slot until the underlying promise actually settles so repeated polls
+ * under DB contention can never accumulate unbounded background queries or exhaust the pool.
+ */
+function withAdvisoryDeadline<T>(
+  engine: object,
+  budgetMs: number,
+  fn: (deadline: number) => Promise<T | undefined>,
+): Promise<T | undefined> {
+  const current = getEngineInflight(engine);
+  if (current >= MAX_INFLIGHT_ADVISORIES_PER_ENGINE) return Promise.resolve(undefined);
+  setEngineInflight(engine, current + 1);
+  const deadline = Date.now() + budgetMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = Promise.resolve().then(() => fn(deadline)).finally(() => {
+    setEngineInflight(engine, getEngineInflight(engine) - 1);
+  });
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), budgetMs);
+    if (typeof timer === 'object' && timer && 'unref' in timer && typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  });
+  return Promise.race([work, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+    void work.catch(() => undefined); // silent-read-ok: discard late rejection after advisory deadline timeout
+  });
+}
+
+function suffixGlobPattern(suffix: string): FindPattern {
+  return { kind: 'glob', like: `%/${escapeLikePattern(suffix)}`, lead: '' };
+}
+
+function isSourceReadableByCaller(ctx: OperationContext, sourceId: string): boolean {
+  if (!isValidSourceId(sourceId)) return false;
+  try {
+    federatedSearchScope(ctx, sourceId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the caller's read-equivalent context and CallerAccess for write advisories:
+ * enforces the read gate, requester-scope gate, and member personal-source floor,
+ * while restoring any explicit privatePages read grant that MCP dispatch withholds
+ * from mutating calls so put_page and get_write_request see identical target visibility.
+ */
+async function resolveAdvisoryReadContext(
+  ctx: OperationContext,
+  access: CallerAccess,
+): Promise<{ readCtx: OperationContext; readAccess: CallerAccess } | null> {
+  if (ctx.remote === false && !ctx.applyRemoteReadPolicy) return { readCtx: ctx, readAccess: access };
+  if (ctx.remote !== false && ctx.auth) {
+    if (!hasScope(ctx.auth.scopes ?? [], 'read')) return null;
+    if (ctx.auth.allowedOperations?.length && !ctx.auth.allowedOperations.includes('get_page')) return null;
+  }
+  let readAccess = access;
+  let remotePolicy = access.remotePolicy;
+  if (ctx.remote !== false && !remotePolicy && (ctx.auth || access.owner || access.identity.length > 0) && typeof ctx.engine.getConfig === 'function') {
+    remotePolicy = await requestRemotePolicy(ctx.engine);
+    readAccess = { ...readAccess, remotePolicy };
+  }
+  // Restore readOnly=true CallerAccess fields (privateReadableSources, lineage, ownerReadsRestricted,
+  // audienceKindMembers) that MCP dispatch withholds on mutating calls so write advisories match get_page.
+  const singleOrNoAudience = !access.audience?.length || singleMemberAudience(access.audience);
+  if (ctx.remote !== false && !access.actor && !ctx.applyRemoteReadPolicy) {
+    const privateReadableSources = !access.owner && singleOrNoAudience && ctx.auth?.privatePages?.sources?.length
+      ? [...new Set([...access.privateReadableSources, ...ctx.auth.privatePages.sources])]
+      : access.privateReadableSources;
+    const hasMemberIdentity = access.identity.some(p => p.startsWith('member:'));
+    const lineage = access.lineage || (singleOrNoAudience && hasMemberIdentity && (access.owner || remotePolicy?.membersReadLineage === true));
+    const ownerReadsRestricted = access.ownerReadsRestricted || (access.owner && lineage && remotePolicy?.ownerReadsRestricted === true);
+    const audienceKindMembers = access.owner && lineage && !access.audienceKindMembers.length && typeof ctx.engine.executeRaw === 'function'
+      ? await audienceMemberIds(ctx.engine)
+      : access.audienceKindMembers;
+    readAccess = { ...readAccess, privateReadableSources, lineage, ownerReadsRestricted, audienceKindMembers };
+  }
+  if (ctx.remote !== false && !access.actor) {
+    const credential = ctx.auth ? await credentialScopeFor(ctx.engine, ctx.auth) : undefined;
+    const checkedAccess = await withServesReread(ctx.engine, readAccess, credential);
+    if (requesterScopeRefuses(checkedAccess, credential, ctx.transport)) return null;
+  }
+  if (ctx.remote !== false && !access.actor && typeof ctx.engine.executeRaw === 'function') {
+    // Match dispatch.ts: resolve the member bound to the credential (not access.identity, which is empty
+    // for multi-member on_behalf_of audiences) so other members' personal sources are always dropped.
+    const narrowed = await memberFloorScope(
+      ctx.engine,
+      {
+        auth: ctx.auth,
+        sourceId: ctx.sourceId,
+        localFederatedSourceIds: ctx.localFederatedSourceIds,
+        explicitReadBinding: ctx.explicitReadBinding,
+      },
+      async () => boundMemberId(await boundIdentity(ctx.engine, ctx.auth, ctx.transport, ctx.transport === 'stdio' && !ctx.auth ? ctx.stdioMember : undefined)),
+    );
+    return { readCtx: { ...ctx, ...narrowed }, readAccess };
+  }
+  return { readCtx: ctx, readAccess };
+}
+
+function buildDanglingLinksAdvisory(
+  pageSourceId: string,
+  allFindings: readonly DanglingLinkFinding[],
+  meta: {
+    targetsChecked: number;
+    targetsCapped: boolean;
+    suppressedCount?: number;
+    canReadSource?: (sourceId: string) => boolean;
+  },
+): DanglingLinksAdvisory | undefined {
+  if (allFindings.length === 0) return undefined;
+  const maxShown = Math.min(DANGLING_LINKS_FINDINGS_MAX, allFindings.length);
+  const suppressedCount = meta.suppressedCount && meta.suppressedCount > 0 ? meta.suppressedCount : undefined;
+
+  // Enforce retrieval redaction and hard serialized byte cap so committed receipts
+  // never echo credentials or exceed the HTTP read-frame budget.
+  for (let count = maxShown; count >= 1; count--) {
+    const shown = allFindings.slice(0, count);
+    const first = shown[0]!;
+    const rawFixSource = first.source_id ?? pageSourceId;
+    const fixSource = !meta.canReadSource || meta.canReadSource(rawFixSource) ? rawFixSource : pageSourceId;
+    const truncatedCount = Math.max(0, allFindings.length - shown.length);
+    const shownList = shown.map(f => (f.source_id ? `${f.source_id}:${f.target}` : f.target)).join(', ');
+    const suffix = truncatedCount > 0 ? ` (and ${truncatedCount} more)` : '';
+    const rawAdvisory: DanglingLinksAdvisory = {
+      code: 'target_unavailable',
+      findings: shown,
+      total: allFindings.length,
+      truncated_count: truncatedCount,
+      targets_checked: meta.targetsChecked,
+      ...(meta.targetsCapped ? { targets_capped: true as const } : {}),
+      ...(suppressedCount !== undefined ? { suppressed_count: suppressedCount } : {}),
+      message: `Page saved; ${allFindings.length} link ${allFindings.length === 1 ? 'target is' : 'targets are'} unavailable (${shownList}${suffix}). Verify the slug or create the target page.`,
+      fix: readFix(
+        `Searches readable pages matching "${first.target}" in source "${fixSource}", read-only.`,
+        {
+          argv: ['gbrain', 'find', '--source', fixSource, '--', first.target],
+          mcp: {
+            tool: 'find_pages',
+            arguments: { pattern: first.target, source_id: fixSource },
+          },
+        },
+      ),
+    };
+    const redacted = redactRetrievalOutput([rawAdvisory], {}, { uncapped: false }).results[0]!;
+    if (Buffer.byteLength(JSON.stringify(redacted), 'utf8') <= DANGLING_LINKS_MAX_BYTES) {
+      const redactedAll = redactRetrievalOutput([[...allFindings]], {}, { uncapped: false }).results[0]!;
+      Object.defineProperty(redacted, FULL_FINDINGS, { value: redactedAll, enumerable: false });
+      if (meta.canReadSource) Object.defineProperty(redacted, CAN_READ_SOURCE, { value: meta.canReadSource, enumerable: false });
+      return redacted;
+    }
+  }
+  return undefined;
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  deadline: number,
+  fn: (item: T) => Promise<void>,
+): Promise<boolean> {
+  let idx = 0;
+  let timedOut = false;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      if (Date.now() > deadline) { timedOut = true; return; }
+      const item = items[idx++]!;
+      await fn(item);
+    }
+  });
+  await Promise.all(workers);
+  return !timedOut;
+}
+
+interface TargetResolutionPolicy {
+  engine: BrainEngine;
+  pageSourceId: string;
+  normalizedPageSlug: string;
+  access: CallerAccess;
+  excludePrivate: boolean;
+  canReadQuarantined: boolean;
+  minTrustFloor: TrustTier | undefined;
+  canReadSource: (sourceId: string) => boolean;
+  deadline: number;
+}
+
+/**
+ * Resolve which extracted internal link targets are visible to the caller using
+ * batched metadata-only queries on SQL engines (PGLite/Postgres) and short-circuiting
+ * exact lookups on non-SQL engines (Rust store). Returns null when the wall-clock
+ * budget expires so committed writes are never delayed.
+ */
+async function resolveAvailableTargets(
+  targets: readonly ExtractedInternalLink[],
+  policy: TargetResolutionPolicy,
+): Promise<Set<ExtractedInternalLink> | null> {
+  const { engine, pageSourceId, normalizedPageSlug, access, excludePrivate, canReadQuarantined, minTrustFloor, canReadSource, deadline } = policy;
+  const available = new Set<ExtractedInternalLink>();
+  const pending: ExtractedInternalLink[] = [];
+
+  for (const item of targets) {
+    const targetSourceId = item.explicitSourceId ?? pageSourceId;
+    if (!canReadSource(targetSourceId)) continue;
+    if (targetSourceId === pageSourceId && item.candidates.includes(normalizedPageSlug)) {
+      available.add(item);
+      continue;
+    }
+    pending.push(item);
+  }
+  if (pending.length === 0) return available;
+
+  const ck = (sourceId: string, slug: string) => `${sourceId}\0${slug}`;
+  const isSqlEngine = !lacksRawSql(engine) && typeof engine.readLinkTargetPages === 'function';
+
+  // Exact-candidate visibility map: key -> true if visible to caller.
+  const exactVisible = new Set<string>();
+
+  if (isSqlEngine && !access.lineage) {
+    const slugsBySource = new Map<string, Set<string>>();
+    for (const item of pending) {
+      const targetSourceId = item.explicitSourceId ?? pageSourceId;
+      let set = slugsBySource.get(targetSourceId);
+      if (!set) { set = new Set(); slugsBySource.set(targetSourceId, set); }
+      for (const candidate of item.candidates) set.add(candidate);
+    }
+
+    const writerPolicy: WriterReadPolicy | null = excludePrivate
+      ? {
+          identities: access.audienceIdentities.length > 0 ? access.audienceIdentities : [access.identity],
+          satisfiedRuleIds: access.satisfiedRuleIds,
+          folderCoverage: access.folderCoverage,
+          owner: access.owner,
+          labelledOnly: access.labelledOnly,
+        }
+      : null;
+
+    const survivingRefs: Array<{ source_id: string; slug: string }> = [];
+    const pinnedCheckNeeded: Array<{ source_id: string; slug: string }> = [];
+    for (const [sourceId, slugSet] of slugsBySource) {
+      if (Date.now() > deadline) return null;
+      const rows = await engine.readLinkTargetPages(sourceId, [...slugSet], writerPolicy);
+      const sourceWidened = access.privateReadableSources.includes(sourceId);
+      for (const row of rows) {
+        if (excludePrivate) {
+          if (!row.readable) continue;
+          if (access.hidePrivate && !row.visible) {
+            if (!sourceWidened) continue;
+            pinnedCheckNeeded.push({ source_id: sourceId, slug: row.slug });
+            continue;
+          }
+        }
+        survivingRefs.push({ source_id: sourceId, slug: row.slug });
+      }
+    }
+
+    if (pinnedCheckNeeded.length > 0) {
+      const ok = await runWithConcurrency(pinnedCheckNeeded, FRONTMATTER_CONCURRENCY, deadline, async (ref) => {
+        const fm = await engine.readLivePageFrontmatter(ref.source_id, ref.slug, { timeoutMs: 250 });
+        if (fm && !(fm.frontmatter && 'pinned_question' in fm.frontmatter)) {
+          survivingRefs.push(ref);
+        }
+      });
+      if (!ok) return null;
+    }
+
+    if (survivingRefs.length > 0) {
+      if (Date.now() > deadline) return null;
+      // Batch-fetch page IDs (and trust rows) in one metadata-only statement, then filter needs_rederive + minTrust.
+      const trustRows = typeof engine.readPageTrustRows === 'function'
+        ? await engine.readPageTrustRows({ keys: survivingRefs })
+        : [];
+      const idByKey = new Map<string, number>();
+      for (const r of trustRows) idByKey.set(ck(r.source_id ?? 'default', r.slug), Number(r.id));
+
+      let liveIds: Set<number> | null = null;
+      if (typeof engine.livePageIdsAt === 'function' && idByKey.size > 0) {
+        liveIds = new Set(await engine.livePageIdsAt(survivingRefs));
+      }
+
+      let afterRederive = survivingRefs.filter(ref => {
+        if (!liveIds) return true;
+        const id = idByKey.get(ck(ref.source_id, ref.slug));
+        return id !== undefined && liveIds.has(id);
+      });
+
+      if (minTrustFloor && afterRederive.length > 0 && typeof engine.readPageTrustRows === 'function') {
+        if (Date.now() > deadline) return null;
+        const trustMap = await loadPageTrust(engine, afterRederive.map(r => ({
+          ...(idByKey.has(ck(r.source_id, r.slug)) ? { page_id: idByKey.get(ck(r.source_id, r.slug)) } : {}),
+          source_id: r.source_id,
+          slug: r.slug,
+        })));
+        afterRederive = afterRederive.filter(ref => {
+          const id = idByKey.get(ck(ref.source_id, ref.slug));
+          const trust = (id !== undefined ? trustMap.byId.get(id) : undefined)
+            ?? trustMap.byKey.get(ck(ref.source_id, ref.slug))
+            ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
+          return admitsTrust(trust.trust_tier, minTrustFloor);
+        });
+      }
+
+      if (canReadQuarantined) {
+        for (const ref of afterRederive) exactVisible.add(ck(ref.source_id, ref.slug));
+      } else if (afterRederive.length > 0) {
+        const survivingSet = new Set(afterRederive.map(r => ck(r.source_id, r.slug)));
+        const fmCache = new Map<string, boolean>();
+        const targetsWithSurviving = pending.filter(item => {
+          const src = item.explicitSourceId ?? pageSourceId;
+          return item.candidates.some(c => survivingSet.has(ck(src, c)));
+        });
+        const ok = await runWithConcurrency(targetsWithSurviving, FRONTMATTER_CONCURRENCY, deadline, async (item) => {
+          const src = item.explicitSourceId ?? pageSourceId;
+          for (const candidate of item.candidates) {
+            const k = ck(src, candidate);
+            if (!survivingSet.has(k)) continue;
+            let allowed = fmCache.get(k);
+            if (allowed === undefined) {
+              const fm = await engine.readLivePageFrontmatter(src, candidate, { timeoutMs: 250 });
+              allowed = fm !== null && !isQuarantined(fm.frontmatter);
+              fmCache.set(k, allowed);
+            }
+            if (allowed) {
+              exactVisible.add(k);
+              break;
+            }
+          }
+        });
+        if (!ok) return null;
+      }
+    }
+  } else {
+    // Non-SQL engine (Rust store) or lineage read: exact getPage with short-circuit per target.
+    const fetched = new Map<string, Page | null>();
+    const matchedPages = new Map<string, Page>();
+    for (const item of pending) {
+      if (Date.now() > deadline) return null;
+      const targetSourceId = item.explicitSourceId ?? pageSourceId;
+      for (const candidate of item.candidates) {
+        const k = ck(targetSourceId, candidate);
+        let page = fetched.get(k);
+        if (page === undefined) {
+          const raw = await engine.getPage(candidate, { sourceId: targetSourceId, excludePrivate });
+          const visible = raw !== null
+            && !(excludePrivate && isPrivatePageForCaller(raw))
+            && (canReadQuarantined || !isQuarantined(raw.frontmatter));
+          page = visible ? raw : null;
+          fetched.set(k, page);
+        }
+        if (page) {
+          matchedPages.set(k, page);
+          break;
+        }
+      }
+    }
+    if (matchedPages.size > 0) {
+      const uniquePages = [...new Map([...matchedPages.values()].map(p => [p.id, p])).values()];
+      if (typeof engine.livePageIdsAt === 'function') {
+        const liveIds = new Set(await engine.livePageIdsAt(
+          uniquePages.map(p => ({ slug: p.slug, source_id: p.source_id ?? 'default' })),
+        ));
+        for (const [k, page] of matchedPages) {
+          if (!liveIds.has(page.id)) matchedPages.delete(k);
+        }
+      } else {
+        for (const [k, page] of matchedPages) {
+          if (await isPageHiddenByRederive(engine, page)) matchedPages.delete(k);
+        }
+      }
+      if (minTrustFloor && matchedPages.size > 0 && typeof engine.readPageTrustRows === 'function') {
+        const remaining = [...new Map([...matchedPages.values()].map(p => [p.id, p])).values()];
+        const trustMap = await loadPageTrust(
+          engine,
+          remaining.map(p => ({ page_id: p.id, source_id: p.source_id, slug: p.slug })),
+        );
+        for (const [k, page] of matchedPages) {
+          const trust = trustMap.byId.get(page.id) ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
+          if (!admitsTrust(trust.trust_tier, minTrustFloor)) matchedPages.delete(k);
+        }
+      }
+      for (const k of matchedPages.keys()) exactVisible.add(k);
+    }
+  }
+
+  // Mark exact-matched targets available; collect every remaining miss so markdown links and wikilinks
+  // alike reach alias retargeting and cross-source fallback before basename/suffix filtering.
+  const unresolved: ExtractedInternalLink[] = [];
+  for (const item of pending) {
+    const src = item.explicitSourceId ?? pageSourceId;
+    if (item.candidates.some(c => exactVisible.has(ck(src, c)))) {
+      available.add(item);
+    } else {
+      unresolved.push(item);
+    }
+  }
+
+  if (unresolved.length === 0) return available;
+
+  const verifySlugVisible = async (sourceId: string, slug: string): Promise<boolean> => {
+    if (!canReadSource(sourceId)) return false;
+    const page = await engine.getPage(slug, { sourceId, excludePrivate });
+    if (!page) return false;
+    if (excludePrivate && isPrivatePageForCaller(page)) return false;
+    if (!canReadQuarantined && isQuarantined(page.frontmatter)) return false;
+    if (await isPageHiddenByRederive(engine, page)) return false;
+    if (minTrustFloor && typeof engine.readPageTrustRows === 'function') {
+      const trust = (await loadPageTrust(engine, [{ page_id: page.id, source_id: page.source_id, slug: page.slug }]))
+        .byId.get(page.id) ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
+      if (!admitsTrust(trust.trust_tier, minTrustFloor)) return false;
+    }
+    return true;
+  };
+
+  // Cross-source default-source fallback (mirrors link-reconciliation.ts) + live slug_aliases retargeting,
+  // both gated through full caller visibility so hidden canonical targets never become existence oracles.
+  const resolvedFallback = await resolveAliasAndCrossSourceTargets(unresolved, policy, verifySlugVisible);
+  if (!resolvedFallback) return null;
+  for (const item of resolvedFallback) available.add(item);
+
+  const stillUnresolved = unresolved.filter(i => !available.has(i));
+  if (stillUnresolved.length === 0) return available;
+
+  const resolvedSuffix = await resolveBasenameAndSuffixTargets(stillUnresolved, policy, isSqlEngine, verifySlugVisible);
+  if (!resolvedSuffix) return null;
+  for (const item of resolvedSuffix) available.add(item);
+
+  return available;
+}
+
+/**
+ * Compute live, caller-scoped dangling-link advisories for a committed page write.
+ *
+ * Security & privacy invariants:
+ *  - Enforces the same read-gate and personal-source floor as read ops (write-only
+ *    tokens, unbound credentials on multi-person brains, and other members' personal
+ *    sources never leak page existence).
+ *  - Uses the same caller-visible body projection as get_page (sanitizeRemoteBody +
+ *    heldRowsForCaller omitRows) before extracting links.
+ *  - Missing, private, quarantined, below-minTrust, rederive-hidden, and out-of-scope
+ *    targets produce the exact same `target_unavailable` shape (zero existence oracle).
+ *  - Never persisted into `persistence_requests.outcome`; always computed live against
+ *    the committed revision.
+ *  - Non-blocking and bounded (50-target cap, 5-finding cap, 4 KiB wire cap, 500ms budget):
+ *    errors or budget expiry return `undefined`, never failing or rolling back a save.
+ */
+async function resolveAliasAndCrossSourceTargets(
+  unresolved: readonly ExtractedInternalLink[],
+  policy: TargetResolutionPolicy,
+  verifySlugVisible: (sourceId: string, slug: string) => Promise<boolean>,
+): Promise<Set<ExtractedInternalLink> | null> {
+  const { engine, pageSourceId, access, excludePrivate, canReadSource, deadline } = policy;
+  const resolved = new Set<ExtractedInternalLink>();
+  let fallbackSourceId: string | undefined;
+  if (unresolved.some(i => !i.explicitSourceId) && typeof engine.getConfig === 'function') {
+    if (Date.now() > deadline) return null;
+    const linkPolicy = await loadLinkSourcePolicy(engine, pageSourceId).catch(() => null); // silent-read-ok: cross-source fallback defaults off when policy is unreadable
+    // Mirrors resolveCandidateSources in link-reconciliation.ts: default-source fallback applies
+    // when either the origin source is federated (allowCrossSource) or link_resolution.cross_source is on.
+    if (
+      (linkPolicy?.allowCrossSource || linkPolicy?.crossSource)
+      && linkPolicy.defaultSourceId
+      && linkPolicy.defaultSourceId !== pageSourceId
+      && canReadSource(linkPolicy.defaultSourceId)
+    ) {
+      fallbackSourceId = linkPolicy.defaultSourceId;
+    }
+  }
+
+  const checkedCache = new Map<string, boolean>();
+  const isVisibleCached = async (sourceId: string, slug: string): Promise<boolean> => {
+    const k = `${sourceId}\0${slug}`;
+    const hit = checkedCache.get(k);
+    if (hit !== undefined) return hit;
+    const ok = await verifySlugVisible(sourceId, slug);
+    checkedCache.set(k, ok);
+    return ok;
+  };
+
+  const hasAliasResolver = typeof engine.resolveSlugWithAliasDetailed === 'function';
+  for (const item of unresolved) {
+    if (Date.now() > deadline) return null;
+    const primarySource = item.explicitSourceId ?? pageSourceId;
+    if (!canReadSource(primarySource)) continue;
+
+    // 1) Cross-source default-source exact lookup for unqualified links on federated sources.
+    if (!item.explicitSourceId && fallbackSourceId) {
+      for (const candidate of item.candidates) {
+        if (Date.now() > deadline) return null;
+        if (await isVisibleCached(fallbackSourceId, candidate)) {
+          resolved.add(item);
+          break;
+        }
+      }
+      if (resolved.has(item)) continue;
+    }
+
+    // 2) Live slug_aliases retargeting in the target source (and cross-source fallback if applicable).
+    if (hasAliasResolver) {
+      const aliasSources = !item.explicitSourceId && fallbackSourceId
+        ? [primarySource, fallbackSourceId]
+        : [primarySource];
+      outerAlias: for (const src of aliasSources) {
+        const aliasExcludePrivate = excludePrivate && !access.privateReadableSources.includes(src);
+        for (const candidate of item.candidates) {
+          if (Date.now() > deadline) return null;
+          const alias = await engine.resolveSlugWithAliasDetailed(candidate, [src], { excludePrivate: aliasExcludePrivate })
+            .catch(() => null); // silent-read-ok: pre-migration engines without slug_aliases fall through cleanly
+          if (alias && await isVisibleCached(alias.source_id, alias.canonical_slug)) {
+            resolved.add(item);
+            break outerAlias;
+          }
+        }
+      }
+    }
+  }
+  return resolved;
+}
+
+async function resolveBasenameAndSuffixTargets(
+  unresolved: readonly ExtractedInternalLink[],
+  policy: TargetResolutionPolicy,
+  isSqlEngine: boolean,
+  verifySlugVisible: (sourceId: string, slug: string) => Promise<boolean>,
+): Promise<Set<ExtractedInternalLink> | null> {
+  const { engine, pageSourceId, excludePrivate, canReadQuarantined, minTrustFloor, deadline } = policy;
+  const resolved = new Set<ExtractedInternalLink>();
+  const hasBare = unresolved.some(i => i.needsResolution && i.basename);
+  let globalBasename = false;
+  if (hasBare) {
+    if (Date.now() > deadline) return null;
+    globalBasename = await isGlobalBasenameEnabled(engine).catch(() => false); // silent-read-ok: default global_basename off if config is unreadable
+  }
+
+  const fallbackCandidates = unresolved.filter(i => (globalBasename && i.needsResolution && i.basename) || Boolean(i.dirPathSuffix));
+  if (fallbackCandidates.length === 0) return resolved;
+
+  const canUseFindPages = isSqlEngine && typeof engine.findPages === 'function' && !(canReadQuarantined && (excludePrivate || minTrustFloor));
+  const findUntrusted = excludePrivate || minTrustFloor || !canReadQuarantined
+    ? { excludePrivate, ...(minTrustFloor ? { minTrust: minTrustFloor } : {}) }
+    : undefined;
+
+  for (const item of fallbackCandidates) {
+    if (Date.now() > deadline) return null;
+    const src = item.explicitSourceId ?? pageSourceId;
+    if (globalBasename && item.needsResolution && item.basename) {
+      if (canUseFindPages) {
+        // Exact suffix glob (`%/basename`) prevents substring siblings (e.g. a00-name-sync) from crowding out LIMIT 25.
+        const found = await engine.findPages({
+          pattern: suffixGlobPattern(item.basename),
+          sourceId: src,
+          limit: 25,
+          untrusted: findUntrusted,
+          excludeSlugPrefixes: [],
+        });
+        if (found.rows.some(r => normalizeBasename(r.slug.split('/').pop() ?? r.slug) === item.basename)) {
+          resolved.add(item);
+        }
+      } else if (typeof engine.slugsEndingIn === 'function') {
+        const slugs = await engine.slugsEndingIn(src, item.basename);
+        for (const s of slugs) {
+          if (normalizeBasename(s.split('/').pop() ?? s) === item.basename && await verifySlugVisible(src, s)) {
+            resolved.add(item);
+            break;
+          }
+        }
+      }
+    } else if (item.dirPathSuffix) {
+      const suffix = item.dirPathSuffix;
+      if (canUseFindPages) {
+        const found = await engine.findPages({
+          pattern: suffixGlobPattern(suffix),
+          sourceId: src,
+          limit: 10,
+          untrusted: findUntrusted,
+          excludeSlugPrefixes: [],
+        });
+        if (found.rows.some(r => r.slug.toLowerCase().endsWith(`/${suffix}`))) {
+          resolved.add(item);
+        }
+      } else if (typeof engine.slugsEndingIn === 'function') {
+        const slugs = await engine.slugsEndingIn(src, suffix);
+        for (const s of slugs) {
+          if (s.toLowerCase().endsWith(`/${suffix}`) && await verifySlugVisible(src, s)) {
+            resolved.add(item);
+            break;
+          }
+        }
+      }
+    }
+  }
+  return resolved;
+}
+
+export async function danglingLinksForCommittedWrite(
+  ctx: OperationContext,
+  row: Pick<WriteRequest, 'state' | 'operation' | 'source_id' | 'slug' | 'outcome' | 'intent'>,
+): Promise<DanglingLinksAdvisory | undefined> {
+  if (row.state !== 'committed') return undefined;
+  if (!isDanglingLinksOperation(row.operation)) return undefined;
+  const intentKind = typeof (row.intent as { kind?: unknown } | null)?.kind === 'string'
+    ? (row.intent as { kind: string }).kind
+    : undefined;
+  if (intentKind && INTERNAL_MANAGED_INTENT_KINDS.has(intentKind)) return undefined;
+  if (!row.slug || !row.source_id) return undefined;
+
+  try {
+    return await withAdvisoryDeadline(ctx.engine, DANGLING_LINKS_BUDGET_MS, async (deadline) => {
+      const access = currentCallerAccess();
+      const resolvedRead = await resolveAdvisoryReadContext(ctx, access);
+      if (!resolvedRead) return undefined;
+      const { readCtx, readAccess } = resolvedRead;
+      if (!isSourceReadableByCaller(readCtx, row.source_id)) return undefined;
+
+      return await withCallerAccess(readAccess, async () => {
+        const trustedLocal = ctx.remote === false && !ctx.applyRemoteReadPolicy;
+        const excludePrivate = (await resolveExcludePrivatePages(ctx.engine, ctx.remote)) || ctx.applyRemoteReadPolicy === true;
+        const scopes = ctx.auth?.scopes ?? [];
+        const canReadQuarantined = trustedLocal || hasScope(scopes, 'admin') || hasScope(scopes, MEMORY_CONFIRM_SCOPE);
+        const eligibility = await resolveReadEligibility(readCtx);
+        if (Date.now() > deadline) return undefined;
+
+        const committedRevision = typeof row.outcome?.revision === 'string' && row.outcome.revision.length > 0
+          ? row.outcome.revision
+          : undefined;
+        if (!committedRevision) return undefined;
+
+        const committedPage = await ctx.engine.getPage(row.slug, { sourceId: row.source_id, excludePrivate });
+        if (!committedPage || (excludePrivate && isPrivatePageForCaller(committedPage))) return undefined;
+        // Remote receipts never auto-scan quarantined origin bodies (get_page requires explicit include_quarantined + audit).
+        if ((ctx.remote !== false || !canReadQuarantined) && isQuarantined(committedPage.frontmatter)) return undefined;
+        if (committedPage.knowledge_revision !== committedRevision) return undefined;
+
+        if (await isPageHiddenByRederive(ctx.engine, committedPage)) return undefined;
+        if (eligibility.floor && typeof ctx.engine.readPageTrustRows === 'function') {
+          const ownTrust = (await loadPageTrust(ctx.engine, [{ page_id: committedPage.id, source_id: committedPage.source_id, slug: committedPage.slug }]))
+            .byId.get(committedPage.id) ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' };
+          if (!admitsTrust(ownTrust.trust_tier, eligibility.floor)) return undefined;
+        }
+
+        if (isSegmentedPage(committedPage)) return undefined;
+
+        // For untrusted callers, apply the same body projection as get_page (protected
+        // takes/private-facts fences + heldRowsForCaller omitRows) before scanning links.
+        let visibleTruth = committedPage.compiled_truth;
+        let visibleTimeline = committedPage.timeline ?? '';
+        if (ctx.remote !== false) {
+          const fenceOwner = ownerFenceView(readHolders(ctx));
+          const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, {
+            sourceId: committedPage.source_id,
+            slug: committedPage.slug,
+            compiled_truth: committedPage.compiled_truth,
+            timeline: committedPage.timeline,
+          });
+          const sanitizeOpts = {
+            ...(fenceOwner ? { owner: fenceOwner } : {}),
+            ...(omitRows?.size ? { omitRows } : {}),
+          };
+          visibleTruth = sanitizeRemoteBody(committedPage.compiled_truth, sanitizeOpts);
+          visibleTimeline = sanitizeRemoteBody(committedPage.timeline ?? '', sanitizeOpts);
+        }
+        const body = visibleTimeline ? `${visibleTruth}\n${visibleTimeline}` : visibleTruth;
+
+        const extracted = extractInternalLinkTargets(row.slug, body, {
+          maxUniqueTargets: DANGLING_LINK_TARGET_CAP,
+          maxChars: DANGLING_LINK_SCAN_MAX_CHARS,
+        });
+        if (extracted.targets.length === 0) return undefined;
+
+        const sourceAllowedCache = new Map<string, boolean>([[row.source_id, true]]);
+        const canReadSource = (sourceId: string): boolean => {
+          let ok = sourceAllowedCache.get(sourceId);
+          if (ok === undefined) {
+            ok = isSourceReadableByCaller(readCtx, sourceId);
+            sourceAllowedCache.set(sourceId, ok);
+          }
+          return ok;
+        };
+
+        const available = await resolveAvailableTargets(extracted.targets, {
+          engine: ctx.engine,
+          pageSourceId: row.source_id,
+          normalizedPageSlug: normalizeSlug(row.slug),
+          access: readAccess,
+          excludePrivate,
+          canReadQuarantined,
+          minTrustFloor: eligibility.floor,
+          canReadSource,
+          deadline,
+        });
+        if (!available) return undefined;
+
+        const findings: DanglingLinkFinding[] = [];
+        for (const item of extracted.targets) {
+          if (available.has(item)) continue;
+          const safeSourceId = sanitizeExplicitSourceId(item.explicitSourceId);
+          const targetText = item.explicitSourceId && !safeSourceId
+            ? `${item.explicitSourceId}:${item.target}`.slice(0, 200)
+            : item.target;
+          const targetSourceId = safeSourceId ?? row.source_id;
+          findings.push({
+            code: 'target_unavailable',
+            target: targetText,
+            ...(safeSourceId ? { source_id: safeSourceId } : {}),
+            syntax: item.syntax,
+            line: item.line,
+            message: `Target "${targetText}" is unavailable in source "${targetSourceId}" (missing or inaccessible to this caller).`,
+          });
+        }
+
+        return buildDanglingLinksAdvisory(row.source_id, findings, {
+          targetsChecked: extracted.targets.length,
+          targetsCapped: extracted.targetsCapped,
+          canReadSource,
+        });
+      });
+    });
+  } catch { // silent-read-ok: best-effort non-blocking write advisory; save already committed and read errors must never fail or roll back the write
+    return undefined;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Attach live `dangling_links` onto the top level of a write response clone without mutating stored DB objects. */
+export function attachDanglingLinksToResponse(
+  response: Record<string, unknown>,
+  advisory: DanglingLinksAdvisory | undefined,
+): Record<string, unknown> {
+  if (!advisory) return response;
+  return { ...response, dangling_links: advisory };
+}
+
+/** Strip or replace `dangling_links` on a write response clone (and append_page receipt). */
+function replaceDanglingLinksOnResponse(
+  response: Record<string, unknown>,
+  advisory: DanglingLinksAdvisory | undefined,
+): Record<string, unknown> {
+  const apply = (obj: Record<string, unknown>): Record<string, unknown> => {
+    const { dangling_links: _removed, ...rest } = obj;
+    return advisory ? { ...rest, dangling_links: advisory } : { ...rest };
+  };
+  const next = apply(response);
+  if (isPlainObject(response.receipt)) next.receipt = apply(response.receipt);
+  return next;
+}
+
+/**
+ * Compute and attach live caller-scoped `dangling_links` on a synchronous commit
+ * or idempotent replay of a committed page write. No-ops for internal puts and
+ * non-committed states; never throws.
+ */
+export async function withLiveDanglingLinks(
+  ctx: OperationContext,
+  row: Pick<WriteRequest, 'state' | 'operation' | 'source_id' | 'slug' | 'outcome' | 'intent'>,
+  response: Record<string, unknown>,
+  opts: { internal?: boolean; replayed?: boolean } = {},
+): Promise<Record<string, unknown>> {
+  if (opts.internal || row.state !== 'committed') {
+    return opts.replayed ? markReplayedWriteResponse(response) : response;
+  }
+  const advisory = await danglingLinksForCommittedWrite(ctx, row);
+  const next = attachDanglingLinksToResponse(response, advisory);
+  return opts.replayed ? markReplayedWriteResponse(next) : next;
+}
+
+const SESSION_DEDUP_MAX_KEYS = 2_000;
+const SESSION_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface StandingEntry {
+  targets: Set<string>;
+  at: number;
+}
+
+function findingTargetKey(f: Pick<DanglingLinkFinding, 'target' | 'source_id'>): string {
+  return `${f.source_id ?? ''}\0${f.target}`;
+}
+
+function isDanglingLinksAdvisory(value: unknown): value is DanglingLinksAdvisory {
+  return isPlainObject(value)
+    && value.code === 'target_unavailable'
+    && Array.isArray(value.findings)
+    && typeof value.total === 'number';
+}
+
+function extractResponseAdvisory(response: Record<string, unknown>): DanglingLinksAdvisory | undefined {
+  if (isDanglingLinksAdvisory(response.dangling_links)) return response.dangling_links;
+  if (isPlainObject(response.receipt) && isDanglingLinksAdvisory(response.receipt.dangling_links)) {
+    return response.receipt.dangling_links;
+  }
+  return undefined;
+}
+
+function hasReplaySymbol(value: unknown): boolean {
+  return isPlainObject(value) && (value as Record<symbol, unknown>)[REPLAYED_WRITE_SYMBOL] === true;
+}
+
+function isReplayedWriteResponse(response: Record<string, unknown>): boolean {
+  if (response.replayed === true || hasReplaySymbol(response)) return true;
+  if (hasReplaySymbol(response.dangling_links)) return true;
+  if (isPlainObject(response.write_request) && (response.write_request.replayed === true || hasReplaySymbol(response.write_request))) return true;
+  if (isPlainObject(response.receipt) && (response.receipt.replayed === true || hasReplaySymbol(response.receipt) || hasReplaySymbol(response.receipt.dangling_links))) return true;
+  return false;
+}
+
+function callerAccessFingerprint(
+  access: CallerAccess,
+  opts?: { minTrust?: string; applyRemoteReadPolicy?: boolean },
+): string {
+  return JSON.stringify([
+    access.identity,
+    access.audience,
+    access.audienceIdentities,
+    access.actor ? [access.actor.system, access.actor.external_id, access.actor.member] : null,
+    access.owner,
+    access.ownerReads === true,
+    access.hidePrivate,
+    access.labelledOnly,
+    access.privateReadableSources,
+    opts?.minTrust ?? null,
+    opts?.applyRemoteReadPolicy === true,
+  ]);
+}
+
+export interface SessionDedupScope {
+  principal: string;
+  /** Effective caller access identity (on_behalf_of audience, actor, member scope, read policy). */
+  callerAccessKey?: string;
+  sessionId?: string;
+  sourceId?: string;
+  slug?: string;
+}
+
+/**
+ * Bounded per-MCP-session deduplicator for standing dangling-link advisories.
+ * Keyed by `(principal, effectiveAccess, sessionId, sourceId, slug)` so repeated edits
+ * to a page with pre-existing broken links only surface newly introduced broken links,
+ * while separate audiences/principals/sessions never share suppression state and
+ * idempotent request_id replays are never suppressed.
+ */
+export class SessionAdvisoryDedup {
+  private readonly standing = new Map<string, StandingEntry>();
+  private readonly now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.now = now;
+  }
+
+  private prune(): void {
+    const now = this.now();
+    for (const [k, v] of this.standing) {
+      if (now - v.at >= SESSION_DEDUP_TTL_MS) this.standing.delete(k);
+    }
+    while (this.standing.size > SESSION_DEDUP_MAX_KEYS) {
+      const oldest = this.standing.keys().next().value;
+      if (oldest === undefined) break;
+      this.standing.delete(oldest);
+    }
+  }
+
+  filterWriteResponse<T>(result: T, scope: SessionDedupScope): T {
+    if (!scope.sessionId || !isPlainObject(result)) return result;
+    // Never suppress warnings on idempotent request_id replays (a client retrying a dropped response).
+    if (isReplayedWriteResponse(result)) return result;
+    // Never update standing state for pending/non-committed responses.
+    if (result.status === 'write_pending' || result.state === 'accepted' || result.state === 'running') {
+      return result;
+    }
+
+    const rawSlug = typeof result.slug === 'string'
+      ? result.slug
+      : isPlainObject(result.receipt) && typeof result.receipt.slug === 'string'
+        ? result.receipt.slug
+        : scope.slug;
+    const sourceId = typeof result.source_id === 'string'
+      ? result.source_id
+      : isPlainObject(result.receipt) && typeof result.receipt.source_id === 'string'
+        ? result.receipt.source_id
+        : scope.sourceId ?? 'default';
+    if (!rawSlug) return result;
+
+    const accessKey = scope.callerAccessKey ?? '';
+    const key = `${scope.principal}\0${accessKey}\0${scope.sessionId}\0${sourceId}\0${normalizeSlug(rawSlug)}`;
+    const advisory = extractResponseAdvisory(result);
+
+    if (!advisory) {
+      // Page committed cleanly with zero dangling links -> clear standing set so re-introduced links warn again.
+      this.standing.delete(key);
+      return result;
+    }
+
+    const advisoryMeta = advisory as AdvisoryWithMeta;
+    const fullFindings = advisoryMeta[FULL_FINDINGS] ?? advisory.findings;
+    const now = this.now();
+    const prev = this.standing.get(key);
+    const prevShown = prev && now - prev.at < SESSION_DEDUP_TTL_MS ? prev.targets : undefined;
+
+    // Track only targets that were actually shown to the agent (never hide unshown post-cap findings).
+    if (!prevShown || prevShown.size === 0) {
+      this.standing.delete(key);
+      this.standing.set(key, { targets: new Set(advisory.findings.map(findingTargetKey)), at: now });
+      this.prune();
+      return result;
+    }
+
+    const unshown = fullFindings.filter(f => !prevShown.has(findingTargetKey(f)));
+    const suppressedCount = fullFindings.length - unshown.length;
+    const filtered = suppressedCount === 0
+      ? advisory
+      : buildDanglingLinksAdvisory(sourceId, unshown, {
+          targetsChecked: advisory.targets_checked,
+          targetsCapped: advisory.targets_capped === true,
+          suppressedCount,
+          canReadSource: advisoryMeta[CAN_READ_SOURCE],
+        });
+    const nextShown = new Set<string>();
+    for (const f of fullFindings) {
+      const k = findingTargetKey(f);
+      if (prevShown.has(k)) nextShown.add(k);
+    }
+    for (const f of filtered?.findings ?? []) nextShown.add(findingTargetKey(f));
+    this.standing.delete(key);
+    this.standing.set(key, { targets: nextShown, at: now });
+    this.prune();
+
+    if (suppressedCount === 0) return result;
+    return replaceDanglingLinksOnResponse(result, filtered) as T;
+  }
+}
+
+export function createSessionAdvisoryDedup(now: () => number = Date.now): SessionAdvisoryDedup {
+  return new SessionAdvisoryDedup(now);
+}
+
+/** Apply optional per-MCP-session dangling-link deduplication to a write op response. */
+export function applySessionAdvisoryDedup<T>(
+  dedup: SessionAdvisoryDedup | undefined,
+  operation: string,
+  result: T,
+  ctx: {
+    auth?: { principal?: { kind: string; id: string }; clientId?: string; minTrust?: string };
+    transport?: string;
+    sessionId?: string;
+    sourceId?: string;
+    applyRemoteReadPolicy?: boolean;
+  },
+  params: Record<string, unknown>,
+): T {
+  if (!dedup || !isDanglingLinksOperation(operation)) return result;
+  try {
+    const principal = ctx.auth?.principal
+      ? `${ctx.auth.principal.kind}:${ctx.auth.principal.id}`
+      : ctx.auth?.clientId ?? 'local';
+    const sessionId = ctx.transport === 'stdio' ? (ctx.sessionId ?? 'stdio') : ctx.sessionId;
+    const callerAccessKey = callerAccessFingerprint(currentCallerAccess(), {
+      minTrust: ctx.auth?.minTrust,
+      applyRemoteReadPolicy: ctx.applyRemoteReadPolicy,
+    });
+    return dedup.filterWriteResponse(result, {
+      principal,
+      callerAccessKey,
+      sessionId,
+      sourceId: typeof params.source_id === 'string' ? params.source_id : ctx.sourceId,
+      slug: typeof params.slug === 'string' ? params.slug : undefined,
+    });
+  } catch { // silent-read-ok: best-effort post-commit session dedup must never turn a committed write into an error
+    return result;
+  }
+}
 
 /**
  * On a create: existing pages in the same source that this one probably
@@ -106,7 +1215,26 @@ export function pageNoopAdvisories(row: WriteRequest): Record<string, unknown> {
 export async function preparePageAdvisories(engine: BrainEngine, row: WriteRequest, page: ParsedPage, before: PageSnapshot | null = null) {
   const visible = row.authority.remote ? { ...page, compiled_truth: sanitizeRemoteBody(page.compiled_truth),
     timeline: sanitizeRemoteBody(page.timeline ?? '') } : page;
-  const lint = await writerLintForPutPage(engine, row.slug, { sourceId: row.source_id, noLog: true, page: visible });
+  // Remote writes never persist caller-dependent DB link-existence verdicts into persistence_requests.outcome:
+  // live dangling_links enforces the caller's full read policy (minTrust, needs_rederive, memberFloorScope).
+  // Pure-syntax link warnings (mailto:, unresolvable paths) and all other validators still run unchanged.
+  const lint = await writerLintForPutPage(engine, row.slug, {
+    sourceId: row.source_id,
+    noLog: true,
+    page: visible,
+    excludePrivate: row.authority.excludePrivate ?? row.authority.remote,
+    canReadQuarantined: !row.authority.remote || hasScope(row.authority.scopes, 'admin') || hasScope(row.authority.scopes, MEMORY_CONFIRM_SCOPE),
+    skipTargetLookup: row.authority.remote === true,
+    ...(!row.authority.remote
+      ? {
+          isTargetAvailable: async (slug: string, explicitSourceId?: string): Promise<boolean> => {
+            const target = await engine.getPage(slug, { sourceId: explicitSourceId ?? row.source_id });
+            if (!target) return false;
+            return !(await isPageHiddenByRederive(engine, target));
+          },
+        }
+      : {}),
+  });
   const sanitized = lint && 'top_findings' in lint ? { ...lint,
     top_findings: lint.top_findings.map(finding => ({ ...finding, message: LINT_MESSAGES[finding.validator] ?? `${finding.validator} validation finding.` })) } : lint;
   const facts = ['put_page', 'capture', 'edit_page', 'append_page'].includes(row.operation)
