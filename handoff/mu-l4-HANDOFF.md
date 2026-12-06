@@ -10,7 +10,7 @@ Ruling references below use the coordinator's message time, not its thread code.
 This section supersedes sections 1 to 5 where they differ. The rest is history.
 
 - Lane head on origin: `vorflux/m8-m9-extract-stubs` =
-  `823949a7d3ad76ca9ebb5a7d8d443f2256e30fc2`. Plain pushes, no force, no rebase.
+  `4ff8cc2cc1c34ad6c89d2bba0fb57ad402a6ce50`. Plain pushes, no force, no rebase.
   - `0023e57d2e`: merge of `rust-engine/multiuser` `7b24fb40ad` (`--no-ff`).
   - `3f7fcfd0d5`: section 4 item A (removed folder rule, put_page and stub path). Done Sun Dec 6.
   - `6e0b80abdd`: section 4 item B (later steps follow the saved row id, not the name). Done Sun Dec 6.
@@ -19,6 +19,7 @@ This section supersedes sections 1 to 5 where they differ. The rest is history.
   - `c7363dc316`: test-only fix, the stdio test also passes alone.
   - `07677199b8`: stdio writers reached through the running server are checked.
   - `823949a7d3`: changelog lists the open items below.
+  - `4ff8cc2cc1`: docs only: writer count fix and the final review's open items.
 - No PR is open. Open one only when the coordinator asks. The owner reviews it
   the same day as the privacy and access reviewer.
 
@@ -52,6 +53,19 @@ holds the grant for that source id, and a later put_page would write the same pa
 Refuted: final-review specialist#1 (Postgres deadlock between a stub write and a
 folder-rule change). Receipt reason: lock order is source then policy, the same
 as put_page.
+
+### Docs fix after the final review (4ff8cc2cc1, 2026-12-06 about 2:35 PM PST)
+
+The /ship docs audit found that `docs/architecture/system-of-record.md` gave the
+stub file 1 direct writer; the code has 2 (`createVersion`, `putPage`, added in
+`cd4fca390a`). `test/write-attribution-legacy.test.ts` failed at `823949a7d3`
+and passes at `4ff8cc2cc1`. The coordinator ruled both edited paths (that doc and
+the changelog fragment) as disclosed notes at 2:42 PM PST; one targeted reader
+then read the final head (not a review round).
+
+Lesson: run the test-pinned docs audit (and the tests that read docs, such as
+`test/write-attribution-legacy.test.ts`) before the final review, so a doc-count
+fix does not land after it.
 
 ### Read-only final review (pass 3, 2026-12-06 about 2:10 PM PST)
 
