@@ -59,7 +59,7 @@ const recordText = (record: unknown, name: string): string | null => {
  * record's value equals the stored one, so a value changed between the two reads dates nothing.
  */
 export const readSyncAdmissionSettingRow: Member<'readSyncAdmissionSettingRow'> = async (brain, key, op, fingerprint) => {
-  const stored = (await storeCall({ member: 'getConfig' }, () => brain.getConfig(key))) ?? null;
+  const stored = ((await storeCall({ member: 'getConfig' }, () => brain.getConfig(key))) as string | null | undefined) ?? null;
   const [record] = (await storeCall({ member: 'readSyncAdmissionSettingRow' }, () => brain.readOpCheckpointRecords(op, [fingerprint]))) as unknown[];
   return { stored, row_value: recordText(record, 'value'), set_at: recordText(record, 'set_at') };
 };
