@@ -1,0 +1,3 @@
+# range	commit	paths (comma list, - for all)	mode	markers (file~ERE, ; separated; mode covered only)
+5.1a..5.1c	addb2fe8c0	src/shadow/child.ts,test/rust-engine-private-reads.test.ts	apply	-
+5.1a..5.1c	4fb868192f	-	covered	src/core/rust-engine/owner-ipc/confirming-reads.ts~^import \{ OWNER_IPC_TYPED_CONFIRMING_READS, OWNER_IPC_TYPED_READS \};src/core/rust-engine/owner-ipc/confirming-reads.ts~^  \.\.\.OWNER_IPC_TYPED_READS,;src/core/rust-engine/owner-ipc/confirming-reads.ts~^  \.\.\.OWNER_IPC_TYPED_CONFIRMING_READS,;src/core/rust-engine/owner-ipc/routes.ts~gitDurabilityStore
