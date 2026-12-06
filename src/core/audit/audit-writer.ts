@@ -152,6 +152,14 @@ export interface AuditWriter<T extends { ts: string }> {
    */
   readRecent(days?: number, now?: Date): T[];
   /**
+   * Same window as `readRecent`, but a week file that exists and cannot be
+   * read is reported in `unreadable` (`<filename>: <error code>`) instead of
+   * being treated like an absent file. Only a missing file (ENOENT) counts as
+   * "no events". Health checks use this so "could not look" never reads as
+   * "nothing happened".
+   */
+  readRecentChecked(days?: number, now?: Date): { events: T[]; unreadable: string[] };
+  /**
    * Compute the filename for a given Date. Exposed so tests can pin
    * the year-boundary edge cases and so downstream consumers (doctor,
    * search-stats) can derive the expected path without recomputing
@@ -224,7 +232,23 @@ export function createAuditWriter<T extends { ts: string }>(
   }
 
   function readRecent(days = 7, now: Date = new Date()): T[] {
+    return readRecentChecked(days, now).events;
+  }
+
+  function readRecentChecked(days = 7, now: Date = new Date()): { events: T[]; unreadable: string[] } {
     const dir = resolveAuditDir();
+    const unreadable: string[] = [];
+    // An audit path that exists but is not a readable directory is "could not
+    // look" even when a platform reports the week files under it as ENOENT.
+    let entries: Set<string>;
+    try {
+      if (!fs.statSync(dir).isDirectory()) return { events: [], unreadable: ['audit directory: not a directory'] };
+      entries = new Set(fs.readdirSync(dir));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') return { events: [], unreadable };
+      return { events: [], unreadable: [`audit directory: ${code ?? (err instanceof Error ? err.message : String(err))}`] };
+    }
     const cutoff = now.getTime() - days * 86400000;
     const out: T[] = [];
     // Walk current + previous ISO week so a 7-day window straddling
@@ -241,7 +265,12 @@ export function createAuditWriter<T extends { ts: string }>(
       let content: string;
       try {
         content = fs.readFileSync(file, 'utf8');
-      } catch {
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        // ENOENT for a name the directory lists is a link to nothing, not an absent week.
+        if (code !== 'ENOENT' || entries.has(filename)) {
+          unreadable.push(`${filename}: ${code ?? (err instanceof Error ? err.message : String(err))}`);
+        }
         continue;
       }
       for (const line of content.split('\n')) {
@@ -255,12 +284,13 @@ export function createAuditWriter<T extends { ts: string }>(
         }
       }
     }
-    return out;
+    return { events: out, unreadable };
   }
 
   return {
     log,
     readRecent,
+    readRecentChecked,
     computeFilename,
     resolveDir: resolveAuditDir,
   };

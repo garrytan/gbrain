@@ -223,7 +223,7 @@ src/commands/doctor/checks/knowledge-health.ts#runSalience	capability_refusal_sw
 src/commands/doctor/checks/legacy-job-authority.ts#runLegacyJobAuthority	promise_catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runDefaultSourcePath	catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	capability_refusal_swallowed	1
-src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	catch_empty	9	includes audit health-5: progressive_batch_audit_health answers ok "Skipped"; the other catches here are not named in the audit
+src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	catch_empty	8
 src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	promise_catch_empty	2
 src/commands/doctor/checks/local-audits.ts#runHomeDirInWorktree	catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runStubGuard	catch_empty	2
