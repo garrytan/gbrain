@@ -26,6 +26,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { SegmentTextInput } from '../src/core/page-body/types.ts';
 import { hexOf, pageMeta, publishSegmentedPage, segmentText, sha256, stagingInput } from './helpers/page-body-fixtures.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { createSource } from './engine-parity/harness.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
 
@@ -52,6 +53,7 @@ const CLAIM_SWEEP = `WITH chunk AS MATERIALIZED (
 const squash = (s: string) => s.replace(/\s+/g, ' ');
 
 test('the statements are page-purge.ts\'s own text', () => {
+  // test-reads-source-ok[structural]: the Postgres arm runs these copies, so this pins them to the statements page-purge.ts runs.
   const source = squash(readFileSync(new URL('../src/core/persistence/page-purge.ts', import.meta.url), 'utf8')
     .replaceAll('${stagingNeedsTextSql(\'t\')}', stagingNeedsTextSql('t'))
     .replaceAll('${stagingNeedsTextSql(\'d\')}', stagingNeedsTextSql('d')));
@@ -145,15 +147,16 @@ const CASES: Array<{ name: string; forms: string[]; chunkBytes: number }> = [
 
 // ---------------------------------------------------------------- the engines
 
+/** The file's one PGLite engine (made in `beforeAll`, see test/helpers/reset-pglite.ts); each case wipes it first. */
+let pglite: PGLiteEngine;
+
 const arms: Array<{ name: string; open(): Promise<{ side: Side; close(): Promise<void> }> }> = [
   {
     name: 'pglite',
     async open() {
-      const engine = new PGLiteEngine();
-      await engine.connect({ engine: 'pglite' } as never);
-      await engine.initSchema();
-      await createSource(engine, 'pglite', SOURCE);
-      return { side: sqlSide(engine), close: () => engine.disconnect() };
+      await resetPgliteState(pglite);
+      await createSource(pglite, 'pglite', SOURCE);
+      return { side: sqlSide(pglite), close: async () => undefined };
     },
   },
 ];
@@ -184,6 +187,9 @@ describe('the page purge\'s segment-text statements on every engine', () => {
   const closers: Array<() => Promise<void>> = [];
 
   beforeAll(async () => {
+    pglite = new PGLiteEngine();
+    await pglite.connect({ engine: 'pglite' } as never);
+    await pglite.initSchema();
     for (const arm of arms) {
       const out: Awaited<ReturnType<typeof play>>[] = [];
       for (const c of CASES) {
@@ -197,6 +203,7 @@ describe('the page purge\'s segment-text statements on every engine', () => {
   }, 300_000);
   afterAll(async () => {
     for (const close of closers) await close();
+    await pglite.disconnect();
   });
 
   const compare = (name: string) => {

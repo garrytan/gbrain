@@ -396,7 +396,7 @@ class SeedRun {
         const formats = refusedFormats(e);
         return this.stopFailure(new SeedStop('seed_progress_mismatch',
           `the partial Rust store was written by an older gbrain build${formats ? ` (store format ${formats.store_format}; this build writes ${formats.build_format})` : ''}, so this build did not resume it and wrote no record to it`,
-          'Resume with the gbrain build that started the seed, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store; nothing in the brain changes).',
+          'Resume with the same release that started the seed, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store; nothing in the brain changes).',
           formats ?? {}, 'incompatible_build'));
       }
       throw e;
