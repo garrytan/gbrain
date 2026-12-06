@@ -165,7 +165,7 @@ function updateOpenCitation(currentlyOpen: boolean, line: string): boolean {
   return open >= 0 && line.indexOf(']', open + 8) < 0;
 }
 
-function maskHtmlCommentsPreservingLines(raw: string, masked: string): { raw: string; masked: string } {
+function maskHtmlCommentsInBlock(raw: string, masked: string): { raw: string; masked: string } {
   if (!masked.includes('<!--')) return { raw, masked };
   const blankSpan = (s: string) => s.replace(/[^\r\n]/g, ' ');
   let outMasked = '';
@@ -181,6 +181,23 @@ function maskHtmlCommentsPreservingLines(raw: string, masked: string): { raw: st
     at = end;
   }
   return { raw: outRaw + raw.slice(at), masked: outMasked + masked.slice(at) };
+}
+
+function maskHtmlCommentsPreservingLines(raw: string, masked: string): { raw: string; masked: string } {
+  if (!masked.includes('<!--')) return { raw, masked };
+  let outMasked = '';
+  let outRaw = '';
+  let start = 0;
+  const blankLineRe = /\r?\n[ \t]*(?=\r?\n)/g;
+  for (const m of masked.matchAll(blankLineRe)) {
+    const end = m.index! + m[0].length;
+    const part = maskHtmlCommentsInBlock(raw.slice(start, end), masked.slice(start, end));
+    outRaw += part.raw;
+    outMasked += part.masked;
+    start = end;
+  }
+  const tail = maskHtmlCommentsInBlock(raw.slice(start), masked.slice(start));
+  return { raw: outRaw + tail.raw, masked: outMasked + tail.masked };
 }
 
 function citationParagraphs(
