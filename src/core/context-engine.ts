@@ -1129,11 +1129,11 @@ export function createGBrainContextEngine(ctx: {
     const read = await readCompactTail(sessionFile, target, deadlineHit);
     if ('skip' in read) return { status: 'skipped', reason: read.skip };
     const tail = read.tail;
-    const windowTurns = segs.sliceBoundaryWindow(tail.turns, tail.boundaryTurnIndexes, {
+    let windowTurns = segs.sliceBoundaryWindow(tail.turns, tail.boundaryTurnIndexes, {
       maxTurns: OPENCLAW_SEGMENT_MAX_TURNS,
     });
     if (!windowTurns.length) return { status: 'skipped', reason: 'empty_window' };
-    const rendered = await segs.renderSegmentText(windowTurns);
+    let rendered = await segs.renderSegmentText(windowTurns);
     if (!rendered) return { status: 'skipped', reason: 'scan_unavailable' };
     if (!rendered.text.trim()) return { status: 'skipped', reason: 'empty_window' };
 
@@ -1143,6 +1143,14 @@ export function createGBrainContextEngine(ctx: {
     // #6268: the session's frozen source rides in the segment NAME, inside the spool.
     const { root, dir, stamp, source } = await (await import('./context/corpus-source.ts')).openSessionCorpus(await engineCorpusDir(cfg), sessionId, { cwd: workspaceDir, harness: 'openclaw' });
     const segName = (hash: string) => segs.segmentFileName(sessionId, hash, stamp);
+    // Turns an earlier segment of this session already banked reach Dream once.
+    const fresh = await segs.dropBankedTurns(dir, sessionId, windowTurns);
+    if (!fresh.length) return { status: 'skipped', reason: 'already_banked' };
+    if (fresh.length < windowTurns.length) {
+      windowTurns = fresh;
+      rendered = await segs.renderSegmentText(fresh);
+      if (!rendered || !rendered.text.trim()) return { status: 'skipped', reason: 'scan_unavailable' };
+    }
     // #8080: a sub-agent session's user turns are its parent agent's brief: the speaker marker precedes its first segment.
     if (isOpenClawSubagentKey(params.sessionKey) || isOpenClawSubagentKey((params.sessionTarget as { sessionKey?: unknown } | null | undefined)?.sessionKey)) {
       const speaker = await import('./context/session-speaker.ts');
