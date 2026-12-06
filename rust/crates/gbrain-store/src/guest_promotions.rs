@@ -35,6 +35,23 @@ pub(crate) struct PromotionRecord {
     pub promoted_at_us: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// Set by the shadow follower when the row `id` names is gone or going and the only rows left that may hold the
+    /// tuple have digest entries with no tuple (an older build wrote them), so which of them holds it is not known.
+    /// Such a record names no live row of the tuple: it never shadows a replay, any row of the tuple may remove it, and
+    /// it goes once no row that may hold it is left. A primary row stored over it clears it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub holder_unproven: bool,
+}
+
+/// Which stored row still holds a tuple when the row its record names goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// No row: the record goes.
+    None,
+    /// This row, whose digest entry names the tuple.
+    Row(u64),
+    /// Some row with no tuple in its entry may hold it, but none is known to: the record stays as it is, marked.
+    Unproven,
 }
 
 /// `linkGuestPromotion(link)`'s input.
@@ -124,61 +141,91 @@ pub(crate) fn seed_promotion(
     Ok(true)
 }
 
-/// The shadow follower's removal of the row the primary deleted, found by its `id` (a digest entry written before
-/// the identity carried the link tuple names nothing else); false when the store holds none. A tuple-aware caller
-/// uses [`remove_promotion_at`].
-pub(crate) fn remove_promotion(tx: &mut dyn KvWrite, id: u64) -> Result<bool> {
-    let mut found = None;
+/// The record stored at one tuple, if any.
+pub(crate) fn stored_promotion(
+    read: &dyn KvRead,
+    page_id: u64,
+    target_source: &str,
+    target_slug: &str,
+) -> Result<Option<PromotionRecord>> {
+    get_json::<PromotionRecord>(read, &promotion_key(page_id, target_source, target_slug))
+}
+
+/// A stored promotion record with the tuple its key holds: `(guest page id, target source, target slug)`.
+pub(crate) type StoredPromotion = ((u64, String, String), PromotionRecord);
+
+/// Every stored promotion record with its tuple, in key order. The shadow follower uses it to find the tuple of a
+/// digest entry written before the identity carried the tuple, and to tell which rows already own a record.
+pub(crate) fn stored_promotions(read: &dyn KvRead) -> Result<Vec<StoredPromotion>> {
+    let tag = keys::GUEST_PROMOTION.len();
+    let mut out = Vec::new();
     let mut failure = None;
-    scan_prefix(
-        &*tx,
-        &keys::GUEST_PROMOTION,
-        false,
-        &mut |key, value| match serde_json::from_slice::<PromotionRecord>(value) {
-            Ok(row) if row.id == id => {
-                found = Some(key.to_vec());
-                false
+    scan_prefix(read, &keys::GUEST_PROMOTION, false, &mut |key, value| {
+        let parsed = (|| {
+            let row = serde_json::from_slice::<PromotionRecord>(value).map_err(StoreError::from)?;
+            let page = key
+                .get(tag..tag + 8)
+                .and_then(|b| <[u8; 8]>::try_from(b).ok())
+                .map(u64::from_be_bytes);
+            let rest = key.get(tag + 8..).unwrap_or_default();
+            let split = rest.iter().position(|b| *b == 0);
+            match (page, split) {
+                (Some(page), Some(at)) => Ok((
+                    (
+                        page,
+                        String::from_utf8_lossy(&rest[..at]).into_owned(),
+                        String::from_utf8_lossy(&rest[at + 1..]).into_owned(),
+                    ),
+                    row,
+                )),
+                _ => Err(StoreError::new(
+                    crate::error::STORE_CORRUPT,
+                    "a guest promotion key does not hold a page id, a target source and a target slug",
+                )),
             }
-            Ok(_) => true,
+        })();
+        match parsed {
+            Ok(entry) => {
+                out.push(entry);
+                true
+            }
             Err(e) => {
-                failure = Some(StoreError::from(e));
+                failure = Some(e);
                 false
             }
-        },
-    )?;
-    if let Some(e) = failure {
-        return Err(e);
-    }
-    let Some(key) = found else {
-        return Ok(false);
-    };
-    tx.delete(&key)?;
-    Ok(true)
+        }
+    })?;
+    failure.map_or(Ok(out), Err)
 }
 
 /// The removal of the row `id` that the primary deleted from the promotion at its tuple. The store holds one record per
-/// tuple, so the record is another row's when its stored `id` is not `id` (nothing to remove; false). Else the record
-/// goes, unless another stored row `survivor` holds the tuple: then it stays, naming that row (an `id` always names a
-/// live row). True when the record was removed or rewritten.
+/// tuple, so the record is another row's when its stored `id` is not `id` and its holder is proven (nothing to remove;
+/// false). Else the record goes when `holder` is none, names `holder`'s row, or stays marked unproven. True when the
+/// record was removed or rewritten.
 pub(crate) fn remove_promotion_at(
     tx: &mut dyn KvWrite,
     id: u64,
     page_id: u64,
     target_source: &str,
     target_slug: &str,
-    survivor: Option<u64>,
+    holder: Holder,
 ) -> Result<bool> {
     let key = promotion_key(page_id, target_source, target_slug);
     let Some(mut record) = get_json::<PromotionRecord>(&*tx, &key)? else {
         return Ok(false);
     };
-    if record.id != id {
+    if record.id != id && !record.holder_unproven {
         return Ok(false);
     }
-    match survivor {
-        None => tx.delete(&key)?,
-        Some(other) => {
+    match holder {
+        Holder::None => tx.delete(&key)?,
+        Holder::Row(other) => {
             record.id = other;
+            record.holder_unproven = false;
+            put_json(tx, &key, &record)?;
+        }
+        Holder::Unproven => {
+            record.holder_unproven = true;
             put_json(tx, &key, &record)?;
         }
     }
@@ -213,8 +260,9 @@ impl Store {
         let now = self.env.now_micros();
         self.write(|tx| {
             let key = promotion_key(link.guest_page_id, &link.target_source, &link.target_slug);
-            let id = match get_json::<PromotionRecord>(&*tx, &key)? {
-                Some(stored) => stored.id,
+            // A marked record stays marked: its id still names no row known to hold the tuple.
+            let (id, holder_unproven) = match get_json::<PromotionRecord>(&*tx, &key)? {
+                Some(stored) => (stored.id, stored.holder_unproven),
                 None => {
                     if read_page_by_id(&*tx, link.guest_page_id)?.is_none() {
                         return Err(StoreError::new(
@@ -222,7 +270,7 @@ impl Store {
                             "insert or update on table \"guest_promotions\" violates foreign key constraint \"guest_promotions_guest_page_id_fkey\"",
                         ));
                     }
-                    crate::pages::next_id(tx, NEXT_GUEST_PROMOTION_ID)?
+                    (crate::pages::next_id(tx, NEXT_GUEST_PROMOTION_ID)?, false)
                 }
             };
             put_json(
@@ -234,6 +282,7 @@ impl Store {
                     promoted_by_id: link.by_id.clone(),
                     promoted_at_us: now,
                     request_id: link.request_id.clone(),
+                    holder_unproven,
                 },
             )
         })
@@ -308,3 +357,6 @@ impl Store {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod holder_unproven_tests;

@@ -316,6 +316,9 @@ export const DOMAIN_OF: Record<string, string> = {
   'countDerivedFactTaint': OOS.factsTrust,
   'countFactEmbeddingCoverage': OOS.factsDoctor,
   'countStaleFactEmbeddings': OOS.factsDoctor,
+  'readStaleFactEmbeddingCensus': OOS.factsDoctor,
+  'listStaleFactEmbeddingBatch': OOS.factsDoctor,
+  'installFactEmbeddings': OOS.factsDoctor,
   'readChunkVectorColumn': OOS.embeddingCatalog,
   'readEmbeddingColumnTypmod': OOS.callerRawSql,
   'readEmbeddingSignatureCensus': OOS.callerRawSql,
@@ -445,6 +448,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listAccessMemberRows': OOS.doctorAcc,
   'listAccessMemberStatuses': OOS.callerRawSql, 'listAccessGroupMemberships': OOS.callerRawSql, 'listPagesReadByNobody': OOS.callerRawSql,
   'listRulePagesReadByNobody': OOS.callerRawSql, 'listGoogleSourceMembers': OOS.callerRawSql, 'listOwnerMemberLinks': OOS.callerRawSql,
+  'listSourceOwnerRecordRows': OOS.callerRawSql, 'listSourceBoundMemberIds': OOS.callerRawSql, 'listActiveDerivedOwnerEntities': OOS.callerRawSql,
   'listAttestCredentialRows': OOS.doctorAcc,
   'listActiveAccessTokenRows': OOS.doctorAcc,
   'listActiveOauthClientRows': OOS.doctorAcc,
@@ -703,6 +707,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listHeldFenceFactRows': OOS.factsPurge,
   'listLexicalContestCandidates': OOS.factsTrust,
   'listFactsFromQuotedPages': OOS.factsTrust,
+  'listFactQuotedPageMatches': OOS.factsTrust,
   'listOwnerTierFacts': OOS.factsTrust,
   'listOutsideContentFenceCounts': OOS.factsDoctor,
   'listRelinkCandidateRows': OOS.factsPurge,
@@ -835,6 +840,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'lockRegisteredSourceIds': OOS.wantedLinks,
   'replaceWantedLinkRows': OOS.wantedLinks,
   'searchRead': OOS.helper,
+  'twinRead': OOS.helper,
   'engineRead': OOS.helper,
   'decideRead': OOS.helper, 'timelineBoundedRead': OOS.helper,
   'countOnboardSignal': OOS.stats,
@@ -1088,6 +1094,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'pagesLinkingTo': OOS.searchReads,
   'aliasCanonicalRefs': OOS.searchReads,
   'pageCollapseFacts': OOS.searchReads,
+  'readPageTwinCandidates': OOS.searchReads,
+  'readPageTwinMeta': OOS.searchReads,
   'slugsEndingIn': OOS.searchReads,
   'generatedPagesIn': OOS.searchReads,
   'livePageIdsAt': OOS.searchReads,
@@ -1485,12 +1493,12 @@ export const DOMAIN_OF: Record<string, string> = {
   'removePageFrontmatterKeys': OOS.writeGuards,
   'setPageType': OOS.writeGuards,
   'readMigrationRows': OOS.engineMigration, 'readMigrationPageColumns': OOS.engineMigration, 'readEngineMigrationHistory': OOS.engineMigration,
-  'countLiveTimelineEntries': OOS.engineMigration, 'listManualLinkTransitions': OOS.engineMigration,
+  'countLiveTimelineEntries': OOS.engineMigration, 'readMigrationRederiveState': OOS.engineMigration, 'listManualLinkTransitions': OOS.engineMigration,
   'readDrainLeaseBeacon': OOS.cycleLocks, 'writeDrainLeaseHolder': OOS.cycleLocks, 'refreshDrainLeaseHolder': OOS.cycleLocks,
   'releaseDrainLeaseHolder': OOS.cycleLocks,
   // sources
   'listAllSources': 'sources', 'listSourceLocalPaths': 'sources', 'countRepoBoundSources': 'sources', 'updateSourceConfig': 'sources', 'markSourceSynced': 'sources', 'renameSource': 'sources', 'readFederationExposedPages': OOS.callerRawSql, 'advanceSyncCheckpoint': 'sources',
-  'listLocalPathSources': 'sources', 'listActiveSourceConfigs': 'sources', 'readPlainSyncSource': OOS.callerRawSql, 'readOwnerOnlySourcesPresent': OOS.callerRawSql, 'readOwnerOnlySourceConfig': OOS.callerRawSql, 'listSourceRoutingRows': 'sources', 'countDefaultSourceSplit': 'sources', 'getSource': 'sources',
+  'listLocalPathSources': 'sources', 'listImportOriginDirs': 'sources', 'sampleImportedDirSlugs': 'sources', 'sampleDefaultHashTwinSlugs': 'sources', 'listActiveSourceConfigs': 'sources', 'readPlainSyncSource': OOS.callerRawSql, 'readOwnerOnlySourcesPresent': OOS.callerRawSql, 'readOwnerOnlySourceConfig': OOS.callerRawSql, 'listSourceRoutingRows': 'sources', 'countDefaultSourceSplit': 'sources', 'getSource': 'sources',
   'listStaleSyncSourceIds': 'sources', 'readSourceRow': 'sources', 'lockSourceRow': 'sources', 'lockSourceForUpdate': 'sources', 'readSourceChunkerVersion': 'sources',
   'listLiveSlugSourceIds': OOS.listReads,
   'resolveChainAnchorRows': OOS.listReads,
@@ -1606,6 +1614,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'pagePrefixSamples': OOS.schemaDetect,
   'countPagesByTypeForSource': OOS.schemaDetect,
   'readPagesForVersionHistory': OOS.adminReads,
+  'readVersionHistoryPageRows': OOS.adminReads,
   // chunks
   'upsertChunks': 'chunks', 'sealChunks': 'chunks', 'getChunks': 'chunks', 'getChunkPage': 'chunks', 'getChunkWindows': 'chunks', 'countStaleChunks': 'chunks', 'sumStaleChunkChars': 'chunks',
   'setPageEmbeddingSignature': 'chunks', 'invalidateStaleSignatureEmbeddings': 'chunks',
@@ -1652,7 +1661,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'declarePersistence': OOS.persistenceDeclaration,
   'requireSynchronousCommit': OOS.persistenceDeclaration,
   'readManagedModeRows': OOS.importGuards, 'getSourceStrictness': OOS.importGuards, 'readPersistenceBrainId': OOS.importGuards,
-  'readLocalWriterRow': OOS.importGuards, 'insertLocalWriterRow': OOS.importGuards, 'readTransactionSettings': OOS.importGuards,
+  'readLocalWriterRow': OOS.importGuards, 'listLocalWriters': OOS.importGuards, 'insertLocalWriterRow': OOS.importGuards, 'readTransactionSettings': OOS.importGuards,
   'applyTransactionSettings': OOS.importGuards, 'readCurrentWriteTrust': OOS.importGuards, 'setWriteContext': OOS.importGuards, 'beginSnapshotRead': OOS.importGuards, 'readLedgerSource': OOS.importGuards, 'isFolderRestricted': OOS.importGuards, 'listCoveredSources': OOS.extractTakes,
   'listAppliedPolicyRevisions': OOS.callerRawSql,
   'readOAuthClientReceiptGrant': OOS.accessGrants, 'readAccessTokenReceiptGrant': OOS.accessGrants, 'readOAuthClientMemberGrant': OOS.accessGrants,
@@ -2042,7 +2051,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'logEvalCandidate': OOS.eval, 'listEvalCandidates': OOS.eval, 'deleteEvalCandidatesBefore': OOS.eval,
   'logEvalCaptureFailure': OOS.eval, 'listEvalCaptureFailures': OOS.eval,
   'getDreamVerdict': OOS.dream, 'putDreamVerdict': OOS.dream, 'sweepDreamVerdicts': OOS.dream,
-  'listDreamQueueCandidates': OOS.dreamCycle, 'listLiveDreamCycleLocks': OOS.dreamCycle, 'readDreamJobStatus': OOS.dreamCycle, 'ensureDreamMapConfigRow': OOS.dreamCycle, 'lockDreamMapConfigRow': OOS.dreamCycle, 'writeDreamMapConfigRow': OOS.dreamCycle, 'recordDreamBreakerReset': OOS.dreamCycle, 'stampDreamPageProvenance': OOS.dreamCycle, 'listDreamPageIds': OOS.dreamCycle, 'countDreamProvenancePages': OOS.dreamCycle, 'readDreamDeferralReceipt': OOS.dreamCycle, 'listConsolidationClaimValues': OOS.dreamCycle, 'setConsolidatedFactValidUntil': OOS.dreamCycle, 'listReadersSourcedFactIds': OOS.dreamCycle, 'findConsolidationPageIds': OOS.dreamCycle, 'readConsolidationTakesMaxRowNum': OOS.dreamCycle, 'findConsolidatedTakes': OOS.dreamCycle, 'refreshConsolidatedTakeSource': OOS.dreamCycle, 'findConsolidatedTakeIds': OOS.dreamCycle, 'listConsolidationClaimShapes': OOS.dreamCycle, 'listRetainedDreamOutputSources': OOS.dreamCycle, 'readDreamSourceIncarnation': OOS.dreamCycle, 'listDreamAtomPages': OOS.dreamCycle, 'listSynthesisPageBodies': OOS.dreamCycle, 'listLaterPersistenceRequests': OOS.dreamCycle, 'listCommittedOutputRequests': OOS.dreamCycle, 'readDreamVerifyEpoch': OOS.dreamCycle, 'listDreamJobCreatedAt': OOS.dreamCycle, 'readDreamPreRunRevision': OOS.dreamCycle, 'listCompletedSynthJobs': OOS.dreamCycle, 'countCoalescibleSynthJobs': OOS.dreamCycle, 'listWaitingChildJobIds': OOS.dreamCycle, 'listDreamChildJobTimings': OOS.dreamCycle, 'countRecentDreamSynthSubmissions': OOS.dreamCycle,
+  'listDreamQueueCandidates': OOS.dreamCycle, 'listLiveDreamCycleLocks': OOS.dreamCycle, 'readDreamJobStatus': OOS.dreamCycle, 'ensureDreamMapConfigRow': OOS.dreamCycle, 'lockDreamMapConfigRow': OOS.dreamCycle, 'writeDreamMapConfigRow': OOS.dreamCycle, 'recordDreamBreakerReset': OOS.dreamCycle, 'stampDreamPageProvenance': OOS.dreamCycle, 'listDreamPageIds': OOS.dreamCycle, 'countDreamProvenancePages': OOS.dreamCycle, 'readDreamDeferralReceipt': OOS.dreamCycle, 'listConsolidationClaimValues': OOS.dreamCycle, 'setConsolidatedFactValidUntil': OOS.dreamCycle, 'listReadersSourcedFactIds': OOS.dreamCycle, 'findConsolidationPageIds': OOS.dreamCycle, 'readConsolidationTakesMaxRowNum': OOS.dreamCycle, 'findConsolidatedTakes': OOS.dreamCycle, 'refreshConsolidatedTakeSource': OOS.dreamCycle, 'findConsolidatedTakeIds': OOS.dreamCycle, 'listConsolidationClaimShapes': OOS.dreamCycle, 'listRetainedDreamOutputSources': OOS.dreamCycle, 'readDreamSourceIncarnation': OOS.dreamCycle, 'listDreamAtomPages': OOS.dreamCycle, 'listSynthesisPageBodies': OOS.dreamCycle, 'listLaterPersistenceRequests': OOS.dreamCycle, 'listCommittedOutputRequests': OOS.dreamCycle, 'readDreamVerifyEpoch': OOS.dreamCycle, 'listDreamJobCreatedAt': OOS.dreamCycle, 'readDreamPreRunRevision': OOS.dreamCycle, 'listCompletedSynthJobs': OOS.dreamCycle, 'listCompletedSynthJobsByKeys': OOS.dreamCycle, 'countCoalescibleSynthJobs': OOS.dreamCycle, 'listWaitingChildJobIds': OOS.dreamCycle, 'listDreamChildJobTimings': OOS.dreamCycle, 'countRecentDreamSynthSubmissions': OOS.dreamCycle,
   'putRawData': OOS.raw, 'getRawData': OOS.raw,
   // Group C: decide proposals and review proposals
   'insertDecideProposal': OOS.decideProposals,
@@ -2547,6 +2556,9 @@ export const SQL_CASES: SqlCase[] = [
   ...variants('countDefaultSourceSplit', [['default', (e) => e.countDefaultSourceSplit()]]),
   ...variants('updateSourceConfig', [['default', (e) => e.updateSourceConfig(SRC, { federated: true })]]),
   ...variants('markSourceSynced', [['default', (e) => e.markSourceSynced(SRC)]]),
+  ...variants('listImportOriginDirs', [['default', (e) => e.listImportOriginDirs(SRC)]]),
+  ...variants('sampleImportedDirSlugs', [['default', (e) => e.sampleImportedDirSlugs(SRC, ['file:///notes'])]]),
+  ...variants('sampleDefaultHashTwinSlugs', [['default', (e) => e.sampleDefaultHashTwinSlugs(SRC)]]),
   ...variants('listActiveSourceConfigs', [['default', (e) => e.listActiveSourceConfigs()]]),
   ...variants('advanceSyncCheckpoint', [['default', (e) => e.advanceSyncCheckpoint({ sourceId: SRC, incarnation: '00000000-0000-4000-8000-000000000000', commit: 'c1', from: null, acceptAtCommit: false, slugMode: 'git-root', keepPinnedSlugMode: false })]]),
   ...variants('renameSource', [['default', (e) => e.renameSource(SRC, 'Name')]]),
@@ -2880,6 +2892,11 @@ export const SQL_CASES: SqlCase[] = [
  * scoping is pinned, including the search paths that open transactions.
  */
 export const EXTRA_READ_CASES: SqlCase[] = [
+  ...variants('readVersionHistoryPageRows', [
+    ['default', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG })],
+    ['sourceId', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG, sourceId: SRC })],
+    ['sourceIds', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG, sourceId: SRC, sourceIds: SRCS })],
+  ]),
   ...variants('searchKeyword', [
     ['fts', (e) => e.searchKeyword('alice example')],
     ['fts+sourceIds', (e) => e.searchKeyword('alice example', { sourceIds: SRCS })],
@@ -2897,9 +2914,14 @@ export const EXTRA_READ_CASES: SqlCase[] = [
   ...variants('readManagedModeRows', [['default', (e) => e.readManagedModeRows()]]),
   ...variants('getSourceStrictness', [['default', (e) => e.getSourceStrictness(SRC)]]),
   ...variants('readPersistenceBrainId', [['default', (e) => e.readPersistenceBrainId()]]),
+  ...variants('listLocalWriters', [
+    ['default', (e) => e.listLocalWriters({ before: null, limit: 2 })],
+    ['before', (e) => e.listLocalWriters({ before: '00000000-0000-4000-8000-000000000002', limit: 2 })],
+  ]),
   ...variants('readLocalWriterRow', [
     ['default', (e) => e.readLocalWriterRow('writer-1')],
     ['lock', (e) => e.transaction((tx: any) => tx.readLocalWriterRow('writer-1', { lock: true }))],
+    ['update', (e) => e.transaction((tx: any) => tx.readLocalWriterRow('writer-1', { lock: 'update' }))],
   ]),
   ...variants('readOAuthClientReceiptGrant', [
     ['default', (e) => e.readOAuthClientReceiptGrant('client-1')],
@@ -3230,6 +3252,12 @@ export const EXTRA_READ_CASES: SqlCase[] = [
   ...variants('listRulePagesReadByNobody', [['default', (e) => e.listRulePagesReadByNobody(SRC, 'people/', 1, ['member:alice-example'], { timeoutMs: 5000 })]]),
   ...variants('listGoogleSourceMembers', [['default', (e) => e.listGoogleSourceMembers()]]),
   ...variants('listOwnerMemberLinks', [['default', (e) => e.listOwnerMemberLinks('alice-example')]]),
+  ...variants('listSourceOwnerRecordRows', [
+    ['all_sources', (e) => e.listSourceOwnerRecordRows('owner-identity-entity', null)],
+    ['one_source', (e) => e.listSourceOwnerRecordRows('owner-identity-entity', SRC)],
+  ]),
+  ...variants('listSourceBoundMemberIds', [['default', (e) => e.listSourceBoundMemberIds(SRC)]]),
+  ...variants('listActiveDerivedOwnerEntities', [['default', (e) => e.listActiveDerivedOwnerEntities(SRC, ['people/alice-example', 'people/alice-example'])]]),
   // The mention pass, the gazetteer, the extract walk's snapshot and explain (engine-sql/mention-pass.ts, mention-reads.ts).
   ...variants('readSegmentedPageSealed', [['default', (e) => e.readSegmentedPageSealed(SRC, SLUG)]]),
   ...variants('storeSegmentDerivationsIfLive', [['default', (e) => e.storeSegmentDerivationsIfLive(1, 2, [{ pipeline: 'mentions', occurrence_id: 3, pipeline_version: 1, segment_sha256: '00', context_hash: '00', output: {} }])]]),

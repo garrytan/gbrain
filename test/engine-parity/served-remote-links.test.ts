@@ -15,7 +15,7 @@
  *  - Why existing coverage misses it: links, search-reads, trust-reads and collate-engine-sql call these members on the
  *    arm's own engine; listReferrerTargetSources has no parity case; referrer-reads calls readReferrerTypes on the arm's
  *    own engine; and no served case calls them with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv).
+ *    (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages and links are written with typed members (putPage, sealChunks, addLink, softDeletePage); the reads
  *    run inside withRemoteCaller as the production callers call them. Page ids are per arm, so answers name pages by slug.
  */
@@ -112,7 +112,7 @@ parityTest('a remote caller reads link sources, linking pages, superseding pages
   const answer = { world: await read(granted(asWorld, 'client-world')), alice: await read(granted(asAlice, 'client-alice')) };
   expect(answer.world.targets.acme).toEqual(['default', 'second']);
   if (rustServedRequested()) {
-    // A named difference (docs/research/served-remote-proof-overrides.tsv, privacy floor): the served check keeps only the
+    // A named difference (internal/docs/research/served-remote-proof-overrides.tsv, privacy floor): the served check keeps only the
     // sources whose target page the caller may read, so the private target is in no list and the readers-only target only in
     // alice-example's; in process the member is not caller-scoped and lists them. Every other field is compared as is.
     const served = backend === 'rust';

@@ -125,3 +125,32 @@ fn an_unwritten_source_exposes_no_page_to_a_federation() {
             .is_empty()
     );
 }
+
+/// `LEFT JOIN access_tokens t ON a.kind = 'legacy_token' AND t.id::text = a.pid` (federation-exposure.ts): a page a
+/// legacy token wrote names the member the token is bound to, as a page an OAuth client wrote names the client's.
+#[test]
+fn a_page_a_bound_legacy_token_wrote_names_the_tokens_member() {
+    let dir = TempDir::new("lsr-exposure-token");
+    let store = open(&dir);
+    let row: gbrain_store::jobs::TokenInsert = serde_json::from_value(json!({
+        "name": "laptop", "token_hash": "hash-laptop", "scopes": ["read", "write"],
+        "permissions": { "source_id": "default" }, "source_grant": "default", "member_id": "m-alice",
+    }))
+    .unwrap();
+    let token = store.insert_access_token(&row).unwrap();
+    let names = [
+        "gbrain.write_principal_kind".to_string(),
+        "gbrain.write_principal_id".to_string(),
+    ];
+    store
+        .apply_write_trust(&names, &["legacy_token".to_string(), token.clone()])
+        .unwrap();
+    put(&store, "notes/from-token");
+    store.clear_write_trust();
+    let rows = store
+        .read_federation_exposed_pages("default", false, true)
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].slug, "notes/from-token");
+    assert_eq!(rows[0].member.as_deref(), Some("m-alice"), "{rows:?}");
+}

@@ -72,6 +72,7 @@ Docs: ${RESTAMP_DOCS}`;
 
 export const DEFAULT_STEPS: Step[] = [
   { name: 'schema migration registry', argv: ['bun', 'run', 'scripts/build-schema-migrations.ts'] },
+  { name: 'pglite fresh schema snapshot', argv: ['bun', 'run', 'build:pglite-fresh-schema'], migrationsOnly: true },
   { name: 'migrations golden (records.json)', argv: ['bun', 'test', '--timeout=60000', 'test/migrations-golden.test.ts'], env: { GBRAIN_TEST_UPDATE_GOLDENS: '1' }, migrationsOnly: true },
   { name: 'bun.lock', argv: ['bun', 'install', '--lockfile-only'] },
   { name: 'bootstrap template repo', argv: ['bun', 'run', 'scripts/generate-template-repo.ts', '--out', 'templates/bootstrap/template-repo'] },
@@ -83,6 +84,7 @@ export const DEFAULT_CHECKS: Step[] = [
   { name: 'plugin tree drift', argv: ['bash', 'scripts/check-plugin-tree.sh'] },
   { name: 'bootstrap template drift', argv: ['bash', 'scripts/check-bootstrap-templates.sh'] },
   { name: 'schema migration registry fresh', argv: ['bash', 'scripts/check-schema-migrations-fresh.sh'] },
+  { name: 'pglite fresh schema fresh', argv: ['bash', 'scripts/check-pglite-fresh-schema.sh'] },
   { name: 'schema migration order', argv: ['bun', 'scripts/check-schema-migration-order.ts'] },
   { name: "no since: 'TBD' BEHAVIOR_CHANGES row", argv: ['bun', 'scripts/check-behavior-since.ts', '--stamped'] },
   { name: 'CHANGELOG keeps every master release heading', argv: ['bun', 'scripts/check-changelog-headings.ts'] },
@@ -102,6 +104,7 @@ export const UNSTAMP_CHECKS: Step[] = [
 
 export const RENUMBER_CHECKS: Step[] = [
   { name: 'schema migration registry fresh', argv: ['bash', 'scripts/check-schema-migrations-fresh.sh'] },
+  { name: 'pglite fresh schema fresh', argv: ['bash', 'scripts/check-pglite-fresh-schema.sh'] },
   { name: 'schema migration order', argv: ['bun', 'scripts/check-schema-migration-order.ts'] },
 ];
 

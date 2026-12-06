@@ -172,6 +172,17 @@ before this fix each pooled connection held one segment read
 (`test/e2e/postgres-driver-idle-retention-postgres.test.ts`,
 `test/large-pages/segmented-prior-view.test.ts`).
 
+A pool hands its idle connections out newest first. Stock postgres.js takes
+the oldest idle connection, so a pool that once opened N connections and then
+serves one statement every few seconds touches each of them in turn, and none
+reaches its `idle_timeout`: an idle `gbrain serve` kept several connections of
+its pool, and every connection of a small one, for as long as it ran. Many
+resident processes on one host then fill a pooler's client cap. Taking the
+newest idle connection (`Queue.pop`, for a statement and for `reserve()`)
+keeps one connection warm and lets the rest close
+(`test/postgres-driver-idle-lifo.test.ts`,
+`test/e2e/postgres-driver-idle-lifo-postgres.test.ts`).
+
 ## Reproduce and update
 
 Run `bash vendor/update-postgres.sh --check` to download the pinned upstream
@@ -200,6 +211,8 @@ compiled distribution smokes. An ordinary unsignalled SELECT or matching
 version is not evidence of safe cancellation. Publish the distribution and
 platform results, including any unavailable target, before changing the
 dependency back to the registry.
+
+For post-quantum transport and authentication hardening (GST-5004), the patch also defaults TLS connections to `minVersion: 'TLSv1.3'` (`ssl_min_protocol_version` / `PGSSLMINPROTOCOLVERSION`), adds libpq `sslrootcert` PEM loading and `verify-ca` / IP-SAN `verify-full` verification while stripping client-only security parameters from Postgres startup parameters, refuses legacy `AuthenticationMD5Password` by default (`allow_md5_auth` / `GBRAIN_PG_ALLOW_MD5_AUTH`), and implements `SCRAM-SHA-256-PLUS` (`tls-server-end-point` RFC 5929 channel binding) with `channel_binding` (`PGCHANNELBINDING`, default `prefer`).
 
 ## Isolated install smoke
 

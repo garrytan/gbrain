@@ -30,7 +30,6 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { getFtsLanguage } from '../fts-language.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { namedEntity } from './entity-anchor.ts';
 import type { FactPoolScope, FactPoolFilters, RelevanceVector } from '../engine-sql/facts-trust.ts';
@@ -39,7 +38,7 @@ export { ENDED_FACT_SQL } from '../engine-sql/facts-trust.ts';
 import { CALLED_OFF } from '../engine-sql/facts-recall.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './saved-facts-match.ts';
-import type { SlotRow } from '../facts/slots.ts';
+import type { SlotRow, UnslottedTransitionRow } from '../facts/slots.ts';
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);
@@ -120,10 +119,12 @@ export interface FactCandidate {
   /** The page the fact was taken from (its observation date) and the columns copies collapse on (capture-dedup.ts). */
   source_markdown_slug?: string | null; visibility?: string; attributed_to?: import('../engine.ts').FactAttribution | null;
   /** GBRA-574 B2: the fact's slot (facts/slots.ts), when it carries one. */
-  dimension?: string | null; value_hash?: string | null;
+  dimension?: string | null; value?: string | null; value_hash?: string | null;
   similarity?: number;
   /** Found by the named-entity arm. */
   entity: boolean;
+  /** True when loaded from the ENDED_FACT_SQL (expired/superseded) branch for historical display only. */
+  is_ended?: boolean;
 }
 
 export interface FactPool {
@@ -267,6 +268,72 @@ export async function readSlotRows(
   return engine.listSlotRows(scope, slots, opts);
 }
 
+/**
+ * GST-5166: active, readable, unslotted conversation fact candidates for the given (source_id, entity_slug) pairs,
+ * under the exact same read policy as readSlotRows. Passed to deriveSlotEnds so an unslotted state-change update
+ * (including reported updates tagged attributed_to='other') closes the prior slotted stint cleanly instead of letting
+ * the older value span across it. Excludes assistant statements and non-fact/event kinds.
+ */
+/** Default maximum unslotted transition rows read per (source_id, entity_slug) for slot-window derivation. */
+export const MAX_UNSLOTTED_TRANSITION_ROWS = 200;
+
+export async function readUnslottedTransitionRows(
+  engine: BrainEngine,
+  scope: FactPoolScope,
+  entities: ReadonlyArray<{ source_id: string; entity_slug: string }>,
+  opts: { minValidFrom?: Date | string | null; limit?: number } = {},
+): Promise<UnslottedTransitionRow[]> {
+  if (!entities.length) return [];
+  const dedup = [...new Map(entities.map(e => [`${e.source_id}\u0000${e.entity_slug}`, e])).values()];
+  let minValidFrom: string | null = null;
+  if (opts.minValidFrom != null) {
+    const d = opts.minValidFrom instanceof Date ? opts.minValidFrom : new Date(opts.minValidFrom);
+    if (!Number.isNaN(d.getTime())) minValidFrom = d.toISOString();
+  }
+  const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
+  const rows = await engine.listFactsForRelevance({ arm: 'unslotted_transition', scope, vector: null,
+    unslotted: { entities: dedup.map(e => ({ sourceId: e.source_id, slug: e.entity_slug })), minValidFrom }, limit });
+  return rows.map(r => ({
+    id: Number(r.id), source_id: r.source_id, entity_slug: r.entity_slug!, valid_from: r.valid_from,
+    source_markdown_slug: r.source_markdown_slug, fact: r.fact, attributed_to: (r.attributed_to as string | null) ?? null, kind: r.kind ?? null,
+  }));
+}
+
+/** Maximum cross-entity mention-matched dated facts read per branch in slot-history recovery. */
+export const MAX_MENTIONED_ENTITY_DATED_FACTS = 100;
+
+/**
+ * GST-5166: readable dated facts stored under OTHER entity_slugs (or NULL) whose text mentions one of `phrases`
+ * (e.g. a person-slug fact "Alice Example became the lead on Project Alpha" when querying Project Alpha),
+ * enforcing the exact same pool read policy and ended-fact predicate as readEntityDatedFacts. Callers must still verify
+ * exact word-boundary entity mention and dimension-cue relevance in JS.
+ */
+export async function readMentionedEntityDatedFacts(
+  engine: BrainEngine,
+  scope: FactPoolScope,
+  sourceId: string,
+  excludeSlugs: readonly string[],
+  phrases: readonly string[],
+  opts: { limit?: number; targetWindows?: ReadonlyArray<{ start: string; end: string }> } = {},
+): Promise<FactCandidate[]> {
+  const cleanPhrases = [...new Set(phrases.map(p => p.trim()).filter(p => p.length >= 2))].slice(0, 4);
+  if (!cleanPhrases.length) return [];
+  const rows = await engine.listFactsForRelevance({ arm: 'mentioned_dated', scope, vector: null, entity: { sourceId, slug: excludeSlugs[0] ?? '' },
+    dated: { slugs: [], targetWindows: opts.targetWindows?.length ? opts.targetWindows : undefined },
+    mentioned: { excludeSlugs: [...excludeSlugs], phrases: cleanPhrases }, limit: opts.limit ?? MAX_MENTIONED_ENTITY_DATED_FACTS });
+  return byIdNewestFirst(rows as unknown as FactCandidate[]);
+}
+
+/** The rows of a dated history arm, the first copy of each id kept (an active row before its ended copy), newest first. */
+function byIdNewestFirst(rows: readonly FactCandidate[]): FactCandidate[] {
+  const byId = new Map<number, FactCandidate>();
+  for (const r of rows) {
+    const id = Number(r.id);
+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: r.is_ended === true });
+  }
+  return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);
+}
+
 /** Maximum dated facts read per branch for one entity in the general temporal-history arm. */
 export const MAX_ENTITY_DATED_FACTS = 200;
 
@@ -286,12 +353,7 @@ export async function readEntityDatedFacts(
   if (!slugs.length) return [];
   const rows = await engine.listFactsForRelevance({ arm: 'entity_dated', scope, vector: null, entity: { sourceId, slug: slugs[0]! },
     dated: { slugs, allowedDimensions: opts.allowedDimensions, targetWindows: opts.targetWindows }, limit: opts.limit ?? MAX_ENTITY_DATED_FACTS });
-  const byId = new Map<number, FactCandidate>();
-  for (const r of rows as unknown as FactCandidate[]) {
-    const id = Number(r.id);
-    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true });
-  }
-  return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);
+  return byIdNewestFirst(rows as unknown as FactCandidate[]);
 }
 
 /**

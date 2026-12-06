@@ -16,7 +16,7 @@
  *    wrong chunk, a wrong state count or row) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: embed-stale-work, repair-secret-spans, search, segment-pending-stamp and
  *    collate-engine-sql call these members on the arm's own engine, and no served case calls them with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv).
+ *    (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages, chunks and vectors are written with typed members (putPage, sealChunks, softDeletePage); the reads
  *    run inside withRemoteCaller. Ids and times are per arm, so answers leave them out and name chunks by slug and index.
  */

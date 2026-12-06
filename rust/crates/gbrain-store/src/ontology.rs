@@ -20,6 +20,7 @@ use crate::facts::{
     hidden_by_deleted_page, hidden_by_policy, real, require_fact_source, source_rows, stint_holder,
     write_fact,
 };
+use crate::generations::fact_hidden_by_rederive;
 use crate::kv::{KvRead, KvWrite};
 use crate::links::no_nul;
 use crate::pages::next_id;
@@ -161,6 +162,7 @@ impl OntologyQuery {
             return Ok(false);
         }
         Ok(!hidden_by_deleted_page(read, r)?
+            && !fact_hidden_by_rederive(read, r)?
             && !hidden_by_policy(read, r, &self.exclude_private, owner_only)?)
     }
 }
@@ -449,6 +451,7 @@ impl Store {
         let mut groups: BTreeMap<String, Vec<FactRecord>> = BTreeMap::new();
         for r in q.rows(&*read, false)? {
             if slot_row(&r)
+                && !fact_hidden_by_rederive(&*read, &r)?
                 && let Some(dimension) = r.dimension.clone()
             {
                 groups.entry(dimension).or_default().push(r);

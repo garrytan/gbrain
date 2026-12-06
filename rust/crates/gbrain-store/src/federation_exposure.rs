@@ -42,8 +42,8 @@ impl Store {
     /// `readFederationExposedPages(sourceId, hidePrivate)`: the first five qualifying slugs in byte order. A page
     /// qualifies when it is live, names no readers, carries no folder rule, passes `privacyPartSql` (with
     /// `hide_private`; `honor_aliases` is the rendering's alias setting), and its live revision or an archived version
-    /// was written by a `legacy_token` or `oauth_client` principal. The member is the client's `member_id` (the store
-    /// keeps no access tokens, so a token writer binds no member).
+    /// was written by a `legacy_token` or `oauth_client` principal. The member is the smallest `member_id` of the token
+    /// or client that wrote it, revoked or deleted since included (null when none is bound).
     pub fn read_federation_exposed_pages(
         &self,
         source_id: &str,
@@ -79,7 +79,18 @@ impl Store {
                         }),
                         None => None,
                     },
-                    Some("legacy_token") => None,
+                    // `LEFT JOIN access_tokens t ON ... t.id::text = a.pid`: the token's member, revoked or not.
+                    Some("legacy_token") => match pid.as_deref() {
+                        Some(id) => self
+                            .read_access_token(id)?
+                            .filter(|row| row.get("id").and_then(|v| v.as_str()) == Some(id))
+                            .and_then(|row| {
+                                row.get("member_id")
+                                    .and_then(|m| m.as_str())
+                                    .map(str::to_string)
+                            }),
+                        None => None,
+                    },
                     _ => continue,
                 };
                 let entry = by_slug.entry(page.slug.clone()).or_insert(None);

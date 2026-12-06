@@ -151,7 +151,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
 
   // ---- transactions over the wire (decision 2b) ----
   const runInTransaction = async (id: number, member: string, ref: string, args: Wire, remote: boolean, inScope?: <T>(fn: () => T) => T,
-    frameOpts: { access?: Wire; deadlineAt?: number; claim?: MemberClaim | null } = {}) => {
+    frameOpts: { access?: Wire; deadlineAt?: number; claim?: MemberClaim | null; memberKey?: boolean } = {}) => {
     const open = txns.get(ref);
     if (!open) { replyDirect(id, member, ownerIpcRefusal(member, 'its transaction is not open on this connection')); return; }
     // An id still open on this connection keeps its call, its cancel and its abort, as on the ordinary route (owner-ipc/server.ts).
@@ -198,7 +198,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
         } else if (Object.hasOwn(OWNER_IPC_ROUTES, member) && (OWNER_IPC_ROUTES as Record<string, string>)[member] === 'forward') {
           // The same per-member policy as an ordinary call frame (served/remote-member-policy.ts), on the transaction handle.
           const raw = (open.engine as unknown as Record<string, unknown>)[member];
-          method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>) : raw;
+          method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>, 'served', frameOpts.memberKey === true) : raw;
         } else throw ownerIpcRefusal(member, 'it is not sent across the owner socket');
       } catch (error) { replyDirect(id, member, error); return; }
       if (typeof method !== 'function') { replyDirect(id, member, ownerIpcRefusal(member, 'it is not a member of the transaction handle')); return; }

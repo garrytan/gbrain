@@ -15,6 +15,7 @@ import { readManagedMode, readPersistenceBrain } from '../src/core/persistence/m
 import * as accessGrants from '../src/core/rust-engine/store-members/access-grants.ts';
 import * as accessMembers from '../src/core/rust-engine/store-members/access-members.ts';
 import * as cliSources from '../src/core/rust-engine/store-members/cli-sources.ts';
+import * as configMembers from '../src/core/rust-engine/store-members/config.ts';
 import * as decideProposals from '../src/core/rust-engine/store-members/decide-proposals.ts';
 import * as effectWorker from '../src/core/rust-engine/store-members/effect-worker.ts';
 import * as embedStaleWork from '../src/core/rust-engine/store-members/embed-stale-work.ts';
@@ -45,6 +46,7 @@ import * as persistenceUpkeep from '../src/core/rust-engine/store-members/persis
 import * as publicationJournal from '../src/core/rust-engine/store-members/publication-journal.ts';
 import * as repairApplies from '../src/core/rust-engine/store-members/repair-applies.ts';
 import * as repairBookkeeping from '../src/core/rust-engine/store-members/repair-bookkeeping.ts';
+import * as retentionPurge from '../src/core/rust-engine/store-members/retention-purge.ts';
 import * as sharedSkillMembers from '../src/core/rust-engine/store-members/shared-skill-members.ts';
 import * as topologyStore from '../src/core/rust-engine/store-members/topology-store.ts';
 import * as trustFence from '../src/core/rust-engine/store-members/trust-fence.ts';
@@ -150,6 +152,7 @@ const CASES: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]>
   ['lockOAuthClient', brain => jobsQueue.lockOAuthClient(brain, 'c')],
   ['retireManagedSyncPassSlugMode', brain => managedSyncOrphans.retireManagedSyncPassSlugMode(brain, TARGET, 'l')],
   ['readConfigForUpdate', brain => managedSyncOrphans.readConfigForUpdate(brain, 'k')],
+  ['getConfigValues', brain => configMembers.getConfigValues(brain, ['k'], { forShare: true })],
   ['readForgetTarget', brain => memoryMutationReads.readForgetTarget(brain, { id: 1, sourceId: 's', worldOnly: false, remoteFloor: false, lock: true, ownPage: null })],
   ['readFactWithdrawalClaim', brain => memoryMutationReads.readFactWithdrawalClaim(brain, { id: 1, sourceId: 's', worldOnly: false, memberPage: null, remoteFloor: false, lock: true })],
   ['lockMentionSources', brain => mentionPass.lockMentionSources(brain, ['s'], false)],
@@ -181,6 +184,7 @@ const CASES: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]>
   ['readSharedSkillMember', brain => sharedSkillMembers.readSharedSkillMember(brain, { installationId: 'i', principalKind: 'token', principalId: 'p' } as never)],
   ['readSharedSkillDeliveryBatch', brain => sharedSkillMembers.readSharedSkillDeliveryBatch(brain, 't', 'i', 1)],
   ['listFenceFactRows', brain => trustFence.listFenceFactRows(brain, { sourceId: 's', slug: 'x', incoming: '' })],
+  ['listExpiredPages', brain => retentionPurge.listExpiredPages(brain, '0')],
   ['getTrustProposal', brain => trustProposals.getTrustProposal(brain, 1, true)],
   ['worktreeClaimStore', brain => worktreeClaim.worktreeClaimStore.call(thisEngine, brain)],
   ['worktreeClaim.lockSource', async brain => (await storeOf(worktreeClaim.worktreeClaimStore, brain)).lockSource('s')],
@@ -228,6 +232,7 @@ const NO_LOCK: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>
   ['getDecideReviewProposal', brain => decideProposals.getDecideReviewProposal(brain, 1, false)],
   ['readForgetTarget', brain => memoryMutationReads.readForgetTarget(brain, { id: 1, sourceId: 's', worldOnly: false, remoteFloor: false, lock: false, ownPage: null })],
   ['readFactWithdrawalClaim', brain => memoryMutationReads.readFactWithdrawalClaim(brain, { id: 1, sourceId: 's', worldOnly: false, memberPage: null, remoteFloor: false })],
+  ['getConfigValues', brain => configMembers.getConfigValues(brain, ['k'], { forShare: false })],
   ['readMentionPageRevisions', brain => mentionPass.readMentionPageRevisions(brain, [1], { forShare: false })],
   ['readMentionGenerations', brain => mentionPass.readMentionGenerations(brain, ['s'], false)],
   ['readLocalWriterRow', brain => persistence.readLocalWriterRow(brain, 'w')],

@@ -55,6 +55,24 @@ use serde_json::{Value, json};
 /// (`PROMOTE_NOTE` followed by the candidate id).
 const RELINKED_MARKER: &str = "entity relinked from ";
 const PROMOTE_MARKER: &str = "entity promoted from candidate ";
+/// `RELINKED_DERIVED_ROW` never takes an owner relink or an owner move (`OWNER_RELINK_NOTE`, `OWNER_MOVE_NOTE` of
+/// facts/conversation-owner-guard.ts). The relink read of a row also skips `SPEAKER_UNKNOWN_NOTE`.
+const OWNER_RELINK_NOTE: &str = "owner relinked from speaker_owner";
+const OWNER_MOVE_NOTE: &str = "owner entity moved";
+const SPEAKER_UNKNOWN_NOTE: &str = "speaker unknown";
+
+/// `COALESCE(context, '') LIKE '%<note>%'`, where a `_` in the note matches any one character as SQL's `LIKE` does.
+fn like_contains(context: &str, note: &str) -> bool {
+    let pattern: Vec<char> = note.chars().collect();
+    let text: Vec<char> = context.chars().collect();
+    text.windows(pattern.len())
+        .any(|w| w.iter().zip(&pattern).all(|(c, p)| *p == '_' || c == p))
+}
+
+/// `COALESCE(context, '') LIKE '%speaker unknown%'`: the row's speaker could not be named, so the relink leaves it.
+pub(crate) fn speaker_unknown(row: &FactRecord) -> bool {
+    like_contains(row.context.as_deref().unwrap_or(""), SPEAKER_UNKNOWN_NOTE)
+}
 
 /// A page of a source: the arguments of most page members.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -164,7 +182,7 @@ fn anchored(row: &FactRecord) -> bool {
 }
 
 /// `key = ANY(keys)`: false for an empty list, NULL (`None`) for a NULL key, else membership.
-fn key_in(key: Option<&str>, keys: &[String]) -> Option<bool> {
+pub(crate) fn key_in(key: Option<&str>, keys: &[String]) -> Option<bool> {
     if keys.is_empty() {
         return Some(false);
     }
@@ -181,6 +199,8 @@ pub(crate) fn relinked(row: &FactRecord) -> bool {
     let context = row.context.as_deref().unwrap_or("");
     row.entity_slug.is_some()
         && (context.contains(RELINKED_MARKER) || context.contains(PROMOTE_MARKER))
+        && !like_contains(context, OWNER_RELINK_NOTE)
+        && !like_contains(context, OWNER_MOVE_NOTE)
 }
 
 /// `UNSLOT_SQL`: the row gives up its slot.
@@ -488,6 +508,40 @@ mod tests {
 
     const EXTRACTOR: &str = "cli:extract-conversation-facts:v1";
     const PAGE: &str = "meetings/one";
+
+    #[test]
+    fn like_contains_reads_an_underscore_as_the_sql_single_character_wildcard() {
+        assert!(like_contains("a speaker unknown b", SPEAKER_UNKNOWN_NOTE));
+        assert!(!like_contains("speaker unkno", SPEAKER_UNKNOWN_NOTE));
+        assert!(!like_contains("", SPEAKER_UNKNOWN_NOTE));
+        // `_` in the note matches any one character, as in `LIKE`.
+        assert!(like_contains(
+            "owner relinked from speakerXowner",
+            OWNER_RELINK_NOTE
+        ));
+        assert!(!like_contains(
+            "owner relinked from speakerowner",
+            OWNER_RELINK_NOTE
+        ));
+    }
+
+    #[test]
+    fn an_owner_relinked_or_moved_row_is_not_a_relinked_derived_row() {
+        let row = |context: &str| FactRecord {
+            entity_slug: Some("people/bob".into()),
+            context: Some(context.into()),
+            ..FactRecord::default()
+        };
+        assert!(relinked(&row("entity relinked from bob")));
+        assert!(!relinked(&row(
+            "entity relinked from bob; owner relinked from speaker_owner"
+        )));
+        assert!(!relinked(&row(
+            "entity promoted from candidate 4; owner entity moved"
+        )));
+        assert!(speaker_unknown(&row("x; speaker unknown")));
+        assert!(!speaker_unknown(&row("x")));
+    }
 
     fn win(o: i64, ord: i64, sha: &str) -> Value {
         json!({ "occurrence_id": o, "window_ordinal": ord, "window_text_sha": sha })

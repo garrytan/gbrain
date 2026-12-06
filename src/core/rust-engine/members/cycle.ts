@@ -34,6 +34,7 @@ export const CYCLE_MEMBERS = {
   listDreamJobCreatedAt: 'minion_queue',
   readDreamPreRunRevision: 'page_versions',
   listCompletedSynthJobs: 'minion_queue',
+  listCompletedSynthJobsByKeys: 'minion_queue',
   countCoalescibleSynthJobs: 'minion_queue',
   listWaitingChildJobIds: 'minion_queue',
   listDreamChildJobTimings: 'minion_queue',

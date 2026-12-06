@@ -79,7 +79,7 @@ export async function carryGuards(tx: Pick<BrainEngine, 'executeRaw'>, sourceId:
 /**
  * Re-keys the page's attachments to `to`: this source's `files` rows of page `pageId`, and rows with no page id that name
  * `from`. Returns how many rows moved. Raw SQL: on a Rust brain it is the typed raw_sql refusal (the store writes every slug
- * in normal form, so no page there ever needs this move; docs/designs/RUST_ENGINE.md names the loss).
+ * in normal form, so no page there ever needs this move; internal/docs/designs/RUST_ENGINE.md names the loss).
  */
 export async function rekeyAttachments(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, from: string, to: string, pageId: number): Promise<number> {
   const files = await tx.executeRaw('UPDATE files SET page_slug = $3 WHERE source_id = $1 AND page_slug = $2 AND (page_id = $4 OR page_id IS NULL) RETURNING id', [sourceId, from, to, pageId]);

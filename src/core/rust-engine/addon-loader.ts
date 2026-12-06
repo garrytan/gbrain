@@ -152,6 +152,11 @@ function load(path: string, expected: Expected, deps: RustAddonLoaderDeps, befor
   if (expected.manifest && addon.engineBuild !== expected.manifest.engine_build) {
     throw addonMismatch('engine_build', `The Rust engine addon at ${path} is engine_build ${String(addon.engineBuild)}; the gbrain v${expected.manifest.gbrain_version} release names ${expected.manifest.engine_build}.`);
   }
+  // A build from source older than the rollback-only transaction state reports the same engine_abi; the engine's
+  // transaction settings members call checkTransaction, so refuse it here rather than at the first such call.
+  if (typeof (addon.Brain as { prototype?: { checkTransaction?: unknown } } | undefined)?.prototype?.checkTransaction !== 'function') {
+    throw addonMismatch('engine_abi', `The Rust engine addon at ${path} reports engine_abi ${RUST_ENGINE_ABI} but its Brain has no checkTransaction member, so it was built from older source than this gbrain.`);
+  }
   const after = addonFileIdentity(path); // a file that changed while it was loaded (or since it was checked, or since this process first opened the path) names no identity: its bytes may not be the code loaded
   return { addon, file: before !== null && before === after && first === before ? { path, identity: before, ...(selection ? { selection } : {}) } : null };
 }

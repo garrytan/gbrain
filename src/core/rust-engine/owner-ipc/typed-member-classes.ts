@@ -80,7 +80,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'countPurgeVersionsCarryingClaim', 'countPurgedPageFacts', 'countRecentCompletedJobs',
   'countRecentDreamSynthSubmissions', 'countRedactedFacts', 'countRelinkCandidates', 'countSearchVectorRows',
   'countSegmentedCensusPages', 'countSegmentedTimelinePages', 'countSegmentedVersionsOfPage', 'countSourcePages',
-  'countStaleFactEmbeddings', 'countSubagentMessages', 'countTakes', 'countTimelineCommentMarkupRows',
+  'countStaleFactEmbeddings', 'listStaleFactEmbeddingBatch', 'readStaleFactEmbeddingCensus', 'countSubagentMessages', 'countTakes', 'countTimelineCommentMarkupRows',
   'countTtlCancelledByName', 'countTtlExpiredWaiting', 'countUncomparableFacts', 'countUnconsolidatedFactsBySource',
   'countUnfencedFactGroups', 'countUnlinkedFactStats', 'countUnlinkedFactsByOrigin', 'countUnreadableFilesAt', 'countUnscannedTrustRows',
   'countWakeWatches', 'countWorldFacts', 'countZeroWeightWithTakes', 'currentCodeChunksExist', 'edgeClosureLanded',
@@ -103,7 +103,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listAudienceAccessMembers', 'listAwaitingMemoryProposals', 'listBeliefEventsForPurgeProbe',
   'listBuildSkewStacktraceLines', 'listCallOffCueFacts', 'listCanonicalFenceRowNums',
   'listCaptureDuplicateCandidates', 'listCapturedFactsForClassification', 'listClaimConflictPairs',
-  'listClearedRelinkedFacts', 'listCommittedOutputRequests', 'listCompactableReceipts', 'listCompletedSynthJobs',
+  'listClearedRelinkedFacts', 'listCommittedOutputRequests', 'listCompactableReceipts', 'listCompletedSynthJobs', 'listCompletedSynthJobsByKeys',
   'listConsolidationClaimShapes', 'listConsolidationClaimValues', 'listContestedProposalPairs',
   'listContextualModeCandidates', 'listConversationBatchRequests', 'listConversationFactRows',
   'listConversationRelinkPages', 'listCorePageRows', 'listPendingCoreEditNotices', 'listCoveredSources', 'listCredentialMemberBindings', 'listDeadFactsAbsorbJobsByKeys',
@@ -113,7 +113,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listEntityIdentityRows', 'listEvalCandidateQueries', 'listExactIdentityCandidates', 'listExactRescanChunks',
   'listExpirableFactIdsOfDeletedPage', 'listExpiredFactIds', 'listExportPageKeys', 'listExportWithdrawals', 'listPurgeTombstones',
   'listExtractionPendingPages', 'listExtractorFactsForClassification', 'listFactContextsForPurgeProbe',
-  'listFactHoldingRefs', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactRelinkOutcomes', 'listFactRowsByIds', 'listFactSourcePages',
+  'listFactHoldingRefs', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactQuotedPageMatches', 'listFactRelinkOutcomes', 'listFactRowsByIds', 'listFactSourcePages',
   'listFactWithdrawalDates', 'listFactWithdrawalKeys', 'listFactsAbsorbJobsByKeyPrefix',
   'listFactsAbsorbJobsStillDead', 'listFactsForPage', 'listFactsForRelevance', 'listFactsFromQuotedPages',
   'listFactsPageBodies', 'listFactsReconcileBacklog', 'listFactsToRetireFromPage', 'listFenceFactRows',
@@ -201,7 +201,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readPageExtractionReceipt', 'readPageExtractionWatermark',
   'readPageFeedbackWeights', 'readPageFileOrigin', 'readPageHiddenFromCaller', 'readPageIdInSource', 'readPageIndexingState', 'readPageOrigin', 'readPageWorldVisible',
   'readPageRevisionAttribution', 'readPageRevisions', 'readPageTierRef', 'readPageTierRows', 'readPageTitle',
-  'readPageTrustRows', 'readPageVersionEdition', 'readPagesForVersionHistory', 'readPairFactRow',
+  'readPageTrustRows', 'readPageTwinCandidates', 'readPageTwinMeta', 'readPageVersionEdition', 'readPagesForVersionHistory', 'readVersionHistoryPageRows', 'readPairFactRow',
   'readPendingProposalSummary', 'readPendingWriteReceipt', 'readPlainSyncSource', 'readPrincipalCounters',
   'readPrivateQueueState', 'readProjectionReadiness', 'readProjectionReadinessGeneration',
   'readPurgeReceiptSourcePath', 'readPurgeSourceLocalPath', 'readQueueDivergence', 'readQueueFamilyStats',
@@ -218,7 +218,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readWakeDoctor', 'readWedgeSignals', 'readWithdrawalAnchor', 'readWithdrawalDiscovery',
   'readWriteAttributionNames', 'readWriteRequest', 'readWriteRequestById', 'readWriteRequestProgress',
   'readWriteVisibilityProbe', 'readWriterSlugFence', 'readWriterVersionCutoff', 'recentWriterVersions',
-  'resolveCaseSensitiveAliases', 'resolveFrozenHits', 'sampleEffectiveDateSources', 'sampleEffectiveDates',
+  'resolveCaseSensitiveAliases', 'resolveFrozenHits', 'sampleDefaultHashTwinSlugs', 'sampleEffectiveDateSources', 'sampleEffectiveDates', 'sampleImportedDirSlugs',
   'scanExactBatch', 'scanUnfencedFactRows', 'selectClaimableEffect', 'selectClaimableLaneHead', 'selectClaimableWrite',
   'selectProjectionWindowJobs', 'sharedSkillPackTablePresent', 'sourceIdExists',
   'staleLinkRelationshipKeys', 'storedTimelineRowsByPageIds', 'sumClientSpendSince',
@@ -259,7 +259,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readJobPrincipal', 'readLatestBeliefCoverage', 'readLegacyBeliefTombstones', 'readLegacyClaimFingerprints',
   'readLiveFactRowTier', 'readLivePageByPath',
   'readLivePagesByIds', 'readLoopFactState', 'readMaxFactRowNum', 'readMigrationPageColumns',
-  'readMigrationRows', 'readMovedBeliefLifetimes', 'readOpCheckpointRecord', 'readOpenBeliefLifetimes',
+  'readMigrationRederiveState', 'readMigrationRows', 'readMovedBeliefLifetimes', 'readOpCheckpointRecord', 'readOpenBeliefLifetimes',
   'readOriginIndexState', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readProjectionHead', 'readProjectionJobReason',
   'readPurgeReplaySchema', 'readReceiptCompactionWindow', 'readRepairBusyRows', 'readSourceDeleteImpact',
   'readSourcePurgeEpoch', 'readTakeRowTier', 'readTakeRowTierByClaim', 'readTimelineVersionBody',
@@ -350,7 +350,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listFactsFencePages', 'listFenceCandidateRecords', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated',
   'listFenceCensusSources', 'listGitImageHoldCounts', 'listGitPushHoldRows', 'listGoogleSourceMembers',
   'listGuestSourceRows', 'listHeldGenerations', 'listHeldManagedAtomRows', 'listImageAssetFiles',
-  'listImageSealChunks', 'listImageSealWindow', 'listInterimStoredObjectCounts', 'listLabelledOnlyMemberIds',
+  'listImageSealChunks', 'listImageSealWindow', 'listImportOriginDirs', 'listInterimStoredObjectCounts', 'listLabelledOnlyMemberIds',
   'listLifetimeCounters', 'listLiveFencePageIds', 'listLiveGenerationRetirements', 'listLiveManagedSyncPassRows',
   'listLocalEditAdoptions', 'listManagedRoots', 'listManagedSyncBacklogHeaders', 'listManagedSyncCursorFailureRows',
   'listManagedSyncOrphanRowsets', 'listManagedSyncPassStops', 'listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
@@ -358,6 +358,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listOntologyStreamSlugs', 'listOpenIdentityDowngrades', 'listOpenPassCheckpointBlockers', 'listOrphanBindingRows', 'readRequestIndexStates',
   'listOrphanGenerationCandidates', 'listOrphanWorkspaceSources', 'listOrphanedAliasCounts',
   'listOutstandingHolders', 'listOversizedPages', 'listOwnerBindings', 'listOwnerMemberLinks',
+  'listActiveDerivedOwnerEntities', 'listSourceBoundMemberIds', 'listSourceOwnerRecordRows',
   'listPageRefsForSlugs', 'readClaimWithdrawal', 'listEdgeProposalCliRows',
   'listAppliedEdgeProposalIds', 'readEdgeProposalSourceId', 'listPageTypePairs', 'listPagesNamingReader', 'listPagesReadByNobody', 'listParkedEffects',
   'listParkedGroupRows', 'listPassAdmittedReceipts', 'listPendingRoster', 'listPersistentWriterContention',
@@ -461,6 +462,10 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // The code walk's language gate and mixed-language filter, the two-pass walk's symbol chunk lookup (engine-sql/chunk-reads.ts) and the reindex spend estimate
   // (engine-sql/remediation-records.ts): SELECTs only; the store answers each from a read snapshot.
   'listSymbolLanguages', 'listSupportedChunkIds', 'listSymbolChunkIds', 'listWalkChunkRows', 'readReindexSpendInputs',
+  // gbrain auth local-writer list (engine-sql/persistence-state.ts listLocalWriters; journal::list_local_writers only
+  // `self.read`): a keyset SELECT with no credential hash. Local-only: it is not in routes.ts OWNER_IPC_REMOTE_READS,
+  // because the writer list is administration output a remote caller never reads.
+  'listLocalWriters',
 ];
 
 const nothingSetting = 'nothing: the setting lasts only for the call, so running it again repeats no write';
@@ -711,6 +716,7 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   insertTrustProposal: 'getTrustProposal for that id', transitionTrustProposal: 'getTrustProposal for that id',
   updatePendingTrustProposalAfter: 'getTrustProposal for that id',
   installChunkEmbeddings: 'getChunksWithEmbeddings for that page',
+  installFactEmbeddings: 'listStaleFactEmbeddingBatch for those facts',
   linkEntityIdentityRow: 'listEntityIdentityRows for that entity',
   unlinkEntityIdentityRow: 'listEntityIdentityRows for that entity',
   lockAgentWritebackSetting: nothingLock, lockDreamMapConfigRow: nothingLock, lockEffectClaimRow: nothingLock,
@@ -1023,7 +1029,7 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   readSharedSkillCatalogIdentity: nothingSecret,
   // The page purge port's own typed writes and the read that confirms each (continued):
   // Ember's ruling B (option 2): the day row is shared by parallel extractions, so no read confirms one delta (see the note in
-  // confirming-reads.ts and docs/designs/RUST_ENGINE.md); the rollup writer never reruns a call whose reply was lost.
+  // confirming-reads.ts and internal/docs/designs/RUST_ENGINE.md); the rollup writer never reruns a call whose reply was lost.
   upsertExtractRollupDay: 'a read of that day\'s extract_rollup_7d row for that kind and source (doctor\'s extract_health reads it summed over 7 days with readExtractRollup7d; no read returns the one day row)',
   insertTakeGrade: 'readTakeGrade for that key',
   deleteTakeGrade: 'readTakeGrade for that key',

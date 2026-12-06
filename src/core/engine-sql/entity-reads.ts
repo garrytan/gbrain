@@ -1,8 +1,9 @@
 /**
- * Entity and mention reads the CLI made through `engine.executeRaw` (docs/research/rust-cli-executeraw-map.md): one SQL
+ * Entity and mention reads the CLI made through `engine.executeRaw` (internal/docs/research/rust-cli-executeraw-map.md): one SQL
  * implementation for both engines, so the call sites can name a typed engine member and a Rust brain can answer them.
  * Each statement is the one its call site ran, with the same parameters; the call site keeps its own fallbacks.
  */
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import { extractionLagStatement } from './pages.ts';
@@ -566,14 +567,14 @@ export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: stri
     const tail = entitySlug.split('/').pop()!;
     const originSources = grantedSources === undefined ? sqlFragment`` : sqlFragment`AND og.source_id = ANY(${[...grantedSources]}::text[])`;
     const { text, params } = renderFragment(sqlFragment`WITH e AS (
-         SELECT p.id, p.title FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${entitySlug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}
+         SELECT p.id, p.title FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${entitySlug} AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${retirementPrivacySql(privacy)}
        ), a AS (
          SELECT q.id, q.slug, COALESCE(q.effective_date, q.updated_at) AS anchored_at FROM pages q, e
-          WHERE q.source_id = ${sourceId} AND q.deleted_at IS NULL AND q.slug <> ${entitySlug}
+          WHERE q.source_id = ${sourceId} AND q.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'q'))} AND q.slug <> ${entitySlug}
             AND q.type NOT IN ('question', 'synthesis') AND NOT (q.frontmatter ? 'pinned_question') ${retirementPrivacySql(privacy, 'q')}
             AND (q.compiled_truth ~* (${WORD_OPEN}::text || concat_ws('|', ${tail.length >= 3 ? escapeRegex(tail) : null}::text, CASE WHEN char_length(e.title) >= 3 THEN regexp_replace(e.title, ${REGEX_SPECIALS}::text, ${REGEX_ESCAPED}::text, 'g') END) || ${WORD_CLOSE}::text)
                  OR EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = q.id AND l.to_page_id = e.id AND l.link_type <> ALL(ARRAY['amends']::text[])
-                   AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND og.deleted_at IS NULL ${originSources} ${retirementPrivacySql(privacy, 'og')}))))
+                   AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND og.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'og'))} ${originSources} ${retirementPrivacySql(privacy, 'og')}))))
           ORDER BY anchored_at DESC, q.id DESC LIMIT 10)
        SELECT e.id AS entity_id, e.title AS entity_title, a.id AS page_id, a.slug AS page_slug
          FROM e LEFT JOIN a ON true ORDER BY a.anchored_at DESC NULLS LAST, a.id DESC`);
@@ -584,16 +585,16 @@ export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: stri
       pages: rows.flatMap(r => (r.page_id === null ? [] : [{ id: Number(r.page_id), slug: r.page_slug! }])),
     };
   }
-  const [entity] = await exec.executeRaw<{ id: number; title: string | null }>(
-    'SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, entitySlug]);
+  const entityRead = renderFragment(sqlFragment`SELECT id, title FROM pages WHERE source_id = ${sourceId} AND slug = ${entitySlug} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}`);
+  const [entity] = await exec.executeRaw<{ id: number; title: string | null }>(entityRead.text, entityRead.params);
   const names = [...new Set([entitySlug.split('/').pop()!, ...(entity?.title ? [entity.title] : [])].filter(n => n.length >= 3))];
   const pattern = `\\m(${names.map(escapeRegex).join('|')})\\M`;
-  const rows = await exec.executeRaw<{ id: number; slug: string }>(
-    `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug <> $2
+  const entityId = entity?.id ?? null;
+  const anchored = renderFragment(sqlFragment`SELECT p.id, p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.slug <> ${entitySlug}
        AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? 'pinned_question')
-       AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND l.link_type <> ALL(ARRAY['amends']::text[]))))
-     ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT 10`,
-    [sourceId, entitySlug, pattern, entity?.id ?? null]);
+       AND (p.compiled_truth ~* ${pattern} OR (${entityId}::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = ${entityId}::integer AND l.link_type <> ALL(ARRAY['amends']::text[]))))
+     ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT 10`);
+  const rows = await exec.executeRaw<{ id: number; slug: string }>(anchored.text, anchored.params);
   return { entity: entity ? { id: Number(entity.id), title: entity.title } : null, pages: rows.map(r => ({ id: Number(r.id), slug: r.slug })) };
 }
 
@@ -634,11 +635,11 @@ export async function readImageSealProbe(exec: TimedRawRead, sourceId: string, s
  * marker and the limit are written out, as in readEntityAnchoredPages; the caller raw-SQL pins rebuild both.
  */
 export async function readPrefixAnchoredPages(exec: TimedRawRead, sourceId: string, prefix: string): Promise<Array<{ id: number; slug: string }>> {
-  const rows = await exec.executeRaw<{ id: number; slug: string }>(
-    `SELECT id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE $2
+  const likePattern = `${prefix.replace(/[\\%_]/g, '\\$&')}%`;
+  const prefixed = renderFragment(sqlFragment`SELECT id, slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND slug LIKE ${likePattern}
        AND type NOT IN ('question', 'synthesis') AND NOT (frontmatter ? 'pinned_question')
-     ORDER BY COALESCE(effective_date, updated_at) DESC, id DESC LIMIT 10`,
-    [sourceId, `${prefix.replace(/[\\%_]/g, '\\$&')}%`]);
+     ORDER BY COALESCE(effective_date, updated_at) DESC, id DESC LIMIT 10`);
+  const rows = await exec.executeRaw<{ id: number; slug: string }>(prefixed.text, prefixed.params);
   return rows.map(r => ({ id: Number(r.id), slug: r.slug }));
 }
 

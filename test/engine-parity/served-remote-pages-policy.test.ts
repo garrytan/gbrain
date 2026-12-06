@@ -13,10 +13,10 @@
  *    the policy, not the client.
  *  - Regression: a served answer that differs from the in-process one (a hidden page named, a readable page dropped, or a
  *    refusal) fails the harness comparison; a refusal fails the case. readGuestMarks is called with ids the caller may read
- *    only: served refuses an out-of-scope id by ruling, a named difference in docs/research/served-remote-proof-overrides.tsv.
+ *    only: served refuses an out-of-scope id by ruling, a named difference in internal/docs/research/served-remote-proof-overrides.tsv.
  *  - Why existing coverage misses it: these members are compared on the arm's own engine (pages, cli-reads-ops,
  *    entity-variants, relational-reads, import-members, guest-note-save, page-visibility), and no served case calls them
- *    with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages are written with typed members (putPage, sealChunks, setPageAliases, insertGuestMark,
  *    applyIdentityDecisions); the reads are called as the production callers call them, inside withRemoteCaller.
  */
@@ -50,7 +50,7 @@ const granted = (as: As, clientId: string, sources: string[]): As =>
 /** The refusal reason of a read, or `answered`. */
 const reason = async (fn: () => Promise<unknown>) => { try { await fn(); return 'answered'; } catch (e) { return (e as { reason?: string }).reason; } };
 /**
- * A named difference (docs/research/served-remote-proof-overrides.tsv, privacy floor), checked and then taken out so the
+ * A named difference (internal/docs/research/served-remote-proof-overrides.tsv, privacy floor), checked and then taken out so the
  * rest compares as is. The private-slug probe also names `notes/none`, a slug the caller sent that names no page (fail
  * closed: the caller then drops it as it drops a hidden slug). The write probe answers its two brain-wide bits true
  * (any_labelled, owner_only_any), which only make the write check look up the writer's own labelled-only grant and owner
@@ -179,7 +179,7 @@ parityTest('a remote caller reads exact-identity and name-variant candidates and
   });
   const answer = { world: await read(granted(asWorld, 'client-world', ['default'])), alice: await read(granted(asAlice, 'client-alice', ['default'])) };
   if (rustServedRequested()) {
-    // A named difference (docs/research/served-remote-proof-overrides.tsv, privacy floor): the server keeps its privacy floor
+    // A named difference (internal/docs/research/served-remote-proof-overrides.tsv, privacy floor): the server keeps its privacy floor
     // when the client turns the flag off (remote-arg-scope.ts listExactIdentityCandidates, listNameVariantCardCandidates), so
     // the served lists hold no page the caller may not read, where the in-process ones (not caller-scoped) do. The title
     // seed is a second named difference (readSeedTitleSlugs). Both sides are then cut to the rows the caller may read and

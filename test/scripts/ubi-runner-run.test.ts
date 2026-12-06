@@ -35,6 +35,13 @@ let mock: MockUbicloud | null = null;
 // the fixture root script the command and setup phases.
 const FAKE_SSH = [
   "#!/usr/bin/env bash",
+  'if [ "${1:-}" = "-Q" ]; then',
+  '  case "${2:-}" in',
+  '    kex) echo "sntrup761x25519-sha512@openssh.com" ;;',
+  '    cipher) echo "aes256-gcm@openssh.com" ;;',
+  "  esac",
+  "  exit 0",
+  "fi",
   "root=${UBI_FAKE_ROOT:?}",
   "cmd=${*: -1}",
   "printf '%s\\n' \"$cmd\" >> \"$root/ssh.log\"",
@@ -135,16 +142,16 @@ describe("owner and reap", () => {
   it("gbrain's up reaps nothing by default and says so in one line; UBI_REAP=1 reaps this owner's expired VMs first and leaves other owners'", async () => {
     const seed = [{ name: "ubirun-other-1000000000-bbbb-t1" }, { name: "ubirun-t1-1000000000-aaaa" }, { name: "ubirun-t1-1000000000-iiii-t1" }, { name: `ubirun-peer-${NOW}-cccc-t3` }];
     serve({ rejectCreates: true, seed });
-    const def = await run(["up"]);
+    const def = await run(["up"], { UBI_GC_HOURS: "0" });
     expect(def.code).toBe(1);
     expect(def.stderr.match(/reap skipped: gbrain defaults UBI_REAP=0 until its TTL-less VMs older than 4h are gone \(UBI_REAP=1 reaps; reap-expired\.ts still destroys expired TTL VMs\)/g)).toHaveLength(1);
     expect(def.stderr).not.toContain("reaping");
     expect(destroyed()).toEqual([]);
-    const off = await run(["up"], { UBI_REAP: "0" });
+    const off = await run(["up"], { UBI_REAP: "0", UBI_GC_HOURS: "0" });
     expect(off.stderr).not.toContain("reap skipped");
     expect(destroyed()).toEqual([]);
     expect(creates()).toHaveLength(2);
-    const on = await run(["up"], { UBI_REAP: "1" });
+    const on = await run(["up"], { UBI_REAP: "1", UBI_GC_HOURS: "0" });
     expect(on.code).toBe(1);
     expect(on.stderr).toMatch(/reaping expired eu-central-h1\/ubirun-t1-1000000000-iiii-t1 \(owner t1; its TTL ended \d+ min ago\)/);
     expect(on.stderr).toMatch(/reaping TTL-less eu-central-h1\/ubirun-t1-1000000000-aaaa \(owner t1; \d+h old, legacy sweep at 4h\)/);
@@ -231,19 +238,19 @@ describe("owner and reap", () => {
   it("UBI_REAP=false, no, off (any case) reaps nothing; true, yes, on reap; an unreadable value refuses before any API call", async () => {
     serve({ rejectCreates: true, seed: [{ name: "ubirun-t1-1000000000-bbbb-t1" }] });
     for (const value of ["false", "FALSE", "no", "off", "0"]) {
-      const r = await run(["up"], { UBI_REAP: value });
+      const r = await run(["up"], { UBI_REAP: value, UBI_GC_HOURS: "0" });
       expect(r.code).toBe(1);
       expect(r.stderr).not.toContain("reaping");
       expect(r.stderr).not.toContain("reap skipped");
     }
     expect(destroyed()).toEqual([]);
-    const maybe = await run(["up"], { UBI_REAP: "maybe" });
+    const maybe = await run(["up"], { UBI_REAP: "maybe", UBI_GC_HOURS: "0" });
     expect(maybe.code).toBe(1);
     expect(maybe.stderr).toContain("UBI_REAP must be 1 or 0 (true/false, yes/no and on/off also work), not 'maybe'");
     expect(creates()).toHaveLength(5);
     for (const value of ["true", "Yes", "on"]) {
       serve({ rejectCreates: true, seed: [{ name: "ubirun-t1-1000000000-bbbb-t1" }] });
-      const r = await run(["up"], { UBI_REAP: value });
+      const r = await run(["up"], { UBI_REAP: value, UBI_GC_HOURS: "0" });
       expect(r.stderr).toMatch(/reaping expired eu-central-h1\/ubirun-t1-1000000000-bbbb-t1/);
       expect(destroyed()).toEqual(["ubirun-t1-1000000000-bbbb-t1"]);
     }
@@ -595,18 +602,18 @@ describe("quota preflight", () => {
     expect(read("state/quota-max").trim()).toBe("256");
 
     serve({ seed: [{ name: "ubirun-peer-9999999999-cccc" }] });
-    writeFileSync(join(dir, "state/quota-max"), "31\n");
+    writeFileSync(join(dir, "state/quota-max"), "19\n");
     const cached = await run(["up"]);
     expect(cached.code).toBe(1);
-    expect(cached.stderr).toMatch(new RegExp(`quota preflight refused eu-central-h1/${RUN_VM} \\(standard-16\\): it needs 16 vCPUs and the project's VMs already use 16 of 31 \\(ceiling from the last refusal, cached in .*quota-max;`));
+    expect(cached.stderr).toMatch(new RegExp(`quota preflight refused eu-central-h1/${RUN_VM} \\(standard-4\\): it needs 4 vCPUs and the project's VMs already use 16 of 19 \\(ceiling from the last refusal, cached in .*quota-max;`));
     expect(cached.stderr).toContain("create refused before any request: vCPU quota exhausted");
     const t0 = Date.now();
     const waited = await run(["up"], { UBI_QUOTA_WAIT: "3" });
     expect(waited.code).toBe(1);
-    expect(waited.stderr).toMatch(/quota: 16 of 31 vCPUs in use and 16 needed; waiting up to 3s more for room/);
+    expect(waited.stderr).toMatch(/quota: 16 of 19 vCPUs in use and 4 needed; waiting up to 3s more for room/);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(3000); // gstack-timing-ok: UBI_QUOTA_WAIT is a wall-clock wait; a lower bound cannot flake
-    const fromEnv = await run(["up"], { UBI_QUOTA_VCPUS: "24" });
-    expect(fromEnv.stderr).toMatch(/already use 16 of 24 \(ceiling from UBI_QUOTA_VCPUS;/);
+    const fromEnv = await run(["up"], { UBI_QUOTA_VCPUS: "18" });
+    expect(fromEnv.stderr).toMatch(/already use 16 of 18 \(ceiling from UBI_QUOTA_VCPUS;/);
     expect(creates()).toEqual([]);
 
     const old = new Date(Date.now() - 2 * 86_400_000);

@@ -27,6 +27,7 @@ import largeObject from './large.js'
 
 Object.assign(Postgres, {
   PostgresError,
+  parseSecurityOptions,
   toPascal,
   pascal,
   toCamel,
@@ -369,7 +370,7 @@ function Postgres(a, b) {
     if (ending)
       throw Errors.connection('CONNECTION_ENDED', options, options)
     const sql = open.length
-      ? claim(open.shift())
+      ? claim(open.pop())
       : await new Promise((resolve, reject) => {
         let settled = false
         const query = {
@@ -574,8 +575,10 @@ function Postgres(a, b) {
     if (ending)
       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
 
+    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
+    // connection and the rest close through idle_timeout instead of each being touched in turn.
     if (open.length)
-      return go(open.shift(), query)
+      return go(open.pop(), query)
 
     if (closed.length)
       return connect(closed.shift(), query)
@@ -735,6 +738,58 @@ function Postgres(a, b) {
   }
 }
 
+const clientSecurityOptions = new Set([
+  'ssl', 'sslmode', 'sslrootcert',
+  'ssl_min_protocol_version', 'sslminprotocolversion',
+  'channel_binding', 'allow_md5_auth'
+])
+const unsupportedSecurityOptions = [
+  'require_auth', 'sslcrl', 'ssl_max_protocol_version', 'sslmaxprotocolversion', 'sslcert', 'sslkey'
+]
+
+function parseSecurityOptions(o, query, env) {
+  const nonEmpty = v => v === '' ? undefined : v
+  for (const key of unsupportedSecurityOptions) {
+    if (nonEmpty(o[key]) != null || nonEmpty(query[key]) != null)
+      throw new Error('Unsupported Postgres security option: ' + key)
+  }
+
+  const urlMode = query.sslmode || query.ssl
+  let source = o.ssl != null && o.ssl !== '' ? 'option' : urlMode ? 'url' : env.PGSSLMODE || env.PGSSL ? 'env' : null
+  const ssl_explicit = source !== null
+  let ssl = source === 'option' ? o.ssl : source === 'url' ? urlMode : env.PGSSLMODE || env.PGSSL || undefined
+  if (!(source === 'env' && !env.PGSSLMODE) && (ssl === 'disable' || ssl === 'false'))
+    ssl = false
+
+  const sslrootcert = nonEmpty(o.sslrootcert) ?? nonEmpty(query.sslrootcert) ?? nonEmpty(env.PGSSLROOTCERT) ?? null
+  if (sslrootcert != null && typeof sslrootcert !== 'string')
+    throw new Error('sslrootcert must be a certificate file path or system')
+  if (sslrootcert) {
+    if (!source)
+      source = nonEmpty(o.sslrootcert) != null ? 'option' : nonEmpty(query.sslrootcert) != null ? 'url' : 'env'
+    if (sslrootcert === 'system') {
+      if (ssl === false || (typeof ssl === 'string' && ssl !== 'verify-full' && ssl !== 'true') || (ssl && typeof ssl === 'object' && ssl.rejectUnauthorized === false))
+        throw new Error('sslrootcert=system requires sslmode=verify-full')
+      ssl ??= 'verify-full'
+    } else if (ssl === undefined || ['require', 'allow', 'prefer'].includes(ssl)) {
+      ssl = 'verify-ca'
+    }
+  }
+
+  const minVersion = nonEmpty(o.ssl_min_protocol_version) ?? nonEmpty(o.sslminprotocolversion)
+    ?? nonEmpty(query.ssl_min_protocol_version) ?? nonEmpty(query.sslminprotocolversion) ?? nonEmpty(env.PGSSLMINPROTOCOLVERSION)
+  const ssl_min_protocol_version = minVersion ?? 'TLSv1.3'
+  if (!['TLSv1.2', 'TLSv1.3'].includes(ssl_min_protocol_version))
+    throw new Error('ssl_min_protocol_version must be TLSv1.2 or TLSv1.3')
+  const channel_binding = nonEmpty(o.channel_binding) ?? nonEmpty(query.channel_binding) ?? nonEmpty(env.PGCHANNELBINDING) ?? 'prefer'
+  if (!['prefer', 'require', 'disable'].includes(channel_binding))
+    throw new Error('channel_binding must be prefer, require, or disable')
+  const md5 = nonEmpty(o.allow_md5_auth) ?? nonEmpty(query.allow_md5_auth) ?? nonEmpty(env.GBRAIN_PG_ALLOW_MD5_AUTH) ?? false
+  if (![true, false, 'true', 'false', '1', '0'].includes(md5))
+    throw new Error('allow_md5_auth must be true, false, 1, or 0')
+  return { source, ssl_explicit, ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth: [true, 'true', '1'].includes(md5) }
+}
+
 function parseOptions(a, b) {
   if (a && a.shared)
     return a
@@ -748,14 +803,20 @@ function parseOptions(a, b) {
       , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
 
   o.no_prepare && (o.prepare = false)
-  query.sslmode && (query.ssl = query.sslmode, delete query.sslmode)
   'timeout' in o && (console.log('The timeout option is deprecated, use idle_timeout instead'), o.idle_timeout = o.timeout) // eslint-disable-line
-  query.sslrootcert === 'system' && (query.ssl = 'verify-full')
+  const { ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth } = parseSecurityOptions(o, query, env)
+  let sslrootcert_pem = null
+  if ((ssl || typeof o.ssl_for_host === 'function') && sslrootcert && sslrootcert !== 'system') {
+    if (typeof fs.readFileSync !== 'function')
+      throw new Error('sslrootcert file path is not supported in this runtime')
+    sslrootcert_pem = fs.readFileSync(sslrootcert, 'utf8')
+    if (!sslrootcert_pem.includes('-----BEGIN CERTIFICATE-----'))
+      throw new Error('sslrootcert must contain a PEM certificate')
+  }
 
   const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
   const defaults = {
     max             : globalThis.Cloudflare ? 3 : 10,
-    ssl             : false,
     sslnegotiation  : null,
     idle_timeout    : null,
     connect_timeout : 30,
@@ -780,6 +841,9 @@ function parseOptions(a, b) {
     path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
     database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
     user            : user,
+    ssl             : ssl ?? false,
+    ssl_for_host    : typeof o.ssl_for_host === 'function' ? o.ssl_for_host : null,
+    sslrootcert, sslrootcert_pem, ssl_min_protocol_version, channel_binding, allow_md5_auth,
     pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
     ...Object.entries(defaults).reduce(
       (acc, [k, d]) => {
@@ -796,7 +860,7 @@ function parseOptions(a, b) {
     connection      : {
       application_name: env.PGAPPNAME || 'postgres.js',
       ...o.connection,
-      ...Object.entries(query).reduce((acc, [k, v]) => (k in defaults || (acc[k] = v), acc), {})
+      ...Object.entries(query).reduce((acc, [k, v]) => (k in defaults || clientSecurityOptions.has(k) || (acc[k] = v), acc), {})
     },
     types           : o.types || {},
     target_session_attrs: tsa(o, url, env),

@@ -1,4 +1,4 @@
-//! Per-entity fact order (conformance C10 and C11; design note `docs/designs/rust-engine/multi-user-server.md`,
+//! Per-entity fact order (conformance C10 and C11; design note `internal/docs/designs/rust-engine/multi-user-server.md`,
 //! "M3: writers on many machines", row "Fact order per entity").
 //!
 //! The SQL engines list the facts of one entity by `created_at, id`, which is not the order the writers committed in

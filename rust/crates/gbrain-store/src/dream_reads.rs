@@ -8,6 +8,8 @@
 
 use crate::env::{is_uuid, iso};
 use crate::error::{Result, StoreError};
+use crate::facts::privacy::access_readers;
+use crate::facts::repair::folder_restricted;
 use crate::facts::{FactRecord, PrivacyPolicy, page_hidden, read_fact, write_fact};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
@@ -149,13 +151,14 @@ impl Store {
             // `frontmatter - CASE WHEN $5 THEN 'seat' ELSE '' END`: the empty key goes either way.
             page.frontmatter
                 .remove(if stamp.clear_seat { "seat" } else { "" });
+            // `frontmatter || $merge`: a key takes the merged value with its own digits.
             for (k, v) in merge {
-                page.frontmatter.insert(k.clone(), v.clone());
+                page.frontmatter.set(k.clone(), v.clone());
             }
             page.frontmatter
-                .insert("dream_cycle_date".into(), json!(first));
+                .set("dream_cycle_date".into(), json!(first));
             page.frontmatter
-                .insert("dream_created_cycle_date".into(), json!(first));
+                .set("dream_created_cycle_date".into(), json!(first));
             if page.frontmatter != old {
                 page.knowledge_revision = self.env.new_uuid();
                 page.text_projection_revision = None;
@@ -355,14 +358,24 @@ impl Store {
     }
 
     /// `listReadersSourcedFactIds(ids)`: `[{ id }]` of the facts in `ids` whose own page (deleted
-    /// or not) names readers (`readersSourcedFactSql`).
+    /// or not) names readers or sits under a folder rule or a pending prefix
+    /// (`readersSourcedFactSql`), all read from one snapshot.
     pub fn list_readers_sourced_fact_ids(&self, ids: &[i64]) -> Result<Vec<Value>> {
         let read = self.read()?;
         let mut out = Vec::new();
         for fact in facts_of(&*read, ids)? {
             let readers = match &fact.source_markdown_slug {
-                Some(slug) => read_page(&*read, &fact.source_id, slug)?
-                    .is_some_and(|p| p.frontmatter.contains_key("readable_by")),
+                Some(slug) => match read_page(&*read, &fact.source_id, slug)? {
+                    // `page_readers IS NOT NULL` (`gbrain_access_readers`: set exactly when the
+                    // frontmatter has `readable_by`) `OR frontmatter ? 'readable_by'`
+                    // `OR folderRestrictedSql`.
+                    Some(p) => {
+                        access_readers(&p.frontmatter).is_some()
+                            || p.frontmatter.contains_key("readable_by")
+                            || folder_restricted(&*read, &p)?
+                    }
+                    None => false,
+                },
                 None => false,
             };
             if readers {
@@ -435,5 +448,92 @@ impl Store {
         Ok(crate::get_json::<RequestRecord>(&*self.read()?, &keys::request(&id))?.map(|r| {
             json!({ "state": r.state, "error_code": r.error_code, "error_message": r.error_message })
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::access_rules::{AccessRuleRecord, PendingCoverageRecord};
+    use crate::facts::InsertFactsArgs;
+    use crate::pages::{PageInput, PutPageOptions};
+    use serde_json::{Value, json};
+
+    fn page(store: &crate::Store, slug: &str, frontmatter: Value) {
+        let input: PageInput = serde_json::from_value(json!({
+            "type": "note", "title": slug, "compiled_truth": "body", "frontmatter": frontmatter
+        }))
+        .unwrap();
+        let options: PutPageOptions =
+            serde_json::from_value(json!({ "sourceId": "default", "index": false })).unwrap();
+        store.put_page(slug, &input, &options).unwrap();
+    }
+
+    /// `readersSourcedFactSql`: a fact whose own page names readers, or sits under an applied folder rule or a pending prefix, is
+    /// readers-sourced; a plain page, a missing page and a fact with no page are not.
+    #[test]
+    fn a_fact_of_a_folder_restricted_page_is_readers_sourced_like_one_of_a_page_naming_readers() {
+        let store = crate::test_support::store();
+        page(&store, "notes/plain", json!({}));
+        page(
+            &store,
+            "notes/readers",
+            json!({ "readable_by": ["member:a"] }),
+        );
+        page(&store, "private/diary", json!({}));
+        page(&store, "queued/note", json!({}));
+        store.put_access_policy_state("default").unwrap();
+        store
+            .put_access_rule(AccessRuleRecord {
+                source_id: "default".into(),
+                rule_id: "r".into(),
+                prefix: "private/".into(),
+                readable_by: vec!["member:a".into()],
+                revision: 1,
+                covers_derived: true,
+                created_by: None,
+            })
+            .unwrap();
+        store
+            .put_access_pending_coverage(PendingCoverageRecord {
+                source_id: "default".into(),
+                prefix: "queued/".into(),
+                reason: "pending".into(),
+                revision: None,
+                detail: None,
+            })
+            .unwrap();
+        let slugs = [
+            Some("notes/plain"),
+            Some("notes/readers"),
+            Some("private/diary"),
+            Some("queued/note"),
+            Some("notes/missing"),
+            None,
+        ];
+        let rows: Vec<Value> = slugs
+            .iter()
+            .enumerate()
+            .map(|(n, slug)| {
+                json!({ "fact": format!("fact {n}"), "source": "fixture", "source_markdown_slug": slug })
+            })
+            .collect();
+        let args: InsertFactsArgs =
+            serde_json::from_value(json!({ "sourceId": "default", "rows": rows })).unwrap();
+        let inserted = store.insert_facts(&args).unwrap();
+        let ids: Vec<i64> = inserted["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_i64().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 6);
+        assert_eq!(
+            store.list_readers_sourced_fact_ids(&ids).unwrap(),
+            vec![
+                json!({ "id": ids[1] }),
+                json!({ "id": ids[2] }),
+                json!({ "id": ids[3] }),
+            ]
+        );
     }
 }

@@ -5409,6 +5409,19 @@
           }
         ]
       },
+      "listImportOriginDirs": {
+        "default": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
       "listLocalPathSources": {
         "default": [
           {
@@ -5766,6 +5779,32 @@
         ]
       },
       "renameSource": {
+        "default": [
+          {
+            "paramCount": 2,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
+      "sampleDefaultHashTwinSlugs": {
+        "default": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "cancelFence": false,
+              "prepare": true,
+              "simple": false
+            },
+            "via": "unsafe"
+          }
+        ]
+      },
+      "sampleImportedDirSlugs": {
         "default": [
           {
             "paramCount": 2,

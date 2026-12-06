@@ -57,7 +57,8 @@ async function expectOffPathIsChunk(): Promise<Record<string, unknown>[]> {
     await offCall(name, params);
     const chunk = await mcpCall(engine, name, { ...params, return_unit: 'chunk' });
     expect((await offCall(name, params)).bytes).toBe(chunk.bytes);
-    metas.push((JSON.parse(chunk.bytes) as { _meta: { retrieval: Record<string, unknown> } })._meta.retrieval);
+    const withMeta = await mcpCall(engine, name, { ...params, return_unit: 'chunk', include_meta: true });
+    metas.push((JSON.parse(withMeta.bytes) as { _meta: { retrieval: Record<string, unknown> } })._meta.retrieval);
   }
   return metas;
 }

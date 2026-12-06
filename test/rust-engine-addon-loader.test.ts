@@ -261,6 +261,23 @@ describe('GBRAIN_RUST_ENGINE_ADDON (development override)', () => {
     }
     expect(existsSync(h.rustDir)).toBe(false);
   });
+
+  test('an addon whose Brain has no checkTransaction is rust_engine_addon_mismatch (engine_abi), not loaded', async () => {
+    // An addon built from source older than the rollback-only transaction state reports the same engine_abi, but the
+    // engine's settings members call checkTransaction: without it they would fail at the first call, not at load.
+    const h = gbrainHome();
+    const dummy = join(h.home, 'old-build.node');
+    writeFileSync(dummy, 'x');
+    const env = { GBRAIN_RUST_ENGINE_ADDON: dummy };
+    const exports = (Brain?: unknown) => () => ({ target: h.deps.target, engineAbi: RUST_ENGINE_ABI, engineBuild: 'e'.repeat(64), catalogVersion: 1, formatVersions: [], ...(Brain ? { Brain } : {}) });
+    for (const Brain of [undefined, class {}, class { checkTransaction = 'not a method'; }]) {
+      const refused = await refusal(loadRustAddon({ ...h.deps, env, dlopen: exports(Brain) }));
+      expect(refused).toMatchObject({ code: 'rust_engine_addon_mismatch', reason: 'engine_abi' });
+      expect(refused.message).toContain('checkTransaction');
+    }
+    const current = await loadRustAddon({ ...h.deps, env, dlopen: exports(class { checkTransaction() { return Promise.resolve(); } }) });
+    expect(current.target).toBe(h.deps.target!);
+  });
 });
 
 describe('loadRustEngineAddon (the entry point for the engine shell)', () => {

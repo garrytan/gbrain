@@ -11,7 +11,7 @@
  *    tie broken the other way, a similarity that drifts, a source scope ignored, a deleted page matched) fails the harness
  *    comparison; a refusal fails the case.
  *  - Why existing coverage misses it: links and title-fuzzy-unicode call findByTitleFuzzy on the arm's own engine, and no served
- *    case calls it with a remote caller (docs/research/served-remote-proof-inventory.tsv). searchKeywordChunks is not covered
+ *    case calls it with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv). searchKeywordChunks is not covered
  *    here.
  *  - Seam: none. Pages are written with putPage and sealChunks; the read runs inside withRemoteCaller with the arguments its
  *    production caller passes (link-extraction.ts: the name, a directory hint, 0.55, the source). The similarity is a float4

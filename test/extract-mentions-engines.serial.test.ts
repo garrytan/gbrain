@@ -205,7 +205,10 @@ describe('extract and the mention reads on an unmanaged brain with a local-path 
     const pglite = results.get('pglite')!;
     expect(pglite.filter(r => r.exitCode !== 0).map(r => r.step)).toEqual([]);
     const json = (step: string) => JSON.parse(pglite.find(r => r.step === step)!.stdout);
-    expect(json('extract all').links_created).toBeGreaterThan(0);
+    // Since master #10965 import extracts wikilink and frontmatter edges itself, so the extract all after it finds none left.
+    // import --json prints more than one JSON value, so read its links_created by pattern.
+    expect(Number(/"links_created":\s*(\d+)/.exec(pglite.find(r => r.step === 'import')!.stdout)?.[1] ?? 0)).toBeGreaterThan(0);
+    expect(json('extract all').links_created).toBe(0);
     expect(json('extract all --source db').links_created).toBeGreaterThan(0);
     expect(json('extract --stale --catch-up').mention_links_created).toBeGreaterThan(0);
     expect(json('extract links --by-mention').links_created).toBeGreaterThan(0);

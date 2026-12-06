@@ -106,10 +106,14 @@ describe('error code registry (agent contract v1)', () => {
 
   test('every registry docs anchor resolves', async () => {
     const { CODES, codeEntry } = await import('../src/core/error-catalogue.ts');
+    const guideAnchors = anchorsOf('docs/guides/error-codes.md');
+    const catalogAnchors = anchorsOf('docs/reference/error-codes-catalog.md');
     const unresolved: string[] = [];
     for (const code of Object.keys(CODES)) {
       const [path, anchor] = codeEntry(code)!.docs.split('#');
       if (!anchorsOf(path!).has(anchor!)) unresolved.push(`${code} → ${path}#${anchor}`);
+      if (!guideAnchors.has(code)) unresolved.push(`${code} missing anchor in docs/guides/error-codes.md`);
+      if (!catalogAnchors.has(code)) unresolved.push(`${code} missing anchor in docs/reference/error-codes-catalog.md`);
     }
     expect(unresolved).toEqual([]);
   });
@@ -119,8 +123,19 @@ describe('error code registry (agent contract v1)', () => {
     expect(Object.keys(CODES).filter(c => !/^[a-z][a-z0-9_]*$/.test(c) || /^(mcp|http|cli|stdio)_/.test(c))).toEqual([]);
   });
 
-  test('docs/guides/error-codes.md is fresh (bun run build:error-codes)', async () => {
-    const { renderErrorCodesMarkdown } = await import('../src/core/error-docs.ts');
+  test('docs/guides/error-codes.md and docs/reference/error-codes-catalog.md are fresh (bun run build:error-codes)', async () => {
+    const { renderErrorCodesCatalogMarkdown, renderErrorCodesMarkdown } = await import('../src/core/error-docs.ts');
     expect(readFileSync(join(ROOT, 'docs/guides/error-codes.md'), 'utf8')).toBe(renderErrorCodesMarkdown());
+    expect(readFileSync(join(ROOT, 'docs/reference/error-codes-catalog.md'), 'utf8')).toBe(renderErrorCodesCatalogMarkdown());
+  });
+
+  test('scripts/build-error-codes.ts --check exits 0 when both generated files are fresh', () => {
+    const result = Bun.spawnSync([process.execPath, join(ROOT, 'scripts/build-error-codes.ts'), '--check'], {
+      cwd: ROOT,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString()).toContain('up to date');
   });
 });

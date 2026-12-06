@@ -12,8 +12,8 @@ not require an interview, a new identity, or a private repository. Use
 [hosted access](hosted-harness-access.md) or
 [in-agent setup](in-agent-setup.md), preserving unrelated instructions.
 
-Normative design docs: [AGENT_BOOTSTRAP_DESIGN.md](../designs/AGENT_BOOTSTRAP_DESIGN.md)
-(scope) and [AGENT_BOOTSTRAP_PLAN.md](../designs/AGENT_BOOTSTRAP_PLAN.md)
+Normative design docs: [AGENT_BOOTSTRAP_DESIGN.md](../../internal/docs/designs/AGENT_BOOTSTRAP_DESIGN.md)
+(scope) and [AGENT_BOOTSTRAP_PLAN.md](../../internal/docs/designs/AGENT_BOOTSTRAP_PLAN.md)
 (implementation). The paste block lives in the README; the runbook your agent
 follows is `BOOTSTRAP_FOR_AGENTS.md` at the repo root, fetched at the
 `stable` ref.

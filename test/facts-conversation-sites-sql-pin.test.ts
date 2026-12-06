@@ -115,8 +115,14 @@ const CASES: Case[] = [
     returns: [{ slug: 'people/a', type: 'person', frontmatter: {}, retired: false, folder_restricted: false }] },
   { name: 'lockPageById', rows: [], run: e => e.lockPageById(11),
     sends: [{ text: BASE_SQL.lockPageById!, params: [11] }], returns: undefined },
-  { name: 'listClearedRelinkedFacts', rows: [{ fact: 'f', entity_slug: 'people/a', context: 'entity relinked from x', carried: true }], run: e => e.listClearedRelinkedFacts(SRC, SLUG),
-    sends: [{ text: BASE_SQL.listClearedRelinkedFacts!, params: [SRC, SLUG] }], returns: [{ fact: 'f', entity_slug: 'people/a', context: 'entity relinked from x', carried: true }] },
+  { name: 'listClearedRelinkedFacts', rows: [{ fact: 'f', entity_slug: 'people/a', context: 'entity relinked from x', carried: true }], run: e => e.listClearedRelinkedFacts(SRC, SLUG, ['f']),
+    sends: [{ text: BASE_SQL.listClearedRelinkedFacts!, params: [SRC, SLUG, ['f']] }], returns: [{ fact: 'f', entity_slug: 'people/a', context: 'entity relinked from x', carried: true }] },
+  { name: 'listClearedRelinkedFacts (all)', rows: [], run: e => e.listClearedRelinkedFacts(SRC, SLUG, ['f'], { kind: 'all' }),
+    sends: [{ text: BASE_SQL.listClearedRelinkedFactsAll!, params: [SRC, SLUG, ['f']] }], returns: [] },
+  { name: 'listClearedRelinkedFacts (none)', rows: [], run: e => e.listClearedRelinkedFacts(SRC, SLUG, ['f'], { kind: 'none' }),
+    sends: [{ text: BASE_SQL.listClearedRelinkedFactsNone!, params: [SRC, SLUG, ['f']] }], returns: [] },
+  { name: 'listClearedRelinkedFacts (windows)', rows: [], run: e => e.listClearedRelinkedFacts(SRC, SLUG, ['f'], { kind: 'windows', replace: ['r1'], live: ['l1'] }),
+    sends: [{ text: BASE_SQL.listClearedRelinkedFactsWindows!, params: [['r1'], ['l1'], SRC, SLUG, ['f'], ['r1'], ['l1']] }], returns: [] },
   { name: 'narrowConversationExpiredCopies', rows: [], run: e => e.narrowConversationExpiredCopies(SRC, SLUG, ['a claim', 'another claim']),
     sends: [{ text: BASE_SQL.narrowConversationExpiredCopies!, params: [SRC, SLUG, ['a claim', 'another claim']] }], returns: undefined },
   { name: 'countEmbeddedFactsAmong', rows: [{ n: '2' }], run: e => e.countEmbeddedFactsAmong(SRC, [1, 2, 3]),
@@ -197,7 +203,9 @@ describe('the members that spell a helper out still carry the helper\'s text', (
 
   test('the relinked-row predicate and the retired-label marker', () => {
     expect(RELINKED_DERIVED_ROW).toBe(`f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
-  OR COALESCE(f.context, '') LIKE '%entity promoted from candidate %')`);
+  OR COALESCE(f.context, '') LIKE '%entity promoted from candidate %')
+  AND COALESCE(f.context, '') NOT LIKE '%owner relinked from speaker_owner%'
+  AND COALESCE(f.context, '') NOT LIKE '%owner entity moved%'`);
     expect(LABEL_RETIRED_MARKER).toBe('retired: conversation-labels');
     // #10443: a clear expires every active extractor row (the relinked and the retired ones too), so only the carry read names the predicate.
     expect(BASE_SQL.listClearedRelinkedFacts).toContain(RELINKED_DERIVED_ROW);

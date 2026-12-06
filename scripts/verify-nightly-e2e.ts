@@ -2,7 +2,7 @@ import { Glob } from 'bun';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadWeights, partition } from './sharding.ts';
+import { defaultWeightsPath, loadWeights, partition } from './sharding.ts';
 
 export function verifyNightlyE2E(artifacts: string, expected: string[][], sha: string): void {
   if (!sha || !expected.length || expected.some(files => !files.length)) throw new Error('missing expected E2E corpus or commit');
@@ -37,7 +37,7 @@ if (import.meta.main) {
     });
     if (discovered.status !== 0) throw new Error(`full E2E discovery failed: ${discovered.stderr}`);
     const files = discovered.stdout.trim().split('\n').filter(Boolean);
-    verifyNightlyE2E(artifacts, partition(files, loadWeights('scripts/e2e-weights.json'), shards), sha);
+    verifyNightlyE2E(artifacts, partition(files, loadWeights(defaultWeightsPath('e2e')), shards), sha);
     console.log(`nightly E2E: all ${files.length} files accounted for across ${shards} isolated workers`);
   } catch (error) {
     console.error(`nightly E2E: ${error instanceof Error ? error.message : error}`);

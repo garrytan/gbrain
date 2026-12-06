@@ -31,8 +31,11 @@ cast refuses it; zero or below names no page. The store runs one write at a time
 
 ## Differences from PGLite
 
-- **Stores the store does not keep.** `core_edit_notices`, `guest_marks` and `guest_promotions` hold no rows here, and a
-  page never has a withheld source path, so those stated kinds never apply.
+- **Stated kinds the store never reports.** The store keeps no `core_edit_notices` and a page never has a withheld source
+  path, so those two stated kinds never apply. `guest_marks` and `guest_promotions` are kept here
+  ([guest_marks.md](guest_marks.md), [guest_promotions.md](guest_promotions.md)) and are stated kinds as on PGLite: a concept
+  whose page carries a guest mark or a promotion row is user-stated, so `readConceptStatedKinds` lists the kind and the
+  concept is kept, not rebuilt.
 - **Write-gate holds.** A hold here keeps no `page_id` or `page_candidates`, so it reaches the concept by its slug, or
   through the source's slug aliases (alias to canonical) and rename record (old to new), as `holdReachCte` follows them.
 - **Order of the held report.** Rows come by source then slug in byte order; Postgres orders them by its database

@@ -933,6 +933,9 @@ fn a_failed_write_keeps_nothing_of_its_step_and_resets_the_hint() {
     assert_eq!(cursor(&store), at);
     assert_eq!(store.prefold.cached(), 0);
     assert_eq!(super::super::index::tests::postings(&store), before);
+    // The failed write kept nothing, but it drew a page id, which a sequence never gives back
+    // (`Store::burn_page_id`); the folding store spends one too so the later pages get the same ids.
+    folded.burn_page_id(&std::cell::Cell::new(true));
     assert_eq!(answers(&store, true), answers(&folded, false));
     run_both(&store, &folded, 4, 10);
     assert_fresh(&store);
@@ -1175,6 +1178,34 @@ fn import(store: &Store, first: u64, n: u64) {
     for i in first..first + n {
         page(&tx, &format!("notes/p{}", i % 40), &words(10_000 + i, 60));
     }
+    tx.commit_transaction().unwrap();
+}
+
+/// What `import_acknowledged(k)` leaves in `slug` of the 40 `notes/p` pages: the body of the one of
+/// its 40 consecutive documents whose number is that page's.
+fn imported_body(k: u64, n: u64) -> String {
+    let first = k * 7;
+    words(10_000 + first + (n + 40 - first % 40) % 40, 60)
+}
+
+/// The body of `save(k)` on the page it targets: `notes/p{k % 40}` for an even `k`, `notes/n{k}` for an odd one.
+fn saved_body(k: u64) -> String {
+    if k.is_multiple_of(2) {
+        format!("{} {}", words(10_000 + k % 40, 60), words(700 + k, 10))
+    } else {
+        words(20_000 + k, 80)
+    }
+}
+
+/// The import of transaction `k` of the crash child: the 40 documents of `import(k * 7, 40)` and, in the same
+/// transaction, an immutable receipt page `receipts/t{k}`. Whatever survives a crash, a receipt is there only
+/// together with the import it belongs to.
+fn import_acknowledged(store: &Store, k: u64) {
+    let tx = store.begin_transaction(false).unwrap();
+    for i in k * 7..k * 7 + 40 {
+        page(&tx, &format!("notes/p{}", i % 40), &words(10_000 + i, 60));
+    }
+    page(&tx, &format!("receipts/t{k}"), &format!("acknowledged {k}"));
     tx.commit_transaction().unwrap();
 }
 
@@ -1584,7 +1615,7 @@ fn import_crash_child() {
     let mut out = std::io::stdout();
     for k in 0..10_000u64 {
         save(&store, k);
-        import(&store, k * 7, 40);
+        import_acknowledged(&store, k);
         writeln!(out, "@@T {k}").unwrap();
         out.flush().unwrap();
     }
@@ -1626,16 +1657,55 @@ fn a_process_killed_mid_import_reopens_with_no_stale_key() {
         child.kill().unwrap();
         child.wait().unwrap();
         let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
-        let last = (acks as u64 - 1) * 7;
-        for i in last..last + 40 {
-            let got = crate::pages::read_page(
-                &*store.read().unwrap(),
-                "default",
-                &format!("notes/p{}", i % 40),
-            )
-            .unwrap()
-            .unwrap_or_else(|| panic!("run {run}: acknowledged page {i} was lost"));
-            let _ = got;
+        let body = |slug: &str| -> Option<String> {
+            crate::pages::read_page(&*store.read().unwrap(), "default", slug)
+                .unwrap()
+                .map(|p| (*p.compiled_truth).to_string())
+        };
+        // Every acknowledged transaction left its receipt, receipts form a prefix (a transaction that
+        // is there is whole, and none before it is missing), and the child may have gone on past `acks`.
+        let newest = (0..4000u64)
+            .rev()
+            .find(|k| body(&format!("receipts/t{k}")).is_some())
+            .unwrap_or_else(|| panic!("run {run}: no receipt survived"));
+        assert!(
+            newest + 1 >= acks as u64,
+            "run {run}: transaction {} was acknowledged but receipt {newest} is the newest",
+            acks - 1
+        );
+        for k in 0..=newest {
+            assert_eq!(
+                body(&format!("receipts/t{k}")),
+                Some(format!("acknowledged {k}")),
+                "run {run}: receipt {k}"
+            );
+        }
+        // The brain is exactly the state after transaction `newest`, plus the one save the child may have made
+        // before it was killed in the transaction after: no older import's bodies, no half an import.
+        let next = newest + 1;
+        for n in 0..40u64 {
+            let mut allowed = vec![imported_body(newest, n)];
+            if next.is_multiple_of(2) && next % 40 == n {
+                allowed.push(saved_body(next));
+            }
+            let got = body(&format!("notes/p{n}"))
+                .unwrap_or_else(|| panic!("run {run}: acknowledged page p{n} was lost"));
+            assert!(
+                allowed.contains(&got),
+                "run {run}: notes/p{n} holds {got:?}, not the body of import {newest}"
+            );
+        }
+        for k in (1..=newest + 60).filter(|k| k % 2 == 1) {
+            let expected = (k <= newest).then(|| saved_body(k));
+            let got = body(&format!("notes/n{k}"));
+            if k == next {
+                assert!(
+                    got.is_none() || got == Some(saved_body(k)),
+                    "run {run}: n{k}"
+                );
+            } else {
+                assert_eq!(got, expected, "run {run}: notes/n{k}");
+            }
         }
         assert_eq!(stale_keys(&store), 0, "run {run}");
         assert_verified(&store);

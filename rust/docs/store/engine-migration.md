@@ -9,14 +9,15 @@ The reads `gbrain migrate --to <engine>` makes of the brain it moves, so a Rust 
 | `brain.readEngineMigrationHistory()` | `{ held, pageVersions }`. `held` names the history tables with a row, in the order the refusal names them: `persistence_requests` when a write request (`J`) is recorded, `fact_withdrawals` when a withdrawal (`t 0x01`) is recorded. `pageVersions` counts the `V` keys |
 | `brain.readMigrationRows(table)` | `{ columns, rows }` for `facts` (every fact as `SELECT *` reads it, `embedding` as vector text, by id), `open_loops` (every loop row, by id) and `loop_suppressions` (every mute, by source, kind and value in byte order; the SQL read orders by id). Another table refuses `INVALID_ARGUMENT` |
 | `brain.listManualLinkTransitions(sourceId, slug)` | `{ to_slug, to_source_id, link_type, kind, occurred_on }` for each `manual` statement of a relationship the page starts, in any deletion state, by target source, target slug, link type, kind and day (byte order). No page: `[]` |
-| `brain.countLiveTimelineEntries()` | the timeline rows of pages that are not soft-deleted |
+| `brain.countLiveTimelineEntries()` | the timeline rows of pages that are not soft-deleted; an event row whose event page is soft-deleted is not counted (`copyMigrationEventTimeline` does not copy it) |
+| `brain.readMigrationRederiveState()` | `{ marks, events }`. `marks` is every `needs_rederive` mark with the identity of the row it names (a page's slug and source, a timeline row's page, date and text, a take's page and `row_num` with its columns), filed under the row's own source (`generations/needs_rederive.rs` `owner_source`), by table and id. `events` is every timeline row of a live page that has an event page or a `life-chronicle:event:` source, by id, with the event page's slug, source and whether it is soft-deleted |
 
 The members compose two reads in TypeScript from methods the store already serves:
 
 - `readMigrationRows('sources')` maps `listSourceRecords()` to the 13 columns the copier carries. `config_json` is the config as JSON text.
-- `readMigrationPageColumns(slug, sourceId)` reads `readPageSnapshot(slug, { sourceId, includeDeleted: true })` and takes the origin, kind and provenance columns. `sealed` is true when the text projection revision equals the knowledge revision (two missing revisions are equal, as `IS NOT DISTINCT FROM` says).
+- `readMigrationPageColumns(slug, sourceId)` reads `readPageSnapshot(slug, { sourceId, includeDeleted: true })` and takes the origin, kind and provenance columns. `sealed` is true when the text projection revision equals the knowledge revision (two missing revisions are equal, as `IS NOT DISTINCT FROM` says). `raw_timeline` is `listStoredTimelineRows(sourceId, slug)` (the page's own rows with no event page, hidden or not) as `{ date, source, summary, detail }`, by date then id, newest first, as the SQL read's `json_agg` orders it; `getTimeline` would hide a row a purge marked and the copy would drop it.
 
-All five members are reported under the capability of their family: `persistence_journal`, `sources`, `pages`, `links` and `timeline`.
+All six members are reported under the capability of their family: `persistence_journal`, `sources`, `pages`, `links` and `timeline`.
 
 Differences from the SQL engines:
 

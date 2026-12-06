@@ -102,7 +102,7 @@ export async function countLegacyUnknownBySource(raw: EngineRawRead, ceilings: L
 /** A column of one of the tables the trust backfill classifies. */
 export interface TrustColumnRow { table_name: string; column_name: string }
 
-const TRUST_COLUMN_TABLES = ['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests'];
+const TRUST_COLUMN_TABLES = ['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs'];
 
 const LIST_TRUST_COLUMNS_SQL = `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`;

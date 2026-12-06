@@ -10,7 +10,7 @@
  *  - Regression: a served answer that differs from the in-process one (a file missing or added, a field changed) fails the
  *    harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: page-purge-sweep, twin-merge-rows and repair-twin-merge call listFilesForPage on the
- *    arm's own engine, and no served case calls it with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    arm's own engine, and no served case calls it with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. File records are written with upsertFile; the reads run inside withRemoteCaller. Ids and times are per
  *    arm, so answers leave them out.
  */

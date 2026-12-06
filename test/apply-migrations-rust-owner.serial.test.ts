@@ -42,10 +42,8 @@ interface Run { exitCode: number; out: string }
 
 /** Upgrade migrations that still refuse on a Rust brain: the phase that stops, the member and capability, the owner. */
 const STOPS: ReadonlyArray<{ version: string; phase: string; member: string; capability: string; owner: string }> = [
-  { version: '0.14.0', phase: 'schema', member: 'executeRaw', capability: 'raw_sql', owner: 'rust-engine apply-migrations item 2 (old SQL repairs on a Rust store)' },
   { version: '0.16.0', phase: 'verify', member: 'executeRaw', capability: 'raw_sql', owner: 'rust-engine apply-migrations item 2 (old SQL repairs on a Rust store)' },
   { version: '0.18.0', phase: 'backfill_storage', member: 'executeRaw', capability: 'raw_sql', owner: 'rust-engine apply-migrations item 2 (old SQL repairs on a Rust store)' },
-  { version: '0.28.0', phase: 'schema', member: 'executeRaw', capability: 'raw_sql', owner: 'rust-engine apply-migrations item 2 (old SQL repairs on a Rust store)' },
   { version: '0.29.1', phase: 'backfill_effective_date', member: 'executeRaw', capability: 'raw_sql', owner: 'rust-engine apply-migrations item 2 (old SQL repairs on a Rust store)' },
   { version: '0.31.0', phase: 'schema', member: 'executeRaw', capability: 'raw_sql', owner: 'rust-engine apply-migrations item 2 (old SQL repairs on a Rust store)' },
   { version: '0.32.2', phase: 'schema', member: 'executeRaw', capability: 'raw_sql', owner: 'rust-engine apply-migrations item 2 (old SQL repairs on a Rust store)' },

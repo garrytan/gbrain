@@ -3,7 +3,7 @@ import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-cap
 import { writerStamp } from './persistence/writer-versions.ts';
 import { assertReservedConfigWrite, BULK_CONFIG_EXCLUDED_WHERE, noteRequestConfigWrite, requestConfigRows, requestConfigValue } from './config-snapshot.ts';
 import { replaceDerivedLinks, replaceDerivedLinksBatch, type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions } from './derived-links.ts';
-import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened } from './pglite-lifecycle.ts';
+import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState, runPgliteReconnectRetainingLock } from './pglite-lifecycle.ts';
 import { mutatePageTag } from './page-state/tags.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
@@ -84,7 +84,7 @@ import {
   privatePagesFilterFragment, privateSnapshotFilterFragment, privateLinkOriginFilterFragment, privateTimelineEventFilterFragment,
   privateFactFilterForReader, privatePagesFilterForCaller,
 } from './search/private-visibility.ts';
-import { deletedPageProjectionHiddenSql } from './eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from './eligibility/sql.ts';
 import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import {
   vectorCastSuffix, resolveActiveEmbeddingColumnFromEngine, resolveWriteColumnFromConfigRows, quoteIdentifier, COLUMN_NAME_REGEX,
@@ -176,6 +176,7 @@ import * as managedSyncStoreImpl from './engine-sql/managed-sync-store.ts';
 import * as writerStatusImpl from './engine-sql/writer-status.ts';
 import * as labelDoorImpl from './engine-sql/label-door.ts';
 import * as pagePurgeImpl from './engine-sql/page-purge.ts';
+import type { PagePurgeTombstoneScope } from './engine-sql/page-purge.ts';
 import * as pagePurgeSweepImpl from './engine-sql/page-purge-sweep.ts';
 import * as pagePurgeJournalImpl from './engine-sql/page-purge-journal.ts';
 import * as purgeStoresImpl from './engine-sql/purge-stores.ts';
@@ -1077,6 +1078,7 @@ export class PGLiteEngine implements BrainEngine {
       try {
         await configurePgliteCodecs(this.db);
         if (registerRoots) await registerManagedFilesystemEngine(this, config.database_path);
+        await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, config.database_path, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, config.database_path);
       }
       catch (error) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
@@ -1086,7 +1088,6 @@ export class PGLiteEngine implements BrainEngine {
         }
         throw error;
       }
-      notifyPgliteOpened(this, config.database_path);
     });
     this._connectPromise = opening;
     try { await opening; }
@@ -1172,8 +1173,9 @@ export class PGLiteEngine implements BrainEngine {
     // hash, load the dump and skip the schema replay. Mismatch or missing
     // file silently falls back to normal init.
     let loadDataDir: Blob | undefined;
-    if (!dataDir && process.env.GBRAIN_PGLITE_SNAPSHOT && !isEmbeddedEngine(this)) {
-      const snapshotResult = tryLoadSnapshot(process.env.GBRAIN_PGLITE_SNAPSHOT);
+    const snapPath = !dataDir && !isEmbeddedEngine(this) ? process.env.GBRAIN_PGLITE_SNAPSHOT : undefined;
+    if (snapPath) {
+      const snapshotResult = tryLoadSnapshot(snapPath);
       if (snapshotResult) {
         loadDataDir = snapshotResult;
         this._snapshotLoaded = true;
@@ -1198,17 +1200,15 @@ export class PGLiteEngine implements BrainEngine {
           ...embedded,
         }),
       ));
-      // Snapshot parity: dumpDataDir bakes the BUILD process's TimeZone into
-      // the cluster defaults (date-dependent tests failed only in the evening,
-      // only under the snapshot) and the BUILD time into the seeded sources'
-      // created_at (a CI-cached snapshot over an hour old made every fresh
-      // test brain fail the behavior_changes fresh-install grace, which reads
-      // MIN(sources.created_at)). Pin the RUNTIME zone and stamp now(), so
-      // restored engines behave like cold ones (bun test pins TZ=UTC).
+      // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
+      // created_at, and persistence_brain.brain_id into the tar. Re-pin the
+      // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
+      // restored engines match cold init and never collide on local-writer files.
       if (this._snapshotLoaded && this._db) {
         const runtimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
         await this._db.query(`SELECT set_config('TimeZone', $1, false)`, [runtimeZone]);
         await this._db.query(`UPDATE sources SET created_at = now()`);
+        await this._db.query(`UPDATE persistence_brain SET brain_id = $1::uuid WHERE singleton = 1`, [crypto.randomUUID()]);
       }
       // Healthy open: close any repair episode left open by a prior failed
       // attempt (red-team: episodes otherwise stayed open forever — doctor
@@ -1310,11 +1310,11 @@ export class PGLiteEngine implements BrainEngine {
     this.vectorIterativeScan = undefined;
     if (this._disconnectCall) return this._disconnectCall;
     if (this._closePoison) throw this._closePoison;
-    this._disconnectRequested = true;
-    if (this._connectPromise) {
-      try { await this._connectPromise; } catch { /* failed open already cleans its lock */ }
-      if (this._disconnectCall) return this._disconnectCall;
-    }
+    const rState = pgliteReconnectState(this); rState.disconnectSeq++; this._disconnectRequested = true;
+    if (rState.reconnectWork) { try { await rState.reconnectWork; } catch { /* failed reconnect already retains or releases its lock */ } }
+    if (this._closePoison) throw this._closePoison; if (this._closingWork) throw new PgliteClosingError();
+    if (rState.pendingRelease) { try { await rState.pendingRelease; } catch { /* best-effort lock cleanup */ } }
+    if (this._connectPromise) { try { await this._connectPromise; } catch { /* failed open already cleans its lock */ } if (this._disconnectCall) return this._disconnectCall; }
     if (!this._db && !this._lock) { this._disconnectRequested = false; return; }
     const work = this._closeInternal();
     this._closingWork = work;
@@ -1396,11 +1396,11 @@ export class PGLiteEngine implements BrainEngine {
    * engine genuinely re-opens the same data dir (state persists on disk).
    */
   async reconnect(_ctx?: { error?: unknown }): Promise<void> {
-    if (!this._savedConfig) return; // never connected — nothing to restore
-    if (!this._savedConfig.database_path) return; // in-memory — no-op, preserve state
-    const config = this._savedConfig;
-    await this.disconnect();
-    await this.connect(config);
+    if (!this._savedConfig?.database_path) return; // never connected or in-memory — preserve state
+    const config = this._savedConfig, rState = pgliteReconnectState(this);
+    if (rState.reconnectWork) return rState.reconnectWork;
+    if (!this._db || !this._lock?.acquired || this._disconnectCall || this._closingWork || this._connectPromise) { await this.disconnect(); await this.connect(config); return; }
+    return runPgliteReconnectRetainingLock(this, { closeRetainingLock: () => this.closeRetainingLock(), connectWithHeldLock: lock => this.connectWithHeldLock(config, lock), releaseLock, isPoisoned: () => this._closePoison !== null, timeoutMs: pgliteCloseTimeoutMs(), onTimeout: () => warnOncePerProcess('pglite-close-timeout', `[pglite] close exceeded ${pgliteCloseTimeoutMs()}ms; the kernel lock remains held. Await shutdown or terminate this process before reopening the datastore.`) });
   }
 
   async initSchema(opts: { embedding?: { dimensions: number; model: string } } = {}): Promise<void> {
@@ -1431,13 +1431,13 @@ export class PGLiteEngine implements BrainEngine {
     const { runMigrations, withSchemaMigrationLock, registeredLatestVersion } = await import('./migrate.ts'); // engine-dynamic-import-ok: initSchema only, keeps the ~220 migration modules off every connect
     await withSchemaMigrationLock(this, async () => {
       await assertSchemaNotAhead(async (q) => (await this.db.query<Record<string, unknown>>(q)).rows, registeredLatestVersion()); // #7776
-      await this.applyForwardReferenceBootstrap();
-      await this.db.exec(getPGLiteSchema(dims, model));
-
-      const { applied } = await runMigrations(this);
-      if (applied > 0) {
-        process.stderr.write(`  ${applied} migration(s) applied\n`);
+      const { tryApplyFreshPgliteSchema } = await import('./pglite-fresh-schema.ts'); // engine-dynamic-import-ok: initSchema only, keeps the fresh-brain schema blob off non-init connects
+      if (!await tryApplyFreshPgliteSchema(this.db, this, dims, model, registeredLatestVersion(), process.env)) {
+        await this.applyForwardReferenceBootstrap();
+        await this.db.exec(getPGLiteSchema(dims, model));
       }
+      const { applied } = await runMigrations(this);
+      if (applied > 0) process.stderr.write(`  ${applied} migration(s) applied\n`);
     });
     await registerManagedFilesystemEngine(this, this._savedConfig?.database_path);
   }
@@ -1536,7 +1536,7 @@ export class PGLiteEngine implements BrainEngine {
     return opts?.inline && this._pageTransaction ? write(this) : this.transaction(write);
   }
 
-  async deletePage(slug: string, opts?: { sourceId?: string }): Promise<void> {
+  async deletePage(slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }): Promise<void> {
     return pagesImpl.deletePage(this.engineSql, slug, opts);
   }
 
@@ -1686,7 +1686,7 @@ export class PGLiteEngine implements BrainEngine {
 
   // Import-path guard, attribution and config reads: SQL in engine-sql (persistence-state, transaction-settings, belief, config, access-control, sources).
   getSource(sourceId: string, _opts?: { timeoutMs?: number }) { return sourcesImpl.getSource(unscopedExecutor(this.engineSql, 'sources: single-row read ran unscoped through executeRaw'), sourceId); } // PGLite has no statement deadline: it ignores the bound
-  getConfigValues(keys: readonly string[]) { return configImpl.getConfigValues(unscopedExecutor(this.engineSql, 'config: keyed read ran unscoped through executeRaw'), keys); }
+  getConfigValues(keys: readonly string[], opts?: { forShare?: boolean }) { return opts?.forShare ? configImpl.lockConfigValues({ executeRaw: (sql, params) => this.executeRaw(sql, params) }, keys) : configImpl.getConfigValues(unscopedExecutor(this.engineSql, 'config: keyed read ran unscoped through executeRaw'), keys); }
   readStoredConfigValue(key: string) { return configImpl.readStoredConfigValue(this, key); }
   readManagedModeRows() { return persistenceStateImpl.readManagedModeRows(unscopedExecutor(this.engineSql, 'persistence: managed-mode read ran unscoped through executeRaw')); }
 
@@ -1769,6 +1769,9 @@ export class PGLiteEngine implements BrainEngine {
   listUnlinkedConversationSlugs(opts: { sourceId: string; auditSources: string[]; windowPerSource: number; fix: factsDoctorImpl.ConversationFixKind; hasAttempts: boolean }) { return factsDoctorImpl.listUnlinkedConversationSlugs(this.rawRead, opts); }
   countFactEmbeddingCoverage(opts: { sourceId?: string | null; model: string; dims: number }) { return factsDoctorImpl.countFactEmbeddingCoverage(this.rawRead, opts); }
   countStaleFactEmbeddings(opts: { model: string; dims: number; sourceId?: string | null }) { return factsDoctorImpl.countStaleFactEmbeddings(this.rawRead, opts); }
+  readStaleFactEmbeddingCensus(opts: factsDoctorImpl.StaleFactQuery) { return factsDoctorImpl.readStaleFactEmbeddingCensus(this.rawRead, opts); }
+  listStaleFactEmbeddingBatch(opts: factsDoctorImpl.StaleFactQuery & { afterId: string; lastId: string; limit: number }) { return factsDoctorImpl.listStaleFactEmbeddingBatch(this.rawRead, opts); }
+  installFactEmbeddings(opts: factsDoctorImpl.FactEmbeddingInstall) { return factsDoctorImpl.installFactEmbeddings(this.engineSql, opts); }
   countSegmentedCensusPages(sourceIds: string[], checkedOutSourceIds: string[]) { return factsDoctorImpl.countSegmentedCensusPages(this.rawRead, sourceIds, checkedOutSourceIds); }
   readFactTableCatalog() { return factsDoctorImpl.readFactTableCatalog(this.rawRead); }
   readChunkVectorColumn(column: string) { return embeddingCatalogImpl.readChunkVectorColumn(this.rawRead, column); }
@@ -1904,6 +1907,9 @@ export class PGLiteEngine implements BrainEngine {
   }
   listGoogleSourceMembers() { return doctorJoinImpl.listGoogleSourceMembers(this.rawRead); }
   listOwnerMemberLinks(memberId: string) { return doctorJoinImpl.listOwnerMemberLinks(this.rawRead, memberId); }
+  listSourceOwnerRecordRows(op: string, sourceId: string | null) { return doctorJoinImpl.listSourceOwnerRecordRows(this.rawRead, op, sourceId); }
+  listSourceBoundMemberIds(sourceId: string) { return doctorJoinImpl.listSourceBoundMemberIds(this.rawRead, sourceId); }
+  listActiveDerivedOwnerEntities(sourceId: string, slugs: readonly string[]) { return doctorJoinImpl.listActiveDerivedOwnerEntities(this.rawRead, sourceId, slugs); }
   isAccessStateUnreadable() { return doctorAccImpl.isAccessStateUnreadable(this.rawRead); }
   listRawOnlyRules() { return doctorAccImpl.listRawOnlyRules(this.rawRead); }
   listAudienceMemberIds() { return doctorAccImpl.listAudienceMemberIds(this.rawRead); }
@@ -2154,7 +2160,7 @@ export class PGLiteEngine implements BrainEngine {
   listPageVersionSourcePaths(pageId: number) { return pagePurgeImpl.listPageVersionSourcePaths(this, pageId); }
   listPagePurgeTombstones(sourceId: string, limit: number) { return pagePurgeImpl.listPagePurgeTombstones(this, sourceId, limit); }
   listPagePurgeRows(sourceId: string | null, limit: number) { return pagePurgeImpl.listPagePurgeRows(this, sourceId, limit); }
-  deletePagePurgeTombstones(sourceId: string, slug: string) { return pagePurgeImpl.deletePagePurgeTombstones(this, sourceId, slug); }
+  deletePagePurgeTombstones(sourceId: string, slug: string, scope?: PagePurgeTombstoneScope) { return pagePurgeImpl.deletePagePurgeTombstones(this, sourceId, slug, scope); }
   deleteFactPurgesByRequests(sourceId: string, requestIds: readonly string[]) { return pagePurgeImpl.deleteFactPurgesByRequests(this, sourceId, requestIds); }
   deleteTakePurgesByRequests(sourceId: string, requestIds: readonly string[]) { return pagePurgeImpl.deleteTakePurgesByRequests(this, sourceId, requestIds); }
   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]) { return pagePurgeSweepImpl.deletePurgedPageTrustProposals(this, sourceId, pageId, factIds, takeIds); }
@@ -2332,6 +2338,7 @@ export class PGLiteEngine implements BrainEngine {
   listStandingPreferences(opts: { sourceId?: string; since?: Date }) { return factsTrustImpl.listStandingPreferences(this.rawRead, opts); }
   listLexicalContestCandidates(opts: Parameters<typeof factsTrustImpl.listLexicalContestCandidates>[1]) { return factsTrustImpl.listLexicalContestCandidates(this.rawRead, opts); }
   listFactsFromQuotedPages(opts: Parameters<typeof factsTrustImpl.listFactsFromQuotedPages>[1]) { return factsTrustImpl.listFactsFromQuotedPages(this.rawRead, opts); }
+  listFactQuotedPageMatches(opts: Parameters<typeof factsTrustImpl.listFactQuotedPageMatches>[1]) { return factsTrustImpl.listFactQuotedPageMatches(this.rawRead, opts); }
   listOwnerTierFacts(opts: Parameters<typeof factsTrustImpl.listOwnerTierFacts>[1]) { return factsTrustImpl.listOwnerTierFacts(this.rawRead, opts); }
   listRestatedPrivateCopies(opts: Parameters<typeof factsTrustImpl.listRestatedPrivateCopies>[1]) { return factsTrustImpl.listRestatedPrivateCopies(this.rawRead, opts); }
   countDerivedFactTaint() { return factsTrustImpl.countDerivedFactTaint(this.rawRead); }
@@ -2380,7 +2387,7 @@ export class PGLiteEngine implements BrainEngine {
   listUnlinkedConversationRows(sourceId: string, slugs: string[]) { return factsConversationImpl.listUnlinkedConversationRows(this.rawRead, sourceId, slugs); }
   listEntityHintPages(sourceId: string, slugs: string[]) { return factsConversationImpl.listEntityHintPages(this.rawRead, sourceId, slugs); }
   lockPageById(pageId: number) { return factsConversationImpl.lockPageById(this.rawRead, pageId); }
-  listClearedRelinkedFacts(sourceId: string, slug: string) { return factsConversationImpl.listClearedRelinkedFacts(this.rawRead, sourceId, slug); }
+  listClearedRelinkedFacts(sourceId: string, slug: string, facts: readonly string[], activeScope?: factsConversationImpl.RelinkCarryActiveScope) { return factsConversationImpl.listClearedRelinkedFacts(this.rawRead, sourceId, slug, facts, activeScope); }
   countEmbeddedFactsAmong(sourceId: string, ids: number[]) { return factsConversationImpl.countEmbeddedFactsAmong(this.rawRead, sourceId, ids); }
   // Facts statements, write path and recall pool reads (engine-sql/facts-trust.ts, facts-recall.ts)
   readPendingWriteReceipt(principalKind: string, principalId: string, requestId: string) { return factsTrustImpl.readPendingWriteReceipt(this.rawRead, principalKind, principalId, requestId); }
@@ -2436,7 +2443,8 @@ export class PGLiteEngine implements BrainEngine {
   readPersistenceBrainId() { return persistenceStateImpl.readPersistenceBrainId(unscopedExecutor(this.engineSql, 'persistence: brain identity read ran unscoped through executeRaw')); }
   declarePersistence(opts?: { durable?: DurablePersistenceSettings }) { return persistenceDeclarationImpl.declarePersistence(this, opts?.durable); }
   requireSynchronousCommit() { return persistenceDeclarationImpl.requireSynchronousCommit(this); }
-  readLocalWriterRow(id: string, opts?: { lock?: boolean }) { return persistenceStateImpl.readLocalWriterRow(unscopedExecutor(this.engineSql, 'persistence: local writer read ran unscoped through executeRaw'), id, opts); }
+  readLocalWriterRow(id: string, opts?: { lock?: boolean | 'update' }) { return persistenceStateImpl.readLocalWriterRow(unscopedExecutor(this.engineSql, 'persistence: local writer read ran unscoped through executeRaw'), id, opts); }
+  listLocalWriters(opts: { before: string | null; limit: number }) { return persistenceStateImpl.listLocalWriters(unscopedExecutor(this.engineSql, 'persistence: local writer list ran unscoped through executeRaw'), opts); }
   readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readOAuthClientReceiptGrant(unscopedExecutor(this.engineSql, 'access grants: a receipt client grant read ran unscoped through executeRaw'), clientId, opts); }
   readAccessTokenReceiptGrant(tokenId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readAccessTokenReceiptGrant(unscopedExecutor(this.engineSql, 'access grants: a receipt token grant read ran unscoped through executeRaw'), tokenId, opts); }
   readOAuthClientMemberGrant(clientId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readOAuthClientMemberGrant(unscopedExecutor(this.engineSql, 'access grants: a member client grant read ran unscoped through executeRaw'), clientId, opts); }
@@ -2804,6 +2812,9 @@ export class PGLiteEngine implements BrainEngine {
   listLocalPathSources() { return sourcesImpl.listLocalPathSources(this); }
   listSourceRoutingRows() { return sourcesImpl.listSourceRoutingRows(this); }
   countDefaultSourceSplit() { return sourcesImpl.countDefaultSourceSplit(this); }
+  listImportOriginDirs(excludeSourceId: string) { return sourcesImpl.listImportOriginDirs(this, excludeSourceId); }
+  sampleImportedDirSlugs(sourceId: string, dirUris: string[]) { return sourcesImpl.sampleImportedDirSlugs(this, sourceId, dirUris); }
+  sampleDefaultHashTwinSlugs(targetSourceId: string) { return sourcesImpl.sampleDefaultHashTwinSlugs(this, targetSourceId); }
   readSourceRow(sourceId: string) { return sourcesImpl.readSourceRow(this, sourceId); }
   readFolderAccess(readers: readonly string[]) { return accessControlImpl.readFolderAccess(this, readers); }
   readLiveMember(via: MemberBindingVia, key: string) { return accessControlImpl.readLiveMember(this, via, key); }
@@ -3831,6 +3842,8 @@ export class PGLiteEngine implements BrainEngine {
   async supersedingPageSlugs(pageIds: number[], policy?: PageReadPolicy) { return searchReadsImpl.supersedingPageSlugs(this.searchRead, pageIds, policy); }
   async aliasCanonicalRefs(refs: Array<{ slug: string; source_id: string }>, policy?: PageReadPolicy) { return searchReadsImpl.aliasCanonicalRefs(this.searchRead, refs, policy); }
   async pageCollapseFacts(ids: number[], bodyIds: number[]) { return searchReadsImpl.pageCollapseFacts(this.searchRead, ids, bodyIds); }
+  async readPageTwinCandidates(slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }) { return searchReadsImpl.readPageTwinCandidates(this.searchRead, slug, opts); }
+  async readPageTwinMeta(ids: readonly number[]) { return searchReadsImpl.readPageTwinMeta(this.searchRead, ids); }
   async slugsEndingIn(sourceId: string, word: string) { return searchReadsImpl.slugsEndingIn(this.searchRead, sourceId, word); }
   async generatedPagesIn(ids: number[]) { return searchReadsImpl.generatedPagesIn(this.searchRead, ids); }
   async livePageIdsAt(refs: Array<{ slug: string; source_id: string }>) { return searchReadsImpl.livePageIdsAt(this.searchRead, refs); }
@@ -4459,7 +4472,7 @@ export class PGLiteEngine implements BrainEngine {
     else { params.push(opts?.sourceId ?? null); scope = `AND ($${params.length}::text IS NULL OR source_id = $${params.length})`; }
     // Page-visibility gate on the provenance and entity pages, applied BEFORE DISTINCT ON
     // so the untrusted caller resolves the newest value they may see; a deleted page's observations are hidden for everyone.
-    const privacy = `AND ${deletedPageProjectionHiddenSql('facts', 'facts')}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`;
+    const privacy = `AND ${deletedPageProjectionHiddenSql('facts', 'facts')} AND ${rederiveHiddenSql('facts', 'facts')}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`;
     params.push(opts?.visibility ?? null);
     const visibility = `AND ($${params.length}::text[] IS NULL OR visibility = ANY($${params.length}::text[]))`;
     const r = await this.db.query(
@@ -4485,7 +4498,7 @@ export class PGLiteEngine implements BrainEngine {
     else { params.push(opts?.sourceId ?? null); scope = `AND ($${params.length}::text IS NULL OR source_id = $${params.length})`; }
     const r = await this.db.query(
       `SELECT dimension, count(DISTINCT entity_slug)::int AS entities, count(*)::int AS observations
-       FROM facts WHERE dimension IS NOT NULL AND expired_at IS NULL AND ${NOT_CONVERSATION_SLOT_SQL} ${scope}
+       FROM facts WHERE dimension IS NOT NULL AND expired_at IS NULL AND ${rederiveHiddenSql('facts', 'facts')} AND ${NOT_CONVERSATION_SLOT_SQL} ${scope}
        GROUP BY dimension ORDER BY entities DESC, dimension COLLATE "C"`,
       params,
     );
@@ -4510,7 +4523,7 @@ export class PGLiteEngine implements BrainEngine {
     else { params.push(opts?.sourceId ?? null); scope = `AND ($${params.length}::text IS NULL OR source_id = $${params.length})`; }
     // Same page gates as getOntology, inside the CTE so a conflict
     // that only exists because of a hidden provenance is never reported.
-    const privacy = `AND ${deletedPageProjectionHiddenSql('facts', 'facts')}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`;
+    const privacy = `AND ${deletedPageProjectionHiddenSql('facts', 'facts')} AND ${rederiveHiddenSql('facts', 'facts')}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`;
     params.push(opts?.visibility ?? null);
     const visibility = `AND ($${params.length}::text[] IS NULL OR visibility = ANY($${params.length}::text[]))`;
     const r = await this.db.query(
@@ -4587,7 +4600,7 @@ export class PGLiteEngine implements BrainEngine {
     // no source filter (preserves pre-v0.31.8 cross-source read).
     const where: string[] = ['p.slug = $1'];
     if (opts?.excludePrivate) where.push(privatePagesFilterForCaller('p'));
-    if (!opts?.includeDeleted) where.push('p.deleted_at IS NULL'); // raw_data follows the page soft-delete
+    if (!opts?.includeDeleted) where.push('p.deleted_at IS NULL', rederiveHiddenSql('pages', 'p')); // raw_data follows the page soft-delete and its needs_rederive mark
     const params: unknown[] = [slug];
     if (source) {
       params.push(source);
@@ -4748,6 +4761,7 @@ export class PGLiteEngine implements BrainEngine {
   listDreamJobCreatedAt(ids: number[]) { return dreamCycleImpl.listDreamJobCreatedAt(this.rawRead, ids); }
   readDreamPreRunRevision(slug: string, sourceId: string, sinceIso: string) { return dreamCycleImpl.readDreamPreRunRevision(this.rawRead, slug, sourceId, sinceIso); }
   listCompletedSynthJobs(key: string) { return dreamCycleImpl.listCompletedSynthJobs(this.rawRead, key); }
+  listCompletedSynthJobsByKeys(keys: string[]) { return dreamCycleImpl.listCompletedSynthJobsByKeys(this.rawRead, keys); }
   countCoalescibleSynthJobs(keys: string[]) { return dreamCycleImpl.countCoalescibleSynthJobs(this.rawRead, keys); }
   listWaitingChildJobIds(queue: string) { return dreamCycleImpl.listWaitingChildJobIds(this.rawRead, queue); }
   listDreamChildJobTimings(ids: number[]) { return dreamCycleImpl.listDreamChildJobTimings(this.rawRead, ids); }
@@ -5171,6 +5185,7 @@ export class PGLiteEngine implements BrainEngine {
   // The admin operations' statements (engine-sql/admin-reads.ts).
   listVisiblePageSlugs(slugs: string[], sourceIds: string[] | null, policy: adminReadsImpl.PagePolicyPart) { return adminReadsImpl.listVisiblePageSlugs(this.rawRead, slugs, sourceIds, policy); }
   readPagesForVersionHistory(pageIds: number[]) { return adminReadsImpl.readPagesForVersionHistory(this.rawRead, pageIds); }
+  readVersionHistoryPageRows(spec: adminReadsImpl.VersionHistoryPageSpec) { return adminReadsImpl.readVersionHistoryPageRows(this.rawRead, spec); }
   // The pinned-question reads (engine-sql/question-reads.ts).
   listQuestionCandidatePages(sourceId: string, slugs: readonly string[]) { return questionReadsImpl.listQuestionCandidatePages(this.rawRead, sourceId, slugs); }
   listPublishedQuestionAnswers(sourceId: string) { return questionReadsImpl.listPublishedQuestionAnswers(this.rawRead, sourceId); }
@@ -5581,6 +5596,7 @@ export class PGLiteEngine implements BrainEngine {
   async readMigrationPageColumns(slug: string, sourceId: string, contentHash?: string | null) { return engineMigration.readMigrationPageColumns(this, slug, sourceId, contentHash ?? null); }
   async listManualLinkTransitions(slug: string, sourceId: string) { return engineMigration.listManualLinkTransitions(this, slug, sourceId); }
   async countLiveTimelineEntries() { return engineMigration.countLiveTimelineEntries(this); }
+  async readMigrationRederiveState() { return engineMigration.readMigrationRederiveState(this); }
 
   // Job counts and last-run reads for the status surfaces (engine-sql/jobs-status.ts).
   async readLastAutopilotCycles() { return jobsStatus.readLastAutopilotCycles(this); }
@@ -5766,7 +5782,7 @@ export class PGLiteEngine implements BrainEngine {
   async readTrustScanCeilings() { return trustScan.readTrustScanCeilings(this); }
   async readBeliefHistoryRows(spec: trustTierReads.BeliefHistoryRowQuery) { return trustTierReads.readBeliefHistoryRows(this, spec); }
   async listVisibleBeliefLifetimes(lifetimes: readonly string[]) { return trustTierReads.listVisibleBeliefLifetimes(this, lifetimes); }
-  async listVersionTrustTiers(ids: readonly number[]) { return trustTierReads.listVersionTrustTiers(this, ids); }
+  async listVersionTrustTiers(ids: readonly number[], opts?: { writeOrigin?: boolean }) { return trustTierReads.listVersionTrustTiers(this, ids, opts); }
   async listVersionReasonWriters(ids: readonly number[]) { return trustTierReads.listVersionReasonWriters(this, ids); }
   async listPageRefsByIds(ids: readonly number[]) { return trustTierReads.listPageRefsByIds(this, ids); }
   async listPageQuoteTiers(spec: trustTierReads.PageQuoteTierSpec) { return trustTierReads.listPageQuoteTiers(this, spec); }

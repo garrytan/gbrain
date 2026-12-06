@@ -275,7 +275,7 @@ old engine for `sync_freshness`, `multi_source_drift`, `schema_pack_source_drift
 `abandoned_threads` and `grade_confidence_drift`: each reads through a store member, not raw SQL. One named loss stays:
 `timeline_dedup_index` is a skip that names its reason ("the Rust store dedupes timeline entries by a store key, so
 there is no idx_timeline_dedup to check"), because the Rust store keeps no SQL index. Other doctor rows that still read
-raw SQL are open gaps of the Rust engine, listed with their owners in `docs/designs/RUST_ENGINE.md`.
+raw SQL are open gaps of the Rust engine, listed with their owners in `internal/docs/designs/RUST_ENGINE.md`.
 
 **Say to your agent:** *"Run doctor on my brain and tell me which rows the Rust engine skips."*
 

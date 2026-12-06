@@ -276,12 +276,8 @@ src/commands/migrate-embeddings.ts#executeMigrationFlow	capability_refusal_swall
 src/commands/migrate-embeddings.ts#planMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	catch_empty	6
 src/commands/migrate-embeddings.ts#runMigrateEmbeddings	catch_empty	1
-src/commands/migrate-engine.ts#copyMigrationFacts	capability_refusal_swallowed	2
-src/commands/migrate-engine.ts#copyMigrationFacts	catch_empty	1
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	capability_refusal_swallowed	2
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	catch_empty	1
-src/commands/migrate-engine.ts#copyMigrationSimpleTable>colsOf	capability_refusal_swallowed	1
-src/commands/migrate-engine.ts#copyMigrationSimpleTable>colsOf	catch_empty	1
 src/commands/migrate-engine.ts#copyPageLinksToTarget	promise_catch_empty	1
 src/commands/migrate-engine.ts#loadManifest	catch_empty	1
 src/commands/migrate-engine.ts#markerRelease<anon@1>	catch_empty	1
@@ -741,7 +737,6 @@ src/core/embed-backfill-submit.ts#keylessEmbedBackfill	promise_catch_empty	1
 src/core/embed-concurrency.ts#resolveStaleEmbedConcurrency	catch_empty	1
 src/core/embed-consent.ts#embeddingProviderIsFree	catch_empty	1
 src/core/embed-consent.ts#estimateEmbedBackfillUsd	catch_empty	1
-src/core/embed-facts.ts#embedStaleFacts	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/embed-stale-images.ts#embedStaleImages	promise_catch_empty	1
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2>	capability_refusal_swallowed	1
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2>	promise_catch_empty	1
@@ -992,7 +987,6 @@ src/core/ops/loops.ts#withheldNoise	catch_empty	1
 src/core/ops/pages.ts#get_page.handler	catch_empty	1
 src/core/ops/pages.ts#get_page.handler	promise_catch_empty	1	audit pages-13: readHeldPages fails open (file_held silently omitted); the other get_page catches are not named
 src/core/ops/persistence.ts#handler	promise_catch_empty	1
-src/core/ops/put-page-revision-source.ts#rethrowNamingRevisionSource	catch_empty	1
 src/core/ops/search.ts#emitFanoutNotices	promise_catch_empty	1
 src/core/ops/search.ts#evidenceOutput<anon@1>	promise_catch_empty	1	audit contract-10: the pageTrust lookup failure is dropped
 src/core/ops/search.ts#hasUnsealedPagesInScope	catch_empty	1
@@ -1085,7 +1079,6 @@ src/core/persistence/group-publish.ts#publishGroup<anon@5>	promise_catch_empty	1
 src/core/persistence/head-blocker.ts#readHeadBlockers	promise_catch_empty	1
 src/core/persistence/head-blocker.ts#readQueuedHeadBlockers	promise_catch_empty	1
 src/core/persistence/identity.ts#readMachineId	catch_empty	1
-src/core/persistence/identity.ts#rotateLocalWriter	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/import-mutations.ts#importPlanned	promise_catch_empty	1
 src/core/persistence/index-lock-reclaim.ts#owner	catch_empty	1
 src/core/persistence/index-lock-reclaim.ts#readIndexLockReclaims	catch_empty	1
@@ -1362,7 +1355,6 @@ src/core/search/query-cache.ts#loadCacheConfig	catch_empty	1
 src/core/search/query-intent.ts#loadEngineIntentPatterns	catch_empty	1
 src/core/search/remote-page-cap.ts#remotePageCap	promise_catch_empty	1
 src/core/search/saved-facts-match.ts#headStems	promise_catch_empty	1
-src/core/search/slot-ends.ts#applySlotEnds	promise_catch_empty	1
 src/core/search/telemetry.ts#TelemetryWriter.flush<anon@1>	catch_empty	1
 src/core/search/telemetry.ts#readGraphSignalsStats	catch_empty	1
 src/core/search/telemetry.ts#readGraphSignalsStats	promise_catch_empty	2

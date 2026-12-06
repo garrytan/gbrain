@@ -11,7 +11,7 @@
  *  - Regression: a served answer that differs from the in-process one (a row dropped, reordered or taken from the wrong source,
  *    pages_updated returned as text, a limit ignored) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: stats.test.ts calls getIngestLog on the arm's own engine, and no served case calls it with
- *    a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Rows are written with logIngest; the reads run inside withRemoteCaller. The member itself answers every row of the
  *    sources it is given: the get_ingest_log operation, not the engine, drops the rows that name a page the caller may not
  *    read (src/core/ops/ingest-log.ts), so the private and readers-only rows are in both answers here. The log belongs to the

@@ -200,10 +200,13 @@ fn a_tombstone_window_too_large_for_a_timestamp_is_refused_and_a_large_one_is_no
     let dir = TempDir::new("concept-window-range");
     let store = open(&dir);
     hold(&store, "concepts/held", 1, json!({}));
-    for hours in [1e30, -1e30, 1e15, f64::MAX] {
+    // -1e8 hours fits an i64 but ends before the earliest timestamp PostgreSQL stores (4714-11-24 BC).
+    for hours in [1e30, -1e30, 1e15, f64::MAX, -1e8] {
         let err = store.read_tombstone_window(1, hours).unwrap_err();
         assert!(err.to_string().contains("out of range"), "{hours}: {err}");
     }
+    // -5e7 hours is about 5,700 years back: still a timestamp, so the window has passed.
+    assert!(store.read_tombstone_window(1, -5e7).unwrap().unwrap().past);
     // Two billion hours is about 228,000 years: inside a timestamp, so the window ends and has not passed.
     let window = store.read_tombstone_window(1, 2e9).unwrap().unwrap();
     assert!(!window.past, "{}", window.until);

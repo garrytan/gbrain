@@ -136,7 +136,7 @@ export interface ServeOptions {
   // (which unconditionally attaches a 'data' listener to real
   // process.stdin and would pollute the test runner's stdin handle).
   // Defaults to the real implementation when omitted.
-  startMcpServer?: (engine: BrainEngine, opts?: { surface?: 'verbs' | 'starter' | 'full'; surfaceSource?: 'env' | 'flag' | 'config' | 'default'; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: 'full' | 'read-only'; advertise?: 'verbs' | 'starter' | 'full' }) => Promise<void>;
+  startMcpServer?: (engine: BrainEngine, opts?: { surface?: 'verbs' | 'core' | 'starter' | 'full'; surfaceSource?: 'env' | 'flag' | 'config' | 'default'; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: 'full' | 'read-only'; advertise?: 'verbs' | 'core' | 'starter' | 'full' }) => Promise<void>;
   // Test seam for the parent-process watchdog. The default
   // (`readLiveParentPid`) reads the live kernel PPID via `ps` on POSIX
   // because `process.ppid` is captured at process creation and does not
@@ -289,8 +289,7 @@ async function serveBrain(
   // verifyAccessToken with legacy access_tokens fallback (so v0.22.7 callers
   // that used `gbrain auth create` keep working unchanged).
   const isHttp = args.includes('--http');
-  // Multi-user Rust: serve this owner's brain to other machines over protocol v3 (rust-engine/served/serve-listen.ts).
-  // The listen variable acts on the brain's own mode (the environment switch or its config row: rustListenRequested).
+  // Multi-user Rust: serve this owner's brain over protocol v3 (served/serve-listen.ts; rustListenRequested reads the env switch or config row).
   if (args.includes('--rust-listen') || process.env.GBRAIN_RUST_SERVER_LISTEN) {
     const listen = await import('../core/rust-engine/served/serve-listen.ts');
     if (listen.rustListenRequested(args, process.env, engine)) await listen.startRustListen(engine, args, (line) => console.error(line));
@@ -305,7 +304,7 @@ async function serveBrain(
   // ceiling never widens without an explicit --surface restart).
   // 'verbs' exposes exactly the seven protocol verbs (the quickstart surface);
   // 'starter' the ~20-op daily-driver set; 'full' keeps every operation.
-  const { parseSurfaceFlag, parseAdvertiseFlag, resolveSurfaceWithSource, resolveStdioSurface, parseAccessFlag, SURFACE_SOURCE_LABEL } = await import('../mcp/surface.ts');
+  const { CORE_OPS, defaultFullSurfaceWarning, parseSurfaceFlag, parseAdvertiseFlag, resolveSurfaceWithSource, resolveStdioSurface, parseAccessFlag, SURFACE_SOURCE_LABEL } = await import('../mcp/surface.ts');
   const { loadConfig, MERGED_CONFIG_BY_ENGINE } = await import('../core/config.ts');
   const surfaceFlag = parseSurfaceFlag(args);
   const advertise = parseAdvertiseFlag(args);
@@ -315,9 +314,12 @@ async function serveBrain(
     console.error('[gbrain serve] GBRAIN_SURFACE is ignored with --http: the HTTP surface ceiling is set by --surface (or config mcp_surface); GBRAIN_MCP_FORCE_SURFACE narrows it.');
   }
   if (resolved.invalidEnv !== undefined) {
-    console.error(`[gbrain serve] ignoring GBRAIN_SURFACE="${resolved.invalidEnv}" (use verbs | starter | full)`);
+    console.error(`[gbrain serve] ignoring GBRAIN_SURFACE="${resolved.invalidEnv}" (use verbs | core | starter | full)`);
   }
   console.error(`[gbrain serve] surface=${surface} (source: ${SURFACE_SOURCE_LABEL[resolved.source]})${advertise ? ` advertise=${advertise}` : ''}`);
+  if (resolved.source === 'default' && surface === 'full') {
+    console.error(defaultFullSurfaceWarning({ isHttp, advertise }));
+  }
   void (await import('../core/serve-behavior-notice.ts')).logServeBehaviorNotice(engine, loadConfig());
   // brain_ref for `gbrain engine status --probe`, which cannot open a PGLite brain this serve holds (serve-brain-ref.ts).
   void import('./serve-brain-ref.ts').then(m => m.recordServeBrainRefAtStart(engine)).catch(() => undefined);
@@ -380,9 +382,7 @@ async function serveBrain(
 
   if (isHttp) {
     const portIdx = args.indexOf('--port');
-    // An explicit --port 0 asks the OS for a free port; only a missing or non-numeric value is 3131.
-    const { parseServeHttpPort } = await import('./serve-http-listen.ts');
-    const port = parseServeHttpPort(portIdx >= 0 ? args[portIdx + 1] : undefined);
+    const port = (await import('./serve-http-listen.ts')).parseServeHttpPort(portIdx >= 0 ? args[portIdx + 1] : undefined); // --port 0: a free OS port
 
     const ttlIdx = args.indexOf('--token-ttl');
     // auth.ts reaches the whole operations graph; only --http needs it.
@@ -495,7 +495,9 @@ async function serveBrain(
       // v0.45.7: count derives from VERB_NAMES (7 with context_pack + delta)
       // so the banner can't drift from the frozen set again.
       ? `Starting GBrain MCP server (stdio) — serving ${VERB_NAMES.length} memory verbs (MEMORY_VERBS v1)...`
-      : `Starting GBrain MCP server (stdio${access === 'read-only' ? ', read-only' : ''})...`,
+      : surface === 'core'
+        ? `Starting GBrain MCP server (stdio${access === 'read-only' ? ', read-only' : ''}) — serving ${CORE_OPS.size} core memory tools...`
+        : `Starting GBrain MCP server (stdio${access === 'read-only' ? ', read-only' : ''})...`,
   );
 
   // stdout is reserved for JSON-RPC frames from here on. Ops that run

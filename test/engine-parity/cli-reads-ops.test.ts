@@ -9,7 +9,7 @@
  *    extraction_pending and wanted report; the Rust engine has no SQL, so each read has to exist as a typed method it
  *    can implement or refuse.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    (D18), so no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - The phone cases pin the phone arm (every stored value shape) and the whole whois op by phone, country code
  *    setting and remote privacy included, so a store that drops or widens the phone arm shows up on its own arm.
  *  - Seam: none; wanted rows are seeded through the typed `replaceWantedLinkRows` on every arm. Generated values

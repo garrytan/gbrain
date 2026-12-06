@@ -17,7 +17,7 @@
  *    to the wrong value) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: timeline.test.ts, ontology-propose.test.ts and fact-callers cases call these members
  *    on the arm's own engine, with no remote caller or one reader identity at a time, and no served case calls them with a
- *    remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages and observations are written with typed members (putPage, mergeOntologyFact); the reads run inside
  *    withRemoteCaller as ontology_get, ontology_dimensions and ontology_conflicts call them. getOntology reads "now" when
  *    no `asof` is given, so every stint starts on a fixed past day and ends on a fixed day or stays open, and the answer

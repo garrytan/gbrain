@@ -67,23 +67,29 @@ export function inertBlock(value: unknown, max = 1500): string {
 /** Delays before each retry of a GET that failed with a 5xx (GitHub's transient 502/503/504) or got no response at all; a 4xx fails at once and writes are never retried. */
 export const GET_RETRY_DELAYS_MS = [1_000, 3_000, 9_000];
 
+const TRANSIENT_CLI_NETWORK = /ECONNRESET|ETIMEDOUT|EAI_AGAIN|connection reset|TLS handshake timeout|unexpected EOF|\bEOF\b/i;
+
 async function retryingGet<T>(method: string, sleep: (ms: number) => Promise<unknown>, call: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await call();
     } catch (e) {
       const { status, network } = e as { status?: number; network?: boolean };
-      if (method !== 'GET' || !((status ?? 0) >= 500 || network) || attempt >= GET_RETRY_DELAYS_MS.length) throw e;
+      if (method !== 'GET' || !((status ?? 0) >= 500 || status === 429 || network) || attempt >= GET_RETRY_DELAYS_MS.length) throw e;
       await sleep(GET_RETRY_DELAYS_MS[attempt]!);
     }
   }
 }
 
-/** Production client: REST with GH_TOKEN/GITHUB_TOKEN (Actions), else the authenticated `gh api` CLI (local dry runs); a GET that fails with a 5xx is retried per GET_RETRY_DELAYS_MS. */
+/** Production client: REST with GH_TOKEN/GITHUB_TOKEN (Actions), else the authenticated `gh api` CLI (local dry runs); a GET that fails with a 5xx, 429 or network error is retried per GET_RETRY_DELAYS_MS. */
 export function restClient(repo: string, token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN, sleep: (ms: number) => Promise<unknown> = Bun.sleep): GitHubClient {
   const resolve = (path: string) => path.replace('{repo}', repo).replace(/^\//, '');
   const client = token ? tokenClient(resolve, token) : ghCliClient(resolve);
-  return { ...client, request: <T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => retryingGet(method, sleep, () => client.request<T>(method, path, body)) };
+  return {
+    ...client,
+    request: <T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => retryingGet(method, sleep, () => client.request<T>(method, path, body)),
+    download: client.download ? (path: string) => retryingGet('GET', sleep, () => client.download!(path)) : undefined,
+  };
 }
 
 function tokenClient(resolve: (path: string) => string, token: string): GitHubClient {
@@ -106,20 +112,37 @@ function tokenClient(resolve: (path: string) => string, token: string): GitHubCl
         const text = await res.text().catch(() => '');
         throw Object.assign(new Error(`GitHub API ${method} ${url} -> ${res.status}: ${text.slice(0, 300)}`), { status: res.status });
       }
-      return (res.status === 204 ? undefined : await res.json()) as T;
+      if (res.status === 204) return undefined as T;
+      const text = await res.text().catch((e: unknown) => {
+        throw Object.assign(new Error(`GitHub API ${method} ${url} -> read error: ${e instanceof Error ? e.message : String(e)}`), { network: true });
+      });
+      return JSON.parse(text) as T;
     },
     async download(path: string): Promise<Uint8Array> {
       const url = `https://api.github.com/${resolve(path)}`;
-      const res = await fetch(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' }, redirect: 'manual' });
+      const res = await fetch(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' }, redirect: 'manual' }).catch((e: unknown) => {
+        throw Object.assign(new Error(`GitHub download ${url} -> no response: ${e instanceof Error ? e.message : String(e)}`), { network: true });
+      });
       const location = res.headers.get('location');
-      const body = location ? await fetch(location) : res;
+      const body = location
+        ? await fetch(location).catch((e: unknown) => {
+            throw Object.assign(new Error(`GitHub download ${url} -> artifact storage no response: ${e instanceof Error ? e.message : String(e)}`), { network: true });
+          })
+        : res;
       if (!body.ok) {
         const text = await body.text().catch(() => '');
-        if (location) throw new Error(`GitHub download ${url} -> artifact storage answered ${body.status}: ${text.slice(0, 300)}`);
+        if (location) {
+          throw Object.assign(new Error(`GitHub download ${url} -> artifact storage answered ${body.status}: ${text.slice(0, 300)}`), {
+            network: body.status >= 500 || body.status === 429 || body.status === 403,
+          });
+        }
         const rateLimited = body.headers.get('x-ratelimit-remaining') === '0' || body.headers.has('retry-after');
         throw Object.assign(new Error(`GitHub download ${url} -> ${body.status}: ${text.slice(0, 300)}`), { status: body.status, rateLimited });
       }
-      return new Uint8Array(await body.arrayBuffer());
+      const bytes = await body.arrayBuffer().catch((e: unknown) => {
+        throw Object.assign(new Error(`GitHub download ${url} -> read error: ${e instanceof Error ? e.message : String(e)}`), { network: true });
+      });
+      return new Uint8Array(bytes);
     },
   };
 }
@@ -132,7 +155,8 @@ function ghCliClient(resolve: (path: string) => string): GitHubClient {
       if (r.exitCode !== 0) {
         const err = `${r.stderr.toString()} ${r.stdout.toString()}`.trim();
         const status = Number(/HTTP (\d{3})/.exec(err)?.[1]) || undefined;
-        throw Object.assign(new Error(`gh api ${method} ${resolve(path)} failed: ${err.slice(0, 300)}. Fix: gh auth login, or export GH_TOKEN.`), { status });
+        const network = !status && TRANSIENT_CLI_NETWORK.test(err);
+        throw Object.assign(new Error(`gh api ${method} ${resolve(path)} failed: ${err.slice(0, 300)}. Fix: gh auth login, or export GH_TOKEN.`), { status, ...(network ? { network: true } : {}) });
       }
       const out = r.stdout.toString().trim();
       return (out ? JSON.parse(out) : undefined) as T;
@@ -142,7 +166,8 @@ function ghCliClient(resolve: (path: string) => string): GitHubClient {
       if (r.exitCode !== 0) {
         const err = r.stderr.toString();
         const status = Number(/HTTP (\d{3})/.exec(err)?.[1]) || undefined;
-        throw Object.assign(new Error(`gh api ${resolve(path)} failed: ${err.slice(0, 300)}. Fix: gh auth login, or export GH_TOKEN.`), { status });
+        const network = !status && TRANSIENT_CLI_NETWORK.test(err);
+        throw Object.assign(new Error(`gh api ${resolve(path)} failed: ${err.slice(0, 300)}. Fix: gh auth login, or export GH_TOKEN.`), { status, ...(network ? { network: true } : {}) });
       }
       return new Uint8Array(r.stdout);
     },

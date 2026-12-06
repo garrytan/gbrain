@@ -76,7 +76,7 @@ describe('engine parity: the slug-spelling repair reads', () => {
 
   // The two writes only the apply makes (a page under an older spelling moving to its normal slug). The Rust store holds
   // no such page, so it never reaches them; they stay raw SQL and are the typed raw_sql refusal there
-  // (docs/designs/RUST_ENGINE.md, the slug-spelling apply row).
+  // (internal/docs/designs/RUST_ENGINE.md, the slug-spelling apply row).
   parityTest('the apply-only writes copy purge tombstones and re-key attachments on the SQL engines and refuse typed on Rust', {
     methods: ['putPage'], requires: 'raw_sql', timeout: 90_000,
   }, async (engine) => {

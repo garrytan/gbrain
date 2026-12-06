@@ -16,6 +16,7 @@
 import { join } from 'path';
 
 import { chat as gwChat, thinkingOffOutputCap } from '../ai/gateway.ts';
+import { isNativeAnthropicAdaptiveOnly } from '../ai/thinking-off.ts';
 import type { ChatMessage } from '../ai/gateway.ts';
 import { aggregate } from './aggregate.ts';
 import type { AggregateResult, SlotResult } from './aggregate.ts';
@@ -23,6 +24,7 @@ import { parseModelJSON } from './json-repair.ts';
 import { receiptName, sha8 } from './receipt-name.ts';
 import { writeReceipt } from './receipt-write.ts';
 import { canonicalLookup } from '../model-pricing.ts';
+import { DEFAULT_ALIASES, TIER_DEFAULTS } from '../model-config.ts';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 
@@ -44,17 +46,11 @@ export const DEFAULT_DIMENSIONS: string[] = [
  * `--slot-a-model`, `--slot-b-model`, `--slot-c-model` on the CLI.
  */
 export const DEFAULT_SLOTS: SlotConfig[] = [
-  // Every default MUST be listed in its recipe's chat touchpoint (pinned by
-  // test/cross-modal-default-slots.test.ts) — `openai:gpt-4o` sat here after
-  // the OpenAI recipe dropped it, so slot A errored "not listed for OpenAI
-  // chat" on every install and the 3-slot panel could never reach its
-  // 2-model quorum without a Google key (verdict: permanently inconclusive).
-  { id: 'A', model: 'openai:gpt-5.2' },
-  { id: 'B', model: 'anthropic:claude-opus-4-7' },
-  // gemini-1.5-pro was retired by Google (#3510), so slot C failed even with
-  // a Google key configured. deepseek:deepseek-v4-pro preserves the
-  // three-distinct-provider contract with a model registered in both the
-  // recipe and canonical pricing tables (same replacement as PR #3501).
+  // Derived from model-config.ts defaults so slots track family bumps.
+  // Every default MUST be listed in its recipe's chat touchpoint and priced
+  // canonically (pinned by test/cross-modal-default-slots.test.ts).
+  { id: 'A', model: DEFAULT_ALIASES.gpt! },
+  { id: 'B', model: TIER_DEFAULTS.deep },
   { id: 'C', model: 'deepseek:deepseek-v4-pro' },
 ];
 
@@ -62,6 +58,33 @@ export interface SlotConfig {
   id: string;
   /** "<provider>:<modelId>" string consumed by gateway.ts:resolveChatProvider. */
   model: string;
+}
+
+/** Output cap floor for native Anthropic adaptive-only judges (Opus 5.5, Fable 5.x); mirrors grade-takes.ts. */
+export const CROSS_MODAL_ADAPTIVE_MAX_TOKENS = 4096;
+
+export interface CrossModalSlotCallOptions {
+  maxTokens: number;
+  thinking?: 'off';
+  providerOptions?: { anthropic: { thinking: { type: 'adaptive' }; effort: 'low' } };
+  budgetedOutputTokens: number;
+}
+
+/** Resolve chat options and budgeted output cap for one cross-modal judge slot. */
+export function resolveCrossModalSlotCallOptions(modelId: string, requestedMaxTokens: number): CrossModalSlotCallOptions {
+  if (isNativeAnthropicAdaptiveOnly(modelId)) {
+    const cap = Math.max(requestedMaxTokens, CROSS_MODAL_ADAPTIVE_MAX_TOKENS);
+    return {
+      maxTokens: cap,
+      providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
+      budgetedOutputTokens: cap,
+    };
+  }
+  return {
+    maxTokens: requestedMaxTokens,
+    thinking: 'off',
+    budgetedOutputTokens: thinkingOffOutputCap(modelId, requestedMaxTokens),
+  };
 }
 
 export interface RunEvalOpts {
@@ -230,14 +253,16 @@ async function callSlot(
     const messages: ChatMessage[] = [
       { role: 'user', content: prompt },
     ];
+    const callOpts = resolveCrossModalSlotCallOptions(slot.model, opts.maxTokens);
     const result = await gwChat({
       model: slot.model,
       system: EVALUATOR_SYSTEM_PROMPT,
       messages,
-      maxTokens: opts.maxTokens,
+      maxTokens: callOpts.maxTokens,
       abortSignal: opts.abortSignal,
       allowFallback: false,
-      thinking: 'off',
+      ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
+      ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
     });
 
     const parsed = parseModelJSON(result.text ?? '');
@@ -405,7 +430,7 @@ export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: num
   let perCycle = 0;
   let largestCap = maxTokens;
   for (const slot of slots) {
-    const cap = thinkingOffOutputCap(slot.model, maxTokens);
+    const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
     largestCap = Math.max(largestCap, cap);
     if (cap !== maxTokens) {
       notes.push(`(${slot.model}): cannot turn thinking off; its calls send and are priced at a ${cap}-token output cap`);

@@ -18,7 +18,7 @@ export const TOP_GATE_DEFAULT = 0.6;
 /** How long a turn waits for its suggestions once the worker is warm (hook lane, OpenClaw plugin, Pi extension). */
 export const WARM_DEADLINE_MS = 50;
 /** Catalogs holding more skills than this in all get LARGE_CATALOG_DEADLINE_MS: reading and ranking an index that size runs past 50 ms under routine load on a healthy worker. */
-export const LARGE_CATALOG_SKILLS = 500;
+export const LARGE_CATALOG_SKILLS = 200;
 export const LARGE_CATALOG_DEADLINE_MS = 100;
 
 /** The warm deadline for a turn over catalogs holding `skills` skills in all; an unknown count (0) keeps the tight one. */

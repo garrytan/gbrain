@@ -732,3 +732,102 @@ fn a_derivation_with_no_output_or_receipt_is_sql_null_and_a_nested_null_is_the_t
         "{nulls}"
     );
 }
+
+/// A seed row: `column -> column::text` as Postgres printed it.
+fn seed_row(pairs: &[(&str, &str)]) -> gbrain_store::seed::SeedRow {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned())))
+        .collect()
+}
+
+/// A jsonb column that holds a number written with trailing zeros (`1.50`) keeps those digits, so the probe of its `::text`
+/// still finds a needle that names them, before and after the store is reopened. A probe that printed the parsed value (`1.5`)
+/// would report a retained claim as gone: `files.metadata`, both `trust_proposals` states and `open_loops.evidence`.
+#[test]
+fn a_needle_naming_the_exact_digits_of_a_jsonb_number_is_still_found() {
+    // A seed needs a new store, so the rows are seeded before anything else is written.
+    let dir = TempDir::new("purge-table-probe-exact-digits");
+    let store = open(&dir);
+    let file = seed_row(&[
+        ("id", "51"),
+        ("source_id", "default"),
+        ("filename", "a.png"),
+        ("storage_path", "d/a.png"),
+        ("mime_type", "image/png"),
+        ("size_bytes", "2048"),
+        ("content_hash", "sha"),
+        ("metadata", r#"{"price": 1.50}"#),
+        ("created_at", "2026-03-01 00:00:00+00"),
+    ]);
+    let proposal = seed_row(&[
+        ("id", "81"),
+        ("action", "forget"),
+        ("source_id", "default"),
+        ("target_table", "facts"),
+        ("target_id", "5"),
+        ("related_table", "facts"),
+        ("related_id", "9"),
+        ("before_state", r#"{"was": 2.50}"#),
+        ("after_state", r#"{"now": 3.50}"#),
+        ("proposer", "fence_projection"),
+        ("proposer_principal_kind", "token"),
+        ("proposer_principal_id", "tok-1"),
+        ("write_request_id", "11111111-1111-4111-8111-111111111111"),
+        ("status", "pending"),
+        ("created_at", "2026-07-01 00:00:00+00"),
+        ("updated_at", "2026-07-02 00:00:00+00"),
+    ]);
+    let open_loop = seed_row(&[
+        ("id", "71"),
+        ("source_id", "default"),
+        ("dedup_key", "thread:t-1"),
+        ("loop_type", "commitment_owed_by_me"),
+        ("counterparty_slug", "people/alice-example"),
+        ("counterparty_source_id", "default"),
+        ("counterparty_email", "alice@example.com"),
+        ("summary", "Send the deck"),
+        ("evidence", r#"[{"amount": 4.50}]"#),
+        ("thread_id", "t-1"),
+        ("page_slug", "people/alice-example"),
+        ("status", "open"),
+        ("detector", "llm_extract"),
+        ("confidence", "0.7"),
+        ("opened_at", "2026-05-01 08:00:00+00"),
+        ("last_activity_at", "2026-05-02 09:00:00+00"),
+        ("created_at", "2026-05-01 08:00:01+00"),
+        ("updated_at", "2026-05-03 10:00:01+00"),
+    ]);
+    for (relation, row) in [
+        ("files", file),
+        ("trust_proposals", proposal),
+        ("open_loops", open_loop),
+    ] {
+        let imported = store
+            .import_relation("seed-1", relation, vec![row])
+            .unwrap();
+        assert_eq!(imported.imported, 1, "{relation}");
+    }
+    // What each probe gets wrong: the table, the needle, what it counted and what it should.
+    let wrong = |store: &Store| {
+        let mut wrong = Vec::new();
+        for (table, kept, parsed) in [
+            ("files", r#""price": 1.50}"#, r#""price": 1.5}"#),
+            ("trust_proposals", r#""was": 2.50}"#, r#""was": 2.5}"#),
+            ("trust_proposals", r#""now": 3.50}"#, r#""now": 3.5}"#),
+            ("open_loops", r#""amount": 4.50}"#, r#""amount": 4.5}"#),
+        ] {
+            for (needle, want) in [(kept, 1), (parsed, 0)] {
+                let got = count(store, table, "default", needle);
+                if got != want {
+                    wrong.push(format!("{table} {needle}: counted {got}, want {want}"));
+                }
+            }
+        }
+        wrong
+    };
+    assert_eq!(wrong(&store), Vec::<String>::new(), "before a reopen");
+    drop(store);
+    let store = open(&dir);
+    assert_eq!(wrong(&store), Vec::<String>::new(), "after a reopen");
+}

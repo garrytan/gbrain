@@ -24,6 +24,7 @@
 use crate::aliases::DerivedAliasValue;
 use crate::error::{Result, STORE_CORRUPT, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::read_page;
 use crate::{Store, keys};
@@ -157,6 +158,9 @@ impl Store {
             }
             let lower = page.title.to_lowercase();
             if !titles.contains(lower.as_str()) {
+                continue;
+            }
+            if page_marked(&*read, page.id)? {
                 continue;
             }
             if let Some(policy) = &q.exclude_private

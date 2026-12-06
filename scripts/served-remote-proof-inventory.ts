@@ -14,7 +14,7 @@
  * --overrides  rows that name a held proof, an exclusion or a named difference: member, status (held | excluded |
  *              difference), owner, date, case, reason. A row whose case is `-` sets the member's status (held, excluded);
  *              a `difference` row, or a row that names one case, only adds a note: the member keeps the status its proof
- *              gives it. Default: docs/research/served-remote-proof-overrides.tsv when it exists.
+ *              gives it. Default: internal/docs/research/served-remote-proof-overrides.tsv when it exists.
  * --out        where the TSV goes (default: stdout). A summary goes to stderr.
  * --check      with --out: fail when the file differs from what the tool writes now (nothing is written).
  *
@@ -40,7 +40,7 @@ const ROOT = join(import.meta.dir, '..');
 const ROUTES = 'src/core/rust-engine/owner-ipc/routes.ts';
 const LISTS = 'test/fixtures/served-member-lists';
 const SERVED_SET = 'test/engine-parity/rust-served-set.tsv';
-const DEFAULT_OVERRIDES = 'docs/research/served-remote-proof-overrides.tsv';
+const DEFAULT_OVERRIDES = 'internal/docs/research/served-remote-proof-overrides.tsv';
 /** Engine implementation trees: a mention there is the member itself, not a caller. */
 const ENGINE_TREES = [/^src\/core\/rust-engine\//, /^src\/core\/engine-sql\//, /^src\/core\/(postgres|pglite)-engine/, /^src\/core\/engine(-members)?[./]/,
   /^src\/core\/engine-capabilities\.ts$/, /^src\/shadow\//];

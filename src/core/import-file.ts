@@ -13,6 +13,9 @@ import { decideImportIdentity, collidingSlugOwner, fileOriginUri } from './impor
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname, resolve } from 'path';
+import { pathToFileURL } from 'node:url';
+import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check.ts';
+import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
@@ -670,38 +673,26 @@ export async function importFromContent(
     const reuseStoredVectors = (exec: BrainEngine, into: ChunkInput[], keepUnembedded = false) => reuseStoredChunkVectors(exec, into, { ...reuseCtx, prepared: !!opts.prepare, keepUnembedded });
     const reused = reusable && !noEmbed && !opts.prepare ? await reuseStoredVectors(engine, chunks) : new Map<number, number | null>();
 
-    let embeddingPartial: EmbeddingZeroNormError | undefined;
+    let embeddingPartialNotice: string | undefined;
     const embedChunks = async () => {
       const pending = chunks.map((_, i) => i).filter(i => !reused.has(i));
       if (noEmbed || pending.length === 0) return;
-      const prefix =
-        modeRequiresWrapper(effectiveCRMode) && !modeRequiresSynopsis(effectiveCRMode)
-          ? buildContextualPrefix(parsed.title, null)
-          : null;
+      const prefix = modeRequiresWrapper(effectiveCRMode) && !modeRequiresSynopsis(effectiveCRMode) ? buildContextualPrefix(parsed.title, null) : null;
       const wrappedTexts = pending.map(i => prefix ? wrapChunkForEmbedding(chunks[i].chunk_text, prefix, chunks[i].chunk_source) : chunks[i].chunk_text);
-      // #4616: store the usable vectors; refused chunks stay NULL for embed --stale.
-      const { vectors: embeddings, refused } = await embedBatchKeepingUsable(wrappedTexts);
-      embeddingPartial = refused;
+      const { vectors: embeddings, refused, partial } = await embedBatchKeepingUsable(wrappedTexts);
+      if (refused) embeddingPartialNotice = `${refused.message} ${refused.suggestionFor(slug, sourceId)}`;
+      else if (partial) embeddingPartialNotice = `${partial.error.message}; kept ${partial.completed}/${chunks.length} paid chunk embedding(s), remaining queued for \`gbrain embed --stale\`.`;
       pending.forEach((i, j) => {
         if (!embeddings[j]) return;
         chunks[i].embedding = embeddings[j]!;
-        // token_count tracks the wrapped string length so cost reporting
-        // reflects what we actually sent to the embedder.
         chunks[i].token_count = Math.ceil(wrappedTexts[j].length / 4);
       });
     };
-    // An embedding outage never blocks the text write: the page and its chunks
-    // commit with NULL vectors and no embedding signature, and the stale sweep
-    // (`gbrain embed --stale`, sync's embed pass, the cycle) embeds them once
-    // the provider recovers.
     let embeddingDeferred = largePage && !noEmbed && (chunks.length > 0 || (segmented !== null && !pageQuarantined));
     if (!opts.onPostCommitEmbedding && !largePage) {
       try {
         await embedChunks();
-        if (embeddingPartial) {
-          embeddingDeferred = true;
-          process.stderr.write(`[import] ${slug}: ${embeddingPartial.message} ${embeddingPartial.suggestionFor(slug, sourceId)}\n`);
-        }
+        if (embeddingPartialNotice) { embeddingDeferred = true; process.stderr.write(`[import] ${slug}: ${embeddingPartialNotice}\n`); }
       } catch (err) {
         embeddingDeferred = true;
         chunks.forEach((c, i) => { if (!reused.has(i)) { c.embedding = undefined; c.token_count = undefined; } });
@@ -909,7 +900,8 @@ export async function importFromContent(
           if (!persistedProjection) return { status: 'superseded' };
           const signature = currentEmbeddingSignature();
           await embedChunks();
-          const installed = await installPageEmbeddings(engine, persistedProjection, chunks, embeddingPartial ? undefined : signature ?? undefined);
+          const installed = await installPageEmbeddings(engine, persistedProjection, chunks, embeddingPartialNotice ? undefined : signature ?? undefined);
+          if (embeddingPartialNotice) return { status: 'failed', error: embeddingPartialNotice };
           return { status: installed.complete ? 'embedded' : 'superseded' };
         } catch {
           return { status: 'failed', error: 'Page content was saved, but embedding failed. Check the embedding provider and database on the brain host, then run gbrain embed --stale --source <source-id>.' };
@@ -1069,10 +1061,10 @@ export async function importFromFile(
 
   // Route code files through the code import path
   if (isCodeFilePath(relativePath)) {
-    return importCodeFile(engine, relativePath, content, {
+    return importCodeFile(engine, relativePath, content, tagImportOriginUri({
       noEmbed: opts.noEmbed,
       sourceId: opts.sourceId, history: opts.history,
-    });
+    }, pathToFileURL(realpathOrResolve(filePath)).href));
   }
 
   const preInferenceParsed = parseMarkdown(content, relativePath, { validate: true });
@@ -1231,6 +1223,7 @@ export async function importCodeFile(
     prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult> } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
+  const originUri = getImportOriginUri(opts);
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct file import', { sourceId: opts.sourceId ?? 'default' });
   if (!opts.noEmbed && await embeddingSendBlocked(engine)) opts = { ...opts, noEmbed: true };
   if (opts.prepare && !opts.noEmbed) throw new Error('Coordinated code import requires provider-free preparation.');
@@ -1381,6 +1374,7 @@ export async function importCodeFile(
       // putPage COALESCEs, so a NULL here would never overwrite a good value
       // but would also never backfill a row imported before this line existed.
       source_path: relativePath,
+      ...(originUri && (!existing?.source_uri || existing.source_uri.startsWith('file:')) ? { source_uri: originUri } : {}),
       // `content` is authoritative source text (disk file, or the row's own
       // body via reindex-code): an emptied file is a deliberate clear.
     }, { ...txOpts, allowEmptyOverwrite: true });
@@ -1866,6 +1860,7 @@ export async function importImageFile(
 ): Promise<ImportResult> {
   const viaOwner = forwardWholeOperation<ImportResult>(engine, 'importImageFile', [filePath, relativePath, opts]); if (viaOwner) return viaOwner;
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importImageFile(engine, filePath, relativePath, opts));
+  const imageOriginUri = getImportOriginUri(opts) ?? (!opts.prepare ? pathToFileURL(realpathOrResolve(filePath)).href : undefined);
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct file import', { sourceId: opts.sourceId ?? 'default' });
   if (!opts.noEmbed && await embeddingSendBlocked(engine)) opts = { ...opts, noEmbed: true };
   // Defense-in-depth: reject symlinks before reading bytes.
@@ -2018,6 +2013,7 @@ export async function importImageFile(
       frontmatter,
       content_hash: hash,
       source_path: relativePath,
+      ...((imageOriginUri) && (!existing?.source_uri || existing.source_uri.startsWith('file:')) ? { source_uri: imageOriginUri } : {}),
     },
     // The image bytes are the source of truth and the body is OCR-derived:
     // a changed image whose OCR yields nothing legitimately blanks the body.

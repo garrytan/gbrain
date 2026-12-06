@@ -86,6 +86,9 @@ fn live_pages_in(
         if p.deleted_at_us.is_some() || !source_ids.contains(&p.source_id) || !wanted(&p)? {
             continue;
         }
+        if crate::generations::page_marked(read, p.id)? {
+            continue;
+        }
         if let Some(policy) = policy
             && page_hidden(read, &p, policy)?
         {

@@ -1,7 +1,7 @@
 /**
  * The width-mismatch recipe (embedding-dim-check.ts embeddingMismatchMessage). A Rust brain gets its own text: its store
  * fixes the vector width when the brain is created and no command changes it yet (loss "no vector-width change on Rust",
- * docs/designs/RUST_ENGINE.md), so the recipe names no command. The PGLite and Postgres recipes are pinned byte for byte
+ * internal/docs/designs/RUST_ENGINE.md), so the recipe names no command. The PGLite and Postgres recipes are pinned byte for byte
  * as they were before the Rust branch existed (rust-engine/main b66e407760).
  */
 import { describe, expect, test } from 'bun:test';

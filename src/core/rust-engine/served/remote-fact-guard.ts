@@ -14,7 +14,8 @@
  *    session set for this call: the world-visibility rule (widened only by the caller's own member page or
  *    private-facts grant, factVisibilitySql), the private-provenance policy (excludePrivate), and the brain's trust read
  *    policy (eligibility/policy.ts resolveReadEligibility on the server's own config: `trust.read_policy=filter` sets
- *    the floor, which also hides quarantined and re-deriving rows).
+ *    the floor, which also hides quarantined and re-deriving rows), raised to the caller credential's own floor, which the
+ *    call's member claim carries (member-claim.ts `minTrust`; follow-up D, EMBER-mu2-startD:1150-PST).
  * One id that names no such fact, or no fact at all, refuses the whole call with `permission_denied`/`read_out_of_scope`,
  * and nothing is read; the check stops at the first such id. More than MAX_FACT_IDS ids refuse before any read
  * (`invalid_params`/`too_many_ids`). An empty id list runs the member (its own empty answer).
@@ -27,6 +28,7 @@ import type { BrainEngine } from '../../engine.ts';
 import { AUDIT_ROW_SOURCES } from '../../facts/audit-sources.ts';
 import { resolveReadEligibility } from '../../eligibility/policy.ts';
 import { grantedSources } from './remote-arg-scope.ts';
+import { credentialFloor } from './remote-trust-floor.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 
@@ -39,7 +41,12 @@ export const MAX_FACT_IDS = 1000;
 const FACT_ID_GUARDS: Readonly<Record<string, FactIdGuard>> = {
   readFactWrittenDates: { ids: args => args[0], what: 'The fact dates read' },
   readOwnMemberFactIds: { ids: args => args[1], what: 'The own-page fact read' },
+  // Ask B: the recall fence's quoted page matches (its rows are then cut to readable pages, remote-output-guard.ts).
+  listFactQuotedPageMatches: { ids: args => (args[0] && typeof args[0] === 'object' ? (args[0] as { ids?: unknown }).ids : undefined), what: 'The quoted page matches read' },
 };
+
+/** The members FACT_ID_GUARDS checks, for the test that pins the trust floor classes (remote-trust-floor.ts). */
+export const FACT_ID_GUARD_MEMBERS: readonly string[] = Object.freeze(Object.keys(FACT_ID_GUARDS));
 
 /** The fact-id guarded call target for `member`, or undefined for a member off the table. */
 export function remoteFactIdGuard(engine: object, member: string, plain: Member, isRemote: () => boolean): Member | undefined {
@@ -74,7 +81,8 @@ async function allReadable(engine: BrainEngine, ids: readonly number[]): Promise
     const row = byId.get(id);
     if (!row || (row.source !== null && audit.has(row.source))) return false;
   }
-  const eligibility = await resolveReadEligibility({ engine });
+  const floor = credentialFloor();
+  const eligibility = await resolveReadEligibility({ engine, ...(floor ? { auth: { minTrust: floor } } : {}) });
   for (const id of unique) {
     const spec = { id, sourceId: byId.get(id)!.source_id, anyVisibility: false, eligibility, excludePrivate: true };
     if (!await engine.factReadableUnder(spec)) return false;

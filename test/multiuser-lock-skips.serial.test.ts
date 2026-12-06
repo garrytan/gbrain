@@ -391,11 +391,12 @@ const CASES: Case[] = [
   },
   {
     name: 'config row: a change committed before the commit reruns the config guards',
-    sites: ['readConfigForUpdate', 'lockAgentWritebackSetting', 'lockEmbeddingSwitch', 'lockContentDriftState'],
+    sites: ['readConfigForUpdate', 'lockAgentWritebackSetting', 'lockEmbeddingSwitch', 'lockContentDriftState', 'getConfigValues'],
     probe: [
       (tx) => tx.readConfigForUpdate('lock_skips.cfg'),
       (tx) => tx.lockAgentWritebackSetting('lock_skips.cfg'),
       (tx) => tx.lockEmbeddingSwitch(),
+      (tx) => tx.getConfigValues(['lock_skips.cfg'], { forShare: true }),
     ],
     change: async (e) => { await e.setConfig('lock_skips.cfg', 'changed'); await e.setConfig('embedding_disabled', 'true'); },
   },
@@ -786,6 +787,26 @@ const CASES: Case[] = [
     setup: async (e) => { liftManagedHold(e); },
     probe: [syncProbe('source_local_path_shared', () => ['default']), syncProbe('source_canonical_git_shared', () => ['default'])],
     change: (e) => e.updateSourceConfig('default', { canonical: 'git' }),
+  },
+  // ---------------------------------------------------------------- expired tombstones (the retention purge's FOR UPDATE)
+  {
+    name: 'expired page rows: a tombstone restored before the commit reruns listExpiredPages and the rerun leaves it out',
+    sites: ['listExpiredPages'],
+    setup: async (e) => {
+      await e.putPage('notes/expired', { type: 'note', title: 'Expired', compiled_truth: 'Body.', timeline: '' });
+      await e.softDeletePage('notes/expired', { sourceId: 'default' });
+    },
+    probe: async (tx) => (await tx.listExpiredPages('0')).map(page => page.slug),
+    change: (e) => e.restorePage('notes/expired', { sourceId: 'default' }),
+    observe: (first, second) => { expect(first).toEqual(['notes/expired']); expect(second).toEqual([]); },
+  },
+  {
+    name: 'expired page rows: a page deleted before the commit reruns listExpiredPages and the rerun lists it',
+    sites: ['listExpiredPages'],
+    setup: async (e) => { await e.putPage('notes/live', { type: 'note', title: 'Live', compiled_truth: 'Body.', timeline: '' }); },
+    probe: async (tx) => (await tx.listExpiredPages('0')).map(page => page.slug),
+    change: (e) => e.softDeletePage('notes/live', { sourceId: 'default' }),
+    observe: (first, second) => { expect(first).toEqual([]); expect(second).toEqual(['notes/live']); },
   },
 ];
 

@@ -49,6 +49,9 @@ pub struct IdleProbeSpec {
     pub abandoned_before: Option<String>,
     #[serde(default)]
     pub foreground_priority: Option<bool>,
+    /// Post-import maintenance paused this consumer's background effects: no effect work counts.
+    #[serde(default)]
+    pub effects_paused: bool,
 }
 
 /// The window's live projection work: a selected job whose source is not archived and whose page
@@ -270,16 +273,18 @@ pub(crate) fn probe_idle_work_in(
                     && extra_is_null(r, "recovery")
                     && !extra_bool(r, "publication_started")
                     && r.updated_at_us < cutoff
-            }) || all_effects(read)?
-                .iter()
-                .any(|e| e.state == "running" && e.recovery.is_none() && e.updated_at_us < cutoff)
+            }) || (!spec.effects_paused
+                && all_effects(read)?.iter().any(|e| {
+                    e.state == "running" && e.recovery.is_none() && e.updated_at_us < cutoff
+                }))
         }
     };
     let work = write
         || recovery
         || expired
-        || effect_due(read, &host, &all, &all_refreshes(read)?, now)?
-        || effect_recovery(read, &host, now)?
+        || (!spec.effects_paused
+            && (effect_due(read, &host, &all, &all_refreshes(read)?, now)?
+                || effect_recovery(read, &host, now)?))
         || pwork
         || segmented
         || topology_recovery(read, &host, &spec.retrying_topologies)?
@@ -314,6 +319,43 @@ mod tests {
         }))
         .unwrap();
         s.probe_idle_work(&spec).unwrap()["work"].as_bool().unwrap()
+    }
+
+    #[test]
+    fn a_queued_effect_is_work_until_effects_are_paused() {
+        let s = store();
+        let inc = s.read_source_membership("default").unwrap().unwrap()["incarnation"].clone();
+        let input: crate::persistence::WriteRequestInsert = serde_json::from_value(json!({
+            "principalKind": "local_cli", "principalId": "p1", "requestId": "b0000000-0000-4000-8000-0000000000e2",
+            "operation": "put_page", "sourceId": "default", "sourceIncarnation": inc, "slug": "notes/a", "digest": "d",
+            "intent": {}, "authority": {}, "intentBytes": 1, "terminalReservation": 4096, "targetKind": "page",
+            "protocolVersion": 1, "admitterVersion": "v", "counterKeys": [], "state": "committed",
+        }))
+        .unwrap();
+        let id = s.insert_write_request(&input).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let effects: crate::persistence::PublicationEffectsSpec = serde_json::from_value(json!({
+            "requestId": id, "revision": null, "sourceId": "default", "sourceIncarnation": inc, "worktreeId": null,
+            "effects": [{ "kind": "withdrawal-mirror", "data": { "slugs": ["notes/a"] } }],
+        }))
+        .unwrap();
+        s.insert_publication_effects(&effects).unwrap();
+        let spec = |paused: bool| -> super::IdleProbeSpec {
+            serde_json::from_value(json!({
+                "hostId": HOST, "effectsPaused": paused,
+                "cursor": { "after": { "source_incarnation": inc, "slug": "" }, "highWater": null },
+            }))
+            .unwrap()
+        };
+        let work = |paused: bool| {
+            s.probe_idle_work(&spec(paused)).unwrap()["work"]
+                .as_bool()
+                .unwrap()
+        };
+        assert!(work(false), "a queued effect is work");
+        assert!(!work(true), "paused effects leave no effect work");
     }
 
     #[test]

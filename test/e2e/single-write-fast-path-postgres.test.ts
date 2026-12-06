@@ -63,7 +63,7 @@ function countIdentityReads(engine: BrainEngine): { count: () => number; restore
     return (executeRaw as (...a: unknown[]) => Promise<never>).call(this, sql, ...rest);
   } as Proto['executeRaw'];
   proto.readPersistenceBrainId = function (this: BrainEngine) { n++; return readPersistenceBrainId.call(this); };
-  proto.readLocalWriterRow = function (this: BrainEngine, id: string, opts?: { lock?: boolean }) {
+  proto.readLocalWriterRow = function (this: BrainEngine, id: string, opts?: Parameters<BrainEngine['readLocalWriterRow']>[1]) {
     if (!opts?.lock) n++;
     return readLocalWriterRow.call(this, id, opts);
   };

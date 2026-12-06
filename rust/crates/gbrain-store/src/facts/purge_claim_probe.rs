@@ -25,9 +25,10 @@
 
 use super::purge_store_probe::{any_in, jsonb_or_empty};
 use super::{FactRecord, fact_fingerprint, for_each_source_fact, invalid, purge};
-use crate::cli_reads::pg_text::{jsonb_text, pg_lower};
+use crate::cli_reads::pg_text::pg_lower;
 use crate::error::Result;
 use crate::journal::RequestRecord;
+use crate::jsonb_exact::Exact;
 use crate::keys;
 use crate::kv::{KvRead, for_each_prefix_paged, scan_prefix};
 use crate::pages::PageRecord;
@@ -56,21 +57,19 @@ fn has(text: Option<&str>, needle: &str) -> bool {
 }
 
 /// A page or page version states the claim: `carriesClaim` of src/core/engine-sql/purge-verify.ts. The timeline and the title are
-/// read as `COALESCE(x, '')`.
+/// read as `COALESCE(x, '')`. The frontmatter is matched as `frontmatter::text`, with the digits Postgres stored (`1.50`, not the
+/// parsed `1.5`): a retained claim written as an exact number must still be found.
 fn carries(
     body: Option<&str>,
     timeline: Option<&str>,
     title: &str,
-    frontmatter: &Map<String, Value>,
+    frontmatter: &Exact<Map<String, Value>>,
     q: &Claim,
 ) -> bool {
     has(body, q.claim)
         || has(Some(timeline.unwrap_or_default()), q.claim)
         || has(Some(title), q.claim)
-        || has(
-            Some(&jsonb_text(&Value::Object(frontmatter.clone()))),
-            q.json,
-        )
+        || has(Some(&frontmatter.pg_text()), q.json)
 }
 
 /// Counts what `matching` accepts of the facts of the source, stopping at `cap`.
@@ -357,9 +356,9 @@ mod tests {
     #[test]
     fn a_page_or_version_carries_the_claim_in_its_body_timeline_title_or_frontmatter() {
         let q = claim("default");
-        let none = Map::new();
+        let none: Exact<Map<String, Value>> = Map::new().into();
         let fm = |text: &str| match json!({ "note": text }) {
-            Value::Object(o) => o,
+            Value::Object(o) => Exact::from(o),
             _ => unreachable!(),
         };
         assert!(carries(
@@ -380,6 +379,61 @@ mod tests {
         assert!(carries(None, None, "t", &fm("The Harbor Will Reopen"), &q));
         assert!(!carries(None, None, "t", &none, &q));
         assert!(!carries(Some("harbor"), Some("reopen"), "t", &fm("x"), &q));
+    }
+
+    /// Gives the page `slug` the frontmatter Postgres printed as `text` (`frontmatter::text`), digits and all.
+    fn set_exact_frontmatter(store: &Store, slug: &str, text: &str) {
+        store
+            .write(|tx| {
+                let mut record = crate::pages::read_page(&*tx, "default", slug)?.unwrap();
+                record.frontmatter = crate::jsonb_exact::Exact::from_pg_text(text).unwrap();
+                crate::pages::write_page(tx, &record)
+            })
+            .unwrap();
+    }
+
+    /// Gives every snapshot of the page `slug` the frontmatter Postgres printed as `text`, as a version seeded from Postgres has it.
+    fn set_exact_version_frontmatter(store: &Store, slug: &str, text: &str) {
+        store
+            .write(|tx| {
+                let id = crate::pages::read_page(&*tx, "default", slug)?.unwrap().id;
+                for mut version in crate::pages::versions_of(&*tx, id)? {
+                    version.frontmatter = crate::jsonb_exact::Exact::from_pg_text(text).unwrap();
+                    crate::put_json(tx, &keys::version(id, version.id), &version)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn json_claim<'a>(source_id: &'a str, json: &'a str) -> Claim<'a> {
+        Claim {
+            source_id,
+            claim: "no claim text",
+            json,
+            reason: "no reason",
+            reason_json: "no reason",
+        }
+    }
+
+    #[test]
+    fn a_page_and_a_version_still_carry_a_claim_kept_as_an_exact_frontmatter_number() {
+        let (store, _dir) = open("purge-claim-exact-frontmatter");
+        page(&store, "notes/a", "body");
+        set_exact_frontmatter(&store, "notes/a", r#"{"n": 1.50}"#);
+        store
+            .create_version_with("notes/a", Some("default"), None)
+            .unwrap();
+        set_exact_version_frontmatter(&store, "notes/a", r#"{"n": 1.50}"#);
+        let counted = snapshot(&store);
+        // `frontmatter::text` prints `{"n": 1.50}`: the stored digits are what the claim is matched against.
+        let kept = json_claim("default", r#""n": 1.50}"#);
+        assert_eq!(count_pages(&counted, &kept, 10).unwrap(), 1);
+        assert_eq!(count_versions(&counted, &kept, 10).unwrap(), 1);
+        // The parsed value `1.5` is not what Postgres stores, so a claim written that way is not retained.
+        let reparsed = json_claim("default", r#""n": 1.5}"#);
+        assert_eq!(count_pages(&counted, &reparsed, 10).unwrap(), 0);
+        assert_eq!(count_versions(&counted, &reparsed, 10).unwrap(), 0);
     }
 
     #[test]

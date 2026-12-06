@@ -417,3 +417,44 @@ fn origin_claimants_read_the_verdict_inputs() {
     assert_eq!(guarded, vec![("a", false), ("b", true), ("c", false)]);
     assert!(store.list_origin_claimants(&Default::default()).is_err());
 }
+
+#[test]
+fn an_origin_claimants_integer_id_keeps_every_digit_a_seed_stored() {
+    // `frontmatter ->> 'id'` of a jsonb 98765432109876543210 prints every digit; an f64 round trip
+    // would print 98765432109876540000.
+    let dir = TempDir::new("origin-claimants-digits");
+    let store = open(&dir);
+    let seed_row = |pairs: &[(&str, &str)]| -> gbrain_store::seed::SeedRow {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned())))
+            .collect()
+    };
+    let rev = "11111111-1111-4111-8111-111111111111";
+    let page = seed_row(&[
+        ("id", "7"),
+        ("source_id", "default"),
+        ("slug", "notes/big-id"),
+        ("type", "note"),
+        ("title", "big"),
+        ("compiled_truth", "body"),
+        ("timeline", ""),
+        ("frontmatter", r#"{"id": 98765432109876543210}"#),
+        ("created_at", "2026-01-02 03:04:05+00"),
+        ("updated_at", "2026-02-03 04:05:06+00"),
+        ("knowledge_revision", rev),
+        ("text_projection_revision", rev),
+    ]);
+    let imported = store
+        .import_relation("seed-1", "pages", vec![page])
+        .unwrap();
+    assert_eq!(imported.imported, 1);
+    let input = serde_json::from_value(json!({
+        "sourceId": "default", "ids": [7],
+        "policy": { "honorAliases": true, "entityPrivacy": true, "ownerOnly": "off" },
+    }))
+    .unwrap();
+    let rows = store.list_origin_claimants(&input).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].fm_id.as_deref(), Some("98765432109876543210"));
+}

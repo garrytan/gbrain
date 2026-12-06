@@ -15,7 +15,8 @@
  *    readLastContradictionsPromptVersion answers the newest run's prompt version and listEvalCandidateQueries the newest
  *    captured queries; listVisiblePageSlugs
  *    keeps the slugs a caller may see under each page-policy part and readPagesForVersionHistory reads the pages a version
- *    history belongs to. runPhaseEdgeContradictions, end to end with a stub judge: propose mode records one dated closure
+ *    history belongs to; readVersionHistoryPageRows answers the pages a history names by id (deleted or not) and the live
+ *    pages at its slug within the source scope (sourceIds over sourceId over none). runPhaseEdgeContradictions, end to end with a stub judge: propose mode records one dated closure
  *    and a rejected pair is not judged again; apply mode writes the closure line, undo reopens it, and a closure line the
  *    user deletes makes the proposal reverted_by_user. The doctor edge_validity check counts the stored proposals by
  *    status within the source scope it is given and warns on open ones.
@@ -537,6 +538,52 @@ describe('engine parity: admin read statements', () => {
     expect(out.ids).toEqual(['one', 'two']);
     expect(out.none).toEqual([]);
     expect(out.rows[0]).toContain('"tier":"a"');
+    return out;
+  });
+
+  parityTest('readVersionHistoryPageRows answers the listed pages and the live pages at the slug within the source scope', {
+    methods: ['putPage', 'softDeletePage', 'readPageIdInSource', 'readVersionHistoryPageRows'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    await engine.putPage('notes/shared', page('Shared', 'note'));
+    await engine.putPage('notes/shared', page('Shared elsewhere', 'note'), { sourceId: 'other' });
+    await engine.putPage('notes/gone', page('Gone', 'note'));
+    await engine.putPage('notes/live', page('Live', 'note'));
+    const goneId = await idOf(engine, 'notes/gone');
+    await engine.softDeletePage('notes/gone');
+    const ids = {
+      gone: goneId,
+      live: await idOf(engine, 'notes/live'),
+      sharedDefault: await idOf(engine, 'notes/shared'),
+      sharedOther: await idOf(engine, 'notes/shared', 'other'),
+    };
+    const name = (id: number) => Object.entries(ids).find(([, v]) => v === id)?.[0] ?? 'unknown';
+    const read = async (spec: { ids: number[]; slug: string; sourceId?: string; sourceIds?: string[] }) =>
+      (await engine.readVersionHistoryPageRows(spec)).map(r => `${name(r.id)}:${r.source_id}:${r.deleted ? 'deleted' : 'live'}`).sort();
+    const out = {
+      deletedId: await read({ ids: [ids.gone], slug: 'notes/never-written' }),
+      liveId: await read({ ids: [ids.live], slug: 'notes/never-written' }),
+      unknownId: await read({ ids: [987654], slug: 'notes/never-written' }),
+      slugInDefault: await read({ ids: [], slug: 'notes/shared', sourceId: 'default' }),
+      slugInOtherByIds: await read({ ids: [], slug: 'notes/shared', sourceIds: ['other'] }),
+      slugEverySource: await read({ ids: [], slug: 'notes/shared' }),
+      sourceIdsBeatSourceId: await read({ ids: [], slug: 'notes/shared', sourceId: 'default', sourceIds: ['other'] }),
+      emptySourceIdsFallBack: await read({ ids: [], slug: 'notes/shared', sourceId: 'default', sourceIds: [] }),
+      deletedSlugIsNotMatched: await read({ ids: [], slug: 'notes/gone' }),
+      scopeSparesIds: await read({ ids: [ids.live, ids.sharedOther], slug: 'notes/shared', sourceId: 'default' }),
+      none: await read({ ids: [], slug: 'notes/shared', sourceIds: ['nowhere'] }),
+    };
+    expect(out.deletedId).toEqual(['gone:default:deleted']);
+    expect(out.liveId).toEqual(['live:default:live']);
+    expect(out.unknownId).toEqual([]);
+    expect(out.slugInDefault).toEqual(['sharedDefault:default:live']);
+    expect(out.slugInOtherByIds).toEqual(['sharedOther:other:live']);
+    expect(out.slugEverySource).toEqual(['sharedDefault:default:live', 'sharedOther:other:live']);
+    expect(out.sourceIdsBeatSourceId).toEqual(['sharedOther:other:live']);
+    expect(out.emptySourceIdsFallBack).toEqual(['sharedDefault:default:live']);
+    expect(out.deletedSlugIsNotMatched).toEqual([]);
+    expect(out.scopeSparesIds).toEqual(['live:default:live', 'sharedDefault:default:live', 'sharedOther:other:live']);
+    expect(out.none).toEqual([]);
     return out;
   });
 });

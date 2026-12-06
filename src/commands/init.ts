@@ -1156,6 +1156,12 @@ export async function initPGLite(opts: {
   if (opts.aiOpts?.chat_model) console.log(`  Chat: ${opts.aiOpts.chat_model}`);
 
 
+  // A resolved model is known before the engine opens. The Rust store records its vector width when connect creates
+  // it (seedEmbeddingIdentity reads the gateway), so the gateway must name that width first; the call after connect
+  // still applies the kept identity of an existing brain. Only a Rust brain that connect is about to create needs
+  // this: on an existing brain a refused re-init must leave the process gateway on the kept model.
+  if (resolvedDim && kind === 'rust' && !existsSync(dbPath)) configureGateway({ embedding_model: resolvedModel, embedding_dimensions: resolvedDim,
+    expansion_model: opts.aiOpts?.expansion_model, chat_model: opts.aiOpts?.chat_model, env: { ...process.env } });
   const engine = await createEngine(kind === 'rust' ? { engine: kind, database_path: dbPath } : { engine: kind });
   try {
     await engine.connect({ database_path: dbPath, engine: kind });
@@ -1853,8 +1859,8 @@ OPTIONS
   --chat-model <PROVIDER:MODEL>
                         Default subagent driver (v0.27+)
   --no-embedding        Defer embedding setup (skips the embedding-key check)
-  --surface <verbs|starter|full>  Tool surface the printed harness registration pins, listed in full
-                                  (default per harness: Codex full; others starter, listing the memory verbs and request_tools)
+  --surface <verbs|core|starter|full>  Tool surface the printed harness registration pins, listed in full
+                                  (default per harness: Codex core; others starter, listing the memory verbs and request_tools)
   --search-mode <conservative|balanced|tokenmax>  Record the operator's search mode (no first-run ask; an existing brain's mode needs --force)
   --skip-embed-check    Skip the init-time embedding-key validation (config +
                         live test-embed). Also via GBRAIN_INIT_SKIP_EMBED_CHECK=1

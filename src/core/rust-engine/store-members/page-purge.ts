@@ -61,8 +61,9 @@ export const listPagePurgeTombstones: Member<'listPagePurgeTombstones'> = (brain
 export const listPagePurgeRows: Member<'listPagePurgeRows'> = (brain, sourceId, limit) =>
   storeCall({ member: 'listPagePurgeRows', ...(sourceId === null ? {} : { sourceId }) }, () => brain.listPagePurgeRows(sourceId, limit));
 
-export const deletePagePurgeTombstones: Member<'deletePagePurgeTombstones'> = (brain, sourceId, slug) =>
-  storeCall({ member: 'deletePagePurgeTombstones', sourceId }, () => brain.deletePagePurgeTombstones(sourceId, slug));
+export const deletePagePurgeTombstones: Member<'deletePagePurgeTombstones'> = (brain, sourceId, slug, scope) =>
+  storeCall({ member: 'deletePagePurgeTombstones', sourceId }, () =>
+    brain.deletePagePurgeTombstones(sourceId, slug, scope !== undefined, scope?.requestId ?? null, scope?.contentHashes?.length ? [...scope.contentHashes] : null));
 
 export const deleteFactPurgesByRequests: Member<'deleteFactPurgesByRequests'> = (brain, sourceId, requestIds) =>
   storeCall({ member: 'deleteFactPurgesByRequests', sourceId }, () => brain.deleteFactPurgesByRequests(sourceId, [...requestIds]));

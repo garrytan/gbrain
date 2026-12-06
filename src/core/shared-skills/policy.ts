@@ -83,7 +83,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     const row = await ctx.engine.readLocalWriterRow(verified.principal.id);
     if (!verified.remote || !row || row.revoked_at != null || auth && (auth.clientId !== verified.principal.id ||
       auth.grantProjectionDegraded || auth.fenceProjectionDegraded || auth.sourceActive === false ||
-      auth.effectiveSurface === 'verbs' || !hasScope(auth.scopes, 'read') ||
+      auth.effectiveSurface === 'verbs' || auth.effectiveSurface === 'core' || !hasScope(auth.scopes, 'read') ||
       auth.allowedOperations != null && !auth.allowedOperations.includes(operation)) ||
       [verified.grant, row.grant_ceiling].some(grant => !hasScope(grant.scopes, 'read') ||
         grant.operations !== null && !grant.operations.includes(operation))) {
@@ -112,9 +112,9 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     } };
   }
   if (!auth || !auth.principal || auth.grantProjectionDegraded || auth.fenceProjectionDegraded || !hasScope(auth.scopes, 'read') ||
-    auth.allowedOperations != null && !auth.allowedOperations.includes(operation) || auth.effectiveSurface === 'verbs') {
+    auth.allowedOperations != null && !auth.allowedOperations.includes(operation) || auth.effectiveSurface === 'verbs' || auth.effectiveSurface === 'core') {
     throw opError('permission_denied', 'The current grant does not permit shared skill discovery.',
-      `${operation} needs read scope, the operation in this connection's allowed list and the full tool surface (not verbs). Ask the brain host's operator to review this connection's grant.`,
+      `${operation} needs read scope, the operation in this connection's allowed list and the full tool surface (not verbs or core). Ask the brain host's operator to review this connection's grant.`,
       { fix: grantFix(auth?.principal?.kind, `Shows each client's scopes and allowed operations; ${operation} needs read scope and the operation listed.`) });
   }
   let liveSources: string[];

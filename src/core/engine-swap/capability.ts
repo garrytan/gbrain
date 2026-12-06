@@ -1,5 +1,5 @@
 /**
- * The plan's capability report and expected write pause (docs/designs/RUST_ENGINE.md "Swap and the way back").
+ * The plan's capability report and expected write pause (internal/docs/designs/RUST_ENGINE.md "Swap and the way back").
  *
  * The capability report compares what the current engine reports with what the Rust engine serves (the member table
  * the addon loader wires, `servedCapabilities`), and lists, per capability the Rust engine does not serve, the engine

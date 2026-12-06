@@ -133,6 +133,10 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readEntityCardRows', 'rankEntities', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
   'listVisibleNameVariantCandidates', 'readRetirementHop', 'readEntityAliasRows', 'readRankCoverage', 'readReferrerTargetCounts',
   'listVersionReasonWriters',
+  // Ask B (ruling EMBER-mu2-Dgo:1347-PST; test/rust-served-quoted-history-guards.serial.test.ts, served, both routes): the
+  // recall fence's quoted page matches and a remote get_versions' page rows, which name pages with no page-policy predicate.
+  // The server runs each and cuts its rows to the pages the caller may read (served/remote-output-guard.ts).
+  'listFactQuotedPageMatches', 'readVersionHistoryPageRows',
   // served-remote-feedback-record (served, both routes): a remote search, query, recall and think read each result page's
   // learned feedback weight (search/feedback-boost.ts) when feedback is on. The server serves it only when every id names a
   // page the caller may read (served/remote-member-policy.ts PAGE_ID_GUARDS).
@@ -279,6 +283,10 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   getTakeEmbeddings: 'the embeddings of any take id the client names, with no page binding; no remote operation reads them',
   resolveSlugWithAliasDetailed: 'resolves any slug or alias, private pages included unless the client asks otherwise; no remote operation reads it',
   searchKeywordChunks: 'a chunk keyword search whose privacy and sources come from the client; only the shadow compare names it, and no remote operation reads it',
+  // Merge-4 sync (rust-engine/main b842a54c4e): typed twin reads main added that a remote get_page and search collapse reach.
+  // Each stays refused for a remote caller until a server guard narrows it to what the caller may read.
+  readPageTwinCandidates: 'the id, source, source path and URI of every page with a slug the client names, and its source\'s host local_path and last commit; excludePrivate drops only private pages, not pages another member\'s readable_by withholds (a remote unscoped get_page reaches it)',
+  readPageTwinMeta: 'the source, source path and URI of any page id the client names and its source\'s host local_path and last commit, private and deleted pages of other callers included, with no page-policy predicate (a remote search collapse reaches it)',
 };
 
 /**

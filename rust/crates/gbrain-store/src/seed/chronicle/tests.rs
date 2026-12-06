@@ -4,7 +4,7 @@
 use crate::Store;
 use crate::chronicle_state::{ChronicleLedgerRow, ChronicleRowKey};
 use crate::env::iso;
-use crate::error::{PAGE_NOT_FOUND, SOURCE_NOT_FOUND};
+use crate::error::{INVALID_ARGUMENT, PAGE_NOT_FOUND, SOURCE_NOT_FOUND};
 use crate::seed::{ImportResult, SeedRow};
 use crate::test_support::store;
 
@@ -156,6 +156,106 @@ fn a_row_whose_source_or_page_is_not_seeded_refuses_and_writes_nothing() {
     assert_eq!(neither.code, SOURCE_NOT_FOUND);
     assert!(s.read_chronicle_row(&key("missing", 7)).unwrap().is_none());
     assert!(s.read_chronicle_row(&key("default", 99)).unwrap().is_none());
+}
+
+#[test]
+fn an_array_with_a_null_element_refuses_and_writes_nothing() {
+    // Postgres lets `{1,NULL}` sit in these columns, but no gbrain writer puts a NULL element there
+    // (`array_append` of an int, never NULL). The store cannot hold the NULL element, so the seed
+    // stops on it with the column named, instead of dropping the element: a dropped NULL would let
+    // `NOT ($n = ANY(cost_attempts))` pass where Postgres's NULL answer blocks the spend update.
+    let s = store();
+    seed_page(&s);
+    for (column, value) in [
+        ("cost_attempts", "{1,NULL}"),
+        ("event_slugs", "{events/a-example,NULL}"),
+        ("event_hashes", "{NULL}"),
+    ] {
+        let mut bad = full_row("default", "7");
+        bad.insert(column.into(), Some(value.into()));
+        let e = import(&s, "chronicle_page_state", vec![bad]).unwrap_err();
+        assert_eq!(e.code, INVALID_ARGUMENT, "{column}");
+        assert_eq!(
+            e.message,
+            format!(
+                "chronicle_page_state row 0: seed refused: NULL element in array column: chronicle_page_state.{column} of source_id \"default\", page_id 7, content_hash \"hash-7\", extractor_version 2"
+            ),
+            "{column}"
+        );
+        assert!(
+            s.read_chronicle_row(&key("default", 7)).unwrap().is_none(),
+            "{column}"
+        );
+    }
+}
+
+#[test]
+fn a_multidimensional_or_bounded_array_with_a_null_element_refuses_by_name_for_a_hand_edit() {
+    // `array_remove` rejects a multidimensional array and keeps an explicit lower bound, so these
+    // shapes keep the named refusal but are marked for a hand edit (the seed's fix gives no SQL).
+    let s = store();
+    seed_page(&s);
+    for (column, value) in [
+        ("cost_attempts", "{{1,NULL},{2,3}}"),
+        ("cost_attempts", "[0:1]={1,NULL}"),
+        ("event_slugs", "[2:3]={events/a-example,NULL}"),
+        ("event_hashes", "{{NULL}}"),
+    ] {
+        let mut bad = full_row("default", "7");
+        bad.insert(column.into(), Some(value.into()));
+        let e = import(&s, "chronicle_page_state", vec![bad]).unwrap_err();
+        assert_eq!(e.code, INVALID_ARGUMENT, "{value}");
+        assert_eq!(
+            e.message,
+            format!(
+                "chronicle_page_state row 0: seed refused: NULL element in array column: chronicle_page_state.{column} of source_id \"default\", page_id 7, content_hash \"hash-7\", extractor_version 2 (a multidimensional or explicitly bounded array: edit the row by hand)"
+            ),
+            "{value}"
+        );
+        assert!(
+            s.read_chronicle_row(&key("default", 7)).unwrap().is_none(),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_quoted_null_text_or_an_empty_array_is_kept() {
+    // `"NULL"` in a text array is the four letters, not a NULL element; `{}` holds nothing.
+    let s = store();
+    seed_page(&s);
+    let mut kept = full_row("default", "7");
+    kept.insert(
+        "event_slugs".into(),
+        Some("{\"NULL\",events/a-example}".into()),
+    );
+    kept.insert("cost_attempts".into(), Some("{}".into()));
+    import(&s, "chronicle_page_state", vec![kept]).unwrap();
+    let stored = s.read_chronicle_row(&key("default", 7)).unwrap().unwrap();
+    assert_eq!(
+        stored.event_slugs,
+        vec!["NULL".to_owned(), "events/a-example".to_owned()]
+    );
+    assert!(stored.cost_attempts.is_empty());
+}
+
+#[test]
+fn an_unquoted_text_element_that_only_ends_in_null_is_kept() {
+    // Postgres quotes a text element with ASCII padding but prints one that starts with a no-break
+    // space (U+00A0) unquoted: that element is text, not a NULL element.
+    let s = store();
+    seed_page(&s);
+    let mut kept = full_row("default", "7");
+    kept.insert(
+        "event_slugs".into(),
+        Some("{\u{a0}NULL,events/a-example}".into()),
+    );
+    import(&s, "chronicle_page_state", vec![kept]).unwrap();
+    let stored = s.read_chronicle_row(&key("default", 7)).unwrap().unwrap();
+    assert_eq!(
+        stored.event_slugs,
+        vec!["\u{a0}NULL".to_owned(), "events/a-example".to_owned()]
+    );
 }
 
 #[test]

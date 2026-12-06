@@ -319,6 +319,7 @@ export async function runFounder(engine: BrainEngine, args: string[]): Promise<v
         page_slug: parsed.entitySlug,
         active: true,
         resolved: true,
+        eligibility: {},
         limit: 100,
       });
     } catch {

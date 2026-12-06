@@ -1,20 +1,25 @@
 /**
- * `gbrain` CLI writers in separate processes on one multi-user Rust brain whose owner exits while they are mid-write
- * (the "processes" phase of the multi-writer suite's lost-updates check, where every write is its own short process).
+ * `gbrain` CLI writers in separate processes on one Rust brain whose owner exits while they are mid-write (every write
+ * is its own short process).
  *
- * Mode: multi-user Rust is on in every process's environment (GBRAIN_RUST_MULTIUSER=1). The owner is a separate process
- * (test/helpers/rust-owner-handoff-child.ts) that reports its store's own `multiuser`, asserted true.
+ * Mode: the brain's single-writer owner/client mode. The owner is a separate process
+ * (test/helpers/rust-owner-child.ts, its backup-test mode: it owns the brain until it is told `quit`) and every CLI
+ * writer is a client of it until the owner exits.
  *
  * 1. Protects: a CLI save (put_page, sent whole to the owner by owner-ipc/whole-op.ts `forwardOwnerOperation`) whose
  *    owner went away after the save checked the connection but before it sent `runOperation` is not refused
  *    `owner_unavailable` (`not_sent`): nothing was sent, so it runs the election again and goes to the new owner, or
  *    runs in this process when this process became the owner. Every save commits exactly once, under its own request id.
+ *    Three cases: four writers while a new long-lived owner (started after the old one exited, before the writers are
+ *    released) is already there; one writer with no other owner, which becomes the owner and runs the save itself; and
+ *    one writer that named its own request id, which the rerun keeps.
+ *    (Several writers that all race to become the owner are not used: the one that wins is a short CLI that exits
+ *    after its own save, and a client request it had accepted then ends `outcome_unknown`, which is not this bug.)
  * 2. Fails on: a save that ends `owner_unavailable`, a save that is lost, a save written again after it answered (the
  *    page's revision is not the one its save returned), two saves that share a request id, a write request beyond the
  *    saves'.
- * 3. Existing coverage: test/rust-owner-handoff.serial.test.ts covers engine calls queued or running at a handoff;
- *    test/rust-owner-forwarded-writes.test.ts covers a forwarded save whose answer was lost after it was sent. Neither
- *    holds a CLI save between the connection check and the send.
+ * 3. Existing coverage: test/rust-owner-forwarded-writes.test.ts covers a forwarded save whose answer was lost after it
+ *    was sent. It does not hold a CLI save between the connection check and the send.
  * 4. Seam: test/helpers/hold-forwarded-settings-preload.ts, preloaded into each real `gbrain call put_page` process,
  *    holds the save after its real `forwardedSettings` read (the last await before the send) until the test releases
  *    it, so the owner's exit lands inside that window every run. Everything else is real: the CLI, the owner process,
@@ -36,7 +41,6 @@ const HAVE_ADDON = existsSync(ADDON);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${ADDON} does not exist`);
 const describeAddon = HAVE_ADDON ? describe : describe.skip;
 
-const WRITERS = 4;
 const dirs: string[] = [];
 const children: Array<{ kill(signal?: NodeJS.Signals | number): unknown }> = [];
 
@@ -56,7 +60,7 @@ function childEnv(home: string, extra: Record<string, string> = {}): Record<stri
   return {
     ...out, HOME: home, GBRAIN_HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), CODEX_HOME: join(home, '.codex'),
     XDG_CONFIG_HOME: join(home, '.config'), GBRAIN_SELF_UPGRADE_MODE: 'off', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_SWEEP: '0',
-    TZ: 'UTC', GBRAIN_RUST_ENGINE_ADDON: ADDON, GBRAIN_RUST_MULTIUSER: '1', ...extra,
+    TZ: 'UTC', GBRAIN_RUST_ENGINE_ADDON: ADDON, ...extra,
   };
 }
 
@@ -76,29 +80,24 @@ function json(run: Run): Record<string, unknown> {
   try { return at < 0 ? {} : JSON.parse(run.stdout.slice(at)) as Record<string, unknown>; } catch { return {}; }
 }
 
-interface Owner { child: ChildProcessWithoutNullStreams; ready: Record<string, unknown>; exited: Promise<number | null> }
+interface Owner { child: ChildProcessWithoutNullStreams; exited: Promise<number | null> }
 
 async function startOwner(home: string, dir: string): Promise<Owner> {
-  const child = spawn(process.execPath, [join(import.meta.dir, 'helpers', 'rust-owner-handoff-child.ts'), dir, ADDON],
+  const child = spawn(process.execPath, [join(import.meta.dir, 'helpers', 'rust-owner-child.ts'), ADDON, dir],
     { env: childEnv(home), stdio: ['pipe', 'pipe', 'pipe'] });
   children.push(child);
+  const exited = new Promise<number | null>(r => child.once('exit', code => r(code)));
   let buffer = '';
-  const ready = await new Promise<Record<string, unknown>>((resolveReady, reject) => {
+  await new Promise<void>((resolveReady, reject) => {
     const timer = setTimeout(() => reject(new Error('the owner child did not get ready')), 60_000);
     child.stderr.on('data', () => {});
+    void exited.then(() => reject(new Error('the owner child exited before it was ready')));
     child.stdout.on('data', chunk => {
       buffer += String(chunk);
-      for (let at = buffer.indexOf('\n'); at >= 0; at = buffer.indexOf('\n')) {
-        const line = buffer.slice(0, at); buffer = buffer.slice(at + 1);
-        try {
-          const msg = JSON.parse(line) as Record<string, unknown>;
-          if (msg.t === 'ready') { clearTimeout(timer); resolveReady(msg); }
-        } catch { /* a log line */ }
-      }
+      if (/^ready$/m.test(buffer)) { clearTimeout(timer); resolveReady(); }
     });
   });
-  const exited = new Promise<number | null>(r => child.once('exit', code => r(code)));
-  return { child, ready, exited };
+  return { child, exited };
 }
 
 const page = (title: string) => `---\ntype: note\ntitle: ${title}\n---\nWritten by ${title}.\n`;
@@ -109,8 +108,7 @@ describeAddon('CLI writers whose owner exits between the connection check and th
     for (const d of dirs) rmSync(d, { recursive: true, force: true });
   });
 
-  // Value: protects=a CLI save on a multi-user Rust brain survives its owner's normal exit (eval c1, writers in separate processes); fails_when=a save held after its connection check ends owner_unavailable not_sent, is lost, or is written twice; why_new=the sync 24a merge sent CLI saves through forwardOwnerOperation, whose not_sent refusal did not run the election again; seam=a preload that holds each real CLI writer after forwardedSettings until the owner exited; no_claim=an owner crash (outcome unknown) and remote callers
-  test(`${WRITERS} CLI writers held mid-write while the owner exits: every save commits once, none ends owner_unavailable`, async () => {
+  async function holdThenExit(WRITERS: number, newOwner: boolean, callerIds = false): Promise<void> {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-notsent-'));
     dirs.push(root);
     const home = join(root, 'home');
@@ -122,17 +120,20 @@ describeAddon('CLI writers whose owner exits between the connection check and th
     expect({ exitCode: init.exitCode, out: init.exitCode === 0 ? '' : init.stdout + init.stderr }).toEqual({ exitCode: 0, out: '' });
 
     const owner = await startOwner(home, db);
-    expect(owner.ready).toMatchObject({ role: 'owner', multiuser: true });
 
     const slugs = Array.from({ length: WRITERS }, (_, i) => `notes/writer-${i}`);
-    const writes = slugs.map(slug => cli(root, home, ['call', 'put_page', JSON.stringify({ slug, content: page(slug) })],
+    // With `callerIds` each writer names its own request id, which the rerun must keep (and the receipt must show).
+    const given = slugs.map(() => crypto.randomUUID());
+    const writes = slugs.map((slug, i) => cli(root, home, ['call', 'put_page', JSON.stringify({ slug, content: page(slug), ...(callerIds ? { request_id: given[i] } : {}) })],
       { preload: true, env: { GBRAIN_TEST_HOLD_DIR: holdDir } }));
     const held = () => readdirSync(holdDir).filter(name => name.startsWith('held-')).length;
     await until(() => held() === WRITERS);
     // Every writer passed its connection check and is waiting to send; now the owner exits normally.
     expect(held()).toBe(WRITERS);
-    owner.child.stdin.write('exit\n');
+    owner.child.stdin.write('quit\n');
     expect(await owner.exited).toBe(0);
+    // The brain's next owner is up before the writers are released, so each of them finds it in the election.
+    const next = newOwner ? await startOwner(home, db) : undefined;
     writeFileSync(join(holdDir, 'release'), '');
     const runs = await Promise.all(writes);
 
@@ -144,6 +145,7 @@ describeAddon('CLI writers whose owner exits between the connection check and th
     const ids = runs.map(run => String(json(run).request_id ?? ''));
     expect(ids.filter(id => id === '')).toEqual([]);
     expect(new Set(ids).size).toBe(WRITERS);
+    if (callerIds) expect(ids).toEqual(given);
     for (const id of ids) {
       const read = await cli(root, home, ['call', 'get_write_request', JSON.stringify({ request_id: id })]);
       expect({ id, exitCode: read.exitCode, state: json(read).state }).toEqual({ id, exitCode: 0, state: 'committed' });
@@ -159,5 +161,14 @@ describeAddon('CLI writers whose owner exits between the connection check and th
       const got = await cli(root, home, ['call', 'get_page', JSON.stringify({ slug })]);
       expect({ slug, exitCode: got.exitCode, revision: json(got).revision }).toEqual({ slug, exitCode: 0, revision: put.revision });
     }
-  }, 240_000);
+    if (next) { next.child.stdin.write('quit\n'); expect(await next.exited).toBe(0); }
+  }
+
+  // Value: protects=a CLI save on a Rust brain survives its owner's normal exit (writers in separate processes); fails_when=a save held after its connection check ends owner_unavailable not_sent, is lost, or is written twice; why_new=forwardOwnerOperation awaits the caller registration and the forwarded settings after its connection check, and a not_sent refusal in that window did not run the election again; seam=a preload that holds each real CLI writer after forwardedSettings until the owner exited; no_claim=an owner crash (outcome unknown), a short-lived new owner that exits with client requests in flight, and remote callers
+  test('4 CLI writers held mid-write while the owner exits and a new owner is up: every save commits once, none ends owner_unavailable',
+    () => holdThenExit(4, true), 240_000);
+  test('a CLI writer held mid-write while the owner exits and no other owner is up: it becomes the owner and its save commits once',
+    () => holdThenExit(1, false), 240_000);
+  test('a CLI writer that named its own request id, held mid-write while the owner exits and a new owner is up: the save commits once under that id',
+    () => holdThenExit(1, true, true), 240_000);
 });

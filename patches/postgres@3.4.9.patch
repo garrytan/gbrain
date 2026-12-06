@@ -1,8 +1,8 @@
-diff --git a/cjs/src/connection.js b/vendor/postgres/cjs/src/connection.js
-index 07f6716..e5c4f20 100644
+diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+index 07f6716..820e544 100644
 --- a/cjs/src/connection.js
-+++ b/vendor/postgres/cjs/src/connection.js
-@@ -20,6 +20,7 @@
++++ b/cjs/src/connection.js
+@@ -20,6 +20,7 @@ const Sync = b().S().end()
      , SSLRequest = b().i32(8).i32(80877103).end(8)
      , ExecuteUnnamed = Buffer.concat([b().E().str(b.N).i32(0).end(), Sync])
      , DescribeUnnamed = b().D().str('S').str(b.N).end()
@@ -10,7 +10,7 @@ index 07f6716..e5c4f20 100644
      , noop = () => { /* noop */ }
  
  const retryRoutines = new Set([
-@@ -28,6 +29,16 @@
+@@ -28,6 +29,16 @@ const retryRoutines = new Set([
    'transformAssignedExpr'
  ])
  
@@ -27,7 +27,7 @@ index 07f6716..e5c4f20 100644
  const errorFields = {
    83  : 'severity_local',    // S
    86  : 'severity',          // V
-@@ -49,7 +60,7 @@
+@@ -49,10 +60,14 @@ const errorFields = {
    82  : 'routine'            // R
  }
  
@@ -36,7 +36,14 @@ index 07f6716..e5c4f20 100644
    const {
      sslnegotiation,
      ssl,
-@@ -64,6 +75,7 @@
++    ssl_min_protocol_version,
++    sslrootcert_pem,
++    channel_binding,
++    allow_md5_auth,
+     max,
+     user,
+     host,
+@@ -64,6 +79,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      onnotify,
      onparameter,
      max_pipeline,
@@ -44,7 +51,7 @@ index 07f6716..e5c4f20 100644
      keep_alive,
      backoff,
      target_session_attrs
-@@ -75,9 +87,14 @@
+@@ -75,9 +91,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        , idleTimer = timer(end, options.idle_timeout)
        , lifeTimer = timer(end, options.max_lifetime)
        , connectTimer = timer(connectTimedOut, options.connect_timeout)
@@ -59,7 +66,7 @@ index 07f6716..e5c4f20 100644
      , errorResponse = null
      , result = new Result()
      , incoming = Buffer.alloc(0)
-@@ -86,6 +103,7 @@
+@@ -86,6 +107,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      , statements = {}
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
@@ -67,9 +74,13 @@ index 07f6716..e5c4f20 100644
      , closedTime = 0
      , remaining = 0
      , hostIndex = 0
-@@ -95,6 +113,9 @@
+@@ -93,8 +115,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , length = 0
+     , delay = 0
      , rows = 0
-     , serverSignature = null
+-    , serverSignature = null
++    , scram = null
++    , hostSsl = ssl
      , nextWriteTimer = null
 +    , lastWritten = null
 +    , lastExecuted = null
@@ -77,9 +88,11 @@ index 07f6716..e5c4f20 100644
      , terminated = false
      , incomings = null
      , results = null
-@@ -105,11 +126,19 @@
+@@ -103,15 +129,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , stream = null
+     , chunk = null
      , ended = null
-     , nonce = null
+-    , nonce = null
      , query = null
 +    , queryStart = 0
 +    , received = 0
@@ -96,8 +109,11 @@ index 07f6716..e5c4f20 100644
 +    inflightCap: 0,
      connect(query) {
        initial = query
++      retries = 0
        reconnect()
-@@ -119,7 +148,9 @@
+     },
+     terminate,
+@@ -119,7 +153,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      cancel,
      end,
      count: 0,
@@ -108,7 +124,7 @@ index 07f6716..e5c4f20 100644
    }
  
    queues.closed && queues.closed.push(connection)
-@@ -143,11 +174,13 @@
+@@ -143,11 +179,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    async function cancel({ pid, secret }, resolve, reject) {
@@ -124,7 +140,7 @@ index 07f6716..e5c4f20 100644
      } catch (error) {
        reject(error)
      }
-@@ -163,22 +196,174 @@
+@@ -163,22 +201,174 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      if (q.cancelled)
        return
  
@@ -305,7 +321,7 @@ index 07f6716..e5c4f20 100644
      }
    }
  
-@@ -232,13 +417,20 @@
+@@ -232,13 +422,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      q.prepare = options.prepare && ('prepare' in q.options ? q.options.prepare : true)
      q.string = string
      q.signature = q.prepare && types + string
@@ -328,7 +344,71 @@ index 07f6716..e5c4f20 100644
  
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
-@@ -295,10 +487,11 @@
+@@ -266,27 +463,51 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   async function secure() {
+     if (sslnegotiation !== 'direct') {
+       write(SSLRequest)
+-      const canSSL = await new Promise(r => socket.once('data', x => r(x[0] === 83))) // S
+-
+-      if (!canSSL && ssl === 'prefer')
++      const reply = await new Promise(r => socket.once('data', x => r(x.length === 1 ? x[0] : null)))
++      if (reply === 78 && hostSsl === 'prefer')
+         return connected()
++      if (reply !== 83) {
++        error(Errors.generic('SSL_REFUSED', 'The server does not support SSL connections'))
++        socket.destroy()
++        return
++      }
+     }
+ 
+-    const options = {
++    const host = socket.host
++    const tlsOptions = {
+       socket,
+-      servername: net.isIP(socket.host) ? undefined : socket.host
++      servername: net.isIP(host) ? undefined : host,
++      minVersion: ssl_min_protocol_version || 'TLSv1.3'
+     }
+ 
+     if (sslnegotiation === 'direct')
+-      options.ALPNProtocols = ['postgresql']
+-
+-    if (ssl === 'require' || ssl === 'allow' || ssl === 'prefer')
+-      options.rejectUnauthorized = false
+-    else if (typeof ssl === 'object')
+-      Object.assign(options, ssl)
++      tlsOptions.ALPNProtocols = ['postgresql']
++
++    if (hostSsl && typeof hostSsl === 'object') {
++      Object.assign(tlsOptions, hostSsl)
++      tlsOptions.minVersion ??= ssl_min_protocol_version || 'TLSv1.3'
++      if (tlsOptions.rejectUnauthorized !== false && !tlsOptions.checkServerIdentity && net.isIP(host) && typeof tls.checkServerIdentity === 'function')
++        tlsOptions.checkServerIdentity = (_, cert) => tls.checkServerIdentity(host, cert)
++    } else if (hostSsl === 'verify-ca' || ['require', 'allow', 'prefer'].includes(hostSsl)) {
++      tlsOptions.rejectUnauthorized = hostSsl === 'verify-ca' || !!sslrootcert_pem
++      if (tlsOptions.rejectUnauthorized)
++        tlsOptions.checkServerIdentity = noop
++    } else {
++      tlsOptions.rejectUnauthorized = true
++      if (net.isIP(host) && typeof tls.checkServerIdentity === 'function')
++        tlsOptions.checkServerIdentity = (_, cert) => tls.checkServerIdentity(host, cert)
++    }
++    if (sslrootcert_pem && !tlsOptions.ca) tlsOptions.ca = sslrootcert_pem
+ 
+     socket.removeAllListeners()
+-    socket = tls.connect(options)
++    try {
++      socket = tls.connect(tlsOptions)
++    } catch (err) {
++      socket.on('close', closed)
++      error(err)
++      socket.destroy()
++      return
++    }
+     socket.on('secureConnect', connected)
+     socket.on('error', error)
+     socket.on('close', closed)
+@@ -295,10 +516,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    /* c8 ignore next 3 */
    function drain() {
@@ -341,7 +421,15 @@ index 07f6716..e5c4f20 100644
      if (incomings) {
        incomings.push(x)
        remaining -= x.length
-@@ -330,6 +523,9 @@
+@@ -322,6 +544,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+       try {
+         handle(incoming.subarray(0, length + 1))
++        if (!socket || socket.destroyed) return
+       } catch (e) {
+         query && (query.cursorFn || query.describeFirst) && write(Sync)
+         errored(e)
+@@ -330,9 +553,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        remaining = 0
        incomings = null
      }
@@ -351,7 +439,39 @@ index 07f6716..e5c4f20 100644
    }
  
    async function connect() {
-@@ -366,6 +562,7 @@
++    scram = null
+     terminated = false
+     backendParameters = {}
+     socket || (socket = await createSocket())
+@@ -342,15 +569,24 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+     connectTimer.start()
+ 
++    const targetHost = options.path || host[hostIndex]
++    try {
++      hostSsl = typeof options.ssl_for_host === 'function' ? options.ssl_for_host(targetHost) : ssl
++    } catch (err) {
++      error(err)
++      socket.destroy()
++      return
++    }
++
+     if (options.socket)
+-      return ssl ? secure() : connected()
++      return hostSsl ? secure() : connected()
+ 
+-    socket.on('connect', ssl ? secure : connected)
++    socket.on('connect', hostSsl ? secure : connected)
+ 
+     if (options.path)
+       return socket.connect(options.path)
+ 
+-    socket.ssl = ssl
++    socket.ssl = hostSsl
+     socket.connect(port[hostIndex], host[hostIndex])
+     socket.host = host[hostIndex]
+     socket.port = port[hostIndex]
+@@ -366,6 +602,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      try {
        statements = {}
        needsTypes = options.fetch_types
@@ -359,7 +479,7 @@ index 07f6716..e5c4f20 100644
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -379,20 +576,35 @@
+@@ -379,20 +616,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function error(err) {
@@ -395,7 +515,7 @@ index 07f6716..e5c4f20 100644
    function queryError(query, err) {
      if (query.reserve)
        return query.reject(err)
-@@ -428,7 +640,14 @@
+@@ -428,29 +680,71 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      if (socket) {
        socket.removeListener('data', data)
        socket.removeListener('connect', connected)
@@ -411,7 +531,9 @@ index 07f6716..e5c4f20 100644
      }
      ended && (ended(), ending = ended = null)
    }
-@@ -437,20 +656,53 @@
+ 
+   async function closed(hadError) {
++    scram = null
      incoming = Buffer.alloc(0)
      remaining = 0
      incomings = null
@@ -447,6 +569,7 @@ index 07f6716..e5c4f20 100644
 +      // rejecting with nobody to hear it.
 +      query && query !== initial && queryError(query, Errors.connection('CONNECTION_CLOSED', options, socket))
 +      query = results = errorResponse = null
++      retries++
        return reconnect()
 +    }
  
@@ -467,7 +590,7 @@ index 07f6716..e5c4f20 100644
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -459,6 +711,10 @@
+@@ -459,6 +753,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    /* Handlers */
    function handle(xs, x = xs[0]) {
@@ -478,7 +601,7 @@ index 07f6716..e5c4f20 100644
      (
        x === 68 ? DataRow :                   // D
        x === 100 ? CopyData :                 // d
-@@ -489,6 +745,39 @@
+@@ -489,6 +787,39 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      )(xs)
    }
  
@@ -518,10 +641,12 @@ index 07f6716..e5c4f20 100644
    function DataRow(x) {
      let index = 7
      let length
-@@ -533,13 +822,26 @@
+@@ -533,13 +864,28 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
++    if (initial && (channel_binding === 'require' || scram) && !authenticationComplete())
++      return
 +    connection.status = x[5]
 +    query && query === lastWritten && (lastWritten = null)
 +    connection.inflightSince = connection.inflightCap = 0
@@ -546,7 +671,7 @@ index 07f6716..e5c4f20 100644
        } else {
          query.resolve(results || result)
        }
-@@ -547,9 +849,16 @@
+@@ -547,9 +893,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        errored(errorResponse)
      }
  
@@ -563,7 +688,7 @@ index 07f6716..e5c4f20 100644
  
      if (initial) {
        if (target_session_attrs) {
-@@ -559,28 +868,54 @@
+@@ -559,28 +912,54 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
            return terminate()
        }
  
@@ -624,7 +749,7 @@ index 07f6716..e5c4f20 100644
          : connection.reserved()
        : ending
          ? terminate()
-@@ -629,8 +964,13 @@
+@@ -629,8 +1008,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      for (let i = 0; i < length; ++i)
        !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
  
@@ -639,7 +764,183 @@ index 07f6716..e5c4f20 100644
    }
  
    function RowDescription(x) {
-@@ -767,15 +1107,23 @@
+@@ -670,27 +1054,59 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       return (query.resolve(query.statement), write(Sync))
+   }
+ 
+-  async function Authentication(x, type = x.readUInt32BE(5)) {
+-    (
+-      type === 3 ? AuthenticationCleartextPassword :
+-      type === 5 ? AuthenticationMD5Password :
+-      type === 10 ? SASL :
+-      type === 11 ? SASLContinue :
+-      type === 12 ? SASLFinal :
+-      type !== 0 ? UnknownAuth :
+-      noop
+-    )(x, type)
++  async function Authentication(x) {
++    const peer = socket
++    try {
++      const type = x.readUInt32BE(5)
++      const handler = type === 0 ? authenticationComplete :
++        type === 3 ? AuthenticationCleartextPassword :
++        type === 5 ? AuthenticationMD5Password :
++        type === 10 ? SASL :
++        type === 11 ? SASLContinue :
++        type === 12 ? SASLFinal : UnknownAuth
++      await handler(x, type, peer)
++    } catch (err) {
++      if (socket === peer && !peer.destroyed) {
++        errored(err)
++        peer.destroy()
++      }
++    }
++  }
++
++  function authFailure(code, message) {
++    errored(Errors.generic(code, message))
++    socket.destroy()
++    return false
++  }
++
++  function bindingRequired() {
++    return authFailure('POSTGRES_CHANNEL_BINDING_REQUIRED', 'Postgres channel_binding=require could not be satisfied: server completed authentication without SCRAM-SHA-256-PLUS.')
++  }
++
++  function authenticationComplete() {
++    if (channel_binding === 'require' && !(scram && scram.usedPlus && scram.verified))
++      return bindingRequired()
++    if (scram && !scram.verified)
++      return authFailure('SASL_SIGNATURE_MISMATCH', 'The server did not return the correct signature')
++    return true
+   }
+ 
+   /* c8 ignore next 5 */
+-  async function AuthenticationCleartextPassword() {
++  async function AuthenticationCleartextPassword(x, type, peer) {
++    if (channel_binding === 'require')
++      return bindingRequired()
+     const payload = await Pass()
++    if (socket !== peer || peer.destroyed) return
+     write(
+       b().p().str(payload).z(1).end()
+     )
+   }
+ 
+-  async function AuthenticationMD5Password(x) {
++  async function AuthenticationMD5Password(x, type, peer) {
++    if (channel_binding === 'require')
++      return bindingRequired()
++    if (!allow_md5_auth)
++      return authFailure('POSTGRES_MD5_AUTH_REFUSED', 'Postgres server requested legacy MD5 password authentication, which is refused by default. Migrate the database role to scram-sha-256, or explicitly opt in with allow_md5_auth=true or GBRAIN_PG_ALLOW_MD5_AUTH=1.')
+     const payload = 'md5' + (
+       await md5(
+         Buffer.concat([
+@@ -699,51 +1115,64 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+         ])
+       )
+     )
+-    write(
+-      b().p().str(payload).z(1).end()
+-    )
+-  }
+-
+-  async function SASL() {
+-    nonce = (await crypto.randomBytes(18)).toString('base64')
+-    b().p().str('SCRAM-SHA-256' + b.N)
+-    const i = b.i
+-    write(b.inc(4).str('n,,n=*,r=' + nonce).i32(b.i - i - 4, i).end())
+-  }
+-
+-  async function SASLContinue(x) {
+-    const res = x.toString('utf8', 9).split(',').reduce((acc, x) => (acc[x[0]] = x.slice(2), acc), {})
+-
+-    const saltedPassword = await crypto.pbkdf2Sync(
+-      await Pass(),
+-      Buffer.from(res.s, 'base64'),
+-      parseInt(res.i), 32,
+-      'sha256'
+-    )
+-
++    if (socket === peer && !peer.destroyed)
++      write(b().p().str(payload).z(1).end())
++  }
++
++  async function SASL(x, type, peer) {
++    const mechanisms = x.toString('utf8', 9).split(b.N).filter(Boolean)
++    const offersPlus = mechanisms.includes('SCRAM-SHA-256-PLUS')
++    const cbHash = channel_binding !== 'disable' && tlsServerEndPointHash(peer)
++    const usedPlus = offersPlus && !!cbHash
++    if (!usedPlus && channel_binding === 'require')
++      return authFailure('POSTGRES_CHANNEL_BINDING_REQUIRED', 'Postgres channel_binding=require could not negotiate SCRAM-SHA-256-PLUS.')
++    if (!usedPlus && !mechanisms.includes('SCRAM-SHA-256'))
++      return authFailure('SASL_MECHANISM_UNSUPPORTED', 'Server did not offer SCRAM-SHA-256 or SCRAM-SHA-256-PLUS')
++    const gs2 = usedPlus ? 'p=tls-server-end-point,,' : !offersPlus && cbHash ? 'y,,' : 'n,,'
++    const cbindInput = (usedPlus ? Buffer.concat([Buffer.from(gs2), cbHash]) : Buffer.from(gs2)).toString('base64')
++    const nonce = (await crypto.randomBytes(18)).toString('base64')
++    if (socket !== peer || peer.destroyed) return
++    const clientFirstBare = 'n=*,r=' + nonce
++    scram = { nonce, clientFirstBare, gs2, cbindInput, usedPlus, continued: false, serverSignature: null, verified: false }
++    const first = gs2 + clientFirstBare
++    write(b().p().str((usedPlus ? 'SCRAM-SHA-256-PLUS' : 'SCRAM-SHA-256') + b.N).i32(Buffer.byteLength(first)).str(first).end())
++  }
++
++  async function SASLContinue(x, type, peer) {
++    const state = scram
++    const serverFirst = x.toString('utf8', 9)
++    const res = Object.create(null)
++    for (const attr of serverFirst.split(',')) {
++      if (!/^[a-zA-Z]=/.test(attr) || attr[0] in res || attr[0] === 'm')
++        return authFailure('SASL_INVALID_MESSAGE', 'Invalid SCRAM server-first attributes')
++      res[attr[0]] = attr.slice(2)
++    }
++    const iterations = Number(res.i)
++    if (!state || state.continued || !res.r || !res.r.startsWith(state.nonce) || res.r.length === state.nonce.length
++      || !res.s || !/^[1-9][0-9]*$/.test(res.i) || !Number.isSafeInteger(iterations) || iterations > 1000000)
++      return authFailure('SASL_INVALID_MESSAGE', 'Invalid SCRAM server nonce, salt, or iteration count')
++    state.continued = true
++    const password = await Pass()
++    const salt = Buffer.from(res.s, 'base64')
++    const saltedPassword = typeof crypto.pbkdf2 === 'function'
++      ? await new Promise((resolve, reject) => crypto.pbkdf2(password, salt, iterations, 32, 'sha256', (err, key) => err ? reject(err) : resolve(key)))
++      : await crypto.pbkdf2Sync(password, salt, iterations, 32, 'sha256')
+     const clientKey = await hmac(saltedPassword, 'Client Key')
+-
+-    const auth = 'n=*,r=' + nonce + ','
+-               + 'r=' + res.r + ',s=' + res.s + ',i=' + res.i
+-               + ',c=biws,r=' + res.r
+-
+-    serverSignature = (await hmac(await hmac(saltedPassword, 'Server Key'), auth)).toString('base64')
+-
+-    const payload = 'c=biws,r=' + res.r + ',p=' + xor(
++    const finalWithoutProof = 'c=' + state.cbindInput + ',r=' + res.r
++    const auth = state.clientFirstBare + ',' + serverFirst + ',' + finalWithoutProof
++    state.serverSignature = (await hmac(await hmac(saltedPassword, 'Server Key'), auth)).toString('base64')
++    const payload = finalWithoutProof + ',p=' + xor(
+       clientKey, Buffer.from(await hmac(await sha256(clientKey), auth))
+     ).toString('base64')
+-
+-    write(
+-      b().p().str(payload).end()
+-    )
++    if (socket === peer && !peer.destroyed && scram === state)
++      write(b().p().str(payload).end())
+   }
+ 
+   function SASLFinal(x) {
+-    if (x.toString('utf8', 9).split(b.N, 1)[0].slice(2) === serverSignature)
+-      return
+-    /* c8 ignore next 5 */
+-    errored(Errors.generic('SASL_SIGNATURE_MISMATCH', 'The server did not return the correct signature'))
+-    socket.destroy()
++    const verifier = x.toString('utf8', 9).split(b.N, 1)[0].split(',')[0]
++    if (!scram || !scram.serverSignature || !verifier.startsWith('v=') || !equalSignature(verifier.slice(2), scram.serverSignature))
++      return authFailure('SASL_SIGNATURE_MISMATCH', 'The server did not return the correct signature')
++    scram.verified = true
+   }
+ 
+   function Pass() {
+@@ -767,15 +1196,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    async function fetchArrayTypes() {
      needsTypes = false
@@ -671,7 +972,7 @@ index 07f6716..e5c4f20 100644
    }
  
    function addArrayType(oid, typarray) {
-@@ -821,7 +1169,16 @@
+@@ -821,7 +1258,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    function retry(q, error) {
      delete statements[q.signature]
      q.retried = error
@@ -689,7 +990,91 @@ index 07f6716..e5c4f20 100644
    }
  
    function NotificationResponse(x) {
-@@ -1039,6 +1396,59 @@
+@@ -1019,6 +1465,83 @@ function parseError(x) {
+   return error
+ }
+ 
++function equalSignature(actual, expected) {
++  const a = Buffer.from(actual), b = Buffer.from(expected)
++  if (a.length !== b.length) return false
++  if (typeof crypto.timingSafeEqual === 'function') return crypto.timingSafeEqual(a, b)
++  let different = 0
++  for (let i = 0; i < a.length; i++) different |= a[i] ^ b[i]
++  return different === 0
++}
++
++function tlsServerEndPointHash(sock) {
++  if (!sock || !sock.encrypted || typeof sock.getPeerCertificate !== 'function') return null
++  try {
++    const peer = sock.getPeerCertificate(true)
++    if (!peer || !Buffer.isBuffer(peer.raw) || !peer.raw.length) return null
++    const raw = peer.raw
++    function tlv(offset, limit, tag) {
++      if (offset + 2 > limit || raw[offset++] !== tag) throw Error('Invalid DER tag')
++      let length = raw[offset++]
++      if (length >= 128) {
++        const n = length - 128
++        if (!n || n > 4 || offset + n > limit) throw Error('Invalid DER length')
++        length = raw.readUIntBE(offset, n)
++        offset += n
++      }
++      if (offset + length > limit) throw Error('Truncated DER')
++      return { start: offset, end: offset + length }
++    }
++    function oid(seq) {
++      const id = tlv(seq.start, seq.end, 6)
++      const arcs = []
++      let arc = 0
++      for (let i = id.start; i < id.end; i++) {
++        arc = arc * 128 + (raw[i] & 127)
++        if (!Number.isSafeInteger(arc)) throw Error('Invalid DER OID')
++        if (raw[i] < 128) {
++          if (!arcs.length) {
++            const first = Math.min(2, Math.floor(arc / 40))
++            arcs.push(first)
++            arc -= first * 40
++          }
++          arcs.push(arc)
++          arc = 0
++        }
++      }
++      if (!arcs.length || raw[id.end - 1] >= 128) throw Error('Incomplete DER OID')
++      return { value: arcs.join('.'), end: id.end }
++    }
++    const cert = tlv(0, raw.length, 48)
++    const tbs = tlv(cert.start, cert.end, 48)
++    const algorithm = tlv(tbs.end, cert.end, 48)
++    const signature = oid(algorithm)
++    let hash = {
++      '1.2.840.113549.1.1.4': 'sha256', '1.2.840.113549.1.1.5': 'sha256', '1.2.840.113549.1.1.11': 'sha256',
++      '1.2.840.10045.4.1': 'sha256', '1.2.840.10045.4.3.2': 'sha256', '1.2.840.10040.4.3': 'sha256', '2.16.840.1.101.3.4.3.2': 'sha256',
++      '1.2.840.113549.1.1.12': 'sha384', '1.2.840.10045.4.3.3': 'sha384',
++      '1.2.840.113549.1.1.13': 'sha512', '1.2.840.10045.4.3.4': 'sha512'
++    }[signature.value]
++    if (signature.value === '1.2.840.113549.1.1.10') {
++      hash = 'sha256'
++      if (signature.end < algorithm.end) {
++        const params = tlv(signature.end, algorithm.end, 48)
++        if (params.start < params.end && raw[params.start] === 160) {
++          const explicit = tlv(params.start, params.end, 160)
++          const hashId = oid(tlv(explicit.start, explicit.end, 48))
++          hash = {
++            '1.3.14.3.2.26': 'sha256', '2.16.840.1.101.3.4.2.1': 'sha256',
++            '2.16.840.1.101.3.4.2.2': 'sha384', '2.16.840.1.101.3.4.2.3': 'sha512'
++          }[hashId.value]
++        }
++      }
++    }
++    return hash ? crypto.createHash(hash).update(raw).digest() : null
++  } catch (_) {
++    return null
++  }
++}
++
+ function md5(x) {
+   return crypto.createHash('md5').update(x).digest('hex')
+ }
+@@ -1039,6 +1562,59 @@ function xor(a, b) {
    return buffer
  }
  
@@ -749,11 +1134,19 @@ index 07f6716..e5c4f20 100644
  function timer(fn, seconds) {
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
-diff --git a/cjs/src/index.js b/vendor/postgres/cjs/src/index.js
-index f09c61c..8e92781 100644
+diff --git a/cjs/src/index.js b/cjs/src/index.js
+index f09c61c..d6837ad 100644
 --- a/cjs/src/index.js
-+++ b/vendor/postgres/cjs/src/index.js
-@@ -62,10 +62,47 @@ function Postgres(a, b) {
++++ b/cjs/src/index.js
+@@ -27,6 +27,7 @@ const largeObject = require('./large.js')
+ 
+ Object.assign(Postgres, {
+   PostgresError,
++  parseSecurityOptions,
+   toPascal,
+   pascal,
+   toCamel,
+@@ -62,10 +63,47 @@ function Postgres(a, b) {
        , full = Queue()
        , queues = { connecting, reserved, closed, ended, open, busy, full }
  
@@ -802,7 +1195,7 @@ index f09c61c..8e92781 100644
    Object.assign(sql, {
      get parameters() { return options.parameters },
      largeObject: largeObject.bind(null, sql),
-@@ -200,58 +237,248 @@ function Postgres(a, b) {
+@@ -200,58 +238,248 @@ function Postgres(a, b) {
      return await sql`select pg_notify(${ channel }, ${ '' + payload })`
    }
  
@@ -941,7 +1334,7 @@ index f09c61c..8e92781 100644
 +    if (ending)
 +      throw Errors.connection('CONNECTION_ENDED', options, options)
 +    const sql = open.length
-+      ? claim(open.shift())
++      ? claim(open.pop())
        : await new Promise((resolve, reject) => {
 -        const query = { reserve: resolve, reject }
 +        let settled = false
@@ -1075,7 +1468,7 @@ index f09c61c..8e92781 100644
        let uncaughtError
          , result
  
-@@ -281,6 +508,8 @@ function Postgres(a, b) {
+@@ -281,6 +509,8 @@ function Postgres(a, b) {
        return result
  
        function savepoint(name, fn) {
@@ -1084,7 +1477,7 @@ index f09c61c..8e92781 100644
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -290,18 +519,33 @@ function Postgres(a, b) {
+@@ -290,18 +520,33 @@ function Postgres(a, b) {
  
        function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
@@ -1124,7 +1517,19 @@ index f09c61c..8e92781 100644
      }
    }
  
-@@ -351,7 +595,7 @@ function Postgres(a, b) {
+@@ -330,8 +575,10 @@ function Postgres(a, b) {
+     if (ending)
+       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
+ 
++    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
++    // connection and the rest close through idle_timeout instead of each being touched in turn.
+     if (open.length)
+-      return go(open.shift(), query)
++      return go(open.pop(), query)
+ 
+     if (closed.length)
+       return connect(closed.shift(), query)
+@@ -351,7 +598,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -1133,7 +1538,7 @@ index f09c61c..8e92781 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +606,25 @@ function Postgres(a, b) {
+@@ -362,6 +609,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -1159,7 +1564,7 @@ index f09c61c..8e92781 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +661,14 @@ function Postgres(a, b) {
+@@ -398,7 +664,14 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -1175,7 +1580,7 @@ index f09c61c..8e92781 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,12 +688,50 @@ function Postgres(a, b) {
+@@ -418,15 +691,105 @@ function Postgres(a, b) {
        : move(c, full)
    }
  
@@ -1227,16 +1632,85 @@ index f09c61c..8e92781 100644
    }
  }
  
-@@ -444,7 +752,7 @@ function parseOptions(a, b) {
++const clientSecurityOptions = new Set([
++  'ssl', 'sslmode', 'sslrootcert',
++  'ssl_min_protocol_version', 'sslminprotocolversion',
++  'channel_binding', 'allow_md5_auth'
++])
++const unsupportedSecurityOptions = [
++  'require_auth', 'sslcrl', 'ssl_max_protocol_version', 'sslmaxprotocolversion', 'sslcert', 'sslkey'
++]
++
++function parseSecurityOptions(o, query, env) {
++  const nonEmpty = v => v === '' ? undefined : v
++  for (const key of unsupportedSecurityOptions) {
++    if (nonEmpty(o[key]) != null || nonEmpty(query[key]) != null)
++      throw new Error('Unsupported Postgres security option: ' + key)
++  }
++
++  const urlMode = query.sslmode || query.ssl
++  let source = o.ssl != null && o.ssl !== '' ? 'option' : urlMode ? 'url' : env.PGSSLMODE || env.PGSSL ? 'env' : null
++  const ssl_explicit = source !== null
++  let ssl = source === 'option' ? o.ssl : source === 'url' ? urlMode : env.PGSSLMODE || env.PGSSL || undefined
++  if (!(source === 'env' && !env.PGSSLMODE) && (ssl === 'disable' || ssl === 'false'))
++    ssl = false
++
++  const sslrootcert = nonEmpty(o.sslrootcert) ?? nonEmpty(query.sslrootcert) ?? nonEmpty(env.PGSSLROOTCERT) ?? null
++  if (sslrootcert != null && typeof sslrootcert !== 'string')
++    throw new Error('sslrootcert must be a certificate file path or system')
++  if (sslrootcert) {
++    if (!source)
++      source = nonEmpty(o.sslrootcert) != null ? 'option' : nonEmpty(query.sslrootcert) != null ? 'url' : 'env'
++    if (sslrootcert === 'system') {
++      if (ssl === false || (typeof ssl === 'string' && ssl !== 'verify-full' && ssl !== 'true') || (ssl && typeof ssl === 'object' && ssl.rejectUnauthorized === false))
++        throw new Error('sslrootcert=system requires sslmode=verify-full')
++      ssl ??= 'verify-full'
++    } else if (ssl === undefined || ['require', 'allow', 'prefer'].includes(ssl)) {
++      ssl = 'verify-ca'
++    }
++  }
++
++  const minVersion = nonEmpty(o.ssl_min_protocol_version) ?? nonEmpty(o.sslminprotocolversion)
++    ?? nonEmpty(query.ssl_min_protocol_version) ?? nonEmpty(query.sslminprotocolversion) ?? nonEmpty(env.PGSSLMINPROTOCOLVERSION)
++  const ssl_min_protocol_version = minVersion ?? 'TLSv1.3'
++  if (!['TLSv1.2', 'TLSv1.3'].includes(ssl_min_protocol_version))
++    throw new Error('ssl_min_protocol_version must be TLSv1.2 or TLSv1.3')
++  const channel_binding = nonEmpty(o.channel_binding) ?? nonEmpty(query.channel_binding) ?? nonEmpty(env.PGCHANNELBINDING) ?? 'prefer'
++  if (!['prefer', 'require', 'disable'].includes(channel_binding))
++    throw new Error('channel_binding must be prefer, require, or disable')
++  const md5 = nonEmpty(o.allow_md5_auth) ?? nonEmpty(query.allow_md5_auth) ?? nonEmpty(env.GBRAIN_PG_ALLOW_MD5_AUTH) ?? false
++  if (![true, false, 'true', 'false', '1', '0'].includes(md5))
++    throw new Error('allow_md5_auth must be true, false, 1, or 0')
++  return { source, ssl_explicit, ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth: [true, 'true', '1'].includes(md5) }
++}
++
+ function parseOptions(a, b) {
+   if (a && a.shared)
+     return a
+@@ -440,19 +803,29 @@ function parseOptions(a, b) {
+       , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
+ 
+   o.no_prepare && (o.prepare = false)
+-  query.sslmode && (query.ssl = query.sslmode, delete query.sslmode)
    'timeout' in o && (console.log('The timeout option is deprecated, use idle_timeout instead'), o.idle_timeout = o.timeout) // eslint-disable-line
-   query.sslrootcert === 'system' && (query.ssl = 'verify-full')
+-  query.sslrootcert === 'system' && (query.ssl = 'verify-full')
++  const { ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth } = parseSecurityOptions(o, query, env)
++  let sslrootcert_pem = null
++  if ((ssl || typeof o.ssl_for_host === 'function') && sslrootcert && sslrootcert !== 'system') {
++    if (typeof fs.readFileSync !== 'function')
++      throw new Error('sslrootcert file path is not supported in this runtime')
++    sslrootcert_pem = fs.readFileSync(sslrootcert, 'utf8')
++    if (!sslrootcert_pem.includes('-----BEGIN CERTIFICATE-----'))
++      throw new Error('sslrootcert must contain a PEM certificate')
++  }
  
 -  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'backoff', 'keep_alive']
 +  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
    const defaults = {
      max             : globalThis.Cloudflare ? 3 : 10,
-     ssl             : false,
-@@ -453,6 +761,10 @@ function parseOptions(a, b) {
+-    ssl             : false,
+     sslnegotiation  : null,
+     idle_timeout    : null,
      connect_timeout : 30,
      max_lifetime    : max_lifetime,
      max_pipeline    : 100,
@@ -1247,7 +1721,25 @@ index f09c61c..8e92781 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -491,11 +803,19 @@ function parseOptions(a, b) {
+@@ -468,6 +841,9 @@ function parseOptions(a, b) {
+     path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
+     database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
+     user            : user,
++    ssl             : ssl ?? false,
++    ssl_for_host    : typeof o.ssl_for_host === 'function' ? o.ssl_for_host : null,
++    sslrootcert, sslrootcert_pem, ssl_min_protocol_version, channel_binding, allow_md5_auth,
+     pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
+     ...Object.entries(defaults).reduce(
+       (acc, [k, d]) => {
+@@ -484,18 +860,26 @@ function parseOptions(a, b) {
+     connection      : {
+       application_name: env.PGAPPNAME || 'postgres.js',
+       ...o.connection,
+-      ...Object.entries(query).reduce((acc, [k, v]) => (k in defaults || (acc[k] = v), acc), {})
++      ...Object.entries(query).reduce((acc, [k, v]) => (k in defaults || clientSecurityOptions.has(k) || (acc[k] = v), acc), {})
+     },
+     types           : o.types || {},
+     target_session_attrs: tsa(o, url, env),
      onnotice        : o.onnotice,
      onnotify        : o.onnotify,
      onclose         : o.onclose,
@@ -1268,10 +1760,10 @@ index f09c61c..8e92781 100644
      ...mergeUserTypes(o.types)
    }
  }
-diff --git a/cjs/src/query.js b/vendor/postgres/cjs/src/query.js
+diff --git a/cjs/src/query.js b/cjs/src/query.js
 index 45327f2..1d09250 100644
 --- a/cjs/src/query.js
-+++ b/vendor/postgres/cjs/src/query.js
++++ b/cjs/src/query.js
 @@ -23,11 +23,12 @@ const Query = module.exports.Query = class Query extends Promise {
      this.state = null
      this.statement = null
@@ -1312,22 +1804,35 @@ index 45327f2..1d09250 100644
            })
            this.execute()
            return promise
-diff --git a/cjs/src/queue.js b/vendor/postgres/cjs/src/queue.js
-index 8438f5d..c444310 100644
+diff --git a/cjs/src/queue.js b/cjs/src/queue.js
+index 8438f5d..4f20aed 100644
 --- a/cjs/src/queue.js
-+++ b/vendor/postgres/cjs/src/queue.js
-@@ -15,6 +15,7 @@ function Queue(initial = []) {
++++ b/cjs/src/queue.js
+@@ -15,6 +15,20 @@ function Queue(initial = []) {
          : (xs.splice(index, 1), x)
      },
      push: (x) => (xs.push(x), x),
 +    peek: () => xs[index],
++    pop: () => {
++      if (xs.length === index)
++        return undefined
++
++      const out = xs.pop()
++
++      if (index === xs.length) {
++        index = 0
++        xs = []
++      }
++
++      return out
++    },
      shift: () => {
        const out = xs[index++]
  
-diff --git a/cjs/src/types.js b/vendor/postgres/cjs/src/types.js
+diff --git a/cjs/src/types.js b/cjs/src/types.js
 index 0578284..e80a868 100644
 --- a/cjs/src/types.js
-+++ b/vendor/postgres/cjs/src/types.js
++++ b/cjs/src/types.js
 @@ -80,7 +80,7 @@ module.exports.handleValue = handleValue;function handleValue(x, parameters, typ
        : value = x = options.transform.undefined
  
@@ -1337,11 +1842,11 @@ index 0578284..e80a868 100644
    }
  
    return '$' + (types.push(
-diff --git a/src/connection.js b/vendor/postgres/src/connection.js
-index 1b1cccd..5cce859 100644
+diff --git a/src/connection.js b/src/connection.js
+index 1b1cccd..7322e4e 100644
 --- a/src/connection.js
-+++ b/vendor/postgres/src/connection.js
-@@ -20,6 +20,7 @@
++++ b/src/connection.js
+@@ -20,6 +20,7 @@ const Sync = b().S().end()
      , SSLRequest = b().i32(8).i32(80877103).end(8)
      , ExecuteUnnamed = Buffer.concat([b().E().str(b.N).i32(0).end(), Sync])
      , DescribeUnnamed = b().D().str('S').str(b.N).end()
@@ -1349,7 +1854,7 @@ index 1b1cccd..5cce859 100644
      , noop = () => { /* noop */ }
  
  const retryRoutines = new Set([
-@@ -28,6 +29,16 @@
+@@ -28,6 +29,16 @@ const retryRoutines = new Set([
    'transformAssignedExpr'
  ])
  
@@ -1366,7 +1871,7 @@ index 1b1cccd..5cce859 100644
  const errorFields = {
    83  : 'severity_local',    // S
    86  : 'severity',          // V
-@@ -49,7 +60,7 @@
+@@ -49,10 +60,14 @@ const errorFields = {
    82  : 'routine'            // R
  }
  
@@ -1375,7 +1880,14 @@ index 1b1cccd..5cce859 100644
    const {
      sslnegotiation,
      ssl,
-@@ -64,6 +75,7 @@
++    ssl_min_protocol_version,
++    sslrootcert_pem,
++    channel_binding,
++    allow_md5_auth,
+     max,
+     user,
+     host,
+@@ -64,6 +79,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      onnotify,
      onparameter,
      max_pipeline,
@@ -1383,7 +1895,7 @@ index 1b1cccd..5cce859 100644
      keep_alive,
      backoff,
      target_session_attrs
-@@ -75,9 +87,14 @@
+@@ -75,9 +91,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        , idleTimer = timer(end, options.idle_timeout)
        , lifeTimer = timer(end, options.max_lifetime)
        , connectTimer = timer(connectTimedOut, options.connect_timeout)
@@ -1398,7 +1910,7 @@ index 1b1cccd..5cce859 100644
      , errorResponse = null
      , result = new Result()
      , incoming = Buffer.alloc(0)
-@@ -86,6 +103,7 @@
+@@ -86,6 +107,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      , statements = {}
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
@@ -1406,9 +1918,13 @@ index 1b1cccd..5cce859 100644
      , closedTime = 0
      , remaining = 0
      , hostIndex = 0
-@@ -95,6 +113,9 @@
+@@ -93,8 +115,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , length = 0
+     , delay = 0
      , rows = 0
-     , serverSignature = null
+-    , serverSignature = null
++    , scram = null
++    , hostSsl = ssl
      , nextWriteTimer = null
 +    , lastWritten = null
 +    , lastExecuted = null
@@ -1416,9 +1932,11 @@ index 1b1cccd..5cce859 100644
      , terminated = false
      , incomings = null
      , results = null
-@@ -105,11 +126,19 @@
+@@ -103,15 +129,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     , stream = null
+     , chunk = null
      , ended = null
-     , nonce = null
+-    , nonce = null
      , query = null
 +    , queryStart = 0
 +    , received = 0
@@ -1435,8 +1953,11 @@ index 1b1cccd..5cce859 100644
 +    inflightCap: 0,
      connect(query) {
        initial = query
++      retries = 0
        reconnect()
-@@ -119,7 +148,9 @@
+     },
+     terminate,
+@@ -119,7 +153,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      cancel,
      end,
      count: 0,
@@ -1447,7 +1968,7 @@ index 1b1cccd..5cce859 100644
    }
  
    queues.closed && queues.closed.push(connection)
-@@ -143,11 +174,13 @@
+@@ -143,11 +179,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    async function cancel({ pid, secret }, resolve, reject) {
@@ -1463,7 +1984,7 @@ index 1b1cccd..5cce859 100644
      } catch (error) {
        reject(error)
      }
-@@ -163,22 +196,174 @@
+@@ -163,22 +201,174 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      if (q.cancelled)
        return
  
@@ -1644,7 +2165,7 @@ index 1b1cccd..5cce859 100644
      }
    }
  
-@@ -232,13 +417,20 @@
+@@ -232,13 +422,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      q.prepare = options.prepare && ('prepare' in q.options ? q.options.prepare : true)
      q.string = string
      q.signature = q.prepare && types + string
@@ -1667,7 +2188,71 @@ index 1b1cccd..5cce859 100644
  
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
-@@ -295,10 +487,11 @@
+@@ -266,27 +463,51 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   async function secure() {
+     if (sslnegotiation !== 'direct') {
+       write(SSLRequest)
+-      const canSSL = await new Promise(r => socket.once('data', x => r(x[0] === 83))) // S
+-
+-      if (!canSSL && ssl === 'prefer')
++      const reply = await new Promise(r => socket.once('data', x => r(x.length === 1 ? x[0] : null)))
++      if (reply === 78 && hostSsl === 'prefer')
+         return connected()
++      if (reply !== 83) {
++        error(Errors.generic('SSL_REFUSED', 'The server does not support SSL connections'))
++        socket.destroy()
++        return
++      }
+     }
+ 
+-    const options = {
++    const host = socket.host
++    const tlsOptions = {
+       socket,
+-      servername: net.isIP(socket.host) ? undefined : socket.host
++      servername: net.isIP(host) ? undefined : host,
++      minVersion: ssl_min_protocol_version || 'TLSv1.3'
+     }
+ 
+     if (sslnegotiation === 'direct')
+-      options.ALPNProtocols = ['postgresql']
+-
+-    if (ssl === 'require' || ssl === 'allow' || ssl === 'prefer')
+-      options.rejectUnauthorized = false
+-    else if (typeof ssl === 'object')
+-      Object.assign(options, ssl)
++      tlsOptions.ALPNProtocols = ['postgresql']
++
++    if (hostSsl && typeof hostSsl === 'object') {
++      Object.assign(tlsOptions, hostSsl)
++      tlsOptions.minVersion ??= ssl_min_protocol_version || 'TLSv1.3'
++      if (tlsOptions.rejectUnauthorized !== false && !tlsOptions.checkServerIdentity && net.isIP(host) && typeof tls.checkServerIdentity === 'function')
++        tlsOptions.checkServerIdentity = (_, cert) => tls.checkServerIdentity(host, cert)
++    } else if (hostSsl === 'verify-ca' || ['require', 'allow', 'prefer'].includes(hostSsl)) {
++      tlsOptions.rejectUnauthorized = hostSsl === 'verify-ca' || !!sslrootcert_pem
++      if (tlsOptions.rejectUnauthorized)
++        tlsOptions.checkServerIdentity = noop
++    } else {
++      tlsOptions.rejectUnauthorized = true
++      if (net.isIP(host) && typeof tls.checkServerIdentity === 'function')
++        tlsOptions.checkServerIdentity = (_, cert) => tls.checkServerIdentity(host, cert)
++    }
++    if (sslrootcert_pem && !tlsOptions.ca) tlsOptions.ca = sslrootcert_pem
+ 
+     socket.removeAllListeners()
+-    socket = tls.connect(options)
++    try {
++      socket = tls.connect(tlsOptions)
++    } catch (err) {
++      socket.on('close', closed)
++      error(err)
++      socket.destroy()
++      return
++    }
+     socket.on('secureConnect', connected)
+     socket.on('error', error)
+     socket.on('close', closed)
+@@ -295,10 +516,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    /* c8 ignore next 3 */
    function drain() {
@@ -1680,7 +2265,15 @@ index 1b1cccd..5cce859 100644
      if (incomings) {
        incomings.push(x)
        remaining -= x.length
-@@ -330,6 +523,9 @@
+@@ -322,6 +544,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+       try {
+         handle(incoming.subarray(0, length + 1))
++        if (!socket || socket.destroyed) return
+       } catch (e) {
+         query && (query.cursorFn || query.describeFirst) && write(Sync)
+         errored(e)
+@@ -330,9 +553,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        remaining = 0
        incomings = null
      }
@@ -1690,7 +2283,39 @@ index 1b1cccd..5cce859 100644
    }
  
    async function connect() {
-@@ -366,6 +562,7 @@
++    scram = null
+     terminated = false
+     backendParameters = {}
+     socket || (socket = await createSocket())
+@@ -342,15 +569,24 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+     connectTimer.start()
+ 
++    const targetHost = options.path || host[hostIndex]
++    try {
++      hostSsl = typeof options.ssl_for_host === 'function' ? options.ssl_for_host(targetHost) : ssl
++    } catch (err) {
++      error(err)
++      socket.destroy()
++      return
++    }
++
+     if (options.socket)
+-      return ssl ? secure() : connected()
++      return hostSsl ? secure() : connected()
+ 
+-    socket.on('connect', ssl ? secure : connected)
++    socket.on('connect', hostSsl ? secure : connected)
+ 
+     if (options.path)
+       return socket.connect(options.path)
+ 
+-    socket.ssl = ssl
++    socket.ssl = hostSsl
+     socket.connect(port[hostIndex], host[hostIndex])
+     socket.host = host[hostIndex]
+     socket.port = port[hostIndex]
+@@ -366,6 +602,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      try {
        statements = {}
        needsTypes = options.fetch_types
@@ -1698,7 +2323,7 @@ index 1b1cccd..5cce859 100644
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -379,20 +576,35 @@
+@@ -379,20 +616,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function error(err) {
@@ -1734,7 +2359,7 @@ index 1b1cccd..5cce859 100644
    function queryError(query, err) {
      if (query.reserve)
        return query.reject(err)
-@@ -428,7 +640,14 @@
+@@ -428,29 +680,71 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      if (socket) {
        socket.removeListener('data', data)
        socket.removeListener('connect', connected)
@@ -1750,7 +2375,9 @@ index 1b1cccd..5cce859 100644
      }
      ended && (ended(), ending = ended = null)
    }
-@@ -437,20 +656,53 @@
+ 
+   async function closed(hadError) {
++    scram = null
      incoming = Buffer.alloc(0)
      remaining = 0
      incomings = null
@@ -1786,6 +2413,7 @@ index 1b1cccd..5cce859 100644
 +      // rejecting with nobody to hear it.
 +      query && query !== initial && queryError(query, Errors.connection('CONNECTION_CLOSED', options, socket))
 +      query = results = errorResponse = null
++      retries++
        return reconnect()
 +    }
  
@@ -1806,7 +2434,7 @@ index 1b1cccd..5cce859 100644
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -459,6 +711,10 @@
+@@ -459,6 +753,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    /* Handlers */
    function handle(xs, x = xs[0]) {
@@ -1817,7 +2445,7 @@ index 1b1cccd..5cce859 100644
      (
        x === 68 ? DataRow :                   // D
        x === 100 ? CopyData :                 // d
-@@ -489,6 +745,39 @@
+@@ -489,6 +787,39 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      )(xs)
    }
  
@@ -1857,10 +2485,12 @@ index 1b1cccd..5cce859 100644
    function DataRow(x) {
      let index = 7
      let length
-@@ -533,13 +822,26 @@
+@@ -533,13 +864,28 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    }
  
    function ReadyForQuery(x) {
++    if (initial && (channel_binding === 'require' || scram) && !authenticationComplete())
++      return
 +    connection.status = x[5]
 +    query && query === lastWritten && (lastWritten = null)
 +    connection.inflightSince = connection.inflightCap = 0
@@ -1885,7 +2515,7 @@ index 1b1cccd..5cce859 100644
        } else {
          query.resolve(results || result)
        }
-@@ -547,9 +849,16 @@
+@@ -547,9 +893,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
        errored(errorResponse)
      }
  
@@ -1902,7 +2532,7 @@ index 1b1cccd..5cce859 100644
  
      if (initial) {
        if (target_session_attrs) {
-@@ -559,28 +868,54 @@
+@@ -559,28 +912,54 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
            return terminate()
        }
  
@@ -1963,7 +2593,7 @@ index 1b1cccd..5cce859 100644
          : connection.reserved()
        : ending
          ? terminate()
-@@ -629,8 +964,13 @@
+@@ -629,8 +1008,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
      for (let i = 0; i < length; ++i)
        !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
  
@@ -1978,7 +2608,183 @@ index 1b1cccd..5cce859 100644
    }
  
    function RowDescription(x) {
-@@ -767,15 +1107,23 @@
+@@ -670,27 +1054,59 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       return (query.resolve(query.statement), write(Sync))
+   }
+ 
+-  async function Authentication(x, type = x.readUInt32BE(5)) {
+-    (
+-      type === 3 ? AuthenticationCleartextPassword :
+-      type === 5 ? AuthenticationMD5Password :
+-      type === 10 ? SASL :
+-      type === 11 ? SASLContinue :
+-      type === 12 ? SASLFinal :
+-      type !== 0 ? UnknownAuth :
+-      noop
+-    )(x, type)
++  async function Authentication(x) {
++    const peer = socket
++    try {
++      const type = x.readUInt32BE(5)
++      const handler = type === 0 ? authenticationComplete :
++        type === 3 ? AuthenticationCleartextPassword :
++        type === 5 ? AuthenticationMD5Password :
++        type === 10 ? SASL :
++        type === 11 ? SASLContinue :
++        type === 12 ? SASLFinal : UnknownAuth
++      await handler(x, type, peer)
++    } catch (err) {
++      if (socket === peer && !peer.destroyed) {
++        errored(err)
++        peer.destroy()
++      }
++    }
++  }
++
++  function authFailure(code, message) {
++    errored(Errors.generic(code, message))
++    socket.destroy()
++    return false
++  }
++
++  function bindingRequired() {
++    return authFailure('POSTGRES_CHANNEL_BINDING_REQUIRED', 'Postgres channel_binding=require could not be satisfied: server completed authentication without SCRAM-SHA-256-PLUS.')
++  }
++
++  function authenticationComplete() {
++    if (channel_binding === 'require' && !(scram && scram.usedPlus && scram.verified))
++      return bindingRequired()
++    if (scram && !scram.verified)
++      return authFailure('SASL_SIGNATURE_MISMATCH', 'The server did not return the correct signature')
++    return true
+   }
+ 
+   /* c8 ignore next 5 */
+-  async function AuthenticationCleartextPassword() {
++  async function AuthenticationCleartextPassword(x, type, peer) {
++    if (channel_binding === 'require')
++      return bindingRequired()
+     const payload = await Pass()
++    if (socket !== peer || peer.destroyed) return
+     write(
+       b().p().str(payload).z(1).end()
+     )
+   }
+ 
+-  async function AuthenticationMD5Password(x) {
++  async function AuthenticationMD5Password(x, type, peer) {
++    if (channel_binding === 'require')
++      return bindingRequired()
++    if (!allow_md5_auth)
++      return authFailure('POSTGRES_MD5_AUTH_REFUSED', 'Postgres server requested legacy MD5 password authentication, which is refused by default. Migrate the database role to scram-sha-256, or explicitly opt in with allow_md5_auth=true or GBRAIN_PG_ALLOW_MD5_AUTH=1.')
+     const payload = 'md5' + (
+       await md5(
+         Buffer.concat([
+@@ -699,51 +1115,64 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+         ])
+       )
+     )
+-    write(
+-      b().p().str(payload).z(1).end()
+-    )
+-  }
+-
+-  async function SASL() {
+-    nonce = (await crypto.randomBytes(18)).toString('base64')
+-    b().p().str('SCRAM-SHA-256' + b.N)
+-    const i = b.i
+-    write(b.inc(4).str('n,,n=*,r=' + nonce).i32(b.i - i - 4, i).end())
+-  }
+-
+-  async function SASLContinue(x) {
+-    const res = x.toString('utf8', 9).split(',').reduce((acc, x) => (acc[x[0]] = x.slice(2), acc), {})
+-
+-    const saltedPassword = await crypto.pbkdf2Sync(
+-      await Pass(),
+-      Buffer.from(res.s, 'base64'),
+-      parseInt(res.i), 32,
+-      'sha256'
+-    )
+-
++    if (socket === peer && !peer.destroyed)
++      write(b().p().str(payload).z(1).end())
++  }
++
++  async function SASL(x, type, peer) {
++    const mechanisms = x.toString('utf8', 9).split(b.N).filter(Boolean)
++    const offersPlus = mechanisms.includes('SCRAM-SHA-256-PLUS')
++    const cbHash = channel_binding !== 'disable' && tlsServerEndPointHash(peer)
++    const usedPlus = offersPlus && !!cbHash
++    if (!usedPlus && channel_binding === 'require')
++      return authFailure('POSTGRES_CHANNEL_BINDING_REQUIRED', 'Postgres channel_binding=require could not negotiate SCRAM-SHA-256-PLUS.')
++    if (!usedPlus && !mechanisms.includes('SCRAM-SHA-256'))
++      return authFailure('SASL_MECHANISM_UNSUPPORTED', 'Server did not offer SCRAM-SHA-256 or SCRAM-SHA-256-PLUS')
++    const gs2 = usedPlus ? 'p=tls-server-end-point,,' : !offersPlus && cbHash ? 'y,,' : 'n,,'
++    const cbindInput = (usedPlus ? Buffer.concat([Buffer.from(gs2), cbHash]) : Buffer.from(gs2)).toString('base64')
++    const nonce = (await crypto.randomBytes(18)).toString('base64')
++    if (socket !== peer || peer.destroyed) return
++    const clientFirstBare = 'n=*,r=' + nonce
++    scram = { nonce, clientFirstBare, gs2, cbindInput, usedPlus, continued: false, serverSignature: null, verified: false }
++    const first = gs2 + clientFirstBare
++    write(b().p().str((usedPlus ? 'SCRAM-SHA-256-PLUS' : 'SCRAM-SHA-256') + b.N).i32(Buffer.byteLength(first)).str(first).end())
++  }
++
++  async function SASLContinue(x, type, peer) {
++    const state = scram
++    const serverFirst = x.toString('utf8', 9)
++    const res = Object.create(null)
++    for (const attr of serverFirst.split(',')) {
++      if (!/^[a-zA-Z]=/.test(attr) || attr[0] in res || attr[0] === 'm')
++        return authFailure('SASL_INVALID_MESSAGE', 'Invalid SCRAM server-first attributes')
++      res[attr[0]] = attr.slice(2)
++    }
++    const iterations = Number(res.i)
++    if (!state || state.continued || !res.r || !res.r.startsWith(state.nonce) || res.r.length === state.nonce.length
++      || !res.s || !/^[1-9][0-9]*$/.test(res.i) || !Number.isSafeInteger(iterations) || iterations > 1000000)
++      return authFailure('SASL_INVALID_MESSAGE', 'Invalid SCRAM server nonce, salt, or iteration count')
++    state.continued = true
++    const password = await Pass()
++    const salt = Buffer.from(res.s, 'base64')
++    const saltedPassword = typeof crypto.pbkdf2 === 'function'
++      ? await new Promise((resolve, reject) => crypto.pbkdf2(password, salt, iterations, 32, 'sha256', (err, key) => err ? reject(err) : resolve(key)))
++      : await crypto.pbkdf2Sync(password, salt, iterations, 32, 'sha256')
+     const clientKey = await hmac(saltedPassword, 'Client Key')
+-
+-    const auth = 'n=*,r=' + nonce + ','
+-               + 'r=' + res.r + ',s=' + res.s + ',i=' + res.i
+-               + ',c=biws,r=' + res.r
+-
+-    serverSignature = (await hmac(await hmac(saltedPassword, 'Server Key'), auth)).toString('base64')
+-
+-    const payload = 'c=biws,r=' + res.r + ',p=' + xor(
++    const finalWithoutProof = 'c=' + state.cbindInput + ',r=' + res.r
++    const auth = state.clientFirstBare + ',' + serverFirst + ',' + finalWithoutProof
++    state.serverSignature = (await hmac(await hmac(saltedPassword, 'Server Key'), auth)).toString('base64')
++    const payload = finalWithoutProof + ',p=' + xor(
+       clientKey, Buffer.from(await hmac(await sha256(clientKey), auth))
+     ).toString('base64')
+-
+-    write(
+-      b().p().str(payload).end()
+-    )
++    if (socket === peer && !peer.destroyed && scram === state)
++      write(b().p().str(payload).end())
+   }
+ 
+   function SASLFinal(x) {
+-    if (x.toString('utf8', 9).split(b.N, 1)[0].slice(2) === serverSignature)
+-      return
+-    /* c8 ignore next 5 */
+-    errored(Errors.generic('SASL_SIGNATURE_MISMATCH', 'The server did not return the correct signature'))
+-    socket.destroy()
++    const verifier = x.toString('utf8', 9).split(b.N, 1)[0].split(',')[0]
++    if (!scram || !scram.serverSignature || !verifier.startsWith('v=') || !equalSignature(verifier.slice(2), scram.serverSignature))
++      return authFailure('SASL_SIGNATURE_MISMATCH', 'The server did not return the correct signature')
++    scram.verified = true
+   }
+ 
+   function Pass() {
+@@ -767,15 +1196,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
  
    async function fetchArrayTypes() {
      needsTypes = false
@@ -2010,7 +2816,7 @@ index 1b1cccd..5cce859 100644
    }
  
    function addArrayType(oid, typarray) {
-@@ -821,7 +1169,16 @@
+@@ -821,7 +1258,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
    function retry(q, error) {
      delete statements[q.signature]
      q.retried = error
@@ -2028,7 +2834,91 @@ index 1b1cccd..5cce859 100644
    }
  
    function NotificationResponse(x) {
-@@ -1039,6 +1396,59 @@
+@@ -1019,6 +1465,83 @@ function parseError(x) {
+   return error
+ }
+ 
++function equalSignature(actual, expected) {
++  const a = Buffer.from(actual), b = Buffer.from(expected)
++  if (a.length !== b.length) return false
++  if (typeof crypto.timingSafeEqual === 'function') return crypto.timingSafeEqual(a, b)
++  let different = 0
++  for (let i = 0; i < a.length; i++) different |= a[i] ^ b[i]
++  return different === 0
++}
++
++function tlsServerEndPointHash(sock) {
++  if (!sock || !sock.encrypted || typeof sock.getPeerCertificate !== 'function') return null
++  try {
++    const peer = sock.getPeerCertificate(true)
++    if (!peer || !Buffer.isBuffer(peer.raw) || !peer.raw.length) return null
++    const raw = peer.raw
++    function tlv(offset, limit, tag) {
++      if (offset + 2 > limit || raw[offset++] !== tag) throw Error('Invalid DER tag')
++      let length = raw[offset++]
++      if (length >= 128) {
++        const n = length - 128
++        if (!n || n > 4 || offset + n > limit) throw Error('Invalid DER length')
++        length = raw.readUIntBE(offset, n)
++        offset += n
++      }
++      if (offset + length > limit) throw Error('Truncated DER')
++      return { start: offset, end: offset + length }
++    }
++    function oid(seq) {
++      const id = tlv(seq.start, seq.end, 6)
++      const arcs = []
++      let arc = 0
++      for (let i = id.start; i < id.end; i++) {
++        arc = arc * 128 + (raw[i] & 127)
++        if (!Number.isSafeInteger(arc)) throw Error('Invalid DER OID')
++        if (raw[i] < 128) {
++          if (!arcs.length) {
++            const first = Math.min(2, Math.floor(arc / 40))
++            arcs.push(first)
++            arc -= first * 40
++          }
++          arcs.push(arc)
++          arc = 0
++        }
++      }
++      if (!arcs.length || raw[id.end - 1] >= 128) throw Error('Incomplete DER OID')
++      return { value: arcs.join('.'), end: id.end }
++    }
++    const cert = tlv(0, raw.length, 48)
++    const tbs = tlv(cert.start, cert.end, 48)
++    const algorithm = tlv(tbs.end, cert.end, 48)
++    const signature = oid(algorithm)
++    let hash = {
++      '1.2.840.113549.1.1.4': 'sha256', '1.2.840.113549.1.1.5': 'sha256', '1.2.840.113549.1.1.11': 'sha256',
++      '1.2.840.10045.4.1': 'sha256', '1.2.840.10045.4.3.2': 'sha256', '1.2.840.10040.4.3': 'sha256', '2.16.840.1.101.3.4.3.2': 'sha256',
++      '1.2.840.113549.1.1.12': 'sha384', '1.2.840.10045.4.3.3': 'sha384',
++      '1.2.840.113549.1.1.13': 'sha512', '1.2.840.10045.4.3.4': 'sha512'
++    }[signature.value]
++    if (signature.value === '1.2.840.113549.1.1.10') {
++      hash = 'sha256'
++      if (signature.end < algorithm.end) {
++        const params = tlv(signature.end, algorithm.end, 48)
++        if (params.start < params.end && raw[params.start] === 160) {
++          const explicit = tlv(params.start, params.end, 160)
++          const hashId = oid(tlv(explicit.start, explicit.end, 48))
++          hash = {
++            '1.3.14.3.2.26': 'sha256', '2.16.840.1.101.3.4.2.1': 'sha256',
++            '2.16.840.1.101.3.4.2.2': 'sha384', '2.16.840.1.101.3.4.2.3': 'sha512'
++          }[hashId.value]
++        }
++      }
++    }
++    return hash ? crypto.createHash(hash).update(raw).digest() : null
++  } catch (_) {
++    return null
++  }
++}
++
+ function md5(x) {
+   return crypto.createHash('md5').update(x).digest('hex')
+ }
+@@ -1039,6 +1562,59 @@ function xor(a, b) {
    return buffer
  }
  
@@ -2088,11 +2978,19 @@ index 1b1cccd..5cce859 100644
  function timer(fn, seconds) {
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
-diff --git a/src/index.js b/vendor/postgres/src/index.js
-index c7fba3d..dbeca3e 100644
+diff --git a/src/index.js b/src/index.js
+index c7fba3d..4c878d2 100644
 --- a/src/index.js
-+++ b/vendor/postgres/src/index.js
-@@ -62,10 +62,47 @@ function Postgres(a, b) {
++++ b/src/index.js
+@@ -27,6 +27,7 @@ import largeObject from './large.js'
+ 
+ Object.assign(Postgres, {
+   PostgresError,
++  parseSecurityOptions,
+   toPascal,
+   pascal,
+   toCamel,
+@@ -62,10 +63,47 @@ function Postgres(a, b) {
        , full = Queue()
        , queues = { connecting, reserved, closed, ended, open, busy, full }
  
@@ -2141,7 +3039,7 @@ index c7fba3d..dbeca3e 100644
    Object.assign(sql, {
      get parameters() { return options.parameters },
      largeObject: largeObject.bind(null, sql),
-@@ -200,58 +237,248 @@ function Postgres(a, b) {
+@@ -200,58 +238,248 @@ function Postgres(a, b) {
      return await sql`select pg_notify(${ channel }, ${ '' + payload })`
    }
  
@@ -2280,7 +3178,7 @@ index c7fba3d..dbeca3e 100644
 +    if (ending)
 +      throw Errors.connection('CONNECTION_ENDED', options, options)
 +    const sql = open.length
-+      ? claim(open.shift())
++      ? claim(open.pop())
        : await new Promise((resolve, reject) => {
 -        const query = { reserve: resolve, reject }
 +        let settled = false
@@ -2414,7 +3312,7 @@ index c7fba3d..dbeca3e 100644
        let uncaughtError
          , result
  
-@@ -281,6 +508,8 @@ function Postgres(a, b) {
+@@ -281,6 +509,8 @@ function Postgres(a, b) {
        return result
  
        function savepoint(name, fn) {
@@ -2423,7 +3321,7 @@ index c7fba3d..dbeca3e 100644
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -290,18 +519,33 @@ function Postgres(a, b) {
+@@ -290,18 +520,33 @@ function Postgres(a, b) {
  
        function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
@@ -2463,7 +3361,19 @@ index c7fba3d..dbeca3e 100644
      }
    }
  
-@@ -351,7 +595,7 @@ function Postgres(a, b) {
+@@ -330,8 +575,10 @@ function Postgres(a, b) {
+     if (ending)
+       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
+ 
++    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
++    // connection and the rest close through idle_timeout instead of each being touched in turn.
+     if (open.length)
+-      return go(open.shift(), query)
++      return go(open.pop(), query)
+ 
+     if (closed.length)
+       return connect(closed.shift(), query)
+@@ -351,7 +598,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -2472,7 +3382,7 @@ index c7fba3d..dbeca3e 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +606,25 @@ function Postgres(a, b) {
+@@ -362,6 +609,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -2498,7 +3408,7 @@ index c7fba3d..dbeca3e 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +661,14 @@ function Postgres(a, b) {
+@@ -398,7 +664,14 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -2514,7 +3424,7 @@ index c7fba3d..dbeca3e 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,12 +688,50 @@ function Postgres(a, b) {
+@@ -418,15 +691,105 @@ function Postgres(a, b) {
        : move(c, full)
    }
  
@@ -2566,16 +3476,85 @@ index c7fba3d..dbeca3e 100644
    }
  }
  
-@@ -444,7 +752,7 @@ function parseOptions(a, b) {
++const clientSecurityOptions = new Set([
++  'ssl', 'sslmode', 'sslrootcert',
++  'ssl_min_protocol_version', 'sslminprotocolversion',
++  'channel_binding', 'allow_md5_auth'
++])
++const unsupportedSecurityOptions = [
++  'require_auth', 'sslcrl', 'ssl_max_protocol_version', 'sslmaxprotocolversion', 'sslcert', 'sslkey'
++]
++
++function parseSecurityOptions(o, query, env) {
++  const nonEmpty = v => v === '' ? undefined : v
++  for (const key of unsupportedSecurityOptions) {
++    if (nonEmpty(o[key]) != null || nonEmpty(query[key]) != null)
++      throw new Error('Unsupported Postgres security option: ' + key)
++  }
++
++  const urlMode = query.sslmode || query.ssl
++  let source = o.ssl != null && o.ssl !== '' ? 'option' : urlMode ? 'url' : env.PGSSLMODE || env.PGSSL ? 'env' : null
++  const ssl_explicit = source !== null
++  let ssl = source === 'option' ? o.ssl : source === 'url' ? urlMode : env.PGSSLMODE || env.PGSSL || undefined
++  if (!(source === 'env' && !env.PGSSLMODE) && (ssl === 'disable' || ssl === 'false'))
++    ssl = false
++
++  const sslrootcert = nonEmpty(o.sslrootcert) ?? nonEmpty(query.sslrootcert) ?? nonEmpty(env.PGSSLROOTCERT) ?? null
++  if (sslrootcert != null && typeof sslrootcert !== 'string')
++    throw new Error('sslrootcert must be a certificate file path or system')
++  if (sslrootcert) {
++    if (!source)
++      source = nonEmpty(o.sslrootcert) != null ? 'option' : nonEmpty(query.sslrootcert) != null ? 'url' : 'env'
++    if (sslrootcert === 'system') {
++      if (ssl === false || (typeof ssl === 'string' && ssl !== 'verify-full' && ssl !== 'true') || (ssl && typeof ssl === 'object' && ssl.rejectUnauthorized === false))
++        throw new Error('sslrootcert=system requires sslmode=verify-full')
++      ssl ??= 'verify-full'
++    } else if (ssl === undefined || ['require', 'allow', 'prefer'].includes(ssl)) {
++      ssl = 'verify-ca'
++    }
++  }
++
++  const minVersion = nonEmpty(o.ssl_min_protocol_version) ?? nonEmpty(o.sslminprotocolversion)
++    ?? nonEmpty(query.ssl_min_protocol_version) ?? nonEmpty(query.sslminprotocolversion) ?? nonEmpty(env.PGSSLMINPROTOCOLVERSION)
++  const ssl_min_protocol_version = minVersion ?? 'TLSv1.3'
++  if (!['TLSv1.2', 'TLSv1.3'].includes(ssl_min_protocol_version))
++    throw new Error('ssl_min_protocol_version must be TLSv1.2 or TLSv1.3')
++  const channel_binding = nonEmpty(o.channel_binding) ?? nonEmpty(query.channel_binding) ?? nonEmpty(env.PGCHANNELBINDING) ?? 'prefer'
++  if (!['prefer', 'require', 'disable'].includes(channel_binding))
++    throw new Error('channel_binding must be prefer, require, or disable')
++  const md5 = nonEmpty(o.allow_md5_auth) ?? nonEmpty(query.allow_md5_auth) ?? nonEmpty(env.GBRAIN_PG_ALLOW_MD5_AUTH) ?? false
++  if (![true, false, 'true', 'false', '1', '0'].includes(md5))
++    throw new Error('allow_md5_auth must be true, false, 1, or 0')
++  return { source, ssl_explicit, ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth: [true, 'true', '1'].includes(md5) }
++}
++
+ function parseOptions(a, b) {
+   if (a && a.shared)
+     return a
+@@ -440,19 +803,29 @@ function parseOptions(a, b) {
+       , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
+ 
+   o.no_prepare && (o.prepare = false)
+-  query.sslmode && (query.ssl = query.sslmode, delete query.sslmode)
    'timeout' in o && (console.log('The timeout option is deprecated, use idle_timeout instead'), o.idle_timeout = o.timeout) // eslint-disable-line
-   query.sslrootcert === 'system' && (query.ssl = 'verify-full')
+-  query.sslrootcert === 'system' && (query.ssl = 'verify-full')
++  const { ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth } = parseSecurityOptions(o, query, env)
++  let sslrootcert_pem = null
++  if ((ssl || typeof o.ssl_for_host === 'function') && sslrootcert && sslrootcert !== 'system') {
++    if (typeof fs.readFileSync !== 'function')
++      throw new Error('sslrootcert file path is not supported in this runtime')
++    sslrootcert_pem = fs.readFileSync(sslrootcert, 'utf8')
++    if (!sslrootcert_pem.includes('-----BEGIN CERTIFICATE-----'))
++      throw new Error('sslrootcert must contain a PEM certificate')
++  }
  
 -  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'backoff', 'keep_alive']
 +  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
    const defaults = {
      max             : globalThis.Cloudflare ? 3 : 10,
-     ssl             : false,
-@@ -453,6 +761,10 @@ function parseOptions(a, b) {
+-    ssl             : false,
+     sslnegotiation  : null,
+     idle_timeout    : null,
      connect_timeout : 30,
      max_lifetime    : max_lifetime,
      max_pipeline    : 100,
@@ -2586,7 +3565,25 @@ index c7fba3d..dbeca3e 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -491,11 +803,19 @@ function parseOptions(a, b) {
+@@ -468,6 +841,9 @@ function parseOptions(a, b) {
+     path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
+     database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
+     user            : user,
++    ssl             : ssl ?? false,
++    ssl_for_host    : typeof o.ssl_for_host === 'function' ? o.ssl_for_host : null,
++    sslrootcert, sslrootcert_pem, ssl_min_protocol_version, channel_binding, allow_md5_auth,
+     pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
+     ...Object.entries(defaults).reduce(
+       (acc, [k, d]) => {
+@@ -484,18 +860,26 @@ function parseOptions(a, b) {
+     connection      : {
+       application_name: env.PGAPPNAME || 'postgres.js',
+       ...o.connection,
+-      ...Object.entries(query).reduce((acc, [k, v]) => (k in defaults || (acc[k] = v), acc), {})
++      ...Object.entries(query).reduce((acc, [k, v]) => (k in defaults || clientSecurityOptions.has(k) || (acc[k] = v), acc), {})
+     },
+     types           : o.types || {},
+     target_session_attrs: tsa(o, url, env),
      onnotice        : o.onnotice,
      onnotify        : o.onnotify,
      onclose         : o.onclose,
@@ -2607,10 +3604,10 @@ index c7fba3d..dbeca3e 100644
      ...mergeUserTypes(o.types)
    }
  }
-diff --git a/src/query.js b/vendor/postgres/src/query.js
+diff --git a/src/query.js b/src/query.js
 index 0d44a15..9696778 100644
 --- a/src/query.js
-+++ b/vendor/postgres/src/query.js
++++ b/src/query.js
 @@ -23,11 +23,12 @@ export class Query extends Promise {
      this.state = null
      this.statement = null
@@ -2651,22 +3648,35 @@ index 0d44a15..9696778 100644
            })
            this.execute()
            return promise
-diff --git a/src/queue.js b/vendor/postgres/src/queue.js
-index c4ef971..8fba891 100644
+diff --git a/src/queue.js b/src/queue.js
+index c4ef971..d22ec06 100644
 --- a/src/queue.js
-+++ b/vendor/postgres/src/queue.js
-@@ -15,6 +15,7 @@ function Queue(initial = []) {
++++ b/src/queue.js
+@@ -15,6 +15,20 @@ function Queue(initial = []) {
          : (xs.splice(index, 1), x)
      },
      push: (x) => (xs.push(x), x),
 +    peek: () => xs[index],
++    pop: () => {
++      if (xs.length === index)
++        return undefined
++
++      const out = xs.pop()
++
++      if (index === xs.length) {
++        index = 0
++        xs = []
++      }
++
++      return out
++    },
      shift: () => {
        const out = xs[index++]
  
-diff --git a/src/types.js b/vendor/postgres/src/types.js
+diff --git a/src/types.js b/src/types.js
 index 7c7c2b9..d462498 100644
 --- a/src/types.js
-+++ b/vendor/postgres/src/types.js
++++ b/src/types.js
 @@ -80,7 +80,7 @@ export function handleValue(x, parameters, types, options) {
        : value = x = options.transform.undefined
  
@@ -2676,11 +3686,25 @@ index 7c7c2b9..d462498 100644
    }
  
    return '$' + (types.push(
-diff --git a/types/index.d.ts b/vendor/postgres/types/index.d.ts
-index 13c3432f7..1c4a50bbb 100644
+diff --git a/types/index.d.ts b/types/index.d.ts
+index 13c3432..df27f55 100644
 --- a/types/index.d.ts
-+++ b/vendor/postgres/types/index.d.ts
-@@ -119,6 +119,63 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
++++ b/types/index.d.ts
+@@ -44,7 +44,12 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
+    * How to deal with ssl (can be a tls.connect option object)
+    * @default false
+   */
+-  ssl: 'require' | 'allow' | 'prefer' | 'verify-full' | boolean | object;
++  ssl: 'require' | 'allow' | 'prefer' | 'verify-ca' | 'verify-full' | boolean | object;
++  ssl_for_host?: (host: string) => 'require' | 'allow' | 'prefer' | 'verify-ca' | 'verify-full' | boolean | object;
++  ssl_min_protocol_version?: 'TLSv1.2' | 'TLSv1.3';
++  sslrootcert?: string;
++  channel_binding?: 'prefer' | 'require' | 'disable';
++  allow_md5_auth?: boolean;
+   /**
+    * Max number of connections
+    * @default 10
+@@ -119,6 +124,63 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
     */
    publications: string
    onclose: (connId: number) => void;
@@ -2744,7 +3768,23 @@ index 13c3432f7..1c4a50bbb 100644
    backoff: boolean | ((attemptNum: number) => number);
    max_lifetime: number | null;
    keep_alive: number | null;
-@@ -605,7 +662,7 @@ declare namespace postgres {
+@@ -198,6 +260,15 @@ type Return<T, K extends readonly any[]> =
+   postgres.Helper<T, K>
+ 
+ declare namespace postgres {
++  function parseSecurityOptions(options: Record<string, unknown>, query: Record<string, string>, env: Record<string, string | undefined>): {
++    source: 'option' | 'url' | 'env' | null;
++    ssl_explicit: boolean;
++    ssl: string | boolean | object | undefined;
++    sslrootcert: string | null;
++    ssl_min_protocol_version: 'TLSv1.2' | 'TLSv1.3';
++    channel_binding: 'prefer' | 'require' | 'disable';
++    allow_md5_auth: boolean;
++  };
+   class PostgresError extends Error {
+     name: 'PostgresError';
+     severity_local: string;
+@@ -605,7 +676,7 @@ declare namespace postgres {
      writable(): Promise<Writable>;
  
      execute(): this;
@@ -2753,7 +3793,7 @@ index 13c3432f7..1c4a50bbb 100644
  
      /**
       * @deprecated `.stream` has been renamed to `.forEach`
-@@ -659,6 +716,7 @@ declare namespace postgres {
+@@ -659,6 +730,7 @@ declare namespace postgres {
    | Fragment[]
  
    interface UnsafeQueryOptions {
@@ -2761,7 +3801,7 @@ index 13c3432f7..1c4a50bbb 100644
      /**
       * When executes query as prepared statement.
       * @default false
-@@ -705,6 +763,8 @@ declare namespace postgres {
+@@ -705,6 +777,8 @@ declare namespace postgres {
  
      options: ParsedOptions<TTypes>;
      parameters: ConnectionParameters;
@@ -2770,7 +3810,7 @@ index 13c3432f7..1c4a50bbb 100644
  
      end(options?: { timeout?: number | undefined } | undefined): Promise<void>;
  
-@@ -716,11 +776,21 @@ declare namespace postgres {
+@@ -716,11 +790,21 @@ declare namespace postgres {
  
      begin<T>(cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
      begin<T>(options: string, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
@@ -2793,7 +3833,7 @@ index 13c3432f7..1c4a50bbb 100644
      savepoint<T>(cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
      savepoint<T>(name: string, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
  
-@@ -728,6 +798,8 @@ declare namespace postgres {
+@@ -728,6 +812,8 @@ declare namespace postgres {
    }
  
    interface ReservedSql<TTypes extends Record<string, unknown> = {}> extends Sql<TTypes> {

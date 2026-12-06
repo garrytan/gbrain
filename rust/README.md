@@ -156,7 +156,7 @@ instead of moving it to 19 on open; only the shadow seed's resume uses it ([docs
 Each family of store methods is documented in its own file under [`docs/store/`](docs/store/),
 one file per family, so documenting a new family adds a file and edits nothing here. The
 families, their files and their key tags are listed in
-[docs/designs/RUST_ENGINE_INTERFACES.md](../docs/designs/RUST_ENGINE_INTERFACES.md).
+[internal/docs/designs/RUST_ENGINE_INTERFACES.md](../internal/docs/designs/RUST_ENGINE_INTERFACES.md).
 
 ### Deterministic simulation
 
@@ -215,7 +215,7 @@ Errors from the addon are real `Error` objects with a `code`:
 | `engine_swap_write_fenced` | An engine swap run fences the store until its route probe passes (`gbrain_store::swap_fence`, [docs/store/swap-fence.md](docs/store/swap-fence.md)). Nothing was written. The message names the run; the TypeScript wrapper maps it to the typed `engine_swap_write_fenced` refusal. |
 | `store_io` | The file system or the storage engine failed; the write did not commit. |
 | `store_corrupt` | The records fail their integrity check, or `FORMAT` names another brain. A restore rotates the brain id in the format record first and `FORMAT` after; a `FORMAT` that still names the id the record says it rotated from is stale, not another brain, and the next open rebuilds it. Restores run one at a time in a process, and a restore first brings a stale `FORMAT` up to the id the record holds before it commits another rotation, so `FORMAT` is never more than one rotation behind; if that write fails it refuses with `store_io` and changes nothing. |
-| `invalid_state` | The call does not fit the handle's state (`open` on an open handle; `restoreQuarantine` inside a transaction, or with a restore id already applied), or `finishWrite` met a request that already ended. |
+| `invalid_state` | The call does not fit the handle's state (`open` on an open handle; `restoreQuarantine` inside a transaction, or with a restore id already applied), or `finishWrite` met a request that already ended; also any read, write, savepoint or commit on a transaction that is rollback-only after a panic or a failed statement it could not undo ([docs/store/transactions.md](docs/store/transactions.md)). |
 | `lease_lost` | Multi-user mode: a lease fence failed (`leases.rs`). The message is JSON `{ reason, name, epoch, current_epoch }`; `reason` is `not_found`, `epoch_moved`, `released`, `expired`, `fence_missing` or `claim_epoch_mismatch`. Nothing was written. |
 | `snapshot_cancelled` | `snapshotTo` was cancelled with `snapshotCancel`. It removed what it wrote and released its read before it rejected. |
 | `probe_too_large` | `readTextMentionPages` listed pages whose slugs, titles and projected frontmatter add up to more than 16 MiB. Nothing is returned; list fewer pages. |
@@ -231,7 +231,7 @@ Errors from the addon are real `Error` objects with a `code`:
 | `invalid_slug` | The slug failed `validateSlug`. |
 | `source_not_found` | A page write named a source that does not exist. |
 | `page_not_found` | `addTag`, `addPageTagsById`, `createVersion`, `addLink` or `addTimelineEntry` named a page that does not exist. |
-| `page_ambiguous` | `readPageSnapshot` under `requireUnambiguous` found more than one readable page for the identifier. The addon rejects with this code. The TypeScript wrapper converts it to `PageSnapshotAmbiguousError` in `src/core/rust-engine/store-errors.ts`. |
+| `page_ambiguous` | `readPageSnapshot` under `requireUnambiguous` found more than one readable page for the identifier. The addon rejects with this code. The TypeScript wrapper is to convert it to `PageSnapshotAmbiguousError` in `src/core/rust-engine/store-errors.ts`; that mapping does not exist there yet (`mapStoreError` returns every other code unchanged), so the code stays on the error. |
 | `constraint_violation` | A write breaks a table constraint PGLite enforces: a `linkSource` outside its CHECK, or a `deletePage` whose origin clear collides with another link. |
 | `revision_conflict` | `expectedRevision` does not match the page. |
 | `revision_required` | The page exists and the caller sent `force: false` without `expectedRevision`. |

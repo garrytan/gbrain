@@ -85,6 +85,8 @@ CHECKS=(
   "check:orphan-modules"
   # agent contract v1 (A2): generated docs/guides/error-codes.md matches the registry
   "check:error-codes"
+  # internal/docs/designs/rust-engine/status.md matches the Rust member table and status-inputs.json
+  "check:rust-engine-status"
   # #5575 ENG-16: write-gate detector patterns are bounded and window-safe
   "check:write-gate-regex"
   # agent contract v1 scanner (B9): shrink-only per-rule baselines
@@ -124,9 +126,8 @@ CHECKS=(
   # D8: every DATABASE_URL-gated PostgreSQL arm outside test/e2e/ runs in a
   # named Postgres lane (TS AST).
   "check:postgres-lanes"
-  # C2: weight maps name only existing files; the unweighted share per lane
-  # warns (step summary) and fails only on the scheduled run.
-  "check:weight-coverage"
+  # GST-4937: generated CI shard-weight JSONs belong in CI cache/artifacts, not git.
+  "check:no-committed-shard-weights"
   # X1 (wave 9 lane A): every recipe model is priced or marked unpriced_models.
   "check:recipe-pricing"
   # ── light tail (sub-second greps; historical order) ──
@@ -144,6 +145,8 @@ CHECKS=(
   "check:system-of-record"
   "check:eval-glossary"
   "check:tool-catalog"
+  "check:cli-reference"
+  "check:tool-reference"
   "check:skills-manifest"
   # GBRA-225: skills.lock.history.json covers the lock and only grows.
   "check:skills-lock-history"
@@ -218,6 +221,9 @@ CHECKS=(
   # and scripts/engine-kind-branches-baseline.tsv.
   "check:engine-raw-sql-ratchet"
   "check:engine-kind-branches"
+  # A raw-SQL call on the Rust-served surface (operations, search, sources/sync/import) needs a typed member, a
+  # capability test or a baseline row with a reason; baseline scripts/rust-raw-reads-baseline.tsv.
+  "check:rust-raw-reads"
   # GBRA-248 W1: world reads in src/core (loadConfig, env, fs, module state,
   # spawn, process hooks) only fall; baseline scripts/core-world-reads-baseline.tsv.
   "check:core-world-reads"
@@ -245,6 +251,7 @@ CHECKS=(
   "check:sync-run-state"
   "check:schema-migrations"
   "check:schema-fresh"
+  "check:pglite-fresh-schema"
   # W7 (refactor wave 1): workflow phrases the wave retired stay out of the
   # docs agents follow (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, docs/, skills/).
   "check:retired-phrases"
@@ -261,6 +268,8 @@ CHECKS=(
   "check:public-surface"
   # CHANGELOG.md keeps every release heading origin/master has (a cut file is refused).
   "check:changelog-headings"
+  # README.md does not grow in line count on feature PRs without an explicit readme-edit opt-in.
+  "check:readme-append"
   "check:structural-manifest"
   # Every generated artifact's freshness in one place (GBRA-47 B8); its Fix
   # line is `bun run regen:all`, the same code path that regenerates them.

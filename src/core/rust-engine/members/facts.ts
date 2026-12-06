@@ -58,6 +58,9 @@ export const FACTS_MEMBERS = {
   listUnlinkedConversationSlugs: 'facts',
   countFactEmbeddingCoverage: 'facts',
   countStaleFactEmbeddings: 'facts',
+  readStaleFactEmbeddingCensus: 'facts',
+  listStaleFactEmbeddingBatch: 'facts',
+  installFactEmbeddings: 'facts',
   countSegmentedCensusPages: 'facts',
   readFactTableCatalog: 'facts',
 
@@ -379,6 +382,7 @@ export const FACTS_MEMBERS = {
   listStandingPreferences: 'facts',
   listLexicalContestCandidates: 'facts',
   listFactsFromQuotedPages: 'facts',
+  listFactQuotedPageMatches: 'facts',
   listOwnerTierFacts: 'facts',
   listRestatedPrivateCopies: 'facts',
   countDerivedFactTaint: 'facts',

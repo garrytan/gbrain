@@ -16,6 +16,7 @@ use crate::error::{
     PAGE_AMBIGUOUS, PAGE_NOT_FOUND, REVISION_CONFLICT, REVISION_REQUIRED, Result, StoreError,
 };
 use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::generations::needs_rederive::page_marked;
 use crate::keyword::{TRGM_SIMILARITY_THRESHOLD, sql_ilike, trgm_similarity};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::sources::{DEFAULT_SOURCE, all_sources, require_source};
@@ -24,6 +25,7 @@ use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -332,6 +334,22 @@ pub struct ReadScope {
     pub require_live_source: bool,
     pub preserve_exact_identity: bool,
     pub exact_slug: bool,
+}
+
+/// Options of `deletePage`: the source, and `ifUnchanged`, the revision (or content hash) the page must still hold.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeletePageOptions {
+    pub source_id: Option<String>,
+    pub if_unchanged: Option<UnchangedGuard>,
+}
+
+/// The state a guarded delete expects: `revision` (null for none) and `contentHash`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UnchangedGuard {
+    pub revision: Option<String>,
+    pub content_hash: Option<String>,
 }
 
 /// Options of `getTags`: the scope, `liveOnly` (a soft-deleted page has no tags) and the page
@@ -1272,6 +1290,7 @@ fn body_write_chunker_version(
 }
 
 /// Inserts or updates a page inside the caller's write transaction. Returns the stored record.
+#[cfg(test)]
 pub(crate) fn put_page_in(
     tx: &mut dyn KvWrite,
     env: &dyn Env,
@@ -1279,12 +1298,29 @@ pub(crate) fn put_page_in(
     input: &PageInput,
     options: &PutPageOptions,
 ) -> Result<PageRecord> {
+    put_page_counting(tx, env, slug, input, options, &Cell::new(false))
+}
+
+/// [`put_page_in`], which sets `drawn` the moment the write takes a page id. TypeScript's one
+/// `INSERT ... ON CONFLICT DO UPDATE` draws the `pages_id_seq` value while it builds the row, so
+/// the draw happens for an update and for a write the database then refuses (a body over a
+/// segmented page), and a sequence value is never given back. A caller on a single writer that
+/// rolls back after `drawn` is set must burn the id itself ([`Store::burn_page_id`]).
+pub(crate) fn put_page_counting(
+    tx: &mut dyn KvWrite,
+    env: &dyn Env,
+    slug: &str,
+    input: &PageInput,
+    options: &PutPageOptions,
+    drawn: &Cell<bool>,
+) -> Result<PageRecord> {
     let slug = validate_slug(slug)?;
     let source_id = options
         .source_id
         .clone()
         .unwrap_or_else(|| DEFAULT_SOURCE.into());
     let _upsert = crate::write_scope::grant::page_upsert(page_key(&source_id, &slug));
+    // TypeScript's `lockPageKeys` refuses a missing source before the INSERT, so no page id is drawn.
     require_source(&*tx, &source_id)?;
     let existing = read_page(&*tx, &source_id, &slug)?;
     if options.expected_revision.is_some() || options.force.is_some() {
@@ -1324,7 +1360,6 @@ pub(crate) fn put_page_in(
             ),
         ));
     }
-    assert_body_inline(existing.as_ref())?;
     let now = env.now_micros();
     let effective_date = input
         .effective_date
@@ -1344,10 +1379,15 @@ pub(crate) fn put_page_in(
     let page_kind = input.page_kind.clone().unwrap_or_else(|| "markdown".into());
     let new_version = new_page_chunker_version(input.chunker_version)?;
 
+    // The INSERT's row is built here: the id is drawn (and dropped for an update), then
+    // `pages_body_storage_chk` refuses a body over a segmented page.
+    let drawn_id = next_id(tx, NEXT_PAGE_ID)?;
+    drawn.set(true);
+    assert_body_inline(existing.as_ref())?;
     let existed = existing.is_some();
     let record = match existing {
         None => PageRecord {
-            id: next_id(tx, NEXT_PAGE_ID)?,
+            id: drawn_id,
             source_id,
             slug,
             page_type: input.page_type.clone(),
@@ -1638,7 +1678,24 @@ impl Store {
         input: &PageInput,
         options: &PutPageOptions,
     ) -> Result<Value> {
-        self.write(|tx| Ok(put_page_in(tx, &*self.env, slug, input, options)?.to_page()))
+        let drawn = Cell::new(false);
+        let out = self.write(|tx| {
+            drawn.set(false);
+            Ok(put_page_counting(tx, &*self.env, slug, input, options, &drawn)?.to_page())
+        });
+        if out.is_err() {
+            self.burn_page_id(&drawn);
+        }
+        out
+    }
+
+    /// A write that took a page id and then rolled back keeps the id spent, as a Postgres sequence
+    /// does. A bound transaction and concurrent writers already keep it (`transactions.rs`,
+    /// `OccKv`); a single writer drops it with the transaction, so one id is taken again here.
+    pub(crate) fn burn_page_id(&self, drawn: &Cell<bool>) {
+        if drawn.get() && self.bound.is_none() && self.one_writer {
+            let _ = self.write(|tx| next_id(tx, NEXT_PAGE_ID).map(|_| ()));
+        }
     }
 
     /// `listPages(filters)`. Sorted by `updated_at` with no type, tag or slug filter it walks the
@@ -1672,8 +1729,8 @@ impl Store {
             .collect();
         // One snapshot serves the page scan and the family columns.
         let read = self.read()?;
-        let matches = |p: &PageRecord| {
-            (filters.include_deleted || p.deleted_at_us.is_none())
+        let matches = |p: &PageRecord| -> Result<bool> {
+            Ok((filters.include_deleted || p.deleted_at_us.is_none())
                 && filters.page_type.as_ref().is_none_or(|t| &p.page_type == t)
                 && filters.tag.as_ref().is_none_or(|t| p.tags.contains(t))
                 && sources
@@ -1698,6 +1755,11 @@ impl Store {
                             || (p.updated_at_us == *ts && p.slug.as_str() > slug.as_str())
                     }
                 }
+                && !page_marked(&*read, p.id)?
+                && match &filters.exclude_private {
+                    Some(policy) => !page_hidden(&*read, p, policy)?,
+                    None => true,
+                })
         };
         // Sorted by updated_at with no type, tag or slug filter: walk the updated-order lookup
         // (`keyed_index.rs`) and stop at offset + limit kept rows, the same rows in the same order.
@@ -1719,7 +1781,6 @@ impl Store {
             let want = offset.saturating_add(limit);
             let floor = after.as_ref().map(|(ts, _)| *ts);
             let mut kept: Vec<PageRecord> = Vec::new();
-            let mut failure = None;
             if want > 0 {
                 crate::keyed_index::walk_pages_by_updated(
                     &*read,
@@ -1730,26 +1791,13 @@ impl Store {
                         if newest_first && floor.is_some_and(|ts| page.updated_at_us < ts) {
                             return Ok(false);
                         }
-                        if !matches(&page) {
+                        if !matches(&page)? {
                             return Ok(true);
-                        }
-                        if let Some(policy) = &filters.exclude_private {
-                            match page_hidden(&*read, &page, policy) {
-                                Ok(true) => return Ok(true),
-                                Ok(false) => {}
-                                Err(e) => {
-                                    failure = Some(e);
-                                    return Ok(false);
-                                }
-                            }
                         }
                         kept.push(page);
                         Ok(kept.len() < want)
                     },
                 )?;
-            }
-            if let Some(e) = failure {
-                return Err(e);
             }
             return kept
                 .iter()
@@ -1758,18 +1806,11 @@ impl Store {
                 .map(|page| page.to_page_with_columns(&*read))
                 .collect();
         }
-        let mut pages: Vec<PageRecord> = all_pages(&*read)?
-            .into_iter()
-            .filter(|p| matches(p))
-            .collect();
-        if let Some(policy) = &filters.exclude_private {
-            let mut kept = Vec::with_capacity(pages.len());
-            for page in pages {
-                if !page_hidden(&*read, &page, policy)? {
-                    kept.push(page);
-                }
+        let mut pages = Vec::new();
+        for page in all_pages(&*read)? {
+            if matches(&page)? {
+                pages.push(page);
             }
-            pages = kept;
         }
         match filters.sort.as_deref() {
             Some("updated_asc") => pages.sort_by(cmp_updated),
@@ -1845,7 +1886,9 @@ impl Store {
             let sim = trgm_similarity(&page.title, partial);
             // `title % partial` compares the f32 score, widened, with the f64 threshold.
             let similar = f64::from(sim) >= TRGM_SIMILARITY_THRESHOLD;
-            if !(exact || similar || sql_ilike(&page.slug, &pattern)) {
+            if !(exact || similar || sql_ilike(&page.slug, &pattern))
+                || page_marked(&*read, page.id)?
+            {
                 continue;
             }
             if let Some(policy) = &scope.exclude_private
@@ -1936,6 +1979,28 @@ impl Store {
         })
     }
 
+    /// `deletePage(slug, { sourceId, ifUnchanged })`: `delete_page`, but the row goes only while it still holds the
+    /// revision the caller read, as `knowledge_revision::text = $revision` does; with no revision, only a row whose
+    /// revision is null and whose content hash equals `content_hash`. A page here always has a revision, so a null
+    /// revision matches no row. A page that changed (or is gone) stays untouched.
+    pub fn delete_page_if_unchanged(
+        &self,
+        slug: &str,
+        source_id: Option<&str>,
+        revision: Option<&str>,
+        _content_hash: Option<&str>,
+    ) -> Result<()> {
+        self.write(|tx| {
+            let source = source_id.unwrap_or(DEFAULT_SOURCE);
+            if let Some(page) = read_page(&*tx, source, slug)?
+                && revision.is_some_and(|r| page.knowledge_revision == r)
+            {
+                remove_page(tx, &page)?;
+            }
+            Ok(())
+        })
+    }
+
     /// `getTags(slug, opts)`, sorted. A page the `exclude_private` page policy hides has no tags.
     pub fn get_tags(&self, slug: &str, scope: &ReadScope) -> Result<Vec<String>> {
         let read = self.read()?;
@@ -1959,24 +2024,27 @@ impl Store {
     /// a page `liveOnly` or the page policy drops.
     pub fn get_tags_query(&self, slug: &str, query: &TagsQuery) -> Result<Vec<String>> {
         let read = self.read()?;
-        let page = find_in_scope(
-            &*read,
-            &slug.to_lowercase(),
-            &query.source_id,
-            &query.source_ids,
-            !query.live_only,
-        )?;
-        let Some(page) = page else {
-            return Ok(Vec::new());
+        let slug = slug.to_lowercase();
+        let mut tags = BTreeSet::new();
+        let sources: Vec<&str> = match &query.source_ids {
+            Some(ids) if !ids.is_empty() => ids.iter().map(String::as_str).collect(),
+            _ => vec![query.source_id.as_deref().unwrap_or(DEFAULT_SOURCE)],
         };
-        if let Some(policy) = &query.exclude_private
-            && crate::facts::page_hidden(&*read, &page, policy)?
-        {
-            return Ok(Vec::new());
+        for source in sources {
+            let Some(page) = read_page(&*read, source, &slug)? else {
+                continue;
+            };
+            if query.live_only && (page.deleted_at_us.is_some() || page_marked(&*read, page.id)?) {
+                continue;
+            }
+            if let Some(policy) = &query.exclude_private
+                && crate::facts::page_hidden(&*read, &page, policy)?
+            {
+                continue;
+            }
+            tags.extend(page.tags);
         }
-        let mut tags = page.tags;
-        tags.sort();
-        Ok(tags)
+        Ok(tags.into_iter().collect())
     }
 
     /// `addTag`: `page_not_found` when the page does not exist. An explicit add claims the tag
@@ -3480,6 +3548,40 @@ mod tests {
             .unwrap();
         put_at(&store, "b", Some("notes/a.md"), Some("other")).unwrap();
         assert_eq!(origin_keys(&store).len(), 2);
+    }
+
+    #[test]
+    fn a_guarded_delete_removes_a_page_only_while_it_holds_the_revision_read() {
+        let store = crate::test_support::store();
+        put_at(&store, "a", None, None).unwrap();
+        let live = |slug: &str| {
+            read_page(&*store.read().unwrap(), DEFAULT_SOURCE, slug)
+                .unwrap()
+                .is_some()
+        };
+        let revision = read_page(&*store.read().unwrap(), DEFAULT_SOURCE, "a")
+            .unwrap()
+            .unwrap()
+            .knowledge_revision;
+        // A stale revision, a null revision (this store never has one) and another source leave the page.
+        store
+            .delete_page_if_unchanged("a", None, Some("stale"), None)
+            .unwrap();
+        store
+            .delete_page_if_unchanged("a", None, None, None)
+            .unwrap();
+        store
+            .delete_page_if_unchanged("a", Some("other"), Some(&revision), None)
+            .unwrap();
+        assert!(live("a"));
+        // The revision it holds removes it; a repeat, or a page that is gone, is not an error.
+        store
+            .delete_page_if_unchanged("a", None, Some(&revision), None)
+            .unwrap();
+        assert!(!live("a"));
+        store
+            .delete_page_if_unchanged("a", None, Some(&revision), None)
+            .unwrap();
     }
 
     #[test]

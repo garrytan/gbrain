@@ -21,6 +21,7 @@ import { codeEntry, codeRetryable, exitCodeForCode } from '../src/core/error-cat
 import { errorCodeRow } from '../src/core/error-docs.ts';
 
 const GUIDE = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'error-codes.md'), 'utf8');
+const CATALOG = readFileSync(join(import.meta.dir, '..', 'docs', 'reference', 'error-codes-catalog.md'), 'utf8');
 
 describe('brain_missing registry entry matches what doctor does', () => {
   const entry = codeEntry('brain_missing')!;
@@ -56,10 +57,11 @@ describe('brain_missing registry entry matches what doctor does', () => {
     expect(entry.why).toBe("A health check never creates the thing it checks: connecting to a missing PGLite path would build a new empty brain there, migrate it and report it healthy while the real notes sit elsewhere. Creating a new empty datastore is the user's decision, since the old notes would not be in it: for the host brain it is `gbrain init --pglite --no-embedding --path <where>`; for a mount, `gbrain init` is not the way, because it rewrites the host brain's config.");
   });
 
-  test('the generated guide row carries the same meaning, why and exit', () => {
+  test('the generated guide and catalog rows carry the same meaning, why and exit', () => {
     const row = errorCodeRow('brain_missing')!;
     expect(row.exit_code).toBe(1);
     expect(GUIDE).toContain(row.meaning);
-    expect(GUIDE).toContain(row.why);
+    expect(CATALOG).toContain(row.meaning);
+    expect(CATALOG).toContain(row.why);
   });
 });

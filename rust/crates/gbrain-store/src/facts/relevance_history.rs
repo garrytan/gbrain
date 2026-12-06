@@ -158,29 +158,15 @@ pub(super) fn entity_dated_rows(
         .as_ref()
         .filter(|d| !d.is_empty())
         .map(|d| d.iter().map(String::as_str).collect());
-    let mut windows = Vec::new();
-    for w in dated.target_windows.iter().flatten() {
-        windows.push((
-            window_day("targetWindows.start", &w.start)?,
-            window_day("targetWindows.end", &w.end)? + DAY_US,
-        ));
-    }
-    let scope = PoolArgs {
-        entities: None,
-        session_id: None,
-        since: None,
-        include_undated: false,
-        grep: None,
-        include_expired: false,
-        ..pool.clone()
-    };
+    let windows = dated_windows(Some(dated))?;
+    let scope = dated_scope(pool);
     let slugs: BTreeSet<&str> = dated.slugs.iter().map(String::as_str).collect();
     let mut keyed = Vec::new();
     for slug in &slugs {
         keyed.extend(entity_rows(read, &entity.source_id, slug)?);
     }
-    let eligible = |row: &FactRecord| {
-        row.dim_status.as_deref().unwrap_or("active") == "active"
+    let eligible = |row: &FactRecord, _ended: bool| {
+        Ok(row.dim_status.as_deref().unwrap_or("active") == "active"
             && row.valid_from().is_some()
             && dims.as_ref().is_none_or(|d| {
                 row.dimension.as_deref().is_none_or(|dimension| {
@@ -191,8 +177,52 @@ pub(super) fn entity_dated_rows(
                             .next()
                             .is_some_and(|base| d.contains(base))
                 })
-            })
+            }))
     };
+    dated_branches(read, &scope, &keyed, &windows, limit, now, &eligible)
+}
+
+/// A dated arm's target windows as `[start, end + 1 day)` bounds.
+pub(super) fn dated_windows(dated: Option<&DatedArg>) -> Result<Vec<(i64, i64)>> {
+    let mut windows = Vec::new();
+    for w in dated
+        .and_then(|d| d.target_windows.as_ref())
+        .into_iter()
+        .flatten()
+    {
+        windows.push((
+            window_day("targetWindows.start", &w.start)?,
+            window_day("targetWindows.end", &w.end)? + DAY_US,
+        ));
+    }
+    Ok(windows)
+}
+
+/// A dated arm's pool: the read policy alone, no filters.
+pub(super) fn dated_scope(pool: &PoolArgs) -> PoolArgs {
+    PoolArgs {
+        entities: None,
+        session_id: None,
+        since: None,
+        include_undated: false,
+        grep: None,
+        include_expired: false,
+        ..pool.clone()
+    }
+}
+
+/// The two branches of a dated history arm (`datedBranches`): the active rows, then the ended rows that are not retired
+/// conversation slots, among `candidates` that `eligible` keeps (told which branch reads), at most `limit` per branch,
+/// each without `similarity` and tagged `is_ended` by its branch.
+pub(super) fn dated_branches(
+    read: &dyn KvRead,
+    scope: &PoolArgs,
+    candidates: &[FactRecord],
+    windows: &[(i64, i64)],
+    limit: usize,
+    now: i64,
+    eligible: &dyn Fn(&FactRecord, bool) -> Result<bool>,
+) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for ended in [false, true] {
         let args = PoolArgs {
@@ -202,8 +232,8 @@ pub(super) fn entity_dated_rows(
         let pool = Pool::new(OP, &args, now)?;
         let mut owner_only = OwnerOnlyCache::default();
         let mut rows = Vec::new();
-        for row in &keyed {
-            if !eligible(row) || !pool.admits(read, row, &mut owner_only)? {
+        for row in candidates {
+            if !eligible(row, ended)? || !pool.admits(read, row, &mut owner_only)? {
                 continue;
             }
             if ended
@@ -216,11 +246,12 @@ pub(super) fn entity_dated_rows(
             }
             rows.push(row);
         }
-        rank_branch(&mut rows, &windows);
+        rank_branch(&mut rows, windows);
         out.extend(rows.iter().take(limit).map(|row| {
             let mut value = pool_row(row, Value::Null);
             if let Some(map) = value.as_object_mut() {
                 map.remove("similarity");
+                map.insert("is_ended".into(), Value::Bool(ended));
             }
             value
         }));

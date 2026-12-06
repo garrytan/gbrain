@@ -26,6 +26,17 @@
  * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g3 guard) run with the
  * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
+ * Two reads whose rows name pages with no page-policy predicate (served/remote-output-guard.ts, Ask B) run and come back
+ * cut to the pages the caller may read: the recall fence's quoted page matches and the version history's page rows.
+ *
+ * Under a caller credential's trust floor (served/remote-trust-floor.ts, follow-ups D and D2), a remote read the server
+ * cannot run under that floor is refused before every guard above, and the reads whose floor is an argument the client
+ * chose run with the credential's floor raised into the arguments the member itself receives, after every guard above
+ * has rewritten them, so no guard's rewrite can drop it.
+ *
+ * A member key's source-registry and config reads (served/remote-registry-guard.ts) are cut to its grant and to the
+ * config keys a member may read.
+ *
  * A local caller's call, and every member off the table, runs unchanged.
  */
 import { opError } from '../../ops/contract.ts';
@@ -35,6 +46,9 @@ import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
 import { pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
+import { remoteTrustFloor, remoteTrustFloorGate } from './remote-trust-floor.ts';
+import { remoteRegistryGuard } from './remote-registry-guard.ts';
+import { remoteOutputGuard } from './remote-output-guard.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -69,8 +83,14 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
  * The owner's call target for `member` on `engine` (the engine or a transaction handle): the remote caller's check first,
  * else the member itself. `route` is how the call came (the served wire unless the owner socket says otherwise).
  */
-export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served'): Member {
-  const plain: Member = (...args) => method.apply(engine, args);
+export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served', memberKey = false): Member {
+  const floored = remoteTrustFloor(member, (...args) => method.apply(engine, args), isRemoteCaller);
+  const registry = remoteRegistryGuard(engine, member, floored, memberKey);
+  return remoteTrustFloorGate(member, registry ?? guardedMember(engine, member, floored, route), isRemoteCaller);
+}
+
+/** remoteMemberPolicy's guards, around `plain`: the member with the credential's trust floor raised into its arguments. */
+function guardedMember(engine: object, member: string, plain: Member, route: CallRoute): Member {
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
   if (scoped) return scoped;
@@ -79,6 +99,9 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
   if (member === 'readAccessMembers') return async (...args) => (isRemoteCaller() && !byMemberId(args[0]) ? Promise.reject(directoryRefused()) : plain(...args));
   // The fact-id pre-check (served/remote-fact-guard.ts): memory_recall's date and own-page reads name fact ids the client chose.
   const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
+  // Output guards (served/remote-output-guard.ts, Ask B): rows that name pages are cut to the pages the caller may read.
+  const outputGuarded = remoteOutputGuard(engine, member, factGuarded ?? plain, plain, isRemoteCaller);
+  if (outputGuarded) return outputGuarded;
   if (factGuarded) return factGuarded;
   const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
   if (!guard) return plain;

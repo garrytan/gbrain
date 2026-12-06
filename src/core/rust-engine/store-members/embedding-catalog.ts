@@ -1,7 +1,10 @@
 /**
- * The vector catalog reads (src/core/engine-sql/embedding-catalog.ts) and the stale-fact count
- * (src/core/engine-sql/facts-doctor.ts `countStaleFactEmbeddings`), served from the store's per-vector records
- * (rust/crates/gbrain-store/src/embedding_catalog.rs and facts/doctor.rs).
+ * The vector catalog reads (src/core/engine-sql/embedding-catalog.ts), the stale-fact count and the stale-fact backfill
+ * (src/core/engine-sql/facts-doctor.ts `countStaleFactEmbeddings`, `readStaleFactEmbeddingCensus`,
+ * `listStaleFactEmbeddingBatch`, `installFactEmbeddings`), served from the store's per-vector records
+ * (rust/crates/gbrain-store/src/embedding_catalog.rs, facts/doctor.rs and facts/embed_backfill.rs).
+ * The backfill's version token is the MD5 of the stored fact record, not `xmin`; the store keeps the facts vector as
+ * `halfvec` only, so the install refuses any other column type.
  *
  * The store has no column types. The width of the vector column is the width of the first stored chunk vector, else
  * the config `embedding_dimensions`; with neither the column reads as absent, as on a PGLite brain with no schema yet, and
@@ -57,6 +60,33 @@ export const countStaleFactEmbeddings: Member<'countStaleFactEmbeddings'> = (bra
   if (!Number.isInteger(opts.dims) || Math.abs(opts.dims) > 2 ** 31 - 1) refuseMember('countStaleFactEmbeddings', 'a width that is not a 32-bit integer');
   return storeCall({ member: 'countStaleFactEmbeddings' }, () =>
     brain.countStaleFactEmbeddings({ sourceId: opts.sourceId ?? null, model: opts.model, dims: opts.dims }));
+};
+
+const refuseWidth = (member: string, dims: number) => {
+  if (!Number.isInteger(dims) || Math.abs(dims) > 2 ** 31 - 1) refuseMember(member, 'a width that is not a 32-bit integer');
+};
+
+export const readStaleFactEmbeddingCensus: Member<'readStaleFactEmbeddingCensus'> = (brain, opts) => {
+  refuseWidth('readStaleFactEmbeddingCensus', opts.dims);
+  return storeCall({ member: 'readStaleFactEmbeddingCensus' }, () =>
+    brain.readStaleFactEmbeddingCensus({ sourceId: opts.sourceId, model: opts.model, dims: opts.dims }));
+};
+
+export const listStaleFactEmbeddingBatch: Member<'listStaleFactEmbeddingBatch'> = (brain, opts) => {
+  refuseWidth('listStaleFactEmbeddingBatch', opts.dims);
+  return storeCall({ member: 'listStaleFactEmbeddingBatch' }, () => brain.listStaleFactEmbeddingBatch({
+    sourceId: opts.sourceId, model: opts.model, dims: opts.dims, afterId: opts.afterId, lastId: opts.lastId, limit: opts.limit,
+  }));
+};
+
+export const installFactEmbeddings: Member<'installFactEmbeddings'> = (brain, opts) => {
+  refuseWidth('installFactEmbeddings', opts.dims);
+  if (opts.columnType !== 'halfvec') refuseMember('installFactEmbeddings', `column type ${String(opts.columnType)}; the store keeps the facts vector as halfvec only`);
+  return storeCall({ member: 'installFactEmbeddings' }, () => brain.installFactEmbeddings({
+    sourceId: opts.sourceId, model: opts.model, dims: opts.dims, columnType: opts.columnType,
+    expect: { model: opts.expect.model, dims: opts.expect.dims },
+    rows: opts.rows.map(row => ({ id: row.id, version: row.version, embedding: row.embedding })),
+  }));
 };
 
 export const countChunkVectorCoverage: Member<'countChunkVectorCoverage'> = async (brain, column) => {

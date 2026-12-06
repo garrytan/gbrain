@@ -1,5 +1,5 @@
 /**
- * Swap blockers from the refusal-swallow triage (docs/research/rust-refusal-swallow-triage.tsv, owner "unowned"): each
+ * Swap blockers from the refusal-swallow triage (internal/docs/research/rust-refusal-swallow-triage.tsv, owner "unowned"): each
  * site caught a raw-SQL failure and fell back to an empty, zero or default answer. On the Rust engine every raw
  * statement refuses with `engine_capability_missing`, so a Rust brain answered with that default and looked healthy.
  *

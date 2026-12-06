@@ -4,7 +4,7 @@
  * Two corpora, each written into a PGLite brain and a Rust brain, then exported through the real CLI entry
  * (`src/cli.ts export --dir`, one child process per brain); the two trees must hold the same files with the same bytes.
  *  - The census corpus: test/fixtures/rust-cli-parity-brain (the 20 pages of the executeRaw census,
- *    docs/research/rust-cli-executeraw-map.md), written with `import --no-embed`.
+ *    internal/docs/research/rust-cli-executeraw-map.md), written with `import --no-embed`.
  *  - The withdrawal corpus: a page readable by one member only, a page with a facts fence one of whose rows is
  *    withdrawn (the export strikes it through), a page with raw data (its `.raw/<slug>.json` file), tagged pages, and
  *    a page stored in segments. The plain pages are imported through the CLI; the rest is written through the same

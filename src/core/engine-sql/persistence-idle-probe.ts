@@ -38,11 +38,26 @@ function overdueDeferredFragment(hostId: string): SqlFragment {
 }
 
 /** PGLite: a write or effect claim last written before `before` (a process that exited left it). */
-function abandonedFragment(before: string | null): SqlFragment {
+function abandonedFragment(before: string | null, effectsPaused: boolean): SqlFragment {
   if (!before) return sqlFragment``;
-  return sqlFragment`
-      OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.state='running' AND r.recovery IS NULL AND r.publication_started=false AND r.updated_at<${before}::timestamptz)
+  const effects = effectsPaused ? sqlFragment`` : sqlFragment`
       OR EXISTS (SELECT 1 FROM persistence_effects e WHERE e.state='running' AND e.recovery IS NULL AND e.updated_at<${before}::timestamptz)`;
+  return sqlFragment`
+      OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.state='running' AND r.recovery IS NULL AND r.publication_started=false AND r.updated_at<${before}::timestamptz)${effects}`;
+}
+
+/** The queued, expired-claim and recovering effect work the probe counts; a consumer whose effects are paused counts none (GST-4895 post-import maintenance). */
+function effectsWorkFragment(host: string, paused: boolean): SqlFragment {
+  if (paused) return sqlFragment``;
+  return sqlFragment`      OR EXISTS (SELECT 1 FROM persistence_effects e LEFT JOIN persistence_worktrees w ON w.id=e.worktree_id
+        WHERE (e.state='queued' OR e.state='running' AND e.claim_expires_at<now()) AND e.next_attempt_at<=now()
+        AND (e.worktree_id IS NULL OR w.owner_host_id=${host}::uuid) AND (e.worktree_id IS NULL OR ${trustedSql(EFFECT_FENCE_CLEAR_SQL)}) AND e.recovery IS NULL
+        AND NOT EXISTS (SELECT 1 FROM persistence_effects blocked WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests blocked WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
+        AND (e.kind='withdrawal-mirror' OR NOT EXISTS (SELECT 1 FROM persistence_effects mirror
+          WHERE mirror.request_id=e.request_id AND mirror.kind='withdrawal-mirror' AND mirror.state<>'committed')))
+      OR EXISTS (SELECT 1 FROM persistence_effects e JOIN persistence_worktrees w ON w.id=e.worktree_id
+        WHERE e.recovery IS NOT NULL AND w.owner_host_id=${host}::uuid AND e.next_attempt_at<=now())`;
 }
 
 /** What the idle probe reads: the consumer's state at this tick. */
@@ -62,6 +77,8 @@ export interface IdleProbeSpec {
   abandonedBefore: string | null;
   /** The `foreground_priority` environment override, or null when the brain config row decides. */
   foregroundPriority: boolean | null;
+  /** Post-import maintenance paused this consumer's background effects: queued and recovering effect work does not count. */
+  effectsPaused: boolean;
 }
 
 /** The idle probe's answer: whether any worker has work, and where the projection window stands. */
@@ -91,15 +108,7 @@ export function idleProbeStatement(spec: IdleProbeSpec): { sql: string; params: 
       OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.state='running' AND r.recovery IS NULL
         AND r.publication_started=false AND r.claim_expires_at<now()
         AND (r.worktree_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktrees w WHERE w.id=r.worktree_id AND w.owner_host_id=${host}::uuid)))
-      OR EXISTS (SELECT 1 FROM persistence_effects e LEFT JOIN persistence_worktrees w ON w.id=e.worktree_id
-        WHERE (e.state='queued' OR e.state='running' AND e.claim_expires_at<now()) AND e.next_attempt_at<=now()
-        AND (e.worktree_id IS NULL OR w.owner_host_id=${host}::uuid) AND (e.worktree_id IS NULL OR ${trustedSql(EFFECT_FENCE_CLEAR_SQL)}) AND e.recovery IS NULL
-        AND NOT EXISTS (SELECT 1 FROM persistence_effects blocked WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM persistence_requests blocked WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
-        AND (e.kind='withdrawal-mirror' OR NOT EXISTS (SELECT 1 FROM persistence_effects mirror
-          WHERE mirror.request_id=e.request_id AND mirror.kind='withdrawal-mirror' AND mirror.state<>'committed')))
-      OR EXISTS (SELECT 1 FROM persistence_effects e JOIN persistence_worktrees w ON w.id=e.worktree_id
-        WHERE e.recovery IS NOT NULL AND w.owner_host_id=${host}::uuid AND e.next_attempt_at<=now())
+${effectsWorkFragment(host, spec.effectsPaused)}
       OR (SELECT found FROM pwork)
       OR EXISTS (SELECT 1 FROM page_projection_jobs j JOIN sources s ON s.incarnation=j.source_incarnation AND NOT s.archived
         JOIN pages p ON p.source_id=s.id AND p.slug=j.slug AND p.deleted_at IS NULL AND p.body_storage='segmented'
@@ -107,7 +116,7 @@ export function idleProbeStatement(spec: IdleProbeSpec): { sql: string; params: 
       OR EXISTS (SELECT 1 FROM persistence_topology_changes c
         JOIN persistence_worktrees w ON w.id=(c.recovery->>'worktreeId')::uuid
         WHERE c.recovery IS NOT NULL AND w.owner_host_id=${host}::uuid AND NOT (c.id::text=ANY(${spec.retryingTopologies}::text[])))
-      OR ${overdueDeferredFragment(host)}${abandonedFragment(spec.abandonedBefore)}
+      OR ${overdueDeferredFragment(host)}${abandonedFragment(spec.abandonedBefore, spec.effectsPaused)}
     ) AS work`;
   const { text, params } = renderFragment(fragment);
   return { sql: text, params };

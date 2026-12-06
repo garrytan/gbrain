@@ -152,12 +152,31 @@ export async function listPagePurgeRows(engine: RawSql, sourceId: string | null,
 }
 
 /**
- * Removes the source's page tombstones under the slug and returns each one's request id (null when it has none).
+ * What a scoped unpurge clears (`gbrain setup verify` probes): the tombstones of one purge request (its client request id,
+ * or the id of the request row that wrote them) and/or those holding one of these content hashes.
+ */
+export interface PagePurgeTombstoneScope { requestId?: string; contentHashes?: readonly string[] }
+
+/**
+ * Removes the source's page tombstones under the slug and returns one entry per tombstone removed: its request id
+ * (null when it has none). With a scope it removes only the tombstones the scope names, and a tombstone cleared by content
+ * hash alone reports null, so only a request-matched one yields an id the caller may clear fact and take tombstones by.
  * Run it in a transaction that holds the source row (`lockSourceRow`): a Rust brain admits one write transaction at a time.
  */
-export async function deletePagePurgeTombstones(engine: RawSql, sourceId: string, slug: string): Promise<Array<string | null>> {
-  const rows = await engine.executeRaw<{ request_id: string | null }>('DELETE FROM page_purges WHERE source_id=$1 AND slug=$2 RETURNING request_id::text', [sourceId, slug]);
-  return rows.map(r => r.request_id ?? null);
+export async function deletePagePurgeTombstones(engine: RawSql, sourceId: string, slug: string, scope?: PagePurgeTombstoneScope): Promise<Array<string | null>> {
+  if (scope === undefined) {
+    const rows = await engine.executeRaw<{ request_id: string | null }>('DELETE FROM page_purges WHERE source_id=$1 AND slug=$2 RETURNING request_id::text', [sourceId, slug]);
+    return rows.map(r => r.request_id ?? null);
+  }
+  const hashes = scope.contentHashes?.length ? [...scope.contentHashes] : null;
+  const rows = await engine.executeRaw<{ request_id: string | null; by_request: boolean }>(
+    `DELETE FROM page_purges WHERE source_id=$1 AND slug=$2
+        AND (($3::uuid IS NOT NULL AND (request_id=$3::uuid OR request_id IN (SELECT id FROM persistence_requests WHERE source_id=$1 AND request_id=$3::uuid)))
+          OR ($4::text[] IS NOT NULL AND content_hash=ANY($4::text[])))
+      RETURNING request_id::text,
+        ($3::uuid IS NOT NULL AND (request_id=$3::uuid OR request_id IN (SELECT id FROM persistence_requests WHERE source_id=$1 AND request_id=$3::uuid))) AS by_request`,
+    [sourceId, slug, scope.requestId ?? null, hashes]);
+  return rows.map(r => (r.by_request ? r.request_id ?? null : null));
 }
 
 /** Removes the source's fact tombstones of these purge requests (uuids); how many. */

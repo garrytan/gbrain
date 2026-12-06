@@ -1,5 +1,5 @@
 /**
- * Criterion 5's per-brain write bar (docs/designs/RUST_ENGINE.md D26 and "Swap readiness"): how many compared writes a
+ * Criterion 5's per-brain write bar (internal/docs/designs/RUST_ENGINE.md D26 and "Swap readiness"): how many compared writes a
  * brain needs before the swap, scaled to how much that brain writes.
  *
  *   bar = min(WRITE_BAR_CAP, max(WRITE_BAR_FLOOR, window_days x W))

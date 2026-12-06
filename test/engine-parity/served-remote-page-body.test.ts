@@ -11,7 +11,7 @@
  *    derivation state changed) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: segmented-callers, page-purge-sweep, derivation-sweep and fact-purge-sites call
  *    these members on the arm's own engine, and no served case calls them with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv).
+ *    (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. The pages are written through the streamed segmented import and their links derivations through the
  *    segmented link session, as segmented-callers does; the reads run inside withRemoteCaller. Page and occurrence ids are
  *    per arm, so occurrences are named by their manifest order.

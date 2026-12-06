@@ -87,17 +87,30 @@ export async function embedWouldSpend(engine: BrainEngine, opts: { images?: bool
   }
 }
 
-/** Pre-flight USD estimate of a backfill from the text it would embed; null when unknown. */
+/**
+ * Pre-flight USD estimate of a backfill from the text it would embed; null when unknown. A chunk of a page embedded
+ * with a context wrapper counts the wrapper too (embedding-context.ts: `<context>title\n</context>\n`, 21 characters
+ * around a title of at most 300), and an operator's `pricing.overrides` rate wins over the shipped table, as it does
+ * when the run is metered.
+ */
 export async function estimateEmbedBackfillUsd(engine: BrainEngine, scope: EmbedBackfillScope): Promise<number | null> {
   if (scope.unestimated) return null;
   try {
     const { getEmbeddingModel } = await import('./ai/gateway.ts');
     const { estimateCostFromChars, lookupEmbeddingPrice } = await import('./embedding-pricing.ts');
-    const price = lookupEmbeddingPrice(getEmbeddingModel());
-    if (price.kind !== 'known') return null;
+    const { loadPricingOverrides } = await import('./budget/budget-tracker.ts');
+    const { overrideFor } = await import('./budget/reservation-cost.ts');
+    const { buildContextualPrefix, modeRequiresWrapper } = await import('./embedding-context.ts');
+    const model = getEmbeddingModel(), price = lookupEmbeddingPrice(model);
+    const rate = overrideFor(model, await loadPricingOverrides(engine))?.input ?? (price.kind === 'known' ? price.pricePerMTok : null);
+    if (rate === null) return null;
     // The typed sums (engine-sql/embed-stale-work.ts), so a Rust brain estimates too.
     const sums = await engine.sumEmbedBackfillChars(scope.sourceId || null, scope.all === true);
-    return estimateCostFromChars(sums.chunk_chars + sums.chunkless_chars, price.pricePerMTok);
+    const wrapperChars = sums.wrapper_pages.reduce((sum, page) => {
+      if (!modeRequiresWrapper(page.mode)) return sum;
+      return sum + (buildContextualPrefix(page.title ?? '', null)?.length ?? 0) * page.wrappable;
+    }, 0);
+    return estimateCostFromChars(sums.chunk_chars + wrapperChars + sums.chunkless_chars, rate);
   } catch (e) {
     // An unknown estimate asks for consent without a cost; an engine that cannot estimate refuses.
     rethrowCapabilityMissing(e);

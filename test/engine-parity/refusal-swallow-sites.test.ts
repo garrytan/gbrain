@@ -1,5 +1,5 @@
 /**
- * BrainEngine parity: the lane 14 swap blockers of the refusal-swallow triage (docs/research/rust-refusal-swallow-triage.tsv
+ * BrainEngine parity: the lane 14 swap blockers of the refusal-swallow triage (internal/docs/research/rust-refusal-swallow-triage.tsv
  * on rust-engine/refusal-swallow-triage). Each site ran a raw statement inside a catch that turned the Rust engine's
  * capability refusal into a quiet default (0, an empty list, an omitted field) on a path a non-managed Rust brain reaches.
  * The site now reads a typed member (engine-sql/doctor-tallies.ts, embed-stale-work.ts sumEmbedBackfillChars, the
@@ -160,9 +160,9 @@ describe('refusal-swallow swap blockers (lane 14)', () => {
         source: await engine.sumEmbedBackfillChars('other', false),
         usd: await estimateEmbedBackfillUsd(engine, {}),
       };
-      expect(out.stale).toEqual({ chunk_chars: 10, chunkless_chars: 9 + 5 });
-      expect(out.all).toEqual({ chunk_chars: 10, chunkless_chars: 0 });
-      expect(out.source).toEqual({ chunk_chars: 0, chunkless_chars: 5 });
+      expect(out.stale).toEqual({ chunk_chars: 10, chunkless_chars: 9 + 5, wrapper_pages: [] });
+      expect(out.all).toEqual({ chunk_chars: 10, chunkless_chars: 0, wrapper_pages: [] });
+      expect(out.source).toEqual({ chunk_chars: 0, chunkless_chars: 5, wrapper_pages: [] });
       expect(typeof out.usd).toBe('number');
       return out;
     },

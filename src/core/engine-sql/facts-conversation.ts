@@ -11,10 +11,11 @@ import type { SourceWindow } from '../page-body/derivations.ts';
 import type { FactAttribution } from '../engine.ts';
 import type { FactVisibility } from '../facts/visibility.ts';
 import { AUDIT_ROW_SOURCES, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
+import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE } from '../facts/conversation-owner-guard.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { folderRestrictedSql } from '../search/private-visibility.ts';
 import { ACTIVE_UNLINKED_FACT_SQL, UNBACKED_FACT_SQL, derivedConversationFragment } from './fact-relink-writes.ts';
-import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
@@ -23,9 +24,11 @@ export type { SourceWindow } from '../page-body/derivations.ts';
 
 /** Context note the people promote writes on the facts it moves (people/moves.ts); a promoted fact carries its derived row like a relinked one. */
 export const PROMOTE_NOTE = 'entity promoted from candidate';
-/** The SQL predicate (on alias `f`) of a derived row the free conversation relink linked. */
+/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (never an owner relink or move). */
 export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
-  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')`;
+  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')
+  AND COALESCE(f.context, '') NOT LIKE '%${OWNER_RELINK_NOTE}%'
+  AND COALESCE(f.context, '') NOT LIKE '%${OWNER_MOVE_NOTE}%'`;
 /** Context marker `gbrain repair conversation-labels` appends to the rows it retires. */
 export const LABEL_RETIRED_MARKER = 'retired: conversation-labels';
 
@@ -356,15 +359,50 @@ export async function lockPageById(raw: EngineRawRead, pageId: number): Promise<
 export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string; carried: boolean }
 
 /**
- * The page's expired conversation facts, newest first (#10443: expired rows are kept as history, so the caller takes each claim's
- * newest prior row). `carried` marks a row a relink had linked to a still-live entity page, whose entity a replacement inherits.
+ * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free
+ * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer
+ * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.
  */
-export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<ClearedRelinkedFactRow[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${trustedSql(RELINKED_DERIVED_ROW)}
+export type RelinkCarryActiveScope =
+  | { kind: 'none' }
+  | { kind: 'all' }
+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
+
+/**
+ * The page's prior conversation rows stating one of the claims `facts`, the rows the publication retires first, then newest
+ * first (#10443: expired rows are kept as history, so the caller takes each claim's first row). With no `activeScope` only
+ * expired rows are read; with one, active rows are read too and `retiring` decides which active rows rank first and may
+ * carry (GST-5200). `carried` marks a carry-eligible row a relink had linked to a still-live entity page, whose entity a
+ * replacement inherits (a stored window always has all three key parts, facts_source_window_chk, so the window test is
+ * never NULL on a real row). The text is master's caller text, except that the window scope binds the window keys once per
+ * use of the retiring predicate, numbered in order of appearance (master bound the page first and reused $4 and $5).
+ */
+export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string, facts: readonly string[],
+  activeScope?: RelinkCarryActiveScope): Promise<ClearedRelinkedFactRow[]> {
+  const expiryFilter = activeScope ? '' : ' AND f.expired_at IS NOT NULL';
+  // The retiring predicate appears twice (carry eligibility and the ORDER BY); each use binds its own copy of the window
+  // keys, so renderFragment numbers every placeholder in order.
+  const retiring = (): SqlFragment => {
+    if (!activeScope || activeScope.kind === 'none') return sqlFragment`FALSE`;
+    if (activeScope.kind === 'all') return sqlFragment`f.expired_at IS NULL`;
+    const parts: SqlFragment[] = [];
+    if (activeScope.replace.length > 0) {
+      parts.push(sqlFragment`(f.source_window IS NOT NULL AND ${trustedSql(WINDOW_KEY_SQL)} = ANY(${[...activeScope.replace]}::text[]))`);
+    }
+    if (activeScope.live !== null) {
+      parts.push(sqlFragment`(f.source_window IS NULL OR NOT (${trustedSql(WINDOW_KEY_SQL)} = ANY(${[...activeScope.live]}::text[])))`);
+    }
+    return parts.length > 0 ? sqlFragment`(f.expired_at IS NULL AND (${joinFragments(parts, ' OR ')}))` : sqlFragment`FALSE`;
+  };
+  const carryEligible = !activeScope || activeScope.kind === 'all' ? sqlFragment`TRUE`
+    : activeScope.kind === 'none' ? sqlFragment`f.expired_at IS NOT NULL`
+      : sqlFragment`(f.expired_at IS NOT NULL OR ${retiring()})`;
+  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${carryEligible} AND ${trustedSql(RELINKED_DERIVED_ROW)}
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
       FROM facts f
-      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL
-      ORDER BY f.id DESC`);
+      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.fact = ANY(${[...facts]}::text[])
+        AND f.source LIKE 'cli:extract-conversation-facts%'${trustedSql(expiryFilter)}
+      ORDER BY (CASE WHEN ${retiring()} THEN 0 ELSE 1 END), f.id DESC`);
   return raw<ClearedRelinkedFactRow>(text, params);
 }
 

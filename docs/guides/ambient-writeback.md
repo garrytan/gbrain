@@ -321,7 +321,10 @@ session you start yourself from a terminal is still yours, and so is a session
 a `claude remote-control` server hosts for you (a worker that session launches
 is still agent-launched). Codex runs gbrain's session-end hook detached, so
 the hook's shell records its process ancestry before it lets go, and the npm
-`codex` wrapper above the native binary does not count as a launcher.
+`codex` wrapper above the native binary does not count as a launcher. When a
+detached or external hook has no recorded ancestry, an inherited
+`CODEX_THREAD_ID` that differs from a known current session id also marks the
+worker as agent-launched (a cwd `.env` cannot set `CODEX_THREAD_ID`).
 Detection reads the
 process table and can miss a launcher that detaches its workers, and it never
 fires for a launcher that is not itself claude or codex (a cron job, a script
@@ -640,7 +643,7 @@ gbrain config set memory.auto_writeback salient
 gbrain config set memory.auto_writeback_transient_ttl 3d   # optional; default
 gbrain bootstrap harness --harness codex --yes
 grep -n "gbrain:ambient-writeback" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
-gbrain doctor | grep -A6 memory_writeback
+gbrain doctor --only memory_writeback
 # In a NEW agent session, say: "I prefer dark mode in every editor." Then:
 gbrain recall --grep "dark mode"
 gbrain sweep --once   # drives the sweep backstop extraction immediately

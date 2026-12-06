@@ -1,5 +1,5 @@
 /**
- * Named Rust stops (docs/designs/RUST_ENGINE.md). Each rethrows the refusal, so the harness counts the stop; any other
+ * Named Rust stops (internal/docs/designs/RUST_ENGINE.md). Each rethrows the refusal, so the harness counts the stop; any other
  * error fails the case with the row named.
  */
 import { isCapabilityRefusal, rustManagedRequested, type EngineCapability } from '../engine-parity/arm-capabilities.ts';

@@ -78,7 +78,7 @@ function payload(meta: Record<string, unknown> | undefined): unknown {
 }
 
 async function propose(base: string, token: string, args: Record<string, unknown>) {
-  const result = await callTool(base, token, 'ontology_propose', args);
+  const result = await callTool(base, token, 'ontology_propose', args, {}, { hot_memory: 'on' });
   if (result.isError) stopOnMemberKeyRefusal(result.content[0]?.text ?? ''); // the served front refuses a member's key by design: the case stops here on the served arm (rustMultiuserStop)
   let body: any = result.content[0]?.text ?? '';
   try { body = JSON.parse(body); } catch { /* plain text */ }
@@ -117,7 +117,7 @@ describe('hot memory on: the _meta payload of an MCP reply', () => {
 
   parityTest('allow: a flagged fact rides labelled unconfirmed, and the untrusted reader gets each lower-tier fact quoted', {
     rustMultiuserStop: MEMBER_KEY_SERVED_STOP(unwritten('people/lea-example')),
-    methods: ['putPage', 'insertAccessToken', 'insertFacts', 'upsertWriteGateReceipt', 'listFactsSince', 'readRowTrustRows', 'listFactsFromQuotedPages', 'listOwnerTierFacts', 'mergeOntologyFact'], timeout: 120_000,
+    methods: ['putPage', 'insertAccessToken', 'insertFacts', 'upsertWriteGateReceipt', 'listFactsSince', 'readRowTrustRows', 'listFactQuotedPageMatches', 'listOwnerTierFacts', 'mergeOntologyFact'], timeout: 120_000,
   }, async (engine) => {
     await put(engine, 'people/lea-example');
     await writerToken(engine, 'tok-hm-allow');

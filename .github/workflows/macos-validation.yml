@@ -51,7 +51,7 @@ jobs:
   # macos-validation.yml/macos-26 profile in .gstack/pregate.json, skippable.dispatch).
   changes:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
       contents: read

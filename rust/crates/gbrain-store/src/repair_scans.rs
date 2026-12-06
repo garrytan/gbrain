@@ -421,7 +421,7 @@ impl Store {
                         md5_hex(page.timeline.as_deref().unwrap_or(""))
                     )
                 }),
-                fm_id: field_text(&Value::Object((*page.frontmatter).clone()), "id"),
+                fm_id: page.frontmatter.field_text("id"),
                 trust_tier: page
                     .trust_tier
                     .clone()

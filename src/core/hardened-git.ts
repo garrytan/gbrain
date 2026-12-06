@@ -50,6 +50,7 @@ export const noLazyFetchEnv = (): NodeJS.ProcessEnv => lazyFetchOff ? NO_LAZY_FE
 
 const OPERATOR_CONFIG_TTL_MS = 30_000;
 let operatorConfig: { key: string; at: number; values: string[] } | null = null;
+let operatorSymlinksConfig: { key: string; at: number; value: boolean | null } | null = null;
 
 /**
  * #7584: the `safe.directory` entries in the operator's system and global Git config, in Git's order, read from `/` so no
@@ -86,7 +87,40 @@ function rememberOperatorConfig(key: string, stdout: Buffer | null): string[] {
   return values;
 }
 
-export function __resetOperatorGitConfigForTests(): void { operatorConfig = null; }
+/**
+ * The operator's global/system `core.symlinks` boolean for `repoDir` (global overrides system; `--global` and `--system`
+ * evaluate `includeIf.gitdir` for `repoDir` without reading repository-local `.git/config` or local includes).
+ * Returns `false` when operator config disables symlinks, `true` when enabled, or `null` when unset/unreadable.
+ */
+export function operatorConfigCoreSymlinks(repoDir = '/'): boolean | null {
+  const key = `${operatorConfigKey()}\0${repoDir}`;
+  if (operatorSymlinksConfig?.key === key && Date.now() - operatorSymlinksConfig.at < OPERATOR_CONFIG_TTL_MS) {
+    return operatorSymlinksConfig.value;
+  }
+  const parse = (scope: '--global' | '--system'): { ok: boolean; value: boolean | null } => {
+    const run = spawnSync('git', ['config', scope, '--includes', '--bool', '--get', 'core.symlinks'], {
+      ...operatorConfigOptions(), cwd: repoDir, env: { ...gitChildEnv(), LC_ALL: 'C' }, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (run.status === 0) {
+      const out = run.stdout.toString('utf8').trim();
+      return { ok: true, value: out === 'false' ? false : out === 'true' ? true : null };
+    }
+    return { ok: run.status === 1, value: null };
+  };
+  const globalRes = parse('--global');
+  const rawNoSystem = (gitChildEnv() as Record<string, string | undefined>).GIT_CONFIG_NOSYSTEM;
+  const noSystem = rawNoSystem !== undefined && (() => {
+    const p = spawnSync('git', ['-c', `gbrain.v=${rawNoSystem}`, 'config', '--no-includes', '--bool', '--get', 'gbrain.v'], {
+      ...operatorConfigOptions(), env: { ...gitChildEnv(), LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return p.status === 0 && p.stdout.toString('utf8').trim() === 'true';
+  })();
+  const value = globalRes.value !== null ? globalRes.value : (globalRes.ok && !noSystem) ? parse('--system').value : null;
+  operatorSymlinksConfig = { key, at: Date.now(), value };
+  return value;
+}
+
+export function __resetOperatorGitConfigForTests(): void { operatorConfig = null; operatorSymlinksConfig = null; }
 
 /**
  * System and global config stay off and every `GIT_*` variable is dropped, except the operator's `safe.directory` entries
@@ -139,6 +173,7 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['check-ignore', new Set(['-z', '--stdin'])],
   ['diff-index', new Set(['--cached', '--quiet'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
+  ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
 ]);
 
@@ -147,6 +182,7 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['hash-object', ['--no-filters']],
   ['diff-index', ['--cached']],
   ['diff-tree', ['-r', '-z', '--no-renames']],
+  ['config', ['--no-includes', '--bool', '--get']],
 ]);
 
 /**
@@ -202,6 +238,7 @@ export type HardenedGitStreamResult = { ok: true; exitCode: 0; signal: null; byt
  * output and EOF left unread), so `close` never comes; such a run fails as `stalled` instead of waiting forever.
  */
 const EXITED_STDOUT_IDLE_MS = 5_000;
+const ignoreStreamError = (): void => {};
 export type HardenedGitInput = string | Buffer | Iterable<Buffer | string> | AsyncIterable<Buffer | string>;
 
 /**
@@ -218,15 +255,17 @@ export type HardenedGitInput = string | Buffer | Iterable<Buffer | string> | Asy
 export function hardenedGitStream(root: string, args: string[],
   opts: { stdin?: HardenedGitInput; timeoutMs: number; maxBytes?: number; onChunk?: (chunk: Buffer) => void | Promise<void> }): Promise<HardenedGitStreamResult> {
   try { assertHardenedGitArgs(args); } catch (error) { return Promise.reject(error); }
-  // GBRA-133: not an async function and no callback below names `opts`, so no timer or listener closes over the caller's
-  // options, and the chunk handler is dropped once the read settled. Before, an async function's parameters were captured by
-  // every callback here: the exited-stdout idle timer kept the caller's `onChunk` (and through it the whole pass that read)
-  // reachable for seconds after the read had ended.
-  const { stdin, timeoutMs, maxBytes } = opts;
-  let onChunk = opts.onChunk;
+  // GBRA-133 / GST-5063: not an async function and no callback below names `opts`, so no timer or listener closes over
+  // the caller's options. `stdin` is cleared as soon as handed to `feedStdin`, `onChunk` is cleared on settle, and all
+  // child/stdout listeners are detached on settle so a transiently pinned ChildProcess/Readable/WriteStream retains nothing.
+  const { timeoutMs, maxBytes } = opts;
+  let { stdin, onChunk } = opts;
   return operatorConfigSafeDirectoriesAsync().then(operator => new Promise<HardenedGitStreamResult>((accept, reject) => {
+    let input = stdin;
+    stdin = undefined;
+    const stdinAbort = input !== undefined && typeof input !== 'string' && !Buffer.isBuffer(input) ? new AbortController() : undefined;
     const child = spawn('git', [...HARDENED_GIT_ARGS, '-C', root, ...args],
-      { env: hardenedGitEnvironment(operator), stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
+      { env: hardenedGitEnvironment(operator), stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
     let bytes = 0;
     let last = -1;
     let stopped: 'timeout' | 'too_large' | undefined;
@@ -235,47 +274,77 @@ export function hardenedGitStream(root: string, args: string[],
     let exited = false;
     let holding = false;
     let idle: ReturnType<typeof setTimeout> | undefined;
-    const settle = (outcome: () => void): void => { if (settled) return; settled = true; onChunk = undefined; clearTimeout(timer); clearTimeout(idle); outcome(); };
-    const fail = (error: unknown): void => { failure ??= { error }; child.kill('SIGKILL'); };
+    const settle = (outcome: () => void): void => {
+      if (settled) return;
+      settled = true;
+      onChunk = undefined;
+      clearTimeout(timer);
+      clearTimeout(idle);
+      idle = undefined;
+      child.stdout?.off('data', onData);
+      child.off('exit', onExit);
+      child.off('error', onError);
+      child.on('error', ignoreStreamError);
+      child.off('close', onClose);
+      stdinAbort?.abort();
+      child.stdin?.destroy?.();
+      outcome();
+    };
+    const fail = (error: unknown): void => { if (settled) return; failure ??= { error }; child.kill('SIGKILL'); };
     const timer = setTimeout(() => { stopped ??= 'timeout'; child.kill('SIGKILL'); }, timeoutMs);
     const watchIdle = (): void => {
       clearTimeout(idle);
+      idle = undefined;
+      if (settled) return;
       if (exited && !holding) idle = setTimeout(() => settle(() => failure ? reject(failure.error) : accept({ ok: false, reason: stopped ?? 'stalled' })), EXITED_STDOUT_IDLE_MS);
     };
-    child.stdout?.on('data', (chunk: Buffer) => {
+    const onData = (chunk: Buffer): void => {
       if (settled || stopped || failure) return;
       bytes += chunk.length;
       if (maxBytes !== undefined && bytes > maxBytes) { stopped = 'too_large'; child.kill('SIGKILL'); return; }
       last = chunk[chunk.length - 1] ?? last;
       let held: void | Promise<void>;
       try { held = onChunk?.(chunk); } catch (error) { fail(error); return; }
-      if (held) { holding = true; child.stdout?.pause(); held.then(() => { holding = false; watchIdle(); child.stdout?.resume(); }, fail); }
+      if (held) { holding = true; child.stdout?.pause(); held.then(() => { holding = false; watchIdle(); if (!settled) child.stdout?.resume(); }, fail); }
       watchIdle();
-    });
-    child.on('exit', () => { exited = true; watchIdle(); });
-    child.on('error', () => { if (child.pid === undefined) settle(() => accept({ ok: false, reason: 'unavailable' })); });
-    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => settle(() => {
+    };
+    const onExit = (): void => { exited = true; watchIdle(); };
+    const onError = (): void => { if (child.pid === undefined) settle(() => accept({ ok: false, reason: 'unavailable' })); };
+    const onClose = (code: number | null, signal: NodeJS.Signals | null): void => settle(() => {
       if (failure) reject(failure.error);
       else if (stopped) accept({ ok: false, reason: stopped });
       else if (signal) accept({ ok: false, reason: 'signal', signal });
       else if (code !== 0) accept({ ok: false, reason: 'exit', ...(code === null ? {} : { status: code }) });
       else accept({ ok: true, exitCode: 0, signal: null, bytes, endsWithNul: last === 0 });
-    }));
-    if (stdin !== undefined && child.stdin) void feedStdin(child.stdin, stdin, fail);
+    });
+    child.stdout?.on('data', onData);
+    child.on('exit', onExit);
+    child.on('error', onError);
+    child.on('close', onClose);
+    if (!settled && input !== undefined && child.stdin) feedStdin(child.stdin, input, fail, stdinAbort?.signal);
+    input = undefined;
   }));
 }
 
-async function feedStdin(stdin: Writable, input: HardenedGitInput, fail: (error: unknown) => void): Promise<void> {
-  stdin.on('error', () => {});
+function feedStdin(stdin: Writable, input: HardenedGitInput, fail: (error: unknown) => void, signal?: AbortSignal): void {
+  stdin.on('error', ignoreStreamError);
   if (typeof input === 'string' || Buffer.isBuffer(input)) { stdin.end(input); return; }
+  void feedStdinIterable(stdin, input, fail, signal);
+}
+
+async function feedStdinIterable(stdin: Writable, input: Iterable<Buffer | string> | AsyncIterable<Buffer | string>,
+  fail: (error: unknown) => void, signal?: AbortSignal): Promise<void> {
   try {
     for await (const piece of input) {
-      if (stdin.destroyed) return;
-      if (!stdin.write(piece)) await once(stdin, 'drain');
+      if (stdin.destroyed || signal?.aborted) return;
+      if (!stdin.write(piece)) {
+        if (stdin.destroyed || signal?.aborted) return;
+        await once(stdin, 'drain', signal ? { signal } : undefined);
+      }
     }
-    stdin.end();
+    if (!stdin.destroyed && !signal?.aborted) stdin.end();
   } catch (error) {
-    if (stdin.destroyed) return;
+    if (stdin.destroyed || signal?.aborted) return;
     fail(error);
   }
 }

@@ -773,6 +773,37 @@ describe('engine parity: typed trust tier reads', () => {
     },
   );
   parityTest(
+    'readPageVersionEdition and listVersionTrustTiers carry a version\'s own write origin, null when none was stamped, and nothing for another page\'s version or a page with no versions',
+    { methods: ['transaction', 'applyTransactionSettings', 'putPage', 'createVersion', 'getPage', 'readPageVersionEdition', 'listVersionTrustTiers'] },
+    async (engine) => {
+      const write = (slug: string, tier: string | null, body: string) => declared(engine, tier, tx => tx.putPage(slug, { type: 'meeting', title: slug, compiled_truth: body, timeline: '', frontmatter: {} }));
+      await write('wo/stamped', 'operator_curated', 'stamped body');
+      const stamped = Number((await engine.createVersion('wo/stamped', { sourceId: 'default' })).id);
+      await write('wo/unstamped', null, 'unstamped body');
+      const unstamped = Number((await engine.createVersion('wo/unstamped', { sourceId: 'default' })).id);
+      await write('wo/none', 'agent_written', 'no versions');
+      const stampedPage = (await engine.getPage('wo/stamped', { sourceId: 'default' }))!.id;
+      const unstampedPage = (await engine.getPage('wo/unstamped', { sourceId: 'default' }))!.id;
+      const nonePage = (await engine.getPage('wo/none', { sourceId: 'default' }))!.id;
+      const edition = async (pageId: number, versionId: number) => (await engine.readPageVersionEdition({ pageId, versionId }))?.write_origin;
+      const set = await edition(stampedPage, stamped);
+      const absent = await edition(unstampedPage, unstamped);
+      const wrongPage = await engine.readPageVersionEdition({ pageId: unstampedPage, versionId: stamped });
+      const noVersions = await engine.readPageVersionEdition({ pageId: nonePage, versionId: stamped });
+      expect(set).toEqual({ channel: 'operator_curated' });
+      expect(absent).toBeNull();
+      expect(wrongPage).toBeNull();
+      expect(noVersions).toBeNull();
+      const label = (id: number) => (id === stamped ? 'stamped' : id === unstamped ? 'unstamped' : `?${id}`);
+      const origins = (await engine.listVersionTrustTiers([unstamped, stamped, 987_654], { writeOrigin: true })).map(({ id, ...rest }) => ({ v: label(id), ...rest }));
+      const plain = (await engine.listVersionTrustTiers([stamped])).map(({ id: _id, ...rest }) => rest);
+      expect(origins.map(r => [r.v, r.write_origin])).toEqual([['stamped', { channel: 'operator_curated' }], ['unstamped', null]]);
+      expect(plain.every(r => !('write_origin' in r))).toBe(true);
+      expect(await engine.listVersionTrustTiers([], { writeOrigin: true })).toEqual([]);
+      return { set, absent, wrongPage, noVersions, origins, plain };
+    },
+  );
+  parityTest(
     'readCursorEdition says whether the page is still at a revision and names its newest version at it, and null for a gone page',
     { methods: ['putPage', 'createVersion', 'getPage', 'readPageVersionEdition', 'readCursorEdition', 'softDeletePage'] },
     async (engine) => {
@@ -833,6 +864,48 @@ describe('engine parity: typed trust tier reads', () => {
     };
     return { before: await read('2026-03-01'), after: await read('2026-07-01') };
   });
+
+  // GST-4961 end to end on every arm: a retained meeting version is quoted for a remote caller unless its own stored
+  // write origin names an operator file write and the live page is still the owner's. The unverified twin differs only
+  // in the origin channel its version was snapshotted with, so the unquoting rests on `write_origin` read per version.
+  parityTest(
+    'remote get_versions and get_page as_of leave a verified operator meeting version unquoted and quote one whose own write origin is not an operator file write',
+    { methods: ['transaction', 'applyTransactionSettings', 'putPage', 'createVersion', 'getVersions', 'listVersionTrustTiers', 'readPagesForVersionHistory', 'readPageVersionEdition', 'readPageTrustRows', 'readSourceRow', 'listValidTimeIdentities', 'pickValidTimeEdition', 'beginSnapshotRead', 'pageAwaitsRederive'] },
+    async (engine) => {
+      const asOrigin = <T>(channel: string, fn: (tx: BrainEngine) => Promise<T>) => engine.transaction(async (tx) => {
+        await tx.applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.write_trust_promotion', 'gbrain.write_origin'], ['operator_curated', 'operator_curated', JSON.stringify({ channel })]);
+        return fn(tx);
+      });
+      const write = (slug: string, channel: string, body: string, validFrom: string) => asOrigin(channel, tx => tx.putPage(slug, {
+        type: 'meeting', title: slug, compiled_truth: body, timeline: '', frontmatter: { valid_from: validFrom } }));
+      const pairs: Array<[string, string]> = [['meetings/verified-history', 'sync'], ['meetings/unverified-history', 'mcp:put_page']];
+      for (const [slug, channel] of pairs) {
+        await write(slug, channel, `First draft of ${slug} roadmap notes.`, '2026-10-01');
+        await engine.createVersion(slug, { sourceId: 'default' });
+        await write(slug, 'sync', `Second draft of ${slug} roadmap notes.`, '2026-10-02');
+      }
+      const remote = { engine, config: { engine: engine.kind }, remote: true, transport: 'stdio', dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+      const versions = operations.find((o) => o.name === 'get_versions')!;
+      const page = operations.find((o) => o.name === 'get_page')!;
+      const out: Record<string, unknown> = {};
+      for (const [slug] of pairs) {
+        // The owner reads over the remote transport: a non-owner's get_versions also runs the scope-checked raw page read, which the Rust engine refuses.
+        const rows = await withCallerAccess({ owner: true }, () => versions.handler(remote, { slug, include_body: true })) as Array<{ quoted?: string; compiled_truth: string }>;
+        const asOf = await page.handler(remote, { slug, as_of: '2026-10-01' }) as { quoted?: string; compiled_truth: string };
+        out[slug] = { versions: rows.map((v) => ({ quoted: v.quoted ?? null, body: v.compiled_truth })), asOf: { quoted: asOf.quoted ?? null, body: asOf.compiled_truth } };
+      }
+      const verified = out['meetings/verified-history'] as { versions: Array<{ quoted: string | null }>; asOf: { quoted: string | null; body: string } };
+      const unverified = out['meetings/unverified-history'] as { versions: Array<{ quoted: string | null }>; asOf: { quoted: string | null; body: string } };
+      expect(verified.versions.length).toBeGreaterThan(0);
+      expect(verified.versions.every((v) => v.quoted === null)).toBe(true);
+      expect(verified.asOf.quoted).toBeNull();
+      expect(verified.asOf.body).toContain('First draft of meetings/verified-history');
+      expect(unverified.versions.length).toBeGreaterThan(0);
+      expect(unverified.versions.every((v) => v.quoted === 'transcript')).toBe(true);
+      expect(unverified.asOf.quoted).toBe('transcript');
+      return out;
+    },
+  );
 
   parityTest(
     'updateSlug keeps the trust tier of the moved page and the facts it re-keys, whatever tier the mover declares (#9735)',

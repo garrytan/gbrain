@@ -121,6 +121,8 @@ export interface ServedHooks {
   wrapRun<T>(fn: () => T): T;
   /** True on a network connection (served/listener.ts); false on the owner's local socket. */
   network?: boolean;
+  /** True when a member key sent the call (served/remote-registry-guard.ts cuts its source and config reads). */
+  memberKey?: boolean;
   /** The refusal for a call whose connection's credential stopped working, or null. */
   staleCredential?(): Error | null;
   rebuildFunction?(wire: { [key: string]: Wire }, call: ServedCall): unknown;
@@ -355,7 +357,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; }
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
       void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
-        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim });
+        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token' });
       return;
     }
     // Request ids (decision 6).
@@ -426,7 +428,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
           return runUnlessGrantMoved(side.engine, token!, prepared, opts.verify, member, () => tracked && state.requests.abandon(tracked), () => (remote ? withRemoteCaller(true, inScope) : inScope())) as ReturnType<typeof fn>;
         },
-        staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call),
+        staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call), memberKey: principal!.kind === 'member_token',
       };
       // A write that would wait for a replica past the budget is refused before it runs.
       const busy = await replica.busy(member, req, !ownerMemberOnlyReads(member) || kind === 'fn'); if (busy) { replyDirect(id, member, busy); return; }

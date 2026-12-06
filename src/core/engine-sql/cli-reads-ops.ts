@@ -1,6 +1,6 @@
 /**
  * Read-command statements that ran through `engine.executeRaw` from the ops
- * layer (docs/research/rust-cli-executeraw-map.md, "Read-command queries"):
+ * layer (internal/docs/research/rust-cli-executeraw-map.md, "Read-command queries"):
  * search-exact (with its held-snippet chunk reads), wanted, whois,
  * rank-entities (with its remote coverage), extraction-pending and the held
  * fence cells of a world-only fact read (eligibility/stamp.ts heldFenceLines).
@@ -19,7 +19,7 @@ import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { buildVisibilityClause } from '../search/sql-ranking.ts';
 import { privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
-import { activationSuppressedSql, contestedRefSql, deletedPageProjectionHiddenSql } from '../eligibility/sql.ts';
+import { activationSuppressedSql, contestedRefSql, deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { heldRowSql } from '../eligibility/fence-overlay.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { pageTypeProbeStatement } from '../search/page-type-probe.ts';
@@ -64,8 +64,8 @@ export async function scanExactBatch(raw: EngineRawRead, opts: ExactScanOpts, af
 
 /** The first live page after `afterPageId` in id order, in any source (the scan's step past a page that timed out alone). */
 export async function nextLivePageAfter(raw: EngineRawRead, afterPageId: number): Promise<{ id: number; slug: string; source_id: string } | null> {
-  const [next] = await raw<{ id: number; slug: string; source_id: string }>(
-    'SELECT id, slug, source_id FROM pages WHERE id > $1::int AND deleted_at IS NULL ORDER BY id LIMIT 1', [afterPageId]);
+  const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id FROM pages WHERE id > ${afterPageId}::int AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} ORDER BY id LIMIT 1`);
+  const [next] = await raw<{ id: number; slug: string; source_id: string }>(text, params);
   return next ?? null;
 }
 
@@ -109,7 +109,7 @@ export async function readExactSnippetChunks(raw: EngineRawRead, keys: readonly 
   const { text, params } = renderFragment(sqlFragment`SELECT k.i, cc.chunk_text
       FROM unnest(${keys.map(k => k.pageId)}::int[], ${keys.map(k => k.chunkIndex)}::int[], ${keys.map(k => k.snippet)}::text[]) WITH ORDINALITY AS k(page_id, chunk_index, snippet, i)
       JOIN pages p ON p.id = k.page_id JOIN content_chunks cc ON cc.page_id = k.page_id AND cc.chunk_index = k.chunk_index
-      WHERE ${trustedSql(chunkVisibleFilter('p', 'cc'))} AND strpos(cc.chunk_text, k.snippet) > 0${privacy}
+      WHERE ${trustedSql(chunkVisibleFilter('p', 'cc'))} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND strpos(cc.chunk_text, k.snippet) > 0${privacy}
       ORDER BY k.i`);
   const rows = await raw<{ i: number | string; chunk_text: string }>(text, params);
   return rows.map(r => ({ i: Number(r.i), chunk_text: r.chunk_text }));
@@ -124,7 +124,7 @@ export async function listExactRescanChunks(raw: EngineRawRead, pageIds: readonl
   const privacy = trustedSql(opts.excludePrivate ? ` AND ${privatePagesFilterForCaller('p')}` : '');
   const { text, params } = renderFragment(sqlFragment`SELECT cc.page_id, cc.chunk_index, cc.chunk_source, cc.chunk_text
       FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-      WHERE cc.page_id = ANY(${[...pageIds]}::int[]) AND ${trustedSql(chunkVisibleFilter('p', 'cc'))} AND ${trustedSql(safeChunksFilter('p'))}${privacy}
+      WHERE cc.page_id = ANY(${[...pageIds]}::int[]) AND ${trustedSql(chunkVisibleFilter('p', 'cc'))} AND ${trustedSql(safeChunksFilter('p'))} AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}${privacy}
       ORDER BY cc.page_id, cc.chunk_index`);
   const rows = await raw<{ page_id: number | string; chunk_index: number | string; chunk_source: string; chunk_text: string }>(text, params);
   return rows.map(r => ({ page_id: Number(r.page_id), chunk_index: Number(r.chunk_index), chunk_source: r.chunk_source, chunk_text: r.chunk_text }));
@@ -259,7 +259,7 @@ export async function listUnattributedFacts(raw: EngineRawRead, opts: { sourceId
       WHERE source_id = ANY(${opts.sourceIds}::text[]) AND entity_slug IS NULL AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND (${opts.worldOnly}::boolean = false OR visibility = 'world')${provenance}
-        AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))}
+        AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}
       ORDER BY id DESC LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<UnattributedFactRow>(text, params);
 }

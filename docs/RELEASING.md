@@ -672,6 +672,93 @@ two flags and requires the same stdout, stderr and exit code from a fixed set
 of commands on a temporary PGLite brain; only clock, ids and timings are
 masked. Installs through `bun install -g` run the source and are unaffected.
 
+### Offline ML-DSA-65 release signing & key-pinning runbook
+
+`.github/workflows/release.yml` generates a canonical sorted `SHA256SUMS`
+manifest covering all nine release assets in its isolated `sign` job (running in
+the `release-signing` GitHub environment with `contents: read`, no `id-token`,
+and no `bun install`), signs it with Bun 1.4.4's built-in FIPS 204 `ML-DSA-65`
+(`scripts/release-sign-mldsa65.ts`), verifies the signature against
+`src/core/release-mldsa65-keyring.json` before upload, and publishes
+`SHA256SUMS` and `SHA256SUMS.mldsa65.sig` alongside Sigstore build provenance.
+Standalone binaries verify `SHA256SUMS` + `SHA256SUMS.mldsa65.sig` offline in
+`src/core/binary-self-update.ts` before unpacking, `chmod +x`, or swapping.
+
+**Rollout & 1-step secret provisioning (zero downtime):**
+
+1. **Generate the keypair locally** (the private key is written with mode `0600`
+   and never printed to stdout):
+   ```bash
+   bun scripts/release-keygen-mldsa65.ts \
+     --out-private ~/.secrets/gbrain-release-mldsa65.pem \
+     --key-id gbrain-release-2026-01 \
+     --not-before <next-release-version>
+   ```
+2. **Create the `release-signing` GitHub environment restricted to `master`**
+   (Settings → Environments → `release-signing` → Deployment branches: Selected
+   branches → `master`) and upload the private key secret:
+   ```bash
+   gh secret set GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY \
+     --repo garrytan/gbrain \
+     --env release-signing < ~/.secrets/gbrain-release-mldsa65.pem
+   ```
+   (Staging the secret before pinning the public key is safe: while
+   `src/core/release-mldsa65-keyring.json` has no `active` keys and
+   `vars.GBRAIN_REQUIRE_MLDSA65_SIGNING` is not `true`, releases continue to
+   publish `SHA256SUMS` unsigned without failing.)
+3. **Pin the printed public key entry** in `src/core/release-mldsa65-keyring.json`
+   (setting `enforcedFromVersion` to the next release version — mandatory
+   whenever one or more keys are pinned — and adding the `active` key object)
+   in a follow-up PR. Once that PR lands, CI fails closed if
+   `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` is missing or mismatches the pinned
+   key, and new binaries require offline ML-DSA-65 verification for all releases
+   at or above `enforcedFromVersion` while retaining Sigstore fallback for
+   historical pre-enforcement tags.
+
+**Key rotation & emergency revocation:**
+
+- **Planned rotation without stranding offline or `stable` clients
+  (offline key endorsement + dual-signed overlap):**
+  1. Generate `K2` with an offline ML-DSA-65 endorsement signed by `K1`
+     (`bun scripts/release-keygen-mldsa65.ts --out-private <k2.pem> --key-id <k2-id> --not-before <v> --endorse-with <k1.pem> --endorse-issuer-key-id <k1-id>`),
+     add `K2` (`status: "active"`) and the public `key_endorsement` into
+     `src/core/release-mldsa65-keyring.json` (`endorsements` array), and mark
+     `K1` as `status: "retiring"` with `notAfterVersion` covering the overlap
+     window (at least one promoted `stable` release, never alpha-only).
+  2. In the `release-signing` environment, set
+     `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` to `K2` and optionally set
+     `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY` to `K1` (with optional
+     `vars.GBRAIN_RELEASE_MLDSA65_KEY_ID` /
+     `vars.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID`). CI embeds the public
+     `key_endorsements` chain in `SHA256SUMS.mldsa65.sig`, fails closed if an
+     explicitly configured co-signer is missing or if a `K1`-only client would
+     reject the release, and lets even long-offline clients bridge from `K1` to
+     `K2` in a single verified offline hop after the overlap window closes.
+  3. Once the overlap window ends past `K1.notAfterVersion` (including promoted
+     `stable` releases), clear `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY`
+     (and `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID`); keep the public `K1 -> K2`
+     endorsement in `endorsements` while `K1` clients remain supported.
+- **Revoke a compromised key:** change its `status` to `"revoked"` in
+  `src/core/release-mldsa65-keyring.json` and remove any `endorsements` entries
+  referencing it (keep the key entry itself so clients return `pq_key_revoked`
+  unambiguously by both `key_id` and SPKI digest). Because `enforcedFromVersion`
+  is mandatory whenever keys are pinned, revoking the last active key always
+  fails release publication closed until a replacement active key is pinned and
+  provisioned. Clients pinned only to a revoked key intentionally fail closed
+  (`pq_key_unknown` / `pq_key_revoked`) and recover by reinstalling via
+  `scripts/install.sh` or `bun install -g github:garrytan/gbrain#stable`.
+
+**Scope boundary:** the ML-DSA-65 signature and Sigstore build-provenance
+attestation both authenticate built release artifacts against the release tag;
+moving channel discovery pointers (`latest-stable` via HTTPS `VERSION` and
+`stable` via Git refs + HTTPS promotion evidence) and initial shell downloads
+via `scripts/install.sh` are not Sigstore-attested promotions. Once a running
+binary enforces ML-DSA-65, self-update refuses unauthenticated rollbacks across
+the enforcement floor to unsigned pre-enforcement binaries
+(`pq_signature_missing`), alpha self-updates skip downgrades when already
+running a newer build (`already_newer`), and an interprocess lock prevents
+concurrent updaters from clobbering a newer binary (`concurrent_newer`).
+
 ### Release CI gate
 
 The `ci-gate` job (`scripts/release-gate.ts`) holds build, publication and the
@@ -845,7 +932,8 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   refused. The one exception is the scheduled daily check below.
 - **Soak run.** The run must belong to this repository, be completed with
   conclusion `success`, and run the workflow file named by the
-  `STABLE_SOAK_WORKFLOW` repository variable (Settings → Secrets and
+  `STABLE_SOAK_WORKFLOW` repository variable (`production-soak.yml`, not the
+  `production-soak-schedule.yml` scheduler; Settings → Secrets and
   variables → Actions → Variables; a bare file name like `soak.yml` or the
   full `.github/workflows/soak.yml` path). With the variable unset, every
   promotion is refused.
@@ -1028,8 +1116,17 @@ and keeps stable between one day and one week behind what matters:
 <a id="search-speed-gate"></a>
 ### Search speed gate
 
-Every release gets the production soak on its tag: `release.yml`'s `soak` job
-dispatches `production-soak.yml` right after it publishes. After each cell's
+Releases carrying an `important:` changelog fragment or an unpromoted merged
+`stable:important` PR get an immediate production soak on their tag from
+`release.yml`'s `soak` job right after publication; routine batch releases are
+soaked once a day at 22:17 UTC by `production-soak-schedule.yml` (which
+dispatches the newest unsoaked release tag newer than `stable`, 7 hours before
+`stable-daily.yml`). Before skipping a tag, `production-soak-schedule.yml`
+verifies full 2-cell soak shape and promotion gates from uploaded scoreboards,
+ignores non-production/1-cell smoke runs (passing or failing), fails closed if
+run evidence cannot be read, and exits non-zero when the newest completed
+release-tag production soak failed or timed out so `nightly-watch.yml` (which
+watches `Production soak schedule`) tracks the incident. After each cell's
 soak, `scripts/bench/production-soak/search-gate.ts` measures warm search on
 that cell's 600,000-page brain the way a remote MCP caller sees it:
 
@@ -1077,11 +1174,15 @@ An overridden run never serves as the next release's baseline. To compare two
 builds on one loaded brain, run the script again with `--repo <other
 checkout>`.
 
-Cost: each release now gets its own soak, about 9.5 hours of Ubicloud
-standard-16 time (about $6 at $0.010 a minute), so the daily cost is $6 times
-the releases cut that day, and soaks on consecutive tags run at the same time.
-Before this, a soak was dispatched by hand on nearly every release. The gate
-itself adds about 10 to 15 minutes per cell, about $0.30.
+Cost: `production-soak-schedule.yml` and `production-soak.yml`'s `plan` job
+run on `ubuntu-latest`, and each soak cell runs on
+`ubicloud-standard-16-ubuntu-2404` (16 vCPU, 64 GB RAM, required so warm search
+on the 601k-page Postgres brain stays at 1.5–1.6 s p95 instead of 3.2–4.2 s on
+`standard-8`), once a day for the newest unsoaked release plus immediately on
+releases carrying an `important:` fragment or unpromoted `stable:important` PR
+(about $6 per soak across both cells at $0.010 per cell-minute, down from ~$6 per
+release x 4+ releases/day). The gate itself adds about 10 to 15 minutes per
+cell.
 
 ### The `publish-template` job
 
@@ -1267,10 +1368,10 @@ most of why the open-PR count grew. To preview a body locally without writing
 anything, save the event payload and run
 `bun scripts/fix-wave-closeout.ts --event <payload.json> --dry-run`.
 
-Like the gate, it uses `pull_request_target`: the workflow and script come from the
-default branch, it sparse-checks-out only the script, and it never checks out or
-runs PR code. Permissions are `{}` at the top and `contents: read` plus
-`pull-requests: write` for the one job.
+Because it acts only on merged same-repo PRs, it runs on `pull_request` (`closed`)
+rather than `pull_request_target`, explicitly sparse-checks-out only the script
+from `ref: master`, and never checks out or runs PR code. Permissions are `{}` at
+the top and `contents: read` plus `pull-requests: write` for the one job.
 
 ## Checking out PRs from garrytan-agents
 

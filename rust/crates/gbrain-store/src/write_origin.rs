@@ -1,5 +1,5 @@
 //! Where a write comes from (frozen interface I-3 of the multi-user build,
-//! `docs/designs/rust-engine/multi-user-server.md`, "Write journal and store format changes").
+//! `internal/docs/designs/rust-engine/multi-user-server.md`, "Write journal and store format changes").
 //!
 //! - `host_id`: the machine UUID from `host.json` (`src/core/persistence/identity.ts` `localHostId`), never a hostname;
 //! - `incarnation`: a fresh UUID v7 per engine open (or per server connection);

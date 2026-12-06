@@ -1,5 +1,5 @@
 //! Leases with epochs and fencing (frozen interface I-5 of the multi-user build; design note
-//! `docs/designs/rust-engine/multi-user-server.md`, "M3: writers on many machines").
+//! `internal/docs/designs/rust-engine/multi-user-server.md`, "M3: writers on many machines").
 //!
 //! A lease is one named record: who holds it (`WriteOrigin`), its `epoch`, a token, and when it expires. Taking a
 //! lease that nobody holds (never taken, released, or expired) raises the epoch by one and mints a new token, so

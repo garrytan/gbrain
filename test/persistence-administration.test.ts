@@ -84,10 +84,8 @@ describe('local writer administration', () => {
     const proxy = new Proxy(engine, { get(target, property) {
       if (property === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => target.transaction(tx => fn(new Proxy(tx, {
         get(target, key) {
-          if (key === 'executeRaw') return (sql: string, params: unknown[]) => {
-            if (sql.includes('INSERT INTO persistence_local_writers')) throw new OperationError('storage_error', 'Simulated registration failure.');
-            return target.executeRaw(sql, params);
-          };
+          // The rotation inserts the replacement through the typed member, inside its transaction.
+          if (key === 'insertLocalWriterRow') return () => { throw new OperationError('storage_error', 'Simulated registration failure.'); };
           const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
         },
       })));

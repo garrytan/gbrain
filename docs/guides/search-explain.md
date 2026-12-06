@@ -43,8 +43,9 @@ reason, never as an invented value.
 
 ## See where the time went
 
-Every `search` and `query` response carries its stage timings in
-`_meta.retrieval.timings` (MCP and thin clients; never in the result text),
+Every `search` and `query` response with `include_meta: true` (and every
+thin-client or local CLI call by default) carries its stage timings in
+`_meta.retrieval.timings` (never in the result text; lean remote MCP omits it),
 and `gbrain search --explain` / `gbrain query --explain` print them as the
 first header line, on empty and degraded responses too:
 
@@ -100,7 +101,7 @@ reported none for counts its request estimate and is tallied in
 `estimated_token_calls`. `usd` comes from the shipped price tables and is
 left out when a model is not priced. Failed calls count (a provider can bill
 them); a call a budget guard refused was never sent and does not. A
-keyword-only search reads `{ "calls": 0, "estimated_usd": 0 }`.
+keyword-only search reads `{ "calls": 0, "estimated_usd": 0 }` (omitted on lean remote MCP when `calls` is 0; pass `include_meta: true` to include it).
 
 ## Diagnose a missing page
 

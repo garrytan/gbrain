@@ -986,7 +986,7 @@ describe('engine parity: decide calibrations', () => {
  * The one decide case that does not sort client-side (Ember ruling A, Nov 20). Slot and decision-id keys differ only
  * by case and by a non-ASCII letter, so byte order and an en_US collation list them differently. PGLite and the Rust
  * store list bytes and must match exactly. A Postgres database on a non-C collation lists them in its own order: that
- * order is pinned here as the known divergence (docs/designs/RUST_ENGINE.md, loss table), then the Postgres arm hands
+ * order is pinned here as the known divergence (internal/docs/designs/RUST_ENGINE.md, loss table), then the Postgres arm hands
  * back the byte order so the arms still compare the rows themselves. A Postgres database on the C collation lists bytes
  * and is held to them like the other two.
  */

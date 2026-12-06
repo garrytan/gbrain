@@ -1,5 +1,5 @@
 /**
- * The readiness policy is frozen for the opt-in swap (opens 2026-12-03) (docs/designs/RUST_ENGINE.md "Swap readiness").
+ * The readiness policy is frozen for the opt-in swap (opens 2026-12-03) (internal/docs/designs/RUST_ENGINE.md "Swap readiness").
  *
  * Authoring gate (docs/TESTING.md): (1) protects the shadow evidence epoch: the shadow's evidence manifest includes
  * `policyHash()`, so any change to the policy version, criterion 1's minimum duration or the list of checks no policy
