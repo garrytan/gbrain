@@ -111,9 +111,27 @@ impl RedbKv {
     /// created anew, never opened if one is there now; a held file is opened through a clone of the look's own handle and
     /// checked under redb's lock ([`PinnedFile`]): the path still names it, and it has no byte when the look found none,
     /// or the same first bytes (redb's header) as the look read. The record table is created only in a file the look
-    /// found without one; a file the look found with one and that has none now is `store_corrupt`.
-    pub(crate) fn open_kept(path: &Path, kept: KeptFile) -> Result<Option<Self>> {
+    /// found without one; a file the look found with one and that has none now is `store_corrupt`. With `create` false it
+    /// creates no file and sets up no empty one, as [`Self::open_existing_path`]: `store_missing` and `store_io`.
+    pub(crate) fn open_kept(path: &Path, kept: KeptFile, create: bool) -> Result<Option<Self>> {
         let io = |e: std::io::Error| StoreError::io(format!("opening {}: {e}", path.display()));
+        if !create {
+            match &kept {
+                KeptFile::Missing => {
+                    return Err(StoreError::new(
+                        crate::error::STORE_MISSING,
+                        format!("{} is not there; nothing was created", path.display()),
+                    ));
+                }
+                KeptFile::Held(held) if matches!(held.expect, Expect::Empty) => {
+                    return Err(StoreError::io(format!(
+                        "record store: {} is empty and this open creates no brain; nothing was written",
+                        path.display()
+                    )));
+                }
+                KeptFile::Held(_) => {}
+            }
+        }
         let held = match kept {
             KeptFile::Missing => match HeldFile::create_new(path).map_err(io)? {
                 Some(held) => held,
@@ -484,6 +502,15 @@ pub(crate) enum KeptFile {
     Held(HeldFile),
 }
 
+/// Whether a failed read-and-write open of a record file should fall back to a read-only open: the file is not
+/// writable for this user, or it is on a read-only filesystem. A healthy store there still opens to read.
+fn read_only_fallback(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
 impl HeldFile {
     /// Opens the file at `path` once, to read and write when it may (redb's writable open needs both), else only to
     /// read. `None` when there is no file.
@@ -493,7 +520,7 @@ impl HeldFile {
             .write(true)
             .open(path)
         {
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::fs::File::open(path),
+            Err(e) if read_only_fallback(&e) => std::fs::File::open(path),
             other => other,
         };
         let file = match opened {
@@ -568,6 +595,14 @@ impl HeldFile {
 #[cfg(unix)]
 fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, out, offset)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut clone = file.try_clone()?;
+    clone.seek(SeekFrom::Start(offset))?;
+    clone.read_exact(out)
 }
 
 #[cfg(windows)]
@@ -670,7 +705,15 @@ impl PinnedFile {
 impl StorageBackend for PinnedFile {
     fn len(&self) -> std::io::Result<u64> {
         self.ready()?;
-        self.file.len()
+        let len = self.file.len()?;
+        // A file the open expects bytes in that is empty now was emptied after the check: redb would set it up anew.
+        if len == 0 && matches!(self.expect, Expect::Bytes | Expect::Header(_)) {
+            self.replaced.store(true, Ordering::SeqCst);
+            return Err(std::io::Error::other(
+                "the record file was emptied after this open checked it",
+            ));
+        }
+        Ok(len)
     }
     fn read(&self, offset: u64, out: &mut [u8]) -> std::io::Result<()> {
         self.ready()?;
@@ -1128,6 +1171,39 @@ impl Kv for RedbKv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_file_that_is_not_writable_still_opens_to_read() {
+        // A read-only filesystem gives `ReadOnlyFilesystem`, a file without write permission gives `PermissionDenied`;
+        // both fall back to a read-only open, so the seed-id check still reads a healthy store there.
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::ReadOnlyFilesystem,
+        ] {
+            assert!(read_only_fallback(&std::io::Error::from(kind)), "{kind:?}");
+        }
+        for kind in [std::io::ErrorKind::NotFound, std::io::ErrorKind::Other] {
+            assert!(!read_only_fallback(&std::io::Error::from(kind)), "{kind:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("redb-ro-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("records.redb");
+            drop(Database::create(&path).unwrap());
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+            // Root opens a 0444 file to write anyway; the open must succeed either way.
+            let held = HeldFile::open(&path).unwrap();
+            assert!(
+                held.is_some(),
+                "a read-only record file must still open to read"
+            );
+            drop(held);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
 
     #[test]
     fn a_legacy_commit_sequence_moves_only_with_the_next_commit() {

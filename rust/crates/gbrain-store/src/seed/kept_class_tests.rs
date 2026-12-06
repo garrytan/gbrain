@@ -1508,3 +1508,31 @@ fn the_seed_check_never_recovers_a_file_a_restore_puts_in_place() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn an_open_that_keeps_the_format_number_and_creates_nothing_never_sets_up_an_empty_record_file() {
+    for concurrent_writes in [false, true] {
+        let dir = fresh_dir(&format!("kept-no-create-empty-{concurrent_writes}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(RECORDS_FILE), b"").unwrap();
+        let options = OpenOptions {
+            create_missing: false,
+            ..keep_options(concurrent_writes)
+        };
+        let refused = Store::open_dir(&dir, options);
+        assert!(
+            refused.is_err(),
+            "concurrent {concurrent_writes}: opened an empty record file with create_missing false"
+        );
+        assert_eq!(
+            fs::metadata(dir.join(RECORDS_FILE)).unwrap().len(),
+            0,
+            "concurrent {concurrent_writes}: the empty record file was written"
+        );
+        assert!(
+            !dir.join(FORMAT_FILE).exists(),
+            "concurrent {concurrent_writes}: a FORMAT was written"
+        );
+        clean(&dir);
+    }
+}

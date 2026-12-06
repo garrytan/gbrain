@@ -339,7 +339,7 @@ fn open_records_as(
     }
     let path = dir.join(format::RECORDS_FILE);
     let kv = match kept_file {
-        Some(kept) => match redb_kv::RedbKv::open_kept(&path, kept)? {
+        Some(kept) => match redb_kv::RedbKv::open_kept(&path, kept, create)? {
             Some(kv) => kv,
             None => return Ok(None),
         },

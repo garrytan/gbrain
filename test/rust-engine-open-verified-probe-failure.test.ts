@@ -50,9 +50,10 @@ const connectCode = async (addon: object, dir: string): Promise<string> => {
 
 describe('a failed read-only seed probe and a later format_upgrade_refused', () => {
   test('storedSeedIdAt reports a probe that ran and failed, and one that could not run', async () => {
-    expect(await storedSeedIdAt(fakeAddon(() => Promise.reject(coded('store_io'))), temporary)).toMatchObject({ read: false, locked: false, probed: true });
-    expect(await storedSeedIdAt(fakeAddon(() => Promise.reject(coded('store_locked'))), temporary)).toMatchObject({ read: false, locked: true, probed: true });
-    expect(await storedSeedIdAt(fakeAddon(null), temporary)).toMatchObject({ read: false, locked: false, probed: false });
+    expect(await storedSeedIdAt(fakeAddon(() => Promise.reject(coded('store_io'))), temporary)).toMatchObject({ read: false, locked: false, transient: true });
+    expect(await storedSeedIdAt(fakeAddon(() => Promise.reject(coded('store_locked'))), temporary)).toMatchObject({ read: false, locked: true, transient: true });
+    expect(await storedSeedIdAt(fakeAddon(() => Promise.reject(coded('store_corrupt'))), temporary)).toMatchObject({ read: false, locked: false, transient: false });
+    expect(await storedSeedIdAt(fakeAddon(null), temporary)).toMatchObject({ read: false, locked: false, transient: false });
     expect(await storedSeedIdAt(fakeAddon(() => Promise.resolve('seed-1')), temporary)).toEqual({ read: true, seedId: 'seed-1' });
   });
 
@@ -65,6 +66,13 @@ describe('a failed read-only seed probe and a later format_upgrade_refused', () 
 
   test('a probe that found the store held still makes the refusal rust_store_locked', async () => {
     expect(await connectCode(fakeAddon(() => Promise.reject(coded('store_locked'))), join(temporary, 'locked'))).toBe('rust_store_locked');
+  });
+
+  test('a probe that failed on the store itself (store_corrupt) keeps format_upgrade_refused, so it is not retried forever', async () => {
+    const opened: string[] = [];
+    const code = await connectCode(fakeAddon(() => Promise.reject(coded('store_corrupt')), opened), join(temporary, 'corrupt'));
+    expect(opened).toEqual(['kept']);
+    expect(code).toBe('format_upgrade_refused');
   });
 
   test('an addon with no storedSeedIdAt keeps format_upgrade_refused as a refusal', async () => {
