@@ -46,6 +46,8 @@ import { FACTS_BACKSTOP_SOURCES } from '../facts/capture-sources.ts';
 import { opError } from '../ops/contract.ts';
 import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-identity.ts';
 import { withCoordinatedWrite, withTrustBackfill } from '../persistence/context.ts';
+import { derivedRowsFrom } from '../facts/derivation-inputs.ts';
+import { queuePageProjection } from '../page-state/projections.ts';
 import { propagateTierLowering } from './propagation.ts';
 import { appendBulkRetier } from '../belief/retier.ts';
 import { markBeliefCommits } from '../belief/append.ts';
@@ -53,7 +55,8 @@ import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { edgeTrimSql } from '../edge-whitespace.ts';
 import { CHRONICLE_CAPTURED_VIA, EXTRACT_ATOMS_EXTRACTOR_PREFIX, SYNTHESIZE_CONCEPTS_PREFIX, frontmatterTrustCapsSql } from './channel.ts';
-import { claimedSourceSql, legacyRowSql, notConnectorSourceSql, readLegacyCeilings, type LegacyCeilings } from './claim-state.ts';
+import { trustRaiseRefusal } from './confirm.ts';
+import { claimedSourceSql, explicitlyLoweredOriginSql, legacyRowSql, notConnectorSourceSql, readLegacyCeilings, unclassifiedUnknownOriginSql, type LegacyCeilings } from './claim-state.ts';
 import { TRUST_BACKFILL_COMPLETED_KEY, type TrustTable } from './schema.ts';
 import { TRUST_TIER_RANK, TRUST_TIERS, isTrustTier, trustRankSql, trustTierFromRankSql, type TrustTier } from './tier.ts';
 
@@ -119,14 +122,53 @@ async function readColumns(engine: BrainEngine): Promise<Columns> {
   const rows = await engine.executeRaw<{ table_name: string; column_name: string }>(
     `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs']]);
+    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs', 'page_projection_jobs']]);
   const set = new Set(rows.map(r => `${r.table_name}.${r.column_name}`));
   const tables = new Set(rows.map(r => r.table_name));
   return { has: (table, column) => set.has(`${table}.${column}`), table: name => tables.has(name) };
 }
 
-/** A row the claim lifted that no owner decision (`trust confirm`, `trust lower`) has settled since: only these are relowered (#10178). */
-const relowerableSql = (row: string) => `${row}.write_origin->>'channel' = 'trust_claim' AND ${row}.write_origin->'owner_decision' IS NULL`;
+/**
+ * L1b contract: any tier change on a page, fenced fact, or take queues a deduplicated page-projection
+ * rebuild in the same transaction so search chunks re-render their fence trust markers.
+ */
+async function queueChangedProjections(
+  tx: BrainEngine,
+  cols: Columns,
+  rows: ReadonlyArray<{ proj_source_id: string | null; proj_slug: string | null }>,
+): Promise<void> {
+  if (!rows.length || !cols.table('page_projection_jobs')) return;
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row.proj_source_id || !row.proj_slug) continue;
+    const key = `${row.proj_source_id}\u0000${row.proj_slug}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    await queuePageProjection(tx, row.proj_source_id, row.proj_slug, 'trust_tier_changed');
+  }
+}
+
+const projectionSlugSql = (cols: Columns, table: TrustTable) => table === 'pages'
+  ? 'x.slug'
+  : table === 'facts'
+    ? (cols.has('facts', 'source_markdown_slug') ? 'x.source_markdown_slug' : 'NULL::text')
+    : table === 'takes' ? 'pg.slug' : 'NULL::text';
+
+/**
+ * A row classified by the deterministic backfill, a source claim, or a prior relower that no owner
+ * decision (`trust confirm`) has settled since: only these are relowered (#10178, #11106).
+ */
+const relowerableSql = (row: string) => `${row}.write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND ${row}.write_origin->'owner_decision' IS NULL`;
+
+/** Translates the tier trigger's database refusal into the registered `trust_raise_refused` consent error (#11023). */
+async function runTrustWrite<T>(fn: () => Promise<T>): Promise<T> {
+  try { return await fn(); }
+  catch (error) {
+    const refused = trustRaiseRefusal(error);
+    if (refused) throw refused;
+    throw error;
+  }
+}
 
 /** Builds the rank expressions for one schema shape. Every term yields a rank or NULL (no signal). */
 function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilings: LegacyCeilings = null, relower = false) {
@@ -214,10 +256,15 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const d = 'chronicle_depth', dr = 'chronicle_depth_r';
     const depthCaps = least(frontmatterTrustCapsSql(`${d}.frontmatter`));
     const projected = least([...frontmatterTrustCapsSql(`${d}.frontmatter`), ...pageTerms(d, s, dr)]);
+    const recorded = cols.has('pages', 'write_origin') ? `(${d}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(d)})` : `${d}.trust_tier <> 'unknown'`;
+    const storedCap = `LEAST(${trustRankSql(`${d}.trust_tier`)}, ${depthCaps})`;
+    const classified = relower
+      ? `CASE WHEN ${relowerableSql(d)} THEN LEAST(${storedCap}, COALESCE(${projected}, ${trustRankSql(`${d}.trust_tier`)})) ELSE ${storedCap} END`
+      : storedCap;
     return `CASE WHEN ${p}.type = 'event' AND jsonb_typeof(${p}.frontmatter->'captured_via') = 'string'
         AND ${edgeTrimSql(`${p}.frontmatter->>'captured_via'`)} = '${CHRONICLE_CAPTURED_VIA}'
         AND jsonb_typeof(${p}.frontmatter->'event') = 'object' AND jsonb_typeof(${p}.frontmatter->'event'->'depth') = 'string'
-      THEN (SELECT ${cols.has('pages', 'trust_tier') ? `CASE WHEN ${d}.trust_tier <> 'unknown' THEN LEAST(${trustRankSql(`${d}.trust_tier`)}, ${depthCaps}) ELSE ${projected} END` : projected}
+      THEN (SELECT ${cols.has('pages', 'trust_tier') ? `CASE WHEN ${recorded} THEN ${classified} ELSE ${projected} END` : projected}
         FROM pages ${d} ${requestJoin('pages', 'revision_write_request_id', dr, d)} WHERE ${d}.source_id = ${p}.source_id AND ${d}.slug = ${p}.frontmatter->'event'->>'depth'${cols.has('pages', 'deleted_at') ? ` AND ${d}.deleted_at IS NULL` : ''}
         LIMIT 1) END`;
   };
@@ -235,15 +282,21 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
   };
   const hasTrust = cols.has('pages', 'trust_tier');
   /**
-   * The tier a row's page contributes: its stored tier when classified, else the page's own signals. In the
-   * relower pass a page the claim lifted contributes the tier it is about to be lowered to, so the read-only
-   * preview and the apply (which lowers pages first) report the same child rows (#6533).
+   * The tier a row's page contributes: its stored tier when classified or explicitly lowered/settled at unknown
+   * (`trust_tier <> 'unknown' OR explicitlyLoweredOriginSql`, capped at operator_curated because backfill/claim
+   * never assigns user_confirmed, #11023), else the page's own signals. An unclassified `unknown` page falls
+   * back to its signals in both backfill and relower so unclaimed sources and post-ceiling pages never oscillate
+   * with `--relower`. In the relower pass a relowerable page contributes the tier it is about to be lowered to,
+   * so preview and apply report the same child rows (#6533, #11106).
    */
   const pageTaint = (p: string, s: string, r: string) => {
     const rule = pageRule(p, s, r);
     const stored = trustRankSql(`${p}.trust_tier`);
     const classified = relower ? `CASE WHEN ${relowerableSql(p)} THEN LEAST(${stored}, COALESCE(${rule}, ${stored})) ELSE ${stored} END` : stored;
-    return hasTrust ? `CASE WHEN ${p}.id IS NULL THEN NULL WHEN ${p}.trust_tier <> 'unknown' THEN ${classified} ELSE ${rule} END` : rule;
+    const inherited = `LEAST(${rank('operator_curated')}, ${classified})`;
+    if (!hasTrust) return rule;
+    const recorded = cols.has('pages', 'write_origin') ? `(${p}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(p)})` : `${p}.trust_tier <> 'unknown'`;
+    return `CASE WHEN ${p}.id IS NULL THEN NULL WHEN ${recorded} THEN ${inherited} ELSE ${rule} END`;
   };
   const pageJoins = (p: string, s: string, r: string, on: string) =>
     `LEFT JOIN pages ${p} ON ${on} ${cols.has('sources', 'config') ? `LEFT JOIN sources ${s} ON ${s}.id = ${p}.source_id` : ''} ${requestJoin('pages', 'revision_write_request_id', r, p)}`;
@@ -287,7 +340,7 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
       ${c ? pageJoins('ev', 'evs', 'evr', 'ev.id = x.event_page_id') : ''}`,
       rule: least(terms), src: 'pg.source_id' };
   };
-  return { forTable, signals, hasTrust };
+  return { forTable, signals, hasTrust, claimed };
 }
 
 async function readCursor(engine: BrainEngine, op = CHECKPOINT_OP, key = CHECKPOINT_KEY): Promise<Partial<Record<TrustTable, number>>> {
@@ -332,12 +385,13 @@ async function dryRun(engine: BrainEngine, batch: number, opts: Pick<TrustBackfi
       const { from, rule, src } = forTable(table);
       const only = opts.sources ? ` AND ${src} IN (${quoted(opts.sources)})` : '';
       const ruleTier = trustTierFromRankSql(rule);
+      const unclassified = cols.has(table, 'write_origin') ? `(x.trust_tier = 'unknown' AND ${unclassifiedUnknownOriginSql('x')})` : "x.trust_tier = 'unknown'";
       const report: TrustBackfillTableReport = { table, rows: 0, ...(hasTrust ? { current: zero() } : {}), projected: zero() };
       for (let after = 0; ;) {
         const rows = await tx.executeRaw<{ last: number | string; n: number | string; current: string | null; tier: string }>(
           `SELECT max(id) AS last, count(*) AS n, current, tier FROM (
              SELECT x.id, ${hasTrust ? 'x.trust_tier' : 'NULL::text'} AS current,
-                    ${hasTrust ? `CASE WHEN x.trust_tier <> 'unknown' THEN x.trust_tier ELSE ${ruleTier} END` : ruleTier} AS tier
+                    ${hasTrust ? `CASE WHEN ${unclassified} THEN ${ruleTier} ELSE x.trust_tier END` : ruleTier} AS tier
                FROM ${from} WHERE x.id > $1${only} ORDER BY x.id LIMIT $2) b
            GROUP BY current, tier`, [after, batch]);
         if (rows.length === 0) break;
@@ -379,28 +433,32 @@ export async function runTrustBackfill(engine: BrainEngine, opts: TrustBackfillO
   const tables: TrustBackfillTableReport[] = [];
   for (const table of BACKFILL_ORDER) {
     const { from, rule, src } = forTable(table);
+    const hasOrigin = cols.has(table, 'write_origin');
+    const originEligible = (alias: string) => (hasOrigin ? ` AND ${unclassifiedUnknownOriginSql(alias)}` : '');
     let updated = 0;
     for (let after = cursor[table] ?? 0; ;) {
       const ids = (await engine.executeRaw<{ id: number | string }>(scoped
-        ? `SELECT x.id FROM ${from} WHERE x.id > $1 AND x.trust_tier = 'unknown' AND ${src} = ANY($3::text[]) ORDER BY x.id LIMIT $2`
-        : `SELECT id FROM ${table} WHERE id > $1 AND trust_tier = 'unknown' ORDER BY id LIMIT $2`, scoped ? [after, batch, [...opts.sources!]] : [after, batch])).map(r => Number(r.id));
+        ? `SELECT x.id FROM ${from} WHERE x.id > $1 AND x.trust_tier = 'unknown'${originEligible('x')} AND ${src} = ANY($3::text[]) ORDER BY x.id LIMIT $2`
+        : `SELECT x.id FROM ${table} x WHERE x.id > $1 AND x.trust_tier = 'unknown'${originEligible('x')} ORDER BY x.id LIMIT $2`, scoped ? [after, batch, [...opts.sources!]] : [after, batch])).map(r => Number(r.id));
       if (ids.length === 0) break;
       const sources = (await engine.executeRaw<{ source_id: string | null }>(
         `SELECT DISTINCT ${src} AS source_id FROM ${from} WHERE x.id = ANY($1::bigint[])`, [ids])).map(r => r.source_id).filter((s): s is string => !!s);
       const publications: string[] = [];
       // W1 #6783 §6.4: each batch's changed subjects are recorded as one summary trust.retiered per stream plus a manifest row each.
+      const projSlug = projectionSlugSql(cols, table);
       const apply = (tx: BrainEngine) => withTrustBackfill(tx, async () => {
-        const changed = await tx.executeRaw<{ id: number; tier: string }>(
-          `WITH b AS (SELECT x.id, ${trustTierFromRankSql(rule)} AS tier FROM ${from} WHERE x.id = ANY($1::bigint[]))
+        const changed = await tx.executeRaw<{ id: number; tier: string; proj_source_id: string | null; proj_slug: string | null }>(
+          `WITH b AS (SELECT x.id, ${trustTierFromRankSql(rule)} AS tier, ${src} AS proj_source_id, ${projSlug} AS proj_slug FROM ${from} WHERE x.id = ANY($1::bigint[]))
            UPDATE ${table} t SET trust_tier = b.tier, write_origin = COALESCE(t.write_origin, $2::text::jsonb)
-             FROM b WHERE t.id = b.id AND t.trust_tier = 'unknown' AND b.tier <> 'unknown' RETURNING t.id, b.tier`, [ids, origin]);
+             FROM b WHERE t.id = b.id AND t.trust_tier = 'unknown'${originEligible('t')} AND b.tier <> 'unknown' RETURNING t.id, b.tier, b.proj_source_id, b.proj_slug`, [ids, origin]);
+        await queueChangedProjections(tx, cols, changed);
         const publication = await appendBulkRetier(tx, changed.map(r => ({ table, id: Number(r.id), from: 'unknown', to: r.tier })), scoped ? 'trust_claim' : 'trust_backfill');
         if (publication) publications.push(publication);
         return changed.length;
       });
-      updated += await engine.transaction(tx => managedBrain && sources.length
+      updated += await runTrustWrite(() => engine.transaction(tx => managedBrain && sources.length
         ? withCoordinatedWrite(tx, sources, () => apply(tx), attribution)
-        : apply(tx));
+        : apply(tx)));
       if (publications.length) await markBeliefCommits(engine, publications).catch(() => undefined);
       after = ids[ids.length - 1]!;
       cursor[table] = after;
@@ -434,75 +492,277 @@ export interface TrustRelowerReport {
 }
 
 /**
- * #6533 repair, lower only: rows a claim lifted (`write_origin.channel` `trust_claim`) whose own page rule
- * now ranks below their stored tier (legacy extract_atoms atoms, synthesize_concepts pages, and Life
- * Chronicle events the claim made "your notes" before those signals were recorded) are lowered to that rule, pages first so facts, takes and timeline rows on a
- * lowered page follow it. Each lowered row's `write_origin.channel` becomes `trust_relower`, so a rerun finds
- * nothing. Nothing is ever raised, and rows a person or a later write classified are not touched. The dry
- * run is read-only and reports the same rows the apply lowers. #9284: named `sources` also cover a
- * non-connector source whose claim `sources set-trust` ended, classified as if still claimed, so the rows that
- * claim lifted can still be lowered; without `sources` only claimed sources are considered.
+ * #6533 / #11106 repair, lower only: rows classified by a claim, deterministic backfill, or earlier relower
+ * (`write_origin.channel` in `trust_claim`, `trust_backfill`, `trust_relower`, with no `owner_decision`) whose
+ * own page rule or parent page now ranks below their stored tier are lowered to that rule, pages first so
+ * facts, takes and timeline rows on a lowered page follow it. Each lowered row's `write_origin.channel`
+ * becomes `trust_relower` at the new tier, so an immediate rerun finds nothing while a later further lowering
+ * of the page still lowers it unless an owner decision settled it. Nothing is ever raised, and rows a person
+ * or a later owner/sync write classified are not touched. The dry run is read-only and reports the same rows
+ * the apply lowers. #9284: named `sources` also cover a non-connector source whose claim `sources set-trust`
+ * ended, classified as if still claimed, so the rows that claim or backfill lifted can still be lowered;
+ * without `sources` only claimed sources are considered.
  */
+interface RelowerHit {
+  table: TrustTable;
+  id: number;
+  source_id: string;
+  slug: string | null;
+  from: TrustTier;
+  to: TrustTier;
+}
+
+const MAX_RELOWER_PROPAGATION_PASSES = 8;
+/** Matches TIERED in trust/propagation.ts so preview walks each derivation depth in the same table order as apply. */
+const PROPAGATION_ORDER: readonly TrustTable[] = ['facts', 'takes', 'pages', 'timeline_entries'];
+const tierForRank = (r: number): TrustTier => TRUST_TIERS.find(t => rank(t) === r) ?? 'unknown';
+const numericIdSql = (col: string) => `(CASE WHEN ${col} ~ '^[0-9]+$' THEN ${col}::bigint END)`;
+const sourceOfTableSql = (table: TrustTable) => table === 'facts' || table === 'pages' ? 'x.source_id' : '(SELECT p.source_id FROM pages p WHERE p.id = x.page_id)';
+
+function recordRelowerHit(hits: Map<string, RelowerHit>, hit: RelowerHit): void {
+  const key = `${hit.table}:${hit.id}`;
+  const existing = hits.get(key);
+  if (existing) existing.to = hit.to;
+  else hits.set(key, { ...hit });
+}
+
+function buildRelowerReport(mode: TrustRelowerReport['mode'], eligibleTables: readonly TrustTable[], hits: Map<string, RelowerHit>): TrustRelowerReport {
+  const report: TrustRelowerReport = { mode, tables: [], rows: 0, sample: [], sources: [] };
+  const affected = new Set<string>();
+  for (const table of eligibleTables) {
+    const tableHits = [...hits.values()].filter(h => h.table === table).sort((a, b) => a.id - b.id);
+    const to = zero();
+    for (const hit of tableHits) {
+      to[hit.to]++;
+      affected.add(hit.source_id);
+      if (hit.slug !== null && report.sample.length < 20) {
+        report.sample.push({ source_id: hit.source_id, slug: hit.slug, from: hit.from, to: hit.to });
+      }
+    }
+    report.tables.push({ table, rows: tableHits.length, to });
+    report.rows += tableHits.length;
+  }
+  report.sources = [...affected].sort();
+  return report;
+}
+
+/**
+ * Read-only mirror of `propagateTierLowering` used by `relowerClaimedRows({ dryRun: true })`:
+ * computes which derived pages would be lowered by `derivation_inputs` propagation without writing.
+ */
+async function previewPropagatedLoweredPages(
+  engine: BrainEngine,
+  frontier: ReadonlyArray<{ table: TrustTable; id: number }>,
+  overrides: Map<string, TrustTier>,
+  claimedSet: ReadonlySet<string>,
+  managedBrain: boolean,
+): Promise<Map<number, number>> {
+  const loweredPages = new Map<number, number>();
+  if (!frontier.length) return loweredPages;
+  const { rows } = await derivedRowsFrom(engine, frontier);
+  if (!rows.length) return loweredPages;
+  for (const depth of [...new Set(rows.map(r => r.depth))].sort((a, b) => a - b)) {
+    for (const table of PROPAGATION_ORDER) {
+      const ids = rows.filter(r => r.depth === depth && r.table === table).map(r => r.id);
+      if (!ids.length) continue;
+      const joined = await engine.executeRaw<{
+        id: number | string; source_id: string | null; trust_tier: string;
+        input_table: string; input_id: string; input_tier: string | null;
+      }>(
+        `SELECT x.id, ${sourceOfTableSql(table)} AS source_id, x.trust_tier,
+            di.input_table, di.input_id, COALESCE(f.trust_tier, k.trust_tier, p.trust_tier, t.trust_tier) AS input_tier
+          FROM derivation_inputs di
+          JOIN ${table} x ON x.id = ${numericIdSql('di.derived_id')}
+          LEFT JOIN facts f ON di.input_table = 'facts' AND f.id = ${numericIdSql('di.input_id')}
+          LEFT JOIN takes k ON di.input_table = 'takes' AND k.id = ${numericIdSql('di.input_id')}
+          LEFT JOIN pages p ON di.input_table = 'pages' AND p.id = ${numericIdSql('di.input_id')}
+          LEFT JOIN timeline_entries t ON di.input_table = 'timeline_entries' AND t.id = ${numericIdSql('di.input_id')}
+          WHERE di.derived_table = $1 AND di.derived_id = ANY($2::text[])`, [table, ids]);
+      const byTarget = new Map<number, { source_id: string | null; trust_tier: string; inputs: Array<{ table: string; id: string; tier: string | null }> }>();
+      for (const row of joined) {
+        const idNum = Number(row.id);
+        let entry = byTarget.get(idNum);
+        if (!entry) {
+          entry = { source_id: row.source_id, trust_tier: row.trust_tier, inputs: [] };
+          byTarget.set(idNum, entry);
+        }
+        entry.inputs.push({ table: row.input_table, id: row.input_id, tier: row.input_tier });
+      }
+      for (const [idNum, target] of byTarget) {
+        if (managedBrain && (target.source_id === null || !claimedSet.has(target.source_id))) continue;
+        const key = `${table}:${idNum}`;
+        const currentTier: TrustTier = overrides.get(key) ?? (isTrustTier(target.trust_tier) ? target.trust_tier : 'unknown');
+        let minRank = Infinity;
+        for (const inp of target.inputs) {
+          const override = overrides.get(`${inp.table}:${inp.id}`);
+          const tier = override ?? (inp.tier && isTrustTier(inp.tier) ? inp.tier : null);
+          if (tier) minRank = Math.min(minRank, rank(tier));
+        }
+        if (Number.isFinite(minRank) && minRank < rank(currentTier)) {
+          overrides.set(key, tierForRank(minRank));
+          if (table === 'pages') loweredPages.set(idNum, minRank);
+        }
+      }
+    }
+  }
+  return loweredPages;
+}
+
 export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: boolean; sources?: readonly string[] } = {}): Promise<TrustRelowerReport> {
   const cols = await readColumns(engine);
   const mode: TrustRelowerReport['mode'] = opts.dryRun ? 'dry_run' : 'apply';
   if (!cols.has('pages', 'trust_tier') || !cols.has('pages', 'write_origin') || !cols.has('sources', 'config')) return { mode, tables: [], rows: 0, sample: [], sources: [] };
-  const targets = opts.sources
-    ? await engine.executeRaw<{ id: string; claimed: boolean }>(`SELECT s.id, ${claimedSourceSql('s')} AS claimed FROM sources s
-        WHERE s.id = ANY($1::text[]) AND ${notConnectorSourceSql('s')} ORDER BY s.id`, [[...opts.sources]])
-    : await engine.executeRaw<{ id: string; claimed: boolean }>(`SELECT s.id, true AS claimed FROM sources s WHERE ${claimedSourceSql('s')} ORDER BY s.id`);
+  const targets = await engine.executeRaw<{ id: string; claimed: boolean }>(
+    opts.sources
+      ? `SELECT s.id, ${claimedSourceSql('s')} AS claimed FROM sources s WHERE s.id = ANY($1::text[]) AND ${notConnectorSourceSql('s')} ORDER BY s.id`
+      : `SELECT s.id, true AS claimed FROM sources s WHERE ${claimedSourceSql('s')} ORDER BY s.id`,
+    opts.sources ? [[...opts.sources]] : []);
   const claimed = targets.map(r => r.id);
   const ended = targets.filter(r => !r.claimed).map(r => r.id);
-  const { forTable } = classifier(cols, ended, await readLegacyCeilings(engine).catch(() => null), true);
-  const report: TrustRelowerReport = { mode, tables: [], rows: 0, sample: [], sources: [] };
-  const affected = new Set<string>();
-  if (claimed.length === 0) return report;
-  const managedBrain = opts.dryRun ? false : await readManagedMode(engine);
-  const attribution = opts.dryRun ? null : await maintenanceAttribution(engine);
-  const origin = JSON.stringify({ channel: 'trust_relower' });
-  const lowered: Array<{ table: TrustTable; id: number }> = [];
-  for (const table of BACKFILL_ORDER) {
-    if (!cols.table(table) || !cols.has(table, 'write_origin')) continue;
+  if (claimed.length === 0) return { mode, tables: [], rows: 0, sample: [], sources: [] };
+  const ceilings = await readLegacyCeilings(engine).catch(() => null);
+  const { forTable, claimed: claimedExpr } = classifier(cols, ended, ceilings, true);
+  const eligibleTables = BACKFILL_ORDER.filter(table => cols.table(table) && cols.has(table, 'write_origin'));
+  const candidatesSql = (table: TrustTable) => {
     const { from, rule, src } = forTable(table);
-    const candidates = `SELECT x.id, ${src} AS source_id, ${table === 'pages' ? 'x.slug' : 'NULL::text'} AS slug, x.trust_tier AS from_tier,
-        ${trustTierFromRankSql(rule)} AS to_tier
+    return `SELECT x.id, ${src} AS source_id, ${table === 'pages' ? 'x.slug' : 'NULL::text'} AS slug, ${projectionSlugSql(cols, table)} AS proj_slug,
+        x.trust_tier AS from_tier, ${trustTierFromRankSql(rule)} AS to_tier
       FROM ${from}
      WHERE ${relowerableSql('x')} AND ${src} = ANY($1::text[])
        AND (${rule}) IS NOT NULL AND (${rule}) < ${trustRankSql('x.trust_tier')}`;
-    const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string | null; from_tier: string; to_tier: string }>(
-      `${candidates} ORDER BY x.id`, [claimed]);
-    const to = zero();
-    for (const row of rows) {
-      const target = isTrustTier(row.to_tier) ? row.to_tier : 'unknown';
-      to[target]++;
-      affected.add(row.source_id);
-      if (row.slug !== null && report.sample.length < 20 && isTrustTier(row.from_tier)) {
-        report.sample.push({ source_id: row.source_id, slug: row.slug, from: row.from_tier, to: target });
+  };
+
+  // Pass-0 read-only scan (and dry-run derived-page propagation closure): avoids opening a write
+  // transaction on no-op runs and keeps dry-run preview in lockstep with apply.
+  const previewHits = new Map<string, RelowerHit>();
+  const overrides = new Map<string, TrustTier>();
+  let frontier: Array<{ table: TrustTable; id: number }> = [];
+  const loweredPages = new Map<number, number>();
+  let managedBrain: boolean | null = null;
+  const claimedSet = new Set(claimed);
+  const hasChronicle = cols.has('pages', 'frontmatter') && cols.has('pages', 'type');
+  for (let pass = 0; pass < MAX_RELOWER_PROPAGATION_PASSES; pass++) {
+    const nextFrontier: Array<{ table: TrustTable; id: number }> = [];
+    const passDirectPages = new Map<number, number>();
+    for (const table of eligibleTables) {
+      if (pass > 0 && table === 'facts' && !cols.has('facts', 'source_markdown_slug')) continue;
+      if (pass > 0 && table === 'pages' && !hasChronicle) continue;
+      let query: string;
+      let params: unknown[];
+      if (pass === 0) {
+        query = `${candidatesSql(table)} ORDER BY x.id`;
+        params = [claimed];
+      } else if (table === 'pages') {
+        const { from, rule, src } = forTable('pages');
+        const depthClaim = claimedExpr('s');
+        const depthCap = depthClaim
+          ? `CASE WHEN ${depthClaim} AND ${legacyRowSql('pages', 'x', ceilings)} AND x.type = 'event'
+              AND jsonb_typeof(x.frontmatter->'captured_via') = 'string' AND ${edgeTrimSql("x.frontmatter->>'captured_via'")} = '${CHRONICLE_CAPTURED_VIA}'
+              AND jsonb_typeof(x.frontmatter->'event') = 'object' AND jsonb_typeof(x.frontmatter->'event'->'depth') = 'string'
+              AND lp.page_rank IS NOT NULL THEN LEAST(${rank('agent_written')}, lp.page_rank) END`
+          : 'NULL::int';
+        const effRule = `LEAST(${rule}, ${depthCap})`;
+        query = `SELECT x.id, ${src} AS source_id, x.slug, x.trust_tier AS from_tier, ${trustTierFromRankSql(effRule)} AS to_tier
+          FROM ${from}
+          JOIN pages lp_page ON lp_page.source_id = x.source_id AND lp_page.slug = x.frontmatter->'event'->>'depth'${cols.has('pages', 'deleted_at') ? ' AND lp_page.deleted_at IS NULL' : ''}
+          JOIN jsonb_to_recordset($2::text::jsonb) AS lp(page_id bigint, page_rank int) ON lp.page_id = lp_page.id
+         WHERE ${relowerableSql('x')} AND ${src} = ANY($1::text[]) AND (${effRule}) IS NOT NULL
+         ORDER BY x.id`;
+        params = [claimed, JSON.stringify([...loweredPages.entries()].map(([page_id, page_rank]) => ({ page_id, page_rank })))];
+      } else {
+        const { from, rule, src } = forTable(table);
+        const evClaim = table === 'timeline_entries' && cols.has(table, 'event_page_id') ? claimedExpr('ps') : null;
+        const pgCap = `CASE WHEN lp.page_rank IS NOT NULL THEN LEAST(${rank('operator_curated')}, lp.page_rank) END`;
+        const evCap = evClaim ? `CASE WHEN ev_lp.page_rank IS NOT NULL AND (${evClaim}) THEN LEAST(${rank('agent_written')}, ev_lp.page_rank) END` : null;
+        const effRule = `LEAST(${rule}, ${pgCap}${evCap ? `, ${evCap}` : ''})`;
+        query = `SELECT x.id, ${src} AS source_id, NULL::text AS slug, x.trust_tier AS from_tier, ${trustTierFromRankSql(effRule)} AS to_tier
+          FROM ${from}
+          LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS lp(page_id bigint, page_rank int) ON lp.page_id = pg.id
+          ${evCap ? 'LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS ev_lp(page_id bigint, page_rank int) ON ev_lp.page_id = ev.id' : ''}
+         WHERE ${relowerableSql('x')} AND ${src} = ANY($1::text[])
+           AND (lp.page_id IS NOT NULL${evCap ? ' OR ev_lp.page_id IS NOT NULL' : ''})
+           AND (${effRule}) IS NOT NULL
+         ORDER BY x.id`;
+        params = [claimed, JSON.stringify([...loweredPages.entries()].map(([page_id, page_rank]) => ({ page_id, page_rank })))];
+      }
+      const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string | null; from_tier: string; to_tier: string }>(query, params);
+      for (const row of rows) {
+        const id = Number(row.id);
+        const key = `${table}:${id}`;
+        const storedFrom: TrustTier = isTrustTier(row.from_tier) ? row.from_tier : 'unknown';
+        const currentTier = overrides.get(key) ?? storedFrom;
+        const to: TrustTier = isTrustTier(row.to_tier) ? row.to_tier : 'unknown';
+        if (pass > 0 && rank(to) >= rank(currentTier)) continue;
+        recordRelowerHit(previewHits, { table, id, source_id: row.source_id, slug: row.slug, from: storedFrom, to });
+        overrides.set(key, to);
+        if (table === 'pages') {
+          loweredPages.set(id, rank(to));
+          passDirectPages.set(id, rank(to));
+        }
+        nextFrontier.push({ table, id });
       }
     }
-    report.tables.push({ table, rows: rows.length, to });
-    report.rows += rows.length;
-    if (opts.dryRun || rows.length === 0) continue;
-    const ids = rows.map(r => Number(r.id));
-    const sources = [...new Set(rows.map(r => r.source_id))];
-    const publications: string[] = [];
-    const apply = async (tx: BrainEngine) => {
-      const changed = await withTrustBackfill(tx, () => tx.executeRaw<{ id: number; from_tier: string; to_tier: string }>(
-        `WITH b AS (${candidates} AND x.id = ANY($2::bigint[]))
-         UPDATE ${table} t SET trust_tier = b.to_tier, write_origin = $3::text::jsonb FROM b
-          WHERE t.id = b.id AND ${relowerableSql('t')} AND t.trust_tier = b.from_tier RETURNING t.id, b.from_tier, b.to_tier`, [claimed, ids, origin]));
-      const publication = await appendBulkRetier(tx, changed.map(r => ({ table, id: Number(r.id), from: r.from_tier, to: r.to_tier })), 'trust_relower');
-      if (publication) publications.push(publication);
-      return changed.map(row => ({ table, id: Number(row.id) }));
-    };
-    lowered.push(...await engine.transaction(tx => managedBrain ? withCoordinatedWrite(tx, sources, () => apply(tx), attribution!) : apply(tx)));
-    if (publications.length) await markBeliefCommits(engine, publications).catch(() => undefined);
+    frontier = nextFrontier;
+    if (!opts.dryRun || !frontier.length || pass === MAX_RELOWER_PROPAGATION_PASSES - 1) break;
+    const nextLowered = new Map<number, number>();
+    if (cols.table('derivation_inputs')) {
+      if (managedBrain === null) managedBrain = await readManagedMode(engine);
+      for (const [pageId, pageRank] of await previewPropagatedLoweredPages(engine, frontier, overrides, claimedSet, managedBrain)) {
+        nextLowered.set(pageId, pageRank);
+      }
+    }
+    if (hasChronicle) {
+      for (const [pageId, pageRank] of passDirectPages) {
+        const prev = nextLowered.get(pageId);
+        nextLowered.set(pageId, prev === undefined ? pageRank : Math.min(prev, pageRank));
+      }
+    }
+    if (nextLowered.size === 0) break;
+    loweredPages.clear();
+    for (const [pageId, pageRank] of nextLowered) loweredPages.set(pageId, pageRank);
   }
-  report.sources = [...affected].sort();
-  // W1 #6783 §12 (b): after every table is relowered (the dry run reports exactly these rows), what was derived from them follows.
-  if (lowered.length) await engine.transaction(tx => managedBrain
-    ? withCoordinatedWrite(tx, claimed, () => propagateTierLowering(tx, lowered), attribution!) : propagateTierLowering(tx, lowered));
-  return report;
+  if (opts.dryRun || previewHits.size === 0) return buildRelowerReport(mode, eligibleTables, previewHits);
+
+  // Apply runs all direct lowerings, derived-tier propagation (W1 #6783 §12 (b)), and any follow-up
+  // scans on propagation-lowered pages (including Life Chronicle events whose depth page fell) atomically
+  // in one transaction, building the report strictly from UPDATE ... RETURNING rows.
+  managedBrain = await readManagedMode(engine);
+  const attribution = await maintenanceAttribution(engine);
+  const origin = JSON.stringify({ channel: 'trust_relower' });
+  const appliedHits = new Map<string, RelowerHit>();
+  const publications: string[] = [];
+  const apply = async (tx: BrainEngine) => {
+    for (let pass = 0; pass < MAX_RELOWER_PROPAGATION_PASSES; pass++) {
+      const passLowered: Array<{ table: TrustTable; id: number }> = [];
+      for (const table of eligibleTables) {
+        if (pass > 0 && table === 'facts' && !cols.has('facts', 'source_markdown_slug')) continue;
+        if (pass > 0 && table === 'pages' && !hasChronicle) continue;
+        const changed = await withTrustBackfill(tx, () => tx.executeRaw<{ id: number | string; source_id: string; slug: string | null; proj_slug: string | null; from_tier: string; to_tier: string }>(
+          `WITH b AS (${candidatesSql(table)})
+           UPDATE ${table} t SET trust_tier = b.to_tier, write_origin = $2::text::jsonb FROM b
+            WHERE t.id = b.id AND ${relowerableSql('t')} AND t.trust_tier = b.from_tier
+           RETURNING t.id, b.source_id, b.slug, b.proj_slug, b.from_tier, b.to_tier`, [claimed, origin]));
+        if (!changed.length) continue;
+        for (const row of changed) {
+          const id = Number(row.id);
+          const from: TrustTier = isTrustTier(row.from_tier) ? row.from_tier : 'unknown';
+          const to: TrustTier = isTrustTier(row.to_tier) ? row.to_tier : 'unknown';
+          recordRelowerHit(appliedHits, { table, id, source_id: row.source_id, slug: row.slug, from, to });
+          passLowered.push({ table, id });
+        }
+        await queueChangedProjections(tx, cols, changed.map(r => ({ proj_source_id: r.source_id, proj_slug: r.proj_slug })));
+        const publication = await appendBulkRetier(tx, changed.map(r => ({ table, id: Number(r.id), from: r.from_tier, to: r.to_tier })), 'trust_relower');
+        if (publication) publications.push(publication);
+      }
+      if (!passLowered.length) break;
+      const propagated = await propagateTierLowering(tx, passLowered);
+      const anotherPageScan = propagated.some(r => r.table === 'pages') || (hasChronicle && passLowered.some(r => r.table === 'pages'));
+      if (!anotherPageScan || pass === MAX_RELOWER_PROPAGATION_PASSES - 1) break;
+    }
+  };
+  await runTrustWrite(() => engine.transaction(tx => managedBrain ? withCoordinatedWrite(tx, claimed, () => apply(tx), attribution) : apply(tx)));
+  if (publications.length) await markBeliefCommits(engine, publications).catch(() => undefined);
+  return buildRelowerReport('apply', eligibleTables, appliedHits);
 }
 
 /** Doctor: the stored backfill state (an interrupted run's cursor, and when a complete run finished). */
