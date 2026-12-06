@@ -288,7 +288,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     await settingsSettled(scope);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
-    const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
+    const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...STORE_SETTINGS]));
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
     return await withHeldPageKeys(engine._heldPageKeys, async (held) => {
       const inner = boundEngine(engine, scope, held);
@@ -356,7 +356,7 @@ async function settleLeftCalls(scope: RustTransactionScope, inner: BoundEngine):
  * still unset is left alone, so it reads null.
  */
 async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string | null>): Promise<void> {
-  const names = [...TRUST_SETTINGS];
+  const names = [...STORE_SETTINGS];
   const now: Array<string | null> = await brain.readWriteTrust(names);
   const changed = names.flatMap((name, index) => ((now[index] ?? null) === (saved[index] ?? null) ? [] : [[name, saved[index] ?? ''] as const]));
   if (changed.length) await brain.applyWriteTrust(changed.map(([name]) => name), changed.map(([, value]) => value));
