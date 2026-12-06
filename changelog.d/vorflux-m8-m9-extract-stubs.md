@@ -3,7 +3,7 @@
 <!-- behavior-change: extract_entities_member_stub_readers -->
 
 ### Fixed
-- extract_entities no longer replaces a page that another writer saves at the same name while it runs. A page the caller cannot read keeps its text and its label, and that name is reported as skipped (`page_not_found`). A page the caller can read also keeps its body and its label, and that name is skipped the same way, with no timeline entry added; run the call again to add it. A local call refuses with `revision_conflict` instead.
+- extract_entities no longer replaces a page that another writer saves at the same name while it runs. During such a race, a remote caller's name is now skipped as `page_not_found`, and a local call refuses with `revision_conflict`. The page keeps its text and its label, and running the call again adds the timeline entry. Before, the race overwrote the page and reported it as `created`.
 - When the import refuses a new page from name extraction (for example, text over the page size limit), extract_entities now returns that refusal. Before, it reported the page as created although nothing was saved.
 - A labelled-only member can now read back the new page that name extraction creates for it. On a source where no reader label applies, a labelled-only member gets the same `access_labelled_only_unnamed` refusal that put_page gives.
 - A key limited to some slug prefixes or sources is now refused for a new page from name extraction outside its grant, as put_page refuses it.
