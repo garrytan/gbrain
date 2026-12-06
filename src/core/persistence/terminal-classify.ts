@@ -551,6 +551,7 @@ export function supersessionAggregateCtes(baseCte: string, syncedPassCode: strin
         FROM persistence_requests c
         WHERE c.source_id=s.source_id AND c.slug=s.slug AND c.sequence>s.min_seq
           AND c.state IN ('committed','failed','queued','running','recovering')
+        OFFSET 0
       ) c ON true
     ), slug_max AS (
       SELECT source_id, slug,
@@ -582,17 +583,23 @@ export function supersessionAggregateCtes(baseCte: string, syncedPassCode: strin
         FROM persistence_requests cc
         WHERE cc.source_id=cs.source_id AND cc.slug=cs.slug AND cc.sequence>cs.min_seq
           AND cc.operation='submit_job' AND cc.state='committed'
-          AND cc.intent->>'kind' IN (${CONNECTOR_WRITE_KINDS}) AND COALESCE(cc.intent ? 'retryOf', false)
+        OFFSET 0
       ) cc ON true
+      WHERE cc.intent->>'kind' IN (${CONNECTOR_WRITE_KINDS}) AND COALESCE(cc.intent ? 'retryOf', false)
       UNION ALL
       SELECT p.id, l.principal_kind, l.principal_id, l.source_id, l.source_incarnation, l.operation, l.slug,
         l.intent_kind, p.sequence, p.intent, l.depth+1
       FROM connector_lineage l
-      JOIN persistence_requests p
-        ON p.principal_kind=l.principal_kind AND p.principal_id=l.principal_id
-        AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ ${UUID_TEXT} THEN (l.intent->>'retryOf')::uuid END
-      WHERE l.depth<${CONNECTOR_RETRY_LINEAGE_MAX_DEPTH} AND p.sequence<l.sequence AND p.source_id=l.source_id
-        AND p.source_incarnation=l.source_incarnation AND p.operation=l.operation AND p.slug=l.slug AND p.intent->>'kind'=l.intent_kind
+      JOIN LATERAL (
+        SELECT p.id, p.sequence, p.intent
+        FROM persistence_requests p
+        WHERE p.principal_kind=l.principal_kind AND p.principal_id=l.principal_id
+          AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ ${UUID_TEXT} THEN (l.intent->>'retryOf')::uuid END
+          AND p.sequence<l.sequence AND p.source_id=l.source_id
+          AND p.source_incarnation=l.source_incarnation AND p.operation=l.operation AND p.slug=l.slug
+        OFFSET 0
+      ) p ON true
+      WHERE l.depth<${CONNECTOR_RETRY_LINEAGE_MAX_DEPTH} AND p.intent->>'kind'=l.intent_kind
     ), connector_resolved AS (
       SELECT DISTINCT id FROM connector_lineage WHERE depth>0
     )`;

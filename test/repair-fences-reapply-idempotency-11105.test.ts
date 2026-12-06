@@ -24,6 +24,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { clearGitHold, writeGitHold } from '../src/core/persistence/sync-holds.ts';
 import { repairRequestId, resolveRepairScope } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -205,30 +206,84 @@ for (const kind of testBackends()) describe(`#11105 repair fences reapply idempo
     expect(new Set(committed.map(r => r.request_id)).size).toBe(committed.length);
   }), 120_000);
 
-  test('mirror mode: re-running repair fences --apply on the same mirror file advances request_id instead of idempotency_conflict', () => withEnv(env, async () => {
-    const { id, root } = await managedSource(engine, 'mirror', { 'people/clean.md': CLEAN_PAGE, 'people/mirror-example.md': BROKEN_FENCE }, { mirror: true });
+  test('mirror mode: re-running repair fences --apply preserves intervening database edits and never trips idempotency_conflict', () => withEnv(env, async () => {
+    const { id, root } = await managedSource(engine, 'mirror', { 'people/clean.md': CLEAN_PAGE }, { mirror: true });
     await performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true });
+    writeFileSync(join(root, 'people/mirror-example.md'), BROKEN_FENCE);
+    const [src0] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [id]);
+    await writeGitHold(engine, {
+      source_id: id,
+      incarnation: src0!.incarnation,
+      path: 'people/mirror-example.md',
+      source_path: 'people/mirror-example.md',
+      slug: 'people/mirror-example',
+      page_id: null,
+      code: 'invalid_fence',
+      message: 'malformed fence',
+      upstream_version: 'held-v1',
+      observed_at: new Date().toISOString(),
+      run_id: null,
+      mode: 'managed',
+      meta: { recovery_version: 1 },
+    });
 
     const scope = await resolveRepairScope(engine, id);
     const applyRunner = await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet });
 
-    // Run 1 repairs database-only; mirror file on disk keeps its malformed bytes.
+    // Run 1 repairs database-only and clears the hold; mirror file on disk keeps its malformed bytes.
     const r1 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-example.md'], noLlm: true });
     expect(r1.failed).toEqual([]);
     expect(r1.applied).toBe(1);
     expect(readFileSync(join(root, 'people/mirror-example.md'), 'utf8')).toBe(BROKEN_FENCE);
 
-    // Run 2 on the exact same mirror file & before:after pair (with updated page revision) must not hit idempotency_conflict.
+    // Append a later database-only edit to the repaired mirror page.
+    const snap1 = (await engine.readPageSnapshot('people/mirror-example', { sourceId: id }))!;
+    const editedBody = `---\ntitle: Alice Example\n---\n${snap1.page.compiled_truth}\n\nDatabase-only note after mirror repair.\n`;
+    await submitPageMutation(ctxFor(id), {
+      operation: 'put_page',
+      params: { slug: 'people/mirror-example', source_id: id, expected_revision: snap1.revision, content: editedBody, request_id: randomUUID() },
+    });
+
+    // Run 2 (no hold): reads live database page -> already_clean; preserves the database edit with zero duplicate writes.
     const r2 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-example.md'], noLlm: true });
     expect(r2.failed).toEqual([]);
-    expect(r2.applied).toBe(1);
+    expect(r2.applied).toBe(0);
+    expect((await engine.readPageSnapshot('people/mirror-example', { sourceId: id }))!.page.compiled_truth).toContain('Database-only note after mirror repair.');
 
-    const committed = await engine.executeRaw<{ request_id: string }>(
-      "SELECT request_id::text AS request_id FROM persistence_requests WHERE source_id=$1 AND slug='people/mirror-example' AND operation='put_page' AND state='committed' ORDER BY sequence",
-      [id],
-    );
-    expect(committed.length).toBe(2);
-    expect(committed[0]!.request_id).not.toBe(committed[1]!.request_id);
+    // Run 3 (even if a stale hold is re-created on the unchanged mirror file): refuses canonical_overlay and still preserves the database edit.
+    const [src] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [id]);
+    await writeGitHold(engine, {
+      source_id: id,
+      incarnation: src!.incarnation,
+      path: 'people/mirror-example.md',
+      source_path: 'people/mirror-example.md',
+      slug: 'people/mirror-example',
+      page_id: snap1.page.id,
+      code: 'invalid_fence',
+      message: 'malformed fence',
+      upstream_version: 'reheld',
+      observed_at: new Date().toISOString(),
+      run_id: null,
+      mode: 'managed',
+      meta: { recovery_version: 1 },
+    });
+    const r3 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-example.md'], noLlm: true });
+    expect(r3.failed).toEqual([]);
+    expect(r3.applied).toBe(0);
+    expect(r3.outcome_items?.[0]).toMatchObject({ outcome: 'held', reason: 'canonical_overlay' });
+    expect((await engine.readPageSnapshot('people/mirror-example', { sourceId: id }))!.page.compiled_truth).toContain('Database-only note after mirror repair.');
+
+    // If the database page itself later regresses to a malformed fence (with no file hold), repair fixes the database page cleanly with a fresh request_id.
+    await clearGitHold(engine, { sourceId: id, incarnation: src!.incarnation, path: 'people/mirror-example.md', observedAt: new Date(Date.now() + 1000).toISOString() });
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.putPage('people/mirror-example', { type: 'note', title: 'Alice Example', compiled_truth: `Database-only note after mirror repair.\n\n${BROKEN_FENCE_SECTION}`, timeline: '' }, { sourceId: id });
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const r4 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-example.md'], noLlm: true });
+    expect(r4.failed).toEqual([]);
+    expect(r4.applied).toBe(1);
+    const snap4 = (await engine.readPageSnapshot('people/mirror-example', { sourceId: id }))!;
+    expect(snap4.page.compiled_truth).toContain('<!--- gbrain:facts:end -->');
+    expect(snap4.page.compiled_truth).toContain('Database-only note after mirror repair.');
   }), 120_000);
 
   test('db-only mode: applying, reverting the stored page, and re-applying succeeds without idempotency_conflict', () => withEnv(env, async () => {

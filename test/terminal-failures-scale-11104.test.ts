@@ -255,6 +255,14 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
     expect(after33.sources[0]!.unresolved.distinct_slugs).toBe(12);
     expect(after33.sources[0]!.unresolved.distinct_intents).toBe(14);
     expect(after33.sources[0]!.historical_rows).toBe(srcA.historical_rows + CONNECTOR_RETRY_LINEAGE_MAX_DEPTH);
+
+    // Null error_code on a schema-valid cancelled receipt counts as unresolved (COALESCE(..., false) matches Rust doctor_terminal.rs instead of SQL three-valued NULL exclusion).
+    await ins({ slug: 's/null-err', op: 'remember', digest: 'd-null-err', state: 'cancelled', errorCode: null, ageHours: 2 });
+    const afterNullErr = await readTerminalFailureSummary(engine, { sourceIds: ['source-a'] });
+    expect(afterNullErr.status).toBe('ok');
+    if (afterNullErr.status !== 'ok') return;
+    expect(afterNullErr.sources[0]!.unresolved.distinct_slugs).toBe(13);
+    expect(afterNullErr.sources[0]!.unresolved.distinct_intents).toBe(15);
   }, 120_000);
 
   if (kind === 'postgres') {
@@ -273,6 +281,7 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
       const elapsedMs = performance.now() - started;
 
       expect(summary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies the aggregate completes under the 5 s statement timeout
       expect(elapsedMs).toBeLessThan(TERMINAL_STATEMENT_MS);
       if (summary.status !== 'ok') return;
       expect(summary.sources).toHaveLength(1);
@@ -304,10 +313,43 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
       const elapsedMs = performance.now() - started;
 
       expect(summary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies the aggregate completes under the 5 s statement timeout
       expect(elapsedMs).toBeLessThan(TERMINAL_STATEMENT_MS);
       if (summary.status !== 'ok') return;
       expect(summary.sources[0]!.unresolved.rows).toBe(5000);
       expect(summary.sources[0]!.unresolved.distinct_slugs).toBe(1);
+    }, 120_000);
+
+    test('mixed connector failure + 5,000 other failures + 10,000 unrelated committed submit_jobs keeps connector_lineage on slug index', async () => {
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='source-a'");
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, error_code, error_message, completed_at, updated_at)
+        VALUES ('local_cli', 'example', gen_random_uuid(), 'submit_job', 'source-a', $1::uuid, 'conn/one', 'd-conn-one', '{}'::jsonb, 100, 1, 'failed', '{"kind":"connector_v2_import"}'::jsonb, 'storage_error', 'timeout', now() - interval '2 hours', now() - interval '2 hours')`,
+        [src!.incarnation]);
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, error_code, error_message, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'put_page', 'source-a', $1::uuid, 'fail/' || (g % 10), md5('mf-' || g::text), '{}'::jsonb, 100, 1, 'failed', '{}'::jsonb, 'conflict', 'conflict', now() - ((g % 144) || ' hours')::interval, now() - ((g % 144) || ' hours')::interval
+        FROM generate_series(1, 5000) g`, [src!.incarnation]);
+      const pad = 'x'.repeat(4000);
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'submit_job', 'source-a', $1::uuid, 'unrelated/' || g, md5('mc-' || g::text), '{}'::jsonb, 4100, 1, 'committed', jsonb_build_object('kind', 'managed_sync_page', 'pad', $2::text), now() - interval '1 minute', now() - interval '1 minute'
+        FROM generate_series(1, 10000) g`, [src!.incarnation, pad]);
+      await engine.executeRaw('ANALYZE sources; ANALYZE persistence_requests');
+
+      const started = performance.now();
+      const summary = await readTerminalFailureSummary(engine, { sourceIds: ['source-a'] });
+      const elapsedMs = performance.now() - started;
+
+      expect(summary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies mixed connector backlog stays under the 5 s statement timeout
+      expect(elapsedMs).toBeLessThan(TERMINAL_STATEMENT_MS);
+      if (summary.status !== 'ok') return;
+      // 1 connector failure + newest failed caller put_page per slug (10 slugs) stay unresolved; earlier 4,990 put_pages supersede into history.
+      expect(summary.sources[0]!.unresolved.rows).toBe(11);
+      expect(summary.sources[0]!.historical_rows).toBe(4990);
+
+      const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${setBasedSql()}`, [8, ['source-a'], 7]);
+      const planText = planRows.map(r => Object.values(r)[0]).join('\n');
+      expect(planText).not.toContain('persistence_requests_committed_seen');
+      expect(planText).toContain('persistence_requests_slug_sequence');
     }, 120_000);
   }
 });
