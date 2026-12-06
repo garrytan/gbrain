@@ -422,6 +422,7 @@ async function buildRetrievalResponseMeta(
   ]);
   const heldFiles = held.coverage;
   const topHitExact = pendingCount?.top_counted === false;
+  const pendingCappedZero = pendingCount?.capped === true && pendingCount.could_affect === 0 && !topHitExact;
   const pending = topHitExact ? { ...pendingCount!, could_affect: 0 } : pendingCount;
   if (filterNotice) ctx.emitNotice?.(filterNotice);
   const heldBySource = new Map(heldFiles.map(h => [h.source_id, h.missing + h.stale]));
@@ -468,7 +469,7 @@ async function buildRetrievalResponseMeta(
     ...(pending ? { pending_projection: pending.total } : {}),
     ...(heldTotal ? { held_files: heldTotal } : {}),
     ...(embedding ? { embedding_held: embedding.total } : {}),
-    could_affect: { ...(pending ? { pending_projection: pending.could_affect } : {}), ...(pending?.could_affect && pending.could_affect_images ? { pending_images: pending.could_affect_images } : {}),
+    could_affect: { ...(pending && !pendingCappedZero ? { pending_projection: pending.could_affect } : {}), ...(pending?.could_affect && pending.could_affect_images ? { pending_images: pending.could_affect_images } : {}),
       ...(heldTotal && held.couldAffect !== null ? { held_files: held.couldAffect } : {}),
       ...(embedding ? { embedding_held: embedding.could_affect } : {}) },
     ...(pending?.capped || embedding?.capped ? { capped: true as const } : {}),
@@ -487,7 +488,7 @@ async function buildRetrievalResponseMeta(
   else if (readiness.status !== 'ready') {
     degraded.push({ stage: readiness.status === 'projection_pending' ? 'projection_pending' : 'projection_status_unknown' });
   }
-  const readinessHint = pending?.could_affect === 0 ? undefined : readiness.hint;
+  const readinessHint = pending?.could_affect === 0 && !pendingCappedZero ? undefined : readiness.hint;
   const planNotice = relationalPlanNotice(m?.relational_plan);
   if (planNotice) ctx.emitNotice?.(planNotice);
   return {
