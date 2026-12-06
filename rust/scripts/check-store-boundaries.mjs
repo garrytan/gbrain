@@ -137,7 +137,9 @@ function parseUseTree(toks, start) {
   // Returns { paths, end } where end is the index after the tree.
   let i = start;
   const prefix = [];
-  if (toks[i]?.t === '::') i++; // leading `::` (an extern crate path)
+  // A leading `::` names an extern crate (`use ::serde::X;`): keep it as the first segment so the path
+  // never resolves to a local module of the same name.
+  if (toks[i]?.t === '::') { prefix.push('::'); i++; }
   for (;;) {
     const tok = toks[i]?.t;
     if (tok === '{') {
@@ -173,6 +175,24 @@ function parseUseTree(toks, start) {
   }
 }
 
+// `cfg(test)` and any `cfg(all(..., test, ...))` hold only in test builds; `not(test)` and `any(...)` do not.
+function isTestCfg(expr) {
+  if (!expr) return false;
+  if (expr === 'test') return true;
+  const m = /^all\((.*)\)$/.exec(expr);
+  if (!m) return false;
+  const parts = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of m[1]) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; } else cur += ch;
+  }
+  parts.push(cur);
+  return parts.some(isTestCfg);
+}
+
 // ---------------------------------------------------------------------------------------------
 // One file: its module path, inline module scopes, test scopes, `mod` declarations and imports.
 
@@ -182,7 +202,7 @@ function scanFile(src, fileModPath, isRoot, topModules) {
   const imports = []; // { segs, scope, test, pos }
   const modDecls = []; // { name, scope, test, pathAttr }: `mod name;`
   const inlineMods = []; // { name, scope, test }: `mod name { ... }`
-  const stack = [{ mod: fileModPath, test: false }];
+  const stack = [{ mod: fileModPath, test: false, block: false }];
   let pendingTest = false;
   let pendingPath = null;
   let pendingMod = null;
@@ -212,13 +232,14 @@ function scanFile(src, fileModPath, isRoot, topModules) {
       const raw = src.slice(toks[open].pos, (toks[j]?.pos ?? src.length) + 1).replace(/\s+/g, '');
       // Paths inside attribute strings are real dependencies, e.g. serde's
       // `deserialize_with = "crate::jsonb::de_opt_value"`.
-      // A `doc = "..."` string is documentation text, not a dependency.
-      const isDoc = /(?:^\[|[,(])doc=/.test(raw);
-      for (const m of isDoc ? [] : raw.matchAll(/"((?:crate|super|self)(?:::[A-Za-z_][A-Za-z0-9_]*)+)"/g)) {
+      // A `doc = "..."` string is documentation text, not a dependency: drop only that value, so a
+      // sibling `serde(...)` in the same `cfg_attr` is still read.
+      const noDoc = raw.replace(/(?<![A-Za-z0-9_])doc="(?:[^"\\]|\\.)*"/g, '');
+      for (const m of noDoc.matchAll(/"((?:crate|super|self)(?:::[A-Za-z_][A-Za-z0-9_]*)+)"/g)) {
         imports.push({ segs: m[1].split('::'), attr: true, scope: top().mod, test: pendingTest || top().test, pos: toks[i].pos });
       }
       if (toks[i + 1].t === '[') {
-        if (raw === '[cfg(test)]' || raw === '[test]') pendingTest = true;
+        if (raw === '[test]' || isTestCfg(/^\[cfg\((.*)\)\]$/.exec(raw)?.[1])) pendingTest = true;
         const pm = /^\[path="([^"]+)"\]$/.exec(raw);
         if (pm) pendingPath = pm[1];
       }
@@ -226,7 +247,8 @@ function scanFile(src, fileModPath, isRoot, topModules) {
       continue;
     }
     if (tok === '{') {
-      stack.push({ mod: pendingMod ?? top().mod, test: pendingTest || top().test });
+      // Any brace that is not a `mod` body is a block (fn body, impl, ...); a `mod` inside a block stays block-local.
+      stack.push({ mod: pendingMod ?? top().mod, test: pendingTest || top().test, block: pendingMod ? top().block : true });
       pendingMod = null;
       pendingTest = false;
       pendingPath = null;
@@ -246,7 +268,7 @@ function scanFile(src, fileModPath, isRoot, topModules) {
     if (tok === 'mod' && toks[i + 1] && /^[A-Za-z_]/.test(toks[i + 1].t) && prev !== '::') {
       const name = toks[i + 1].t;
       if (toks[i + 2]?.t === '{') {
-        inlineMods.push({ name, scope: top().mod, test: pendingTest || top().test });
+        inlineMods.push({ name, scope: top().mod, test: pendingTest || top().test, local: top().block });
         pendingMod = top().mod.concat(name);
       } else if (toks[i + 2]?.t === ';') {
         modDecls.push({ name, scope: top().mod, test: pendingTest || top().test, pathAttr: pendingPath });
@@ -260,7 +282,7 @@ function scanFile(src, fileModPath, isRoot, topModules) {
       for (const { segs, alias } of tree.paths) {
         // In lib.rs the top-level modules are in scope by bare name: `use facts::X;` is `use crate::facts::X;`.
         const bare = isRoot && top().mod.length === 0 && topModules.has(segs[0]);
-        imports.push({ segs: bare ? ['crate', ...segs] : segs, alias, isUse: true, scope: top().mod, test, pos: toks[i].pos });
+        imports.push({ segs: bare ? ['crate', ...segs] : segs, alias, isUse: true, local: top().block, scope: top().mod, test, pos: toks[i].pos });
       }
       i = tree.end - 1;
       continue;
@@ -316,7 +338,7 @@ export function analyzeCrate(crateDir) {
   if (sources.has(lib)) {
     const declared = scanFile(sources.get(lib), [], true, new Set());
     for (const d of declared.modDecls) if (d.scope.length === 0) topModules.add(d.name);
-    for (const m of declared.inlineMods) if (m.scope.length === 0 && !m.test) topModules.add(m.name);
+    for (const m of declared.inlineMods) if (m.scope.length === 0 && !m.test && !m.local) topModules.add(m.name);
   }
 
   // First pass: `mod` declarations give #[path] targets and file-level test modules.
@@ -361,20 +383,24 @@ export function analyzeCrate(crateDir) {
   // Names lib.rs brings into the crate root with `use` (private ones are visible to children too), under
   // the name the declaration binds: `pub use facts::FactRecord as SharedFact;` binds `SharedFact`.
   // Names a glob re-export brings in (`pub use facts::*;`) are not tracked.
+  // A function-local `use` is not a root binding, and a `#[cfg(test)]` one binds only in test builds, so
+  // test aliases are kept apart from production ones.
   const rootAlias = new Map();
+  const testAlias = new Map();
   const libScan = scans.get(lib);
   if (libScan) {
     for (const imp of libScan.imports) {
-      if (!imp.isUse || imp.scope.length !== 0) continue;
-      const segs = imp.segs[0] === 'crate' ? imp.segs.slice(1) : imp.segs;
+      if (!imp.isUse || imp.local || imp.scope.length !== 0) continue;
+      // In the root module `self::x` and `crate::x` name the same item.
+      const segs = imp.segs[0] === 'crate' || imp.segs[0] === 'self' ? imp.segs.slice(1) : imp.segs;
       const last = segs[segs.length - 1];
       const binding = imp.alias ?? last;
       if (last === '*' || binding === '_' || segs.length === 0 || !topModules.has(segs[0])) continue;
-      if (segs.length >= 2 || imp.alias) rootAlias.set(binding, segs[0]);
+      if (segs.length >= 2 || imp.alias) (imp.test ? testAlias : rootAlias).set(binding, segs[0]);
     }
   }
 
-  const resolveTarget = (segs, scope) => {
+  const resolveTarget = (segs, scope, test) => {
     let abs;
     if (segs[0] === 'crate') abs = segs.slice(1);
     else if (segs[0] === 'self') abs = scope.concat(segs.slice(1));
@@ -390,7 +416,7 @@ export function analyzeCrate(crateDir) {
     } else return null; // an external crate, std, or a local name
     if (abs.length === 0 || abs[0] === '*') return ROOT_MODULE;
     if (topModules.has(abs[0])) return abs[0];
-    return rootAlias.get(abs[0]) ?? ROOT_MODULE;
+    return (test ? testAlias.get(abs[0]) : undefined) ?? rootAlias.get(abs[0]) ?? ROOT_MODULE;
   };
 
   const edges = []; // { from, to, file, line, test, item }
@@ -399,7 +425,7 @@ export function analyzeCrate(crateDir) {
     const src = sources.get(f);
     const fileTest = testFiles.has(f);
     for (const imp of scan.imports) {
-      const to = resolveTarget(imp.segs, imp.scope);
+      const to = resolveTarget(imp.segs, imp.scope, fileTest || imp.test);
       if (to === null) continue;
       const from = topModules.has(imp.scope[0]) ? imp.scope[0] : ROOT_MODULE;
       if (from === to) continue;

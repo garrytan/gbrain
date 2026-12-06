@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from 'bun:test';
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -149,6 +149,70 @@ describe('check-store-boundaries.mjs', () => {
     const root = copyOfGood();
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[doc = "crate::facts::FactRecord"]\npub struct Documented;\n');
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[cfg(test)]\n#[path = "../tests/common/mod.rs"]\nmod common;\n');
+    const r = run('--root', root);
+    expect(r.stdout).toContain('all on the allowlist');
+    expect(r.code).toBe(0);
+  });
+
+  it('keeps reading serde paths in an attribute that also carries a doc string', () => {
+    const root = copyOfGood();
+    appendFileSync(
+      join(root, STORE_SRC, 'pages.rs'),
+      '\n#[derive(serde::Deserialize)]\nstruct Incoming {\n    #[cfg_attr(all(), doc = "value", serde(deserialize_with = "crate::facts::de_fact"))]\n    value: String,\n}\n',
+    );
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('follows a self-qualified root re-export to the domain it came from', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub use self::facts::FactRecord as SharedFact;\n');
+    appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+    expect(run('--root', root).code).toBe(0);
+
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::SharedFact;\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('ignores a function-local use when it resolves root names, and a test-only alias in production code', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nfn local() {\n    use crate::facts::FactRecord as Store;\n}\n');
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::Store;\n');
+    expect(run('--root', root).code).toBe(0);
+
+    const root2 = copyOfGood();
+    appendFileSync(join(root2, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+    appendFileSync(
+      join(root2, STORE_SRC, 'lib.rs'),
+      '\npub use facts::FactRecord as Shared;\n#[cfg(test)]\npub use kv::Kv as Shared;\n',
+    );
+    appendFileSync(join(root2, STORE_SRC, 'pages.rs'), '\nuse crate::Shared;\n');
+    const bad = run('--root', root2);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('does not demand a domain for a block-local module or a cfg(all(test, ..)) module', () => {
+    const root = copyOfGood();
+    appendFileSync(
+      join(root, STORE_SRC, 'lib.rs'),
+      '\nfn local() {\n    mod helper {\n        pub fn go() {}\n    }\n}\n\n#[cfg(all(test, unix))]\nmod platform_tests {\n    pub fn go() {}\n}\n',
+    );
+    const r = run('--root', root);
+    expect(r.stdout).toContain('all on the allowlist');
+    expect(r.code).toBe(0);
+  });
+
+  it('reads a leading :: as an external crate, not a local module of the same name', () => {
+    const root = copyOfGood();
+    writeFileSync(join(root, STORE_SRC, 'serde.rs'), 'pub struct Local;\n');
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub mod serde;\n');
+    appendFileSync(join(root, 'rust/scripts/store-boundaries/domains.tsv'), 'serde\tfacts\n');
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nuse ::serde::Serialize;\n');
     const r = run('--root', root);
     expect(r.stdout).toContain('all on the allowlist');
     expect(r.code).toBe(0);
