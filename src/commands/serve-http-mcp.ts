@@ -266,10 +266,12 @@ function createMcpRequestServer(
   installCapabilitiesResource(server, async () => {
     return { transport: authTransport(authInfo), client_id: authInfo.clientId,
       ...await resolveAuthCapabilities(authInfo, engine, config, { surfaceCeiling }), administration: mcpAdministrationGuidance(mcpResourceUrl.toString()) };
-  }, state.actorHeader != null || state.audienceHeader !== undefined ? undefined : createSkillResources(engine, async () => {
+  }, state.actorHeader != null || state.audienceHeader !== undefined ? undefined : createSkillResources(engine, async requestMeta => {
     const sourceId = authInfo.sourceId ?? 'default';
     const { noGrantFederatedScope } = await import('../core/source-resolver.ts');
+    // The same identity channels callMcpTool threads, so dispatch applies the same checks to a resource read.
     return { remote: true, transport: 'http', sourceId, auth: authInfo, config,
+      onBehalfOf: { header: state.onBehalfOfHeader, requestMeta }, room: { header: state.roomHeader, requestMeta }, guest: { header: state.guestHeader, requestMeta },
       localFederatedSourceIds: await noGrantFederatedScope(engine, authInfo.hasSourceGrant, sourceId),
       allowedOps: surfaceAllowedOps, surface, surfaceCeiling };
   }), within => withHttpResourceSession(engine, authInfo.token, within, authInfo.member, authInfo.principal?.kind === 'legacy_token' ? authInfo.grantRevision : undefined, authInfo.principal)

@@ -55,7 +55,7 @@ export const BOOT_WITHOUT_INITIALIZE_MS = 1000;
 
 /** Skill resource reads dispatch ops, so they wait for the deferred boot; listing does not. */
 function bootGatedReads(skills: SkillResources, awaitBoot: () => Promise<void>): SkillResources {
-  return { list: () => skills.list(), read: async uri => { await awaitBoot(); return skills.read(uri); } };
+  return { list: () => skills.list(), read: async (uri, requestMeta, session) => { await awaitBoot(); return skills.read(uri, requestMeta, session); } };
 }
 
 /**
@@ -448,9 +448,9 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
         can_join: available.includes('join_brain'), can_edit: available.includes('put_skill') && available.includes('delete_skill'), native_activation: 'unverified' },
       ...await stdioCapabilityReadiness(engine, config),
       note: 'This local MCP pipe has no OAuth profile; agent-facing operation restrictions still apply.' };
-  }, bootGatedReads(createSkillResources(engine, async () => {
+  }, bootGatedReads(createSkillResources(engine, async requestMeta => {
     const scope = await resolveMcpStdioSourceScope(engine);
-    return { remote: true, transport: 'stdio', sourceId: scope.sourceId,
+    return { remote: true, transport: 'stdio', sourceId: scope.sourceId, onBehalfOf: { requestMeta }, room: { requestMeta }, guest: { requestMeta }, // as tool calls thread them
       localFederatedSourceIds: scope.localFederatedSourceIds, allowedOps: session.allowedOps, surface: session.surface, config: config ?? undefined, ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}) };
   }), gate.awaitBoot));
 

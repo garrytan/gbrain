@@ -42,7 +42,7 @@ export function installCapabilitiesResource(server: Server, describe: () => unkn
   ] })));
   server.setRequestHandler(ReadResourceRequestSchema, request => within(async session => {
     if (request.params.uri !== CAPABILITIES_URI) {
-      if (skills) return skills.read(request.params.uri, session);
+      if (skills) return skills.read(request.params.uri, request.params._meta, session);
       throw new McpError(ErrorCode.InvalidParams, 'Unknown resource');
     }
     return { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await describe()) }] };
