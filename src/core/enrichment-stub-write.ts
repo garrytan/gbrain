@@ -14,6 +14,8 @@ import { OperationError, opError } from './ops/contract.ts';
 import { CODES, type RegistryCode } from './error-registry.ts';
 import { importFromContent, type ImportResult } from './import-file.ts';
 import { serializeMarkdown } from './markdown.ts';
+import { ContentSanityBlockError } from './content-sanity.ts';
+import { isContentRefusal } from './import-screen.ts';
 import { isAvailable } from './ai/gateway.ts';
 import { submissionAuthority } from './persistence/authority.ts';
 import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
@@ -31,6 +33,7 @@ export class EntityCreateRaced extends Error {
 const RACE_CODES = new Set(['revision_conflict', 'revision_required', 'page_identity_changed']);
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code;
 const raced = (error: unknown) => RACE_CODES.has(String(codeOf(error)));
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export interface StubWrite {
   ctx: OperationContext | undefined;
@@ -66,11 +69,14 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     });
   } catch (e) {
     if (raced(e)) throw new EntityCreateRaced(e);
-    // Fail-open fallback: a pipeline error (parse edge case, size guard) must never regress the batch — the pre-#3994
+    // A source refusal or a content refusal (the write gate, junk under junk_disposition=reject) stays terminal: the
+    // direct write below would store content the import refused.
+    if (codeOf(e) === 'source_changed' || e instanceof ContentSanityBlockError || isContentRefusal(String(codeOf(e) ?? ''), errorMessage(e))) throw e;
+    // Fail-open fallback: any other pipeline error (a parse edge case) must never regress the batch — the pre-#3994
     // direct write still produces a page (unchunked, but present + reviewable), under the same create-only base. Warn
     // loudly: silence here would hide that the stub is invisible to vector recall until the next `gbrain embed --stale`.
     process.stderr.write(
-      `[enrich] import pipeline failed for stub ${slug} (${e instanceof Error ? e.message : String(e)}); ` +
+      `[enrich] import pipeline failed for stub ${slug} (${errorMessage(e)}); ` +
       'falling back to a direct unchunked write — the page exists but is not chunked/embedded until re-imported.\n',
     );
     try {
@@ -108,7 +114,11 @@ async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | un
   frontmatter: Record<string, unknown>, stored: { frontmatter?: unknown; deleted_at?: unknown } | null): Promise<void> {
   if (!ctx || ctx.remote === false || !ctx.auth?.principal) return;
   const source = await engine.readSourceIncarnationArchived(sourceId);
-  if (!source || source.archived) return; // the write itself refuses an inactive source, as before
+  // The page write checks only that the source exists, so an inactive source refuses here, before any write or fallback.
+  if (!source || source.archived) {
+    throw opError('source_changed', `The source ${sourceId} is archived or not registered, so extract_entities wrote no stub page ${slug}.`,
+      'Write to an active source (sources_list shows them), then run extract_entities again.');
+  }
   const authority = await submissionAuthority(ctx, 'extract_entities', sourceId, source.incarnation, slug);
   const writer = await defaultSourceMemberWriter(engine, authority);
   const owner = await defaultSourceWriterIsOwner(engine, writer) || await defaultSourceWriterFolderShared(engine, authority, sourceId, slug, writer);
