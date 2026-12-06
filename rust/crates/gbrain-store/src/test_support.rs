@@ -276,3 +276,114 @@ impl crate::kv::Kv for FaultyKv {
         self.inner.version()
     }
 }
+
+/// A record store that counts the records its reads reach under one key prefix: each `get` of such a key and each
+/// such key a scan hands to its callback, in write transactions and snapshots alike. A test reads the count to show
+/// that a member reads only the records it needs, not every record of a family.
+pub(crate) struct CountingKv {
+    pub(crate) inner: Arc<dyn crate::kv::Kv>,
+    pub(crate) prefix: Vec<u8>,
+    pub(crate) reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingKv {
+    /// Wraps a fresh in-memory record file; the counter starts at 0.
+    pub(crate) fn new(prefix: &[u8]) -> Self {
+        CountingKv {
+            inner: mem_kv(),
+            prefix: prefix.to_vec(),
+            reads: Arc::default(),
+        }
+    }
+
+    /// The reads counted since the last call, and a fresh start.
+    pub(crate) fn take(&self) -> usize {
+        self.reads.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+struct Counting<T> {
+    inner: T,
+    prefix: Vec<u8>,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl<T> Counting<T> {
+    fn note(&self, key: &[u8]) {
+        if key.starts_with(&self.prefix) {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+impl<T: std::ops::Deref<Target = R>, R: crate::kv::KvRead + ?Sized> crate::kv::KvRead
+    for Counting<T>
+{
+    fn get(&self, key: &[u8]) -> crate::Result<Option<Vec<u8>>> {
+        self.note(key);
+        self.inner.get(key)
+    }
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> crate::Result<()> {
+        self.inner.scan(start, end, reverse, &mut |k, v| {
+            self.note(k);
+            f(k, v)
+        })
+    }
+}
+
+impl crate::kv::KvWrite for Counting<Box<dyn crate::kv::KvWrite>> {
+    fn put(&mut self, key: &[u8], value: &[u8]) -> crate::Result<()> {
+        self.inner.put(key, value)
+    }
+    fn delete(&mut self, key: &[u8]) -> crate::Result<()> {
+        self.inner.delete(key)
+    }
+    fn commit(self: Box<Self>) -> crate::Result<u64> {
+        self.inner.commit()
+    }
+}
+
+impl CountingKv {
+    fn wrap<T>(&self, inner: T) -> Counting<T> {
+        Counting {
+            inner,
+            prefix: self.prefix.clone(),
+            reads: self.reads.clone(),
+        }
+    }
+}
+
+impl crate::kv::Kv for CountingKv {
+    fn snapshot(&self) -> crate::Result<Box<dyn crate::kv::KvRead>> {
+        Ok(Box::new(self.wrap(self.inner.snapshot()?)))
+    }
+    fn versioned_snapshot(&self) -> crate::Result<(Box<dyn crate::kv::KvRead + Send>, u64)> {
+        let (read, version) = self.inner.versioned_snapshot()?;
+        Ok((Box::new(self.wrap(read)), version))
+    }
+    fn begin_write(&self) -> crate::Result<Box<dyn crate::kv::KvWrite>> {
+        Ok(Box::new(self.wrap(self.inner.begin_write()?)))
+    }
+    fn begin_write_exclusive(&self) -> crate::Result<Box<dyn crate::kv::KvWrite>> {
+        Ok(Box::new(self.wrap(self.inner.begin_write_exclusive()?)))
+    }
+    fn version(&self) -> crate::Result<u64> {
+        self.inner.version()
+    }
+}
+
+/// A fresh brain with the `default` source on a [`CountingKv`] that counts reads under `prefix`; the store and the
+/// counter.
+pub(crate) fn counting_store(prefix: &[u8]) -> (Store, Arc<CountingKv>) {
+    let kv = Arc::new(CountingKv::new(prefix));
+    let store = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+    kv.take();
+    (store, kv)
+}

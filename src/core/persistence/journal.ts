@@ -1248,7 +1248,7 @@ export async function compactWriteReceiptsDetailed(engine: BrainEngine, retentio
     AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false)
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
-    ORDER BY sequence LIMIT 100`, [retentionDays]);
+    ORDER BY completed_at, sequence LIMIT 100`, [retentionDays]);
   const result: ReceiptCompactionResult = { compacted: 0, freed_bytes: 0, skipped_by_reason: {} };
   for (const row of rows) {
     const done = await compactReceipt(engine, row).catch(error => {

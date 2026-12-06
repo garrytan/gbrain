@@ -27,7 +27,7 @@ import { budgetRowAppliesFilter } from '../page-size-policy.ts';
 import { embeddingsDisabled } from '../embedding-disabled.ts';
 import { projectionClassSql, textClassSql } from '../page-state/projection-class.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
-import { servedTextProjectionFilter } from './safe-chunks.ts';
+import { ACTIVATION_SERVED_REVISION } from './safe-chunks.ts';
 import type { ProjectionReadinessScope } from './projection-readiness.ts';
 
 /** Counts stop here (one bounded scan per call); a capped count reports `capped`. */
@@ -133,14 +133,16 @@ async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: Proj
   const top = relevance.exactTopPageId;
   if (top !== null) params.push(top);
   try {
+    const classGuard = classed ? ` AND ${projectionClassSql('p', 's')} NOT IN ('protected','archived')` : '';
     const [row] = await engine.executeRaw<{ total: number | string; could_affect: number | string; could_affect_images?: number | string; top_counted?: boolean | null }>(
       `SELECT count(*)::int AS total,
         count(*) FILTER (WHERE ${could})::int AS could_affect${classed ? `,
         count(*) FILTER (WHERE ${could} AND x.class IN ('sealable','reimport'))::int AS could_affect_images` : ''}${top === null ? '' : `,
-        EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join} WHERE p.id = $${n + 1}::int AND p.deleted_at IS NULL AND ${where}) AS top_counted`}
-      FROM (SELECT p.id, p.type, p.page_kind, lower(COALESCE(p.title, '') || ' ' || p.slug) AS haystack${classed ? `, ${projectionClassSql('p', 's')} AS class` : ''}
-        FROM pages p JOIN sources s ON s.id = p.source_id ${join}
-        WHERE p.deleted_at IS NULL AND ${where} AND ${filters.join(' AND ')}
+        EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join} WHERE p.id = $${n + 1}::int AND p.deleted_at IS NULL AND ${where}${classGuard}) AS top_counted`}
+      FROM (SELECT p.id, p.type, p.page_kind, lower(COALESCE(p.title, '') || ' ' || p.slug) AS haystack${classed ? `, cls.class AS class` : ''}
+        FROM pages p JOIN sources s ON s.id = p.source_id ${join}${classed ? `
+        CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS class OFFSET 0) cls` : ''}
+        WHERE p.deleted_at IS NULL AND ${where}${classed ? ` AND cls.class NOT IN ('protected','archived')` : ''} AND ${filters.join(' AND ')}
         LIMIT ${COVERAGE_COUNT_CAP}) x`,
       params,
       classed ? { jitOff: true } : undefined,
@@ -157,7 +159,7 @@ async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: Proj
 /** The pending pages the readiness probe found (unsealed, needing work) in the same scope. */
 export function countPendingProjections(engine: Pick<BrainEngine, 'executeRaw'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
   return countInScope(engine, scope, relevance, '',
-    `NOT ${servedTextProjectionFilter('p')} AND ${projectionClassSql('p', 's')} NOT IN ('protected','archived')`, true);
+    `p.text_projection_revision IS DISTINCT FROM p.knowledge_revision AND p.text_projection_revision IS DISTINCT FROM '${ACTIVATION_SERVED_REVISION}'::uuid`, true);
 }
 
 /**
