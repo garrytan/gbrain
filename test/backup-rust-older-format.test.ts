@@ -68,7 +68,7 @@ test('the fixture pins at least one archive, and each file is the one the manife
       const child = Bun.spawn(['bun', 'run', join(import.meta.dir, 'helpers', 'rust-reopen.ts'), BUILT, brainDir(into), 'notes/a', 'zebra'], { cwd: join(import.meta.dir, '..'), stdout: 'pipe', stderr: 'pipe' });
       const out = await new Response(child.stdout).text();
       expect(await child.exited).toBe(0);
-      expect(JSON.parse(out)).toEqual({ title: 'Alpha note', hits: ['notes/a'], role: 'owner' });
+      expect(JSON.parse(out)).toEqual({ title: 'Alpha note', hits: ['notes/a'], titles: ['notes/b'], role: 'owner' });
     }, 120_000);
   }
 });

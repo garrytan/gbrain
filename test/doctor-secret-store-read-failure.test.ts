@@ -9,7 +9,9 @@ import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { secretStoreCheck } from '../src/commands/doctor/checks/secret-store.ts';
 
 function runWithError(error: Error) {
-  const engine = { executeRaw: async () => { throw error; } } as unknown as BrainEngine;
+  // The store reads go through typed engine members (both engines and the Rust engine serve them), not raw SQL.
+  const fail = async () => { throw error; };
+  const engine = { countSecretsByRule: fail, listSecretKeysInUse: fail, countUnreferencedSecretEntries: fail } as unknown as BrainEngine;
   return secretStoreCheck({ engine } as unknown as DoctorContext);
 }
 

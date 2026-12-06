@@ -17,7 +17,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { opError, type OperationError } from '../ops/contract.ts';
-import { accessSettingsSnapshot, callerAccessRecord } from '../search/private-visibility.ts';
+import { accessSettingsSnapshot, callerAccessRecord, registerServerSchemaVersion } from '../search/private-visibility.ts';
 import { rustMultiuserFromEnv, rustMultiuserSubSwitch } from './multiuser-switch.ts';
 import { capabilityMissing } from './errors.ts';
 import { memberCapability } from './store-members/common.ts';
@@ -58,6 +58,12 @@ interface AccessStore {
   readonly scopeHandle?: string;
 }
 const accessStore = new AsyncLocalStorage<AccessStore>();
+// A read with no remote policy in server mode renders the owner-only form by the store's pinned version, the same one
+// accessDeriveContext hands the store's derivation (A12): background work a session call started runs without the record.
+registerServerSchemaVersion(() => {
+  const store = accessStore.getStore();
+  return store?.server === true ? store.storeSchemaVersion ?? null : undefined;
+});
 
 /**
  * The multi-user answer of a store: its own (`RustStore.multiuser`, the environment switch or the brain's config row),

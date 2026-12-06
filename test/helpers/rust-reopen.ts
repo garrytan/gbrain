@@ -1,5 +1,5 @@
 /**
- * A fresh process on a restored Rust brain, for test/backup-rust-roundtrip.test.ts: opens it the normal way and prints
+ * A fresh process on a restored Rust brain, for the Rust backup tests (backup-rust-roundtrip, backup-rust-older-format, backup-rust-preflight): opens it the normal way and prints
  * what it reads as JSON. Arguments: <addon path> <brain dir> <slug> <search words>.
  */
 import { loadRustAddon } from '../../src/core/rust-engine/addon-loader.ts';

@@ -481,7 +481,8 @@ describe('sweepContacts cursor contract (#6324)', () => {
       ...makeEngine(),
       async executeRaw(sql: string) {
         if (sql.includes('op_checkpoints')) {
-          return [{ reviews: [{ contact_id: 'people/old', slug: 'people/old-review', candidates: [] }] }];
+          // The trunk reads the backlog through the named `checkpoint_keys` statement, which returns the column unaliased.
+          return [{ completed_keys: [{ contact_id: 'people/old', slug: 'people/old-review', candidates: [] }] }];
         }
         return [];
       },
