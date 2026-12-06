@@ -364,25 +364,48 @@ fn legacy_unknown_rows_count_per_source_within_the_ceilings_and_scope() {
         rows(json!({ "ceilings": { "pages": 0, "facts": 0, "takes": 0, "timeline_entries": 0 } })),
         Vec::<Value>::new()
     );
-    // An unknown-tier row with a recorded write_origin (e.g. explicitly lowered) is not unclassified legacy.
+    // Unknown-tier rows explicitly lowered or settled (trust_relower, owner_decision, input_lowered)
+    // are excluded from unclassified legacy counts, while non-lowering origins (e.g. put_page) still count.
+    for (slug, origin) in [
+        (
+            "legacy/relower-unknown",
+            json!({ "channel": "trust_relower" }),
+        ),
+        (
+            "legacy/owner-unknown",
+            json!({ "channel": "put_page", "owner_decision": { "tier": "unknown" } }),
+        ),
+        (
+            "legacy/input-lowered-unknown",
+            json!({ "channel": "put_page", "input_lowered": { "from": "operator_curated" } }),
+        ),
+    ] {
+        stamped(&s, Some(("unknown", origin)), |tx| {
+            let input: PageInput = args(
+                json!({ "type": "note", "title": slug, "compiled_truth": "b", "timeline": "" }),
+            );
+            tx.put_page(slug, &input, &PutPageOptions::default())
+                .unwrap();
+        });
+    }
+    assert_eq!(
+        rows(json!({ "ceilings": null, "sourceIds": ["default"] })),
+        [json!({ "source_id": "default", "n": 8 })]
+    );
     stamped(
         &s,
-        Some(("unknown", json!({ "channel": "trust_relower" }))),
+        Some(("unknown", json!({ "channel": "put_page" }))),
         |tx| {
             let input: PageInput = args(
-                json!({ "type": "note", "title": "Lowered", "compiled_truth": "b", "timeline": "" }),
+                json!({ "type": "note", "title": "Edited", "compiled_truth": "b", "timeline": "" }),
             );
-            tx.put_page(
-                "legacy/recorded-unknown",
-                &input,
-                &PutPageOptions::default(),
-            )
-            .unwrap();
+            tx.put_page("legacy/edited-unknown", &input, &PutPageOptions::default())
+                .unwrap();
         },
     );
     assert_eq!(
         rows(json!({ "ceilings": null, "sourceIds": ["default"] })),
-        [json!({ "source_id": "default", "n": 8 })]
+        [json!({ "source_id": "default", "n": 9 })]
     );
 }
 

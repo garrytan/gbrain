@@ -612,7 +612,7 @@ const ROWS: Row[] = [
         error: 'trust_raise_refused',
         code: 'trust_raise_refused',
         message: refusal.message,
-        suggestion: 'Only the brain owner can raise a trust tier; confirm the row at a terminal with gbrain trust confirm.',
+        suggestion: codeEntry('trust_raise_refused')?.suggestion,
       };
     },
   },

@@ -163,6 +163,15 @@ fn origin_is_relowerable_claim(origin: &Option<Value>) -> bool {
         ) && !map.contains_key("owner_decision"))
 }
 
+/// `write_origin IS NOT NULL AND (COALESCE(write_origin->>'channel', '') = 'trust_relower' OR write_origin ? 'owner_decision' OR write_origin ? 'input_lowered')`:
+/// an explicit lowering or owner settlement at `unknown` that `trust backfill` / `claim-sources` never re-raises (#11106).
+fn origin_is_explicitly_lowered(origin: &Option<Value>) -> bool {
+    matches!(origin, Some(Value::Object(map))
+        if map.get("channel").and_then(Value::as_str) == Some("trust_relower")
+            || map.contains_key("owner_decision")
+            || map.contains_key("input_lowered"))
+}
+
 /// `countRowTrustTiers`, `countClaimLiftedRows`: the table to read.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TrustTableSpec {
@@ -238,7 +247,7 @@ impl Store {
                 let legacy = ceiling.is_none_or(|c| i128::from(row.id) <= i128::from(c));
                 if row.live
                     && row.tier == TrustTier::Unknown
-                    && row.origin.is_none()
+                    && !origin_is_explicitly_lowered(&row.origin)
                     && in_scope
                     && legacy
                 {

@@ -216,7 +216,7 @@ for (const backend of testBackends()) {
       await engine.executeRaw(
         `UPDATE pages SET trust_tier = 'agent_written', write_origin = '{"channel":"managed_sync"}'::jsonb WHERE id = $1`, [pageA]);
       await engine.executeRaw(
-        `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"managed_sync"}'::jsonb WHERE id = $1`, [pageB]);
+        `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"owner:lower","owner_decision":{"tier":"unknown"}}'::jsonb WHERE id = $1`, [pageB]);
 
       const first = await relowerClaimedRows(engine, { sources: ['demo-cascade'] });
       expect(first.rows).toBe(4);
@@ -474,9 +474,9 @@ for (const backend of testBackends()) {
         const doc = await doctor();
         expect(doc.message).not.toContain('rank above their own signals or parent page');
 
-        // Explicitly lower loweredPage to unknown (non-null write_origin), then relower loweredTake to unknown.
+        // Explicitly lower loweredPage to unknown (owner_decision), then relower loweredTake to unknown.
         await engine.executeRaw(
-          `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"managed_sync"}'::jsonb WHERE id = $1`, [loweredPage]);
+          `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"owner:lower","owner_decision":{"tier":"unknown"}}'::jsonb WHERE id = $1`, [loweredPage]);
         const relPreview = await relowerClaimedRows(engine, { dryRun: true, sources: ['claimed-fixedpoint'] });
         expect(relPreview.rows).toBe(1);
         expect(relPreview.tables.find(t => t.table === 'takes')?.to.unknown).toBe(1);
@@ -489,7 +489,7 @@ for (const backend of testBackends()) {
         expect(bfDry.tables.find(t => t.table === 'pages')?.projected.unknown).toBe(2); // loweredPage + postCeilingPage
         expect(bfDry.tables.find(t => t.table === 'takes')?.projected.unknown).toBe(1); // loweredTake stays unknown
         await runTrustBackfill(engine, { log: () => {} });
-        expect(await stateOf('pages', loweredPage)).toMatchObject({ t: 'unknown', c: 'managed_sync' });
+        expect(await stateOf('pages', loweredPage)).toMatchObject({ t: 'unknown', c: 'owner:lower' });
         expect(await stateOf('takes', loweredTake)).toMatchObject({ t: 'unknown', c: 'trust_relower' });
         expect(await stateOf('takes', unclaimedTake)).toMatchObject({ t: 'agent_written', c: 'trust_backfill' });
         expect(await stateOf('takes', postCeilingTake)).toMatchObject({ t: 'agent_written', c: 'trust_backfill' });
@@ -544,11 +544,18 @@ for (const backend of testBackends()) {
         [['notes/closure-derived', 'notes/closure-root']]);
       expect(jobs.map(j => j.slug)).toEqual(['notes/closure-derived', 'notes/closure-root']);
 
-      // Unclaimed source holding only an explicitly lowered unknown row (non-null write_origin) is NOT advertised as claimable.
+      // Unclaimed source holding only explicitly lowered unknown rows (trust_relower / owner_decision / input_lowered)
+      // is NOT advertised as claimable, while a non-lowering origin (e.g. put_page) IS still classified as legacy unknown.
       await repolessSource('recorded-unknown-only');
-      const recPage = await insertPage('recorded-unknown-only', 'notes/already-lowered');
+      const recRelower = await insertPage('recorded-unknown-only', 'notes/already-lowered');
+      const recOwner = await insertPage('recorded-unknown-only', 'notes/owner-lowered');
+      const recProp = await insertPage('recorded-unknown-only', 'notes/prop-lowered');
       await engine.executeRaw(
-        `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"trust_relower"}'::jsonb WHERE id = $1`, [recPage]);
+        `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"trust_relower"}'::jsonb WHERE id = $1`, [recRelower]);
+      await engine.executeRaw(
+        `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"put_page","owner_decision":{"tier":"unknown"}}'::jsonb WHERE id = $1`, [recOwner]);
+      await engine.executeRaw(
+        `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"put_page","input_lowered":{"from":"operator_curated"}}'::jsonb WHERE id = $1`, [recProp]);
       const rawRead = <T>(sql: string, params?: unknown[]) => engine.executeRaw<T>(sql, params);
       expect(await countLegacyUnknownBySource(rawRead, null, ['recorded-unknown-only'])).toEqual([]);
       const listing = await listClaimSources(engine);
@@ -557,6 +564,75 @@ for (const backend of testBackends()) {
       expect(recEntry.claimable).toBe(false);
       expect(recEntry.blocker).toBe('no_legacy_rows');
       expect(typeof await hasUnclaimedLegacySources({ executeRaw: (sql, params) => engine.executeRaw(sql, params) })).toBe('boolean');
+
+      // Adding a non-lowering write_origin unknown page (e.g. put_page before trust classification) restores legacy_unknown = 1
+      // and allows runTrustBackfill to classify it while leaving the three explicitly lowered unknown rows at unknown.
+      const recEdited = await insertPage('recorded-unknown-only', 'notes/edited-before-backfill');
+      await engine.executeRaw(
+        `UPDATE pages SET trust_tier = 'unknown', source_kind = 'put_page', write_origin = '{"channel":"put_page"}'::jsonb WHERE id = $1`, [recEdited]);
+      expect(await countLegacyUnknownBySource(rawRead, null, ['recorded-unknown-only'])).toEqual([{ source_id: 'recorded-unknown-only', n: 1 }]);
+      const afterEditListing = await listClaimSources(engine);
+      expect(afterEditListing.sources.find(s => s.id === 'recorded-unknown-only')?.legacy_unknown).toBe(1);
+      await runTrustBackfill(engine, { sources: ['recorded-unknown-only'], log: () => {} });
+      expect((await stateOf('pages', recEdited)).t).toBe('agent_written');
+      expect((await stateOf('pages', recRelower)).t).toBe('unknown');
+      expect((await stateOf('pages', recOwner)).t).toBe('unknown');
+      expect((await stateOf('pages', recProp)).t).toBe('unknown');
+    }, 120_000);
+
+    test('#11106: Life Chronicle depth page lowered directly or via propagation to recorded unknown lowers its event in dryRun and apply', async () => {
+      await repolessSource('chronicle-relower');
+      await recordSourceClaims(engine, ['chronicle-relower']);
+      const webhookDepth = await insertPage('chronicle-relower', 'journal/webhook-depth');
+      await engine.executeRaw(`UPDATE pages SET source_kind = 'webhook' WHERE id = $1`, [webhookDepth]);
+      const webhookEvent = await insertPage('chronicle-relower', 'events/from-webhook-depth', {
+        captured_via: 'life-chronicle:auto',
+        event: { depth: 'journal/webhook-depth' },
+      });
+      await engine.executeRaw(`UPDATE pages SET type = 'event' WHERE id = $1`, [webhookEvent]);
+      // Seed both as already classified (trust_backfill) at operator_curated / agent_written.
+      await stamp('pages', webhookDepth, 'operator_curated', 'trust_backfill');
+      await stamp('pages', webhookEvent, 'agent_written', 'trust_backfill');
+
+      // Second pair: depth page lowered via derivation_inputs propagation to explicitly recorded unknown (input_lowered).
+      const propParent = await insertPage('chronicle-relower', 'notes/chronicle-root');
+      const propInputTake = await insertTake(propParent, 1);
+      const propDepth = await insertPage('chronicle-relower', 'journal/prop-depth');
+      const propEvent = await insertPage('chronicle-relower', 'events/from-prop-depth', {
+        captured_via: 'life-chronicle:auto',
+        event: { depth: 'journal/prop-depth' },
+      });
+      await engine.executeRaw(`UPDATE pages SET type = 'event' WHERE id = $1`, [propEvent]);
+      await stamp('takes', propInputTake, 'operator_curated', 'trust_backfill');
+      await stamp('pages', propDepth, 'operator_curated', 'derive:concepts');
+      await stamp('pages', propEvent, 'agent_written', 'trust_backfill');
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+         VALUES('pages', $1::text, 'takes', $2::text, 'chronicle-relower')`, [propDepth, propInputTake]);
+      // Owner explicitly lowers propParent to unknown, so Pass 0 lowers propInputTake -> unknown,
+      // propagation lowers propDepth -> unknown (input_lowered), and Pass 1 lowers propEvent -> unknown.
+      await engine.executeRaw(
+        `UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"owner:lower","owner_decision":{"tier":"unknown"}}'::jsonb WHERE id = $1`, [propParent]);
+
+      const preview = await relowerClaimedRows(engine, { dryRun: true, sources: ['chronicle-relower'] });
+      expect(preview.rows).toBe(4); // webhookDepth, webhookEvent, propInputTake, propEvent
+      expect(preview.sample.map(s => [s.slug, s.to]).sort()).toEqual([
+        ['events/from-prop-depth', 'unknown'],
+        ['events/from-webhook-depth', 'external_untrusted'],
+        ['journal/webhook-depth', 'external_untrusted'],
+      ]);
+
+      const applied = await relowerClaimedRows(engine, { sources: ['chronicle-relower'] });
+      expect({ ...applied, mode: 'dry_run' }).toEqual(preview);
+
+      expect(await stateOf('pages', webhookDepth)).toMatchObject({ t: 'external_untrusted', c: 'trust_relower' });
+      expect(await stateOf('pages', webhookEvent)).toMatchObject({ t: 'external_untrusted', c: 'trust_relower' });
+      expect(await stateOf('takes', propInputTake)).toMatchObject({ t: 'unknown', c: 'trust_relower' });
+      expect((await stateOf('pages', propDepth)).t).toBe('unknown');
+      expect(await stateOf('pages', propEvent)).toMatchObject({ t: 'unknown', c: 'trust_relower' });
+
+      // Immediate second relower finds 0 remaining rows (converged in one run).
+      expect((await relowerClaimedRows(engine, { dryRun: true, sources: ['chronicle-relower'] })).rows).toBe(0);
     }, 120_000);
 
     test('#11023: trust_raise_refused database trigger errors surface as consent error trust_raise_refused (exit 3), never internal_error', async () => {
@@ -604,7 +680,7 @@ for (const backend of testBackends()) {
         expect(process.exitCode).toBe(3);
       } finally {
         process.stderr.write = origErr;
-        process.exitCode = prevExit;
+        process.exitCode = prevExit ?? 0;
         _resetCliExitVerdictForTests();
       }
       expect(errChunks.join('')).toContain('Error [trust_raise_refused]:');

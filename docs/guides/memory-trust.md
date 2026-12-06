@@ -303,12 +303,15 @@ could be lifted to "your notes" by an earlier claim (#6533).
 `gbrain trust claim-sources --relower --dry-run` lists the claim-lifted or
 backfilled rows whose own signals or parent page now say lower, and
 `gbrain trust claim-sources --relower` lowers them. It only lowers: it never
-raises a row, it touches only rows classified by `trust_claim`,
+raises a row, direct re-lowering touches only rows classified by `trust_claim`,
 `trust_backfill`, or an earlier `trust_relower` with no `owner_decision`, rows
 on a lowered page follow it, and each lowered row records
-`write_origin.channel = "trust_relower"`. It leaves alone rows you confirmed
-with `gbrain trust confirm` (or settled with an owner decision), rows written
-by a direct owner sync, and rows at or below "your notes" on a page you confirmed.
+`write_origin.channel = "trust_relower"`. Direct re-lowering leaves alone rows
+you confirmed with `gbrain trust confirm` (or settled with an owner decision),
+rows written by a direct owner sync, and rows at or below "your notes" on a
+page you confirmed; as with any tier lowering, rows linked via
+`derivation_inputs` still follow a lowered input through derived-tier
+propagation.
 
 Legacy Life Chronicle event pages (`captured_via: life-chronicle:auto`) are
 model summaries of another page (#9284). A claim caps them at "written by an
