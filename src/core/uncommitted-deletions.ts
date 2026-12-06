@@ -84,7 +84,8 @@ export async function scanUncommittedDeletions(engine: BrainEngine, sourceId: st
   if (!context.gitScope) return { ...scan, status: 'not_applicable', reason: 'not_a_git_checkout' };
   const gitRoot = resolve(context.root, ...context.gitScope.map(() => '..'));
   const candidates = tombstones.flatMap(row => {
-    const file = canonicalPath(context, row);
+    let file: string | null;
+    try { file = canonicalPath(context, row); } catch { return []; } // silent-read-ok: ambiguous slug path skips this tombstone instead of aborting the scan
     if (file === null) return [];
     const gitPath = relative(gitRoot, file).split(sep).join('/');
     return gitPath.startsWith('../') ? [] : [{ row, file, gitPath }];

@@ -9,6 +9,7 @@ use gbrain_store::{OpenOptions, Store};
 
 use crate::error::{INTERNAL_ERROR, guard};
 use crate::store_binding::call_store_encoded;
+use gbrain_store::error::{INVALID_STATE, STORE_CLOSED};
 
 #[test]
 fn a_statement_that_panics_reaches_javascript_as_internal_error_and_leaves_no_writes() {
@@ -129,6 +130,42 @@ fn a_result_that_panics_while_it_is_encoded_leaves_the_transaction_rollback_only
         assert!(bound.commit_transaction().is_err());
         bound.rollback_transaction().unwrap();
         assert_eq!(store.get_config("probe").unwrap(), None);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every member the binding runs refuses on a rollback-only transaction, including the ones that
+/// answer from the handle and read no record (the brain identity, the cycle listing instant): they
+/// get the aborted error a read or write gets, as every statement in an aborted SQL transaction
+/// does. Once the transaction ended they get `store_closed`.
+#[test]
+fn members_that_read_no_record_refuse_on_a_rollback_only_transaction() {
+    let (dir, options) = temp_brain("memory-reads");
+    {
+        let store = Store::open_dir(&dir, options).expect("a temp brain opens");
+        let bound = store.begin_transaction(false).expect("a transaction opens");
+        assert!(call_store_encoded(&bound, |s| s.read_cycle_listing_instant()).is_ok());
+        let healthy_identity =
+            call_store_encoded(&bound, |s| s.get_brain_identity()).map_err(|e| e.code);
+        bound.abort_after_panic();
+        let identity = call_store_encoded(&bound, |s| s.get_brain_identity()).map_err(|e| e.code);
+        let instant =
+            call_store_encoded(&bound, |s| s.read_cycle_listing_instant()).map_err(|e| e.code);
+        assert_eq!(
+            (identity.err(), instant.err()),
+            (Some(INVALID_STATE), Some(INVALID_STATE)),
+            "a read that answers from memory ran on an aborted transaction (healthy identity read: {healthy_identity:?})"
+        );
+        bound.rollback_transaction().unwrap();
+        let identity = call_store_encoded(&bound, |s| s.get_brain_identity()).map_err(|e| e.code);
+        let instant =
+            call_store_encoded(&bound, |s| s.read_cycle_listing_instant()).map_err(|e| e.code);
+        assert_eq!(
+            (identity.err(), instant.err()),
+            (Some(STORE_CLOSED), Some(STORE_CLOSED))
+        );
+        // The handle with no transaction is not checked against one.
+        assert!(call_store_encoded(&store, |s| s.read_cycle_listing_instant()).is_ok());
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

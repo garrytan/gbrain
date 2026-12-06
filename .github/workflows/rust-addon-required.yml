@@ -218,7 +218,9 @@ jobs:
           lane whoami-shared-owner-change 'suite:whoami shared on a real rust brain while the owner changes' \
             test/whoami-shared-owner-change.test.ts "$t"
           lane backup-rust-preflight all:6 test/backup-rust-preflight.test.ts "$t"
-          lane rust-engine-addon-loader all:16 test/rust-engine-addon-loader.test.ts "$t"
+          lane rust-engine-addon-loader all:19 test/rust-engine-addon-loader.test.ts "$t"
+          # Every arm (PGLite, Postgres, the real addon); the unit suite runs only the arms that need no addon.
+          lane rust-engine-aborted-transaction all:38 test/rust-engine-aborted-transaction.test.ts "$pg $t"
           lane backup-rust-cli all:6 test/backup-rust-cli.serial.test.ts "$t"
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
