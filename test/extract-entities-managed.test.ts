@@ -17,6 +17,9 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testWaitMs } from './helpers/wait-for.ts';
+import { startServeHttp } from './helpers/live-mcp-servers.ts';
+import { FIXTURE_MEMBER } from './engine-parity/bound-key.ts';
+import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
 
 const op = operations.find(o => o.name === 'extract_entities')!;
 const run = (ctx: OperationContext, text: string) => op.handler(ctx, { text, source_slug: 'meetings/notes' }) as Promise<{
@@ -163,6 +166,20 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
       expect(rows[0]!.published).toBe(rows[1]!.published);
       expect(await timeline(engine, 'people/alice-example')).toHaveLength(1);
       expect(await timeline(engine, 'people/cedar-example')).toHaveLength(1);
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
+  // Already green before the unmanaged stub fix: the managed stub is a put_page, which stamps the member's readers.
+  test('a member key\'s new stub carries that member\'s reader label, as on an unmanaged brain', async () => {
+    await managedBrain(async ({ engine }) => {
+      await memberKey(engine);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/notes' });
+        expect({ ok: reply.ok, actions: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action]),
+          readers: (await page(engine, 'people/cedar-example'))?.frontmatter.readable_by ?? null })
+          .toEqual({ ok: true, actions: [['people/cedar-example', 'created']], readers: [`member:${FIXTURE_MEMBER}`] });
+      } finally { await live.close(); }
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 

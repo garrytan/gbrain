@@ -159,6 +159,18 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     expect({ outcome, page: await engine.getPage(slug) }).toEqual({ outcome: { code: 'file_too_large' }, page: null });
   }, 120_000);
 
+  test('a stub the content check refuses is reported as that refusal and never written another way', async () => {
+    const slug = 'people/uma-example';
+    // The operator's junk_disposition=reject turns a junk hit into a thrown refusal, which the stub write must not route around.
+    await engine.setConfig('content_sanity.junk_disposition', 'reject');
+    let outcome: unknown;
+    try {
+      const result = await enrichEntity(engine, { entityName: 'Uma Example', entityType: 'person', context: 'Cloudflare Ray ID: abc123', sourceSlug: OPEN }, { trusted: true });
+      outcome = { action: result.action };
+    } catch (e) { outcome = { code: (e as { code?: string }).code }; } finally { await engine.unsetConfig('content_sanity.junk_disposition'); }
+    expect({ outcome, page: await engine.getPage(slug, { includeDeleted: true } as never) }).toEqual({ outcome: { code: 'PAGE_JUNK_PATTERN' }, page: null });
+  }, 120_000);
+
   test('a key fenced to other slugs is refused for a new stub even when a page it reads appears there meanwhile, and that page is unchanged', async () => {
     const slug = 'people/kip-example';
     const text = 'Kip Example notes everyone reads';
@@ -208,6 +220,52 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     const page = await engine.getPage(slug, { includeDeleted: true } as never);
     expect({ races, outcome, deleted: page?.deleted_at != null, text: page?.compiled_truth })
       .toEqual({ races: 2, outcome: { code: 'revision_conflict' }, deleted: true, text: 'Ivy Example notes, round 2' });
+  }, 120_000);
+
+  test('a member\'s stub slug taken twice while the call runs skips as not found and writes nothing', async () => {
+    const slug = 'people/ida-example';
+    const original = engine.getPage;
+    let races = 0;
+    // As in the local case above: each import read of the slug finds another writer's new page, created and deleted again.
+    const spy = spyOn(engine, 'getPage').mockImplementation(async function (this: unknown, s: string, opts?: any) {
+      const found = await original.call(this, s, opts);
+      if (races >= 2 || this !== engine || s !== slug || opts?.includeDeleted !== true) return found;
+      races += 1;
+      await engine.deletePage(slug);
+      await put(engine, slug, {}, { title: 'Ida Example', text: `Ida Example notes, round ${races}` });
+      await engine.softDeletePage(slug);
+      return found;
+    });
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Ida Example went well.', source_slug: OPEN });
+      const page = await engine.getPage(slug, { includeDeleted: true } as never);
+      expect({ races, reply: entitiesOf(reply), deleted: page?.deleted_at != null, text: page?.compiled_truth })
+        .toEqual({ races: 2, reply: [{ slug, action: 'skipped', skipped: 'page_not_found' }], deleted: true, text: 'Ida Example notes, round 2' });
+    } finally { spy.mockRestore(); await live.close(); }
+  }, 120_000);
+
+  test('a member\'s stub on a source archived while the call runs is refused with source_changed and writes nothing', async () => {
+    const slug = 'people/jem-example';
+    const original = engine.readSourceIncarnationArchived.bind(engine);
+    let archived = false;
+    // The source reads as archived from the stub write's own check on: archived after the call was admitted.
+    const spy = spyOn(engine, 'readSourceIncarnationArchived').mockImplementation(async (sourceId: string) => {
+      const row = await original(sourceId);
+      if (!row || !archived) return row;
+      return { ...row, archived: true };
+    });
+    const probe = engine.readPageHiddenFromCaller.bind(engine);
+    const hiddenSpy = spyOn(engine, 'readPageHiddenFromCaller').mockImplementation(async (sourceId, s, opts) => {
+      if (s === slug) archived = true;
+      return probe(sourceId, s, opts);
+    });
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Jem Example went well.', source_slug: OPEN });
+      expect({ archived, ok: reply.ok, code: reply.code, page: await stored(engine, slug) })
+        .toEqual({ archived: true, ok: false, code: 'source_changed', page: null });
+    } finally { spy.mockRestore(); hiddenSpy.mockRestore(); await live.close(); }
   }, 120_000);
 
   // Runs last: it leaves the member labelled-only.
