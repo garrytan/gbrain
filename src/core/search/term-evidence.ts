@@ -128,12 +128,11 @@ const LATIN_ONLY_RE = /^[\p{Script=Latin}\p{N}\p{M}]+$/u;
 const HAS_LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
 const SCRIPT_SEGMENTS_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}][\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC\u3005\u309D\u309E\u30FD\u30FE]*|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC\u3005\u309D\u309E\u30FD\u30FE])[\p{L}\p{N}\p{M}])+/gu;
 const JA_SUBRUN_RE = /[\p{Script=Han}\u3005]+|[\p{Script=Katakana}\u30FC\u30FD\u30FE]+|[\p{Script=Hiragana}\u309D\u309E\u30FC]+/gu;
-const EMBEDDED_PHONE_RE = /(?<![\p{L}\p{N}])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]\d{4}|\d{3}[\s.-]\d{3}[\s.-]\d{4})(?![\p{L}\p{N}])/gu;
-const NEGATED_OR_QUOTED_RE = /(?:^|(?<=\s))(-+)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s"'()-][^\s"'()]*)|"[^"]*"|(?:^|(?<=\s))'[^']*'/gu;
+const EMBEDDED_PHONE_RE = /(?<![\p{L}\p{N}])\+?\(?\d[\d\s().-]{5,20}\d(?![\p{L}\p{N}])/gu;
 const OUTER_PUNCT_START_RE = /^["'`([{<「」『』（）【】《》“”‘’,;:!?。，、？！；：…]+/u;
 const OUTER_PUNCT_END_RE = /["'`)\]}>「」『』（）【】《》“”‘’,;:!?。，、？！；：….]+$/u;
 const REDACTED_MARKER_RE = /<REDACTED:[A-Za-z0-9_-]{1,64}(?::ss_[0-9a-f]{12})?>/g;
-const URL_SPAN_RE = /[a-z][a-z0-9+.-]{1,15}:\/\/[^\s"'<>]+/gi;
+const URL_SPAN_RE = /(?:[a-z][a-z0-9+.-]{1,15}:\/\/|(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}|localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:]+\])(?::\d{1,5})?(?=[/?#]))[^\s"'<>]+/gi;
 const DOUBLED_FINAL_CONSONANT_RE = /([bcdfghjklmnpqrstvwxyz])\1$/;
 const FLOSS_DOUBLED_RE = /(?:ff|ll|ss|zz)$/;
 const SINGLE_SYLLABLE_CVC_RE = /^[^aeiouy]*[aeiou][bcdfghjklmnpqrstvz]$/;
@@ -296,14 +295,54 @@ function extractCjkTerms(run: string): string[] {
  * `identifier-query.ts`, skips websearch `-excluded` terms, and returns `[]`
  * for empty or stopword-only queries.
  */
+/** Strip PostgreSQL websearch_to_tsquery exclusions (`-word`, `- word`, `-(word)`, `- "phrase"`) while preserving quoted phrases and double-negated (`--word`, `- -word`) terms. */
+function stripWebsearchNegations(text: string): string {
+  let out = '';
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      const end = text.indexOf('"', i + 1);
+      const stop = end >= 0 ? end + 1 : n;
+      out += text.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    const prev = i > 0 ? text[i - 1]! : ' ';
+    if (ch === '-' && (i === 0 || /[\s(]/.test(prev))) {
+      let dashes = 0;
+      let j = i;
+      while (j < n) {
+        if (text[j] === '-') { dashes++; j++; }
+        else if (/[\s(]/.test(text[j]!)) j++;
+        else break;
+      }
+      if (j >= n) { i = n; break; }
+      if (dashes % 2 === 0) {
+        out += ' ';
+        i = j;
+        continue;
+      }
+      const q = text[j]!;
+      if (q === '"' || q === "'") {
+        const close = text.indexOf(q, j + 1);
+        i = close >= 0 ? close + 1 : n;
+      } else {
+        while (j < n && !/[\s)"']/.test(text[j]!)) j++;
+        i = j;
+      }
+      out += ' ';
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function extractQueryContentTerms(query: string): QueryContentTerm[] {
-  const withoutNegated = query
-    .normalize('NFC')
-    .replace(REDACTED_MARKER_RE, ' ')
-    .replace(NEGATED_OR_QUOTED_RE, (m, dashes: string | undefined) => {
-      if (!dashes) return m;
-      return dashes.length % 2 === 1 ? ' ' : m.slice(dashes.length);
-    });
+  const withoutNegated = stripWebsearchNegations(query.normalize('NFC').replace(REDACTED_MARKER_RE, ' '));
   const trimmed = withoutNegated.trim();
   if (!trimmed) return [];
 
@@ -319,7 +358,7 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
       identifier: wholeId,
     }];
   }
-  if (!/\s/.test(trimmed) && /^[a-z][a-z0-9+.-]{1,15}:\/\//i.test(trimmed)) return [];
+  if (!/\s/.test(trimmed) && trimmed.replace(URL_SPAN_RE, '').trim() === '') return [];
 
   const out: QueryContentTerm[] = [];
   const rawTerms: string[] = [];
@@ -357,7 +396,7 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
         continue;
       }
       // Omit any URL-shaped span rejected by parseIdentifier (e.g. >200 chars, explicit port, or markdown-wrapped) so opaque link paths/tokens never fall through to word tokenization.
-      const withoutUrls = stripped.includes('://') ? stripped.replace(URL_SPAN_RE, ' ').trim() : stripped;
+      const withoutUrls = (stripped.includes('/') || stripped.includes('?') || stripped.includes('#')) ? stripped.replace(URL_SPAN_RE, ' ').trim() : stripped;
       if (!withoutUrls) continue;
 
       const apostropheNormalized = withoutUrls.replace(/’/g, "'").toLowerCase();

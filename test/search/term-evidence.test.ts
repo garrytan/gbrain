@@ -241,12 +241,19 @@ describe('computeTermEvidence (pure)', () => {
     expect(computeTermEvidence('https://app.example.com/magic?token=secretlink123', []).meta).toEqual({
       missing_from_results: ['https://app.example.com/…'],
     });
-    // Long (>200-char), explicit-port, and markdown-wrapped URLs rejected by parseIdentifier must be omitted rather than tokenized into words.
+    // Long (>200-char), explicit-port, scheme-less, and markdown-wrapped URLs rejected by parseIdentifier must be omitted rather than tokenized into words.
     const longResetUrl = 'https://app.example.com/reset/' + 'seg/'.repeat(55) + 'opaqueresetcode999';
     expect(extractQueryContentTerms(longResetUrl)).toEqual([]);
     expect(extractQueryContentTerms(`status ${longResetUrl}`).map(t => t.term)).toEqual(['status']);
     expect(extractQueryContentTerms('status https://app.example.com:8443/signin?code=opaqueportcode77').map(t => t.term)).toEqual(['status']);
+    expect(extractQueryContentTerms('docs.example.com:8443/reference/chapter')).toEqual([]);
+    expect(extractQueryContentTerms('status docs.example.com:8443/reference/chapter').map(t => t.term)).toEqual(['status']);
+    expect(extractQueryContentTerms('status localhost:8443/magic/secret99').map(t => t.term)).toEqual(['status']);
     expect(extractQueryContentTerms('check [signin](https://app.example.com:8443/reset/opaquekey88/555-555-0142)').map(t => t.term)).toEqual(['check', 'signin']);
+    // International embedded phone numbers match the same PHONE_RE contract as standalone phone queries.
+    expect(computeTermEvidence('contact +44 20 7946 0123', [
+      makeRow({ title: 'UK Office', chunk_text: 'Contact +442079460123 for support.' }),
+    ]).meta).toBeUndefined();
 
     // Non-explain clean hit stops indexing rows once all query terms match in row 1.
     const bigRows = [
@@ -271,9 +278,16 @@ describe('computeTermEvidence (pure)', () => {
 
   test('strips negated quoted phrases and numbers, bounds diagnostic term bytes, and skips evidence_omitted rows', () => {
     expect(extractQueryContentTerms(`atlas -"legacy pricing" -'old quote' -123 -budget`).map(t => t.term)).toEqual(['atlas']);
+    expect(extractQueryContentTerms('alpha - beta').map(t => t.term)).toEqual(['alpha']);
+    expect(extractQueryContentTerms('alpha -(beta)').map(t => t.term)).toEqual(['alpha']);
+    expect(extractQueryContentTerms('alpha - (beta gamma)').map(t => t.term)).toEqual(['alpha', 'gamma']);
+    expect(extractQueryContentTerms('alpha - "legacy pricing"').map(t => t.term)).toEqual(['alpha']);
+    expect(extractQueryContentTerms('alpha - -beta').map(t => t.term)).toEqual(['alpha', 'beta']);
     expect(extractQueryContentTerms("don't -legacy isn't atlas").map(t => t.term)).toEqual(['atlas']);
     expect(extractQueryContentTerms('atlas --budget').map(t => t.term)).toEqual(['atlas', 'budget']);
     expect(extractQueryContentTerms('atlas "non-zero"').map(t => t.term)).toEqual(['atlas', 'non', 'zero']);
+    expect(computeTermEvidence('alpha - beta', [makeRow({ title: 'Alpha', chunk_text: 'Alpha details.' })]).meta).toBeUndefined();
+    expect(computeTermEvidence('alpha -(beta)', [makeRow({ title: 'Alpha', chunk_text: 'Alpha details.' })]).meta).toBeUndefined();
     expect(computeTermEvidence('atlas -"legacy pricing"', [makeRow({ title: 'Atlas', chunk_text: 'Atlas overview.' })]).meta).toBeUndefined();
 
     // Huge query tokens must be bounded in display length (<= 128 chars) and total bytes so explain: true stays small.
