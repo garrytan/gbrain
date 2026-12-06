@@ -152,18 +152,10 @@ export async function readFenceTarget(engine: BrainEngine, src: FenceSource, can
       const slug = byOrigin?.slug ?? holdSlug ?? resolveSlugForPath(sourcePath);
       const dbOnly = src.managed && isSourceDbOnlySlug(src.root, slug, 'not_db_only');
       if (!dbOnly) {
-        const snapshot = await engine.readPageSnapshot(slug, { sourceId: src.id, includeDeleted: true });
-        if (src.mirror && !hold && snapshot && !snapshot.page.deleted_at) {
-          const page = { compiled_truth: snapshot.page.compiled_truth ?? '', timeline: snapshot.page.timeline ?? '', slug: snapshot.page.slug };
-          return { ok: true, target: { mode: 'mirror', sourceId: src.id, key: cand.key, slug: snapshot.page.slug, path: cand.path,
-            sourcePath: snapshot.page.source_path ?? null, page, content: null, before: pageSha(page), snapshot, hold,
-            ctx: screenFenceCtx({ type: snapshot.page.type as never, frontmatter: (snapshot.page.frontmatter ?? {}) as Record<string, unknown>,
-              folder_restricted: await folderRestricted(engine, src.id, snapshot.page.slug) }, src.activePack) } };
-        }
         const parsed = parseMarkdown(content, cand.path, src.activePack ? { activePack: src.activePack } : undefined);
         return { ok: true, target: { mode: src.mirror ? 'mirror' : src.managed ? 'managed' : 'legacy', sourceId: src.id, key: cand.key, slug, path: cand.path, sourcePath,
           page: { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline ?? '', slug }, content, before: sha256(bytes),
-          snapshot, hold,
+          snapshot: await engine.readPageSnapshot(slug, { sourceId: src.id, includeDeleted: true }), hold,
           ctx: screenFenceCtx({ ...parsed, folder_restricted: await folderRestricted(engine, src.id, slug) }, src.activePack) } };
       }
     }
@@ -299,28 +291,10 @@ export async function writeFenceRepair(ctx: OperationContext, src: FenceSource, 
   const content = fileContent ?? (snapshot ? serializePageToMarkdown({ ...snapshot.page, compiled_truth: after.compiled_truth, timeline: after.timeline }, snapshot.tags) : null);
   if (content === null) return { ok: false, reason: 'changed_since_read', message: `${target.slug} is gone.` };
   const receipt: FenceRepairReceipt = { ...parts, before_sha256: target.before, after_sha256: fileContent !== null ? sha256(Buffer.from(fileContent, 'utf8')) : pageSha(after) };
-  const repairKey = `${receipt.before_sha256}:${receipt.after_sha256}`;
-  if (target.mode === 'mirror' && fileContent !== null && snapshot && !snapshot.page.deleted_at) {
-    const [reusableId, freshId] = await Promise.all([
-      repairRequestId(local, 'fences', { source_id: src.id, slug: target.slug }, repairKey),
-      repairRequestId(local, 'fences', { source_id: src.id, slug: target.slug }, repairKey, { advanceOnCommitted: true }),
-    ]);
-    if (reusableId !== freshId) {
-      const alreadyRepaired = (snapshot.page.compiled_truth ?? '').trim() === (after.compiled_truth ?? '').trim()
-        && (snapshot.page.timeline ?? '').trim() === (after.timeline ?? '').trim();
-      if (alreadyRepaired) {
-        if (target.hold) await clearGitHold(engine, { sourceId: src.id, incarnation: src.incarnation, path: target.hold.path, observedAt: new Date().toISOString() });
-        await clearCensus();
-        return { ok: true, after_sha256: receipt.after_sha256, detail: { mode: target.mode, slug: target.slug, ...(target.path ? { path: target.path } : {}), status: 'unchanged', storage: 'database_only' } };
-      }
-      return { ok: false, reason: 'canonical_overlay',
-        message: `${target.path ?? target.slug} is a read-only mirror whose database page changed after its earlier fence repair; edit the database page or fix the upstream mirror file instead of overwriting database changes.` };
-    }
-  }
   try {
     const outcome = await submitPageMutation(local, { operation: 'put_page', params: { slug: target.slug, source_id: src.id, content,
       ...(snapshot && !snapshot.page.deleted_at ? { expected_revision: snapshot.revision } : {}),
-      request_id: await repairRequestId(local, 'fences', { source_id: src.id, slug: target.slug }, repairKey, { advanceOnCommitted: true }), fence_repair: receipt } });
+      request_id: await repairRequestId(local, 'fences', { source_id: src.id, slug: target.slug }, `${receipt.before_sha256}:${receipt.after_sha256}`, fileContent === null ? { advanceOnCommitted: true } : undefined), fence_repair: receipt } });
     if (target.mode === 'mirror' && target.hold) await clearGitHold(engine, { sourceId: src.id, incarnation: src.incarnation, path: target.hold.path, observedAt: new Date().toISOString() });
     await clearCensus();
     return { ok: true, after_sha256: receipt.after_sha256, detail: { mode: target.mode, slug: target.slug, ...(target.path ? { path: target.path } : {}), status: outcome.status,
