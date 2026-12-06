@@ -6,7 +6,8 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm a plain member's put_page and capture are written and the attested door marks only the
  *    member with the grant as labelled-only. A labelled-only member's unlabelled put_page is refused with
- *    access_labelled_only_unnamed on every arm (row 32e-b-3 made the Rust create check answer as PGLite does).
+ *    access_labelled_only_unnamed on every arm (row 32e-b-3 made the Rust create check answer as PGLite does), and so
+ *    is the new stub page its extract_entities would create on a source where no reader label applies.
  *  - Regression: the write check (persistence/page-visibility.ts writerLabelledOnly) read the owner with raw SQL, which
  *    the Rust engine refuses, so every remote write on a Rust brain with a labelled-only member was refused.
  *  - Why existing coverage misses it: the write parity cases run on brains with no labelled-only member, where the
@@ -38,11 +39,12 @@ async function seed(engine: BrainEngine, backend: ParityBackend): Promise<void> 
 }
 
 /** The outcome of one tool call by `member`'s bound token: 'written', or the error code it was refused with. */
-async function write(engine: BrainEngine, member: string, tool: 'put_page' | 'capture', slug: string): Promise<string> {
+async function write(engine: BrainEngine, member: string, tool: 'put_page' | 'capture' | 'extract_entities', slug: string): Promise<string> {
   const minted = await mintLegacyToken(engine, { name: `k-${member}-${tool}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [SRC] });
   await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
   const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
-  const params = tool === 'put_page' ? { slug, content: '---\ntitle: Note\n---\nHarbor notes.' } : { slug, content: 'Harbor notes.' };
+  const params = tool === 'put_page' ? { slug, content: '---\ntitle: Note\n---\nHarbor notes.' }
+    : tool === 'extract_entities' ? { text: 'Lunch with Kim Example went well.', source_slug: slug } : { slug, content: 'Harbor notes.' };
   return dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] })
     .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written',
       (e: { code?: string }) => String(e.code));
@@ -89,6 +91,18 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
       await seed(arm.engine, arm.backend);
       const outcome = await write(arm.engine, 'carol-example', 'put_page', 'notes/by-carol');
       expect({ backend: arm.backend, outcome }).toEqual({ backend: arm.backend, outcome: 'access_labelled_only_unnamed' });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a labelled-only member\'s extract_entities stub on a source where no reader label applies is refused as put_page refuses it, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      const outcome = await write(arm.engine, 'carol-example', 'extract_entities', 'notes/lunch');
+      const stub = await arm.engine.getPage('people/kim-example', { sourceId: SRC });
+      expect({ backend: arm.backend, outcome, stub }).toEqual({ backend: arm.backend, outcome: 'access_labelled_only_unnamed', stub: null });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
