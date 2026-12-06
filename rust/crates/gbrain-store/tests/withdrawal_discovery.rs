@@ -6,6 +6,9 @@ mod memory_env;
 
 use gbrain_store::facts::InsertFactsArgs;
 use gbrain_store::facts::withdrawal_discovery::DiscoveryRead;
+use gbrain_store::page_body::{
+    BodyFlipInput, BodyStagingInput, ManifestRow, SegmentTextInput, SegmentedPageMeta,
+};
 use memory_env::{Brain, brain};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -239,4 +242,145 @@ fn provenance_pages_find_every_fact_the_locale_folds_to_the_key() {
     let mut want = vec![json!({ "id": plain }), json!({ "id": ogham })];
     want.sort_by_key(|v| v["id"].as_i64());
     assert_eq!(pages, want);
+}
+
+/// The LIKE patterns `discoverWithdrawalTargets` derives from a key's normalized text.
+fn patterns(norm: &Value) -> Value {
+    let tokens: Vec<String> = norm
+        .as_str()
+        .unwrap_or("")
+        .split(' ')
+        .filter(|t| !t.is_empty())
+        .map(|t| {
+            let escaped: String = t
+                .chars()
+                .flat_map(|c| match c {
+                    '\\' | '%' | '_' => vec!['\\', c],
+                    _ => vec![c],
+                })
+                .collect();
+            format!("%{escaped}%")
+        })
+        .collect();
+    json!(tokens)
+}
+
+/// A published segmented page of one segment whose one facts slot holds all of `text`.
+fn segmented(b: &Brain, slug: &str, text: &str) {
+    let staging_id = "00000001-1111-4111-8111-111111111111";
+    let meta: SegmentedPageMeta = args(json!({ "type": "note", "title": slug }));
+    let id = b
+        .create_segmented_page_shell(slug, &meta, &args(json!({ "sourceId": "default" })))
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let staging: BodyStagingInput = args(json!({
+        "id": staging_id, "kind": "put", "principalKind": "local", "principalId": "cli",
+        "clientRequestId": "00000001-4444-4444-8444-444444444444", "sourceId": "default",
+        "sourceIncarnation": "33333333-3333-4333-8333-333333333333", "slug": slug,
+        "pageId": id, "mode": "replace", "baseRevision": null, "baseGeneration": 0,
+        "declaredBytes": text.len(), "declaredSha256": null, "reservedBytes": text.len(),
+        "idleExpiresAt": "2099-01-01T00:00:00.000Z", "hardExpiresAt": "2099-01-02T00:00:00.000Z",
+    }));
+    b.open_body_staging(&staging).unwrap();
+    let hex: String = text.bytes().map(|b| format!("{b:02x}")).collect();
+    let lines = text.lines().count();
+    let staged: Vec<SegmentTextInput> = vec![args(
+        json!({ "sha256": sha(text), "body": hex, "lineCount": lines }),
+    )];
+    b.stage_segment_texts(
+        "default",
+        &staged,
+        &args(json!({ "stagingId": staging_id })),
+    )
+    .unwrap();
+    let rows: Vec<ManifestRow> = vec![args(json!({
+        "pageId": id, "occurrenceId": 1, "genFrom": 1, "seq": 0, "region": "truth",
+        "sourceId": "default", "sha256": sha(text), "byteStart": 0, "byteLen": text.len(),
+        "lineStart": 0, "lineCount": lines, "cutKind": "heading", "entryState": {"depth": 0},
+        "protectedRegions": [], "factsSlots": [{ "start": 0, "end": text.len() }],
+        "staticProjBytes": text.len(), "staticProjLines": lines, "outline": [], "dateMin": null,
+        "dateMax": null, "hashState": sha("state"), "stagingId": staging_id,
+    }))];
+    b.stage_manifest_rows(&rows).unwrap();
+    let flip: BodyFlipInput = args(json!({
+        "pageId": id, "expectedGeneration": 0, "newGeneration": 1, "stagingId": staging_id,
+        "closeOccurrences": [], "retireChunkOccurrences": [], "retireMaxRows": 1000,
+        "body": {
+            "content_hash": "hash-1", "body_bytes": text.len(), "truth_bytes": text.len(),
+            "body_lines": lines, "segment_count": 1, "segmenter_version": 1, "truth_lead": "lead",
+            "timeline_lead": "", "body_flags": {},
+        },
+        "meta": {"type": "note", "title": slug},
+    }));
+    b.flip_body_generation(&flip).unwrap();
+}
+
+#[test]
+fn a_fence_the_locale_folds_to_a_resolved_key_stays_on_the_shortlist() {
+    // glibc en_US lowers U+24B6 (circled A) to U+24D0; this store's fold keeps it, so "\u{24B6}lpha Beta." matches
+    // the key only through its en_US fingerprint.
+    let claim = "\u{24B6}lpha Beta.";
+    let b = brain("wd-en-us-shortlist");
+    let inline = page(&b, "notes/inline", &fence(claim));
+    segmented(&b, "notes/segmented", &fence(claim));
+    let keys = read(
+        &b,
+        json!({ "kind": "claim_keys", "sourceId": "default", "claims": [
+            { "visibility": "world", "fact_hash": sha("\u{24D0}lpha beta"), "subject": null,
+                "claim": "\u{24D0}lpha Beta." }] }),
+    );
+    assert_eq!(keys[0]["norm"], json!("\u{24D0}lpha beta"));
+    let key = json!({ "visibility": "world", "fact_hash": sha("\u{24D0}lpha beta"), "subject": "*",
+        "norm": keys[0]["norm"], "patterns": patterns(&keys[0]["norm"]) });
+    let matched = read(
+        &b,
+        json!({ "kind": "claim_matches", "keys": [key], "incoming": [
+            { "id": inline, "slug": "notes/inline", "claim": claim, "visibility": "world", "ambiguous": false }] }),
+    );
+    assert_eq!(matched, vec![json!({ "id": inline, "ambiguous": false })]);
+    let pages: Vec<Value> = read(
+        &b,
+        json!({ "kind": "inline_fence_pages", "sourceId": "default", "keys": [key], "after": 0, "limit": 10,
+            "subjects": null }),
+    )
+    .into_iter()
+    .map(|r| r["slug"].clone())
+    .collect();
+    assert_eq!(pages, vec![json!("notes/inline")]);
+    let rows: Vec<Value> = read(
+        &b,
+        json!({ "kind": "segment_fence_rows", "sourceId": "default", "keys": [key], "after": [0, 0],
+            "limit": 10, "subjects": null }),
+    )
+    .into_iter()
+    .map(|r| r["slug"].clone())
+    .collect();
+    assert_eq!(rows, vec![json!("notes/segmented")]);
+}
+
+#[test]
+fn a_claim_only_the_locale_hashes_to_the_key_keeps_an_open_key() {
+    // On an en_US primary "Alpha\u{1680}Beta." hashes as "alpha beta"; this store's fold keeps U+1680 inside one
+    // token, so a key normalized from the claim would shortlist "%alpha\u{1680}beta%" and miss "Alpha Beta.".
+    let b = brain("wd-en-us-claim");
+    page(&b, "notes/plain", &fence("Alpha Beta."));
+    let keys = read(
+        &b,
+        json!({ "kind": "claim_keys", "sourceId": "default", "claims": [
+            { "visibility": "world", "fact_hash": sha("alpha beta"), "subject": null,
+                "claim": "Alpha\u{1680}Beta." }] }),
+    );
+    assert!(keys[0]["norm"].is_null(), "{keys:?}");
+    let key = json!({ "visibility": "world", "fact_hash": sha("alpha beta"), "subject": "*",
+        "norm": keys[0]["norm"], "patterns": patterns(&keys[0]["norm"]) });
+    let pages: Vec<Value> = read(
+        &b,
+        json!({ "kind": "inline_fence_pages", "sourceId": "default", "keys": [key], "after": 0, "limit": 10,
+            "subjects": null }),
+    )
+    .into_iter()
+    .map(|r| r["slug"].clone())
+    .collect();
+    assert_eq!(pages, vec![json!("notes/plain")]);
 }

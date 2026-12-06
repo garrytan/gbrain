@@ -109,7 +109,7 @@ fn en_us_lowered(c: char) -> bool {
 }
 
 /// `lower()` of one code point on glibc `en_US.utf8`.
-fn en_us_lower_char(c: char) -> char {
+pub(crate) fn en_us_lower_char(c: char) -> char {
     if en_us_lowered(c) {
         return c.to_lowercase().next().unwrap_or(c);
     }

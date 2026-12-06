@@ -32,7 +32,9 @@ use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::page_body::live_facts_slot_rows;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
-use crate::trust::fingerprint::{en_us_fingerprints, fact_fingerprint_v1, withdrawal_fingerprints};
+use crate::trust::fingerprint::{
+    en_us_fingerprints, en_us_lower_char, fact_fingerprint_v1, withdrawal_fingerprints,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -139,19 +141,29 @@ fn sha256_hex(text: &str) -> String {
         .collect()
 }
 
-/// `lower(text) LIKE ALL(patterns)`: true for no patterns, whatever the text.
+/// `lower(text) LIKE ALL(patterns)`: true for no patterns, whatever the text. It also holds when the text and patterns
+/// lowered as glibc `en_US.utf8` does match, because [`claim_matches`] takes a claim the locale folds to the key
+/// ([`withdrawal_fingerprints`]), and the shortlist must keep every row the matcher can take.
 fn like_all(text: Option<&str>, patterns: &[String]) -> Result<bool> {
     if patterns.is_empty() {
         return Ok(true);
     }
     let Some(text) = text else { return Ok(false) };
-    let lowered: String = text.chars().map(pg_lower_char).collect();
-    for pattern in patterns {
-        if !like(&lowered, pattern, false)? {
-            return Ok(false);
+    for lower in [pg_lower_char as fn(char) -> char, en_us_lower_char] {
+        let lowered: String = text.chars().map(lower).collect();
+        let mut all = true;
+        for pattern in patterns {
+            let pattern: String = pattern.chars().map(lower).collect();
+            if !like(&lowered, &pattern, false)? {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            return Ok(true);
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 fn subject_keys<'a>(keys: &'a [DiscoveryKey], slug: &str) -> Vec<&'a DiscoveryKey> {
@@ -258,11 +270,17 @@ fn claim_keys(read: &dyn KvRead, source_id: &str, claims: &[DiscoveryClaim]) -> 
                 .clone()
                 .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, fact_fingerprint))
                 .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, fact_fingerprint_v1));
+            // A hash only the en_US fold gives the claim names text whose store fold can split it into other tokens
+            // (U+1680), so the key keeps no text and its shortlist stays open.
+            let locale_only = c
+                .claim
+                .as_deref()
+                .is_some_and(|t| en_us_fingerprints(t).contains(&c.fact_hash));
             json!({
                 "visibility": c.visibility,
                 "fact_hash": c.fact_hash,
                 "subject": c.subject.as_deref().unwrap_or("*"),
-                "norm": text.map(|t| fact_normalize(&t)),
+                "norm": text.filter(|_| !locale_only).map(|t| fact_normalize(&t)),
             })
         })
         .collect())

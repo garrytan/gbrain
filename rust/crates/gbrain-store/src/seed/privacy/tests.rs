@@ -720,6 +720,65 @@ fn a_hidden_row_reports_only_a_withdrawal_its_claim_shares() {
 }
 
 #[test]
+fn a_hidden_row_a_fold_equates_to_the_claim_hides_its_withdrawal() {
+    // On an en_US primary "Alpha\u{1680}Beta." and "Alpha Beta." are one claim, so a withdrawal backed only by the
+    // private row "Alpha Beta." is hidden from a query for "Alpha\u{1680}Beta.", as the primary's join answers.
+    let s = crate::test_support::store();
+    let r = import(
+        &s,
+        "fact_withdrawals",
+        vec![row(&[
+            ("source_id", "default"),
+            ("visibility", "world"),
+            ("subject", "*"),
+            ("fact_hash", &sha256_hex("alpha beta")),
+            ("withdrawn_at", "2026-03-04 05:06:07.123456+00"),
+        ])],
+    );
+    assert_eq!((r.imported, r.skipped), (1, 0));
+    let input: crate::pages::PageInput = serde_json::from_value(json!({
+        "type": "note", "title": "secret", "compiled_truth": "body",
+        "frontmatter": { "visibility": "private" },
+    }))
+    .unwrap();
+    let options: crate::pages::PutPageOptions =
+        serde_json::from_value(json!({ "sourceId": "default" })).unwrap();
+    s.put_page("notes/secret", &input, &options).unwrap();
+    s.insert_facts(
+        &serde_json::from_value::<InsertFactsArgs>(json!({
+            "rows": [{ "fact": "Alpha Beta.", "entity_slug": null, "source_markdown_slug": "notes/secret",
+                "row_num": 1, "kind": "fact", "visibility": "world", "source": "fence" }],
+            "sourceId": "default",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let claim = |fact: &str| {
+        let args: crate::facts::remember_reads::ClaimWithdrawalArgs =
+            serde_json::from_value(json!({
+                "sourceId": "default", "visibility": "world", "fact": fact,
+                "excludePrivate": { "honorAliases": true, "entityPrivacy": false },
+            }))
+            .unwrap();
+        s.read_claim_withdrawal(&args).unwrap()
+    };
+    assert_eq!(claim("Alpha Beta.")["hidden"], json!(true), "the control");
+    assert_eq!(claim("Alpha\u{1680}Beta.")["hidden"], json!(true));
+    let backing = |fact: &str| {
+        let q: crate::trust::withdrawal_commit::WithdrawnClaimQuery =
+            serde_json::from_value(json!({
+                "sourceId": "default", "visibility": "world", "fact": fact, "entitySlug": null,
+                "ownedPage": null, "remoteFloor": { "honorAliases": true, "restricted": true },
+            }))
+            .unwrap();
+        s.read_fact_withdrawn_backing(&q).unwrap()
+    };
+    let control = json!({ "visible": false, "hidden": true });
+    assert_eq!(backing("Alpha Beta."), control, "the control");
+    assert_eq!(backing("Alpha\u{1680}Beta."), control);
+}
+
+#[test]
 fn page_purges_keep_the_tombstone_the_purge_count_reads() {
     let s = crate::test_support::store();
     let facts: Vec<Value> = ["early", "purged", "notes/gone"]

@@ -337,19 +337,24 @@ impl Store {
         let claim = withdrawal_fingerprints(&q.fact);
         let (mut visible, mut hidden) = (false, false);
         for f in source_rows(&*read, &q.source_id)? {
-            if f.visibility != q.visibility
-                || f.expired_at_us.is_none()
-                || fact_fingerprint(&f.fact) != print
-            {
+            if f.visibility != q.visibility || f.expired_at_us.is_none() {
                 continue;
             }
             let mut joined = false;
-            // The row's own fingerprints, and the locale ones the claim shares.
-            let own = [print.clone(), fact_fingerprint_v1(&f.fact)];
+            // The row's own fingerprints when it is a row of the claim, and the hashes it shares with the claim: an
+            // `en_US.utf8` primary joins the rows its locale folds to the claim.
+            let own = if fact_fingerprint(&f.fact) == print {
+                vec![print.clone(), fact_fingerprint_v1(&f.fact)]
+            } else {
+                Vec::new()
+            };
             let probes: Vec<String> = prints(&f.fact)
                 .into_iter()
                 .filter(|h| own.contains(h) || claim.contains(h))
                 .collect();
+            if probes.is_empty() {
+                continue;
+            }
             'w: for subject in q.subjects() {
                 for hash in &probes {
                     if at(&*read, &[&q.source_id, &f.visibility, subject, hash])?.is_some()

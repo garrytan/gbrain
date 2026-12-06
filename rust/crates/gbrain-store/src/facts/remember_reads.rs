@@ -666,13 +666,19 @@ impl Store {
         };
         if let Some(policy) = &args.exclude_private {
             let (mut visible, mut hidden) = (false, false);
-            for (f, hashes) in rows.iter().filter(|(_, h)| h[0] == claim[0]) {
+            // A row of the claim (its store fingerprint), or one a fold equates to it (a shared hash), as an
+            // `en_US.utf8` primary joins the rows its locale folds to the claim.
+            for (f, hashes) in rows
+                .iter()
+                .filter(|(_, h)| h.iter().any(|x| claim.contains(x)))
+            {
                 // The row's own fingerprints, and the locale ones the claim shares: a ledger row under a locale hash of
-                // another claim does not reach this claim.
+                // another claim does not reach this claim. A row of another claim probes only the hashes it shares.
                 let v1 = fact_fingerprint_v1(&f.fact);
+                let own = hashes[0] == claim[0];
                 let probes = hashes
                     .iter()
-                    .filter(|h| **h == hashes[0] || **h == v1 || claim.contains(h));
+                    .filter(|h| (own && (**h == hashes[0] || **h == v1)) || claim.contains(h));
                 let mut reached = false;
                 for subject in &subjects {
                     for hash in probes.clone() {
