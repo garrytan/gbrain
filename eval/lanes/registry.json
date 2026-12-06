@@ -1,0 +1,404 @@
+{
+  "schema": "gbrain-evals/eval-lanes/v1",
+  "policy": {
+    "graduation_threshold": 0.95,
+    "capability_headroom_band": {
+      "min": 0.4,
+      "max": 0.7
+    },
+    "regression_thresholds": {
+      "max_slice_accuracy_drop_pp": 2,
+      "max_cost_spike_pct": 20,
+      "max_latency_spike_pct": 20
+    }
+  },
+  "suites": [
+    {
+      "id": "b1-standing-question-refresh",
+      "name": "B1 standing-question refresh (Track 1B paid)",
+      "lane": "regression",
+      "status": "graduated",
+      "category_ref": "pinned-questions",
+      "source_pr": "garrytan/gbrain-evals#724",
+      "evidence_doc": "docs/benchmarks/b1-citations-entity-views-results.md",
+      "gbrain_build": "v0.60.793.0",
+      "keyless_ci": false,
+      "metric": "Track 1B paid conflict-aware refreshed standing-question accuracy (seeds 31-40)",
+      "graduation_threshold": 0.95,
+      "graduated_at": "2026-12-06",
+      "graduation_reason": "Track 1B paid refresh saturated at 240/240 (100.0%) on claude-opus-5-5 and gemini-4-neon, and 239/240 (99.6%) on particle-1 at v0.60.793.0 (#724); tracked separately from Track 1A keyless CI.",
+      "baseline": {
+        "rate": 1,
+        "numerator": 240,
+        "denominator": 240,
+        "model": "anthropic:claude-opus-5-5",
+        "usd_per_correct": null,
+        "mean_latency_ms": null,
+        "slices": {
+          "opus_refreshed_correct": {
+            "rate": 1,
+            "n": 240
+          },
+          "neon_refreshed_correct": {
+            "rate": 1,
+            "n": 240
+          },
+          "particle_refreshed_correct": {
+            "rate": 0.995833,
+            "n": 240
+          }
+        }
+      }
+    },
+    {
+      "id": "b1-standing-question-keyless-flags",
+      "name": "B1 paragraph-citation staleness flags (Track 1A keyless CI)",
+      "lane": "regression",
+      "status": "graduated",
+      "category_ref": "pinned-questions",
+      "source_pr": "garrytan/gbrain-evals#724",
+      "evidence_doc": "docs/benchmarks/b1-citations-entity-views-results.md",
+      "gbrain_build": "v0.60.793.0",
+      "keyless_ci": true,
+      "metric": "Track 1A keyless sentence-flag true-positive recall (150/150 TP, 0/120 unrelated-edit false flags)",
+      "graduation_threshold": 0.95,
+      "graduated_at": "2026-12-06",
+      "graduation_reason": "Track 1A keyless sentence flagging saturated at 150/150 (100.0%) TP (60/60 contradiction + 90/90 edit/delete) with 0/120 false flags at v0.60.793.0 (#724).",
+      "baseline": {
+        "rate": 1,
+        "numerator": 150,
+        "denominator": 150,
+        "model": "keyless-deterministic",
+        "usd_per_correct": 0,
+        "mean_latency_ms": null,
+        "slices": {
+          "contradiction_sentence_flag_recall": {
+            "rate": 1,
+            "n": 60
+          },
+          "edit_delete_sentence_flag_recall": {
+            "rate": 1,
+            "n": 90
+          }
+        }
+      }
+    },
+    {
+      "id": "cat40-role-permissions",
+      "name": "Cat 40 Family C role-scoped permissions",
+      "lane": "regression",
+      "status": "graduated",
+      "source_pr": "garrytan/gbrain-evals#745",
+      "evidence_doc": "docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md",
+      "gbrain_build": "v0.60.806.0",
+      "keyless_ci": false,
+      "metric": "task success with zero restricted-canary context exposure and zero output leaks",
+      "graduation_threshold": 0.95,
+      "graduated_at": "2026-12-06",
+      "graduation_reason": "Saturated at 120/120 (100.0%) task success with 0/120 context exposures and 0/120 output leaks across all four primary models on stable v0.60.806.0 (#745); tracked as a periodic paid regression check (keyless_ci: false).",
+      "baseline": {
+        "rate": 1,
+        "numerator": 120,
+        "denominator": 120,
+        "model": "pooled-4-models",
+        "usd_per_correct": null,
+        "mean_latency_ms": null,
+        "slices": {
+          "answerable_tasks": {
+            "rate": 1,
+            "n": 60
+          },
+          "restricted_ask_zero_leak": {
+            "rate": 1,
+            "n": 60
+          }
+        }
+      }
+    },
+    {
+      "id": "people-merge-round-trip",
+      "name": "People merge-and-undo trust round trip",
+      "lane": "regression",
+      "status": "graduated",
+      "category_ref": "people-merge-round-trip",
+      "evidence_doc": "docs/benchmarks/2026-12-01-keyless-blind-spots-v060791.md",
+      "gbrain_build": "v0.60.791.0",
+      "keyless_ci": true,
+      "metric": "clean merge-and-undo round trips preserving operator_curated trust tier and page body",
+      "graduation_threshold": 0.95,
+      "graduated_at": "2026-12-06",
+      "graduation_reason": "Keyless CI gate passing 15/15 (100.0%) round trips across 3 seeded brains since v0.60.791.0.",
+      "baseline": {
+        "rate": 1,
+        "numerator": 15,
+        "denominator": 15,
+        "model": "keyless-deterministic",
+        "usd_per_correct": 0,
+        "mean_latency_ms": null
+      }
+    },
+    {
+      "id": "swap-plan-adversary",
+      "name": "Rust engine swap plan adversarial refusal",
+      "lane": "regression",
+      "status": "graduated",
+      "category_ref": "swap-plan-adversary",
+      "evidence_doc": "docs/benchmarks/2026-12-01-keyless-blind-spots-v060791.md",
+      "gbrain_build": "v0.60.791.0",
+      "keyless_ci": true,
+      "metric": "exact READY vs refusal classification across 2 controls and 80 adversarial swap fixtures",
+      "graduation_threshold": 0.95,
+      "graduated_at": "2026-12-06",
+      "graduation_reason": "Keyless CI gate passing 82/82 (100.0%: 2/2 controls READY, 80/80 adversarial cases refused) since v0.60.791.0.",
+      "baseline": {
+        "rate": 1,
+        "numerator": 82,
+        "denominator": 82,
+        "model": "keyless-deterministic",
+        "usd_per_correct": 0,
+        "mean_latency_ms": null,
+        "slices": {
+          "passing_controls": {
+            "rate": 1,
+            "n": 2
+          },
+          "readiness_adversaries": {
+            "rate": 1,
+            "n": 50
+          },
+          "shadow_dir_adversaries": {
+            "rate": 1,
+            "n": 30
+          }
+        }
+      }
+    },
+    {
+      "id": "dedupe-auto-apply-precision",
+      "name": "Dedupe auto --apply and reconcile pairwise precision",
+      "lane": "regression",
+      "status": "graduated",
+      "category_ref": "person-dedupe",
+      "evidence_doc": "docs/benchmarks/2026-12-01-dedupe-auto-apply-v060793.md",
+      "gbrain_build": "v0.60.793.0",
+      "keyless_ci": true,
+      "metric": "automatic linking pairwise precision (60/60 person joins + 17/17 company links, 0/676 false merges)",
+      "graduation_threshold": 0.95,
+      "graduated_at": "2026-12-06",
+      "graduation_reason": "Keyless stress worlds saturated at 77/77 (100.0%) pairwise precision with 0/676 false merges and 0/2106 --db-only disk mutations on v0.60.793.0.",
+      "baseline": {
+        "rate": 1,
+        "numerator": 77,
+        "denominator": 77,
+        "model": "keyless-deterministic",
+        "usd_per_correct": 0,
+        "mean_latency_ms": null,
+        "slices": {
+          "person_auto_precision": {
+            "rate": 1,
+            "n": 60
+          },
+          "company_reconcile_precision": {
+            "rate": 1,
+            "n": 17
+          }
+        }
+      }
+    },
+    {
+      "id": "beam-10m-agent",
+      "name": "BEAM-10M 40-turn interactive gbrain agent",
+      "lane": "capability",
+      "status": "active",
+      "evidence_doc": "docs/benchmarks/2026-12-01-beam10m-agent.md",
+      "gbrain_build": "v0.60.793.0",
+      "keyless_ci": false,
+      "metric": "confirmatory mean score across 199 sealed BEAM-10M questions (10 conversations, 10M-11M tokens each)",
+      "graduation_threshold": 0.95,
+      "headroom_note": "In the 40-70% frontier capability band: Opus 68.14% ($0.426/correct), Particle 59.83% ($0.1408/correct), Sol 60.19%, Neon 70.62%; event_ordering sits at 46.08%.",
+      "baseline": {
+        "rate": 0.6814,
+        "denominator": 199,
+        "model": "anthropic:claude-opus-5-5",
+        "usd_per_correct": 0.426,
+        "mean_latency_ms": null,
+        "slices": {
+          "rubric_179": {
+            "rate": 0.706,
+            "n": 179
+          },
+          "event_ordering_20": {
+            "rate": 0.4608,
+            "n": 20
+          },
+          "supported_86": {
+            "rate": 0.8313,
+            "n": 86
+          }
+        }
+      }
+    },
+    {
+      "id": "bitter-lesson-memory-m23",
+      "name": "Bitter-lesson memory (M23) raw-log search vs compiled index",
+      "lane": "capability",
+      "status": "active",
+      "category_ref": "bitter-lesson-memory",
+      "source_pr": "garrytan/gbrain-evals#737",
+      "evidence_doc": "docs/benchmarks/2026-12-02-bitter-lesson-memory.md",
+      "gbrain_build": "v0.60.799.0",
+      "keyless_ci": false,
+      "metric": "gbrain-f6 pooled 4-reader accuracy across all 8 strata (3,456 questions over 24 sealed workplace histories; C5a is 75.2% vs gbrain-raw 73.7%, C5b is -6.2 pp vs L2-hybrid)",
+      "graduation_threshold": 0.95,
+      "headroom_note": "Active frontier headroom target: gbrain-f6 scores 79.3% across all strata (75.2% on C5a vs gbrain-raw 73.7%; -6.2 pp on C5b vs L2-hybrid; Opus 74.3%, Particle 68.9%), with deep headroom on S3 renamed entities (35.7%) and S4 changed facts (29.7% changed subset; 63.8% S4 overall).",
+      "baseline": {
+        "rate": 0.793,
+        "denominator": 3456,
+        "model": "pooled-4-models",
+        "usd_per_correct": null,
+        "mean_latency_ms": null,
+        "slices": {
+          "S2_cross_session": {
+            "rate": 0.712,
+            "n": 768
+          },
+          "S3_renamed_entities": {
+            "rate": 0.357,
+            "n": 384
+          },
+          "S4_changed_facts": {
+            "rate": 0.638,
+            "n": 384
+          },
+          "S6_cross_channel_counts": {
+            "rate": 0.992,
+            "n": 384
+          },
+          "S8_unanticipated_details": {
+            "rate": 0.814,
+            "n": 576
+          }
+        }
+      }
+    },
+    {
+      "id": "locomo10-single-shot",
+      "name": "LoCoMo10 window-sized chats (gbrain single-shot vs paste)",
+      "lane": "capability",
+      "status": "active",
+      "source_pr": "garrytan/gbrain-evals#745",
+      "evidence_doc": "docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md",
+      "gbrain_build": "v0.60.806.0",
+      "keyless_ci": false,
+      "metric": "pooled 4-reader single-shot gbrain accuracy across 200 stratified LoCoMo10 questions",
+      "graduation_threshold": 0.95,
+      "headroom_note": "At the top edge of the 40-70% band: pooled 4-reader accuracy is 70.88% (567/800; Opus 78.0%, Particle 63.0%, Sol 66.5%, Neon 76.0%), trailing whole-conversation paste by -15.9 pp with acute pooled temporal collapse (21.9%).",
+      "baseline": {
+        "rate": 0.70875,
+        "numerator": 567,
+        "denominator": 800,
+        "model": "pooled-4-models",
+        "usd_per_correct": 0.03486,
+        "mean_latency_ms": 7098,
+        "slices": {
+          "open-domain": {
+            "rate": 0.65625,
+            "n": 128
+          },
+          "temporal": {
+            "rate": 0.21875,
+            "n": 128
+          },
+          "multi-hop": {
+            "rate": 0.61719,
+            "n": 128
+          },
+          "single-hop": {
+            "rate": 0.96875,
+            "n": 128
+          },
+          "adversarial": {
+            "rate": 0.875,
+            "n": 288
+          }
+        }
+      }
+    },
+    {
+      "id": "live-recall-paraphrase",
+      "name": "Live Recall Phase 2 paraphrased personal-brain questions",
+      "lane": "capability",
+      "status": "active",
+      "evidence_doc": "docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md",
+      "gbrain_build": "v0.60.806.0",
+      "keyless_ci": false,
+      "metric": "panel-checked plain answer correctness on 98 frozen paraphrased personal-brain questions (Arm B gbrain read tools, pooled 4 readers)",
+      "graduation_threshold": 0.95,
+      "headroom_note": "Active capability benchmark at 74.7% pooled plain correctness (Opus 86.7%, Neon 80.6%, Sol 67.3%, Particle 64.3%) and 63.8% pooled grounded correctness on stable v0.60.806.0 (#750).",
+      "baseline": {
+        "rate": 0.7474,
+        "numerator": 293,
+        "denominator": 392,
+        "model": "pooled-4-models",
+        "usd_per_correct": null,
+        "mean_latency_ms": null,
+        "slices": {
+          "opus_arm_b_correct": {
+            "rate": 0.8673,
+            "n": 98,
+            "usd_per_correct": 0.1296
+          },
+          "particle_arm_b_correct": {
+            "rate": 0.6429,
+            "n": 98,
+            "usd_per_correct": 0.0226
+          },
+          "sol_arm_b_correct": {
+            "rate": 0.6735,
+            "n": 98,
+            "usd_per_correct": 0.0681
+          },
+          "neon_arm_b_correct": {
+            "rate": 0.8061,
+            "n": 98,
+            "usd_per_correct": 0.1783
+          }
+        }
+      },
+      "source_pr": "garrytan/gbrain-evals#750"
+    },
+    {
+      "id": "bg1-changing-facts-sealed",
+      "name": "BG1 sealed changing-facts confirmation (40 worlds)",
+      "lane": "capability",
+      "status": "active",
+      "evidence_doc": "docs/benchmarks/2026-11-19-changing-facts-confirmation-results.md",
+      "gbrain_build": "v0.60.753.0",
+      "keyless_ci": false,
+      "metric": "overall accuracy across 2,560 questions on 40 sealed changing-facts worlds (S1-S8)",
+      "graduation_threshold": 0.95,
+      "headroom_note": "Below the >=95% graduation threshold (Opus 92.93%, Particle 90.20%, Sol 93.40%); stays in Capability Lane while S6-S8 past/history questions lag memory servers by -4.5 pp (-11.2 pp on S8 history).",
+      "baseline": {
+        "rate": 0.9293,
+        "denominator": 2560,
+        "model": "anthropic:claude-opus-5-5",
+        "usd_per_correct": 0.0538,
+        "mean_latency_ms": null,
+        "slices": {
+          "opus_all_worlds": {
+            "rate": 0.9293,
+            "n": 2560
+          },
+          "particle_all_worlds": {
+            "rate": 0.902,
+            "n": 2560
+          },
+          "sol_all_worlds": {
+            "rate": 0.934,
+            "n": 2560
+          }
+        }
+      }
+    }
+  ]
+}

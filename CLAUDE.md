@@ -17,6 +17,7 @@ Use short paragraphs, active verbs and plain English. No marketing slogans, em d
 ## Repository map
 
 - `eval/runner/`: benchmark runners, scoring helpers and adapters.
+- `eval/lanes/`: machine-readable Regression (>=95%) vs. Capability (40-70%) lane registry (`registry.json`), validated by `bun eval/runner/lanes.ts check`.
 - `eval/data/`: committed corpora and answer labels. Many Markdown files here are test inputs, including deliberately flawed skills.
 - `eval/reports/`: temporary run output, ignored by Git.
 - `docs/benchmarks/`: published explanations and the measurements supporting them.
@@ -67,6 +68,10 @@ Use tables and charts when they improve understanding. Keep original charts with
 - **Disclose missing evidence.** A historical table without raw results stays historical. New measurements belong beside it, with their own date and code identity.
 - **Protect private data.** Public examples use the fictional corpora or generic placeholders. Do not publish real personal notes, names or secrets.
 - **Plan the eval loop before spending.** Every preregistration registered on or after 2026-11-19 follows the team's eval-loop practices page (`software-factory/evals/eval-loop-practices.md` in the team drive), and `bun eval/runner/prereg.ts` refuses its registry entry in CI unless it carries them as fields ([PREREGISTRATION-TEMPLATE.md](docs/benchmarks/PREREGISTRATION-TEMPLATE.md#registry-entry) has the shape): the `decision` each outcome changes, a pilot per arm in `pilots` on at most a tenth of that arm's budget showing the part under test ran, the judge passes and the units can be supplied, a `judge_check` (at least 100 labelled outputs for a plan frozen on or after 2026-11-22 and 40 for one frozen earlier, kappa of at least 0.6, a judge from another model family, errors read per arm) or the reason there is no model judge, and an `interim_look` at half the units with O'Brien-Fleming bounds at the plan's own alpha and a futility stop when `paid_tier` is `over-500`. A quick look (`paid_tier: "quick-look"`) carries only its question, decision and stop rule, and publishes no number. The results page the entry names carries one `Settled call:` line, the ship-or-kill call the result settled or `none`, and never its cost, which goes to the private ledger. Any Markdown file under `docs/` whose name contains `prereg` or ends in `-protocol.md` counts as a preregistration and needs a registry entry. Entries and preregistration files older than the check are listed in [preregistrations-grandfathered.json](docs/benchmarks/preregistrations-grandfathered.json) and keep their rules; CI refuses any name on that list that wasn't in the repository when the list was first committed.
+
+- **Report `pass^3` consistency beside `pass@1` (`eval/runner/stats/pass-k.ts`).** Use the shared helper in `eval/runner/stats/pass-k.ts` on multi-trial capability and reliability suites to report exact unbiased `pass@1` alongside `pass^3` (unbiased combinatorial `C(c, k) / C(n, k)` when `n >= k`, plus exact plug-in `p^k` and cluster-aware paired bootstrap 95% confidence intervals) so fragile single-trial passes stay distinct from repeatable reliability.
+- **Use `--bineval` binary YES/NO position-swapped pairwise judging with code pre-filters (`eval/runner/stats/bineval.ts`).** New pairwise LLM-judge comparisons default to the shared helper in `eval/runner/stats/bineval.ts`, which decomposes rubrics into atomic YES/NO questions, runs every LLM-judged pair in both `(A, B)` and `(B, A)` presentation orders (any order flip resolves fail-closed to `cant_tell`), enforces cross-family judging and suspended-model refusals (no model judges its own provider family, `particle-1` never judges counted cells, and suspended `gpt-4o`/`gpt-5.4-mini` models are refused), and runs deterministic code-grader pre-filters before spending judge tokens.
+- **Separate Regression (>=95%) from Capability (40-70%) lanes and emit a per-slice matrix (`eval/lanes/registry.json`, `eval/runner/lanes.ts`, `eval/runner/slice-matrix.ts`).** Track saturated suites at or above 95% (such as standing-question refresh `#724` at 240/240 and saturated keyless safety gates) in the Regression Lane and active frontier-headroom benchmarks below 95% in the Capability Lane. `bun run validate` runs `bun eval/runner/lanes.ts check` to enforce registry integrity and the >=95% graduation invariant; `compareRegressionRun` and `eval/runner/slice-matrix.ts` provide per-slice capability x cost x latency matrices (`n`, `pass@1`, `pass^3`, mean/p95 ms, unit `$/task`, `$/correct`) that flag any per-slice accuracy drop over 2 percentage points, any matched unit cost or latency spike over 20%, or missing/invalid observed metrics.
 
 The artifact manifest checks selected hashes and values; it does not verify every sentence in the docs. Review prose claims and links separately.
 
@@ -257,6 +262,14 @@ Maintain the dated source list in [comparison-systems.md](docs/comparison-system
 When a claim changes, keep the old result identifiable and explain the new evidence. Keep changelog dates, attribution, audit identifiers and unfinished work intact while making their descriptions easier to read.
 
 ## Changelog
+
+### 2026-12-06: Standardize pass^3, --bineval swap judging, eval lanes and per-slice matrices
+
+"Repository map" adds `eval/lanes/`, and "Evidence rules" documents `pass^3` consistency reporting alongside `pass@1`
+(`eval/runner/stats/pass-k.ts`), binary YES/NO `--bineval` position-swapped pairwise judging with deterministic
+code-grader pre-filters (`eval/runner/stats/bineval.ts`), Regression (>=95%) vs. Capability (40-70%) lane graduation and
+regression thresholds (`eval/lanes/registry.json`, `eval/runner/lanes.ts`, wired into `bun run validate`), and
+reusable per-slice capability x cost x latency matrices (`eval/runner/slice-matrix.ts`).
 
 ### 2026-12-01: Update run-systems judge default note
 

@@ -1695,6 +1695,8 @@ export const RUNNER_HELPERS: Readonly<Record<string, RunnerHelper>> = {
   'synthetic-corpus-loader.ts': { role: 'synthetic-v1 corpus loader' },
   'tool-bridge.ts': { role: 'agent tool bridge' },
   'types.ts': { role: 'shared types' },
+  'lanes.ts': { role: 'Regression (>=95%) vs Capability (40-70%) lane registry validator, graduation checker and per-slice regression comparator (R149)' },
+  'slice-matrix.ts': { role: 'reusable per-slice capability x cost x latency matrix emitter (JSON and Markdown, with pass@1, pass^3 and regression flags; R149)' },
   'validate-data.ts': { role: 'committed data integrity validator' },
   'world-v1-gold.ts': { role: 'world-v1 link-typing gold and scorer without a gbrain import, shared by type-accuracy and line-grammar-typing', part_of: 'link-type-accuracy' },
 };

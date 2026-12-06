@@ -16,7 +16,7 @@
     "test:unit": "bun scripts/test-shards.ts",
     "test:serial": "bun test test/eval/ eval/",
     "test:py": "python3 test/retrieval_refresh_orchestrator_test.py",
-    "validate": "python3 scripts/verify-published-longmemeval.py && python3 scripts/verify-longmemeval-opaque-qa.py >/dev/null && python3 scripts/verify-longmemeval-opaque-followups.py >/dev/null && python3 scripts/verify-documentation-refresh.py && python3 scripts/check-links.py && bun run eval:query:validate && bun eval/runner/validate-data.ts && bun eval/runner/scoreboard.ts check && bun scripts/check-comparator-name.ts",
+    "validate": "python3 scripts/verify-published-longmemeval.py && python3 scripts/verify-longmemeval-opaque-qa.py >/dev/null && python3 scripts/verify-longmemeval-opaque-followups.py >/dev/null && python3 scripts/verify-documentation-refresh.py && python3 scripts/check-links.py && bun run eval:query:validate && bun eval/runner/validate-data.ts && bun eval/runner/scoreboard.ts check && bun scripts/check-comparator-name.ts && bun eval/runner/lanes.ts check",
     "typecheck": "NODE_OPTIONS=--max-old-space-size=8192 tsc --noEmit && tsc --noEmit -p tsconfig.scripts.json",
     "eval:run": "bun eval/runner/multi-adapter.ts",
     "eval:run:dev": "BRAINBENCH_N=1 bun eval/runner/multi-adapter.ts",
