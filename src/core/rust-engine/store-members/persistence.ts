@@ -6,6 +6,8 @@
 import type { LocalWriterInsert, LocalWriterRow } from '../../engine-sql/persistence-state.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
+// The managed-worktree admission members (managed_persistence), served beside the journal's.
+export * from './persistence-admission.ts';
 
 /** The stored brain mode: `enabled` and `mode_epoch` (text) of the persistence brain row. */
 async function readBrainMode(brain: StoreBrain, member: string): Promise<{ enabled: boolean; mode_epoch: string }> {
