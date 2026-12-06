@@ -18,7 +18,8 @@ import { OPTIMISTIC_TRANSACTION_RETRIES } from '../src/core/rust-engine/optimist
 import { hashToken } from '../src/core/utils.ts';
 import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
-if (!existsSync(rustArmAddonPath()) && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+const HAVE_ADDON = existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
 
 let saved: string | undefined;
 let engine: RustEngine;
@@ -38,7 +39,9 @@ async function token(name: string, secret: string, member: string): Promise<stri
   return (await (engine as unknown as { insertAccessToken(r: unknown): Promise<{ id: string }> }).insertAccessToken(row)).id;
 }
 
+// Without the addon (and not required) the suite skips: setup and teardown stay out of it too.
 beforeAll(async () => {
+  if (!HAVE_ADDON) return;
   saved = process.env.GBRAIN_RUST_MULTIUSER;
   delete process.env.GBRAIN_RUST_MULTIUSER;
   dir = mkdtempSync(join(tmpdir(), 'gbrain-principal-commit-'));
@@ -60,12 +63,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!HAVE_ADDON) return;
   await engine?.disconnect();
   rmSync(dir, { recursive: true, force: true });
   if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
 });
 
-describe('a write transaction of a principal session', () => {
+describe.skipIf(!HAVE_ADDON)('a write transaction of a principal session', () => {
   test('commits while nothing about the session changed', async () => {
     const session = await openPrincipalSession(store(), 'secret-owner');
     try {
