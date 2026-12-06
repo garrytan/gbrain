@@ -960,8 +960,37 @@ describe('conformance runner — negative self-test [F3]', () => {
       runConformance(deferredSeedClient, { marker: 'cleanup6' }),
     );
     expect(report.ok).toBe(true);
-    expect(report.cleanup.page).toBe('pending');
+    expect(report.cleanup.page).toBe('seed_pending');
     expect(report.cleanup.detail).toContain('req-seed-1');
+    expect(report.cleanup.detail).toContain('people/conformance-cleanup6');
+  }, 20_000);
+
+  it('cleanup never forgets an existing pre-run fact when remember returns status: duplicate', async () => {
+    const baseClient = lyingClient((_v, b) => b);
+    const forgottenIds: string[] = [];
+    let firstWorldFactId: string | undefined;
+    const duplicateFactClient: ConformanceClient = {
+      listTools: () => baseClient.listTools(),
+      callTool: async (name, params) => {
+        const res = await baseClient.callTool(name, params);
+        if (name === 'remember' && !res.isError && params.kind === 'fact' && !firstWorldFactId) {
+          const parsed = JSON.parse(res.text) as Record<string, unknown>;
+          firstWorldFactId = String(parsed.id);
+          return { isError: false, text: JSON.stringify({ ...parsed, status: 'duplicate' }) };
+        }
+        if (name === 'forget') {
+          forgottenIds.push(String(params.id ?? params.fact_id ?? ''));
+        }
+        return res;
+      },
+    };
+    const report = await withNoEmbeddingProvider(() =>
+      runConformance(duplicateFactClient, { marker: 'cleanup7' }),
+    );
+    expect(report.ok).toBe(true);
+    expect(firstWorldFactId).toBeDefined();
+    expect(forgottenIds).not.toContain(firstWorldFactId!);
+    expect(report.cleanup.facts_forgotten).toBe(0);
   }, 20_000);
   // the default 5s budget flakes under the parallel shard runner (red-team F6).
 

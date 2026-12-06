@@ -109,4 +109,15 @@ describe('inline citations inside a callout or blockquote (#10831)', () => {
       { date: '2026-11-29', source: 'notes', summary: 'v2.0' },
     ]);
   });
+
+  test('quoted line containing only inline code followed by citation on the next quoted line preserves the event', () => {
+    const content = [
+      '> `v2.0`',
+      '> [Source: notes, 2026-11-29]',
+    ].join('\n');
+
+    expect(parseInlineCitationTimelineEntries(content)).toEqual([
+      { date: '2026-11-29', source: 'notes', summary: 'v2.0' },
+    ]);
+  });
 });

@@ -208,6 +208,8 @@ async function runConformanceCommand(args: string[]): Promise<void> {
       console.log(`\n${report.passed} passed, ${report.failed} failed, ${report.skipped} skipped`);
       if (report.cleanup.page === 'failed' || report.cleanup.page === 'skipped') {
         console.log(`Cleanup: did not delete the synthetic conformance page (${report.cleanup.detail}); delete it with gbrain delete.`);
+      } else if (report.cleanup.page === 'seed_pending') {
+        console.log(`Cleanup: synthetic conformance page creation is still pending (${report.cleanup.detail}); once it commits, delete it with gbrain delete.`);
       } else if (report.cleanup.page === 'pending') {
         console.log(`Cleanup: synthetic conformance page deletion is pending (${report.cleanup.detail}).`);
       }

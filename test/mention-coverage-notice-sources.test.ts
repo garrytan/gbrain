@@ -4,6 +4,8 @@ import { mentionCoverageNotice, readMentionCoverage } from '../src/core/mentions
 import { cliRenderContext, noticeBlock, renderAction, renderNotice } from '../src/core/agent-output.ts';
 import { renderCliNotices } from '../src/core/agent-markers.ts';
 import { questionRecallNotices } from '../src/core/facts/question-recall.ts';
+import { fenceHoldFix } from '../src/core/fence-repair/hold-fix.ts';
+import { dispatchRenderContext } from '../src/mcp/dispatch.ts';
 
 const row = (source_id: string, state: string, pending: number) => ({
   source_id,
@@ -111,6 +113,44 @@ describe('mention_index notice names every degraded source (#10919)', () => {
       expect(surface).toContain('--dry-run');
       expect(surface).not.toContain('--yes');
       expect(surface).not.toContain('--max-cost-usd');
+    }
+  });
+
+  test('renders every pending source command on real MCP stdio and http render contexts (tell_user_to_run)', async () => {
+    const coverage = await readMentionCoverage(
+      fakeEngine([row('default', 'pending', 2), row('wiki', 'pending', 4)]),
+      ['default', 'wiki'],
+    );
+    const notice = mentionCoverageNotice(coverage)!;
+    for (const transport of ['stdio', 'http'] as const) {
+      const ctx = dispatchRenderContext({ transport, remote: true, surface: 'full' });
+      const rendered = renderNotice(notice, ctx);
+      expect(rendered.fix?.next).toBe('tell_user_to_run');
+      const block = noticeBlock(rendered);
+      expect(block).toContain('--source-id default');
+      expect(block).toContain('--source-id wiki');
+    }
+  });
+
+  test('never chains fenceHoldFix apply preview with --apply on CLI [AGENT], TTY, or MCP noticeBlock', () => {
+    const fix = fenceHoldFix({
+      source_id: 'default',
+      path: 'people/alice-example.md',
+      meta: {
+        kind: 'invalid_fence',
+        reason: 'parse_error',
+        fence: { kind: 'facts', rows: 1 },
+        fence_repair: { status: 'planned', plan_hash: 'abc123', rows: 1 },
+      } as never,
+    }, { mode: 'manual' } as never);
+    const rendered = renderNotice({ code: 'held_files', kind: 'safety', why: 'held', fix }, cliRenderContext({}));
+    const tty = renderCliNotices([rendered], { json: false, tty: true }).stderr ?? '';
+    const nonTty = renderCliNotices([rendered], { json: false, tty: false }).stdout ?? '';
+    const mcp = noticeBlock(rendered);
+
+    for (const surface of [tty, nonTty, mcp]) {
+      expect(surface).toContain('repair fences');
+      expect(surface).not.toContain('--apply');
     }
   });
 });

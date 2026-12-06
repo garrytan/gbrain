@@ -230,7 +230,7 @@ function citationParagraphs(
       }
       continue;
     }
-    if (splitQuotes && isQuoteLine(preCommentLine) && stripQuotePrefix(line).trim().length === 0) {
+    if (splitQuotes && isQuoteLine(preCommentLine) && stripQuotePrefix(rawLines[index] ?? line).trim().length === 0) {
       flush();
       continue;
     }

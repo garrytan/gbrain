@@ -155,8 +155,10 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
   const argvs: string[][] = sources.length === 0
     ? [catchUp()]
     : sources.slice(0, MAX_CHAINED_SOURCES).map(id => catchUp(id));
-  const chain = (steps: string[][]): Pick<Action, 'argv' | 'then'> => ({
+  const chained = argvs.length > 1;
+  const chain = (steps: string[][]): Pick<Action, 'argv' | 'chain_then' | 'then'> => ({
     argv: steps[0],
+    ...(chained ? { chain_then: true as const } : {}),
     ...(steps.length > 1 ? { then: { ...fixBase, ...chain(steps.slice(1)) } } : {}),
   });
   return {

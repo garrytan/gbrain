@@ -39,7 +39,7 @@ export interface ConformanceReport {
   failed: number;
   skipped: number;
   ok: boolean;
-  cleanup: { page: 'deleted' | 'not_seeded' | 'pending' | 'skipped' | 'failed'; facts_forgotten: number; detail: string };
+  cleanup: { page: 'deleted' | 'not_seeded' | 'seed_pending' | 'pending' | 'skipped' | 'failed'; facts_forgotten: number; detail: string };
 }
 
 /**
@@ -287,9 +287,9 @@ export async function runConformance(
           else problems.push(`saveAs ${c.saveAs.path}: expected string id, got ${describe(v)}`);
         }
         if (c.verb === 'remember' && body && typeof body === 'object') {
-          const rec = body as { id?: unknown; revision?: unknown; entity_slug?: unknown; page?: unknown };
+          const rec = body as { id?: unknown; status?: unknown; revision?: unknown; entity_slug?: unknown; page?: unknown };
           const onSeed = params.entity === seedSlug || rec.entity_slug === seedSlug || rec.page === seedSlug;
-          if (typeof rec.id === 'string') {
+          if (typeof rec.id === 'string' && (rec.status === 'inserted' || rec.status === 'superseded')) {
             createdFacts.set(rec.id, { private: params.visibility === 'private', onSeed });
           }
           if (onSeed && typeof rec.revision === 'string') lastRevision = rec.revision;
@@ -373,8 +373,8 @@ async function cleanUpRun(
   let page: ConformanceReport['cleanup']['page'] = 'not_seeded';
   const notes: string[] = [];
   if (!seededEntity && seedPendingId) {
-    page = 'pending';
-    notes.push(`seed put_page pending (${seedPendingId})`);
+    page = 'seed_pending';
+    notes.push(`seed put_page pending for ${slug} (${seedPendingId})`);
   } else if (seededEntity) {
     let deleteRevision = trackedRevision;
     let blockedByConcurrentEdit = false;

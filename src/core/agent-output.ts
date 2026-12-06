@@ -58,6 +58,7 @@ export interface Action {
   inputs?: ActionInput[];
   plan_hash?: string;
   preview_argv?: string[];
+  chain_then?: true;
   then?: Action;
 }
 
@@ -295,6 +296,7 @@ export function renderAction(a: Action, ctx: RenderContext): RenderedAction {
     ...(a.inputs?.length ? { inputs: a.inputs } : {}),
     ...(a.plan_hash ? { plan_hash: a.plan_hash } : {}),
     ...(a.preview_argv ? { preview_argv: pinRouting(a.preview_argv, ctx.routing, remote) } : {}),
+    ...(a.chain_then ? { chain_then: true as const } : {}),
     ...(a.then ? { then: renderAction(a.then, ctx) } : {}),
   };
   return out;
@@ -329,10 +331,12 @@ export function actionSteps(fix: RenderedAction, maxDepth = 16): string[] {
   const steps: string[] = [];
   const first = renderedStep(fix);
   if (first) steps.push(first);
-  if (fix.next !== 'run' || fix.consent.length > 0 || (fix.inputs?.length ?? 0) > 0) return steps;
+  if (fix.chain_then !== true || (fix.next !== 'run' && fix.next !== 'tell_user_to_run') || fix.consent.length > 0 || (fix.inputs?.length ?? 0) > 0) {
+    return steps;
+  }
   let cur: RenderedAction | undefined = fix.then;
   for (let depth = 1; cur && depth < maxDepth; depth++, cur = cur.then) {
-    if (cur.next !== fix.next || cur.actor !== fix.actor || cur.consent.length > 0 || (cur.inputs?.length ?? 0) > 0) {
+    if (cur.chain_then !== true || cur.next !== fix.next || cur.actor !== fix.actor || cur.consent.length > 0 || (cur.inputs?.length ?? 0) > 0) {
       break;
     }
     const step = renderedStep(cur);
