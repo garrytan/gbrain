@@ -562,7 +562,7 @@ export function detectRemoteGbrainMcp(
 
 /** No config on this machine: the classified error with the keyless-init fix (omitted when remote MCP is configured). */
 export function noBrainError(cwd: string | null = safeCwd(), opts?: RemoteMcpDetectOptions) {
-  const scan = scanRemoteGbrainMcp(cwd, process.env, opts);
+  const scan = scanRemoteGbrainMcp(cwd, undefined, opts);
   if (scan.detected) {
     const harnessLabel = REMOTE_MCP_HARNESS_LABEL[scan.detected.harness];
     return opError(
