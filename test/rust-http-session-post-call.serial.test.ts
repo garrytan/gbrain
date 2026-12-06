@@ -159,7 +159,7 @@ describe('a call whose owner changed while it ran, on a front with no store of i
 
   test('a resource read whose gate fails (the owner read faults) is a ResourceGateFault, answered with its code only, never its text', async () => {
     const { ResourceGateFault, resourceFault } = await import('../src/core/rust-engine/served/http-session.ts');
-    const fault = Object.assign(new Error('owner read failed at postgres://user-example:pw-example@db.example/brain'), { code: 'store_busy' });
+    const fault = Object.assign(new Error('owner read failed: detail-example-canary at /srv/brain-example'), { code: 'store_busy' });
     const broken = { ...front('served'), getConfig: async () => { throw fault; } };
     let read = false;
     const got = await withHttpResourceSession(broken as never, 'bearer', async () => { read = true; return { contents: [] }; }, { id: OWNER }, 3, KEY).then(() => null, (e: unknown) => e);
