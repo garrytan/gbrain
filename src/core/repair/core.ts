@@ -37,8 +37,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
 import { digest } from '../persistence/digest.ts';
 import { readJournalLimits, journalLimitKey } from '../persistence/limits.ts';
-import { isTerminal, principalKey } from '../persistence/model.ts';
-import { getWriteRequest } from '../persistence/journal.ts';
+import { isTerminal, principalKey, type RequestState } from '../persistence/model.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { lookupEmbeddingPrice, estimateCostFromChars } from '../embedding-pricing.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
@@ -333,24 +332,63 @@ function embeddingUsd(chars: number, model: string | undefined): number | null {
   return price.kind === 'known' ? estimateCostFromChars(chars, price.pricePerMTok) : null;
 }
 
+export interface RepairRequestIdOptions {
+  /**
+   * Advance to a fresh deterministic attempt id when an earlier attempt
+   * already `committed`. Used by content-hash-keyed repairs (such as `fences`,
+   * #11105) where the same `before:after` hash pair can legally be repaired
+   * again with changed intent fields (`expected_revision`, `ownerEpoch`,
+   * `noEmbed`, or receipt metadata), which would otherwise trip
+   * `idempotency_conflict`. Revision-bound repairs and idempotent creates keep
+   * the default (`false`) so a rerun after a crash replays the committed write.
+   */
+  advanceOnCommitted?: boolean;
+}
+
+const REPAIR_REQUEST_PROBE_BATCH = 16;
+
+function repairAttemptId(
+  kind: RepairKind,
+  item: Pick<RepairItem, 'source_id' | 'slug'> & { cursor?: RepairCursor },
+  revision: string,
+  attempt: number,
+): string {
+  const h = digest(item.cursor ? ['repair-request-v2', kind, item.source_id, item.slug, revision, item.cursor.phase, item.cursor.id, attempt]
+    : ['repair-request-v1', kind, item.source_id, item.slug, revision, attempt]);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
 /**
  * Deterministic per-item request id: a rerun after a crash replays the same
- * admission (and waits for it if still pending). An attempt that ended in a
- * terminal failure is not replayed forever; the next attempt gets a new id.
- * An item's cursor is part of the id, so two items that write the same page at
- * the same revision (two facts of one page) never share one: the second item
- * of a run is admitted while the first is still pending, and reusing the
- * first's id for a different write is refused as idempotency_conflict.
+ * admission while it is pending (or committed by default), and advances to a
+ * new attempt id after a terminal failure (`failed`, `conflict`, `cancelled`),
+ * or after `committed` when `opts.advanceOnCommitted` is true (#11105).
+ * Probes attempt ids in lightweight `(request_id, state)` batches without
+ * loading receipt `intent` payloads, preserving first-missing-or-reusable
+ * attempt order. An item's cursor is part of the id, so two items that write
+ * the same page at the same revision (two facts of one page) never share one.
  */
-export async function repairRequestId(ctx: OperationContext, kind: RepairKind, item: Pick<RepairItem, 'source_id' | 'slug'> & { cursor?: RepairCursor }, revision: string): Promise<string> {
+export async function repairRequestId(
+  ctx: OperationContext,
+  kind: RepairKind,
+  item: Pick<RepairItem, 'source_id' | 'slug'> & { cursor?: RepairCursor },
+  revision: string,
+  opts?: RepairRequestIdOptions,
+): Promise<string> {
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
-  for (let attempt = 0; ; attempt++) {
-    const h = digest(item.cursor ? ['repair-request-v2', kind, item.source_id, item.slug, revision, item.cursor.phase, item.cursor.id, attempt]
-      : ['repair-request-v1', kind, item.source_id, item.slug, revision, attempt]);
-    const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
-    const prior = await getWriteRequest(ctx.engine, principal, id);
-    if (!prior || !isTerminal(prior) || prior.state === 'committed') return id;
+  const advanceOnCommitted = opts?.advanceOnCommitted === true;
+  for (let base = 0; ; base += REPAIR_REQUEST_PROBE_BATCH) {
+    const ids = Array.from({ length: REPAIR_REQUEST_PROBE_BATCH }, (_, offset) => repairAttemptId(kind, item, revision, base + offset));
+    const rows = await ctx.engine.executeRaw<{ request_id: string; state: RequestState }>(
+      'SELECT request_id::text AS request_id, state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])',
+      [principal.kind, principal.id, ids],
+    );
+    const stateById = new Map(rows.map(row => [row.request_id, row.state]));
+    for (const id of ids) {
+      const state = stateById.get(id);
+      if (!state || !isTerminal({ state }) || (!advanceOnCommitted && state === 'committed')) return id;
+    }
   }
 }
 

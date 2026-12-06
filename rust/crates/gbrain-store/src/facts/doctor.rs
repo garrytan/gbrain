@@ -628,7 +628,7 @@ pub(crate) fn embeddable_staleness(
     ))
 }
 
-/// `eligibleFactEmbedding`'s withdrawal anti-join: a withdrawal of the row's claim (any fingerprint, v2 included) in its source and
+/// `eligibleFactEmbedding`'s withdrawal anti-join: a withdrawal of the row's claim (any of its `withdrawal_fingerprints`, v2 included) in its source and
 /// visibility whose subject is `*` or the row's entity, or, on a member page (`memory/members/..`), the page's own slug.
 /// It is narrower than the write-time guard: an unbacked name key gets no extra subjects here.
 fn withdrawn_for_embedding(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
@@ -636,7 +636,7 @@ fn withdrawn_for_embedding(read: &dyn KvRead, row: &FactRecord) -> Result<bool> 
         .source_markdown_slug
         .as_deref()
         .filter(|s| s.starts_with("memory/members/"));
-    Ok(crate::trust::withdrawals::withdrawals_of_with_v2(
+    Ok(crate::trust::withdrawals::withdrawals_of(
         read,
         &row.source_id,
         &row.visibility,

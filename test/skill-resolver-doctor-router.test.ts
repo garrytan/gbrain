@@ -33,6 +33,31 @@ describe('doctor and the model picker', () => {
     expect(c.fix?.argv).toEqual(['gbrain', 'config', 'set', 'skills.resolver.router_max_usd_per_day', '1']);
   });
 
+  test('today\'s spend at or over a positive daily cap warns even without a recorded daily_cap refusal (#11112)', () => {
+    const over = check({ turns: 2000, picker: 2000, fallbacks: {}, last: null, spent_usd: 1.10, cap_usd: 1.00 });
+    expect(over.status).toBe('warn');
+    expect((over.details as any).code).toBe('skill_router_daily_cap');
+    expect(over.message).toContain('1.1000 of 1.00 USD');
+    expect(over.fix?.argv).toEqual(['gbrain', 'config', 'set', 'skills.resolver.router_max_usd_per_day', '2']);
+
+    const exact = check({ turns: 50, picker: 50, fallbacks: {}, last: null, spent_usd: 1.00, cap_usd: 1.00 });
+    expect(exact.status).toBe('warn');
+    expect((exact.details as any).code).toBe('skill_router_daily_cap');
+
+    const atMax = check({ turns: 50, picker: 50, fallbacks: {}, last: null, spent_usd: 105, cap_usd: 100 });
+    expect(atMax.status).toBe('warn');
+    expect((atMax.details as any).code).toBe('skill_router_daily_cap');
+    expect(atMax.fix?.actor).toBe('user');
+    expect(atMax.fix?.argv).toBeUndefined();
+
+    // Below-cap spend with no refusal stays ok, even above the 80% near-cap threshold.
+    expect(check({ turns: 2000, picker: 2000, fallbacks: {}, last: null, spent_usd: 0.90, cap_usd: 1.00 }).status).toBe('ok');
+    // Stale spend from a prior UTC day does not trigger today's cap warning.
+    expect(check({ turns: 2000, picker: 2000, fallbacks: {}, last: null, spent_usd: 1.10, cap_usd: 1.00, day: '2026-11-22', today: '2026-11-23' }).status).toBe('ok');
+    // Deliberate cap of 0 remains ok.
+    expect(check({ turns: 10, picker: 0, fallbacks: {}, last: null, spent_usd: 0.10, cap_usd: 0 }).status).toBe('ok');
+  });
+
   test('a cap below one call\'s largest cost warns while today\'s newest turn was refused, even with nothing spent', () => {
     const c = check({ turns: 20, fallbacks: { daily_cap: 20 }, last: 'daily_cap', last_at: '2026-11-23T09:00:00.000Z', spent_usd: 0, cap_usd: 0.1 });
     expect(c.status).toBe('warn');

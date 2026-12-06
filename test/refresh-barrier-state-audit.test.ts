@@ -50,6 +50,8 @@ const DECIDED: Record<string, { count: number; why: string }> = {
   'src/core/persistence/sync-window.ts': { count: 1, why: 'managed sync' },
   'src/core/persistence/supersession-sql.ts': { count: 2, why: 'classifies sync knock-ons: supersessionSql, moved unchanged from terminal-classify.ts so the managed sync store and the classifier share one text' },
   'src/core/persistence/sync-run-sql.ts': { count: 2, why: 'managed sync: the composed unfinished-request read of sync-run.ts, kept beside its caller (engine-sql bans composed $n text)' },
+  'src/core/persistence/terminal-classify.ts': { count: 3, why: 'supersession predicate and its O(N) aggregate CTE read only active/committed/failed states, never deferred' },
+  'src/core/persistence/terminal-failures.ts': { count: 2, why: 'managed sync' },
   'src/core/persistence/types.ts': { count: 1, why: 'the public receipt states, where deferred reads as queued' },
   'src/core/rust-engine/store-members/managed-sync-orphans.ts': { count: 1, why: 'managed sync (the Rust members mirror engine-sql/managed-sync-orphans.ts)' },
   'src/core/shared-skills/retention.ts': { count: 1, why: 'skill bundles are never deferred' },

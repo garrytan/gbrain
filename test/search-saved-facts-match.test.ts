@@ -13,6 +13,7 @@
  * in another channel and every search returned the retracted figure.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { resolve } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
@@ -516,5 +517,31 @@ describe('saved facts: a failed match read', () => {
     const out = await matchingSavedFacts(ctx, {}, 'Orbix renewal seats');
     expect(out.facts).toEqual([]);
     expect(warn.mock.calls.map(a => String(a[0]))).toEqual([expect.stringContaining('Saved-facts match failed (SQLSTATE 57014)')]);
+  });
+});
+
+describe('isolated module import order (GST-5272)', () => {
+  test.each([
+    './src/core/search/saved-facts-match.ts',
+    './src/core/search/entity-facts.ts',
+    './src/core/search/slot-ends.ts',
+    './src/core/search/fact-relevance.ts',
+  ])('importing %s first in a fresh process does not hit a circular-import TDZ ReferenceError', async (entry) => {
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        '-e',
+        `const mod = await import(${JSON.stringify(entry)}); console.log(JSON.stringify({ keys: Object.keys(mod).length }));`,
+      ],
+      { cwd: resolve(import.meta.dir, '..'), stdout: 'pipe', stderr: 'pipe' },
+    );
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    expect(stderr).not.toContain('ReferenceError');
+    expect(exitCode).toBe(0);
+    expect(JSON.parse(stdout.trim()).keys).toBeGreaterThan(0);
   });
 });

@@ -473,6 +473,7 @@ src/core/questions/freshness.ts	execute_raw	2	lane 15 at the merge of sync 21 b9
 src/core/questions/refresh.ts	execute_raw	5
 src/core/questions/store.ts	execute_raw	5
 src/core/repair/attribution-backfill.ts	execute_raw	5
+src/core/repair/core.ts	execute_raw	1	#11105 at the merge of sync 10 b93a1a938b: repairRequestId probes (request_id, state) in lightweight batches without loading full TOASTed intent payloads; no state-only typed engine method exists yet
 src/core/repair/failed-writes.ts	execute_raw	13
 src/core/repair/file-drift-class.ts	execute_raw	10	came from #9614 and #9615 (whole-class held file-drift preview and apply), opened before this ratchet: the preview reads the held file_drift checkpoints and the source incarnation, and the apply adds its lease, progress and manifest reads and writes; these move behind typed engine methods with the next change in the repair area
 src/core/repair/file-drift.ts	execute_raw	3	+1 #9711: slugFileDriftHold reads one file_drift hold by slug for a --slug selection on a mirror
