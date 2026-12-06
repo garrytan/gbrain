@@ -78,6 +78,26 @@ describe.skipIf(!HAVE_ADDON)('a write transaction of a principal session', () =>
     expect((await engine.getPage('notes/calm'))?.slug).toBe('notes/calm');
   });
 
+  test('an addon that ignores the session handle refuses a session write and writes nothing', async () => {
+    type Begin = (this: unknown, outer: unknown, readOnly?: boolean, opts?: { scopeHandle?: string }) => unknown;
+    const proto = (engine.addon as unknown as { Brain: { prototype: { beginTransaction: Begin } } }).Brain.prototype;
+    const begin = proto.beginTransaction;
+    // An addon built before session-checked transactions takes the option and ignores it.
+    proto.beginTransaction = function (outer, readOnly, opts) {
+      const { scopeHandle: _ignored, ...rest } = opts ?? {};
+      return begin.call(this, outer, readOnly, opts === undefined ? undefined : rest);
+    };
+    const session = await openPrincipalSession(store(), 'secret-owner');
+    try {
+      const outcome = await code(session.run('put_page', { readOnly: false }, () => engine.transaction(async (tx) => { await tx.putPage('notes/old-addon', page); })));
+      expect(outcome).toBe('engine_capability_missing');
+      // A write outside any session carries no handle, so it still commits on such an addon.
+      await engine.transaction(async (tx) => { await tx.putPage('notes/old-addon-local', page); });
+    } finally { session.release(); proto.beginTransaction = begin; }
+    expect(await engine.getPage('notes/old-addon')).toBeNull();
+    expect((await engine.getPage('notes/old-addon-local'))?.slug).toBe('notes/old-addon-local');
+  });
+
   test('an owner change after the gate and before the transaction opens refuses it and writes nothing', async () => {
     const session = await openPrincipalSession(store(), 'secret-owner');
     try {

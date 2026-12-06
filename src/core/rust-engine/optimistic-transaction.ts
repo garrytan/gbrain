@@ -117,6 +117,31 @@ async function settle(step: Promise<unknown>): Promise<void> {
   await step.catch(() => undefined); // silent-read-ok: cleanup of an ended attempt, not a read
 }
 
+/**
+ * An addon built before session-checked transactions reports the same engine_abi and ignores `scopeHandle`, so a session's
+ * write would skip its in-transaction recheck. Once per loaded `beginTransaction`: a read-only begin with a handle no
+ * session table issues is refused by an addon that checks it and begun by one that does not, whose session writes refuse.
+ */
+const checksScopeHandle = new WeakMap<object, boolean>();
+async function requireScopedTransactions(addon: Executor, pool: unknown, root: StoreBrain): Promise<void> {
+  const begin = (addon.Brain as unknown as { prototype: { beginTransaction: object } }).prototype.beginTransaction;
+  let checks = checksScopeHandle.get(begin);
+  if (checks === undefined) {
+    const probe = new addon.Brain(pool);
+    try {
+      await probe.beginTransaction(root, true, { scopeHandle: 'probe' });
+      checks = false;
+      await settle(probe.rollbackTransaction());
+    } catch (error) {
+      const mapped = mapStoreError(error, { member: 'transaction' });
+      if (storeErrorCode(mapped) !== 'permission_denied') throw mapped;
+      checks = true;
+    } finally { await settle(probe.close()); }
+    checksScopeHandle.set(begin, checks);
+  }
+  if (!checks) throw opError('engine_capability_missing', 'The Rust engine addon in use was built before session-checked writes, so a multi-user session cannot write through it; nothing was written.', 'Rebuild the addon from this gbrain\'s source (bun run rust:build), or unset GBRAIN_RUST_ENGINE_ADDON.', { reason: 'scoped_transaction' });
+}
+
 /** How long an attempt's executor waits for its last call when the attempt ends (milliseconds). */
 const EXECUTOR_SHUTDOWN_WAIT_MS = 5_000;
 
@@ -284,6 +309,7 @@ async function runAttempt<T>(
   state.open.set(scope, new Promise<void>((resolve) => { finished = resolve; }));
   try {
     try {
+      if (scopeHandle !== undefined) await requireScopedTransactions(engine.addon as unknown as Executor, pool, rootBrain);
       await brain.beginTransaction(rootBrain, opts?.readOnly === true, {
         mode: 'optimistic', ...(deadlineAt !== undefined ? { deadlineAtMs: deadlineAt } : {}),
         ...(rerun.keys.length ? { retryKeys: rerun.keys } : {}),
