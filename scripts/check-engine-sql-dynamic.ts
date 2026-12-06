@@ -54,6 +54,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
   GUEST_SOURCES_HIDDEN_SQL: 'src/core/guests/note.ts: constant row-security probe of guest_sources (no input)',
   ANY_OWNER_ONLY_SQL: 'src/core/access/owner-only.ts: constant any-owner-only-source EXISTS over sources read_source; the kinds and flag key are module constants (no input)',
   OWNER_ONLY_LINEAGE_PRESENT_SQL: 'src/core/access/owner-only.ts: the constant v320 lineage function call `gbrain_owner_only_lineage()` (no input)',
+  FACT_POOL_COLUMNS_WITH_VALUE: 'src/core/engine-sql/facts-trust.ts: FACT_POOL_COLUMNS with the slot value added (no input)',
   READ_SOURCE_OWNER_ONLY_SQL: 'src/core/access/owner-only.ts: constant owner-only row test of the sources alias read_source; the kinds and flag key are module constants (no input)',
   CONNECTOR_KIND_LIST_SQL: 'src/core/persistence/connector-kinds.ts: constant parenthesized list of the code-constant connector kinds (no input)',
   ACTIVATION_SERVED_REVISION: 'src/core/search/safe-chunks.ts: the constant v153 served-index marker uuid (#9192); no input',
