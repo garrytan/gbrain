@@ -137,13 +137,13 @@ export async function listTrustClaimTargets(raw: EngineRawRead, mode: TrustClaim
 export type ClaimLiftTable = 'pages' | 'facts' | 'takes' | 'timeline_entries';
 
 const CLAIM_LIFTED_SQL = {
-  pages: "SELECT count(*) AS n FROM pages WHERE write_origin->>'channel' = 'trust_claim'",
-  facts: "SELECT count(*) AS n FROM facts WHERE write_origin->>'channel' = 'trust_claim'",
-  takes: "SELECT count(*) AS n FROM takes WHERE write_origin->>'channel' = 'trust_claim'",
-  timeline_entries: "SELECT count(*) AS n FROM timeline_entries WHERE write_origin->>'channel' = 'trust_claim'",
+  pages: "SELECT count(*) AS n FROM pages WHERE write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND write_origin->'owner_decision' IS NULL",
+  facts: "SELECT count(*) AS n FROM facts WHERE write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND write_origin->'owner_decision' IS NULL",
+  takes: "SELECT count(*) AS n FROM takes WHERE write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND write_origin->'owner_decision' IS NULL",
+  timeline_entries: "SELECT count(*) AS n FROM timeline_entries WHERE write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND write_origin->'owner_decision' IS NULL",
 } as const;
 
-/** Rows of `table` whose write origin names a source claim (`trust_claim`), whatever their source. */
+/** Rows of `table` eligible for relower (`trust_claim`, `trust_backfill`, or `trust_relower` with no `owner_decision`), whatever their source. */
 export async function countClaimLiftedRows(raw: EngineRawRead, table: ClaimLiftTable): Promise<number> {
   const [row] = await raw<{ n: number | string }>(CLAIM_LIFTED_SQL[table]);
   return Number(row?.n ?? 0);

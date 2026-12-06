@@ -431,3 +431,54 @@ fn a_claim_lifted_row_an_owner_decided_since_is_not_counted() {
         json!(0)
     );
 }
+
+#[test]
+fn trust_backfill_and_trust_relower_rows_without_owner_decision_are_counted() {
+    let s = brain("trust-backfill-relower");
+    let mut ids = Vec::new();
+    for (slug, channel) in [
+        ("trust/backfilled", "trust_backfill"),
+        ("trust/relowered", "trust_relower"),
+        ("trust/synced", "managed_sync"),
+    ] {
+        stamped(
+            &s,
+            Some(("operator_curated", json!({ "channel": channel }))),
+            |tx| {
+                let input: PageInput = args(
+                    json!({ "type": "note", "title": slug, "compiled_truth": "body", "timeline": "" }),
+                );
+                let id = tx
+                    .put_page(slug, &input, &PutPageOptions::default())
+                    .unwrap()["id"]
+                    .as_i64()
+                    .unwrap();
+                ids.push((channel, id));
+            },
+        );
+    }
+    // trust_backfill and trust_relower are relowerable; managed_sync is not (#11106).
+    assert_eq!(
+        s.count_claim_lifted_rows(&table("pages")).unwrap(),
+        json!(2)
+    );
+    // Settling the trust_backfill row with an owner_decision excludes it.
+    let decision =
+        json!({ "tier": "user_confirmed", "at": "2026-12-05T00:00:00.000Z" }).to_string();
+    let tx = s.begin_transaction(false).unwrap();
+    tx.apply_write_trust(
+        &["gbrain.write_trust_promotion".to_string()],
+        &["user_confirmed".to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        tx.set_row_trust_tier("pages", ids[0].1 as f64, "user_confirmed", &decision)
+            .unwrap(),
+        vec![ids[0].1 as u64]
+    );
+    tx.commit_transaction().unwrap();
+    assert_eq!(
+        s.count_claim_lifted_rows(&table("pages")).unwrap(),
+        json!(1)
+    );
+}
