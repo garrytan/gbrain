@@ -37,6 +37,7 @@ import { withEngineScope } from '../src/core/engine-scope.ts';
 import { chunk, seedPage } from './engine-parity/chunk-fixtures.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
+import { withSeededStore } from '../src/core/rust-engine/seeded-store.ts';
 import { ALICE } from './helpers/shadow-checks-scenarios.ts';
 import { seedInto } from './helpers/shadow-seed-fixture.ts';
 import { startRig } from './helpers/shadow-stable-harness.ts';
@@ -93,7 +94,9 @@ beforeAll(async () => {
   await primary.addTimelineEntry(ALICE_ONLY, { date: '2026-03-03', source: 'meeting', summary: 'alice only event canaryaliceevent' });
   const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
   const { storePath } = await seedInto(primary, addon, dir, 'pglite');
-  rust = openRustEngine({ addon, databasePath: storePath });
+  // The store is a shadow seed's copy (seedInto), so it is opened as one: the members refuse what the seed leaves behind
+  // (rust-engine/seeded-store.ts). A store that holds its brain serves those reads (test/engine-parity's Rust arm).
+  rust = openRustEngine({ addon, databasePath: storePath, seeded: true });
   await rust.connect({ engine: 'pglite', database_path: storePath } as never);
 }, 180_000);
 
@@ -405,7 +408,7 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
     await put(VAULT, 'vault');
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(primary2, addon, dir2, 'pglite');
-    rust2 = openRustEngine({ addon, databasePath: storePath });
+    rust2 = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
     await rust2.connect({ engine: 'pglite', database_path: storePath } as never);
   }, 180_000);
   afterAll(async () => {
@@ -518,7 +521,7 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
     await primary3.executeRaw("INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1), gen_random_uuid(), 'test', 'test')", ['Globally purged claim']);
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(primary3, addon, dir3, 'pglite');
-    rust3 = openRustEngine({ addon, databasePath: storePath });
+    rust3 = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
     await rust3.connect({ engine: 'pglite', database_path: storePath } as never);
   }, 180_000);
   afterAll(async () => {
@@ -594,7 +597,7 @@ describe('owner-only marks the store does not judge: a private read under the li
     if (marks.length) await p.executeRaw('SELECT gbrain_owner_only_hold()');
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(p, addon, d, 'pglite');
-    const r = openRustEngine({ addon, databasePath: storePath });
+    const r = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
     await r.connect({ engine: 'pglite', database_path: storePath } as never);
     return { dir: d, primary: p, rust: r };
   }
@@ -652,7 +655,10 @@ describe('owner-only marks the store does not judge: a private read under the li
 });
 
 describe('caller records the store cannot judge refuse by name (no addon)', () => {
-  // A recording brain stands in for the store: the refusal comes before any store read.
+  // A recording brain stands in for the store: the refusal comes before any store read. The refusals are a seeded
+  // store's (seeded-store.ts: the seed copies no folder rules), so each call runs as RustEngine runs a member of a store
+  // opened with `seeded: true`. Master's store was only ever a seed; on this line a store that holds its brain has its
+  // own folder rules and serves the same record, which test/engine-parity holds to PGLite's bytes on the Rust arm.
   const recording = () => {
     const calls: string[] = [];
     const brain = new Proxy({}, { get: (_t, prop) => async () => {
@@ -667,6 +673,7 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     return fn().then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
   };
   const RECORD = { identity: ['member:bob-example'], hidePrivate: true, applyRemoteReadPolicy: true };
+  const seeded = <T,>(fn: () => T): T => withSeededStore(fn);
   const CALLS: Array<[string, unknown[]]> = [
     ['getPage', [OPEN, { excludePrivate: true }]],
     ['listPages', [{ limit: 10, sort: 'slug', excludePrivate: true }]],
@@ -678,26 +685,32 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
   for (const [member, args] of CALLS) {
     test(`${member}: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store`, async () => {
       const restricted = recording();
-      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(restricted.brain, ...args))))
+      expect(await refusalOf(() => seeded(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(restricted.brain, ...args)))))
         .toBe('engine_capability_missing:folder_rules_unseeded');
       expect(restricted.calls).toEqual([]);
       const open = recording();
-      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(open.brain, ...args)))).toBe('served');
+      expect(await refusalOf(() => seeded(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(open.brain, ...args))))).toBe('served');
       expect(open.calls.length).toBeGreaterThan(0);
+      // A store that holds its brain (not seeded) reads the store for the same record on the restricted brain.
+      const primaryStore = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(primaryStore.brain, ...args)))).toBe('served');
+      expect(primaryStore.calls.length).toBeGreaterThan(0);
     });
   }
   for (const [member, args] of CALLS.slice(0, 2)) {
     test(`${member}: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak`, async () => {
       const brain = recording();
-      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args))))
+      expect(await refusalOf(() => seeded(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))))
         .toBe('engine_capability_missing:private_grant');
       expect(brain.calls).toEqual([]);
+      const primaryStore = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(primaryStore.brain, ...args)))).toBe('served');
     });
   }
   for (const [member, args] of CALLS.slice(2)) {
     test(`${member}: a caller with a private-readable grant reads the store (no page rows to misjudge)`, async () => {
       const brain = recording();
-      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))).toBe('served');
+      expect(await refusalOf(() => seeded(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args))))).toBe('served');
     });
   }
 });
