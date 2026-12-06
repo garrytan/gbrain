@@ -36,6 +36,7 @@ import { probeSourceGitState } from './git-head.ts';
 import { resolveHoursEnv } from './env-number.ts';
 import { isSyncDisabledConfig } from './sync-policy.ts';
 import { gitChildEnv } from './git-env.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 
 export interface SourceMetrics {
   source_id: string;
@@ -489,4 +490,14 @@ export async function loadSyncFreshnessSources(engine: BrainEngine, sourceIds?: 
     }
   }
   return sources.filter((source) => !isSyncDisabledConfig(source.config));
+}
+
+export async function syncIncludesWorkingTree(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
+  try {
+    return (await engine.getConfig('sync.include_working_tree')) === 'true';
+  // silent-read-ok: config table may be absent on a stub or pre-init engine; commit-driven default applies
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return false;
+  }
 }

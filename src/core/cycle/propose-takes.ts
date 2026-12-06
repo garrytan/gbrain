@@ -378,6 +378,10 @@ export function contentHash(pageBody: string): string {
   return createHash('sha256').update(pageBody).digest('hex');
 }
 
+export function proposalKey(pageBody: string): string {
+  return contentHash(publicBody(pageBody).trim());
+}
+
 /**
  * Detect whether a page already has a complete `<!-- gbrain:takes:begin -->`
  * fence. We DO propose against pages with fences (F2 dedup) but the operator
@@ -950,7 +954,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
     // the list cannot halt the run before the rest are tried.
     const listed = await listCandidatePages(engine, scope, pageLimit, await proposeTakesTypes(engine));
     const failures = await ProposeTakesFailures.load(engine, listed.map(page => page.source_id ?? scope.sourceId ?? 'default'), promptVersion);
-    const pages = failures.order(listed, page => [page.source_id ?? scope.sourceId ?? 'default', contentHash(page.compiled_truth ?? '')]);
+    const pages = failures.order(listed, page => [page.source_id ?? scope.sourceId ?? 'default', proposalKey(page.compiled_truth ?? '')]);
 
     if (opts.reporter) {
       opts.reporter.start('propose_takes.pages' as never, pages.length);
@@ -982,7 +986,9 @@ class ProposeTakesPhase extends BaseCyclePhase {
       if (body.trim().length === 0) continue;
       if (skipPagesWithFence && hasCompleteFence(body)) continue;
 
-      const ch = contentHash(body);
+      const ch = proposalKey(body);
+      const rawCh = contentHash(body);
+      const cacheKeys = rawCh === ch ? [ch] : [ch, rawCh];
       const existingTakes = extractExistingTakesForDedup(body);
 
       // Idempotency check. If a row exists for (source_id, page_slug, content_hash,
@@ -990,9 +996,9 @@ class ProposeTakesPhase extends BaseCyclePhase {
       const sourceId = page.source_id ?? scope.sourceId ?? 'default';
       const cached = await engine.executeRaw<{ id: number }>(
         `SELECT id FROM take_proposals
-         WHERE source_id = $1 AND page_slug = $2 AND content_hash = $3 AND prompt_version = $4
+         WHERE source_id = $1 AND page_slug = $2 AND content_hash = ANY($3::text[]) AND prompt_version = $4
          LIMIT 1`,
-        [sourceId, page.slug, ch, promptVersion],
+        [sourceId, page.slug, cacheKeys, promptVersion],
       );
       if (cached.length > 0) {
         result.cache_hits += 1;

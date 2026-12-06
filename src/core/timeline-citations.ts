@@ -54,6 +54,7 @@ interface CitationParagraph {
   /** The same lines with each inline code span as a placeholder for its text in `codes` (#8893). */
   withCode: string;
   codes: string[];
+  quoted: boolean;
 }
 
 const CODE_PLACEHOLDER_RE = /\uE000(\d+)\uE001/g;
@@ -115,10 +116,17 @@ function startsMarkdownBlock(line: string): boolean {
   return /^#{1,6}\s/.test(line) || /^\s*(?:[-*+]|\d+\.)\s+/.test(line);
 }
 
+function isQuoteLine(line: string): boolean {
+  return /^\s*>/.test(line);
+}
+
+const CALLOUT_MARKER_RE = /^\[![A-Za-z0-9_-]+\][+-]?(?:\s+|$)/;
+
 function citationParagraphs(
   content: string,
   opts: { skipLine?: (line: string) => boolean } = {},
   keepCode = false,
+  splitQuotes = false,
 ): CitationParagraph[] {
   const paragraphs: CitationParagraph[] = [];
   let lines: string[] = [];
@@ -128,7 +136,12 @@ function citationParagraphs(
 
   const flush = () => {
     if (lines.length === 0) return;
-    paragraphs.push({ text: lines.map((line) => line.trim()).join(' '), withCode: codeLines.map((line) => line.trim()).join(' '), codes });
+    paragraphs.push({
+      text: lines.map((line) => line.trim()).join(' '),
+      withCode: codeLines.map((line) => line.trim()).join(' '),
+      codes,
+      quoted: isQuoteLine(lines[0]!),
+    });
     lines = [];
     codeLines = [];
     codes = [];
@@ -149,6 +162,7 @@ function citationParagraphs(
     if (skippedBlock && /^\s/.test(line)) { flush(); continue; }
     skippedBlock = false;
     if (lines.length > 0 && startsMarkdownBlock(line)) flush();
+    if (splitQuotes && lines.length > 0 && (isQuoteLine(line) || isQuoteLine(lines[lines.length - 1]!))) flush();
     lines.push(line);
     if (keepCode) codeLines.push(placeInlineCode(rawLines[index] ?? line, line, codes));
   }
@@ -160,27 +174,32 @@ function citationParagraphs(
 type CitationOpts = { skipLine?: (line: string) => boolean };
 
 /**
- * `current` keeps inline code text (#8893); `code_masked` is the reading before
- * it (inline code blanked); `legacy` the one before #6226 (code blanked, the
- * whole citation body one source, emphasis kept).
+ * `current` isolates quoted/callout lines (#10831) and keeps inline code text
+ * (#8893); `pre_callout` is the reading before #10831 (code kept, multi-line
+ * callouts merged); `code_masked` before #8893 (inline code blanked);
+ * `legacy` before #6226 (code blanked, whole citation body one source,
+ * emphasis kept).
  */
-type CitationReading = 'current' | 'code_masked' | 'legacy';
+type CitationReading = 'current' | 'pre_callout' | 'code_masked' | 'legacy';
 
 function readCitations(content: string, opts: CitationOpts, reading: CitationReading): InlineCitationTimelineCandidate[] {
   const legacy = reading === 'legacy';
+  const keepCode = reading === 'current' || reading === 'pre_callout';
+  const splitQuotes = reading === 'current';
   const result: InlineCitationTimelineCandidate[] = [];
   if (!content.includes('[Source:')) return result;
-  const summaryOf = (text: string, codes?: string[]) => {
+  const summaryOf = (text: string, quoted: boolean, codes?: string[]) => {
     const stripped = stripHtmlComments(text).replace(/\[Source:[^\]]*\](?:\((?:[^()]|\([^()]*\))*\))?/g, '');
-    const lead = (legacy ? stripped : unwrapEmphasis(stripped)).replace(/^[-*>#\s]+/, '');
+    const unwrapped = (legacy ? stripped : unwrapEmphasis(stripped)).replace(/^[-*>#\s]+/, '');
+    const lead = splitQuotes && quoted ? unwrapped.replace(CALLOUT_MARKER_RE, '') : unwrapped;
     return (codes ? lead.replace(CODE_PLACEHOLDER_RE, (_, i: string) => codes[Number(i)]!) : lead).replace(/\s+/g, ' ').trim().slice(0, 300);
   };
-  for (const paragraph of citationParagraphs(content, opts, reading === 'current')) {
+  for (const paragraph of citationParagraphs(content, opts, keepCode, splitQuotes)) {
     const matches = [...paragraph.text.matchAll(CITATION_TIMELINE_RE)];
     if (matches.length === 0) continue;
-    const withCode = reading === 'current' ? summaryOf(paragraph.withCode, paragraph.codes) : '';
+    const withCode = keepCode ? summaryOf(paragraph.withCode, paragraph.quoted, paragraph.codes) : '';
     // Restored code that completes citation or comment markup running outside its span reads as the masked text did.
-    const summary = withCode && !/\[Source:|<!--|-->/.test(withCode) ? withCode : summaryOf(paragraph.text);
+    const summary = withCode && !/\[Source:|<!--|-->/.test(withCode) ? withCode : summaryOf(paragraph.text, paragraph.quoted);
     if (!summary) continue;
     const seen = new Set<string>();
     for (const m of matches) {
@@ -216,7 +235,7 @@ export function parseInlineCitationTimelineEntries(content: string, opts: Citati
  */
 export function supersededInlineCitationEntries(content: string, opts: CitationOpts = {}): InlineCitationTimelineCandidate[] {
   const seen = new Set(readCitations(content, opts, 'current').map(e => JSON.stringify([e.date, e.source, e.summary])));
-  return [...readCitations(content, opts, 'code_masked'), ...readCitations(content, opts, 'legacy')].filter((e) => {
+  return [...readCitations(content, opts, 'pre_callout'), ...readCitations(content, opts, 'code_masked'), ...readCitations(content, opts, 'legacy')].filter((e) => {
     const key = JSON.stringify([e.date, e.source, e.summary]);
     if (seen.has(key)) return false;
     seen.add(key);

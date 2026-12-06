@@ -794,6 +794,58 @@ describe('conformance runner — negative self-test [F3]', () => {
     const failures = honest.results.filter(r => r.status === 'fail');
     expect(failures).toEqual([]);
   }, 20_000); // v0.45.7: two full runConformance passes now exercise 7 verbs;
+
+  it('removes what it seeded: forgets its world fact and soft-deletes the synthetic conformance page', async () => {
+    const report = await withNoEmbeddingProvider(() =>
+      runConformance(lyingClient((_v, b) => b), { marker: 'cleanup1' }),
+    );
+    expect(report.results.filter(r => r.status === 'fail')).toEqual([]);
+    expect((report as { cleanup?: { page: string; facts_forgotten: number } }).cleanup).toMatchObject({
+      page: 'deleted',
+      facts_forgotten: 1,
+    });
+    const live = await dispatchToolCall(engine, 'get_page', { slug: 'people/conformance-cleanup1' }, {
+      remote: true, takesHoldersAllowList: ['world'], sourceId: 'default',
+    });
+    expect(live.isError).toBe(true);
+    const recall = await dispatchToolCall(engine, 'recall', { entity: 'people/conformance-cleanup1' }, {
+      remote: true, takesHoldersAllowList: ['world'], sourceId: 'default',
+    });
+    expect(JSON.parse(recall.content[0].text).total).toBe(0);
+  }, 20_000);
+
+  it('cleanup preserves OCC: refuses to delete if another writer edited the seeded page mid-run', async () => {
+    let tampered = false;
+    const baseClient = lyingClient((_v, b) => b);
+    const racedClient: ConformanceClient = {
+      listTools: () => baseClient.listTools(),
+      callTool: async (name, params) => {
+        if (name === 'delete_page' && !tampered) {
+          tampered = true;
+          const got = await dispatchToolCall(engine, 'get_page', { slug: 'people/conformance-cleanup2' }, {
+            remote: true, takesHoldersAllowList: ['world'], sourceId: 'default',
+          });
+          const rev = (JSON.parse(got.content[0].text) as { revision: string }).revision;
+          await dispatchToolCall(engine, 'put_page', {
+            request_id: crypto.randomUUID(),
+            slug: 'people/conformance-cleanup2',
+            expected_revision: rev,
+            content: '---\ntitle: Concurrent Edit\ntype: person\n---\n# Concurrent Edit\n',
+          }, { remote: true, takesHoldersAllowList: ['world'], sourceId: 'default' });
+        }
+        return baseClient.callTool(name, params);
+      },
+    };
+    const report = await withNoEmbeddingProvider(() =>
+      runConformance(racedClient, { marker: 'cleanup2' }),
+    );
+    expect(report.ok).toBe(true);
+    expect((report as { cleanup?: { page: string } }).cleanup?.page).toBe('failed');
+    const live = await dispatchToolCall(engine, 'get_page', { slug: 'people/conformance-cleanup2' }, {
+      remote: true, takesHoldersAllowList: ['world'], sourceId: 'default',
+    });
+    expect(live.isError).not.toBe(true);
+  }, 20_000);
   // the default 5s budget flakes under the parallel shard runner (red-team F6).
 
   it('[B6] keyless self-cert with --synthesize passes via the unavailable error arm (cases run, never skip)', async () => {
