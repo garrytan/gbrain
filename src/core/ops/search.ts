@@ -35,11 +35,11 @@ import { bumpLastRetrievedAt } from '../last-retrieved.ts';
 import { applySnippetCap, DEFAULT_AGENT_SNIPPET_CHARS, resultChunkCap } from '../search/snippet-cap.ts';
 import { fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, quoteFacts, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
 import { scoresFollowRank } from '../search/score-contract.ts';
-import { collectVisibleRowEchoes, redactQueryWithEchoValues, redactRetrievalOutput } from '../search/output-redaction.ts';
+import { attachRedactionSpanSink, collectVisibleSpanEchoes, redactQueryWithEchoValues, redactRetrievalOutput, type RedactionSpanSink } from '../search/output-redaction.ts';
 import { leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
 import { INCLUDE_META_PARAM } from '../lean-meta.ts';
 import { buildScoreDetails } from '../search/explain-formatter.ts';
-import { attachTermEvidence } from '../search/term-evidence.ts';
+import { computeTermEvidence } from '../search/term-evidence.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
 import { searchCostSnapshot, withSearchCost } from '../search/search-cost.ts';
 import { withSearchConnectionBudget } from '../search/connection-budget.ts';
@@ -123,7 +123,7 @@ function thinkScopeFromQueryScope(scope: SourceScope): { sourceId?: string; allo
  * (capture, response meta, last-retrieved bump) has already read full rows.
  */
 function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], meta: Record<string, unknown>, snippetCap: number,
-  timings: SearchTimings, evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }, operatorMeetings?: OperatorMeetingSet): SearchResult[] {
+  timings: SearchTimings, evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean; redactionSpans?: RedactionSpanSink }, operatorMeetings?: OperatorMeetingSet): SearchResult[] {
   const rows = resultRowsFor(ctx, p.fields);
   const lean = { keepId: leanRowsKeepId(ctx) };
   // `explain: true` — every row carries its score breakdown (kept in lean rows).
@@ -143,26 +143,30 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
     return returned;
   };
   const queryText = typeof p.query === 'string' ? p.query : '';
-  const withTerms = <T extends SearchResult>(visible: T[], outMeta: Record<string, unknown>, redactedRows: ReadonlyArray<SearchResult>): T[] => {
-    const safeQuery = queryText ? redactQueryWithEchoValues(queryText, collectVisibleRowEchoes(visible, redactedRows)) : '';
-    const te = attachTermEvidence(safeQuery, visible, p.explain === true);
+  const spanSink: RedactionSpanSink = evidence?.redactionSpans ?? new Map();
+  const attachTerms = (visible: ReadonlyArray<SearchResult>, finalRows: SearchResult[], outMeta: Record<string, unknown>): SearchResult[] => {
+    const safeQuery = queryText ? redactQueryWithEchoValues(queryText, collectVisibleSpanEchoes(visible, finalRows, spanSink)) : '';
+    const te = computeTermEvidence(safeQuery, visible, { explain: p.explain === true });
     if (te.meta) outMeta.term_evidence = te.meta;
-    return te.rows;
+    if (p.explain === true && te.perRowMissing) return finalRows.map((row, idx) => ({ ...row, missing_terms: te.perRowMissing![idx] ?? [] }));
+    return finalRows;
   };
   if (!evidence) {
-    const output = redactRetrievalOutput(results, { ...meta, ...shown });
-    const visible = withTerms(applySnippetCap(output.results, resultChunkCap(p.snippet_chars, snippetCap)), output.meta, output.results);
-    return emit(output, projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean));
+    const output = redactRetrievalOutput(results, { ...meta, ...shown }, { spanSink });
+    const visible = applySnippetCap(output.results, resultChunkCap(p.snippet_chars, snippetCap));
+    const finalRows = projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
+    return emit(output, attachTerms(visible, finalRows, output.meta));
   }
   // Evidence delivery: explicit snippet_chars wins over the delivered blocks;
   // otherwise the blocks are returned whole (their budget already bounds
   // them). The cap runs before the meta is emitted so it can report itself.
-  const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown });
+  const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown }, { spanSink });
   // An explicit budget's cap holds at this final boundary too (snippet
   // markers and redaction recounted); without one both are no-ops.
-  const capped = withTerms(capEvidenceToBudget(evidence.explicitSnippet ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery) : output.results, output.meta.delivery, true, untrusted, operatorMeetings), output.meta, output.results);
+  const capped = capEvidenceToBudget(evidence.explicitSnippet ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery) : output.results, output.meta.delivery, true, untrusted, operatorMeetings);
   const delivery = output.meta.delivery;
-  return emit(output, projectRows(fenceTranscriptRows(capped, { count: text => countEvidenceTokens(text, delivery.tokenizer), delivery }, untrusted, operatorMeetings).map(factRowOutput), rows, lean));
+  const finalRows = projectRows(fenceTranscriptRows(capped, { count: text => countEvidenceTokens(text, delivery.tokenizer), delivery }, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
+  return emit(output, attachTerms(capped, finalRows, output.meta));
 }
 
 /** C1: the per-call row-shape escape hatch shared by `search` and `query` (`detail` is query's low/medium/high). */
@@ -213,12 +217,13 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
  * failed fetch drops them instead of falling back to cached text.
  */
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
-  scope: DeliveryScope, meta: HybridSearchMeta | null): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
+  scope: DeliveryScope, meta: HybridSearchMeta | null): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean; redactionSpans?: RedactionSpanSink } }> {
   const deliveryScope = { ...scope, requireSafeChunks: ctx.remote !== false };
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
   if (!applied) return { rows: results };
-  const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(typeof p.query === 'string' ? { query: p.query } : {}) });
-  return { rows: d.results, evidence: { delivery: d.delivery, explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars) } };
+  const redactionSpans: RedactionSpanSink = new Map();
+  const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, attachRedactionSpanSink({ liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(typeof p.query === 'string' ? { query: p.query } : {}) }, redactionSpans));
+  return { rows: d.results, evidence: { delivery: d.delivery, explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars), redactionSpans } };
 }
 
 /** withEvidence + the response meta for the rows actually returned + searchOutput. */

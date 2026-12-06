@@ -299,6 +299,7 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
   }
 
   const out: QueryContentTerm[] = [];
+  const rawTerms: string[] = [];
   const seen = new Set<string>();
   let usedBytes = 0;
   const push = (item: QueryContentTerm): boolean => {
@@ -309,6 +310,7 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
     if (out.length > 0 && usedBytes + termBytes > MAX_TERM_EVIDENCE_BYTES) return false;
     seen.add(item.key);
     usedBytes += termBytes;
+    rawTerms.push(item.term);
     out.push(displayTerm === item.term ? item : { ...item, term: displayTerm });
     return out.length < MAX_TERM_EVIDENCE_TERMS && usedBytes < MAX_TERM_EVIDENCE_BYTES;
   };
@@ -365,7 +367,57 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
     cursor = start + m[0].length;
   }
   if (cursor < trimmed.length) pushWordsFromText(trimmed.slice(cursor));
-  return out;
+  return disambiguateDisplayLabels(out, rawTerms);
+}
+
+/** Disambiguate colliding middle-truncated display labels while keeping each <= 128 code points and total <= 1024 bytes. */
+function disambiguateDisplayLabels(terms: QueryContentTerm[], rawTerms: ReadonlyArray<string>): QueryContentTerm[] {
+  const groups = new Map<string, number[]>();
+  for (let i = 0; i < terms.length; i++) {
+    const label = terms[i]!.term;
+    const g = groups.get(label);
+    if (g) g.push(i);
+    else groups.set(label, [i]);
+  }
+  const hasCollision = [...groups.values()].some(g => g.length > 1);
+  if (!hasCollision) return terms;
+  const result = terms.map(t => ({ ...t }));
+  const usedLabels = new Set(result.map(t => t.term));
+  for (const [, indices] of groups) {
+    if (indices.length < 2) continue;
+    const baseChars = Array.from(rawTerms[indices[0]!]!);
+    let diffAt = 0;
+    while (diffAt < baseChars.length && indices.every(idx => Array.from(rawTerms[idx]!)[diffAt] === baseChars[diffAt])) {
+      diffAt++;
+    }
+    for (let rank = 0; rank < indices.length; rank++) {
+      const idx = indices[rank]!;
+      const chars = Array.from(rawTerms[idx]!);
+      const prevBytes = utf8ByteLength(result[idx]!.term);
+      const headLen = 32;
+      const tailLen = 30;
+      let midLen = MAX_TERM_EVIDENCE_TERM_CHARS - headLen - tailLen - 5;
+      const buildCandidate = (mLen: number, suffix: string): string => {
+        const winStart = Math.max(headLen, Math.min(diffAt - 8, chars.length - tailLen - mLen));
+        const core = chars.slice(0, headLen).join('') + '…' + chars.slice(winStart, winStart + mLen).join('') + '…' + chars.slice(-tailLen).join('');
+        if (!suffix) return core;
+        const cArr = Array.from(core);
+        return cArr.slice(0, MAX_TERM_EVIDENCE_TERM_CHARS - suffix.length).join('') + suffix;
+      };
+      let candidate = buildCandidate(midLen, '');
+      if (usedLabels.has(candidate)) candidate = buildCandidate(midLen, `#${rank + 1}`);
+      while (midLen > 4 && utf8ByteLength(candidate) > prevBytes) {
+        midLen -= 2;
+        candidate = buildCandidate(midLen, usedLabels.has(candidate) ? `#${rank + 1}` : '');
+      }
+      const totalBytes = result.reduce((n, t) => n + utf8ByteLength(t.term), 0);
+      if (totalBytes - prevBytes + utf8ByteLength(candidate) <= MAX_TERM_EVIDENCE_BYTES) {
+        result[idx]!.term = candidate;
+        usedLabels.add(candidate);
+      }
+    }
+  }
+  return result;
 }
 
 interface RowTextIndex {
@@ -422,13 +474,7 @@ export function computeTermEvidence(
   if (terms.length === 0) return { meta: undefined, perRowMissing: undefined };
 
   const explain = opts.explain === true;
-  if (rows.length > 0 && rows.every(r => r.evidence_omitted === true)) {
-    if (!explain) return { meta: undefined, perRowMissing: undefined };
-    return {
-      meta: { missing_from_results: [], query_terms: terms.map(t => t.term), matched_in_results: [] },
-      perRowMissing: rows.map(() => []),
-    };
-  }
+  const allOmitted = rows.length > 0 && rows.every(r => r.evidence_omitted === true);
   const matchedAny = new Array<boolean>(terms.length).fill(false);
   const perRowMissing: string[][] | undefined = explain ? [] : undefined;
 
@@ -456,7 +502,7 @@ export function computeTermEvidence(
   const matched_in_results: string[] = [];
   for (let i = 0; i < terms.length; i++) {
     if (matchedAny[i]) matched_in_results.push(terms[i]!.term);
-    else missing_from_results.push(terms[i]!.term);
+    else if (!allOmitted) missing_from_results.push(terms[i]!.term);
   }
 
   if (!explain && missing_from_results.length === 0) {

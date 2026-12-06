@@ -16,23 +16,29 @@ const MAX_TEXT_FIELDS = 8192;
 const DEGRADED_STAGE_CODES = new Set<string>(DEGRADED_STAGES);
 const DEGRADED_REASON_CODES = new Set<string>(DEGRADED_REASONS);
 const GUEST_STAMP = Symbol('gbrain.guest_stamp');
-const ROW_ECHOES = Symbol('gbrain.row_echoes');
+const SPAN_SINK = Symbol('gbrain.redaction_span_sink');
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const COMBINING_MARK_RE = /\p{M}/u;
 
-interface RowEchoRecord {
-  titleEchoes: Map<string, string>;
-  subjectEchoes: Map<string, string>;
-  lines: Array<{ redacted: string; echoes: Map<string, string> }>;
+export interface RedactionSpanEntry {
+  fieldPath: string[];
+  /** Exact redacted text from the start of this line through the end of this `<REDACTED:...>` marker. */
+  linePrefix: string;
+  secret: string;
+  pattern: string;
 }
 
-function setRowEchoes(target: object, rec: RowEchoRecord): void {
-  Object.defineProperty(target, ROW_ECHOES, { value: rec, enumerable: false, configurable: true });
+export type RedactionSpanSink = Map<string, RedactionSpanEntry[]>;
+
+/** Attach a request-local redaction span sink to an ephemeral options object without expanding its public type. */
+export function attachRedactionSpanSink<T extends object>(carrier: T, sink: RedactionSpanSink): T {
+  (carrier as Record<symbol, unknown>)[SPAN_SINK] = sink;
+  return carrier;
 }
 
-/** Copy per-row redaction echo provenance onto a rebuilt result object (non-enumerable, never serialized). */
-export function copyRowEchoes<T extends object>(from: unknown, into: T): T {
-  const rec = from && typeof from === 'object' ? (from as Record<symbol, unknown>)[ROW_ECHOES] as RowEchoRecord | undefined : undefined;
-  if (rec) setRowEchoes(into, rec);
-  return into;
+/** Read a request-local redaction span sink attached to an options object, if any. */
+export function readRedactionSpanSink(carrier: object | undefined): RedactionSpanSink | undefined {
+  return carrier ? (carrier as Record<symbol, unknown>)[SPAN_SINK] as RedactionSpanSink | undefined : undefined;
 }
 
 /**
@@ -55,6 +61,74 @@ export interface RetrievalRedactionOpts {
   uncapped?: boolean;
   /** Keys of each top-level result object copied verbatim, unscanned. */
   verbatim?: readonly string[];
+  /** Optional request-local sink capturing exact per-marker redaction spans for visible-only query scrubbing. */
+  spanSink?: RedactionSpanSink;
+}
+
+function rowSpanKey(row: unknown): string {
+  if (!row || typeof row !== 'object') return '';
+  const r = row as Record<string, unknown>;
+  const del = r.delivered && typeof r.delivered === 'object' ? (r.delivered as Record<string, unknown>) : undefined;
+  const delChunk = Array.isArray(del?.chunk_ids) && del.chunk_ids.length > 0 ? del.chunk_ids[0] : '';
+  return [r.source_id, r.page_id, r.chunk_id, r.slug, r.fact_id, delChunk].map(v => String(v ?? '')).join('\0');
+}
+
+function extractPlanSpans(plan: RedactionPlan, fieldPath: string[]): RedactionSpanEntry[] {
+  const { text, claimed, echoValues } = plan;
+  if (echoValues.size === 0) return [];
+  const entries = [...echoValues].sort((a, b) => b[0].length - a[0].length);
+  const values = entries.map(e => e[0]);
+  const patterns = entries.map(e => e[1]);
+  const next = new Int32Array(values.length);
+  for (let k = 0; k < values.length; k++) next[k] = text.indexOf(values[k]!);
+
+  const out: RedactionSpanEntry[] = [];
+  let lineBuf = '';
+  const appendPlain = (s: string): void => {
+    const nl = s.lastIndexOf('\n');
+    lineBuf = nl >= 0 ? s.slice(nl + 1) : lineBuf + s;
+  };
+  const emitGap = (from: number, to: number): void => {
+    let at = from;
+    while (at < to) {
+      let best = -1;
+      let bestPos = to;
+      for (let k = 0; k < values.length; k++) {
+        let p = next[k]!;
+        if (p === -1) continue;
+        if (p < at) {
+          p = text.indexOf(values[k]!, at);
+          next[k] = p;
+          if (p === -1) continue;
+        }
+        if (p >= bestPos || p + values[k]!.length > to) continue;
+        best = k;
+        bestPos = p;
+      }
+      if (best === -1) break;
+      if (bestPos > at) appendPlain(text.slice(at, bestPos));
+      const secret = values[best]!;
+      const pattern = patterns[best]!;
+      lineBuf += `<REDACTED:${pattern}>`;
+      out.push({ fieldPath, linePrefix: lineBuf, secret, pattern });
+      at = bestPos + secret.length;
+    }
+    if (at < to) appendPlain(text.slice(at, to));
+  };
+
+  let cur = 0;
+  for (const c of claimed) {
+    if (c.end <= cur) continue;
+    if (c.abs > cur) emitGap(cur, c.abs);
+    const raw = text.slice(c.abs, c.end);
+    lineBuf += `<REDACTED:${c.pattern}>`;
+    if (echoValues.has(raw)) {
+      out.push({ fieldPath, linePrefix: lineBuf, secret: raw, pattern: c.pattern });
+    }
+    cur = c.end;
+  }
+  emitGap(cur, text.length);
+  return out;
 }
 
 export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: RetrievalRedactionOpts = {}): { results: T[]; meta: M } {
@@ -62,6 +136,7 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
   const plans = new Map<string, RedactionPlan>();
   const writes: Array<() => void> = [];
   const verbatim = new Set(opts.verbatim ?? []);
+  const spanSink = opts.spanSink;
   let remaining = OUTPUT_REDACTION_MAX_TOTAL_CHARS;
   let fields = 0;
 
@@ -98,8 +173,21 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
             plans.set(item, plan);
           }
           const planned = plan;
+          const fullPath = spanSink && path[0] === 'results' && typeof path[1] === 'number'
+            ? [...path.slice(2).map(String), String(key)]
+            : null;
+          const rowIdx = fullPath ? (path[1] as number) : -1;
           writes.push(() => {
             Object.defineProperty(out, key, { value: applyRedaction(planned), enumerable: true, writable: true, configurable: true });
+            if (spanSink && fullPath && echoValues.size > 0) {
+              const spans = extractPlanSpans(planned, fullPath);
+              if (spans.length > 0) {
+                const rowKey = rowSpanKey(results[rowIdx]);
+                const bucket = spanSink.get(rowKey);
+                if (bucket) bucket.push(...spans);
+                else spanSink.set(rowKey, spans);
+              }
+            }
           });
         }
       } else {
@@ -112,55 +200,16 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
 
   const output = copy({ results, meta }, 0, []) as { results: T[]; meta: M };
   for (const write of writes) write();
-  attachRowEchoRecords(results, output.results, echoValues);
   return output;
 }
 
-function matchingEchoesIn(text: string, echoValues: ReadonlyMap<string, string>): Map<string, string> {
-  const hit = new Map<string, string>();
-  for (const [val, pat] of echoValues) if (text.includes(val)) hit.set(val, pat);
-  return hit;
-}
-
-function attachRowEchoRecords(origRows: ReadonlyArray<unknown>, outRows: ReadonlyArray<unknown>, echoValues: ReadonlyMap<string, string>): void {
-  for (let i = 0; i < outRows.length; i++) {
-    const orig = origRows[i];
-    const out = outRows[i];
-    if (!orig || typeof orig !== 'object' || !out || typeof out !== 'object') continue;
-    const prev = (orig as Record<symbol, unknown>)[ROW_ECHOES] as RowEchoRecord | undefined;
-    if (echoValues.size === 0) {
-      if (prev) setRowEchoes(out, prev);
-      continue;
-    }
-    const origRec = orig as Record<string, unknown>;
-    const outRec = out as Record<string, unknown>;
-    const titleEchoes = new Map(prev?.titleEchoes);
-    if (typeof origRec.title === 'string' && typeof outRec.title === 'string' && origRec.title !== outRec.title && outRec.title !== OUTPUT_REDACTION_LIMIT) {
-      for (const [k, v] of matchingEchoesIn(origRec.title, echoValues)) titleEchoes.set(k, v);
-    }
-    const subjectEchoes = new Map(prev?.subjectEchoes);
-    if (typeof origRec.source_subject === 'string' && typeof outRec.source_subject === 'string' && origRec.source_subject !== outRec.source_subject && outRec.source_subject !== OUTPUT_REDACTION_LIMIT) {
-      for (const [k, v] of matchingEchoesIn(origRec.source_subject, echoValues)) subjectEchoes.set(k, v);
-    }
-    const lines: RowEchoRecord['lines'] = prev ? [...prev.lines] : [];
-    if (typeof origRec.chunk_text === 'string' && typeof outRec.chunk_text === 'string' && origRec.chunk_text !== outRec.chunk_text && outRec.chunk_text !== OUTPUT_REDACTION_LIMIT) {
-      const origLines = origRec.chunk_text.split('\n');
-      const redLines = outRec.chunk_text.split('\n');
-      if (origLines.length === redLines.length) {
-        for (let ln = 0; ln < origLines.length; ln++) {
-          if (origLines[ln] === redLines[ln]) continue;
-          const hits = matchingEchoesIn(origLines[ln]!, echoValues);
-          if (hits.size > 0) lines.push({ redacted: redLines[ln]!, echoes: hits });
-        }
-      } else {
-        const hits = matchingEchoesIn(origRec.chunk_text, echoValues);
-        if (hits.size > 0) lines.push({ redacted: outRec.chunk_text, echoes: hits });
-      }
-    }
-    if (titleEchoes.size > 0 || subjectEchoes.size > 0 || lines.length > 0) {
-      setRowEchoes(out, { titleEchoes, subjectEchoes, lines });
-    }
+function getFieldAtPath(obj: unknown, fieldPath: ReadonlyArray<string>): unknown {
+  let cur: unknown = obj;
+  for (const seg of fieldPath) {
+    if (!cur || typeof cur !== 'object') return undefined;
+    cur = (cur as Record<string, unknown>)[seg];
   }
+  return cur;
 }
 
 function stripVisibleSuffix(text: string): string {
@@ -178,87 +227,132 @@ function stripVisibleSuffix(text: string): string {
 }
 
 /**
- * Collect redacted echo values ONLY from the final caller-visible rows and lines
- * that actually survived trust-floor filtering, held-line stripping, and snippet/budget
- * caps. Withheld rows or stripped held lines never contribute to query diagnostics.
+ * Collect redacted secrets ONLY for specific `<REDACTED:...>` marker spans that
+ * actually appear in the final projected `finalRows` returned to the caller.
+ * Rows dropped by trust floors or budgets, held lines stripped by `dropHeldFenceRows`,
+ * fields dropped by lean projection, and hidden suffixes past a mid-line snippet cut
+ * never contribute.
  */
-function rowEchoIdentity(row: Record<string, unknown>): string {
-  return String(row.source_id ?? '') + '\0' + String(row.page_id ?? '') + '\0' + String(row.chunk_id ?? '') + '\0' + String(row.slug ?? '');
-}
-
-export function collectVisibleRowEchoes(visibleRows: ReadonlyArray<unknown>, sourceRows?: ReadonlyArray<unknown>): Map<string, string> {
+export function collectVisibleSpanEchoes(
+  preProjectionRows: ReadonlyArray<unknown>,
+  finalRows: ReadonlyArray<unknown>,
+  spanSink?: RedactionSpanSink,
+): Map<string, string> {
   const merged = new Map<string, string>();
-  let srcCursor = 0;
-  const findRecord = (row: object): RowEchoRecord | undefined => {
-    const direct = (row as Record<symbol, unknown>)[ROW_ECHOES] as RowEchoRecord | undefined;
-    if (direct || !sourceRows) return direct;
-    const id = rowEchoIdentity(row as Record<string, unknown>);
-    const visChunk = typeof (row as Record<string, unknown>).chunk_text === 'string'
-      ? stripVisibleSuffix((row as Record<string, unknown>).chunk_text as string) : undefined;
-    for (let i = srcCursor; i < sourceRows.length; i++) {
-      const s = sourceRows[i];
-      if (!s || typeof s !== 'object') continue;
-      const sRec = s as Record<string, unknown>;
-      const sameChunk = visChunk === undefined || typeof sRec.chunk_text !== 'string' || sRec.chunk_text.startsWith(visChunk);
-      if (s === row || (rowEchoIdentity(sRec) === id && sameChunk)) {
-        srcCursor = i + 1;
-        return (s as Record<symbol, unknown>)[ROW_ECHOES] as RowEchoRecord | undefined;
+  if (!spanSink || spanSink.size === 0) return merged;
+  for (let i = 0; i < finalRows.length; i++) {
+    const finalRow = finalRows[i];
+    if (!finalRow || typeof finalRow !== 'object') continue;
+    const preKey = i < preProjectionRows.length ? rowSpanKey(preProjectionRows[i]) : '';
+    const entries = (preKey ? spanSink.get(preKey) : undefined) ?? spanSink.get(rowSpanKey(finalRow));
+    if (!entries || entries.length === 0) continue;
+    const fieldLinesCache = new Map<string, string[] | null>();
+    for (const entry of entries) {
+      const pathKey = entry.fieldPath.join('\0');
+      let visLines = fieldLinesCache.get(pathKey);
+      if (visLines === undefined) {
+        const rawVal = getFieldAtPath(finalRow, entry.fieldPath);
+        if (typeof rawVal !== 'string' || !rawVal.includes('<REDACTED:')) {
+          visLines = null;
+        } else {
+          const val = entry.fieldPath.length === 1 && entry.fieldPath[0] === 'chunk_text'
+            ? stripVisibleSuffix(rawVal)
+            : rawVal;
+          visLines = val.split('\n');
+        }
+        fieldLinesCache.set(pathKey, visLines);
       }
-    }
-    return undefined;
-  };
-  for (const row of visibleRows) {
-    if (!row || typeof row !== 'object') continue;
-    const rec = findRecord(row);
-    if (!rec) continue;
-    const r = row as Record<string, unknown>;
-    if (rec.titleEchoes.size > 0 && typeof r.title === 'string' && r.title.includes('<REDACTED:')) {
-      for (const [k, v] of rec.titleEchoes) if (!merged.has(k)) merged.set(k, v);
-    }
-    if (rec.subjectEchoes.size > 0 && typeof r.source_subject === 'string' && r.source_subject.includes('<REDACTED:')) {
-      for (const [k, v] of rec.subjectEchoes) if (!merged.has(k)) merged.set(k, v);
-    }
-    if (rec.lines.length > 0 && typeof r.chunk_text === 'string' && r.chunk_text.includes('<REDACTED:')) {
-      const visibleText = stripVisibleSuffix(r.chunk_text);
-      const visLines = visibleText.split('\n');
-      const lineSet = new Set(visLines);
-      const lastLine = visLines[visLines.length - 1] ?? '';
-      const lastHasRedacted = lastLine.includes('<REDACTED:');
-      for (const entry of rec.lines) {
-        const visible = lineSet.has(entry.redacted)
-          || (lastHasRedacted && entry.redacted.startsWith(lastLine))
-          || (entry.redacted.includes('\n') && (visibleText.includes(entry.redacted) || (visibleText.includes('<REDACTED:') && entry.redacted.startsWith(visibleText))));
-        if (!visible) continue;
-        for (const [k, v] of entry.echoes) if (!merged.has(k)) merged.set(k, v);
+      if (!visLines) continue;
+      if (visLines.some(line => line.startsWith(entry.linePrefix))) {
+        if (!merged.has(entry.secret)) merged.set(entry.secret, entry.pattern);
       }
     }
   }
   return merged;
 }
 
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function foldCharForSecret(cp: string): string {
+  return CJK_CHAR_RE.test(cp)
+    ? cp.normalize('NFKC').toLowerCase()
+    : cp.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+}
+
+function foldStringForSecret(text: string): { folded: string; starts: number[]; ends: number[] } {
+  let folded = '';
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let offset = 0;
+  for (const cp of text) {
+    const nextOffset = offset + cp.length;
+    if (COMBINING_MARK_RE.test(cp) && !CJK_CHAR_RE.test(cp) && cp !== '\u3099' && cp !== '\u309a') {
+      // Attach trailing combining marks to the preceding folded character's end offset.
+      if (ends.length > 0) ends[ends.length - 1] = nextOffset;
+      offset = nextOffset;
+      continue;
+    }
+    const piece = foldCharForSecret(cp);
+    for (let k = 0; k < piece.length; k++) {
+      folded += piece[k];
+      starts.push(offset);
+      ends.push(nextOffset);
+    }
+    offset = nextOffset;
+  }
+  return { folded, starts, ends };
+}
+
+function scrubNormalizedSegment(seg: string, foldedEntries: ReadonlyArray<{ folded: string; pattern: string }>): string {
+  if (!seg) return seg;
+  const { folded, starts, ends } = foldStringForSecret(seg);
+  if (!folded) return seg;
+  const spans: Array<{ start: number; end: number; pattern: string }> = [];
+  for (const entry of foldedEntries) {
+    if (!entry.folded) continue;
+    let pos = folded.indexOf(entry.folded);
+    while (pos >= 0) {
+      const origStart = starts[pos]!;
+      const origEnd = ends[pos + entry.folded.length - 1]!;
+      spans.push({ start: origStart, end: origEnd, pattern: entry.pattern });
+      pos = folded.indexOf(entry.folded, pos + entry.folded.length);
+    }
+  }
+  if (spans.length === 0) return seg;
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  let out = '';
+  let cur = 0;
+  for (const s of spans) {
+    if (s.start < cur) continue;
+    out += seg.slice(cur, s.start) + `<REDACTED:${s.pattern}>`;
+    cur = s.end;
+  }
+  return out + seg.slice(cur);
 }
 
 /**
  * Redact a caller's query text for diagnostic signals without letting the query
  * mutate row redaction. Runs query-local secret scanning with its own full echo
- * quota first, then scrubs any caller-visible row echoes case-insensitively at
- * exact original offsets (safe with Unicode length-changing case folds).
+ * quota first, then scrubs any caller-visible row secrets in the same normalized
+ * representation used by term extraction (handling case folds, `İstanbul`, Kelvin
+ * sign `K`, accents, NFD combining marks, and fullwidth forms at exact offsets).
  */
 export function redactQueryWithEchoValues(query: string, rowEchoValues?: ReadonlyMap<string, string>): string {
   if (!query) return '';
   if (query.length > OUTPUT_REDACTION_MAX_FIELD_CHARS) return OUTPUT_REDACTION_LIMIT;
-  let out = applyRedaction(planRedaction(query, { highEntropy: true }));
-  if (rowEchoValues && rowEchoValues.size > 0) {
-    const entries = [...rowEchoValues].sort((a, b) => b[0].length - a[0].length);
-    for (const [secret, pattern] of entries) {
-      if (!secret) continue;
-      const re = new RegExp(escapeRegex(secret), 'gi');
-      const marker = '<REDACTED:' + pattern + '>';
+  const qPlan = planRedaction(query, { highEntropy: true });
+  let out = applyRedaction(qPlan);
+  const combinedEchoes = new Map<string, string>(qPlan.echoValues);
+  if (rowEchoValues) for (const [k, v] of rowEchoValues) if (!combinedEchoes.has(k)) combinedEchoes.set(k, v);
+  if (combinedEchoes.size > 0) {
+    const foldedEntries: Array<{ folded: string; pattern: string }> = [];
+    for (const [secret, pattern] of combinedEchoes) {
+      const f = foldStringForSecret(secret).folded;
+      if (f) foldedEntries.push({ folded: f, pattern });
+    }
+    foldedEntries.sort((a, b) => b.folded.length - a.folded.length);
+    if (foldedEntries.length > 0) {
       const parts = out.split(/(<REDACTED:[^>]+>)/g);
       for (let i = 0; i < parts.length; i += 2) {
-        parts[i] = parts[i]!.replace(re, () => marker);
+        parts[i] = scrubNormalizedSegment(parts[i]!, foldedEntries);
       }
       out = parts.join('');
     }

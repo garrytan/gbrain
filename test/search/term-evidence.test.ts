@@ -256,6 +256,18 @@ describe('computeTermEvidence (pure)', () => {
     expect(urlCheck.meta?.missing_from_results?.length).toBe(1);
     expect(urlCheck.meta?.missing_from_results[0]).toContain('beta-endpoint');
 
+    // Two distinct long URLs differing ONLY in the middle must produce distinct display labels within the 1024-byte budget.
+    const midHead = 'https://acme-example.com/' + 'alpha/'.repeat(12);
+    const midTail = '/' + 'omega/'.repeat(12) + 'index.html';
+    const midUrlA = midHead + 'version-one' + midTail;
+    const midUrlB = midHead + 'version-two' + midTail;
+    const midCheck = computeTermEvidence(`${midUrlA} ${midUrlB}`, [makeRow({ chunk_text: `Docs at ${midUrlA}.` })], { explain: true });
+    expect(midCheck.meta?.query_terms?.length).toBe(2);
+    expect(new Set(midCheck.meta?.query_terms).size).toBe(2);
+    expect(midCheck.meta?.matched_in_results).not.toEqual(midCheck.meta?.missing_from_results);
+    const midBytes = (midCheck.meta?.query_terms ?? []).reduce((n, s) => n + Buffer.byteLength(s, 'utf8'), 0);
+    expect(midBytes).toBeLessThanOrEqual(1024);
+
     // Adversarial incomplete truncation marker with heavy whitespace must stay linear-time (no ReDoS).
     const startMs = performance.now();
     computeTermEvidence('atlas', [makeRow({ chunk_text: '… [truncated 10 chars — ' + ' '.repeat(20_000) })]);
@@ -265,6 +277,11 @@ describe('computeTermEvidence (pure)', () => {
     expect(computeTermEvidence('quarterly pricing', [
       makeRow({ title: 'Acme notes', chunk_text: '', evidence_omitted: true }),
     ]).meta).toBeUndefined();
+    const allOmittedExplain = computeTermEvidence('quarterly pricing', [
+      makeRow({ title: 'Pricing', chunk_text: '', evidence_omitted: true }),
+    ], { explain: true });
+    expect(allOmittedExplain.meta?.matched_in_results).toEqual(['pricing']);
+    expect(allOmittedExplain.meta?.missing_from_results).toEqual([]);
     const mixedTitleHit = computeTermEvidence('quarterly pricing', [
       makeRow({ title: 'Acme notes', chunk_text: 'Quarterly update only.' }),
       makeRow({ title: 'Pricing', chunk_text: '', evidence_omitted: true }),
@@ -597,6 +614,69 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     const istanbulRes = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'search', { query: `İstanbul heron ${bearerSecret.toUpperCase()} quantumflux` }, mcpOpts(false)));
     expect(JSON.stringify(istanbulRes).toLowerCase()).not.toContain(bearerSecret);
+
+    // Unicode Kelvin sign (K U+212A) or accented variant of a row bearer secret must NOT bypass redaction after term normalization.
+    const kelvinVariant = bearerSecret.replace('k', 'K');
+    const kelvinRes = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: `heron ${kelvinVariant} quantumflux` }, mcpOpts(false)));
+    expect(JSON.stringify(kelvinRes).toLowerCase()).not.toContain(bearerSecret);
+    expect((kelvinRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+      missing_from_results: ['quantumflux'],
+    });
+
+    // Transcript/conversation row copied by neutralizeTranscriptRows on page evidence path must still scrub its redacted bearer token.
+    const convSecret = 'transcriptlowercasetoken9876543210';
+    await asOwner(engine, async tx => {
+      await importFromContent(tx, 'conversations/heron-chat', [
+        '---',
+        'type: conversation',
+        '---',
+        '# Heron Chat',
+        `Heron shared Authorization: Bearer ${convSecret} in chat.`,
+      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+    });
+    const convRes = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: `heron ${convSecret} quantumflux`, return_unit: 'page' }, mcpOpts(false)));
+    expect(JSON.stringify(convRes).toLowerCase()).not.toContain(convSecret);
+    expect((convRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+      missing_from_results: ['quantumflux'],
+    });
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'conversations/heron-chat'`);
+
+    // Two redactions on one line with snippet cut between them: ONLY the first (visible) marker contributes; hidden second secret does NOT alter query diagnostics.
+    const visLineSecret = 'firstvisiblesecrettoken1234567890';
+    const cutLineSecret = 'secondhiddenlinecuttoken1234567890';
+    await asOwner(engine, async tx => {
+      await importFromContent(tx, 'notes/heron-twosecrets', [
+        '# Heron Two Secrets',
+        `Heron Authorization: Bearer ${visLineSecret} ${'pad '.repeat(20)} Authorization: Bearer ${cutLineSecret} tail.`,
+      ].join('\n'), { sourceId: 'default', noEmbed: true, forceRechunk: true });
+    });
+    const cutRes = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: `heron ${visLineSecret} ${cutLineSecret}`, snippet_chars: 90 }, mcpOpts(false)));
+    expect(JSON.stringify(cutRes).toLowerCase()).not.toContain(visLineSecret);
+    // Second secret was cut before its marker was shown -> does NOT enter visible echoes (no hidden-suffix oracle).
+    expect((cutRes._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+      missing_from_results: [cutLineSecret],
+    });
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/heron-twosecrets'`);
+
+    // Nested projected field (follow_up.args.grep) redaction marker visible even when chunk_text is snippet-capped must still scrub query secret.
+    const { redactRetrievalOutput, collectVisibleSpanEchoes } = await import('../../src/core/search/output-redaction.ts');
+    const nestedSecret = 'nestedfollowupbearertoken1234567890';
+    const spanSink = new Map();
+    const nestedOut = redactRetrievalOutput([{
+      slug: 'notes/nested',
+      page_id: 99,
+      chunk_id: 1,
+      source_id: 'default',
+      title: 'Nested',
+      chunk_text: 'short prefix ' + 'pad '.repeat(30) + `Authorization: Bearer ${nestedSecret}`,
+      follow_up: { op: 'facts', args: { grep: `Authorization: Bearer ${nestedSecret}` } },
+    }], {}, { spanSink });
+    const cappedRow = { ...nestedOut.results[0]!, chunk_text: 'short prefix… [truncated 100 chars — get_page notes/nested for full text]' };
+    const collectedNested = collectVisibleSpanEchoes([cappedRow], [cappedRow], spanSink);
+    expect(collectedNested.has(nestedSecret)).toBe(true);
 
     // Exhausted row echo quota (64+ row bearers) must NOT starve query-local secret echo redaction.
     const { redactQueryWithEchoValues } = await import('../../src/core/search/output-redaction.ts');
