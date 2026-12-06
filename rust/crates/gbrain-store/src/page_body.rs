@@ -69,12 +69,12 @@ pub(crate) mod purge_scan;
 mod purge_sweep;
 
 const TEXT: u8 = 0x01;
-const MANIFEST: u8 = 0x02;
+pub(crate) const MANIFEST: u8 = 0x02;
 const STAGING: u8 = 0x03;
 const DERIVATION: u8 = 0x04;
 pub(crate) const BODY: u8 = 0x05;
 const STAGING_CLIENT: u8 = 0x06;
-const STAGING_TEXT: u8 = 0x07;
+pub(crate) const STAGING_TEXT: u8 = 0x07;
 const STAGING_BY_PAGE: u8 = 0x08;
 const DERIVATION_PURGE: u8 = 0x09;
 /// `b 0x0A <source id> 0x00 <request id>`: the sweep records of a source, so a walk finds its own without reading every source's.
@@ -512,7 +512,7 @@ fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn from_hex(text: &str, what: &str) -> Result<Vec<u8>> {
+pub(crate) fn from_hex(text: &str, what: &str) -> Result<Vec<u8>> {
     let digit = |c: u8| match c {
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(c - b'a' + 10),
@@ -939,33 +939,18 @@ pub(crate) fn delete_slug_stagings(
 
 /// Retention purge: deletes each text in `refs` that no manifest row still names and no live
 /// staging recorded, in the purge's transaction, as PGLite's `purgeDeletedPages` deletes them
-/// (`NOT EXISTS` a manifest row, `NOT stagingNeedsTextSql`). A text another page shares stays.
-/// This store has no persistence requests, so a staging is live by its state alone.
+/// (`NOT EXISTS` a manifest row, `NOT stagingNeedsTextSql`). A text another page shares stays, and so does one a
+/// staging recorded that is live: in a live state, or named by a request that has not finished
+/// (`journal::request_held_staging_ids`, read once and only when a staging that is not live by state recorded a text).
+/// Each text is looked up on its own (`purge_sweep::TextRefs`), so the purge reads the manifest rows and recorded
+/// texts of the purged pages' texts only.
 pub(crate) fn delete_purged_texts(
     tx: &mut dyn KvWrite,
     refs: &BTreeSet<(String, Vec<u8>)>,
 ) -> Result<()> {
-    if refs.is_empty() {
-        return Ok(());
-    }
-    let mut needed: HashSet<(String, Vec<u8>)> = HashSet::new();
-    for (_, row) in collect::<ManifestRow>(&*tx, &kind_key(MANIFEST))? {
-        needed.insert((row.source_id, from_hex(&row.sha256, "manifest sha256")?));
-    }
-    let prefix = kind_key(STAGING_TEXT);
-    for (key, source_id) in collect::<String>(&*tx, &prefix)? {
-        let Some(split) = key.len().checked_sub(32).filter(|s| *s >= prefix.len()) else {
-            continue;
-        };
-        let staging = String::from_utf8_lossy(&key[prefix.len()..split]).into_owned();
-        let live = get_json::<StagingRecord>(&*tx, &staging_key(&staging))?
-            .is_some_and(|s| LIVE_STAGING_STATES.contains(&s.state.as_str()));
-        if live {
-            needed.insert((source_id, key[split..].to_vec()));
-        }
-    }
+    let mut checks = purge_sweep::TextRefs::new();
     for (source_id, sha) in refs {
-        if !needed.contains(&(source_id.clone(), sha.clone())) {
+        if !checks.needed(&*tx, source_id, sha)? {
             tx.delete(&text_key(source_id, sha))?;
         }
     }
