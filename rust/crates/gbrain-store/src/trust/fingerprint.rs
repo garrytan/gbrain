@@ -85,7 +85,7 @@ fn en_us_space(c: char) -> bool {
 
 /// Code points in [`LOWER_KEEP`] that `lower()` on glibc `en_US.utf8` still maps, as Rust's `char::to_lowercase` does
 /// (probed on Postgres 16, glibc 2.39: 69 code points, for example U+24B6 to U+24D0).
-const EN_US_LOWERED: [(u32, u32); 11] = [
+const EN_US_LOWERED: [(u32, u32); 13] = [
     (0x24B6, 0x24CF),
     (0x2C2F, 0x2C2F),
     (0xA7C0, 0xA7C0),
@@ -97,6 +97,8 @@ const EN_US_LOWERED: [(u32, u32); 11] = [
     (0xA7F5, 0xA7F5),
     (0x10570, 0x1057A),
     (0x1057C, 0x1058A),
+    (0x1058C, 0x10592),
+    (0x10594, 0x10595),
 ];
 
 fn en_us_lowered(c: char) -> bool {
@@ -126,10 +128,14 @@ fn en_us_differs(text: &str) -> bool {
 /// `gbrain_fact_fingerprint_v1`, both of which fold by the locale. Empty when [`en_us_differs`] is false, as on PGLite.
 /// A shadow seed copies a Postgres primary's ledger hashes as they are, so a seeded row can carry either.
 pub(crate) fn en_us_fingerprints(text: &str) -> Vec<String> {
+    en_us_beyond(text, &[fact_fingerprint(text), fact_fingerprint_v1(text)])
+}
+
+/// [`en_us_fingerprints`] given the store's own fingerprints of `text`.
+fn en_us_beyond(text: &str, own: &[String]) -> Vec<String> {
     if !en_us_differs(text) {
         return Vec::new();
     }
-    let own = [fact_fingerprint(text), fact_fingerprint_v1(text)];
     let mut out: Vec<String> = Vec::with_capacity(2);
     for h in [
         hex(&normalize_with(text, en_us_space, en_us_lower_char)),
@@ -151,7 +157,8 @@ pub(crate) fn withdrawal_fingerprints(text: &str) -> Vec<String> {
     if v1 != out[0] {
         out.push(v1);
     }
-    out.extend(en_us_fingerprints(text));
+    let extra = en_us_beyond(text, &out);
+    out.extend(extra);
     out
 }
 

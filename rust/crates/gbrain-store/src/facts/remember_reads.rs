@@ -19,7 +19,7 @@ use super::generations::covers_fact;
 use super::purge::withdrawal_covers;
 use super::withdrawal_guard::preserve_withdrawal;
 use super::{
-    FactRecord, OwnerOnlyCache, PrivacyPolicy, bigint, embedding, fact_fingerprint, foreign_key,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, bigint, embedding, foreign_key,
     hidden_by_private_provenance, hidden_by_private_provenance_with, like, opt_time, page_hidden,
     read_fact, source_rows, timestamptz_text, write_fact,
 };
@@ -28,7 +28,7 @@ use crate::env::iso;
 use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::fingerprint::withdrawal_fingerprints;
+use crate::trust::fingerprint::{fact_fingerprint_v1, withdrawal_fingerprints};
 use crate::trust::withdrawals::withdrawal_time;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -534,6 +534,9 @@ impl Store {
         )?;
         let read = self.read()?;
         let hashes = withdrawal_fingerprints(&args.fact);
+        // A ledger row under one of the store's own fingerprints is backed by a row of the same current fingerprint; one
+        // under a hash only an `en_US.utf8` primary computes is backed by a row that fingerprints to that hash.
+        let own = [hashes[0].clone(), fact_fingerprint_v1(&args.fact)];
         let mut subjects = vec![args.page.clone()];
         for s in std::iter::once("*").chain(args.entity_slug.as_deref()) {
             if !subjects.iter().any(|t| t == s) {
@@ -561,7 +564,7 @@ impl Store {
             Ok(true)
         };
         let mut candidates: Vec<(String, i64)> = Vec::new();
-        let mut backing: Option<Vec<FactRecord>> = None;
+        let mut backing: Option<Vec<(FactRecord, Vec<String>)>> = None;
         for subject in &subjects {
             for hash in &hashes {
                 let Some(at) =
@@ -577,16 +580,23 @@ impl Store {
                             source_rows(&*read, &args.source_id)?
                                 .into_iter()
                                 .filter(|f| {
-                                    f.visibility == args.visibility
-                                        && f.expired_at_us.is_some()
-                                        && fact_fingerprint(&f.fact) == hashes[0]
+                                    f.visibility == args.visibility && f.expired_at_us.is_some()
+                                })
+                                .map(|f| {
+                                    let prints = withdrawal_fingerprints(&f.fact);
+                                    (f, prints)
                                 })
                                 .collect(),
                         );
                     }
                     let mut found = false;
-                    for f in backing.iter().flatten() {
-                        if withdrawal_covers(&*read, f, subject)? && readable(f)? {
+                    for (f, prints) in backing.iter().flatten() {
+                        let backs = if own.contains(hash) {
+                            prints[0] == hashes[0]
+                        } else {
+                            prints.contains(hash)
+                        };
+                        if backs && withdrawal_covers(&*read, f, subject)? && readable(f)? {
                             found = true;
                             break;
                         }

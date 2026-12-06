@@ -12,7 +12,7 @@ use crate::Store;
 use crate::error::Result;
 use crate::facts::purge_ledger::purge_hash_under;
 use crate::links::no_nul;
-use crate::trust::fingerprint::withdrawal_fingerprints;
+use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1, withdrawal_fingerprints};
 use crate::trust::withdrawals::withdrawal_hash_under;
 use serde::Deserialize;
 
@@ -59,15 +59,20 @@ impl Store {
         let read = self.read()?;
         for c in claims {
             let hashes = withdrawal_fingerprints(&c.claim);
+            // Purge tombstones match the store's own fingerprints only, as `insertFacts`' purge guard does.
+            let purge_hashes = [fact_fingerprint(&c.claim), fact_fingerprint_v1(&c.claim)];
             let visibilities: Vec<&str> = match c.visibility.as_deref() {
                 Some(v) => vec![v],
                 None => VISIBILITIES.to_vec(),
             };
             for visibility in visibilities {
                 for hash in &hashes {
-                    if withdrawal_hash_under(&*read, source_id, visibility, subject, hash)?
-                        || purge_hash_under(&*read, source_id, visibility, subject, hash)?
-                    {
+                    if withdrawal_hash_under(&*read, source_id, visibility, subject, hash)? {
+                        return Ok(true);
+                    }
+                }
+                for hash in &purge_hashes {
+                    if purge_hash_under(&*read, source_id, visibility, subject, hash)? {
                         return Ok(true);
                     }
                 }

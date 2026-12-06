@@ -552,9 +552,69 @@ fn a_seeded_en_us_withdrawal_still_expires_a_new_row_of_its_claim() {
             " \u{10570}\u{85}x\u{2C2F}\u{1680}\u{A7C0} ",
             "2a983942761ba688ca70423a16b670931c8357ffa7dda9655d0bc40d846ea0e7",
         ),
+        // The last two ranges of the table, alone in a claim.
+        (
+            "\u{1058C}",
+            "233cc7723542d8a639a56c60c8b300771699697954f36a4968e4ee96d9350ad2",
+        ),
+        (
+            "x \u{10595} y.",
+            "f759f081c8ab9edffcfa96138f14ccb7951ccc34fb189f83cdb6933690fbee6a",
+        ),
     ] {
         assert_seeded_withdrawal_covers(claim, primary_hash);
     }
+}
+
+#[test]
+fn a_member_page_save_meets_a_seeded_en_us_withdrawal_only_through_a_row_of_its_claim() {
+    // aa0ba198...: the en_US current fingerprint of "Alpha\u{85}Beta.", which keeps U+0085. The store folds U+0085 to a
+    // space, so "Alpha Beta." shares the claim's own fingerprint but is not the claim the ledger row withdrew.
+    const HASH: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
+    let s = crate::test_support::store();
+    let r = import(
+        &s,
+        "fact_withdrawals",
+        vec![row(&[
+            ("source_id", "default"),
+            ("visibility", "world"),
+            ("subject", "*"),
+            ("fact_hash", HASH),
+            ("withdrawn_at", "2026-03-04 05:06:07.123456+00"),
+        ])],
+    );
+    assert_eq!((r.imported, r.skipped), (1, 0));
+    let expired = |fact: &str| {
+        let one: crate::facts::InsertFactArgs = serde_json::from_value(json!({
+            "input": { "fact": fact, "visibility": "world", "source": "chat",
+                "entity_slug": "people/e-example" },
+            "sourceId": "default",
+        }))
+        .unwrap();
+        let id = s.insert_fact(&one).unwrap()["id"].as_f64().unwrap();
+        // The insert trigger already expires a row of the withdrawn claim; expire any other row by hand.
+        let at: crate::facts::ExpireFactArgs = serde_json::from_value(json!({ "id": id })).unwrap();
+        s.expire_fact(&at).unwrap();
+    };
+    let meets = || {
+        let args: crate::facts::remember_reads::MemberWithdrawalArgs =
+            serde_json::from_value(json!({
+                "sourceId": "default", "visibility": "world", "fact": "Alpha\u{85}Beta.",
+                "page": "memory/members/m-example",
+                "policy": { "honorAliases": true, "entityPrivacy": false },
+            }))
+            .unwrap();
+        s.read_member_page_withdrawal(&args).unwrap()
+    };
+    expired("Alpha Beta.");
+    assert_eq!(
+        meets(),
+        None,
+        "a readable row of another claim must not back the withdrawal"
+    );
+    expired("Alpha\u{85}Beta.");
+    let hit = meets().expect("a readable row of the withdrawn claim backs it");
+    assert_eq!(hit["subject"], json!("*"));
 }
 
 #[test]

@@ -180,3 +180,33 @@ fn page_reads_by_id_keep_to_the_source_and_sample_in_byte_order() {
     assert_eq!(out[0]["page_id"], json!(lower));
     assert!(out[0]["revision"].is_string());
 }
+
+#[test]
+fn a_seeded_en_us_hash_with_no_claim_text_finds_its_fact_and_page() {
+    // The en_US current fingerprint of "Alpha\u{85}Beta." (U+0085 kept), as a shadow seed copies it.
+    const HASH: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
+    let b = brain("wd-en-us");
+    let id = page(&b, "notes/en-us", "x");
+    b.insert_facts(&args::<InsertFactsArgs>(json!({
+        "rows": [{ "fact": "Alpha\u{85}Beta.", "entity_slug": null, "source_markdown_slug": "notes/en-us",
+            "row_num": 1, "kind": "fact", "visibility": "world", "source": "fence" }],
+        "sourceId": "default",
+    })))
+    .unwrap();
+    let keys = read(
+        &b,
+        json!({ "kind": "claim_keys", "sourceId": "default", "claims": [
+            { "visibility": "world", "fact_hash": HASH, "subject": null, "claim": null }] }),
+    );
+    assert_eq!(keys.len(), 1);
+    assert!(
+        !keys[0]["norm"].is_null(),
+        "the source fact gives the key its text: {keys:?}"
+    );
+    let pages = read(
+        &b,
+        json!({ "kind": "provenance_pages", "sourceId": "default", "keys": [
+            { "visibility": "world", "fact_hash": HASH, "subject": "*", "norm": null, "patterns": [] }] }),
+    );
+    assert_eq!(pages, vec![json!({ "id": id })]);
+}
