@@ -288,7 +288,7 @@ export async function checkLinkResolutionOpportunity(
     const [segmented] = await engine.executeRaw<{ n: number }>(
       `SELECT COUNT(*)::int AS n FROM (SELECT body_storage FROM pages WHERE deleted_at IS NULL${scope} ORDER BY id DESC LIMIT ${SAMPLE_LIMIT}) s WHERE s.body_storage = 'segmented'`,
       scopeParams,
-    ).catch(() => []);
+    ).catch((e: unknown) => { if (isMissingSchemaObject(e, 'column', 'body_storage')) return []; throw e; });
     const result = (check: Check) => withSkippedSegmented(check, Number(segmented?.n ?? 0));
     const totalPages = allSlugs.size;
     const sampledNote = totalPages > SAMPLE_LIMIT
@@ -356,11 +356,10 @@ export async function checkLinkResolutionOpportunity(
       ...(sampleDetails ? { details: sampleDetails } : {}),
     });
   } catch (e) {
-    return {
-      name,
-      status: 'ok',
-      message: `Skipped (${e instanceof Error ? e.message : String(e)})`,
-    };
+    // Only a missing pages table is a clean skip; a scan that failed for any other reason found nothing either way.
+    return isMissingSchemaObject(e, 'table', 'pages')
+      ? { name, status: 'ok', message: 'Skipped (pages table unavailable)' }
+      : checkError(name, 'scan for bare wikilinks', e, { details: { health: 'unknown' } });
   }
 }
 

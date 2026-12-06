@@ -427,12 +427,10 @@ export async function computeWedgedQueueCheck(
       },
     };
   } catch (e) {
-    // Pre-migration brains / transient errors: advisory check stays ok.
-    return {
-      name: 'wedged_queue',
-      status: 'ok',
-      message: `Skipped (${e instanceof Error ? e.message : String(e)})`,
-    };
+    // Only a pre-migration brain (no minion_jobs table) is a clean skip; any other failure left the queues unread.
+    return isMissingSchemaObject(e, 'table', 'minion_jobs')
+      ? { name: 'wedged_queue', status: 'ok', message: 'Skipped (minion_jobs table unavailable)' }
+      : checkError('wedged_queue', 'read the job queues', e, { details: { health: 'unknown' } });
   }
 }
 
