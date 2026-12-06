@@ -30,9 +30,6 @@ import { HIDDEN, OPEN, MISSING, SECRET_TEXT, put, memberKey, rawCall, held, norm
 
 const { parityTest } = parityArms(testBackends());
 
-const METHODS = ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity'] as const;
-const WRITE_METHODS = [...METHODS, 'readPageSnapshot', 'addLink'] as const;
-
 const untouched = async (engine: BrainEngine): Promise<void> => {
   expect((await engine.getPage(HIDDEN))?.compiled_truth).toBe(SECRET_TEXT);
   expect((await engine.getOntology(HIDDEN, { asof: '2031-01-01' })).length).toBe(0);
@@ -79,7 +76,7 @@ function expectAnswer(answer: Answer, reply: Reply): void {
 describe('a member\'s write tools on a private page', () => {
   for (const { name, tool, args, answer, alike } of TOOLS) {
     parityTest(`${name} on a private page the member cannot read ${answer === 'noop' ? 'removes nothing, as for a missing page,' : 'is refused'} and changes nothing`, {
-      rustMultiuserStop: MEMBER_KEY_SERVED_STOP(untouched), methods: [...WRITE_METHODS], timeout: 120_000,
+      rustMultiuserStop: MEMBER_KEY_SERVED_STOP(untouched), methods: ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity', 'readPageSnapshot', 'addLink'], timeout: 120_000,
     }, async (engine) => {
       await put(engine, HIDDEN, { visibility: 'private' });
       await put(engine, OPEN);
@@ -128,7 +125,7 @@ describe('a member\'s household tools on a private page', () => {
       rustMultiuserStop: MEMBER_KEY_SERVED_STOP(async engine => {
         expect((await engine.getPage(page))?.compiled_truth).toBe(page === HIDDEN ? SECRET_TEXT : HOUSEHOLD_SECRET);
       }),
-      methods: [...METHODS], timeout: 120_000,
+      methods: ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity'], timeout: 120_000,
     }, async (engine) => {
       await put(engine, HIDDEN, { visibility: 'private' });
       await engine.putPage(HOUSEHOLD_SLUG, { type: 'person' as never, title: 'Water example', compiled_truth: HOUSEHOLD_SECRET, timeline: '', frontmatter: { visibility: 'private' } });
