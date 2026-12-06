@@ -215,6 +215,9 @@ impl RedbReadOnlyKv {
                 "another record file took the place of the one this open read; nothing was written",
             )
         };
+        // The bytes the recovering open compares under its lock: a file a restore copies over this one in place keeps
+        // its inode, so only its bytes tell it apart, and it is never opened for writing.
+        let before = held.header().map_err(io)?;
         match open_read_only_pinned(&held) {
             Ok(Some(db)) => return Ok(Self { db }),
             Ok(None) => return Err(replaced()),
@@ -225,7 +228,7 @@ impl RedbReadOnlyKv {
         if let Some(hook) = BEFORE_LOOK_RECOVERY.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        match open_pinned(&held, Expect::Bytes).map_err(map)? {
+        match open_pinned(&held, Expect::Header(before)).map_err(map)? {
             Some(db) => drop(db),
             None => return Err(replaced()),
         }
@@ -831,15 +834,19 @@ fn open_read_only_pinned(
 /// Opens a file that a writer left without closing it (redb's `RepairAborted` on a read-only open): one writable open of
 /// a clone of the held file runs redb's recovery, and the look reads through that same handle (no transaction writes),
 /// so a writer that opens the file after the recovery cannot leave it for recovery again before the read. `None` when,
-/// under redb's lock, the path no longer names the held file or the file has no byte left ([`PinnedFile`]): the open then
-/// reads `FORMAT` and looks again from the start, so a file a restore puts in place is never opened for writing before
-/// its `FORMAT` is read.
-fn look_recovered(held: &HeldFile) -> std::result::Result<Option<LookHandle>, RecordsLook> {
+/// under redb's lock, the path no longer names the held file or its first bytes are not `before`, read before the
+/// read-only open that met `RepairAborted` ([`PinnedFile`], [`Expect::Header`]): the open then reads `FORMAT` and looks
+/// again from the start, so a file a restore puts in place, by rename or by a copy over this one, is never opened for
+/// writing before its `FORMAT` is read.
+fn look_recovered(
+    held: &HeldFile,
+    before: Vec<u8>,
+) -> std::result::Result<Option<LookHandle>, RecordsLook> {
     #[cfg(test)]
     if let Some(hook) = BEFORE_LOOK_RECOVERY.with(|h| h.borrow_mut().take()) {
         hook();
     }
-    let db = match open_pinned(held, Expect::Bytes) {
+    let db = match open_pinned(held, Expect::Header(before)) {
         Ok(Some(db)) => db,
         Ok(None) => return Ok(None),
         Err(e) => return Err(look_error(e)),
@@ -897,9 +904,10 @@ pub(crate) fn look(path: &Path) -> Result<Option<RecordsLook>> {
         held.expect = Expect::Empty;
         return Ok(Some(RecordsLook::NoBytes(held)));
     }
+    let before = held.header().map_err(io)?;
     let opened = match open_read_only_pinned(&held) {
         Ok(db) => Ok(db.map(LookHandle::ReadOnly)),
-        Err(DatabaseError::RepairAborted) => look_recovered(&held),
+        Err(DatabaseError::RepairAborted) => look_recovered(&held, before),
         Err(_) => {
             #[cfg(test)]
             if let Some(hook) = BEFORE_LOOK_RETRY.with(|h| h.borrow_mut().take()) {
@@ -907,9 +915,13 @@ pub(crate) fn look(path: &Path) -> Result<Option<RecordsLook>> {
             }
             // Once more: the writer whose lock failed the first open may have stopped since, also without closing the
             // file (a crash), which leaves it for redb's recovery as above, not damaged.
+            let before = match held.header() {
+                Ok(before) => before,
+                Err(e) => return Err(io(e)),
+            };
             match open_read_only_pinned(&held) {
                 Ok(db) => Ok(db.map(LookHandle::ReadOnly)),
-                Err(DatabaseError::RepairAborted) => look_recovered(&held),
+                Err(DatabaseError::RepairAborted) => look_recovered(&held, before),
                 Err(e) => Err(look_error(e)),
             }
         }

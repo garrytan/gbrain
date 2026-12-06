@@ -1536,3 +1536,61 @@ fn an_open_that_keeps_the_format_number_and_creates_nothing_never_sets_up_an_emp
         clean(&dir);
     }
 }
+
+/// A restore copies a clean newer store (a format this build does not open) over a crash-left record file in place,
+/// so the file keeps its inode, and puts the newer `FORMAT` in place, after the read-only open met redb's
+/// `RepairAborted` and before its recovery. The kept-format open and the seed check both refuse, and the newer store
+/// keeps every byte. Before, the recovery checked only that the inode was the same and the file had bytes, so it opened
+/// the copied file for writing and closed it (redb's allocator pages) before the refusal. Unix only
+/// (`redb_kv::FileId`).
+#[cfg(unix)]
+#[test]
+fn recovery_never_opens_a_store_a_restore_copies_over_the_record_file_for_writing() {
+    let mut failures = Vec::new();
+    for case in [
+        "kept open, concurrent false",
+        "kept open, concurrent true",
+        "seed check",
+    ] {
+        let name = format!("copy-over-{}", case.replace([' ', ','], "-"));
+        let healthy = fresh_dir(&format!("{name}-healthy"));
+        drop(Store::open_dir(&healthy, OpenOptions::default()).unwrap());
+        let dir = crash_left_copy(&healthy, &format!("{name}-crashed"));
+        let newer = store_at_format(&format!("{name}-newer"), 9_999);
+        let records_want = fs::read(newer.join(RECORDS_FILE)).unwrap();
+        let format_want = fs::read(newer.join(FORMAT_FILE)).unwrap();
+        let (from, to, bytes) = (newer.clone(), dir.clone(), records_want.clone());
+        crate::redb_kv::BEFORE_LOOK_RECOVERY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::rename(from.join(FORMAT_FILE), to.join(FORMAT_FILE)).unwrap();
+                fs::write(to.join(RECORDS_FILE), &bytes).unwrap();
+            }))
+        });
+        let refused = match case {
+            "seed check" => Store::stored_seed_id_at(&dir).err().map(|e| e.code),
+            _ => Store::open_dir(&dir, keep_options(case.ends_with("true")))
+                .err()
+                .map(|e| e.code),
+        };
+        let mut wrong = Vec::new();
+        if crate::redb_kv::BEFORE_LOOK_RECOVERY.with(|hook| hook.borrow_mut().take().is_some()) {
+            wrong.push("the restore did not run".to_string());
+        }
+        if refused.is_none() {
+            wrong.push("read or opened the newer store".to_string());
+        }
+        if fs::read(dir.join(RECORDS_FILE)).unwrap() != records_want {
+            wrong.push("the newer record file's bytes changed".to_string());
+        }
+        if fs::read(dir.join(FORMAT_FILE)).unwrap() != format_want {
+            wrong.push("the newer FORMAT changed".to_string());
+        }
+        if !wrong.is_empty() {
+            failures.push(format!("{case} ({refused:?}): {}", wrong.join("; ")));
+        }
+        for d in [&healthy, &dir, &newer] {
+            clean(d);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
