@@ -5,6 +5,47 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
+## 0. Update, 2026-12-06 about 2:15 PM PST (Sun Dec 6)
+
+This section supersedes sections 1 to 5 where they differ. The rest is history.
+
+- Lane head on origin: `vorflux/m8-m9-extract-stubs` =
+  `823949a7d3ad76ca9ebb5a7d8d443f2256e30fc2`. Plain pushes, no force, no rebase.
+  - `0023e57d2e`: merge of `rust-engine/multiuser` `7b24fb40ad` (`--no-ff`).
+  - `3f7fcfd0d5`: section 4 item A (removed folder rule, put_page and stub path). Done Sun Dec 6.
+  - `6e0b80abdd`: section 4 item B (later steps follow the saved row id, not the name). Done Sun Dec 6.
+  - `cd4fca390a`: stdio members checked, fallback keeps the deleted page's version, no save without a readback.
+  - `c1840156ac`: no timeline entry or backlink after a grant is revoked.
+  - `c7363dc316`: test-only fix, the stdio test also passes alone.
+  - `07677199b8`: stdio writers reached through the running server are checked.
+  - `823949a7d3`: changelog lists the open items below.
+- No PR is open. Open one only when the coordinator asks. The owner reviews it
+  the same day as the privacy and access reviewer.
+
+### Open must-fix items before the multi-user master PR (one follow-up, due Tue Dec 15)
+
+These do not block the lane push. Each needs a fail-first test; the privacy
+reviewer reviews the fix.
+
+| Name | What | Where |
+|---|---|---|
+| B2 | A source federated while put_page or name extraction saves a member's new page can leave the page with no reader limit: both decide readers only before the save. Fix put_page and the stub path together; fail-first on PGLite, Postgres and Rust. | `src/core/enrichment-stub-write.ts` (stubWriterReaders), put_page preparation |
+| C2 | When name extraction finds an existing page, the timeline entry and backlink are written by slug with no revision or grant recheck. Same on trunk `7b24fb40ad`. | `src/core/enrichment-service.ts` existing-entity path (`stub` null) |
+| D2 | The backlink checks only one end (`sourceHidden` is read once before the batch), and `backlinkCreated` can tell the caller that a page it cannot read exists. Same on trunk. | `src/core/enrichment-service.ts` backlink step |
+
+### Named notes (no fix in this lane)
+
+| Name | What | Follow-up |
+|---|---|---|
+| A (round-1 #2) | A streamed upload over the size limit does not recheck the folder rule at the save (upload-streamed and ingest-capture paths). | existing named note |
+| B (round-2 #4) | A member's new page under a folder rule that leaves the member out is saved but not readable by that member (`page_not_found`); put_page does the same. No leak. | with B2, Tue Dec 15 |
+| E (round-1 #8) | The direct-write fallback adds no `page.published` row. | Tue Dec 15 |
+| Note C | A `markBeliefCommits` failure in `withUnmanagedBeliefs` (`import-file.ts:877`) makes the fallback hit `revision_conflict`, reported as a create race. | Tue Dec 15 |
+| Managed path | On a managed brain, name extraction lowers trust by slug in `writeManagedEntities`, and a same-name race stops the whole call. | changelog Known limit |
+
+Refuted: round-1 #4 (incarnation sampled per name). Receipt reason: the caller
+holds the grant for that source id, and a later put_page would write the same page.
+
 ## 1. Current state
 
 - The extract_entities member-stub work is shipped to its lane branch and is
