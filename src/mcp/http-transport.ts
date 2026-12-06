@@ -57,7 +57,7 @@ import { disabledOpsForPublishGates } from './publish-gates.ts';
 import { loadServeConfigs } from './serve-config.ts';
 import { buildDefaultLimiters, type RateLimiter } from './rate-limit.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
-import { resourceRefusal, rustHttpServing, withHttpPrincipalSession, withHttpResourceSession } from '../core/rust-engine/served/http-session.ts';
+import { resourceFault, resourceRefusal, ResourceGateFault, rustHttpServing, withHttpPrincipalSession, withHttpResourceSession } from '../core/rust-engine/served/http-session.ts';
 import { degradedLastError, isEngineDegraded } from '../core/degraded-marker.ts';
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
@@ -522,9 +522,9 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
           return Response.json({ jsonrpc: '2.0', id, ...(read ?? { error: { code: -32602, message: 'Unknown or unavailable resource' } }) }, { headers: corsHeaders(origin) });
         } catch (error) {
           const refused = resourceRefusal(error);
-          if (!refused) throw error;
-          logRequest(auth.tokenName!, method, 'denied', Date.now() - startedMs);
-          return Response.json({ jsonrpc: '2.0', id, error: refused }, { headers: corsHeaders(origin) });
+          if (!refused && !(error instanceof ResourceGateFault)) throw error;
+          logRequest(auth.tokenName!, method, refused ? 'denied' : 'error', Date.now() - startedMs);
+          return Response.json({ jsonrpc: '2.0', id, error: refused ?? resourceFault(error as ResourceGateFault) }, { headers: corsHeaders(origin) });
         }
       }
 

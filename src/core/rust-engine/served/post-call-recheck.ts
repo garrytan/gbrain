@@ -33,12 +33,15 @@ async function stillHeld({ engine, bearer, member, grantRevision, credentialId }
   return ownerKeyIsLive(await engine.readActiveAccessTokenByHash(hashToken(bearer), 'transport'), owner, credentialId, grantRevision);
 }
 
-/** `result` as it is, or (the owner or key moved while the call ran) the refusal in the tool error envelope, else thrown. */
-export async function withheldIfMoved<T>(result: T, held: Held): Promise<T> {
+/**
+ * `result` as it is, or (the owner or key moved while the call ran) the refusal in the tool error envelope, else thrown.
+ * `readOnly`: the caller knows the call only read (a resource request), so the refusal says nothing was written.
+ */
+export async function withheldIfMoved<T>(result: T, held: Held, readOnly = false): Promise<T> {
   if ((result as { isError?: unknown } | null)?.isError === true) return result;
   if (await stillHeld(held)) return result;
   const { movedDuringCall } = await import('../principal-session.ts');
-  const refusal = movedDuringCall(false); // the front cannot tell a read from a write: it says the call may have written
+  const refusal = movedDuringCall(readOnly); // a tool call's front cannot tell a read from a write: it says the call may have written
   if (!Array.isArray((result as { content?: unknown } | null)?.content)) throw refusal;
   const { errorResult } = await import('../../../mcp/dispatch.ts');
   return errorResult(refusal, { remote: true, transport: 'http' }, { mutating: true }) as T;

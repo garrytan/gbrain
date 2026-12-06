@@ -53,7 +53,7 @@ type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRu
  * this process takes the brain over waits for the store, so it is gated as the store decides, never let through ungated.
  */
 export async function withHttpPrincipalSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
-  member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null): Promise<T> {
+  member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null, readOnly = false): Promise<T> {
   const rust = engine as HttpEngine & { addon?: object };
   // A process taking the brain over is already the owner but has no store yet, so neither a store nor a storeless front
   // would decide: wait for the open, then decide on the store. A store that fails to open refuses with its own error.
@@ -68,7 +68,7 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
     const result = await fn(gate.session);
     if (!gate.admitted) return result;
     // The gate decided once, when the call started: check the owner and the key again now it has ended (served/post-call-recheck.ts).
-    return (await import('./post-call-recheck.ts')).withheldIfMoved(result, { engine: rust as never, bearer: bearer!, member, grantRevision, credentialId: String(credential!.id) });
+    return (await import('./post-call-recheck.ts')).withheldIfMoved(result, { engine: rust as never, bearer: bearer!, member, grantRevision, credentialId: String(credential!.id) }, readOnly);
   }
   const { openPrincipalSession } = await import('../principal-session.ts');
   let opened: Awaited<ReturnType<typeof openPrincipalSession>> | null = null;
@@ -85,12 +85,45 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
 /**
  * Runs one MCP resources/list or resources/read of a multi-user Rust brain behind the gate a tool call takes: the same principal
  * session (or, on a front with no store, the owner-only gate) decides first, so an unbound, non-owner or revoked credential
- * is refused `permission_denied` before anything is listed or read, and `fn` gets the session its own reads run in. Off, `fn` runs with no session.
+ * is refused `permission_denied` before anything is listed or read, and `fn` gets the session its own reads run in. The
+ * session's check runs again once `fn` ends, as a tool call's does, so a key revoked, rescoped or unbound while the read ran
+ * gets the refusal, not the result (a read: the refusal says nothing was written). An error `fn` raises passes unchanged; any
+ * other fault of the gate is a `ResourceGateFault`. Off, `fn` runs with no session.
  */
 export async function withHttpResourceSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
   member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null): Promise<T> {
-  return withHttpPrincipalSession(engine, bearer, async session => { await session?.run('whoami', { readOnly: true }, async () => undefined); return fn(session); },
-    member, grantRevision, credential);
+  let readFailed: { error: unknown } | null = null;
+  try {
+    return await withHttpPrincipalSession(engine, bearer, async session => {
+      const check = () => session?.run('whoami', { readOnly: true }, async () => undefined);
+      await check();
+      let result: T;
+      try { result = await fn(session); } catch (error) { readFailed = { error }; throw error; }
+      // The key moved while the read ran: the refusal a tool call's own after-call check gives, for a read.
+      try { await check(); } catch (error) { throw resourceRefusal(error) ? (await import('../principal-session.ts')).movedDuringCall(true) : error; }
+      return result;
+    }, member, grantRevision, credential, true);
+  } catch (error) {
+    if ((readFailed as { error: unknown } | null)?.error === error || resourceRefusal(error)) throw error;
+    throw new ResourceGateFault(error);
+  }
+}
+
+/** A fault of the resource gate that is not a refusal (a failed owner or key read): the caller answers `resourceFault`, never the fault's own text. */
+export class ResourceGateFault extends Error {
+  readonly fault: unknown;
+  constructor(fault: unknown) { super('the resource gate failed'); this.name = 'ResourceGateFault'; this.fault = fault; }
+}
+
+/**
+ * The JSON-RPC internal error a resource request answers when its gate failed: the fault's public code (a snake_case
+ * `code`, such as a retryable one) and a fixed message; the fault's message and stack stay on the server.
+ */
+export function resourceFault(error: ResourceGateFault): { code: number; message: string; data?: { code: string } } {
+  const code = (error.fault as { code?: unknown } | null)?.code;
+  const named = typeof code === 'string' && /^[a-z][a-z0-9_]*$/.test(code) ? code : null;
+  console.error(`[gbrain] a resource request's gate failed (${named ?? 'no code'}); nothing was read`);
+  return { code: -32603, message: 'Internal error: the request could not be checked, so nothing was read.', ...(named ? { data: { code: named } } : {}) };
 }
 
 /** The JSON-RPC error a resource request answers when the gate refused it (the shape the other refusals of a resource request use), or null for any other error. */

@@ -167,5 +167,25 @@ describeAddon('the owner-only gate on an HTTP server that is the owner\'s client
         }
       }
     });
+
+    // A gate that fails (not a refusal) answers a JSON-RPC internal error with the fault's code only: its message and stack stay on the server.
+    test(`${surface}: a resource request whose gate fails answers an internal error that carries none of the fault's text`, async () => {
+      const real = client.getConfig.bind(client);
+      const fault = Object.assign(new Error('owner read failed: pw-example-canary at /srv/brain-example'), { code: 'store_busy' });
+      (client as unknown as { getConfig: unknown }).getConfig = async (key: string) => { if (key === 'access.owner_member') throw fault; return real(key); };
+      try {
+        for (const [method, params] of [['resources/list', {}], ['resources/read', { uri: 'gbrain://capabilities' }]] as const) {
+          const r = await rpc(port(), 'secret-owner', method, params);
+          const body = JSON.parse(r.text.startsWith('event:') ? r.text.split('\ndata: ')[1]!.split('\n')[0]! : r.text) as { error?: { code?: number; message?: string; data?: unknown } };
+          expect({ method, status: r.status, result: r.result, error: body.error }).toEqual({ method, status: 200, result: undefined,
+            error: { code: -32603, message: expect.stringMatching(/^(MCP error -32603: )?Internal error: the request could not be checked, so nothing was read\.$/), data: { code: 'store_busy' } } });
+          expect(r.text).not.toContain('pw-example-canary');
+          expect(r.text).not.toContain('brain-example');
+        }
+      } finally {
+        (client as unknown as { getConfig: unknown }).getConfig = real;
+      }
+      expect(JSON.stringify((await rpc(port(), 'secret-owner', 'resources/read', { uri: 'gbrain://capabilities' })).result)).toContain('gbrain://capabilities');
+    });
   }
 });

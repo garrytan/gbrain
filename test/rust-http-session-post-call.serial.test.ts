@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
-import { withHttpPrincipalSession } from '../src/core/rust-engine/served/http-session.ts';
+import { withHttpPrincipalSession, withHttpResourceSession } from '../src/core/rust-engine/served/http-session.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
@@ -96,6 +96,18 @@ describeAddon('a call whose key or owner changed while it ran, on a real multi-u
     });
     expect(write?.message).toContain('cannot undo');
   });
+
+  test('a resource read whose key is revoked while it ran is refused, not answered, and says nothing was written', async () => {
+    await key('resource-key', 'secret-resource', OTHER);
+    await key('resource-steady', 'secret-resource-steady', OTHER);
+    const caps = { contents: [{ uri: 'gbrain://capabilities', text: 'grant' }] };
+    const steady = await withHttpResourceSession(engine, 'secret-resource-steady', async () => caps, { id: OTHER });
+    const got = await failure(withHttpResourceSession(engine, 'secret-resource', async () => {
+      await (engine as unknown as { revokeAccessToken(id: string): Promise<unknown> }).revokeAccessToken(ids['resource-key']!);
+      return caps;
+    }, { id: OTHER }));
+    expect({ steady, code: got?.code, detail: got?.detail }).toEqual({ steady: caps, code: 'permission_denied', detail: 'reason=grant_moved_during_call written=nothing' });
+  });
 });
 
 describe('a call whose owner changed while it ran, on a front with no store of its own', () => {
@@ -134,6 +146,29 @@ describe('a call whose owner changed while it ran, on a front with no store of i
       expect({ kind, steady: steady.isError, revoked: revoked.isError, rebound: rebound.isError, rescoped: rescoped.isError })
         .toEqual({ kind, steady: undefined, revoked: true, rebound: true, rescoped: true });
     }
+  });
+
+  test('a resource read on either front whose owner moved while it ran is refused and says nothing was written', async () => {
+    for (const kind of ['served', 'owner_client'] as const) {
+      owner.value = OWNER;
+      const got = await failure(withHttpResourceSession(front(kind) as never, 'bearer', async () => { owner.value = OTHER; return { contents: [] }; }, { id: OWNER }, 3, KEY));
+      owner.value = OWNER;
+      expect({ kind, code: got?.code, detail: got?.detail }).toEqual({ kind, code: 'permission_denied', detail: 'reason=grant_moved_during_call written=nothing' });
+    }
+  });
+
+  test('a resource read whose gate fails (the owner read faults) is a ResourceGateFault, answered with its code only, never its text', async () => {
+    const { ResourceGateFault, resourceFault } = await import('../src/core/rust-engine/served/http-session.ts');
+    const fault = Object.assign(new Error('owner read failed at postgres://user-example:pw-example@db.example/brain'), { code: 'store_busy' });
+    const broken = { ...front('served'), getConfig: async () => { throw fault; } };
+    let read = false;
+    const got = await withHttpResourceSession(broken as never, 'bearer', async () => { read = true; return { contents: [] }; }, { id: OWNER }, 3, KEY).then(() => null, (e: unknown) => e);
+    expect({ read, isFault: got instanceof ResourceGateFault }).toEqual({ read: false, isFault: true });
+    const reply = resourceFault(got as InstanceType<typeof ResourceGateFault>);
+    expect(reply).toEqual({ code: -32603, message: 'Internal error: the request could not be checked, so nothing was read.', data: { code: 'store_busy' } });
+    // The read's own error passes unchanged (an unknown resource is still the resource's answer).
+    const own = new Error('unknown resource');
+    expect(await withHttpResourceSession(front('served') as never, 'bearer', async () => { throw own; }, { id: OWNER }, 3, KEY).then(() => null, (e: unknown) => e)).toBe(own);
   });
 
   test('a result that is not a tool result is refused with the typed error instead', async () => {
