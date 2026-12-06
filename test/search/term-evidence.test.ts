@@ -261,6 +261,7 @@ describe('computeTermEvidence (pure)', () => {
     expect(extractQueryContentTerms('check //user:samplemarker@example.test').map(t => t.term)).toEqual(['check']);
     expect(extractQueryContentTerms('check //user:samplemarker@[::1]').map(t => t.term)).toEqual(['check']);
     expect(extractQueryContentTerms('check href="//user:samplemarker@[::1]"').map(t => t.term)).toEqual(['check']);
+    expect(extractQueryContentTerms('check //user:samplemarker@[::1].').map(t => t.term)).toEqual(['check']);
     // 64 KiB adversarial dotted non-URL stays strictly linear-time (no quadratic URL pre-pass).
     const dottedStart = performance.now();
     extractQueryContentTerms('a.'.repeat(30_000));
@@ -291,6 +292,9 @@ describe('computeTermEvidence (pure)', () => {
     expect(computeTermEvidence('https://example.test/Products', [
       makeRow({ title: 'Bold Markdown', chunk_text: '**Docs are at https://example.test/Products.**' }),
     ]).meta).toBeUndefined();
+    expect(computeTermEvidence('https://example.test/Products', [
+      makeRow({ title: 'Star Path', chunk_text: 'Draft at https://example.test/Products*draft here.' }),
+    ]).meta).toEqual({ missing_from_results: ['https://example.test/…'] });
     expect(computeTermEvidence('https://example.test/Products', [
       makeRow({ title: 'Ellipsis', chunk_text: 'Docs are at https://example.test/Products...' }),
     ]).meta).toBeUndefined();

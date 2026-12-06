@@ -156,7 +156,7 @@ function isUrlLikeToken(tok: string): boolean {
   if (protoIdx === 0 || (protoIdx > 0 && protoIdx <= 260 && /[([<=:"'`]/.test(tok[protoIdx - 1]!))) {
     const after = tok.slice(protoIdx + 2, protoIdx + 264);
     const sep = after.search(/[/?#]/);
-    const authority = sep > 0 ? after.slice(0, sep) : after.replace(/["'`)}>」,;:!?。，、？！；：…]+$/u, '');
+    const authority = sep > 0 ? after.slice(0, sep) : after.replace(/["'`)}>」*,.;:!?。，、？！；：…]+$/u, '');
     if (authority.length > 0) {
       const at = authority.lastIndexOf('@');
       const host = at >= 0 ? authority.slice(at + 1) : authority;
@@ -659,10 +659,9 @@ function fieldContainsUrl(field: string, id: Identifier): boolean {
       let tail = pos + exactSuffix.length;
       if (tail < field.length && field[tail] === '/') tail++;
       let p = tail;
-      while (p < field.length && /[.,;:!?]/.test(field[p]!)) p++;
-      const afterPunct = p < field.length ? field[p]! : '';
-      const isClosingDelim = (ch: string) => ch === '' || /^[\s"'`*<>()[\]{}。，、？！；：…「」『』（）【】《》“”‘’]$/.test(ch);
-      const rightOk = isClosingDelim(afterPunct);
+      while (p < field.length && /[.,;:!?*]/.test(field[p]!)) p++;
+      const afterTrail = p < field.length ? field[p]! : '';
+      const rightOk = afterTrail === '' || /^[\s"'`<>()[\]{}。，、？！；：…「」『』（）【】《》“”‘’]$/.test(afterTrail);
       if (hostLeftOk && rightOk) return true;
     }
     pos = field.indexOf(exactSuffix, pos + 1);
