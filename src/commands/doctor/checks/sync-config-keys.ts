@@ -4,7 +4,7 @@
  * the environment variable that replaces it, and lists stored rollback keys with their windows.
  */
 import type { Check } from '../../doctor.ts';
-import { agentFix } from '../check-fix.ts';
+import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { RETIRED_SYNC_KEYS, SYNC_ROLLBACK_KEYS, effectiveSyncKey, type RetiredSyncKey } from '../../../core/sync-config-keys.ts';
 import { CONFIG_ROLLBACK_WINDOWS } from '../../../core/wire-skew.ts';
@@ -12,7 +12,17 @@ import { CONFIG_ROLLBACK_WINDOWS } from '../../../core/wire-skew.ts';
 async function runSyncConfigKeys(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
-  const stored = async (key: string) => engine.getConfig(key).catch(() => null);
+  const failedKeys: string[] = [];
+  let firstError: unknown;
+  const stored = async (key: string) => {
+    try {
+      return await engine.getConfig(key);
+    } catch (err) {
+      failedKeys.push(key);
+      if (firstError === undefined) firstError = err;
+      return null;
+    }
+  };
   const unapplied: Array<{ key: string; stored: string; effective: string; replacement: string | null }> = [];
   for (const retired of Object.values(RETIRED_SYNC_KEYS) as RetiredSyncKey[]) {
     const value = await stored(retired.key);
@@ -26,6 +36,14 @@ async function runSyncConfigKeys(ctx: DoctorContext): Promise<Check[]> {
   }
   const rollbackLine = rollback.length
     ? ` Rollback keys set on this brain (honored, not tunables): ${rollback.map(row => `${row.key}=${row.stored} (until at least ${row.honored_until})`).join(', ')}.` : '';
+  if (!unapplied.length && failedKeys.length > 0) {
+    checks.push(
+      checkError('sync_config_keys', 'read sync config keys', firstError, {
+        details: { health: 'unknown', failed_keys: failedKeys, unapplied, rollback },
+      }),
+    );
+    return checks;
+  }
   if (!unapplied.length) {
     checks.push({ name: 'sync_config_keys', status: 'ok', message: `No retired sync config key is stored on this brain.${rollbackLine}`, details: { unapplied, rollback } });
     return checks;
