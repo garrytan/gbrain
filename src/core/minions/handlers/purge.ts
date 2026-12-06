@@ -18,6 +18,18 @@ export function makePurgeHandler(engine: BrainEngine): MinionHandler {
     let pagesBlocked: Array<{ source_id: string; slug: string; reason: string }> = [];
     let pagesError: string | undefined;
     let sourcesPurged: string[] = [];
+    if (dryRun) {
+      if (scope === 'pages' || scope === 'all') {
+        const { approvedPurgeFilter, selectPurgeCandidates } = await import('../../persistence/purge-deleted.ts');
+        const targets = Array.isArray(job.data.purge_targets) ? job.data.purge_targets.filter((t): t is string => typeof t === 'string') : job.name === APPROVED_PURGE_JOB ? [] : null;
+        const preview = await selectPurgeCandidates(engine, olderThanHours, { automatic: true, model: false });
+        const list = preview.managed ? preview.candidates : (preview.pages ?? []);
+        const filter = targets ? approvedPurgeFilter(targets) : null;
+        pagesPurged = filter ? list.filter(filter).length : list.length;
+        pagesBlocked = preview.blocked;
+      }
+      return { pagesPurged, pagesBlocked, sourcesPurged: [], sourcesBlocked: [], checkpointsPurged: 0, dryRun: true };
+    }
     if (scope === 'pages' || scope === 'all') {
       // #7130: the job runs without consent, so it keeps managed sync tombstones with no live twin, like the cycle phase.
       // GST-4183: a job an agent queued inside the restore window carries the pages its owner approved (guardPurgeJob).

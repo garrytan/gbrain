@@ -556,13 +556,13 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
         command: purge.automatic ? 'gbrain maintain --purge' : 'gbrain pages purge-deleted',
         allowBulkPurge,
       });
-      // Bind execution to the exact pages counted by the breaker so concurrent expiries cannot grow past 50%.
-      const allowedSet = new Set(counted.map((p) => `${p.source_id}/${p.slug}`));
-      const prevOnly = purge.only;
-      boundOnly = prevOnly
-        ? (p) => prevOnly(p) && allowedSet.has(`${p.source_id}/${p.slug}`)
-        : (p) => allowedSet.has(`${p.source_id}/${p.slug}`);
     }
+    // Always bind execution to the exact previewed set (even when empty) so concurrent expiries cannot bypass the breaker.
+    const allowedSet = new Set(counted.map((p) => `${p.source_id}/${p.slug}`));
+    const prevOnly = purge.only;
+    boundOnly = prevOnly
+      ? (p) => prevOnly(p) && allowedSet.has(`${p.source_id}/${p.slug}`)
+      : (p) => allowedSet.has(`${p.source_id}/${p.slug}`);
   }
   // GST-2766: an owner purge a park held is recorded apart from the park, so the carry clearing the park never drops it.
   await releaseStaleHolds(engine);

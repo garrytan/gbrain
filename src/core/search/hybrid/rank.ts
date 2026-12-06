@@ -344,7 +344,7 @@ export async function rerankAndPin(
   const rerankerOpts = resolvedMode.diverse_pool_depth > baseRerankerOpts.topNIn
     ? { ...baseRerankerOpts, topNIn: resolvedMode.diverse_pool_depth } : baseRerankerOpts;
   if (resolvedMode.subquery_fusion === 'max_rrf' && subqueryCandidates && subqueryCandidates.size > 1) {
-    deduped = ensureSubqueryCoveragePool(deduped, subqueryCandidates, rerankerOpts.enabled ? rerankerOpts.topNIn : req.limit + req.offset);
+    deduped = ensureSubqueryCoveragePool(deduped, subqueryCandidates, rerankerOpts.enabled ? rerankerOpts.topNIn : req.limit);
   }
 
   // is stamped `reranker_skipped` (ranking-only — never shortens the cache TTL

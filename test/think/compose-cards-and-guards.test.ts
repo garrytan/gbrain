@@ -12,6 +12,7 @@ import {
   evaluateBulkPurgeBreaker,
 } from '../../src/core/persistence/bulk-purge-breaker.ts';
 import { purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle, purgeTargets, selectPurgeCandidates } from '../../src/core/persistence/purge-deleted.ts';
+import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
 import { parsePurgeArgs } from '../../src/commands/pages.ts';
 import { runEvalPrune } from '../../src/commands/eval-prune.ts';
 import { runJobsPrune } from '../../src/commands/jobs/prune.ts';
@@ -341,8 +342,18 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
     expect((routineErr as OperationError).code).toBe('bulk_purge_aborted');
 
     const selection = await selectPurgeCandidates(engine, 72, { automatic: true });
-    const approved = await handler({
+    const dryRunRes = await handler({
       id: 2,
+      name: APPROVED_PURGE_JOB,
+      data: { scope: 'pages', olderThanHours: 72, dryRun: true, purge_targets: purgeTargets(selection) },
+    } as never) as { pagesPurged: number; dryRun: boolean };
+    expect(dryRunRes.dryRun).toBe(true);
+    expect(dryRunRes.pagesPurged).toBe(7);
+    const afterDryRun = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
+    expect(Number(afterDryRun[0]!.n)).toBe(11);
+
+    const approved = await handler({
+      id: 3,
       name: APPROVED_PURGE_JOB,
       data: { scope: 'pages', olderThanHours: 72, purge_targets: purgeTargets(selection) },
     } as never) as { pagesPurged: number };
@@ -443,6 +454,38 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
     }
     expect(caught).toBeInstanceOf(OperationError);
     expect((caught as OperationError).code).toBe('bulk_purge_aborted');
+  });
+
+  test('empty preview still binds execution allowlist so concurrent cutoff crossings cannot bypass the breaker', async () => {
+    for (let i = 0; i < 4; i++) {
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, NULL)",
+        ['notes/live-' + i],
+      );
+    }
+    // 7 tombstones NOT YET past the 72h cutoff during preview (71h old)
+    for (let i = 0; i < 7; i++) {
+      await engine.executeRaw(
+        "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, now() - interval '71 hours')",
+        ['notes/racy-' + i],
+      );
+    }
+    let fired = false;
+    installFaultHook(async (point) => {
+      if (point === 'purge:after_carry' && !fired) {
+        fired = true;
+        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug LIKE 'notes/racy-%'");
+      }
+    });
+    try {
+      const res = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+      expect(fired).toBe(true);
+      expect(res.count).toBe(0);
+    } finally {
+      installFaultHook(undefined);
+    }
+    const remaining = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
+    expect(Number(remaining[0]!.n)).toBe(11);
   });
 
   test('parseMaintainArgs parses --allow-bulk-purge cleanly without breaking defaults', () => {

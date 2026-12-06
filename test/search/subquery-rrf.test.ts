@@ -391,4 +391,34 @@ describe('subqueryMaxRrfFusion — raw unnormalized per-sub-query MAX-RRF (Astra
     expect(rerankerInputDocs.some(d => d.includes('zirconium alloy'))).toBe(true);
     expect(rerankerInputDocs.some(d => d.includes('beryllium mirror'))).toBe(true);
   });
+
+  test('pagination with offset is stable under max_rrf when reranking is disabled (no duplicates or skipped rows)', async () => {
+    const vec0 = new Float32Array(1536); vec0[0] = 1;
+    const vec1 = new Float32Array(1536); vec1[1] = 1;
+    for (let i = 0; i < 3; i++) {
+      await engine.putPage('notes/pg0-' + i, { type: 'note', title: 'PG0 ' + i, compiled_truth: 'delta signal ' + i, timeline: '' });
+      const v = new Float32Array(1536); v[0] = 0.99 - i * 0.01;
+      await installFixtureChunks(engine, 'notes/pg0-' + i, [{ chunk_index: 0, chunk_text: 'delta signal ' + i, chunk_source: 'compiled_truth', embedding: v }]);
+    }
+    await engine.putPage('notes/pg1-only', { type: 'note', title: 'PG1 Only', compiled_truth: 'tungsten filament', timeline: '' });
+    await installFixtureChunks(engine, 'notes/pg1-only', [{ chunk_index: 0, chunk_text: 'tungsten filament', chunk_source: 'compiled_truth', embedding: vec1 }]);
+
+    await engine.setConfig(SUBQUERY_FUSION_KEY, 'max_rrf');
+    const opts = {
+      limit: 2,
+      expansion: true,
+      reranker: { enabled: false, topNIn: 30, topNOut: null, model: 'voyage:rerank-3-lite', timeoutMs: 5000 },
+      expandFn: async () => ['delta signal', 'tungsten filament'],
+      queryEmbedFn: async (q: string) => (q === 'tungsten filament' ? vec1 : vec0),
+    };
+    const page1 = await hybridSearch(engine, 'delta signal', { ...opts, offset: 0 });
+    const page2 = await hybridSearch(engine, 'delta signal', { ...opts, offset: 2 });
+    const slugs1 = page1.map(r => r.slug);
+    const slugs2 = page2.map(r => r.slug);
+    expect(slugs1).toHaveLength(2);
+    expect(slugs2).toHaveLength(2);
+    // Page 1 and page 2 must be completely disjoint (no duplicated hit across offset boundaries!)
+    const combined = new Set([...slugs1, ...slugs2]);
+    expect(combined.size).toBe(4);
+  });
 });
