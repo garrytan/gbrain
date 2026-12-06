@@ -39,7 +39,7 @@ def last(k, part, S=None):
 notes = {}
 R = notes["refs"] = [
     f"master: {MASTER}. rust-engine/main: {MAIN}" + ("." if MAIN_PUSHED else " (sync 8 head; the final regeneration reruns on the pushed head)."),
-    f"The plan names rust-engine/main {MAIN[:10]}. The pushed head d840700ca2 is {MAIN[:10]} plus one commit that only refreshes test/engine-parity/coverage.tsv (6 lines changed), so every cut and gap figure here holds for d840700ca2.",
+    f"The plan names rust-engine/main {MAIN[:10]} (sync 8, master {MASTER[:10]}). The pushed head is now c75cce9076 (sync 9, which merges master af096d47f4). Every cut, gap and proof figure here is for {MAIN[:10]}; none is re-measured on c75cce9076. The final regeneration reruns on the pushed head.",
     f"rust-engine/main {MAIN[:10]} already merges master {MASTER[:10]}, so the gap is its tree against master. "
     f"Gap = `git diff -M {MASTER[:10]} {MAIN[:10]}` minus the trunk-only files: {sum(status.values())} paths ({status.get('A', 0)} added, {status.get('M', 0)} changed, {status.get('D', 0)} deleted). A1 (non-test source lines added under src/ and rust/, hub units included) = {sum(a1[p] for p in prs)}.",
     "Supersedes manifest cf469ac1f8. The coordinator's ruling (cuts-runtime A): each `B:<member>` bundle carries its full implementation, Rust `mod`/`use` edges are in the graph, and section 11 proves every cut at runtime, not by typecheck only.",

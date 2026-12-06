@@ -124,4 +124,10 @@ for (const p of paths) {
   console.log(`blob check ${id}: ${want.length - bad.length} of ${want.length} copied files match their source blob; ${rebuilt} rebuilt hub files; ${absent} absent`);
   if (bad.length) process.exit(3);
 }
+// late-member check (OFF unless --late-check or CUT_LATE_CHECK=1): a file placed at or before this cut that calls a store member,
+// or asks for a capability, which the Rust engine serves only from a later cut. Static; see LATEMEMBER.md.
+if (args.includes('--late-check') || process.env.CUT_LATE_CHECK === '1') {
+  const r = Bun.spawnSync(['bun', join(dirname(new URL(import.meta.url).pathname), 'latemember.ts'), '--plan', planPath, '--repo', repo, '--cut', id], { stdout: 'inherit', stderr: 'inherit', env: process.env });
+  if (r.exitCode !== 0) { console.error(`late-member check ${id}: FAILED (exit ${r.exitCode}); the tree is written, the cut is not accepted`); process.exit(r.exitCode === 4 ? 4 : 5); }
+}
 console.log(`cut ${id}: master ${plan.master.slice(0, 10)} + ${k + 1} PRs (${plan.prs.slice(0, k + 1).join(' ')}) -> ${out} (${wrote} written, ${removed} removed)`);
