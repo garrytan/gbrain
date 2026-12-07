@@ -99,6 +99,7 @@ Every refusal, setup notice, recorded-time code, and maintenance procedure below
 | <a id="setup-refusals"></a><a id="setup-harness-unsupported"></a><a id="setup-owner-conflict"></a><a id="setup-hosted-connection"></a><a id="turn-hook-not-loaded"></a><a id="hook-session-cwd"></a><a id="hook-starts-gbrain-in-the-session-directory"></a>Setup refusals | Harness wiring refusals (`live_serve`, `unowned_entry`, hosted connection, turn hooks) | [Setup refusals](../reference/repair-runbook.md#setup-refusals) |
 | <a id="connection-notices"></a><a id="grant-blocked-operations"></a><a id="hidden-tool-content"></a>Connection notices | Grant-blocked operations and hidden tool content notices | [Connection notices](../reference/repair-runbook.md#connection-notices) |
 | <a id="identity-backfill"></a>Identity backfill | `gbrain identity backfill` preview-first owner attribution | [Identity backfill](../reference/repair-runbook.md#identity-backfill) |
+| <a id="backfill-attended"></a>Attended-link backfill | `gbrain repair backfill-attended` dry-run-first, keyset-chunked backfill of missing `person --attended--> meeting/transcript` links without mutating pages or files | [Explicit attendance evidence](attendance-evidence.md) |
 
 ## Related
 

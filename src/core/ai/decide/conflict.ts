@@ -32,15 +32,76 @@ export interface S9ConflictBand {
   max: number | null;
 }
 
+export type S9ConflictBandSource = 'override' | 'calibrated' | 'default';
+
 export interface ResolvedS9ConflictBand extends S9ConflictBand {
   key: string;
-  source: 'override' | 'default';
+  source: S9ConflictBandSource;
 }
 
 export const DEFAULT_S9_CONFLICT_BAND: Readonly<S9ConflictBand> = {
   min: CONFLICT_MIN_COSINE,
   max: null,
 };
+
+/**
+ * Live-calibrated S9-only cosine bands keyed by `<provider:model>@<dims>`
+ * (gbrain-evals#759, 50x2 explicit + implicit contradiction benchmark:
+ * voyage-4@1024 -> 100.0% recall, 87.0% precision, 0.971 F2;
+ * text-embedding-3-large@1536 -> 100.0% recall, 95.2% precision, 0.990 F2).
+ * Uncalibrated/unknown models and other widths fall back to DEFAULT_S9_CONFLICT_BAND.
+ */
+export const CALIBRATED_S9_CONFLICT_BANDS: Readonly<Record<string, Readonly<S9ConflictBand>>> = {
+  'voyage:voyage-4@1024': { min: 0.7, max: null },
+  'openai:text-embedding-3-large@1536': { min: 0.65, max: null },
+};
+
+const S9_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
+  'azure-openai': 'openai',
+  voyageai: 'voyage',
+};
+
+const S9_ROUTER_PROVIDERS = new Set(['openrouter']);
+
+const S9_BARE_MODEL_PROVIDERS: Readonly<Record<string, string>> = {
+  'voyage-4': 'voyage',
+  'text-embedding-3-large': 'openai',
+};
+
+function canonicalizeS9EmbeddingModel(normalizedModel: string): { transport: string; canonical: string; bare: string | null } {
+  // Match gateway parseModelId separator rules: colon wins over slash, slash also separates provider/model.
+  const colon = normalizedModel.indexOf(':');
+  const sepIdx = colon !== -1 ? colon : normalizedModel.indexOf('/');
+  if (sepIdx === -1) {
+    const provider = S9_BARE_MODEL_PROVIDERS[normalizedModel];
+    return provider
+      ? { transport: normalizedModel, canonical: `${provider}:${normalizedModel}`, bare: normalizedModel }
+      : { transport: normalizedModel, canonical: normalizedModel, bare: null };
+  }
+  const provider = normalizedModel.slice(0, sepIdx).trim();
+  const rest = normalizedModel.slice(sepIdx + 1).trim();
+  if (!provider || !rest) {
+    return { transport: normalizedModel, canonical: normalizedModel, bare: null };
+  }
+  const transport = `${provider}:${rest}`;
+  let resolvedProvider = S9_PROVIDER_ALIASES[provider] ?? provider;
+  let resolvedModel = rest;
+  if (S9_ROUTER_PROVIDERS.has(provider)) {
+    const slash = rest.indexOf('/');
+    if (slash > 0 && slash < rest.length - 1) {
+      const nestedProvider = rest.slice(0, slash);
+      const nestedModel = rest.slice(slash + 1);
+      const mappedNested = S9_PROVIDER_ALIASES[nestedProvider] ?? nestedProvider;
+      if (S9_BARE_MODEL_PROVIDERS[nestedModel] === mappedNested) {
+        resolvedProvider = mappedNested;
+        resolvedModel = nestedModel;
+      }
+    }
+  }
+  const canonical = `${resolvedProvider}:${resolvedModel}`;
+  const bare = S9_BARE_MODEL_PROVIDERS[resolvedModel] === resolvedProvider ? resolvedModel : null;
+  return { transport, canonical, bare };
+}
 
 function isValidBandEntry(entry: unknown): entry is S9ConflictBand {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
@@ -87,11 +148,31 @@ export function resolveS9ConflictBand(
   dims: number | null | undefined,
   overrides?: Readonly<Record<string, S9ConflictBand>>,
 ): ResolvedS9ConflictBand {
-  const key = embeddingModel && typeof dims === 'number' && Number.isInteger(dims) && dims > 0
-    ? `${embeddingModel.trim().toLowerCase()}@${dims}`
-    : 'unknown';
-  const ov = overrides?.[key];
-  if (ov) return { key, min: ov.min, max: ov.max, source: 'override' };
+  const normalizedModel = embeddingModel?.trim().toLowerCase() ?? '';
+  if (!normalizedModel || typeof dims !== 'number' || !Number.isInteger(dims) || dims <= 0) {
+    return { key: 'unknown', min: DEFAULT_S9_CONFLICT_BAND.min, max: DEFAULT_S9_CONFLICT_BAND.max, source: 'default' };
+  }
+  const key = `${normalizedModel}@${dims}`;
+  const { transport, canonical, bare } = canonicalizeS9EmbeddingModel(normalizedModel);
+  const transportKey = `${transport}@${dims}`;
+  const canonicalKey = `${canonical}@${dims}`;
+  const isCalibrated = Object.hasOwn(CALIBRATED_S9_CONFLICT_BANDS, canonicalKey);
+  const bareKey = isCalibrated && bare ? `${bare}@${dims}` : null;
+  if (overrides) {
+    // Exact-key override always wins; transport-normalized, canonical, and bare fallbacks apply only to
+    // calibrated model@dims pairs so uncalibrated models preserve exact-key-only matching.
+    const candidates = isCalibrated ? [key, transportKey, canonicalKey, bareKey] : [key];
+    for (const candidateKey of candidates) {
+      if (candidateKey && Object.hasOwn(overrides, candidateKey)) {
+        const ov = overrides[candidateKey]!;
+        return { key, min: ov.min, max: ov.max ?? null, source: 'override' };
+      }
+    }
+  }
+  if (isCalibrated) {
+    const cal = CALIBRATED_S9_CONFLICT_BANDS[canonicalKey]!;
+    return { key, min: cal.min, max: cal.max, source: 'calibrated' };
+  }
   return { key, min: DEFAULT_S9_CONFLICT_BAND.min, max: DEFAULT_S9_CONFLICT_BAND.max, source: 'default' };
 }
 

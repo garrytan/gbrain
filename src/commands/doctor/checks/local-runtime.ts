@@ -89,8 +89,8 @@ async function runConnectors(ctx: DoctorContext): Promise<Check[]> {
     try {
       const { connectorsHealthCheck } = await import('./connectors.ts');
       checks.push(await connectorsHealthCheck(engine));
-    } catch {
-      // best-effort; a connectors check failure must never break doctor
+    } catch (e) {
+      checks.push(checkError('connectors', 'check chat connectors', e, { details: { health: 'unknown' } }));
     }
   }
 
