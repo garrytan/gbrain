@@ -95,7 +95,7 @@ export async function storeCall<T>(ctx: StoreErrorContext, run: () => Promise<T>
 }
 
 /** The engine a member runs on, as far as the transaction check reads it. */
-interface TransactionHost { readonly _txScope?: unknown }
+export interface TransactionHost { readonly _txScope?: unknown }
 
 /**
  * Refuses a statement made on a transaction a panic left rollback-only, with the store's aborted error (PGLite and
