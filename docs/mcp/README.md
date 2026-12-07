@@ -219,6 +219,12 @@ claim and never grants access.
 Say to your agent: *"Search my brain for the acme-example renewal terms and
 show me every ranking field for the top result."*
 
+### Inline payload budget for `recall`
+
+Remote MCP `recall` responses whose JSON body exceeds 23,000 UTF-8 bytes are automatically compacted to stay inline inside agent tool-result caps (such as Claude Code's inline threshold) instead of spilling large 50-result payloads to disk. Top-ranked hits keep richer excerpts (top 5 up to 1,200 characters, lower ranks up to 500 characters) with quote fences, redaction markers, and UTF-16 surrogate pairs preserved, and both `facts` and `results` share the byte budget so neither arm starves the other.
+
+When trimmed or compacted, the response adds `truncated: true`, `total_available`, and `inline_budget` (with kept/dropped counts and a `continuation` guide naming `get_page("slug", source_id=...)` where callable, plus `around_chunk_id` on `full`). When rows are dropped, feedback handles (`answer_id`/`feedback`) are suppressed so ratings never update unseen pages, and `delivered`/`delivery` diagnostics are reconciled to the returned rows. Compacted replies reserve per-row `room_access` headroom before room marking so room counts, notices, and audit entries match the emitted rows without shortening room-scoped reads. Responses already within 23,000 bytes pass through untouched. Pass an explicit `budget_tokens` (or `limit`, `max_chars`, or `return_unit` where exposed) — or set `gbrain config set mcp.result_rows full` — to bypass inline compaction; local CLI and thin CLI (`X-Gbrain-Client`) calls are never compacted.
+
 ### Fact rows in `query`
 
 `query` can return saved facts as rows of their own, after the page rows and

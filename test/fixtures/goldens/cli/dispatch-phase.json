@@ -2336,6 +2336,13 @@
         ],
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
+      },
+      "works": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
       }
     },
     "mainRules": [

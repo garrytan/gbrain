@@ -288,6 +288,10 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     const options = await (await import('../source-default-search.ts')).withDefaultSearchChoice(engine, params.options as import('../sources-ops.ts').AddSourceOpts);
     if (options.requestId !== params.request_id || !isWriteRequestId(params.request_id)) throw invalid('Source add request identity must match its options.',
       'Send one UUID as both params.request_id and options.requestId; gbrain sources add sets both from one request id, so run the add through it.');
+    if (options.publishedWorks) {
+      const pre = await (await import('../published-works/source-add.ts')).preflightPublishedWorksAdd(engine, options.id, options.publishedWorks, { dryRun: params.dry_run === true });
+      options.publishedWorks = { ...options.publishedWorks, feeds: pre.feeds };
+    }
     return runManagedSourceLifecycle(engine, { ...managedSourceAddInput(options), dryRun: params.dry_run === true });
   }
   if(operation==='source_lifecycle') {

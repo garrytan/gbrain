@@ -3651,6 +3651,7 @@
           "chat_model?: string | undefined",
           "consent?: { preapprove?: { paid?: { max_usd_per_run?: number; }; persistent_install?: boolean; }; } | undefined",
           "content_sanity?: { bytes_warn?: number; bytes_block?: number; junk_patterns_enabled?: boolean; disabled_patterns?: string[]; disabled?: boolean; junk_disposition?: \"quarantine\" | \"reject\"; max_markup_ratio?: number; prose_check_enabled?: boolean; } | undefined",
+          "context?: { prompt_cache_mode?: \"legacy\" | \"tail_ephemeral\"; } | undefined",
           "context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string; } | undefined",
           "cycle?: Record<string, string> | undefined",
           "dashscope_api_key?: string | undefined",
@@ -6735,7 +6736,7 @@
         "kind": "variable",
         "name": "INGESTION_CONTENT_TYPES",
         "signature": [
-          "readonly [\"text/markdown\", \"text/plain\", \"text/html\", \"application/pdf\", \"application/json\", \"image/*\", \"audio/*\", \"video/*\", \"unknown\"]"
+          "readonly [\"text/markdown\", \"text/plain\", \"text/html\", \"application/pdf\", \"application/json\", \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\", \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\", \"application/vnd.openxmlformats-officedocument.presentationml.presentation\", \"text/csv\", \"text/tab-separated-values\", \"image/svg+xml\", \"image/*\", \"audio/*\", \"video/*\", \"unknown\"]"
         ]
       },
       {
@@ -6749,7 +6750,7 @@
         "kind": "type",
         "name": "IngestionContentType",
         "signature": [
-          "\"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"image/*\" | \"audio/*\" | \"video/*\""
+          "\"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\" | \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\" | \"application/vnd.openxmlformats-officedocument.presentationml.presentation\" | \"text/csv\" | \"text/tab-separated-values\" | \"image/svg+xml\" | \"image/*\" | \"audio/*\" | \"video/*\""
         ]
       },
       {
@@ -6757,7 +6758,7 @@
         "members": [
           "content: string",
           "content_hash: string",
-          "content_type: \"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"image/*\" | \"audio/*\" | \"video/*\"",
+          "content_type: \"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\" | \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\" | \"application/vnd.openxmlformats-officedocument.presentationml.presentation\" | \"text/csv\" | \"text/tab-separated-values\" | \"image/svg+xml\" | \"image/*\" | \"audio/*\" | \"video/*\"",
           "kind?: \"upsert\" | \"tombstone\" | undefined",
           "metadata?: Record<string, unknown> | undefined",
           "received_at: string",
@@ -6809,6 +6810,7 @@
           "abortSignal: AbortSignal",
           "config: Record<string, unknown>",
           "emit: (event: IngestionEvent) => void",
+          "emitWithAck?: ((event: IngestionEvent) => Promise<{ accepted: boolean; reason?: string; }>) | undefined",
           "engine: BrainEngine",
           "logger: Logger"
         ],
@@ -6943,11 +6945,12 @@
           "frontmatter?: Record<string, unknown> | undefined",
           "globalBasename?: boolean | undefined",
           "lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; } | undefined",
-          "onResolvedFrontmatterTarget?: ((slug: string) => void) | undefined",
+          "onResolvedFrontmatterTarget?: ((slug: string, sourceId?: string) => void) | undefined",
           "pack?: LinkExtractionPack | null | undefined",
           "plainColonMinSpeakers?: number | undefined",
           "regexBudget?: PageRegexBudget | undefined",
           "roleText?: string | undefined",
+          "skipBodyLinks?: boolean | undefined",
           "skipFrontmatter?: boolean | undefined",
           "targetType?: ((slug: string, sourceId?: string) => string | undefined) | undefined",
           "window?: { start: number; end: number; offset: number; } | undefined"
@@ -7090,7 +7093,8 @@
         "members": [
           "resolve: (name: string, dirHint?: string | string[], opts?: ResolveOptions) => Promise<string | null>",
           "resolveAttendance?: ((name: string, dirHint?: string | string[]) => Promise<string | null>) | undefined",
-          "resolveBasenameMatches?: ((name: string) => Promise<string[]>) | undefined"
+          "resolveBasenameMatches?: ((name: string) => Promise<string[]>) | undefined",
+          "resolveQualified?: ((sourceId: string, slug: string) => Promise<string | null>) | undefined"
         ],
         "name": "SlugResolver"
       },
@@ -7126,7 +7130,7 @@
         "members": [
           "field: string",
           "name: string",
-          "reason?: \"target_type_mismatch\" | undefined"
+          "reason?: \"target_type_mismatch\" | \"missing_target\" | undefined"
         ],
         "name": "UnresolvedFrontmatterRef"
       },
@@ -7218,7 +7222,7 @@
         "kind": "function",
         "name": "extractFrontmatterLinks",
         "signature": [
-          "(slug: string, pageType: PageType, frontmatter: Record<string, unknown>, resolver: SlugResolver, globalBasename?: boolean, pack?: LinkExtractionPack | null, targetType?: (slug: string) => string | undefined, onResolvedTarget?: (slug: string) => void) => Promise<FrontmatterExtractResult>"
+          "(slug: string, pageType: PageType, frontmatter: Record<string, unknown>, resolver: SlugResolver, globalBasename?: boolean, pack?: LinkExtractionPack | null, targetType?: (slug: string, sourceId?: string) => string | undefined, onResolvedTarget?: (slug: string, sourceId?: string) => void) => Promise<FrontmatterExtractResult>"
         ]
       },
       {

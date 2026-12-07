@@ -136,6 +136,7 @@ TOOLS
         [--budget N] [--check]       file (claude-code | codex | openclaw)
   decide <status|probe|enable|...>   System One decision support (Jev); every slot off by default
   apple-contacts <write|status>      Change Apple Contacts through GBrain Helper; writes off by default
+  works <feeds|add|import|list|...>  Manage first-party published works catalog (alias: published-works)
   memory-proposals list|show|approve|deny  QM's proposed timeline entries and links awaiting your decision
   policy init|show|allow|ask|deny|edit|accept|check  When agents may send, spend, delete or sign up for you (advisory)
   ledger [add|confirm|digest]        What your agents did outside the brain, with evidence and totals
@@ -154,7 +155,7 @@ OPEN LOOPS (Gmail/Calendar/Contacts connector — v0.47)
   rules list|show|approve|check      Standing rules your agents load (also retire)
   household due|add|mark|list        Bills, supplies, birthdays and school dates: what is at risk at home
   core list|show|status|add|remove   Always-loaded core memory (also diff|ack|init|suggest)
-  creds list|remove|export|import    Generic credential vault (redacted output; encrypted bundles)
+  creds list|set|status|remove|export|import  Generic credential vault (redacted output; encrypted bundles)
 
 BRAIN (capture / ideate / explore — v0.37/v0.38)
   capture [content] [--file PATH]    Single entrypoint for getting content into the brain (a page;

@@ -23,8 +23,25 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { BudgetMeter } from '../cycle/budget-meter.ts';
-import { resolveModel } from '../model-config.ts';
 import { normalizeModelId } from '../model-id.ts';
+import {
+  STANDING_QUESTIONS_FULL_MEASURED_DEFAULT,
+  isFullRefresh,
+  resolveQuestionModel,
+  resolveQuestionModelWithSource,
+  type QuestionModelSource,
+  type RefreshMode,
+  type ResolveQuestionModelOpts,
+} from './model.ts';
+export {
+  STANDING_QUESTIONS_FULL_MEASURED_DEFAULT,
+  isFullRefresh,
+  resolveQuestionModel,
+  resolveQuestionModelWithSource,
+  type QuestionModelSource,
+  type RefreshMode,
+  type ResolveQuestionModelOpts,
+};
 import { canonicalLookup } from '../model-pricing.ts';
 import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
@@ -64,7 +81,7 @@ export interface RefreshOpts {
 }
 
 export type RefreshOutcome =
-  | { status: 'published'; mode: 'full' | 'incremental'; cost_usd: number; sentences: number; dropped_uncited: number; gaps: string[] }
+  | { status: 'published'; mode: RefreshMode; cost_usd: number; sentences: number; dropped_uncited: number; gaps: string[] }
   | { status: 'blocked'; blocked_reason: BlockedReason; detail: string }
   | { status: 'in_progress' }
   | { status: 'conflict'; detail: string; cost_usd: number }
@@ -85,7 +102,6 @@ const MAX_TIMELINE = 20;
 const MAX_TAKES = 20;
 const PAGE_EXCERPT_CHARS = 1_500;
 const MAX_SENTENCES = 12;
-const NON_MONOTONIC = /\b(latest|current(ly)?|now|today|most recent|newest|recent(ly)?|cheapest|best|worst|top|highest|lowest|largest|smallest|only|still|last)\b/i;
 
 export interface EvidenceItem {
   ref: string;
@@ -98,13 +114,6 @@ export interface EvidenceItem {
   item_id: number | null;
   content_hash: string | null;
   text: string;
-}
-
-export async function resolveQuestionModel(engine: BrainEngine, pin: Pick<PinRow, 'model'>): Promise<string> {
-  return resolveModel(engine, {
-    cliFlag: pin.model ?? undefined, configKey: 'models.standing_questions', deprecatedConfigKey: 'models.auto_think',
-    tier: 'deep', fallback: 'opus',
-  });
 }
 
 /** True when a chat call for this pin's model can run (a key is configured). */
@@ -385,17 +394,23 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   if (!pin) throw new Error(`pinned question ${sourceId}:${slug} not found`);
   if (pin.state === 'archived') return { status: 'skipped', reason: 'archived' };
   if (pin.state === 'inactive') return { status: 'blocked', blocked_reason: 'awaiting_consent', detail: `pin is inactive (${pin.inactive_reason ?? 'awaiting_consent'})` };
-  const model = await resolveQuestionModel(engine, pin);
+  const preFull = isFullRefresh(pin, false, opts.full === true)
+    || (await evaluateAnswer(engine, pin, { readableSources: null, worldFactsOnly: false })).needsFull;
+  const preMode: RefreshMode = preFull ? 'full' : 'incremental';
+  let model = await resolveQuestionModel(engine, pin, { mode: preMode });
   if (!opts.chat && !chatKeyAvailable(model)) {
     await recordBlocked(engine, pin.id, 'no_model_key');
     return { status: 'blocked', blocked_reason: 'no_model_key', detail: `no usable chat key for ${model}` };
   }
   const maxTokens = await resolveMaxOutputTokens(engine);
   if (opts.meter) {
-    const check = opts.meter.check({ modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` });
-    if (!check.allowed) {
-      await recordBlocked(engine, pin.id, 'budget_exhausted');
-      return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: check.reason ?? 'budget exhausted' };
+    const preEst = { modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` };
+    if (!opts.meter.canAfford(preEst)) {
+      const denied = opts.meter.check(preEst);
+      if (!denied.allowed) {
+        await recordBlocked(engine, pin.id, 'budget_exhausted');
+        return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: denied.reason ?? 'budget exhausted' };
+      }
     }
   }
   const token = randomUUID();
@@ -413,7 +428,25 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
     await opts.hooks?.afterRetrieve?.();
     const evaluation = await evaluateAnswer(engine, leased, { readableSources: null, worldFactsOnly: false });
     const previous = leased.answer.filter(s => s.origin === 'model');
-    const full = opts.full === true || previous.length === 0 || evaluation.needsFull || NON_MONOTONIC.test(leased.question);
+    const full = isFullRefresh(leased, evaluation.needsFull, opts.full === true);
+    const mode: RefreshMode = full ? 'full' : 'incremental';
+    if (mode !== preMode) {
+      const nextModel = await resolveQuestionModel(engine, leased, { mode });
+      if (nextModel !== model) {
+        if (!opts.chat && !chatKeyAvailable(nextModel)) {
+          await releaseLease(engine, pin.id, token, { error: 'no_model_key', spendUsd: 0 });
+          return { status: 'blocked', blocked_reason: 'no_model_key', detail: `no usable chat key for ${nextModel}` };
+        }
+        model = nextModel;
+      }
+    }
+    if (opts.meter) {
+      const check = opts.meter.check({ modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` });
+      if (!check.allowed) {
+        await releaseLease(engine, pin.id, token, { error: 'budget_exhausted', spendUsd: 0 });
+        return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: check.reason ?? 'budget exhausted' };
+      }
+    }
     opts.signal?.throwIfAborted();
     stage = 'model';
     const chat = opts.chat ?? gatewayQuestionChat;
