@@ -104,7 +104,7 @@
     "test:e2e": "bash scripts/run-e2e.sh",
     "trust:smoke": "bun scripts/trust-smoke.ts",
     "test:slow": "bash scripts/run-slow-tests.sh",
-    "test:stress": "bun run scripts/stress/run.ts",
+    "test:stress": "bun --no-env-file run scripts/stress/run.ts",
     "test:scale": "bun scripts/scale/run.ts",
     "test:heavy": "bash scripts/run-heavy.sh",
     "test:profile": "bash scripts/profile-tests.sh",

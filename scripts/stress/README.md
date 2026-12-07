@@ -51,8 +51,8 @@ passed, 1 a failure, 2 a usage or setup error, 130/143 cancelled.
 
 | Profile | Files | Command and environment |
 | --- | --- | --- |
-| `unit` | `*.test.ts` | `bun test --timeout=60000`, `DATABASE_URL` unset |
-| `serial` | `*.serial.test.ts` | `bun test --max-concurrency=1 --timeout=120000`, `DATABASE_URL` unset; files run one at a time |
+| `unit` | `*.test.ts` | `bun --no-env-file test --timeout=60000`, `DATABASE_URL` unset |
+| `serial` | `*.serial.test.ts` | `bun --no-env-file test --max-concurrency=1 --timeout=120000`, `DATABASE_URL` unset; files run one at a time |
 | `slow` | `*.slow.test.ts` | the workflow's pull-request values (`SPECIAL_FILES` in `plan.ts`: export scale at 10,001 pages, the pre-feature executable built for the old-binary suite) |
 | `postgres-arm` | a file with a `DATABASE_URL`-gated arm laned by `test/postgres-unit-arms.txt` or a `DATABASE_URL` workflow step, with `--postgres` | `bun --no-env-file test --timeout=120000` with a fresh `DATABASE_URL`: both arms, as in `unit-postgres-arms`. A file whose arm runs only through a `test/e2e/` wrapper (`registerPostgresTests`) runs in its suffix profile and its wrapper is stressed as an `e2e` file |
 | `e2e` | `test/e2e/*.test.ts`, with `--postgres` | `bash scripts/run-e2e.sh <file>` with a fresh `DATABASE_URL` |
@@ -77,7 +77,13 @@ creates is recorded under `.context/test-stress/owned/` and dropped after the
 iteration, on Ctrl-C (SIGINT/SIGTERM stop the running file first), and by the
 next run when the owning process is gone. Tests that stress files of the real
 checkout point `GBRAIN_STRESS_OWNED_DIR` at a private folder, so they never
-sweep the records of another run on that checkout.
+sweep the records of another run on that checkout. The sweep reads only regular JSON
+files with valid stress database and compose-project names. It leaves unrelated
+files, subdirectories, symbolic links and invalid records untouched.
+
+The runner and every test child disable Bun's automatic `.env` loading. A
+checkout `.env` cannot supply a database URL, pooler URL or paid-provider key.
+The E2E helper still loads `.env.testing` deliberately.
 
 Every iteration writes an executed-test receipt (`<out>/receipts/<file>--i<n>/`:
 the receipt, its file list and Bun's JUnit report). The first iteration's
@@ -94,18 +100,26 @@ fails that lane on zero executed tests (the Rust addon that job builds, say):
 that file is not stressed. The record excuses the whole file, so only a file
 whose every test needs that prerequisite writes it. A job whose `if:` never
 holds on a passing run (`false`, `!always()`, `cancelled()`, `failure()`, or
-one of them joined to another condition with `&&`) does not count, nor does a receipt step or lane check with any `if:` other than an
+one of them joined to another condition with `&&`, or an `||` whose every
+alternative never holds) does not count, nor does a receipt step or lane check with any `if:` other than an
 always-true one (`always()`, `success()`, `!cancelled()`, `true`), nor a job or
 step whose `continue-on-error` is not constant false. The lane check must come
-after the receipt step. The workflow is read as YAML, so a trailing comment, a
+after the receipt step. The receipt step must set `GBRAIN_TEST_RECEIPT_DIR`.
+The workflow must run automatically when that exact test file changes;
+dispatch-only workflows and nonmatching path filters do not count. Trailing shell comments do not count as commands; a
+receipt or check command with `||` does not prove its failure fails the lane. The workflow is read as YAML, so a trailing comment, a
 quoted key or a block scalar does not change it. Every receipt step for the file
 counts on its own. An all-skipped E2E file that never connected is also not
 stressed when it reads a secret, a credentialed external service
 (`GBRAIN_SUPAVISOR_URL`) or the PgBouncer fixture its owning pooled runner
-requires, and this run does not have it. No other skip rule excuses an arm that
-never connected. A gated unit arm
-that ran tests but never connected also fails. An E2E arm that ran tests
-passes without a connection, because some E2E files never need the database.
+requires, and this run does not have it. An all-skipped file with a dedicated
+prerequisite job in `heavy-tests.yml`, `native-locks.yml` or
+`macos-validation.yml` is also not stressed. A secret that the file deletes or
+assigns for test isolation cannot explain a skip. The same strict skip rules apply even if setup queries touched the database.
+No platform mention excuses an all-skipped database file. A gated unit arm
+that ran tests but never connected also fails. An E2E arm with no skipped tests passes without a connection, because some
+E2E files never need the database or use their own server. An E2E arm with
+skipped tests and no connection fails even when a local test passes.
 The runner sets `GBRAIN_E2E_FRESH_DATABASE=1`, so `run-e2e.sh` sends the new
 database no cleanup query of its own before the first file and the count stays
 honest. A reused database still gets that cleanup. Each

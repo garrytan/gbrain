@@ -10,7 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { failureSignature, parseArgs, readReport, skipReason } from '../../scripts/stress/run.ts';
+import { failureSignature, parseArgs, readReport, receiptLaneReason, skipReason, workflowCoversFile } from '../../scripts/stress/run.ts';
+import { load } from 'js-yaml';
 import { withEnv } from '../helpers/with-env.ts';
 
 const RUNNER = join(import.meta.dir, '..', '..', 'scripts', 'stress', 'run.ts');
@@ -82,7 +83,7 @@ describe('test:stress runner', () => {
   test('a file that skips without a prerequisite its owning heavy-tests job installs is not stressed', () => {
     const root = tree({
       'test/door.serial.test.ts': "import { describe, test } from 'bun:test';\nconst BIN = Bun.which('some-agent-cli-not-installed');\ndescribe.skipIf(!BIN)('door', () => { test('install', () => {}); });\n",
-      '.github/workflows/heavy-tests.yml': 'jobs:\n  door:\n    steps:\n      - run: bun test --timeout=600000 test/door.serial.test.ts\n',
+      '.github/workflows/heavy-tests.yml': 'on: [pull_request, push]\njobs:\n  door:\n    steps:\n      - run: bun test --timeout=600000 test/door.serial.test.ts\n',
     });
     const r = stress(root, 'test/door.serial.test.ts', '--iterations', '2');
     expect(r.code, r.out).toBe(0);
@@ -94,7 +95,7 @@ describe('test:stress runner', () => {
     const root = tree({
       'test/pooled.test.ts': body,
       'test/orphan-pooled.test.ts': body,
-      '.github/workflows/persistence-validation.yml': 'jobs:\n  pooled:\n    steps:\n      - env:\n          GBRAIN_CI_REQUIRE_PGBOUNCER: \'1\'\n        run: bun test test/pooled.test.ts\n',
+      '.github/workflows/persistence-validation.yml': 'on: [pull_request, push]\njobs:\n  pooled:\n    steps:\n      - env:\n          GBRAIN_CI_REQUIRE_PGBOUNCER: \'1\'\n        run: bun test test/pooled.test.ts\n',
     });
     const owned = stress(root, 'test/orphan-pooled.test.ts', 'test/pooled.test.ts', '--iterations', '2');
     const byFile = Object.fromEntries(owned.manifest.files.map((f: { file: string }) => [f.file, f]));
@@ -106,7 +107,7 @@ describe('test:stress runner', () => {
   test('a pooled file whose owning job picks it in a CI script under scripts/ is not stressed', () => {
     const root = tree({
       'test/script-pooled.test.ts': "import { test } from 'bun:test';\nconst pooled = process.env.GBRAIN_PGBOUNCER_URL;\ntest.skipIf(!pooled)('pooled', () => {});\n",
-      '.github/workflows/e2e.yml': 'jobs:\n  e2e:\n    steps:\n      - run: bash scripts/run-e2e.sh\n',
+      '.github/workflows/e2e.yml': 'on: [pull_request, push]\njobs:\n  e2e:\n    steps:\n      - run: bash scripts/run-e2e.sh\n',
       'scripts/run-e2e.sh': 'if [ "$f" = "test/script-pooled.test.ts" ] && [ "${GBRAIN_CI_REQUIRE_PGBOUNCER:-0}" = "1" ]; then exit 1; fi\n',
     });
     const r = stress(root, 'test/script-pooled.test.ts', '--iterations', '2');
@@ -119,7 +120,7 @@ describe('test:stress runner', () => {
     const root = tree({
       'test/other-step.test.ts': body,
       'test/far-script.test.ts': body,
-      '.github/workflows/e2e.yml': "jobs:\n  matrix:\n    steps:\n      - name: pooled matrix\n        env:\n          GBRAIN_CI_REQUIRE_PGBOUNCER: '1'\n        run: bash scripts/run-e2e.sh\n  graduation:\n    steps:\n      - name: graduation\n        run: bun test test/other-step.test.ts\n",
+      '.github/workflows/e2e.yml': "on: [pull_request, push]\njobs:\n  matrix:\n    steps:\n      - name: pooled matrix\n        env:\n          GBRAIN_CI_REQUIRE_PGBOUNCER: '1'\n        run: bash scripts/run-e2e.sh\n  graduation:\n    steps:\n      - name: graduation\n        run: bun test test/other-step.test.ts\n",
       'scripts/run-e2e.sh': 'if [ "${GBRAIN_CI_REQUIRE_PGBOUNCER:-0}" = "1" ]; then echo pooled; fi\n' + '#\n'.repeat(10) + 'for f in test/far-script.test.ts; do bun test "$f"; done\n',
     });
     const r = stress(root, 'test/other-step.test.ts', 'test/far-script.test.ts', '--iterations', '2');
@@ -142,43 +143,84 @@ describe('test:stress runner', () => {
     expect(skipReason('test/shadow-drill-addon.test.ts')).toContain('.github/workflows/rust-engine.yml supplies the prerequisite, runs it through run-with-receipt.sh with GBRAIN_TEST_REQUIRE_RUST_ADDON set, and fails that lane on zero executed tests');
   });
 
+  test('every direct receipt-lane file matches its workflow automatic path triggers', () => {
+    const repo = join(import.meta.dir, '..', '..');
+    const claimed: string[] = [];
+    for (const wf of readdirSync(join(repo, '.github/workflows')).filter(f => /\.ya?ml$/.test(f))) {
+      const text = readFileSync(join(repo, '.github/workflows', wf), 'utf8');
+      const doc = load(text) as Record<string, unknown>;
+      for (const line of text.split('\n').filter(l => l.includes('scripts/run-with-receipt.sh') && !l.trim().startsWith('#'))) {
+        for (const file of line.match(/test\/[\w./-]+\.test\.ts(?=[\s"']|$)/g) ?? []) {
+          if (!receiptLaneReason(file, undefined, false)?.includes(`.github/workflows/${wf} supplies`)) continue;
+          claimed.push(`${wf}:${file}`);
+          expect(workflowCoversFile(doc, file), `${wf} must trigger when ${file} changes`).toBe(true);
+        }
+      }
+    }
+    expect(claimed.length).toBeGreaterThan(7);
+  });
+
   test('a job that names the file only in a comment does not claim it: still a zero-executed failure', () => {
-    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "jobs:\n  claims:\n    # covers test/needs-bin.test.ts via scripts/run-with-receipt.sh fixture-lane\n    steps:\n      - run: bun test test/other.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n" });
+    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "on: [pull_request, push]\njobs:\n  claims:\n    # covers test/needs-bin.test.ts via scripts/run-with-receipt.sh fixture-lane\n    steps:\n      - run: bun test test/other.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n" });
     const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain('zero tests executed');
   });
 
   test('a job that sets the variable on another step does not claim it: still a zero-executed failure', () => {
-    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "jobs:\n  claims:\n    steps:\n      - run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n      - run: echo other\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n" });
+    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "on: [pull_request, push]\njobs:\n  claims:\n    steps:\n      - run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n      - run: echo other\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n" });
     const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain('zero tests executed');
   });
 
   test('a job that checks the receipts of another lane does not claim it: still a zero-executed failure', () => {
-    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "jobs:\n  claims:\n    steps:\n      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - run: bun scripts/require-executed-tests.ts dir other-lane\n" });
+    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "on: [pull_request, push]\njobs:\n  claims:\n    steps:\n      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - run: bun scripts/require-executed-tests.ts dir other-lane\n" });
     const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain('zero tests executed');
   });
 
   test('a job that runs the file without run-with-receipt does not claim it: still a zero-executed failure', () => {
-    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "jobs:\n  claims:\n    steps:\n      - name: run\n        run: bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n" });
+    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "on: [pull_request, push]\njobs:\n  claims:\n    steps:\n      - name: run\n        run: bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n" });
     const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain('zero tests executed');
   });
 
   test('a job that runs the file through its receipt lane with the variable set and checks that lane claims it', () => {
-    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "jobs:\n  claims:\n    steps:\n      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n" });
+    const root = tree({ 'test/needs-bin.test.ts': "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n", '.github/workflows/claims.yml': "on: [pull_request, push]\njobs:\n  claims:\n    steps:\n      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n" });
     const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
     expect(r.code, r.out).toBe(0);
     expect(r.manifest.files[0]).toMatchObject({ status: 'not-stressed' });
   });
 
   const NEEDS_BIN = "import { test } from 'bun:test';\nif (process.env.GBRAIN_TEST_REQUIRE_FIXTURE_BIN === '1') throw new Error('missing');\ntest.skipIf(true)('needs a binary', () => {});\n";
-  const claimsWorkflow = (o: { jobIf?: string; runIf?: string; checkIf?: string }) => `jobs:\n  claims:\n${o.jobIf ? `    if: ${o.jobIf}\n` : ''}    steps:\n      - name: run\n${o.runIf ? `        if: ${o.runIf}\n` : ''}        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - ${o.checkIf ? `if: ${o.checkIf}\n        ` : ''}run: bun scripts/require-executed-tests.ts dir fixture-lane\n`;
+  const claimsWorkflow = (o: { jobIf?: string; runIf?: string; checkIf?: string }) => `on: [pull_request, push]\njobs:\n  claims:\n${o.jobIf ? `    if: ${o.jobIf}\n` : ''}    steps:\n      - name: run\n${o.runIf ? `        if: ${o.runIf}\n` : ''}        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - ${o.checkIf ? `if: ${o.checkIf}\n        ` : ''}run: bun scripts/require-executed-tests.ts dir fixture-lane\n`;
+
+  for (const [what, transform] of [
+    ['dispatch-only workflow', (w: string) => w.replace('on: [pull_request, push]', 'on: [workflow_dispatch]')],
+    ['nonmatching pull request paths', (w: string) => w.replace('on: [pull_request, push]', "on: {pull_request: {paths: ['other/**']}}")],
+    ['excluded path', (w: string) => w.replace('on: [pull_request, push]', "on: {pull_request: {paths: ['test/**', '!test/needs-bin.test.ts']}}")],
+    ['ignored path', (w: string) => w.replace('on: [pull_request, push]', "on: {push: {paths-ignore: ['test/**']}}")],
+    ['substring filename', (w: string) => w.replace('bun test test/needs-bin.test.ts', 'bun test test/needs-bin.test.ts.disabled')],
+    ['missing receipt directory', (w: string) => w.replace('          GBRAIN_TEST_RECEIPT_DIR: dir\n', '')],
+  ] as const) {
+    test(`a receipt lane with ${what} cannot claim skipped tests`, () => {
+      const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': transform(claimsWorkflow({})) });
+      const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toContain('zero tests executed');
+    });
+  }
+
+  test('a set secret cannot explain skipped tests', () => {
+    const root = tree({ 'test/set-key.test.ts': "import { test } from 'bun:test'; void process.env.PATH_TOKEN; test.skip('skipped', () => {});" });
+    const r = spawnSync(process.execPath, ['--no-env-file', RUNNER, 'test/set-key.test.ts', '--iterations', '1', '--out', join(root, 'out')], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, GBRAIN_STRESS_ROOT: root, PATH_TOKEN: 'fixture' },
+    });
+    expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(1);
+  });
 
   for (const [what, opts] of [
     ['an if: on the receipt step that is never true', { runIf: 'false' }],
@@ -187,6 +229,13 @@ describe('test:stress runner', () => {
     ['an if: on the require-executed step that only runs on failure', { checkIf: 'failure()' }],
     ['a constant-false if: on the require-executed step', { checkIf: '${{ false }}' }],
     ['a constant-false if: on the job', { jobIf: 'false' }],
+    ['failure or cancellation', { jobIf: 'failure() || cancelled()' }],
+    ['two false alternatives', { jobIf: 'false || false' }],
+    ['separately parenthesized clauses', { jobIf: '(failure()) && (true)' }],
+    ['nested parentheses', { jobIf: '((false))' }],
+    ['mixed-case false', { jobIf: 'False' }],
+    ['uppercase failure', { jobIf: 'FAILURE()' }],
+    ['a nested false disjunction', { jobIf: '(failure() || cancelled()) && true' }],
     ['a constant-false if: on the job with a trailing comment', { jobIf: 'false # disabled' }],
     ['a constant-false if: on the job written as a block scalar', { jobIf: '|\n      false' }],
     ['a constant-false if: on the receipt step written as a block scalar', { runIf: '>-\n          false' }],
@@ -203,6 +252,8 @@ describe('test:stress runner', () => {
   }
 
   for (const [what, opts] of [
+    ['mixed-case nested true conditions', { runIf: '((TRUE))', checkIf: 'SUCCESS()' }],
+    ['one viable alternative', { jobIf: "failure() || github.event_name == 'push'" }],
     ['always-true step conditions', { runIf: 'always()', checkIf: '${{ !cancelled() }}' }],
     ['a job gated off only for nightly runs', { jobIf: "github.event_name != 'schedule'" }],
     ['commented and block-scalar always-true step conditions', { runIf: 'always() # keep the receipt', checkIf: '>-\n          ${{ success() }}' }],
@@ -215,12 +266,12 @@ describe('test:stress runner', () => {
     });
   }
 
-  const RUN_STEP = "      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n";
+  const RUN_STEP = "      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n";
   const CHECK_STEP = '      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n';
   for (const [what, wf] of [
-    ['a require-executed step whose failure is ignored', `jobs:\n  claims:\n    steps:\n${RUN_STEP}${CHECK_STEP}        continue-on-error: true\n`],
-    ['a receipt step whose failure is ignored', `jobs:\n  claims:\n    steps:\n${RUN_STEP}        continue-on-error: \${{ true }}\n${CHECK_STEP}`],
-    ['a job whose failure is ignored', `jobs:\n  claims:\n    continue-on-error: true\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
+    ['a require-executed step whose failure is ignored', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP}${CHECK_STEP}        continue-on-error: true\n`],
+    ['a receipt step whose failure is ignored', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP}        continue-on-error: \${{ true }}\n${CHECK_STEP}`],
+    ['a job whose failure is ignored', `on: [pull_request, push]\njobs:\n  claims:\n    continue-on-error: true\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
   ] as const) {
     test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
       const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
@@ -231,13 +282,17 @@ describe('test:stress runner', () => {
   }
 
   for (const [what, wf] of [
-    ['a receipt step switched off with a quoted if: key', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        "if": false\n')}${CHECK_STEP}`],
-    ['a job switched off with a quoted if: key', `jobs:\n  claims:\n    'if': false\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
-    ['a require-executed check that runs before the receipt step', `jobs:\n  claims:\n    steps:\n${CHECK_STEP}${RUN_STEP}`],
-    ['a require-executed check commented out inside its run block', `jobs:\n  claims:\n    steps:\n${RUN_STEP}      - run: |\n          # bun scripts/require-executed-tests.ts dir fixture-lane\n          echo off\n`],
-    ['a job variable that the receipt step sets back to 0', `jobs:\n  claims:\n    env:\n      GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n    steps:\n${RUN_STEP.replace("FIXTURE_BIN: '1'", "FIXTURE_BIN: '0'")}${CHECK_STEP}`],
-    ['a variable padded with spaces, which the test does not read as 1', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace("FIXTURE_BIN: '1'", "FIXTURE_BIN: ' 1 '")}${CHECK_STEP}`],
-    ['a receipt command commented out inside its run block', `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('        run: bash', '        run: |\n          # bash').replace(' bun test test/needs-bin.test.ts\n', ' bun test test/needs-bin.test.ts\n          echo off\n')}${CHECK_STEP}`],
+    ['a receipt step switched off with a quoted if: key', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        "if": false\n')}${CHECK_STEP}`],
+    ['a job switched off with a quoted if: key', `on: [pull_request, push]\njobs:\n  claims:\n    'if': false\n    steps:\n${RUN_STEP}${CHECK_STEP}`],
+    ['a trailing comment naming the check', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP}${CHECK_STEP.replace('run: bun', 'run: "echo ok # bun').replace('fixture-lane\n', 'fixture-lane"\n')}`],
+    ['a trailing comment naming the receipt command', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP.replace('run: bash', 'run: "echo ok # bash').replace('test/needs-bin.test.ts\n', 'test/needs-bin.test.ts"\n')}${CHECK_STEP}`],
+    ['an ignored check failure in the shell', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP}${CHECK_STEP.replace('fixture-lane\n', 'fixture-lane || true\n')}`],
+    ['an ignored receipt failure in the shell', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP.replace('test/needs-bin.test.ts\n', 'test/needs-bin.test.ts || true\n')}${CHECK_STEP}`],
+    ['a require-executed check that runs before the receipt step', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${CHECK_STEP}${RUN_STEP}`],
+    ['a require-executed check commented out inside its run block', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP}      - run: |\n          # bun scripts/require-executed-tests.ts dir fixture-lane\n          echo off\n`],
+    ['a job variable that the receipt step sets back to 0', `on: [pull_request, push]\njobs:\n  claims:\n    env:\n      GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      GBRAIN_TEST_RECEIPT_DIR: dir\n    steps:\n${RUN_STEP.replace("FIXTURE_BIN: '1'", "FIXTURE_BIN: '0'")}${CHECK_STEP}`],
+    ['a variable padded with spaces, which the test does not read as 1', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP.replace("FIXTURE_BIN: '1'", "FIXTURE_BIN: ' 1 '")}${CHECK_STEP}`],
+    ['a receipt command commented out inside its run block', `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP.replace('        run: bash', '        run: |\n          # bash').replace(' bun test test/needs-bin.test.ts\n', ' bun test test/needs-bin.test.ts\n          echo off\n')}${CHECK_STEP}`],
   ] as const) {
     test(`a receipt lane with ${what} does not claim the file: still a zero-executed failure`, () => {
       const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
@@ -248,7 +303,7 @@ describe('test:stress runner', () => {
   }
 
   test('a variable set on the job, not on the receipt step, still claims the file', () => {
-    const wf = `jobs:\n  claims:\n    env:\n      GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n    steps:\n${RUN_STEP.replace("        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n", '')}${CHECK_STEP}`;
+    const wf = `on: [pull_request, push]\njobs:\n  claims:\n    env:\n      GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      GBRAIN_TEST_RECEIPT_DIR: dir\n    steps:\n${RUN_STEP.replace("        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n", '')}${CHECK_STEP}`;
     const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
     const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
     expect(r.code, r.out).toBe(0);
@@ -256,7 +311,7 @@ describe('test:stress runner', () => {
   });
 
   test('a switched-off receipt step for the file does not hide a later one that runs', () => {
-    const wf = `jobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        if: false\n')}${RUN_STEP}${CHECK_STEP}`;
+    const wf = `on: [pull_request, push]\njobs:\n  claims:\n    steps:\n${RUN_STEP.replace('      - name: run\n', '      - name: run\n        if: false\n')}${RUN_STEP}${CHECK_STEP}`;
     const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
     const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '1');
     expect(r.code, r.out).toBe(0);
@@ -264,7 +319,7 @@ describe('test:stress runner', () => {
   });
 
   test('a nested list item inside the receipt step does not split the step away from its env', () => {
-    const wf = "jobs:\n  claims:\n    steps:\n      - name: run\n        run: |\n          bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        with:\n          paths:\n            - a\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n";
+    const wf = "on: [pull_request, push]\njobs:\n  claims:\n    steps:\n      - name: run\n        run: |\n          bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        with:\n          paths:\n            - a\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n";
     const root = tree({ 'test/needs-bin.test.ts': NEEDS_BIN, '.github/workflows/claims.yml': wf });
     const r = stress(root, 'test/needs-bin.test.ts', '--iterations', '2');
     expect(r.code, r.out).toBe(0);

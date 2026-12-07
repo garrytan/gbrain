@@ -29,7 +29,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from '#postgres';
 import { load } from 'js-yaml';
@@ -92,7 +92,8 @@ export function parseArgs(argv: string[]): Args | string {
 
 interface Owned { pid: number; server: string; databases: string[]; compose?: string }
 /** GBRAIN_STRESS_OWNED_DIR is a test seam: a test that stresses files of the real checkout keeps its records apart, so it never
- *  sweeps the records of another run on that checkout (one in another PID namespace looks dead from here). */
+ *  sweeps the records of another run on that checkout (one in another PID namespace looks dead from here). The sweep reads only
+ *  records this runner wrote (readOwned), so pointing it at any other folder removes nothing there. */
 const OWNED_DIR = process.env.GBRAIN_STRESS_OWNED_DIR ? resolve(process.env.GBRAIN_STRESS_OWNED_DIR) : join(ROOT, '.context', 'test-stress', 'owned');
 
 class PgServer {
@@ -163,15 +164,32 @@ function composeDown(project: string) {
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+/** Names this runner gives what it creates (PgServer, the --postgres container): a record naming anything else is not ours. */
+const OWNED_DATABASE = /^gbrain_stress_[a-z0-9_]+_test$/;
+const OWNED_COMPOSE = /^gbrain-stress-\d+$/;
+
+/** A record this runner wrote, or null: anything else in the folder (another file, a subdirectory, a record naming a database
+ *  or container project without the stress prefix) is left exactly as it is. */
+function readOwned(path: string): Owned | null {
+  try {
+    if (!lstatSync(path).isFile()) return null;
+    const o = JSON.parse(readFileSync(path, 'utf8')) as Partial<Owned>;
+    const ok = Number.isInteger(o.pid) && typeof o.server === 'string' && Array.isArray(o.databases)
+      && o.databases.every(d => typeof d === 'string' && OWNED_DATABASE.test(d))
+      && (o.compose === undefined || (typeof o.compose === 'string' && OWNED_COMPOSE.test(o.compose)));
+    return ok ? o as Owned : null;
+  } catch { return null; }
+}
+
 /** Remove databases and containers a crashed earlier run left behind (its pid is gone). */
-async function sweepOwned(adminUrl?: string): Promise<string[]> {
-  if (!existsSync(OWNED_DIR)) return [];
+export async function sweepOwned(adminUrl?: string, ownedDir = OWNED_DIR): Promise<string[]> {
+  if (!existsSync(ownedDir)) return [];
   const swept: string[] = [];
-  for (const entry of readdirSync(OWNED_DIR)) {
-    const path = join(OWNED_DIR, entry);
-    let owned: Owned;
-    try { owned = JSON.parse(readFileSync(path, 'utf8')); } catch { rmSync(path, { force: true }); continue; }
-    if (alive(owned.pid)) continue;
+  for (const entry of readdirSync(ownedDir)) {
+    if (!entry.endsWith('.json')) continue;
+    const path = join(ownedDir, entry);
+    const owned = readOwned(path);
+    if (!owned || alive(owned.pid)) continue;
     if (owned.compose) { composeDown(owned.compose); swept.push(`container project ${owned.compose}`); rmSync(path, { force: true }); continue; }
     if (!adminUrl) continue;
     const u = new URL(adminUrl);
@@ -285,7 +303,8 @@ async function runIteration(ctx: RunContext, file: string, profile: Profile, ind
     if (withDatabase) env.GBRAIN_E2E_FRESH_DATABASE = '1';
     cmd = ['bash', 'scripts/run-e2e.sh', file];
   } else {
-    cmd = ['bun', ...(withDatabase ? ['--no-env-file'] : []), 'test', `--timeout=${profile.timeoutMs}`,
+    // --no-env-file: a checkout .env must not hand the file a database, a provider key or a pooler URL this run did not give it.
+    cmd = ['bun', '--no-env-file', 'test', `--timeout=${profile.timeoutMs}`,
       ...(profile.name === 'serial' ? ['--max-concurrency=1'] : []),
       ...(ctx.args.randomize ? ['--randomize', `--seed=${seed}`] : []),
       '--reporter=junit', `--reporter-outfile=${junit}`, file];
@@ -357,24 +376,48 @@ export interface FileResult {
 /** Workflows whose dedicated jobs provide prerequisites (agent binaries, native targets) the stress shards lack. */
 const OWNING_WORKFLOWS = ['heavy-tests.yml', 'native-locks.yml', 'macos-validation.yml'];
 
+/** A dedicated prerequisite job must actually run this file, not merely mention it in a comment. */
+function owningWorkflowReason(file: string): string | null {
+  const owner = OWNING_WORKFLOWS.find(w => {
+    try {
+      const doc = load(readFileSync(join(ROOT, '.github/workflows', w), 'utf8'));
+      if (!isRecord(doc) || !isRecord(doc.jobs)) return false;
+      return Object.values(doc.jobs).some(job => isRecord(job) && Array.isArray(job.steps) && job.steps.some(step => {
+        if (!isRecord(step) || typeof step.run !== 'string') return false;
+        const code = step.run.split('\n').map(shellCode).join('\n').replace(/\\\n/g, ' ');
+        return code.split('\n').some(line => /\bbun\s+(?:--no-env-file\s+)?test\b/.test(line) && line.includes(file));
+      }));
+    } catch { return false; }
+  });
+  return owner ? `every test skipped here: its prerequisite (agent binary or native target) comes from its owning job in .github/workflows/${owner}; not stressed` : null;
+}
+
 /** Credentialed URLs of external services (a live Supabase Supavisor pooler) that no CI job provides: a secret by another name. */
 const EXTERNAL_SERVICE_URLS = ['GBRAIN_SUPAVISOR_URL'];
 
 export function skipReason(file: string): string | null {
   const text = readFileSync(join(ROOT, file), 'utf8');
   if (/process\.platform/.test(text)) return `every test skipped on ${process.platform}: platform-only tests, run by their owning native lane; not stressed`;
-  const secret = secretReason(secretKeys(text));
+  const secret = secretReason(secretKeys(text).filter(k => !process.env[k]));
   if (secret) return secret;
   const external = externalReason(text);
   if (external) return external;
-  const owner = OWNING_WORKFLOWS.find(w => { const p = join(ROOT, '.github/workflows', w); return existsSync(p) && readFileSync(p, 'utf8').includes(file); });
-  if (owner) return `every test skipped here: its prerequisite (agent binary or native target) comes from its owning job in .github/workflows/${owner}; not stressed`;
+  const owner = owningWorkflowReason(file);
+  if (owner) return owner;
   const lane = receiptLaneReason(file, text);
   if (lane) return lane;
   return poolerReason(file, text);
 }
 
-const secretKeys = (text: string) => [...new Set([...text.matchAll(/process\.env\.([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET))/g)].map(m => m[1]!))];
+/** Secret-like keys the file needs from its environment. A file that deletes or assigns a key (`delete process.env.X`,
+ *  `process.env.X = …`, often saving it first to restore it later) manages that key for a hermetic test: it does not need it, so a
+ *  missing value cannot explain its skips. */
+function secretKeys(text: string): string[] {
+  const refs = [...text.matchAll(/process\.env\.([A-Z0-9_]*(?:API_KEY|TOKEN|SECRET))(?![A-Za-z0-9_])/g)];
+  const managed = new Set(refs.filter(m => /\bdelete\s*$/.test(text.slice(Math.max(0, m.index! - 16), m.index))
+    || /^\s*(?:=(?!=)|\?\?=|\|\|=)/.test(text.slice(m.index! + m[0].length))).map(m => m[1]!));
+  return [...new Set(refs.map(m => m[1]!).filter(k => !managed.has(k)))];
+}
 const secretReason = (keys: string[]) => keys.length ? `every test skipped without ${keys.join(', ')} (secret not available here); not stressed` : null;
 function externalReason(text: string): string | null {
   const external = EXTERNAL_SERVICE_URLS.filter(name => text.includes(`process.env.${name}`) && !process.env[name]);
@@ -416,15 +459,15 @@ function notedPrerequisiteSkip(file: string, receipt: string): boolean {
 }
 const realpath = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
 
-function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), 'utf8')): string | null {
+export function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), 'utf8'), checkTriggers = true): string | null {
   const required = requiredVars(text);
   // The workflow is read as YAML, so a comment, a quoted key or a block scalar reads as the value GitHub sees.
   const claims = (job: unknown) => {
     if (!isRecord(job) || !conditionMayRun(workflowValue(job, 'if'), false) || !failureCounts(workflowValue(job, 'continue-on-error'))) return false;
     const steps = Array.isArray(job.steps) ? job.steps.filter(isRecord) : [];
     const runs = (s: Record<string, unknown>) => conditionMayRun(workflowValue(s, 'if'), true) && failureCounts(workflowValue(s, 'continue-on-error'));
-    // A shell comment inside a run block never runs, so it proves nothing.
-    const runLines = (s: Record<string, unknown>) => typeof s.run === 'string' ? s.run.split('\n').filter(l => !l.trim().startsWith('#')) : [];
+    // A shell comment never runs, so it proves nothing; a command whose failure `||` handles (`|| true`) cannot fail the lane.
+    const runLines = (s: Record<string, unknown>) => typeof s.run === 'string' ? s.run.split('\n').map(shellCode).filter(l => l.trim() && !l.includes('||')) : [];
     // The step's own env wins over the job's, as on GitHub, and the test reads the value exactly: ' 1 ' is not 1.
     const sets = (step: Record<string, unknown>, v: string) => {
       const value = isRecord(step.env) && v in step.env ? step.env[v] : isRecord(job.env) ? job.env[v] : undefined;
@@ -432,11 +475,12 @@ function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), '
     };
     // Every step that runs the file through a receipt counts on its own: a switched-off one does not hide a later one that runs.
     return steps.some((step, i) => {
-      const runLine = runLines(step).find(l => l.includes('scripts/run-with-receipt.sh') && l.includes(file));
+      const runLine = runLines(step).find(l => RUNS_RECEIPT.test(l) && shellHasFile(l, file));
       if (!runLine || !runs(step)) return false;
       const lane = runLine.slice(runLine.indexOf('scripts/run-with-receipt.sh') + 'scripts/run-with-receipt.sh'.length).trim().split(/\s+/)[0];
-      const setsAll = required.every(v => sets(step, v));
-      const checks = (s: Record<string, unknown>) => runs(s) && runLines(s).some(l => l.includes('scripts/require-executed-tests.ts') && l.trim().split(/\s+/).includes(lane!));
+      const envValue = isRecord(step.env) && 'GBRAIN_TEST_RECEIPT_DIR' in step.env ? step.env.GBRAIN_TEST_RECEIPT_DIR : isRecord(job.env) && 'GBRAIN_TEST_RECEIPT_DIR' in job.env ? job.env.GBRAIN_TEST_RECEIPT_DIR : undefined;
+      const setsAll = required.every(v => sets(step, v)) && typeof envValue === 'string' && envValue.trim().length > 0;
+      const checks = (s: Record<string, unknown>) => runs(s) && runLines(s).some(l => RUNS_CHECK.test(l) && l.trim().split(/\s+/).includes(lane!));
       // The lane check must come after this receipt step: a check that runs first never sees this file's receipt.
       return !!lane && setsAll && steps.slice(i + 1).some(checks);
     });
@@ -444,11 +488,59 @@ function receiptLaneReason(file: string, text = readFileSync(join(ROOT, file), '
   const jobsOf = (w: string): unknown[] => {
     try {
       const doc = load(readFileSync(join(ROOT, '.github/workflows', w), 'utf8'));
-      return isRecord(doc) && isRecord(doc.jobs) ? Object.values(doc.jobs) : [];
+      return isRecord(doc) && (!checkTriggers || workflowCoversFile(doc, file)) && isRecord(doc.jobs) ? Object.values(doc.jobs) : [];
     } catch { return []; }
   };
   const requiring = required.length ? readdirSync(join(ROOT, '.github/workflows')).find(w => jobsOf(w).some(claims)) : undefined;
   return requiring ? `every test skipped here: its owning job in .github/workflows/${requiring} supplies the prerequisite, runs it through run-with-receipt.sh with ${required.join(', ')} set, and fails that lane on zero executed tests; not stressed` : null;
+}
+
+/** A test file is an argument, not a prefix of a disabled filename. */
+const shellHasFile = (line: string, file: string) => line.split(/[\s"';]+/).some(t => t === file || t === `./${file}`);
+
+/** At least one automatic code-change event must include this file. A dispatch-only workflow is not coverage. */
+export function workflowCoversFile(doc: Record<string, unknown>, file: string): boolean {
+  const on = doc.on;
+  if (typeof on === 'string') return on === 'pull_request' || on === 'push';
+  if (Array.isArray(on)) return on.some(e => e === 'pull_request' || e === 'push');
+  if (!isRecord(on)) return false;
+  return ['pull_request', 'push'].some(event => {
+    if (!(event in on)) return false;
+    const config = on[event];
+    if (config === null) return true;
+    if (!isRecord(config)) return false;
+    const patterns = config.paths;
+    if (patterns !== undefined) {
+      if (!Array.isArray(patterns) || !patterns.every(p => typeof p === 'string')) return false;
+      let included = false;
+      for (const pattern of patterns as string[]) {
+        const negative = pattern.startsWith('!');
+        if (new Bun.Glob(negative ? pattern.slice(1) : pattern).match(file)) included = !negative;
+      }
+      return included;
+    }
+    const ignored = config['paths-ignore'];
+    return ignored === undefined || (Array.isArray(ignored) && ignored.every(p => typeof p === 'string')
+      && !ignored.some(p => new Bun.Glob(p as string).match(file)));
+  });
+}
+
+/** A shell line that runs the receipt wrapper or the executed-tests check, rather than only naming it (`echo scripts/…`). */
+const RUNS_RECEIPT = /(?:^|[\s;&("'])(?:bash|sh)\s+(?:-\w+\s+)*(?:\.\/)?scripts\/run-with-receipt\.sh\s/;
+const RUNS_CHECK = /(?:^|[\s;&("'])bun\s+(?:run\s+)?(?:--?[\w-]+\s+)*(?:\.\/)?scripts\/require-executed-tests\.ts\s/;
+
+/** A shell line without its comment: `#` starts one at the start of a word outside quotes (`echo ok # bun scripts/…` runs only
+ *  `echo ok`). */
+function shellCode(line: string): string {
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote) { if (ch === quote) quote = ''; else if (ch === '\\' && quote === '"') i++; continue; }
+    if (ch === '\\') { i++; continue; }
+    if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]!))) return line.slice(0, i);
+  }
+  return line;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -463,30 +555,69 @@ function workflowValue(node: Record<string, unknown>, key: 'if' | 'continue-on-e
 const UNDECODABLE = '\u0000undecodable';
 
 /** Whether a step or job with this `if:` runs on a normal pull_request or push. A step counts only when its condition is absent
- *  or always true (`always()`, `success()`, `!cancelled()`, `true`): any other condition can turn the receipt step or its
- *  require-executed check off, so it proves nothing. A job only has to be able to run: its condition is refused only when it
- *  never holds on a run that passes (constant false, `!always()`, `cancelled()`, `failure()`); a job gated to nightly runs
- *  still runs the lane. */
+ *  or always true (`always()`, `success()`, `!cancelled()`, `true`, in any case and parentheses): any other condition can turn
+ *  the receipt step or its require-executed check off, so it proves nothing. A job only has to be able to run: its condition is
+ *  refused only when it never holds on a run that passes (constant false, `!always()`, `cancelled()`, `failure()`, an `&&` with
+ *  such a part, an `||` of only such parts); a job gated to nightly runs still runs the lane. */
 function conditionMayRun(condition: string | null, strict: boolean): boolean {
   if (condition === null) return true;
   if (condition === UNDECODABLE) return false;
   const c = bareExpression(condition);
-  if (/^(always\(\)|success\(\)|!\s*cancelled\(\)|true)$/.test(c)) return true;
-  if (neverOnPass(c)) return false;
-  // A condition joined only by && never holds when one of its parts never does: `failure() && github.event_name == 'push'`.
-  if (!c.includes('||') && c.split('&&').some(part => neverOnPass(bareExpression(part)))) return false;
+  if (/^(always\(\)|success\(\)|!\s*cancelled\(\)|true)$/i.test(c)) return true;
+  if (neverHolds(c)) return false;
   return !strict;
 }
-const neverOnPass = (bare: string) => constantFalse(bare) || /^(!\s*always\(\)|!\s*success\(\)|!\s*true|cancelled\(\)|failure\(\))$/.test(bare);
+const neverOnPass = (bare: string) => constantFalse(bare) || /^(!\s*always\(\)|!\s*success\(\)|!\s*true|cancelled\(\)|failure\(\))$/i.test(bare);
+/** Whether an expression never holds on a run that passes. `&&` binds tighter than `||`, as in GitHub expressions. */
+function neverHolds(expression: string): boolean {
+  const c = stripParens(expression);
+  if (neverOnPass(c)) return true;
+  const any = splitTop(c, '||');
+  if (any.length > 1) return any.every(neverHolds);
+  const all = splitTop(c, '&&');
+  return all.length > 1 && all.some(neverHolds);
+}
 
 /** An `if:` or `continue-on-error:` value without its quotes, `${{ }}` wrapper and outer parentheses. */
 function bareExpression(value: string): string {
   let c = value.replace(/^(['"])(.*)\1$/, '$2').trim();
   const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(c);
   if (wrapped) c = wrapped[1]!.trim();
-  return c.replace(/^\((.*)\)$/, '$1').trim();
+  return stripParens(c);
 }
-const constantFalse = (bare: string) => /^(false|0|''|"")$/.test(bare);
+/** The expression without every pair of parentheses that wraps all of it: `((false))` is `false`, but `(a) && (b)` stays whole. */
+function stripParens(expression: string): string {
+  let c = expression.trim();
+  while (c.startsWith('(') && closingParen(c, 0) === c.length - 1) c = c.slice(1, -1).trim();
+  return c;
+}
+/** The index of the parenthesis that closes the one at `open`, skipping quoted strings, or -1. */
+function closingParen(c: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < c.length; i++) {
+    const ch = c[i]!;
+    if (ch === "'") { const end = c.indexOf("'", i + 1); if (end < 0) return -1; i = end; continue; }
+    if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return i;
+  }
+  return -1;
+}
+/** The operands of `op` at the top level of an expression: an `op` inside parentheses or a quoted string does not split it. */
+function splitTop(c: string, op: '||' | '&&'): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i]!;
+    if (ch === "'") { const end = c.indexOf("'", i + 1); if (end < 0) break; i = end; continue; }
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (depth === 0 && c.startsWith(op, i)) { parts.push(c.slice(start, i)); start = i + op.length; i += op.length - 1; }
+  }
+  parts.push(c.slice(start));
+  return parts.map(p => p.trim());
+}
+const constantFalse = (bare: string) => /^(false|0|''|"")$/i.test(bare);
 
 /** Whether a failure of the step or job still fails the run: `continue-on-error` is absent or constant false. */
 const failureCounts = (value: string | null) => value === null || (value !== UNDECODABLE && constantFalse(bareExpression(value)));
@@ -520,14 +651,13 @@ async function stressFile(ctx: RunContext, file: string, profile: Profile, first
     const allSkipped = !it.failures.length && index === first && it.executed === 0;
     // An E2E file may also skip for a secret, external service or pooler this run does not have (missingEnvReason).
     const reason = !allSkipped ? null
-      : unconnected ? (it.skipped > 0 && notedPrerequisiteSkip(file, it.receipt) ? receiptLaneReason(file) : null)
-        ?? (it.skipped > 0 && profile.name === 'e2e' ? missingEnvReason(file) : null)
+      : database ? (it.skipped > 0 && notedPrerequisiteSkip(file, it.receipt) ? receiptLaneReason(file) : null)
+        ?? (it.skipped > 0 && profile.name === 'e2e' ? missingEnvReason(file) ?? owningWorkflowReason(file) : null)
       : skipReason(file);
     if (reason) { result.status = 'not-stressed'; result.reason = reason; result.iterations.push(it); log(`  - ${file} ${reason}`); return result; }
-    // A gated unit arm that ran tests without its database fails. An E2E file runs through the wrapper, which offers every file
-    // DATABASE_URL: one may run its tests with no connection (test/e2e/db-guard.test.ts) or on another server (the PG17 seed file),
-    // so only its all-skipped case above must prove it connected.
-    if (!it.failures.length && unconnected && profile.name !== 'e2e') {
+    // E2E also includes database-free checks and files that use their own server (PG17). Those pass when every test ran.
+    // Any skipped test on an unconnected E2E arm remains unproved: a local passing test cannot hide its skipped database tests.
+    if (!it.failures.length && unconnected && (profile.name !== 'e2e' || it.skipped > 0)) {
       it.failures.push({ test: '(file-level)', message: 'the PostgreSQL arm never connected: its fresh database served no transaction', signature: 'postgres arm executed no tests' });
     }
     if (!it.failures.length) {

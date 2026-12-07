@@ -78,6 +78,13 @@ on:
       - 'src/core/rust-engine/**'
       - 'test/engine-parity/**'
       - 'test/rust-engine-*.test.ts'
+      - 'test/shadow-drill-addon.test.ts'
+      - 'test/rust-cli-source-target.test.ts'
+      - 'test/shadow-writer-seed.test.ts'
+      - 'test/shadow-store-admission-format7.test.ts'
+      - 'test/shadow-closure-drop-reads.test.ts'
+      - 'test/backup-rust-restore-format7-seed.test.ts'
+      - 'test/shadow-write-compare.test.ts'
       - 'src/shadow/**'
       - 'test/rust-expected-divergence/**'
       - 'src/core/sql-engine-kind.ts'
@@ -114,6 +121,13 @@ on:
       - 'src/core/rust-engine/**'
       - 'test/engine-parity/**'
       - 'test/rust-engine-*.test.ts'
+      - 'test/shadow-drill-addon.test.ts'
+      - 'test/rust-cli-source-target.test.ts'
+      - 'test/shadow-writer-seed.test.ts'
+      - 'test/shadow-store-admission-format7.test.ts'
+      - 'test/shadow-closure-drop-reads.test.ts'
+      - 'test/backup-rust-restore-format7-seed.test.ts'
+      - 'test/shadow-write-compare.test.ts'
       - 'src/shadow/**'
       - 'test/rust-expected-divergence/**'
       - 'src/core/sql-engine-kind.ts'
@@ -770,6 +784,7 @@ jobs:
         env:
           # Read only by the receipt-lane files; the stress gate finds each file's owner by this key on this step.
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
         run: |
           set -euo pipefail
           pool="$RUNNER_TEMP/test-pool"

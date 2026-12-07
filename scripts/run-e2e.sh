@@ -493,8 +493,10 @@ for f in "${files[@]}"; do
     rc=0
     p=0
     rm -f "$E2E_TMP_HOME/current.junit.xml"
+    # --no-env-file: a checkout .env must not hand the file a database, a provider key or a pooler URL
+    # this wrapper did not give it (test/e2e/helpers.ts still loads .env.testing on purpose).
     receipt_begin primary "$RECEIPT_TAG-f$file_idx-$pass_label" "$RECEIPT_SHARD" "$RECEIPT_OF" "$arm" "${f#./}"
-    env "$@" HOME="$FILE_HOME" GBRAIN_HOME="$FILE_HOME" $TIMEOUT_CMD bun test --timeout=60000 --reporter=junit --reporter-outfile="$E2E_TMP_HOME/current.junit.xml" ${COVERAGE_ARGS[@]+"${COVERAGE_ARGS[@]}"} "$f" > "$E2E_TMP_HOME/current.log" 2>&1 &
+    env "$@" HOME="$FILE_HOME" GBRAIN_HOME="$FILE_HOME" $TIMEOUT_CMD bun --no-env-file test --timeout=60000 --reporter=junit --reporter-outfile="$E2E_TMP_HOME/current.junit.xml" ${COVERAGE_ARGS[@]+"${COVERAGE_ARGS[@]}"} "$f" > "$E2E_TMP_HOME/current.log" 2>&1 &
     ACTIVE_E2E_PID=$!
     wait "$ACTIVE_E2E_PID" || rc=$?
     ACTIVE_E2E_PID=""
