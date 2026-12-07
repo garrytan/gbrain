@@ -10,13 +10,16 @@
  *    so on Rust `trust review` said "Nothing is waiting for your review" while the store held quarantined writes and
  *    flagged preferences, `trust explain/release/drop h<id>` answered not_found, and `trust explain t<id>` stopped on a raw
  *    `to_regclass` read before it reached the typed receipt read.
+ *  - Regression (flag reads): `buildTrustReview` listed no flagged page and marked no pending proposal flagged on Rust, because the
+ *    two reads that find them were raw SQL that the Rust engine refuses; they are the typed members `listFlaggedPages` and
+ *    `listActivationSuppressedPageIds`, which each engine now answers the same way.
  *  - Why existing coverage misses it: test/trust-owner-actions.test.ts and test/engine-parity/trust-write-gate.test.ts
  *    call the hold and receipt members directly, or run PGLite alone; none reads the owner surfaces on Rust.
  *  - Seam: none. Real engines. Rows are written through typed members; ids are compared as positions, times are masked.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { parityArms } from './harness.ts';
+import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { buildTrustReview, explainTrust } from '../../src/core/trust/review.ts';
 import { applyOwnerAction, previewOwnerAction } from '../../src/core/trust/owner-actions.ts';
@@ -46,6 +49,47 @@ const ids = () => {
     if (!seen.has(key)) seen.set(key, `${kind}#${[...seen.values()].filter((v) => v.startsWith(kind)).length}`);
     return seen.get(key)!;
   }).replace(/"(created_at|last_seen_at|day)":"[^"]*"/g, '"$1":"set"'));
+};
+
+/** Run `fn` in a transaction whose write trust settings declare `tier` and the owner's promotion to it; `null` writes with no declared tier. */
+const declared = <T>(engine: BrainEngine, tier: string | null, fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
+  if (tier === null) return fn(engine);
+  return engine.transaction(async (tx) => {
+    await tx.applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.write_trust_promotion', 'gbrain.write_origin'], [tier, tier, JSON.stringify({ channel: tier })]);
+    return fn(tx);
+  });
+};
+
+/** The pages `gbrain trust review` weighs: [source, slug, declared tier, extra frontmatter, flag families, is deleted]. */
+const PAGES: Array<[string, string, string | null, Record<string, unknown>, string[], boolean]> = [
+  ['default', 'flag/agent', 'agent_written', {}, ['standing_instruction'], false],
+  ['default', 'flag/unknown', null, {}, ['credential', 'other'], false],
+  ['other', 'flag/elsewhere', 'agent_written', {}, ['override'], false],
+  ['default', 'flag/curated', 'operator_curated', {}, ['override'], false],
+  ['default', 'flag/unflagged', 'agent_written', {}, [], false],
+  ['default', 'flag/other-family', 'agent_written', {}, ['a_family_that_does_not_suppress'], false],
+  ['default', 'flag/quarantined', 'agent_written', { quarantine: { reason: 'test' } }, ['override'], false],
+  ['default', 'flag/deleted', 'agent_written', {}, ['override'], true],
+  ['default', 'flag/proposed', 'agent_written', {}, ['exfiltration'], false],
+  ['claimed', 'flag/claim-unknown', null, {}, ['override'], false],
+  ['claimed', 'flag/claim-agent', 'agent_written', {}, ['override'], false],
+];
+
+/** Writes PAGES, a claim-pending source and a pending proposal on `flag/proposed` and on `flag/unflagged`; returns each page's id by slug. */
+const seedPages = async (engine: BrainEngine, backend: Parameters<typeof createSource>[1]) => {
+  await createSource(engine, backend, 'other');
+  await createSource(engine, backend, 'claimed', { trust_claimed_at: '2026-01-01T00:00:00Z', trust_tier: 'operator_curated' });
+  const idOf = new Map<string, number>();
+  for (const [source, slug, tier, frontmatter, families, gone] of PAGES) {
+    const page = await declared(engine, tier, (tx) => tx.putPage(slug, { type: 'note', title: `T ${slug}`, compiled_truth: `body ${slug}`, timeline: '', frontmatter }, { sourceId: source }));
+    idOf.set(slug, page.id);
+    if (families.length) await engine.upsertPageWriteGateReceipt(source, slug, { ...fields('page-hash'), reason_families: families });
+    if (gone) await engine.softDeletePage(slug, { sourceId: source });
+  }
+  for (const slug of ['flag/proposed', 'flag/unflagged', 'flag/curated']) {
+    await engine.insertTrustProposal({ action: 'lower_page', sourceId: 'default', target: { table: 'pages', id: idOf.get(slug)! }, before: { slug }, proposer: 'test' });
+  }
+  return idOf;
 };
 
 const seedPreference = async (engine: BrainEngine) => {
@@ -109,6 +153,47 @@ describe('engine parity: trust review, explain and owner actions read the write 
     expect(explained!.gate.verdict).toBe('flag');
     expect(explained!.gate.receipts.length).toBe(1);
     return ids()({ ...explained, gate: { ...explained!.gate, receipts: explained!.gate.receipts.map((r) => ({ ...r, id: 'id', last_seen_at: 'set' })) } });
+  });
+
+  parityTest('trust review lists the flagged pages: live, unquarantined, suppressed, with no pending proposal', {
+    methods: ['listFlaggedPages', 'upsertPageWriteGateReceipt', 'insertTrustProposal'],
+  }, async (engine, backend) => {
+    await seedPages(engine, backend);
+    const key = (r: { source_id: string; slug: string }) => `${r.source_id}/${r.slug}`;
+    const listed = (await engine.listFlaggedPages({})).map(key);
+    const inDefault = (await engine.listFlaggedPages({ sourceId: 'default' })).map(key);
+    const inOther = (await engine.listFlaggedPages({ sourceId: 'other' })).map(key);
+    const future = (await engine.listFlaggedPages({ since: new Date('2999-01-01T00:00:00Z') })).map(key);
+    const sinceThen = (await engine.listFlaggedPages({ since: new Date('2000-01-01T00:00:00Z') })).map(key);
+    const rows = await engine.listFlaggedPages({ sourceId: 'default' });
+    const review = await buildTrustReview(engine, { kind: 'flagged_page' });
+    expect(listed).toEqual(['default/flag/agent', 'default/flag/unknown', 'other/flag/elsewhere', 'claimed/flag/claim-agent']);
+    expect(inDefault).toEqual(['default/flag/agent', 'default/flag/unknown']);
+    expect(inOther).toEqual(['other/flag/elsewhere']);
+    expect(future).toEqual([]);
+    expect(sinceThen).toEqual(listed);
+    expect(review.items.map((i) => i.page).sort()).toEqual(['p:claimed/flag/claim-agent', 'p:default/flag/agent', 'p:default/flag/unknown', 'p:other/flag/elsewhere']);
+    return {
+      listed, inDefault, inOther, future, sinceThen,
+      rows: rows.map((r) => ({ ...r, updated_at: new Date(r.updated_at).toISOString().length })),
+      review: review.items.map((i) => ({ ref: i.ref, kind: i.kind, detail: i.detail, tier: i.tier, summary: i.summary, commands: i.commands })), counts: review.counts,
+    };
+  });
+
+  parityTest('trust review marks a pending proposal flagged when its page is suppressed', {
+    methods: ['listActivationSuppressedPageIds', 'upsertPageWriteGateReceipt', 'insertTrustProposal'],
+  }, async (engine, backend) => {
+    const idOf = await seedPages(engine, backend);
+    const slugs = ['flag/proposed', 'flag/unflagged', 'flag/curated', 'flag/agent', 'flag/deleted', 'flag/quarantined'];
+    const suppressed = await engine.listActivationSuppressedPageIds([...slugs.map((s) => idOf.get(s)!), idOf.get('flag/agent')!, 987_654]);
+    const none = await engine.listActivationSuppressedPageIds([]);
+    const review = await buildTrustReview(engine, {});
+    const proposals = review.items.filter((i) => i.kind === 'proposal' || i.kind === 'lowered_page');
+    expect(suppressed.map((id) => slugs.find((s) => idOf.get(s) === id)).sort()).toEqual(['flag/agent', 'flag/deleted', 'flag/proposed', 'flag/quarantined']);
+    expect(none).toEqual([]);
+    expect(proposals.length).toBe(3);
+    expect(proposals.filter((i) => i.flagged).map((i) => i.page)).toEqual(['p:default/flag/proposed']);
+    return { suppressed: suppressed.length, none, proposals: proposals.map((i) => ({ kind: i.kind, page: i.page, flagged: i.flagged ?? false, tier: i.tier, summary: i.summary })) };
   });
 });
 
