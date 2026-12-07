@@ -14,12 +14,15 @@
  *    call the hold and receipt members directly, or run PGLite alone; none reads the owner surfaces on Rust.
  *  - Seam: none. Real engines. Rows are written through typed members; ids are compared as positions, times are masked.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { buildTrustReview, explainTrust } from '../../src/core/trust/review.ts';
 import { applyOwnerAction, previewOwnerAction } from '../../src/core/trust/owner-actions.ts';
+import { catalogTableExists } from '../../src/core/rust-engine/store-members/catalog.ts';
+import { servedCapabilities } from '../../src/core/rust-engine/store-capabilities.ts';
+import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -106,5 +109,16 @@ describe('engine parity: trust review, explain and owner actions read the write 
     expect(explained!.gate.verdict).toBe('flag');
     expect(explained!.gate.receipts.length).toBe(1);
     return ids()({ ...explained, gate: { ...explained!.gate, receipts: explained!.gate.receipts.map((r) => ({ ...r, id: 'id', last_seen_at: 'set' })) } });
+  });
+});
+
+describe('the Rust catalog probe for the write gate tables', () => {
+  test('answers present for both tables because every member that reads or writes them is served', () => {
+    const rust = { capabilities: servedCapabilities() };
+    expect(rust.capabilities.has('raw_sql')).toBe(false);
+    expect([catalogTableExists(rust, 'write_gate_holds'), catalogTableExists(rust, 'write_gate_receipts')]).toEqual([true, true]);
+    const members = ['upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'deleteStalePageWriteGateReceipts', 'listWriteGateReceiptsFor',
+      'deleteStaleWriteGateReceipts', 'upsertWriteGateHold', 'listWriteGateHoldRows', 'getWriteGateHoldRow', 'decideWriteGateHold'];
+    expect(members.filter((m) => !(m in STORE_MEMBERS))).toEqual([]);
   });
 });
