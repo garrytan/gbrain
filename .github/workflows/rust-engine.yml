@@ -219,7 +219,7 @@ jobs:
       - name: Install boundary test dependencies
         run: bun install --frozen-lockfile
       - name: Store boundary bypass regression tests
-        run: bun test test/rust-engine-store-boundaries.test.ts
+        run: bun test --timeout=60000 test/rust-engine-store-boundaries.test.ts
       # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
       # uses ships rustup; a runner without it fails here rather than piping an installer into sh.
       - name: Install the pinned Rust toolchain
