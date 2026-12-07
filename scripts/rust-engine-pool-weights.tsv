@@ -123,3 +123,6 @@ shadow-rechunk-chunk-ids	2
 engine-swap-store-fence-owner	2
 rust-engine-snapshot-overlay	2
 rust-engine-spend-rollback	2
+# The two lines below are Linux sandbox times (no macOS run yet); rebalance from the next macOS run.
+seeded-suppress-flagged	14
+link-write-atomic	2
