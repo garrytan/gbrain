@@ -92,18 +92,44 @@ async function liveIdentity(engine: LiveMemberEngine, via: MemberBindingVia, key
   try {
     row = 'readLiveMember' in engine ? await engine.readLiveMember(via, key) : await readLiveMemberOver(engine, via, key);
   } catch (error) {
-    if (isMissingSchemaObject(error, 'table', MEMBER_TABLES) || isMissingSchemaObject(error, 'column', MEMBER_COLUMN)) return [];
-    if (error && typeof error === 'object' && (transientDatabaseFailure(error) || transientInterruption(error))) {
-      if (Object.isExtensible(error)) Object.defineProperty(error, TRANSIENT_LOOKUP_FAILURE, { value: true });
-      throw error;
-    }
-    const code = (error as { code?: unknown } | null)?.code;
-    if (typeof code !== 'string' || !SQLSTATE_RE.test(code)) throw error;
-    throw identityUnavailable();
+    memberLookupFailed(error);
+    return [];
   }
   if (!row || normalizePrincipal(`member:${row.id}`) !== `member:${row.id}`) return [];
   const groups = (row.groups ?? []).filter(g => normalizePrincipal(`group:${g}`) === `group:${g}`);
   return identityFor(row.id, groups);
+}
+
+/**
+ * How a failed member lookup ends: it returns (the caller reads the credential as unbound) only on a schema older than
+ * the member tables; a transient database failure is rethrown unchanged and marked for identityLookupUnavailable; any
+ * other database failure throws access_identity_unavailable; anything else is rethrown.
+ */
+function memberLookupFailed(error: unknown): void {
+  if (isMissingSchemaObject(error, 'table', MEMBER_TABLES) || isMissingSchemaObject(error, 'column', MEMBER_COLUMN)) return;
+  if (error && typeof error === 'object' && (transientDatabaseFailure(error) || transientInterruption(error))) {
+    if (Object.isExtensible(error)) Object.defineProperty(error, TRANSIENT_LOOKUP_FAILURE, { value: true });
+    throw error;
+  }
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code !== 'string' || !SQLSTATE_RE.test(code)) throw error;
+  throw identityUnavailable();
+}
+
+/**
+ * True when the credential is bound to a member that is not live (disabled, tombstoned or unknown); false when it is
+ * bound to a live member or to none. The write authority refuses such a credential's write, as the http verifier
+ * refuses the credential (access_member_disabled), so a member disabled after a write was accepted stops it. A failed
+ * lookup ends as liveIdentity's does (memberLookupFailed): a schema older than the member tables reads as unbound.
+ */
+export async function boundMemberNotLive(engine: Pick<BrainEngine, 'readCredentialMemberId' | 'readLiveMember'>, kind: 'token' | 'client', id: string): Promise<boolean> {
+  try {
+    const member = await engine.readCredentialMemberId({ kind, id });
+    return member != null && !await engine.readLiveMember('member', member);
+  } catch (error) {
+    memberLookupFailed(error);
+    return false;
+  }
 }
 
 /**

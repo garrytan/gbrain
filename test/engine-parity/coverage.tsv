@@ -2219,7 +2219,7 @@ groupPublishStore	write_misc	no	0	no	-	-	-
 manualLinkStore	write_misc	no	0	no	-	-	-
 runSyncStatement	write_misc	yes	33	no	yes	yes	serves
 listAppliedPolicyRevisions	write_misc	yes	6	no	yes	yes	serves
-readLiveMember	write_misc	yes	13	no	yes	yes	serves
+readLiveMember	write_misc	yes	19	no	yes	yes	serves
 readFolderAccess	write_misc	yes	17	no	yes	yes	serves
 readMayActFor	write_misc	yes	4	no	yes	yes	serves
 readJobPrincipal	write_misc	yes	6	no	yes	yes	serves
@@ -2535,7 +2535,7 @@ readAccessTokenMemberGrant	access_grants	yes	1	no	yes	yes	serves
 readLocalWriterMemberGrant	access_grants	yes	6	no	yes	yes	serves
 readSharedSkillServingEpoch	access_grants	yes	5	no	yes	yes	serves
 insertAccessMember	access_members	yes	36	no	yes	yes	serves
-setAccessMemberDisabled	access_members	yes	17	no	yes	yes	serves
+setAccessMemberDisabled	access_members	yes	21	no	yes	yes	serves
 setAccessMemberEmail	access_members	yes	2	no	yes	yes	serves
 setAccessMemberKind	access_members	yes	2	no	yes	yes	serves
 setAccessMemberLabelledOnly	access_members	yes	5	no	yes	yes	serves
@@ -2548,7 +2548,7 @@ insertAccessMemberLink	access_members	yes	3	no	yes	yes	serves
 deleteAccessMemberLink	access_members	yes	1	no	yes	yes	serves
 listAccessMemberLinks	access_members	yes	1	no	yes	yes	serves
 readCredentialBindingForUpdate	access_members	yes	4	no	yes	yes	serves
-readCredentialMemberId	access_members	yes	2	no	yes	yes	serves
+readCredentialMemberId	access_members	yes	8	no	yes	yes	serves
 listCredentialMemberBindings	access_members	yes	1	no	yes	yes	serves
 readAccessTokenAttest	access_members	yes	1	no	yes	yes	serves
 readOauthClientAttest	access_members	yes	1	no	yes	yes	serves
