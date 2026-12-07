@@ -25,6 +25,7 @@ import type { LauncherLane } from './launcher-lanes.ts';
 import { enabledPluginLanes } from '../bootstrap/plugin-lanes.ts';
 import { brainFirstTarget, openclawConfigPath, parseJson5ish, readBrainFirstLedger } from './brain-first.ts';
 import { inspectHermesTurnHook } from './hermes-turn-hook.ts';
+import { inspectAntigravityTurnHook } from './antigravity-turn-hook.ts';
 import { OPENCLAW_TURN_PLUGIN_ID, openclawTurnPluginDir } from './openclaw-turn-plugin.ts';
 import { isSkillResolverEntry } from './skill-resolver-lane.ts';
 import { isOtherGbrainEntry, isTurnRuleEntry, isTurnRuleHarness, removeTurnRuleHook, syncTurnRuleHook, type TurnHookOutcome, type TurnHookPaths } from './turn-hook.ts';
@@ -34,6 +35,7 @@ export const TURN_HOOK_NATIVE_INSPECT: Record<string, string> = {
   codex: '/hooks (inside a Codex session)',
   openclaw: `openclaw plugins inspect ${OPENCLAW_TURN_PLUGIN_ID} --runtime --json`,
   hermes: 'hermes hooks doctor',
+  antigravity: '/hooks (inside an Antigravity session)',
 };
 
 export interface TurnHookState {
@@ -116,6 +118,14 @@ export function inspectTurnHook(harness: string, opts: { projectDir?: string; ma
     if (h.state === 'absent') return { harness, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}`, native_inspect };
     if (h.state === 'unapproved') return { harness, state: 'untrusted', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is not in Hermes's shell-hooks-allowlist.json, so Hermes does not run it`, native_inspect };
     return { harness, state: 'wired', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved`, native_inspect };
+  }
+  if (harness === 'antigravity') {
+    const target = brainFirstTarget('antigravity');
+    const geminiHome = 'error' in target ? '' : dirname(target.path);
+    const a = inspectAntigravityTurnHook(geminiHome);
+    if (a.state === 'absent') return { harness, state: 'missing', detail: `no gbrain PreInvocation hook in ${a.path}`, native_inspect };
+    if (a.state === 'disabled') return { harness, state: 'untrusted', via: 'native', detail: `gbrain's PreInvocation hook in ${a.path} is disabled`, native_inspect };
+    return { harness, state: 'wired', via: 'native', detail: `PreInvocation hook in ${a.path}`, command: a.command, source: a.path, native_inspect };
   }
   return { harness, state: 'not_supported', detail: `${harness} has no per-turn hook gbrain can install; the rule reaches it only through its instruction file` };
 }
@@ -280,6 +290,18 @@ export function verifyTurnHook(harness: string, opts: { projectDir?: string; run
     if (!r.ok || !block) return fail('not_loaded', `\`hermes hooks doctor\` does not list gbrain's pre_llm_call hook`);
     if (/✗|⚠/.test(block)) return fail('not_loaded', `\`hermes hooks doctor\` reports a problem with gbrain's pre_llm_call hook: ${block.split('\n').filter((l) => /✗|⚠/.test(l)).map((l) => l.trim()).join(' ')}`);
     return { ok: true, state, reason: 'ran', message: `${state.detail}; hermes hooks doctor reports it healthy` };
+  }
+  if (harness === 'antigravity' && state.command) {
+    const platform = opts.platform ?? process.platform;
+    if (platform === 'win32') return { ok: true, state, reason: 'wired', message: `${state.detail}; check it with ${state.native_inspect}` };
+    const r0 = run(['sh', '-c', state.command], JSON.stringify({ hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: '' }));
+    if (!r0.ok) return fail('hook_failed', `the PreInvocation hook exited non-zero (${r0.output.trim().split('\n').at(-1) || 'no output'})`);
+    let injected = '';
+    try { injected = String((JSON.parse(r0.output) as { injectSteps?: Array<{ systemMessage?: { systemMessage?: unknown } }> })?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ''); } catch { injected = ''; }
+    if (!injected.includes('GBrain: before answering')) return fail('no_rule', 'the PreInvocation hook ran on invocationNum 0 but did not inject the brain-first rule');
+    const r1 = run(['sh', '-c', state.command], JSON.stringify({ hookEventName: 'PreInvocation', invocationNum: 1, lastUserInput: '' }));
+    if (!r1.ok || r1.output.trim() !== '{}') return fail('hook_failed', 'the PreInvocation hook did not stay silent on tool-loop invocationNum 1');
+    return { ok: true, state, reason: 'ran', message: `${state.detail}; it ran and injected the rule on turn start` };
   }
   return { ok: true, state, reason: 'wired', message: state.detail };
 }

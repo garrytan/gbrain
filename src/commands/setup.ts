@@ -26,7 +26,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { removeHermesTurnHook, syncHermesTurnHook } from '../core/setup/hermes-turn-hook.ts';
 import { hermesMcpStep } from './setup-hermes-mcp.ts';
-import { antigravityHome, antigravityMcpStep } from './setup-antigravity-mcp.ts';
+import { antigravityHome, antigravityMcpStep, antigravityTurnHookStep } from './setup-antigravity-mcp.ts';
 import { removeOpenclawTurnPlugin, syncOpenclawTurnPlugin } from '../core/setup/openclaw-turn-plugin.ts';
 import { describeOpenclawSkill, operatorRuleProblem, readOpenclawSkillState, removeOpenclawSkillPlugin, syncOpenclawSkillPlugin, type OpenclawSkillResult, type OpenclawSkillTuning, type OpenclawSuggestClass } from '../core/setup/openclaw-skill-plugin.ts';
 import { parseSendGuardFlags, validateSendGuardAllow } from '../core/setup/openclaw-send-guard.ts';
@@ -1307,6 +1307,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
     ? (off ? removeHermesTurnHook({ hermesHome: dirname(target.path), dryRun: flags.dryRun }) : syncHermesTurnHook({ hermesHome: dirname(target.path), access, dryRun: flags.dryRun }))
     : harness === 'openclaw'
       ? (off ? removeOpenclawTurnPlugin({ dryRun: flags.dryRun, workspace: flags.remove ? undefined : flags.workspace }) : syncOpenclawTurnPlugin({ access, dryRun: flags.dryRun, workspace: flags.workspace }))
+      : harness === 'antigravity' ? antigravityTurnHookStep({ geminiHome: dirname(target.path), access, off, noHooks: flags.noHooks || process.env.GBRAIN_HOOKS === '0', dryRun: flags.dryRun })
       : isTurnRuleHarness(harness) ? turnRuleHookFor(harness, off, flags, projectDir, rerun.join(' ')) : null;
   // Loud failure: an accepted install whose per-turn hook does not load exits non-zero and names the harness's own check.
   // A 'print' outcome installed nothing and already names the step that does, so it is reported, not verified.

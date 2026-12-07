@@ -406,6 +406,7 @@ may read (see below).
 | opencode | `~/.config/opencode/AGENTS.md` |
 | openclaw | `<workspace>/AGENTS.md` (`agents.defaults.workspace`, else `~/.openclaw/workspace`, under `$OPENCLAW_HOME` when set; several agents need `--workspace`) |
 | hermes | `$HERMES_HOME/SOUL.md`, after the identity text; never created, since a SOUL.md replaces Hermes's default identity |
+| antigravity | `~/.gemini/GEMINI.md` (Antigravity global rules) |
 | cursor | `./.cursor/rules/gbrain-brain-first.mdc` (an always-applied project rule) |
 
 Text outside the markers is never touched, and a re-run upgrades the block in
@@ -442,9 +443,11 @@ A rule in the system prompt is easy for a model to pass over, so the same rule
 also rides each turn where the harness has a per-turn hook: Claude Code and
 Codex get it from setup's UserPromptSubmit hook while the block is installed,
 OpenClaw from a hook-only plugin (`gbrain-turn-rule`, `before_prompt_build`)
-that `gbrain setup openclaw` installs with the openclaw CLI, and Hermes from a
+that `gbrain setup openclaw` installs with the openclaw CLI, Hermes from a
 marked, self-contained `pre_llm_call` hook that `gbrain setup hermes` adds to its
-config.yaml. Cursor's rule is always applied; opencode reads its AGENTS.md on
+config.yaml, and Antigravity from a self-contained `PreInvocation` hook
+(`gbrain-turn-rule`) that `gbrain setup antigravity` adds to
+`~/.gemini/config/hooks.json` (firing once per turn on `invocationNum: 0`). Cursor's rule is always applied; opencode reads its AGENTS.md on
 every request. QM has no per-turn hook an install can set: its gateway's
 `instructions` are per turn but belong to the surface that posts the turn. The
 opt-out turns the per-turn rule off with the block.

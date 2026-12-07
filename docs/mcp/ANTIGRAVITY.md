@@ -14,7 +14,7 @@ tunnel, no token needed. Works with both PGLite and Supabase engines.
 gbrain setup antigravity        # a release binary: ~/.local/bin/gbrain setup antigravity
 ```
 
-Setup does two things:
+Setup does three things:
 
 1. It registers gbrain through Antigravity's own CLI: it runs `agy mcp add`
    and reads the entry back from `~/.gemini/config/mcp_config.json`. Setup
@@ -23,6 +23,12 @@ Setup does two things:
    run where the CLI is installed.
 2. It writes the brain-first block into Antigravity's global rules,
    `~/.gemini/GEMINI.md`. Text outside the markers is never touched.
+3. It adds a self-contained `PreInvocation` hook (`gbrain-turn-rule`) to
+   `~/.gemini/config/hooks.json` that injects the brain-first rule once at the
+   start of each user turn (`invocationNum: 0`) and stays silent on tool-loop
+   invocations (`invocationNum >= 1`). Other hooks in `hooks.json` are never
+   touched. Pass `--no-hooks` (or `GBRAIN_HOOKS=0`) to skip the hook; inspect
+   active hooks inside a session with `/hooks`.
 
 An `mcpServers.gbrain` entry setup did not write (a hosted URL, say) is left
 alone; pass `--name <other>` to register gbrain beside it. `--dry-run`
@@ -78,4 +84,7 @@ an HTTP server is stored with `serverUrl`. Antigravity lazy-loads MCP tools by
 default, supports `notifications/tools/list_changed`, and allows direct
 `call_mcp_tool` calls to callable `starter` tools such as `search` under
 `--surface starter --advertise verbs`. Global rules load from
-`~/.gemini/GEMINI.md`. Setup wires no per-turn hook for Antigravity.
+`~/.gemini/GEMINI.md`, and global hooks load from `~/.gemini/config/hooks.json`
+where `PreInvocation` fires with `invocationNum: 0` at the start of each user
+turn (resetting on follow-up turns) and accepts `injectSteps` with
+`systemMessage`.

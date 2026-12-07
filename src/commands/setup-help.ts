@@ -3,7 +3,7 @@ export const SETUP_HELP = `gbrain setup <harness> — give an agent harness memo
 Usage: gbrain setup claude-code [flags]
        gbrain setup codex [flags]
        gbrain setup hermes [flags]   (registers MCP through hermes mcp add, then the rule and hook)
-       gbrain setup antigravity [flags]   (registers MCP through agy mcp add, then the rule)
+       gbrain setup antigravity [flags]   (registers MCP through agy mcp add, then the rule and hook)
        gbrain setup openclaw|opencode|cursor [flags]   (after the harness's own
          MCP registration: writes the brain-first rule and per-turn hook; without it
          agents in a new session seldom call gbrain)
@@ -173,7 +173,8 @@ finish the task). Text outside the markers is never touched; a re-run upgrades
 the block in place. The same rule rides each turn where the harness has a per-turn
 hook: Claude Code and Codex get it from setup's UserPromptSubmit hook, OpenClaw
 from a hook-only plugin (before_prompt_build) setup installs with the openclaw
-CLI, Hermes from a marked pre_llm_call hook setup adds to $HERMES_HOME/config.yaml;
+CLI, Hermes from a marked pre_llm_call hook setup adds to $HERMES_HOME/config.yaml,
+Antigravity from a PreInvocation hook setup adds to ~/.gemini/config/hooks.json;
 Cursor's rule is always applied.
   claude-code  ~/.claude/CLAUDE.md (project scope: ./CLAUDE.local.md)
   codex        $CODEX_HOME/AGENTS.md (a non-empty AGENTS.override.md instead)
@@ -198,7 +199,7 @@ serve --http owner with gbrain bootstrap harness --harness <harness> --yes.
 Supported harnesses: claude-code, codex (MCP, hooks and instructions). hermes: setup
 registers MCP through Hermes's own hermes mcp add and writes the instruction block
 and hook. antigravity: setup registers MCP through the Antigravity CLI's own agy mcp add
-and writes the instruction block. opencode, openclaw and cursor: setup writes the instruction block and
+and writes the instruction block and PreInvocation hook. opencode, openclaw and cursor: setup writes the instruction block and
 prints the MCP registration step from their guide.
 setup and onboard differ: setup wires a harness to a brain; onboard (post-connect)
 improves an existing brain's content.

@@ -1059,6 +1059,7 @@ src/core/serve-sync-runner.ts	module_collection	1	W6: per-engine state, or mark 
 src/core/serve-sync-runner.ts	process_env	2	W6: settings plane out of the core
 src/core/session-cwd.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/session-cwd.ts	process_env	2	W6: settings plane out of the core
+src/core/setup/antigravity-turn-hook.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/brain-first.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/brain-first.ts	process_env	10	W6: settings plane out of the core
 src/core/setup/claude-code.ts	fs_import	1	W7: filesystem boundary moves to the local app

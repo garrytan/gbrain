@@ -20,6 +20,7 @@ import { bunSpawnSync } from '../core/spawn.ts';
 import { ensureHookLauncher, HOOK_LAUNCHER_NAME, hookLauncherPath } from '../core/setup/hook-launcher.ts';
 import { STDIO_MEMBER_FLAG } from '../core/stdio-member-flag.ts';
 import type { HermesMcpOutcome } from './setup-hermes-mcp.ts';
+export { antigravityTurnHookStep } from '../core/setup/antigravity-turn-hook.ts';
 
 export type AntigravityRun = (argv: string[]) => { ok: boolean; output: string };
 

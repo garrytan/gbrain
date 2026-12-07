@@ -74,7 +74,9 @@ async function setup(b: Box, args: string[], gbrainBin = b.bin) {
 }
 
 const configPath = (b: Box) => join(b.home, '.gemini', 'config', 'mcp_config.json');
+const hooksPath = (b: Box) => join(b.home, '.gemini', 'config', 'hooks.json');
 const config = (b: Box) => JSON.parse(readFileSync(configPath(b), 'utf8'));
+const hooks = (b: Box) => JSON.parse(readFileSync(hooksPath(b), 'utf8'));
 const rules = (b: Box) => readFileSync(join(b.home, '.gemini', 'GEMINI.md'), 'utf8');
 const calls = (b: Box) => (existsSync(b.log) ? readFileSync(b.log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const launcher = (b: Box) => join(b.home, '.gbrain', 'hook-launcher', 'gbrain-hook');
@@ -268,5 +270,52 @@ describe('gbrain setup antigravity registers MCP through agy mcp add', () => {
     expect(calls(b).at(-1).argv).toEqual(['mcp', 'remove', 'gbrain']);
     expect(config(b).mcpServers).toEqual({ web: { serverUrl: 'https://example.com/mcp', disabled: false } });
     expect(existsSync(join(b.home, '.gemini', 'GEMINI.md')) ? rules(b) : '').not.toContain('gbrain:brain-first:begin');
+  });
+
+  test('installs and verifies the PreInvocation per-turn hook, preserves other hooks, updates with --surface, and removes cleanly', async () => {
+    const b = box({ agy: true });
+    b.env.GBRAIN_HOOKS = undefined;
+    mkdirSync(dirname(hooksPath(b)), { recursive: true });
+    const otherHook = { PreInvocation: [{ type: 'command', command: 'echo other', timeout: 10 }] };
+    writeFileSync(hooksPath(b), JSON.stringify({ herdr: otherHook }, null, 2));
+
+    const first = await setup(b, []);
+    expect(first.exitCode).toBe(0);
+    expect(first.doc.turn_hook).toMatchObject({ action: 'write', path: hooksPath(b) });
+    expect(first.doc.turn_hook_check).toMatchObject({ ok: true, reason: 'ran' });
+    expect(hooks(b).herdr).toEqual(otherHook);
+    expect(hooks(b)['gbrain-turn-rule'].PreInvocation[0].command).toContain('invocationNum');
+    expect(hooks(b)['gbrain-turn-rule'].PreInvocation[0].command).toContain('search');
+
+    const again = await setup(b, []);
+    expect(again.exitCode).toBe(0);
+    expect(again.doc.turn_hook.action).toBe('keep');
+
+    const verbs = await setup(b, ['--surface', 'verbs']);
+    expect(verbs.exitCode).toBe(0);
+    expect(verbs.doc.turn_hook.action).toBe('write');
+    expect(hooks(b)['gbrain-turn-rule'].PreInvocation[0].command).toContain('recall');
+
+    const removed = await setup(b, ['--remove']);
+    expect(removed.exitCode).toBe(0);
+    expect(removed.doc.turn_hook.action).toBe('remove');
+    expect(hooks(b)).toEqual({ herdr: otherHook });
+  });
+
+  test('a hand-edited gbrain-turn-rule hook is left alone, and --no-hooks skips installing it', async () => {
+    const b = box({ agy: true });
+    b.env.GBRAIN_HOOKS = undefined;
+    const skipped = await setup(b, ['--no-hooks']);
+    expect(skipped.exitCode).toBe(0);
+    expect(skipped.doc.turn_hook.action).toBe('skip');
+    expect(existsSync(hooksPath(b))).toBe(false);
+
+    mkdirSync(dirname(hooksPath(b)), { recursive: true });
+    const custom = { PreInvocation: [{ type: 'command', command: 'echo custom' }] };
+    writeFileSync(hooksPath(b), JSON.stringify({ 'gbrain-turn-rule': custom }, null, 2));
+    const left = await setup(b, []);
+    expect(left.exitCode).toBe(0);
+    expect(left.doc.turn_hook.action).toBe('print');
+    expect(hooks(b)['gbrain-turn-rule']).toEqual(custom);
   });
 });
