@@ -387,8 +387,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
   test('a cancelled attribution read stops before it reads a request', async () => {
     const ctrl = new AbortController();
     let calls = 0;
-    const orig = owner.readWriteRequestById.bind(owner);
-    const spy = spyOn(owner, 'readWriteRequestById').mockImplementation((async (...args: Parameters<RustEngine['readWriteRequestById']>) => { calls += 1; return orig(...args); }) as never);
+    const orig = owner.readWriteRequestById;
+    const spy = spyOn(owner, 'readWriteRequestById').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readWriteRequestById']>) { calls += 1; return orig.apply(this, args); }) as never);
     ctrl.abort();
     const scoped = remoteArgScope(owner, 'readWriteAttributionNames', (...args) => owner.readWriteAttributionNames(...(args as Parameters<RustEngine['readWriteAttributionNames']>)), () => true)!;
     try {
@@ -815,8 +815,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
   const LISTS = ['readPageTitlesById', 'readReferrerRecordPages'] as const;
   test('the page id list reads refuse a list of more than 16384 ids before they look any up, and answer one of exactly 16384, on both routes', async () => {
     let lookups = 0;
-    const orig = owner.listPageRefsByIds.bind(owner);
-    const spy = spyOn(owner, 'listPageRefsByIds').mockImplementation((async (...args: Parameters<RustEngine['listPageRefsByIds']>) => { lookups += 1; return orig(...args); }) as never);
+    const orig = owner.listPageRefsByIds;
+    const spy = spyOn(owner, 'listPageRefsByIds').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['listPageRefsByIds']>) { lookups += 1; return orig.apply(this, args); }) as never);
     try {
       for (const name of LISTS) {
         const copies = (n: number) => [Array.from({ length: n }, () => PAGE_ID.open!)];
@@ -836,8 +836,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       const early = new AbortController();
       early.abort();
       let lookups = 0;
-      const orig = owner.listPageRefsByIds.bind(owner);
-      const spy = spyOn(owner, 'listPageRefsByIds').mockImplementation((async (...args: Parameters<RustEngine['listPageRefsByIds']>) => { lookups += 1; return orig(...args); }) as never);
+      const orig = owner.listPageRefsByIds;
+      const spy = spyOn(owner, 'listPageRefsByIds').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['listPageRefsByIds']>) { lookups += 1; return orig.apply(this, args); }) as never);
       try {
         const first = reads(name);
         const outcome = await withRequestSignal(early.signal, () => asCaller(() => remoteMemberPolicy(owner, name, first.method)([PAGE_ID.open!]), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
@@ -848,15 +848,15 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
         const second = reads(name);
         const many = Array.from({ length: 1500 }, (_, i) => PAGE_ID.open! + i);
         const sizes: number[] = [];
-        spy.mockImplementation((async (...args: Parameters<RustEngine['listPageRefsByIds']>) => { lookups += 1; sizes.push(args[0].length); const out = await orig(...args); mid.abort(); return out; }) as never);
+        spy.mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['listPageRefsByIds']>) { lookups += 1; sizes.push(args[0].length); const out = await orig.apply(this, args); mid.abort(); return out; }) as never);
         const midOutcome = await withRequestSignal(mid.signal, () => asCaller(() => remoteMemberPolicy(owner, name, second.method)(many), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
         expect({ name, midOutcome, lookups, sizes, reads: second.count() }).toEqual({ name, midOutcome: 'AbortError', lookups: 1, sizes: [1024], reads: 0 });
         // Cancelled after the only lookup of a short list: the access check does not run.
         const one = new AbortController();
         let checks = 0;
-        const access0 = owner.readCallerPageAccess.bind(owner);
-        const checkSpy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => { checks += 1; return access0(...args); }) as never);
-        spy.mockImplementation((async (...args: Parameters<RustEngine['listPageRefsByIds']>) => { const out = await orig(...args); one.abort(); return out; }) as never);
+        const access0 = owner.readCallerPageAccess;
+        const checkSpy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) { checks += 1; return access0.apply(this, args); }) as never);
+        spy.mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['listPageRefsByIds']>) { const out = await orig.apply(this, args); one.abort(); return out; }) as never);
         try {
           const shortOutcome = await withRequestSignal(one.signal, () => asCaller(() => remoteMemberPolicy(owner, name, reads(name).method)([PAGE_ID.open!]), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
           expect({ name, shortOutcome, checks }).toEqual({ name, shortOutcome: 'AbortError', checks: 0 });
@@ -864,8 +864,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       } finally { spy.mockRestore(); }
       // Cancelled after the access check: the member does not read.
       const late = new AbortController();
-      const access = owner.readCallerPageAccess.bind(owner);
-      const accessSpy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => { const out = await access(...args); late.abort(); return out; }) as never);
+      const access = owner.readCallerPageAccess;
+      const accessSpy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async function (this: RustEngine, ...args: Parameters<RustEngine['readCallerPageAccess']>) { const out = await access.apply(this, args); late.abort(); return out; }) as never);
       try {
         const third = reads(name);
         const lateOutcome = await withRequestSignal(late.signal, () => asCaller(() => remoteMemberPolicy(owner, name, third.method)([PAGE_ID.open!]), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
@@ -937,10 +937,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     const answered = async () => Object.fromEntries(await Promise.all(reads.map(async ([name, args]) => [name, await both(name, args, alice, v => Array.isArray(v) ? 'answered' : v)] as const)));
     const control = await answered();
     expect(Object.values(control).every(v => JSON.stringify(v) === JSON.stringify(twice('answered')))).toBe(true);
-    const real = owner.getConfig.bind(owner);
-    const spy = spyOn(owner, 'getConfig').mockImplementation((async (key: string) => {
+    const real = owner.getConfig;
+    const spy = spyOn(owner, 'getConfig').mockImplementation((async function (this: RustEngine, key: string) {
       if (key.startsWith('trust.')) throw new Error('config unreadable');
-      return real(key);
+      return real.call(this, key);
     }) as never);
     try {
       expect(await answered()).toEqual(Object.fromEntries(reads.map(([name]) => [name, twice('permission_denied:trust_policy_unreadable')])));
@@ -959,10 +959,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     const answered = async () => Object.fromEntries(await Promise.all(reads.map(async ([name, args]) => [name, await both(name, args, alice, v => Array.isArray(v) ? 'answered' : v)] as const)));
     const control = await answered();
     expect(Object.values(control).every(v => JSON.stringify(v) === JSON.stringify(twice('answered')))).toBe(true);
-    const real = owner.getConfig.bind(owner);
-    const failing = (unreadable: string) => spyOn(owner, 'getConfig').mockImplementation((async (key: string) => {
+    const real = owner.getConfig;
+    const failing = (unreadable: string) => spyOn(owner, 'getConfig').mockImplementation((async function (this: RustEngine, key: string) {
       if (key === unreadable) throw new Error('config unreadable');
-      return real(key);
+      return real.call(this, key);
     }) as never);
     let spy = failing('trust.agent_activation');
     try {
