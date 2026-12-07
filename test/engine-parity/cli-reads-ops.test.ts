@@ -17,6 +17,12 @@
  */
 import { describe, expect } from 'bun:test';
 import { archiveSource, createSource, parityArms, sorted } from './harness.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import type { AuthInfo } from '../../src/core/ops/contract.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 import { chunk, installChunks, seedPage } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -483,6 +489,33 @@ describe('engine parity: read-command statements', () => {
     const rows = await engine.listExtractionPendingPages({ limit: 10, offset: 0 });
     for (const r of rows) expect(String(r.created_at)).toMatch(TS);
     return sorted(rows.map(({ created_at: _at, ...r }) => r), r => r.slug);
+  });
+
+  parityTest('extraction_pending for a remote caller leaves out private, reader-named and owner-only pages, and a local caller sees them all', { methods: ['listExtractionPendingPages'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'vault', { owner_only: true });
+    const pending = { [EXTRACTION_PROVENANCE_KEY]: PROVENANCE_AUTO_EXTRACTED, [EXTRACTION_STATUS_KEY]: STATUS_UNVERIFIED };
+    const sealedPage = (slug: string, fm: Record<string, unknown>, opts?: { sourceId?: string }) =>
+      seedPage(engine, { slug, input: note(slug, 'body', { ...pending, ...fm }, 'person'), chunks: [chunk(0, 'body')] }, opts);
+    await sealedPage('people/open-example', {});
+    await sealedPage('people/private-example', { visibility: 'private' });
+    await sealedPage('people/readers-example', { readable_by: ['alice-example'] });
+    await sealedPage('people/vault-example', {}, { sourceId: 'vault' });
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+    const local = { engine, config: { engine: engine.kind }, logger: quiet, dryRun: false, remote: false, sourceId: '__all__' } as unknown as OperationContext;
+    type Pending = { count: number; pending: Array<{ slug: string; source_id: string }> };
+    const view = (r: Pending) => ({ count: r.count, slugs: sorted(r.pending.map(x => `${x.source_id}:${x.slug}`), x => x) });
+    // The remote caller is an unbound token granted both sources, read through the real dispatch so its policy carries the schema version.
+    const minted = await mintLegacyToken(engine, { name: 'k-pending', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default', 'vault'] });
+    const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+    __resetPrivateVisibilityCacheForTests();
+    const out = await dispatchToolCall(engine, 'extraction_pending', { include: ['pending'] }, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] });
+    const answers = {
+      local: view(await operationsByName.extraction_pending!.handler(local, { include: ['pending'] }) as Pending),
+      remote: view(JSON.parse(out.content.map(c => c.text).join('')) as Pending),
+    };
+    expect(answers.remote).toEqual({ count: 1, slugs: ['default:people/open-example'] });
+    expect(answers.local.slugs).toHaveLength(4);
+    return answers;
   });
 
   parityTest('listUnattributedFacts lists active facts with no entity, newest id first; worldOnly keeps world facts', { methods: ['listUnattributedFacts'] }, async (engine) => {
