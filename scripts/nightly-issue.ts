@@ -332,8 +332,11 @@ export async function watchRun(opts: WatchOptions): Promise<WatchResult> {
     throw new Error(`run ${run.id} is a ${run.event} run; the nightly-red path only tracks scheduled runs. Fix: pass a scheduled run id, or add --dry-run to preview.`);
   }
   const evidence = await collectEvidence(client, run, opts);
-  if (run.event === 'schedule' && (run.conclusion === 'cancelled' || evidence.verdict === 'ignored')) {
-    const plan: Plan = { action: 'none', title: `Nightly red: ${inert(run.name, 100)}`, labels: [], reason: 'run or its failing lanes were cancelled (not run); no state change' };
+  // A cancelled run still reports the jobs that failed or timed out before the cancel
+  // (a race-hunt shard past its limit cancels the whole run); only a run with no such
+  // job is "not run". Its verdict stays 'ignored', so closeFlakes and master-red skip it.
+  if (run.event === 'schedule' && (run.conclusion === 'cancelled' || evidence.verdict === 'ignored') && !evidence.failed.length) {
+    const plan: Plan = { action: 'none', title: `Nightly red: ${inert(run.name, 100)}`, labels: [], reason: 'run or its failing lanes were cancelled (not run) and no job failed; no state change' };
     return { plan, assessment: { state: 'green', failures: [], unmatched: [], matched: [], stale: [], reviewPassed: [] }, run, evidence, flakesClosed: [] };
   }
   const assessment = assessRun(run, evidence.jobs, evidence.annotations, opts.rows, opts.today);
