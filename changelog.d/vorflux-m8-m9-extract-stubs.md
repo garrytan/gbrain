@@ -35,3 +35,6 @@
 - If a deleted page at the name is purged while the plain save of name extraction runs, the whole call can stop with an internal error instead of skipping that name.
 - If the belief history cannot be updated after a page from name extraction is saved, the call can report its own new page as a create race.
 - On a brain with managed persistence, if the page that name extraction found at a name is deleted and a new page is saved at that name while the call runs, the new page can get the timeline entry. The caller can read and write the new page.
+
+### For contributors
+- The privacy fixes in this change were reviewed across model families by `gpt-6.2-astra` (two rounds; each failing case it found is now a test). The two other planned cross-family reviews have not run yet.

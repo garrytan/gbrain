@@ -192,10 +192,11 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       const blocked = await withOnWrite('block', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`));
       expect({ backend: arm.backend, outcome: blocked.outcome, leaks: blocked.reply.includes(TOKEN), stub: await storedText(arm.engine, STUB) })
         .toEqual({ backend: arm.backend, outcome: 'secret_in_write', leaks: false, stub: null });
-      const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', TEXT, `notes/${TOKEN}`));
+      // Harmless text: the only credential is in the source slug, so the stored token proves the source field was screened, not dropped.
+      const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`));
       const stored = await storedText(arm.engine, STUB);
-      expect({ backend: arm.backend, outcome, stored: stored !== null, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN) })
-        .toEqual({ backend: arm.backend, outcome: 'written', stored: true, leaks: false });
+      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN), redacted: (stored ?? '').includes('<REDACTED:') })
+        .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, redacted: true });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
