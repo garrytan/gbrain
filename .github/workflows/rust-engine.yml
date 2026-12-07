@@ -1207,6 +1207,7 @@ jobs:
             test/rust-generation-fence-evidence.test.ts
             test/rust-init-embedding-config.test.ts
             test/serve-transport-application-name.test.ts
+            test/engine-swap-failback-rust-fence.test.ts
             test/engine-swap-store-fence-owner.test.ts
             test/bench-rust-owner-cleanup.test.ts
             test/page-purge-rust-refusal.test.ts
