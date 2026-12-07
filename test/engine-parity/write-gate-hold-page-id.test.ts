@@ -129,4 +129,70 @@ describe('engine parity: write gate holds follow their page id', () => {
       return out;
     },
   );
+
+  parityTest(
+    'a purge deletes the holds bound to the purged page wherever it was renamed to, and leaves a hold bound to another page',
+    { methods: ['putPage', 'getPage', 'updateSlug', 'upsertWriteGateHold', 'getWriteGateHoldRow', 'deletePurgedSlugHolds'] },
+    async (engine) => {
+      const alive = async (id: number) => (await engine.getWriteGateHoldRow(id)) !== null;
+      const idOf = async (slug: string) => Number((await engine.getPage(slug))!.id);
+      const counts = (r: { write_gate_holds: number; write_gate_receipts: number }) => ({ holds: Number(r.write_gate_holds), receipts: Number(r.write_gate_receipts) });
+
+      // A hold bound to page P, which is then renamed; a new page Q takes the old name.
+      await engine.putPage('notes/a', note('Alpha'));
+      const p = await idOf('notes/a');
+      const bound = await engine.upsertWriteGateHold(hold('default', 'notes/a'));
+      await engine.updateSlug('notes/a', 'notes/b');
+      await engine.putPage('notes/a', note('Alpha again'));
+      const q = await idOf('notes/a');
+      // Purging Q at the reused name leaves the hold that is bound to P.
+      const purgeReused = counts(await engine.deletePurgedSlugHolds('default', [{ slug: 'notes/a', id: q }]));
+      const afterReused = await alive(bound);
+      // Purging P deletes it, though the hold still carries the old slug.
+      const purgeOwner = counts(await engine.deletePurgedSlugHolds('default', [{ slug: 'notes/b', id: p }]));
+      const afterOwner = await alive(bound);
+
+      // An unbound hold at a name a page was renamed away from: kept while another page is reachable, deleted with the last one.
+      await engine.putPage('notes/old', note('Old'));
+      await engine.updateSlug('notes/old', 'notes/new');
+      const n = await idOf('notes/new');
+      const loose = await engine.upsertWriteGateHold({ ...hold('default', 'notes/old'), fingerprint: 'fp-2' });
+      const purgeOther = counts(await engine.deletePurgedSlugHolds('default', [{ slug: 'notes/new', id: 2_000_000 }]));
+      const afterOther = await alive(loose);
+      const purgeLast = counts(await engine.deletePurgedSlugHolds('default', [{ slug: 'notes/new', id: n }]));
+      const afterLast = await alive(loose);
+
+      const out = { purgeReused, afterReused, purgeOwner, afterOwner, purgeOther, afterOther, purgeLast, afterLast };
+      expect(out).toEqual({
+        purgeReused: { holds: 0, receipts: 0 }, afterReused: true,
+        purgeOwner: { holds: 1, receipts: 0 }, afterOwner: false,
+        purgeOther: { holds: 0, receipts: 0 }, afterOther: true,
+        purgeLast: { holds: 1, receipts: 0 }, afterLast: false,
+      });
+      return out;
+    },
+  );
+
+  parityTest(
+    'a page purge sweep deletes the holds bound to that page and leaves a hold bound to a page that took the name before',
+    { methods: ['putPage', 'getPage', 'updateSlug', 'upsertWriteGateHold', 'getWriteGateHoldRow', 'deletePurgedPageHolds'] },
+    async (engine) => {
+      const alive = async (id: number) => (await engine.getWriteGateHoldRow(id)) !== null;
+      const idOf = async (slug: string) => Number((await engine.getPage(slug))!.id);
+      await engine.putPage('notes/p', note('P'));
+      const p = await idOf('notes/p');
+      const first = await engine.upsertWriteGateHold(hold('default', 'notes/p'));
+      await engine.updateSlug('notes/p', 'notes/q');
+      await engine.putPage('notes/p', note('P again'));
+      const r = await idOf('notes/p');
+      const second = await engine.upsertWriteGateHold(hold('default', 'notes/p'));
+      const reused = (await engine.deletePurgedPageHolds('default', 'notes/p', r)).length;
+      const afterReused = { first: await alive(first), second: await alive(second) };
+      const owner = (await engine.deletePurgedPageHolds('default', 'notes/q', p)).length;
+      const afterOwner = { first: await alive(first), second: await alive(second) };
+      const out = { distinct: first !== second, reused, afterReused, owner, afterOwner };
+      expect(out).toEqual({ distinct: true, reused: 1, afterReused: { first: true, second: false }, owner: 1, afterOwner: { first: false, second: false } });
+      return out;
+    },
+  );
 });
