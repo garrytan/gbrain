@@ -138,7 +138,7 @@ async function tokenAuth(engine: BrainEngine, name: string, member: string | nul
 }
 
 /** A token caller (read, write) bound to `member`: its dispatch context and the verified grant whose principal owns its receipts. */
-async function tokenCaller(engine: BrainEngine, name: string, member: string): Promise<{ ctx: Record<string, unknown>; auth: Record<string, unknown> }> {
+async function tokenCaller(engine: BrainEngine, name: string, member: string | null): Promise<{ ctx: Record<string, unknown>; auth: Record<string, unknown> }> {
   await ensureMembers(engine);
   const auth = await tokenAuth(engine, name, member);
   return { ctx: { ...STDIO, transport: 'http', auth }, auth };
@@ -487,3 +487,15 @@ parityTest('a remote get_write_attribution of a fact answers who wrote it, and f
   expect(w.calls.has('readRowAttribution')).toBe(true);
   return view;
 });
+
+// Value: protects=unbound single-user stored authority has no new JSON key; fails_when=admission writes boundMember:null; why_new=rebind fixtures all bind a member.
+test('unbound-token receipt authority JSON retains the pre-binding shape', async () => {
+  for (const arm of arms()) await inFreshHome(async () => {
+    const me = await tokenCaller(arm.engine, 'unbound-shape-example', null);
+    await tokenReceipt(arm.engine, me, { slug: 'notes/unbound-shape', state: 'queued', requestId: OWN_4 });
+    const row = (await arm.engine.readWriteRequest('legacy_token', (me.auth.principal as { id: string }).id, OWN_4))!;
+    const { boundMember, ...priorShape } = row.authority;
+    expect(JSON.stringify(row.authority)).toBe(JSON.stringify(priorShape));
+    expect(boundMember).toBeUndefined();
+  });
+}, 240_000);

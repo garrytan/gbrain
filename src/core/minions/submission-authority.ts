@@ -3,6 +3,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { boundMemberNotLive } from '../access/caller.ts';
+import { readLiveMember } from '../engine-sql/access-control.ts';
+import { readCredentialMemberId } from '../engine-sql/access-members.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readJobPrincipal as readJobPrincipalOver } from '../engine-sql/access-control.ts';
 import type { AuthInfo, OperationContext } from '../ops/contract.ts';
@@ -155,6 +158,11 @@ export type JobPrincipalEngine = Pick<BrainEngine, 'readJobPrincipal'> | Pick<Br
 
 export async function assertCurrentRemoteJobPrincipal(engine: JobPrincipalEngine, authority: RemoteJobAuthority): Promise<void> {
   const { principal, grant } = authority;
+  const members = 'readJobPrincipal' in engine ? engine as BrainEngine : {
+    readCredentialMemberId: (target: Parameters<BrainEngine['readCredentialMemberId']>[0]) => readCredentialMemberId(engine, target),
+    readLiveMember: (via: Parameters<BrainEngine['readLiveMember']>[0], key: string) => readLiveMember(engine, via, key),
+  };
+  if (await boundMemberNotLive(members, principal.kind === 'oauth_client' ? 'client' : 'token', principal.id)) deny('credential member is disabled or removed', 'Submit work with a live member credential.');
   const read = (p: RemoteJobAuthority['principal']) => 'readJobPrincipal' in engine ? engine.readJobPrincipal(p) : readJobPrincipalOver(engine, p);
   let scopes: string[], sourceId: string | undefined;
   if (principal.kind === 'oauth_client') {
@@ -231,6 +239,7 @@ export async function prepareRemoteJob(
 const toolName = (name: string) => name.replace(/^(?:brain_|mcp__gbrain__)/, '');
 
 async function assertCurrentAgent(engine: BrainEngine, a: RemoteAgentAuthority, data: Record<string, unknown>, jobId?: number): Promise<void> {
+  if (await boundMemberNotLive(engine, 'client', a.principal.id)) deny('credential member is disabled or removed', 'Submit work with a live member credential.');
   const source = await engine.readJobSourceState(a.grant.sourceId);
   if (!source || source.archived !== false || new Date(source.created_at).toISOString() !== a.grant.sourceCreatedAt) deny('agent source is missing, archived, or was replaced',
     `Source ${a.grant.sourceId} was archived, removed or recreated after this agent job was accepted. Submit a new agent job against the current source.`);

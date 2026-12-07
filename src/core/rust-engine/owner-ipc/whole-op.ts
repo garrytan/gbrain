@@ -376,6 +376,7 @@ export async function forwardRemoteWholeOperation(ctx: OperationContext, name: s
   const context: Record<string, unknown> = {};
   const record = ctx as unknown as Record<string, unknown>;
   for (const key of REMOTE_CONTEXT_KEYS) if (record[key] !== undefined) context[key] = record[key];
+  if (ctx.dryRun) context.dryRun = true;
   // A guest note's attribution, reduced to the header and _meta.guest (the server refuses any other shape).
   const guest = claimedGuestChannels(ctx);
   if (guest) context.guestChannels = guest;

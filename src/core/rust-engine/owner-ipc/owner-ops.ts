@@ -30,6 +30,7 @@ import { hasScope } from '../../scope.ts';
 import { forwardedSettings, settingsMismatch } from './forward-settings.ts';
 import { isRemoteCaller } from '../../remote-caller.ts';
 import { remoteOperationContext, remoteWholeOperationForm } from '../served/remote-whole-ops.ts';
+import { withCallerAccess } from '../../search/private-visibility.ts';
 import { verifyRemoteClaim } from '../served/remote-claim.ts';
 import { PERSISTENCE_CLOSING_MESSAGE } from '../../persistence/service.ts';
 import { snapshotStatus, snapshotStore, type SnapshotStoreOptions } from '../store-snapshot.ts';
@@ -138,7 +139,10 @@ async function runOperation(engine: BrainEngine, config: GBrainConfig | undefine
   const remote = remoteCall ? remoteOperationContext(name, operationsByName[name]!, context, claim) : null;
   // A claimed member credential (a principal on the grant) runs only as the store has it: its grant, binding, client id
   // and access record are read back before anything runs (served/remote-claim.ts).
-  if (remote?.auth) await verifyRemoteClaim(engine, name, operationsByName[name]!, remote.auth as AuthInfo, remote.transport);
+  const resolved = remote?.auth ? await verifyRemoteClaim(engine, name, operationsByName[name]!, remote.auth as AuthInfo, remote.transport) : undefined;
+  if (resolved) {
+    remote!.auth = resolved.auth;
+  }
   const args = params as Record<string, unknown>;
   // A local caller's operation runs with the owner's config as the CLI loads it; a remote caller's with the server's connect config.
   const ownConfig = remote !== null ? (config ?? ({ engine: engine.kind } as GBrainConfig)) : await effectiveConfig(engine, config, logs);
@@ -148,11 +152,13 @@ async function runOperation(engine: BrainEngine, config: GBrainConfig | undefine
     engine,
     config: ownConfig,
     remote: remote !== null,
-    dryRun: false,
+    dryRun: remote !== null && ((context as { dryRun?: unknown } | null)?.dryRun === true || args.dry_run === true),
     logger: { info: (m: string) => { logs.push(['info', m]); }, warn: (m: string) => { logs.push(['warn', m]); }, error: (m: string) => { logs.push(['error', m]); } },
     emitNotice: (notice: Notice) => { notices.push(notice); },
   } as unknown as OperationContext;
-  const result = writer === null ? await operationsByName[name]!.handler(ctx, args) : await withVerifiedLocalRegistration(engine, writer, async verified => {
+  if (resolved) logs.push(['warn', `served member claim replaced ${JSON.stringify({ claimed: resolved.claimed, bound: resolved.bound })}`]);
+  const result = writer === null ? await (resolved ? withCallerAccess(resolved.access, () => operationsByName[name]!.handler(ctx, args))
+    : operationsByName[name]!.handler(ctx, args)) : await withVerifiedLocalRegistration(engine, writer, async verified => {
     // The grant first: a writer it refuses learns nothing of the owner's settings, and nothing of the handler runs.
     requireGrant(verified, name, args, carried);
     await requireSameSettings(engine, name, args, carried, (context as { settings?: unknown } | null)?.settings);

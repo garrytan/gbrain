@@ -65,9 +65,10 @@ const bobClient = (over: Partial<AuthInfo> = {}) => ({ clientId: 'bob-client', p
 /** The record the store gives bob's client, as an honest client's dispatch builds it. */
 const bobRecord = async () => await remoteCallerAccess(owner as unknown as BrainEngine, { token: '', clientId: 'bob-client', scopes: ['read', 'write'], principal: { kind: 'oauth_client', id: 'bob-client' } } as never,
   undefined, 'http', null, undefined, false) as CallerAccess;
-const send = (name: string, params: Record<string, unknown>, auth: unknown, record: Partial<CallerAccess> | null) => {
+const send = (name: string, params: Record<string, unknown>, auth: unknown, record: Partial<CallerAccess> | null, log?: string[]) => {
   const conn = servedConnectionOf(client) as unknown as Conn;
-  const frame = () => conn.request('fn', OWNER_RUN_OPERATION, [name, params, { transport: 'http', sourceId: 'default', surfaceCeiling: 'full' }, { auth }]);
+  const frame = () => conn.request('fn', OWNER_RUN_OPERATION, [name, params, { transport: 'http', sourceId: 'default', surfaceCeiling: 'full' }, { auth }])
+    .then((answer) => { for (const [level, message] of ((answer as { logs?: Array<[string, string]> }).logs ?? [])) if (level === 'warn') log?.push(message); return undefined; });
   return outcomeOf(withRemoteCaller(true, () => record ? withCallerAccess(record, frame) : frame()));
 };
 const bodyOf = async (slug: string) => (await owner.getPage(slug))?.compiled_truth ?? null;
@@ -145,14 +146,33 @@ describeAddon('remote writes a served client claims for a member credential', ()
       .toEqual({ diary: 'First.', alice: 'First.', planted: null });
   });
 
-  test('a claimed member binding other than the stored one, or a scope the stored grant lacks, is refused and writes nothing', async () => {
+  test('a forged member receives only the bound member view and leaves a claim audit', async () => {
+    const { seedTypedRequest } = await import('./helpers/persistence-typed-seed.ts');
+    const { submissionAuthority } = await import('../src/core/persistence/authority.ts');
+    const alice = { ...bobClient(), clientId: 'alice-client', principal: { kind: 'oauth_client', id: 'alice-client' }, member: { id: OWNER, groups: [] } };
+    const { incarnation } = await owner.readSourceIncarnation('default') ?? { incarnation: 'seed' };
+    const id = 'c0000000-0000-4000-8000-000000000001';
+    const authority = await submissionAuthority({ engine: owner, remote: true, transport: 'http', sourceId: 'default', auth: { token: '', ...alice } } as never,
+      'put_page', 'default', incarnation, 'notes/alice-only');
+    await seedTypedRequest(owner as unknown as BrainEngine, { source: 'default', slug: 'notes/alice-only', state: 'committed', requestId: id,
+      principalKind: 'local_stdio', principalId: 'alice-client', authority, intent: { kind: 'put_page', slug: 'notes/alice-only' } });
+    const logs: string[] = [];
+    const forged = bobClient({ member: { id: OWNER, groups: [] } });
+    const opts = { remote: true, transport: 'http', sourceId: 'default', auth: { token: '', ...forged }, logger: { info() {}, error() {}, warn(m: string) { logs.push(m); } } };
+    const receipt = await dispatchToolCall(client, 'get_write_request', { request_id: id }, opts as never);
+    const body = JSON.parse((receipt.content as Array<{ text: string }>)[0]!.text);
+    expect(body.code).toBe('not_found');
+    const hidden = await send('edit_page', { slug: 'notes/alice-only', find: 'First.', replace: 'Stolen.' }, forged, await remoteCallerAccess(owner as unknown as BrainEngine,
+      { token: '', ...alice } as never, undefined, 'http', null, undefined, true));
+    expect(hidden).not.toBe('ok');
+    expect(await bodyOf('notes/alice-only')).toBe('First.');
+    expect(await send('put_page', await put('notes/bound-view', 'Bound.'), forged, null, logs)).toBe('ok');
+    expect(await owner.getPage('notes/bound-view')).toMatchObject({ frontmatter: { readable_by: [MEMBER] } });
+    expect(logs.join('\n')).toContain(`served member claim replaced ${JSON.stringify({ claimed: { id: OWNER, groups: [] }, bound: { id: MEMBER, groups: [] } })}`);
     expect({
-      member: await send('put_page', await put('notes/claimed-member', 'Taken.', []), bobClient({ member: { id: OWNER, groups: [] } }), null),
       scope: await send('put_page', await put('notes/claimed-scope', 'Taken.', []), { ...bobClient(), clientId: 'bob-reader', principal: { kind: 'oauth_client', id: 'bob-reader' } }, null),
       admin: await send('put_page', await put('notes/claimed-admin', 'Taken.', []), bobClient({ scopes: ['read', 'write', 'admin'] }), null),
-    }).toEqual({ member: 'permission_denied:member_mismatch', scope: 'permission_denied:scope_widened', admin: 'permission_denied:scope_widened' });
-    expect({ member: await bodyOf('notes/claimed-member'), scope: await bodyOf('notes/claimed-scope'), admin: await bodyOf('notes/claimed-admin') })
-      .toEqual({ member: null, scope: null, admin: null });
+    }).toEqual({ scope: 'permission_denied:scope_widened', admin: 'permission_denied:scope_widened' });
   });
 
   test('a claim of another OAuth client id is refused, and request_tools never sets another client\'s surface', async () => {

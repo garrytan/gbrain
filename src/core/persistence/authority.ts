@@ -69,10 +69,12 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   const access = ctx.remote !== false ? currentCallerAccess() : null;
   // GST-359 C1: an attested call stores its actor (never the bare one-member audience), so publication re-resolves the link.
   const actingFor: WriteAuthority['actingFor'] = access?.actor ? { ...access.actor } : access?.audience?.length ? [...access.audience] : undefined;
+  const boundMember = principal.kind === 'legacy_token' || principal.kind === 'oauth_client'
+    ? await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id }) : null;
   const a: WriteAuthority = {
     ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}),
     version: 1, principal, remote: ctx.remote !== false, sourceId, sourceIncarnation,
-    ...((principal.kind === 'legacy_token' || principal.kind === 'oauth_client') ? { boundMember: await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id }) } : {}),
+    ...(boundMember != null ? { boundMember } : {}),
     // GBRA-231: a channel audience (anything but one member) never relaxes privacy, so its ceiling hides private pages.
     excludePrivate: (actingFor !== undefined && currentCallerAccess().hidePrivate) || await excludesPrivateWritesAtAdmission(ctx.engine, ctx.remote !== false),
     ...(actingFor ? { actingFor } : {}),
