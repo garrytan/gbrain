@@ -5,6 +5,52 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
+## 0g. Second intake (neon/carbon rulings), 2026-12-07
+
+This section supersedes 0f's remaining-work list. The lane owner's rulings TAG:EMBER-mu-l4-neon:0905-PST-1207 and
+TAG:EMBER-mu-l4-carbon:0915-PST-1207 ordered a second intake. Everything the rulings assigned to this lane is done,
+committed and pushed. Pushed lane head: `0cfe54a2f7a4fdf6366578d0d27239077c23d1d1d` (fast-forward).
+
+### The merge
+
+`542986f6ad` merges the multi-user trunk (`56c112bb61`, the privacy push) into the lane, as ordered. The Rust addon
+was rebuilt from the merged tree (`/var/tmp/mu-l4/addon.node`). The trunk has since advanced to `397ed0a8b0`;
+the lane has not merged that yet. `bun install` refreshed the lockfile; coverage.tsv, the CLI reference, llms and
+the shadow adapter digests were regenerated.
+
+### Finding-to-commit map
+
+- MF1 hidden vs missing source timeline: `42af69ac49` (a missing source's bullet carries no link markup, matching a hidden source's).
+- MF2 live write authority: `eab8295656`. What the trunk already closed: disable and owner demotion (0d354f91c2's in-authorizeWrite binding read, pinned green at base). Fixed here: labelled-only and rebind (timeline 0, links 0 after).
+- MF3 disabled between checks: `863f341aed` (test-only; the trunk closes it — `readable_by_invalid` on default where the readers stamp checks first, `permission_denied` on work).
+- MF4 readPageSnapshot receiver bug: TRUNK-OWNED, not fixed by the lane, per the ruling.
+- MF5 Rust write-transaction read-back: `aa58f271db` (keyed on the transaction's own write — the mark — never _txScope; read-only clones keep the caller's policy; chunks kept, no write-verify-guard row, chunk recall asserted).
+- MF6 coordinator lock upgrade: `cca0c6a240` (source rows locked once, in id order, at the strongest mode; no SHARE-then-UPDATE upgrade; 40P01 repro at base, gone after).
+- MF7 stub-write lock order: `0c50b75aea` (source rows FOR SHARE in id order before page keys, through a new first-statement beforeWrite hook; the Postgres 40P01 at base is gone).
+- MF8 + C-L4-2 owner-only writer policy: `6b411a7f7c` (the write-path read policy applies the owner-only test for every caller that is not the live owner speaking for itself; demoted owner, slug-fenced owner credential, on_behalf_of owner audience and subagent namespace each answered as a missing page, per case, on every arm).
+- MF9 + C-L4-3 test integrity: `f1a01efca0` (the duplicate F3 test replaced by a real serialized owner-change race on every arm; all six arm-filtered loops assert their arm count; a mutant run is the evidence).
+- MF10: F6 typed storage failures fail the call `d05388a9fb`; F9 retirement target vanished mid-call `897b5c3ccc`; the managed backlinkCreated holding-page check `e0f767140f`.
+- C-L4-1 hidden-page oracle: `ac595587a1` (a fenced caller's hidden and missing entity pages answer identically; an unfenced caller's skip is unchanged).
+- B2 merge fallout: `4afe0c607c` (test-only pin; 0d354f91c2's binding read means the owner change lands the page stamped under the writer's member identity — never shared — so the old refusal expectation was stale; derivation in the commit message).
+- Should-fix: checksWriter fails closed `bf3ad4d92d`; onWrittenStub per-attempt state `fd962f845b`; recordTimelineFlag keyed read (no 1,000-row window) `32d11feb99`; the opposite-order OCC race genuinely races and asserts the stored readers `837ce0b99b`; config unset owner under source locks `9241e23a55`; shadow adapter digests `ca434701f9` and again `0cfe54a2f7` (the store-member edits came after); changelog and regen `0cfe54a2f7`.
+- Notes: `0824b13075` (search_exact matches field; the labelled-only finally reset; the parked put's outcome asserted; the disabled-member refusal code is the trunk's permission_denied). engines-2-more.md was verified current, unchanged.
+- The engines-2-more reviewer NOTE named a file that does not exist under changelog.d/; the real file (docs/architecture/key-files/engines-2-more.md) checked out current.
+
+### Verification at 0cfe54a2f7
+
+- Targeted lane: 287 pass, 0 fail across 15 files (each file alone on PGLite, Postgres and the Rust arms).
+- Postgres battery (8 files): 119 pass, 0 fail. Rust single-user battery: 85 pass, 0 fail. Rust multi-user battery: 91 pass, 0 fail.
+- coverage.test.ts 6/0 (putPage 1750); shadow-adapter-identity 29/0; typecheck clean; bun 1.4.4.
+- All fixes have fail-first or mutant evidence under /var/tmp/mu-l4/evidence/a1-followup/ (pre-*/post-* files per finding).
+
+### Honest limits
+
+- The managed suites (extract-entities-managed) run the SQL arms only; the Rust addon is not exercised there. Disclosed, unchanged.
+- The name guards changed scope after the ordered merge: the lane-authored delta (`git log/diff origin/rust-engine/multiuser..HEAD`) now carries the check, because the old range (7b24fb40ad..HEAD) includes the trunk's own history, which contains the lane owner's name in its messages and comments. The lane's own commits and delta are clean under the same word-boundary grep for the owner's name. Trunk-authored content was not edited.
+- No push-triggered CI run exists on this branch: every push workflow in the repository fires only on master, and the PR-triggered ones need a PR this work order forbids. No workflow was dispatched or rerun. The local runs above are the evidence; the /ship receipt names them.
+- The F5 residual (owner-only derived edge, bare-slug prose reference to a hidden source's page) keeps its Dec 15 follow-up for the extract and link-derivation owners; A2 (timeline naming) stays unauthorized.
+- The final /ship on this head runs after this handoff update.
+
 ## 0f. Fix round under the 4:18 AM PST work order, 2026-12-07
 
 This section supersedes 0e's landing lists. All A1 fixes, the MU master blockers F7/F8 and the stale-revision
