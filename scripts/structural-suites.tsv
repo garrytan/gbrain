@@ -381,6 +381,7 @@ test/scripts/e2e-runner.test.ts	second	5	readFileSync
 test/scripts/e2e-runner.test.ts	sequential E2E runner (GITHUB_ACTIONS=${githubActions})	9	readFileSync
 test/scripts/e2e-shard-budget.test.ts	E2E shard-time budget	4	readFileSync
 test/scripts/e2e-wiring.test.ts	(file-level)	14	readFileSync
+test/scripts/engine-pregate-issue.test.ts	engine pre-gate issue routing	11	readFileSync
 test/scripts/engine-raw-sql-ratchet.test.ts	check-engine-raw-sql-ratchet.ts: shrink-only baseline	11	readFileSync
 test/scripts/fix-wave-gate.test.ts	fix-wave gate workflow	3	readFileSync
 test/scripts/full-ci-workflow.test.ts	full CI on pull requests	8	readFileSync
@@ -439,6 +440,7 @@ test/serve-http-github-webhook.test.ts	handler wiring (source pin)	1	source-surf
 test/serve-http-mcp-transport-cleanup.test.ts	POST /mcp transport cleanup (#2844)	2	source-surface-helper
 test/serve-http-metrics.test.ts	serve-http.ts wiring (structural — the two defects of the original PR)	2	source-surface-helper
 test/serve-stdin-eof-drain.test.ts	serve-sync-runner stays off the boot path (#4409)	1	readFileSync
+test/session-start-budget-fitter.test.ts	import-allowlist & engine-free guard	1	readFileSync
 test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync
