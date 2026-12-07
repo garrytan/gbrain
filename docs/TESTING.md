@@ -86,12 +86,19 @@ comes first, vCPU-minutes second.
 
 ### Rust master preservation
 
-`rust-master-preserved.yml` runs the stable `Rust master preserved` check on every
-pull request to master, without a path filter. It checks `rust-engine/*` (including
-`rust-engine/parts-manifest`) and `vorflux/part*`; other branches report success.
-The guard's own branch also runs the check before its first merge. Making
-`Rust master preserved` required is a separate branch-protection setting; the
-workflow does not change it.
+`rust-master-preserved-base.yml` runs `Rust master preserved (base)` on
+`pull_request_target` to master. Its YAML and checker come from master. The job
+fetches candidate objects as data and never checks out or executes candidate code.
+It uses only read-only contents permission and no secrets or package installation.
+
+`rust-master-preserved.yml` keeps `Rust master preserved (advisory)` on
+`pull_request`. Candidate YAML controls this extra signal, so it is not the
+required-check candidate. The base-branch check takes effect only after this PR is
+merged; until then the in-PR job is the only signal.
+
+Both workflows have no path filter. They inspect `rust-engine/*` (including the
+parts manifest), `vorflux/part*` and the guard's own branch. Other branches report
+success. Making the base check required is a separate repository setting.
 
 `bun scripts/check-master-preserved.ts` fetches master and inspects committed Git
 trees. It validates merge-base and cut-plan history, then compares differing paths
@@ -99,10 +106,10 @@ against master's first-parent history. A real new Rust edit to a shared file
 passes without requiring exact equality with master. A stale copy of an older
 master blob fails, and the output names the undone master commits and paths.
 
-The workflow reads the checker from `origin/master` and treats the PR tree only as
-Git data. It executes the checker outside the checkout with environment-file
-loading disabled. Only the initial guard PR can use candidate code when master
-has no checker; every other missing-checker case fails closed.
+The base workflow reads the checker from `origin/master` and treats the PR tree
+only as Git data. It executes the checker outside the checkout with environment-file
+loading disabled. Only the advisory initial-guard run can use candidate code when master has no
+checker. The base workflow has no bootstrap route and fails if its checker is absent.
 
 Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
 the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,

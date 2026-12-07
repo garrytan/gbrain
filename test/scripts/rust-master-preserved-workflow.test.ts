@@ -16,7 +16,7 @@ test('one stable check runs on every master PR without path or job skips', () =>
   expect(workflow.permissions).toEqual({ contents: 'read' });
   expect(Object.keys(workflow.jobs)).toEqual(['master-preserved']);
   const job = workflow.jobs['master-preserved']!;
-  expect(job.name).toBe('Rust master preserved');
+  expect(job.name).toBe('Rust master preserved (advisory)');
   expect(job['runs-on']).toBe('ubuntu-latest');
   expect(job['timeout-minutes']).toBe(10);
   expect(job.if).toBeUndefined();
@@ -39,4 +39,21 @@ test('routes both Rust branch families including the manifest and fails closed',
   expect(text).not.toContain('--no-fetch');
   expect(text).not.toContain('continue-on-error');
   expect(text).not.toContain('secrets.');
+});
+
+test('authoritative launcher uses only the base event and read-only permissions', () => {
+  const baseText = readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved-base.yml'), 'utf8');
+  const base = load(baseText) as typeof workflow;
+  expect(base.on).toEqual({ pull_request_target: { branches: ['master'], types: ['opened', 'synchronize', 'reopened', 'edited', 'ready_for_review'] } });
+  expect(base.permissions).toEqual({ contents: 'read' });
+  const job = base.jobs['master-preserved']!;
+  expect(job.name).toBe('Rust master preserved (base)');
+  expect(job.steps[0]!.with).toEqual({ ref: 'master', 'fetch-depth': 0, 'persist-credentials': false });
+  const run = job.steps.at(-1)!.run!;
+  expect(run).toContain('git show origin/master:scripts/check-master-preserved.ts');
+  expect(run).not.toContain('git show "$PR_HEAD":');
+  expect(baseText).not.toContain('--bootstrap-policy');
+  expect(baseText).not.toContain('secrets.');
+  expect(baseText).not.toContain('npm install');
+  expect(baseText).not.toContain('bun install');
 });

@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   master-preserved:
-    name: Rust master preserved
+    name: Rust master preserved (advisory)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

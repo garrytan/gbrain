@@ -145,15 +145,18 @@ test('missing master files print an explicit unlisted deletion', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'drop');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
 });
-test('real workflow shell ignores a candidate checker and candidate exceptions', () => {
+test('base workflow ignores candidate YAML, checker and exception replacements', () => {
   const f = fixture(); f.git('switch', '-q', 'master');
   f.commit('scripts/check-master-preserved.ts', readFileSync(script, 'utf8'));
   f.commit('scripts/master-preserved-allowlist.json', '[]');
+  const baseWorkflow = readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved-base.yml'), 'utf8');
+  f.commit('.github/workflows/rust-master-preserved-base.yml', baseWorkflow);
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('remote', 'add', 'origin', f.root);
   f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
   f.commit('keep.txt', 'base'); f.commit('scripts/check-master-preserved.ts', 'process.exit(0);');
   f.commit('scripts/master-preserved-allowlist.json', JSON.stringify({ 'keep.txt': 'Bypass' }));
-  const workflow = require('js-yaml').load(readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved.yml'), 'utf8'));
+  f.commit('.github/workflows/rust-master-preserved-base.yml', 'jobs: { master-preserved: { steps: [{ run: \"exit 0\" }] } }');
+  const workflow = require('js-yaml').load(f.git('show', 'master:.github/workflows/rust-master-preserved-base.yml'));
   const temp = mkdtempSync('/var/tmp/master-preserved-runner-'); roots.push(temp);
   const result = Bun.spawnSync(['bash', '-c', workflow.jobs['master-preserved'].steps.at(-1).run], {
     cwd: temp,
