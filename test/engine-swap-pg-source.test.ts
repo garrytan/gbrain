@@ -87,6 +87,21 @@ d('a Postgres swap source', () => {
     expect(readFileSync(path).includes(Buffer.from(url))).toBe(false);
   }, 120_000);
 
+  test('a partitioned table does not fail the checkpoint: pg_dump lists data for its partitions, never for the parent', async () => {
+    const h = home();
+    await engine.executeRaw(`CREATE TABLE swap_part_parent (id int, n int) PARTITION BY RANGE (id)`);
+    await engine.executeRaw(`CREATE TABLE swap_part_child PARTITION OF swap_part_parent FOR VALUES FROM (0) TO (100)`);
+    await engine.executeRaw(`INSERT INTO swap_part_parent VALUES (1, 1)`);
+    try {
+      const c = await writePostgresCheckpoint(engine, join(h, '.gbrain', 'engine-swap', 'postgres-test', 'checkpoint-part.dump'), { url, home: h });
+      expect(Object.keys(c.tables)).toContain('swap_part_child');
+      expect(Object.keys(c.tables)).not.toContain('swap_part_parent');
+      await verifyPostgresCheckpoint(c, { list: true });
+    } finally {
+      await engine.executeRaw(`DROP TABLE swap_part_parent`);
+    }
+  }, 120_000);
+
   test('a checkpoint path outside the gbrain home is refused', async () => {
     const h = home();
     await expect(writePostgresCheckpoint(engine, join(tmpdir(), `outside-${Date.now()}.dump`), { url, home: h })).rejects.toThrow(/gbrain home/);
