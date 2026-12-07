@@ -4,8 +4,9 @@
  * operator after the wrong knob (the cap was never the problem). Pure (no
  * engine) — runs in the fast parallel loop.
  */
-import { describe, test, expect } from 'bun:test';
-import { budgetExhaustedMessage } from '../../src/commands/enrich.ts';
+import { afterEach, describe, test, expect } from 'bun:test';
+import { budgetExhaustedMessage, defaultSynthesize } from '../../src/commands/enrich.ts';
+import { configureGateway, resetGateway, __setGenerateTextTransportForTests, THINKING_MODEL_MAX_OUTPUT_TOKENS } from '../../src/core/ai/gateway.ts';
 
 describe('budgetExhaustedMessage (#4032)', () => {
   test('cost → raise-the-cap advice', () => {
@@ -29,5 +30,32 @@ describe('budgetExhaustedMessage (#4032)', () => {
     const msg = budgetExhaustedMessage('no_pricing');
     expect(msg).toContain('No pricing');
     expect(msg).toContain('cost cap cannot be enforced');
+  });
+});
+
+describe('enrich write-up output cap (#7564, #8699)', () => {
+  afterEach(() => {
+    resetGateway();
+    __setGenerateTextTransportForTests(null);
+  });
+
+  async function capturedCap(model: string): Promise<number> {
+    configureGateway({ env: { ANTHROPIC_API_KEY: 'sk-fake', OPENAI_API_KEY: 'sk-fake' } });
+    let captured: any;
+    __setGenerateTextTransportForTests(async (args: any) => {
+      captured = args;
+      return { content: [{ type: 'text', text: 'write-up' }], finishReason: 'stop', usage: { inputTokens: 5, outputTokens: 1 } } as any;
+    });
+    const text = await defaultSynthesize({ system: 's', user: 'u', model });
+    expect(text).toBe('write-up');
+    return captured.maxOutputTokens;
+  }
+
+  test('a Claude 5 model gets the thinking headroom', async () => {
+    expect(await capturedCap('anthropic:claude-sonnet-5-5')).toBe(THINKING_MODEL_MAX_OUTPUT_TOKENS);
+  });
+
+  test('a non-thinking model keeps the 2048 write-up cap', async () => {
+    expect(await capturedCap('openai:gpt-4o')).toBe(2048);
   });
 });

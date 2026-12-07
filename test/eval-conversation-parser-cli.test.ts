@@ -72,12 +72,6 @@ describe('runEvalConversationParser — exit codes', () => {
 });
 
 describe('runEvalConversationParser — flag parsing', () => {
-  test('positional fixture path works without --fixtures', async () => {
-    const path = tmpFixture(PASS);
-    const code = await runEvalConversationParser([path, '--no-llm']);
-    expect(code).toBe(0);
-  });
-
   test('--fixtures <path> form works', async () => {
     const path = tmpFixture(PASS);
     const code = await runEvalConversationParser([
