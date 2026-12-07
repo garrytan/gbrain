@@ -39,13 +39,9 @@ const ENTITY = 'people/alice-example';
 const LONG = 2_000;
 
 /** Code points whose `lower()` or `[[:space:]]` answer on the Postgres arm differs from PGLite's. */
-const hostDifferences = new Set<number>();
+let hostDifferences = new Set<number>();
 
 beforeAll(async () => {
-  // The Rust store also matches a withdrawal by the hashes an en_US.utf8 Postgres primary computed before v353 (#11132), so it
-  // reads a claim holding U+1680 (which that locale folds to a space) as withdrawn when the withdrawal named the spelling with
-  // a space. That is the safe direction for a forgotten fact, and PGLite and the current Postgres fold never do it.
-  if (suite.arms().some((arm) => arm.backend === 'rust')) hostDifferences.add(0x1680);
   const pg = suite.arms().find((arm) => arm.backend === 'postgres');
   if (!pg) return;
   const fixture = JSON.parse(readFileSync(FINGERPRINT_FIXTURE_PATH, 'utf8')) as { lower: Array<[number, number]>; space: number[] };
@@ -56,9 +52,8 @@ beforeAll(async () => {
   const hostLower = new Map(host.lower);
   const hostSpace = new Set(host.space);
   const unmodelled = new Set(host.unmodelled);
-  for (const cp of chars) {
-    if (unmodelled.has(cp) || (hostLower.get(cp) ?? cp) !== (lower.get(cp) ?? cp) || hostSpace.has(cp) !== space.has(cp)) hostDifferences.add(cp);
-  }
+  hostDifferences = new Set(chars.filter((cp) => unmodelled.has(cp)
+    || (hostLower.get(cp) ?? cp) !== (lower.get(cp) ?? cp) || hostSpace.has(cp) !== space.has(cp)));
 }, 120_000);
 
 /** The claims every arm compares: no host-different character, and long rows cut to `LONG` characters. */

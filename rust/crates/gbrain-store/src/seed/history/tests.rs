@@ -1060,16 +1060,17 @@ fn fact_relink_attempts_keep_attempted_at_and_both_keys() {
 #[test]
 fn a_seeded_withdrawal_under_another_fingerprint_keeps_a_retired_fact_withdrawn() {
     use crate::trust::fact_fingerprint_v1;
+    use crate::trust::fingerprint::fact_fingerprint_v2;
     for (claim, hash) in [
         // v1 keeps the sentence dot the current fingerprint drops.
         (
             "Alice founded acme.",
             fact_fingerprint_v1("Alice founded acme."),
         ),
-        // en_US folds U+1680 to a space; the store keeps it.
+        // en_US leaves U+0085 in the claim, which the store folds; no current fingerprint can equal that hash.
         (
-            "Alice\u{1680}founded acme.",
-            crate::facts::fact_fingerprint("Alice founded acme"),
+            "Alice\u{85}founded acme.",
+            fact_fingerprint_v2("Alice\u{85}founded acme.").unwrap(),
         ),
     ] {
         assert_ne!(hash, crate::facts::fact_fingerprint(claim), "{claim:?}");
