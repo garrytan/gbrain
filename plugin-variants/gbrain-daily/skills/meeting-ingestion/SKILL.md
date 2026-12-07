@@ -121,9 +121,12 @@ page with `type: source` at `sources/meetings/YYYY-MM-DD-{slug}-transcript`
 invent `meeting-transcript`, and don't write the `transcript` alias) or keep
 the source file reachable, and link it from the meeting page. The transcript is the canonical
 evidence for every quote and claim check downstream. Put
-`facts_backstop: false` in the sidecar's frontmatter: automatic fact
-extraction would otherwise mine the raw transcript, garbles and banter
-included, beside the verified meeting page (Phase 5).
+`facts_backstop: false` and `subtype: transcript` in the sidecar's frontmatter:
+automatic fact extraction would otherwise mine the raw transcript, garbles and
+banter included, beside the verified meeting page (Phase 5), while deterministic
+attendance extraction still resolves unambiguous attendees and speakers into
+canonical `person --attended--> origin` links (backfill older brains with
+`gbrain repair backfill-attended`).
 
 **Redact before you retain.** A raw transcript routinely captures pasted
 secrets and PII (a read-aloud API key, a screen-shared token, a private phone

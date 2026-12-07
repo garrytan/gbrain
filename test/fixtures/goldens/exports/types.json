@@ -6916,6 +6916,7 @@
         "kind": "interface",
         "members": [
           "explain?: ((e: LinkTypeExplanation) => void) | undefined",
+          "frontmatter?: Record<string, unknown> | undefined",
           "globalBasename?: boolean | undefined",
           "lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; } | undefined",
           "onResolvedFrontmatterTarget?: ((slug: string) => void) | undefined",

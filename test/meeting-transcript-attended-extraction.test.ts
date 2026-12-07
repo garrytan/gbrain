@@ -1,0 +1,311 @@
+/**
+ * GST-5469 (GST-5452 Item 1): deterministic meeting & transcript `attended` link extraction.
+ * All fixtures are strictly synthetic (alice-example, bob-example, carol-example, acme-example).
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { extractPageLinks, makeResolver } from '../src/core/link-extraction.ts';
+import { extractLinksForSlugs, extractStaleFromDB, runExtract } from '../src/commands/extract.ts';
+import { renderMeetingPage } from '../src/core/meetings/render.ts';
+import { operations } from '../src/core/operations.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+
+const logger = { info() {}, warn() {}, error() {} };
+
+describe('deterministic meeting & transcript attended extraction', () => {
+  let engine: PGLiteEngine;
+  let gitDir: string;
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    gitDir = mkdtempSync(join(tmpdir(), 'gbrain-attended-extract-'));
+  }, 60_000);
+
+  afterAll(async () => {
+    await engine.disconnect();
+    rmSync(gitDir, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    await resetPgliteState(engine);
+  });
+
+  async function seedPerson(slug: string, title: string, fm: Record<string, unknown> = {}) {
+    await engine.putPage(slug, {
+      type: 'person',
+      title,
+      compiled_truth: `Profile for ${title}.`,
+      timeline: '',
+      frontmatter: { type: 'person', title, ...fm },
+    });
+  }
+
+  async function putViaOp(slug: string, content: string) {
+    const put = operations.find(op => op.name === 'put_page')!;
+    const ctx = {
+      engine,
+      config: { engine: 'pglite' as const, embedding_disabled: true },
+      remote: false,
+      sourceId: 'default',
+      dryRun: false,
+      logger,
+    };
+    return put.handler(ctx as never, { slug, content });
+  }
+
+  async function attendedPeople(originSlug: string): Promise<string[]> {
+    const rows = await engine.executeRaw<{ from_slug: string }>(
+      `SELECT DISTINCT f.slug AS from_slug
+         FROM links l
+         JOIN pages f ON f.id = l.from_page_id
+         JOIN pages t ON t.id = l.to_page_id
+        WHERE l.link_type = 'attended' AND t.slug = $1
+        ORDER BY f.slug`,
+      [originSlug],
+    );
+    return rows.map(r => r.from_slug);
+  }
+
+  test('extracts attended edges from frontmatter attendees/participants/people/speakers (strings, objects, wikilinks, emails)', async () => {
+    await seedPerson('people/alice-example', 'Alice Example', { email: 'alice@acme-example.com', aliases: ['Alice E.'] });
+    await seedPerson('people/bob-example', 'Bob Example', { emails: ['bob@acme-example.com', 'bob.work@acme-example.com'] });
+    await seedPerson('people/carol-example', 'Carol Example', { aliases: ['caroldev'] });
+    await seedPerson('people/dana-example', 'Dana Example');
+
+    const content = [
+      '---',
+      'type: meeting',
+      'title: Quarterly Sync',
+      'attendees:',
+      '  - "[[people/alice-example]]"',
+      '  - "External Guest <guest@stranger-example.org>"',
+      'participants:',
+      '  - name: Bob',
+      '    email: bob.work@acme-example.com',
+      '    role: CTO',
+      'people:',
+      '  - caroldev',
+      'speakers:',
+      '  - "Dana Example (Acme)"',
+      '---',
+      '# Quarterly Sync',
+      '',
+      'Discussed roadmap.',
+    ].join('\n');
+
+    await putViaOp('meetings/2026-06-01-quarterly', content);
+    expect(await attendedPeople('meetings/2026-06-01-quarterly')).toEqual([
+      'people/alice-example',
+      'people/bob-example',
+      'people/carol-example',
+      'people/dana-example',
+    ]);
+  });
+
+  test('extracts attended edges from Fireflies/connector renderMeetingPage output (Name <email> + transcript speaker turns)', async () => {
+    await seedPerson('people/alice-example', 'Alice Example', { email: 'alice@acme-example.com' });
+    await seedPerson('people/bob-example', 'Bob Example');
+
+    const md = renderMeetingPage({
+      id: 'mtg-1',
+      title: 'Design Review',
+      startedAt: '2026-06-02T17:00:00Z',
+      durationSec: 1800,
+      organizerEmail: 'alice@acme-example.com',
+      attendees: [
+        { name: 'Alice Example', email: 'alice@acme-example.com' },
+        { name: 'External Visitor', email: 'visitor@external-example.org' },
+      ],
+      summary: 'Reviewed milestones.',
+      actionItems: [],
+      keywords: [],
+      url: null,
+      isFinal: true,
+      transcript: [
+        { speaker: 'Alice Example', startSec: 10, text: 'Welcome everyone.' },
+        { speaker: 'Bob Example', startSec: 25, text: 'Glad to join.' },
+        { speaker: 'Unknown speaker', startSec: 40, text: 'Background audio.' },
+      ],
+    }, { cfg: { provider: 'fireflies', privateOnly: false }, account: { userId: 'u1', name: 'Alice Example', email: 'alice@acme-example.com' } });
+
+    await putViaOp('meetings/2026-06-02-design-review', md);
+    expect(await attendedPeople('meetings/2026-06-02-design-review')).toEqual([
+      'people/alice-example',
+      'people/bob-example',
+    ]);
+  });
+
+  test('extracts attended edges on transcript, conversation, call, source(subtype:transcript), and note(legacy_type:meeting) pages', async () => {
+    await seedPerson('people/alice-example', 'Alice Example', { email: 'alice@acme-example.com' });
+    await seedPerson('people/bob-example', 'Bob Example');
+
+    await putViaOp('transcripts/2026-06-03-call', [
+      '---',
+      'type: transcript',
+      'title: Customer Call',
+      'participants:',
+      '  - alice@acme-example.com',
+      '---',
+      '[00:00:12] Bob Example: Hello there.',
+      '[00:00:20] Speaker 1: Testing.',
+    ].join('\n'));
+
+    await putViaOp('sources/2026-06-03-recording', [
+      '---',
+      'type: source',
+      'subtype: transcript',
+      'title: Product Recording',
+      '---',
+      '**Present:** Alice Example (Acme), Bob Example',
+    ].join('\n'));
+
+    await putViaOp('conversations/2026-06-03-sync', [
+      '---',
+      'type: conversation',
+      'title: Team Sync',
+      '---',
+      '**Alice Example** (2026-06-03 9:00 AM): Good morning.',
+      '**Bob Example** (2026-06-03 9:01 AM): Morning!',
+    ].join('\n'));
+
+    await putViaOp('notes/2026-06-03-legacy-meeting', [
+      '---',
+      'type: note',
+      'legacy_type: meeting',
+      'title: Legacy Sync',
+      '---',
+      '## Participants',
+      '- [[people/alice-example]] (Acme)',
+      '- Bob Example (Engineering)',
+    ].join('\n'));
+
+    // Plain note without legacy_type MUST NOT emit canonical attended edges.
+    await putViaOp('notes/plain-note', [
+      '---',
+      'type: note',
+      'title: Plain Note',
+      'attendees:',
+      '  - Alice Example',
+      '---',
+      'Attendees: Alice Example',
+    ].join('\n'));
+
+    expect(await attendedPeople('transcripts/2026-06-03-call')).toEqual(['people/alice-example', 'people/bob-example']);
+    expect(await attendedPeople('sources/2026-06-03-recording')).toEqual(['people/alice-example', 'people/bob-example']);
+    expect(await attendedPeople('conversations/2026-06-03-sync')).toEqual(['people/alice-example', 'people/bob-example']);
+    expect(await attendedPeople('notes/2026-06-03-legacy-meeting')).toEqual(['people/alice-example', 'people/bob-example']);
+    expect(await attendedPeople('notes/plain-note')).toEqual([]);
+  });
+
+  test('refuses ambiguous single-first-name collisions, duplicate emails/aliases, and negative qualifiers', async () => {
+    await seedPerson('people/alice', 'Alice');
+    await seedPerson('people/alice-example', 'Alice Example', { email: 'alice@acme-example.com', aliases: ['Shared Nick'] });
+    await seedPerson('people/alice-other', 'Alice Other', { email: 'alice.other@acme-example.com', aliases: ['Shared Nick'] });
+    await seedPerson('people/bob-example', 'Bob Example', { email: 'shared@acme-example.com' });
+    await seedPerson('people/carol-example', 'Carol Example', { email: 'shared@acme-example.com' });
+    await seedPerson('people/unique-example', 'Unique Example');
+
+    const content = [
+      '---',
+      'type: meeting',
+      'title: Ambiguity Guard Test',
+      'attendees:',
+      '  - Alice',
+      '  - Shared Nick',
+      '  - shared@acme-example.com',
+      '  - Unique',
+      '  - "Alice Example (absent)"',
+      '  - "Bob Example (invited)"',
+      '---',
+      '**Attendees:** Alice, Unique, [[people/bob-example]] (declined)',
+      '',
+      '## Transcript',
+      '**Alice** (00:00:05): Hi.',
+      '**Unique** (00:00:10): Hello.',
+      '**Alice Example** (00:00:15): Confirmed speaker.',
+    ].join('\n');
+
+    await putViaOp('meetings/2026-06-04-ambiguity', content);
+    // ONLY the unambiguous full name "Alice Example" in the transcript resolves.
+    // Bare "Alice" (collides between people/alice, people/alice-example, people/alice-other),
+    // bare "Unique" (single first name with no exact match), "Shared Nick" (2 matches),
+    // "shared@acme-example.com" (2 matches), and (absent)/(invited)/(declined) are all refused.
+    expect(await attendedPeople('meetings/2026-06-04-ambiguity')).toEqual(['people/alice-example']);
+  });
+
+  test('explicit slug path people/alice resolves even when another Alice exists, while bare Alice stays refused', async () => {
+    await seedPerson('people/alice', 'Alice');
+    await seedPerson('people/alice-other', 'Alice Other');
+
+    await putViaOp('meetings/2026-06-04-explicit-slug', [
+      '---',
+      'type: meeting',
+      'title: Explicit Slug',
+      'attendees:',
+      '  - "[[people/alice]]"',
+      '---',
+      'Notes.',
+    ].join('\n'));
+
+    expect(await attendedPeople('meetings/2026-06-04-explicit-slug')).toEqual(['people/alice']);
+  });
+
+  test('preserves idempotency across put_page, extract --source db, extract --stale, and git-backed extractLinksForSlugs', async () => {
+    await seedPerson('people/alice-example', 'Alice Example', { email: 'alice@acme-example.com' });
+    await seedPerson('people/bob-example', 'Bob Example');
+
+    const md = [
+      '---',
+      'type: meeting',
+      'title: Sync Parity',
+      'participants:',
+      '  - "Alice Example <alice@acme-example.com>"',
+      '---',
+      'Attendees: [[people/alice-example]] (Acme), Bob Example',
+    ].join('\n');
+
+    await putViaOp('meetings/2026-06-05-parity', md);
+    expect(await attendedPeople('meetings/2026-06-05-parity')).toEqual(['people/alice-example', 'people/bob-example']);
+
+    // Re-extract via DB + stale + FS sync should remain idempotent with no duplicate rows
+    await runExtract(engine, ['links', '--source', 'db', '--include-frontmatter']);
+    await extractStaleFromDB(engine, { includeFrontmatter: true, dryRun: false, jsonMode: false, quiet: true, catchUp: true });
+
+    mkdirSync(join(gitDir, 'people'), { recursive: true });
+    mkdirSync(join(gitDir, 'meetings'), { recursive: true });
+    writeFileSync(join(gitDir, 'people/alice-example.md'), '---\ntype: person\ntitle: Alice Example\nemail: alice@acme-example.com\n---\nAlice.');
+    writeFileSync(join(gitDir, 'people/bob-example.md'), '---\ntype: person\ntitle: Bob Example\n---\nBob.');
+    writeFileSync(join(gitDir, 'meetings/2026-06-05-parity.md'), md);
+
+    await extractLinksForSlugs(engine, gitDir, ['meetings/2026-06-05-parity'], { sourceId: 'default', includeFrontmatter: true });
+
+    expect(await attendedPeople('meetings/2026-06-05-parity')).toEqual(['people/alice-example', 'people/bob-example']);
+    const counts = await engine.executeRaw<{ from_slug: string; link_source: string; n: number }>(
+      `SELECT f.slug AS from_slug, l.link_source, count(*)::int AS n
+         FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
+        WHERE l.link_type = 'attended' AND t.slug = 'meetings/2026-06-05-parity'
+        GROUP BY f.slug, l.link_source
+        ORDER BY f.slug, l.link_source`,
+    );
+    expect(counts.every(c => Number(c.n) === 1)).toBe(true);
+  });
+
+  test('direct extractPageLinks supports accent-folded names and transcript ### Speaker headings', async () => {
+    await seedPerson('people/jose-example', 'José Example');
+    const resolver = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    const result = await extractPageLinks(
+      'transcripts/2026-06-06-interview',
+      '## Transcript\n\n### Jose Example\nWelcome to the call.\n',
+      { type: 'transcript' },
+      'transcript' as never,
+      resolver,
+      { targetType: slug => slug === 'people/jose-example' ? 'person' : undefined },
+    );
+    expect(result.candidates.some(c => c.canonicalAttendance && c.targetSlug === 'people/jose-example')).toBe(true);
+  });
+});

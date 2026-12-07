@@ -27,6 +27,7 @@ import { datedLines, narrativeRefs } from '../link-temporal-evidence.ts';
 import { rangedRelationLines } from '../link-effective.ts';
 import type { TemporalBody } from '../link-temporal-apply.ts';
 import { PageRegexBudget } from '../schema-pack/redos-guard.ts';
+import { isAttendanceOriginPage, isTranscriptLikeOrigin } from '../attendance-extraction.ts';
 import type { PageType } from '../types.ts';
 import { bodyBlocks, detachedValue, segmentedPassWork, type BodyBlock, type BodyBlockOptions } from './segment-blocks.ts';
 import { commitRuns, derivationScope, keyDigest, planRuns, readRuns, runIdentity, SEGMENT_PIPELINE_VERSIONS, type DeriveRun } from './segment-derive.ts';
@@ -148,7 +149,7 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
   let attendanceComplete = true;
   for await (const w of bodyWindows(engine, page, opts)) {
     const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
-      { ...opts, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
+      { ...opts, frontmatter: page.frontmatter, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
     attendanceComplete &&= body.attendanceComplete;
     opts.onBlock?.(w.block);
     for (const link of body.links) {
@@ -183,8 +184,9 @@ interface LinkRunOutput {
   links: BodyLinkCandidate[];
   attendance: boolean;
   temporal: TemporalBody;
-  /** The answers the extraction read, so a run is reused only while they hold: basename matches and target types. */
+  /** The answers the extraction read, so a run is reused only while they hold: basename matches, attendance lookups, and target types. */
   basenames: Array<[string, string[]]>;
+  attendees?: Array<[string, string | null]>;
   types: Array<[string, string | null, string | null]>;
 }
 
@@ -302,7 +304,9 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     for (let acc = 0; to < scope.runs.length - 1 && acc < CONTEXT_CHARS;) { acc += charsOf(to + 1) + (to === lastTruth ? separator.length : 0); to++; }
     return [from, to];
   };
-  const pageInputs = { extractor: LINK_EXTRACTOR_VERSION_TS, slug: page.slug, type: page.type, pack: base.pack ? keyDigest(canonicalJson(base.pack)) : null,
+  const pageInputs = { extractor: LINK_EXTRACTOR_VERSION_TS, slug: page.slug, type: page.type,
+    attendanceOrigin: isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter }), transcriptLike: isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter }),
+    pack: base.pack ? keyDigest(canonicalJson(base.pack)) : null,
     globalBasename: !!base.globalBasename, lineGrammar: base.lineGrammar ?? null, roleText, separator };
   // A run's windows read the last blocks of the first run in its range (with the headings open before them), every run
   // between, and the first units of the last one. The separator's place is marked, as it is a block of its own.
@@ -316,11 +320,22 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
   };
   const plan = await planRuns<LinkRunOutput>(engine, 'links', scope, inputsOf, rows);
   for (const [index, output] of [...plan.current]) {
+    let stale = false;
     for (const [name, matches] of output.basenames) {
       if (sameJson(await resolver.resolveBasenameMatches?.(name) ?? null, matches)) continue;
+      stale = true;
+      break;
+    }
+    if (!stale && output.attendees?.length) {
+      for (const [name, resolved] of output.attendees) {
+        if ((await resolver.resolveAttendance?.(name, 'people') ?? null) === resolved) continue;
+        stale = true;
+        break;
+      }
+    }
+    if (stale) {
       plan.current.delete(index);
       plan.todo.push(scope.runs[index]!);
-      break;
     }
   }
 
@@ -333,11 +348,15 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     }
     const outputs = new Map<number, LinkRunOutput>();
     for (const run of todo) outputs.set(run.index, { ...info.get(run.index)!, links: [], attendance: true, temporal: { lines: [], narrative: [], ranged: [] }, basenames: [], types: [] });
-    type Recording = { basenames: Map<string, string[]>; types: Map<string, [string, string | null, string | null]> };
+    type Recording = { basenames: Map<string, string[]>; attendees: Map<string, string | null>; types: Map<string, [string, string | null, string | null]> };
     let recording: Recording | null = null;
     const records = new Map<number, Recording>();
     const recorded: SlugResolver = { resolve: resolver.resolve.bind(resolver),
-      ...(resolver.resolveAttendance ? { resolveAttendance: resolver.resolveAttendance.bind(resolver) } : {}),
+      ...(resolver.resolveAttendance ? { resolveAttendance: async (name: string, dirHint?: string | string[]) => {
+        const hit = await resolver.resolveAttendance!(name, dirHint);
+        recording?.attendees.set(name, hit);
+        return hit;
+      } } : {}),
       ...(resolver.resolveBasenameMatches ? { resolveBasenameMatches: async (name: string) => {
         const matches = await resolver.resolveBasenameMatches!(name);
         recording?.basenames.set(name, [...matches]);
@@ -361,10 +380,10 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
       const output = own && outputs.get(own.run.index);
       if (!own || !output) return;
       const offset = own.at - w.start;
-      recording = records.get(own.run.index) ?? { basenames: new Map(), types: new Map() };
+      recording = records.get(own.run.index) ?? { basenames: new Map(), attendees: new Map(), types: new Map() };
       records.set(own.run.index, recording);
       const body = await extractBodyLinks(page.slug, w.text, page.type, recorded,
-        { ...opts, ...(targetType ? { targetType } : {}), roleText, regexBudget, window: { start: w.start, end: w.end, offset } });
+        { ...opts, frontmatter: page.frontmatter, ...(targetType ? { targetType } : {}), roleText, regexBudget, window: { start: w.start, end: w.end, offset } });
       recording = null;
       output.attendance &&= body.attendanceComplete;
       output.links.push(...detachedValue(body.links));
@@ -390,6 +409,7 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     for (const [index, record] of records) {
       const output = outputs.get(index)!;
       output.basenames = [...record.basenames];
+      if (record.attendees.size) output.attendees = [...record.attendees];
       output.types = [...record.types.values()];
     }
     return outputs;
