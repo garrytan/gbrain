@@ -19,20 +19,23 @@
  *     `page_aliases` read aborts rather than authorizing deletion, and target
  *     slug/title/handle/alias validation snapshots match classification atomically.
  *   - In-transaction TOCTOU & concurrency hardening: each batch transaction
- *     locks selected active origin `sources` rows `FOR SHARE` before classifying
- *     belief coverage via `readLedgerSource` (probing `belief_events` via
- *     `to_regclass` so Postgres transactions never enter `25P02`). When an active
- *     origin source holds an incomplete baseline (`coverage === 'coverage.started'`),
- *     after verifying the target has not drifted, the batch exits its `FOR SHARE`
- *     transaction and calls `stopIncompleteBaseline` (`sources FOR UPDATE`) to
- *     append one canonical `coverage.stopped` row (`reason: 'incomplete_baseline_pruned'`)
- *     once every in-flight page-key holder commits (no-op if `coverage.complete`
- *     already landed), then re-runs the batch under `sources FOR SHARE`. Sources
- *     without an active completed baseline (off or `coverage.stopped`) then take
- *     the fast path: zero per-origin `lockPageKeys`, zero `readBeliefState`, and
- *     zero `belief_events` rows (and because `coverageActive` is `false`, no
- *     concurrent Postgres writer can attribute deleted edges to itself, nor can
- *     any older binary finish `coverage.complete` over stale baselines). Sources
+ *     locks selected origin and target `sources` rows in canonical sorted order
+ *     `FOR SHARE` before classifying belief coverage via `readLedgerSource`
+ *     (probing `belief_events` via `to_regclass` so Postgres transactions never
+ *     enter `25P02`). When an active origin source holds an incomplete baseline
+ *     (`coverage === 'coverage.started'`), the batch exits its read-only `FOR SHARE`
+ *     pass without mutating and re-enters holding those sorted `sources` rows
+ *     `FOR UPDATE` so draining in-flight `lockPageKeys` holders, re-checking
+ *     `archived IS NOT TRUE` and `verifyTargetUnchangedInTx`, executing `DELETE`,
+ *     and appending one canonical `coverage.stopped` row (`reason: 'incomplete_baseline_pruned'`,
+ *     only for incomplete sources with actually deleted rows) commit atomically in
+ *     one transaction (no-op on drift, archive, zero deleted rows, or if
+ *     `coverage.complete` already landed). Subsequent batches see `coverage.stopped`
+ *     under `FOR SHARE` and take the fast path with zero per-origin `lockPageKeys`,
+ *     zero `readBeliefState`, and zero `belief_events` rows (and because
+ *     `coverageActive` is `false`, no concurrent Postgres writer can attribute
+ *     deleted edges to itself, nor can any older binary finish `coverage.complete`
+ *     over stale baselines). Sources
  *     with `coverage === 'coverage.complete'` keep ledger-consistent
  *     `unmanagedBeliefPoint` journaling (bounded to `MAX_BELIEF_JOURNALED_BATCH_SIZE`
  *     origin pages per transaction). Every batch
@@ -58,7 +61,8 @@ import {
   type DroppedName,
 } from '../by-mention.ts';
 import { readMentionPolicy, type MentionPolicy } from '../mentions/policy.ts';
-import { stopIncompleteBaseline } from '../belief/coverage.ts';
+import { markBeliefCommits } from '../belief/append.ts';
+import { stopIncompleteBaselineInTx } from '../belief/coverage.ts';
 import { unmanagedBeliefPoint } from '../belief/projection-point.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
 import type { PageKey } from '../page-state/types.ts';
@@ -74,7 +78,6 @@ export const MAX_PRUNE_BATCH_SIZE = 100_000;
  * Keeps lock hold times bounded even when `--batch-size` is large.
  */
 export const MAX_BELIEF_JOURNALED_BATCH_SIZE = 500;
-const MAX_INCOMPLETE_STOP_RETRIES = 3;
 const TARGET_PROBE_CHUNK = 500;
 const TOP_TARGETS_LIMIT = 25;
 
@@ -324,15 +327,18 @@ async function verifyTargetUnchangedInTx(
  *      lock per batch on the fast path).
  *   5. Re-verifies policy, slug, title, handles, and aliases under the target
  *      page guard (in-tx TOCTOU fence).
- *   6. If any selected active origin source is still `coverage.started`, locks
- *      only the target page to verify it has not drifted, exits the `FOR SHARE`
- *      transaction without deleting, appends one canonical `coverage.stopped`
- *      event (`reason: 'incomplete_baseline_pruned'`) via `stopIncompleteBaseline`
- *      (`sources FOR UPDATE`), and retries the batch (bounded by
- *      `MAX_INCOMPLETE_STOP_RETRIES`). Once no origin source is `coverage.started`,
- *      executes `DELETE` bound to the exact selected `(l.id, l.from_page_id,
+ *   6. If any selected active origin source is still `coverage.started` on the
+ *      initial `FOR SHARE` pass, exits without mutating and re-enters holding
+ *      the sorted `[originSources, target.source_id]` rows `FOR UPDATE`.
+ *      Inside that single transaction, re-checks `archived IS NOT TRUE`,
+ *      coverage state, target locks, and `verifyTargetUnchangedInTx`, executes
+ *      `DELETE` bound to the exact selected `(l.id, l.from_page_id,
  *      f.source_id, f.slug)` tuples plus `to_page_id`, provenance, and an
- *      in-DELETE `page_aliases` InitPlan check (defense-in-depth).
+ *      in-DELETE `page_aliases` InitPlan check, and appends one canonical
+ *      `coverage.stopped` row (`reason: 'incomplete_baseline_pruned'`) ONLY for
+ *      incomplete sources that had rows actually deleted—committing both the
+ *      stop and deletion atomically (rolling back or no-oping on drift, source
+ *      archive, zero deleted rows, or concurrent `coverage.complete`).
  */
 async function deleteOneMentionBatch(
   engine: BrainEngine,
@@ -343,10 +349,15 @@ async function deleteOneMentionBatch(
   stoppedIncompleteBaselines: Set<string>,
 ): Promise<{ selected: number; deleted: number; hasMore: boolean; driftReason?: string }> {
   const journaledCap = maxBeliefJournaledBatchOverride ?? MAX_BELIEF_JOURNALED_BATCH_SIZE;
-  for (let attempt = 0; attempt <= MAX_INCOMPLETE_STOP_RETRIES; attempt++) {
+  for (const upgradeToUpdate of [false, true] as const) {
     const beliefs: Array<ReturnType<typeof unmanagedBeliefPoint>> = [];
+    const stopPublicationIds: string[] = [];
+    const stoppedInTx: string[] = [];
+
     const res = await engine.transaction(async tx => {
       beliefs.length = 0;
+      stopPublicationIds.length = 0;
+      stoppedInTx.length = 0;
 
       const rows = await tx.executeRaw<{
         id: number;
@@ -368,15 +379,20 @@ async function deleteOneMentionBatch(
       if (!rows.length) return { selected: 0, deleted: 0, hasMore: false };
 
       const originSources = [...new Set(rows.map(r => r.from_source_id))].sort();
-      const activeSourceRows = await tx.executeRaw<{ id: string; has_belief_events: boolean }>(
-        `SELECT id, (to_regclass('belief_events') IS NOT NULL) AS has_belief_events
+      const lockSources = [...new Set([...originSources, target.source_id])].sort();
+      const lockedSourceRows = await tx.executeRaw<{ id: string; archived: boolean | null; has_belief_events: boolean }>(
+        `SELECT id, archived, (to_regclass('belief_events') IS NOT NULL) AS has_belief_events
            FROM sources
           WHERE id = ANY($1::text[])
-            AND archived IS NOT TRUE
           ORDER BY id
-            FOR SHARE`,
-        [originSources],
+            ${upgradeToUpdate ? 'FOR UPDATE' : 'FOR SHARE'}`,
+        [lockSources],
       );
+      if (!lockedSourceRows.some(r => r.id === target.source_id)) {
+        return { selected: rows.length, deleted: 0, hasMore: false, driftReason: 'target source was deleted since preview' };
+      }
+      const originSet = new Set(originSources);
+      const activeSourceRows = lockedSourceRows.filter(r => originSet.has(r.id) && r.archived !== true);
       const activeSet = new Set(activeSourceRows.map(r => r.id));
       const activeRows = rows.filter(r => activeSet.has(r.from_source_id));
       if (!activeRows.length) {
@@ -385,7 +401,7 @@ async function deleteOneMentionBatch(
 
       const hasBeliefEvents = activeSourceRows[0]?.has_belief_events === true;
       const journaledSources = new Set<string>();
-      const incompleteBaselineSources: string[] = [];
+      const incompleteBaselineSources = new Set<string>();
       if (hasBeliefEvents && typeof tx.readLedgerSource === 'function') {
         for (const src of activeSourceRows) {
           const ledger = await tx.readLedgerSource(src.id);
@@ -393,25 +409,13 @@ async function deleteOneMentionBatch(
           if (ledger.coverage === 'coverage.complete') {
             journaledSources.add(src.id);
           } else if (ledger.coverage === 'coverage.started') {
-            incompleteBaselineSources.push(src.id);
+            incompleteBaselineSources.add(src.id);
           }
         }
       }
 
-      if (incompleteBaselineSources.length > 0) {
-        if (typeof tx.lockPageKeys === 'function') {
-          try {
-            await tx.lockPageKeys([{ sourceId: target.source_id, slug: target.slug }]);
-          } catch (err) {
-            if (err instanceof PageSourceMissingError) {
-              return { selected: rows.length, deleted: 0, hasMore: false, driftReason: 'target source was deleted since preview' };
-            }
-            throw err;
-          }
-        }
-        const driftReason = await verifyTargetUnchangedInTx(tx, target, plannedPolicyHash);
-        if (driftReason) return { selected: rows.length, deleted: 0, hasMore: false, driftReason };
-        return { selected: rows.length, deleted: 0, hasMore: true, stopIncompleteSources: incompleteBaselineSources };
+      if (!upgradeToUpdate && incompleteBaselineSources.size > 0) {
+        return { selected: rows.length, deleted: 0, hasMore: true, retryWithForUpdate: true };
       }
 
       let batchRows = activeRows;
@@ -468,6 +472,7 @@ async function deleteOneMentionBatch(
       const selFromIds = batchRows.map(r => Number(r.from_page_id));
       const selFromSources = batchRows.map(r => r.from_source_id);
       const selFromSlugs = batchRows.map(r => r.from_slug);
+      const sourceByLinkId = new Map(batchRows.map(r => [Number(r.id), r.from_source_id]));
 
       const execDelete = async (): Promise<number[]> => {
         const deleted = await tx.executeRaw<{ id: number }>(
@@ -507,26 +512,27 @@ async function deleteOneMentionBatch(
         return { selected: rows.length, deleted: 0, hasMore: false, driftReason: 'concurrent link mutation during batch delete' };
       }
 
+      if (incompleteBaselineSources.size > 0) {
+        const deletedIncomplete = new Set<string>();
+        for (const id of deletedIds) {
+          const src = sourceByLinkId.get(id);
+          if (src && incompleteBaselineSources.has(src)) deletedIncomplete.add(src);
+        }
+        for (const src of [...deletedIncomplete].sort()) {
+          const pubId = await stopIncompleteBaselineInTx(tx, src, 'incomplete_baseline_pruned');
+          if (pubId) {
+            stopPublicationIds.push(pubId);
+            stoppedInTx.push(src);
+          }
+        }
+      }
+
       return { selected: rows.length, deleted: deletedIds.length, hasMore: cappedForBelief || rows.length >= batchSize };
     });
 
-    if (res.stopIncompleteSources?.length) {
-      if (attempt >= MAX_INCOMPLETE_STOP_RETRIES) {
-        return {
-          selected: res.selected,
-          deleted: 0,
-          hasMore: false,
-          driftReason: 'concurrent belief baseline activation prevented stopping incomplete baseline',
-        };
-      }
-      for (const src of res.stopIncompleteSources) {
-        if (await stopIncompleteBaseline(engine, src, 'incomplete_baseline_pruned')) {
-          stoppedIncompleteBaselines.add(src);
-        }
-      }
-      continue;
-    }
-
+    if (res.retryWithForUpdate) continue;
+    if (stopPublicationIds.length) await markBeliefCommits(engine, stopPublicationIds);
+    for (const src of stoppedInTx) stoppedIncompleteBaselines.add(src);
     for (const point of beliefs) await point.commit(engine);
     return res;
   }

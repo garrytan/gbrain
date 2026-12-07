@@ -19,11 +19,13 @@
  *   4. Mixed multi-source batch (`coverage.started` + `coverage.complete`): isolates
  *      fast path from journaled path cleanly.
  *   5. Concurrent `enableBeliefLedger` mid-walk stops without emitting stale
- *      `coverage.complete`, target-page TOCTOU drift aborts without stopping an
- *      incomplete baseline, and repeated concurrent re-starts hit the bounded retry cap.
- *   6. `--dry-run` preview alias and scope-preserving `--dry-run --apply` refusal
- *      (`--limit`, `--batch-size`, `--source`, and other selectors kept intact in
- *      both `fix.argv` and `suggestion`).
+ *      `coverage.complete`, and target-page TOCTOU drift (even between the initial
+ *      `FOR SHARE` peek and the `FOR UPDATE` delete tx) aborts without stopping an
+ *      incomplete baseline.
+ *   6. `--dry-run` preview alias (including `visibility --propose --dry-run`) and
+ *      scope-preserving `--dry-run --apply` refusal (`--limit`, `--batch-size`,
+ *      `--source` preserved in `fix.argv` and never reconstructing `--apply` without
+ *      global routing flags like `--brain`).
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -35,14 +37,15 @@ import type { PageKey } from '../src/core/page-state/types.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { __setBeliefEmitterFaultForTests } from '../src/core/belief/append.ts';
-import { enableBeliefLedger, latestCoverage, stopIncompleteBaseline } from '../src/core/belief/coverage.ts';
+import { enableBeliefLedger, latestCoverage, stopIncompleteBaselineInTx } from '../src/core/belief/coverage.ts';
 import {
   coverageIntervals,
   orphanLifetimes,
   scanBeliefDrift,
   unmarkedPublications,
 } from '../src/core/belief/coverage-report.ts';
-import { readPageAtTime } from '../src/core/belief/page-at-time.ts';
+import { restampSource } from '../src/core/access/policy.ts';
+import { readPageAtTime, remoteMayRead } from '../src/core/belief/page-at-time.ts';
 import { preimageGaps } from '../src/core/belief/preimages.ts';
 import { beliefLedgerEntry } from '../src/commands/doctor/checks/belief-ledger.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
@@ -244,11 +247,34 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       }, { managed: false, enable: false, databaseUrl: engineCase.databaseUrl });
     }, 180_000);
 
-    test('readPageAtTime (known_as_of) stays live for unedited pages across coverage.stopped + re-enable and preserves pre-edit body for edited pages', async () => {
+    test('readPageAtTime (known_as_of) stays live for unedited pages across coverage.stopped + re-enable, preserves visibility transitions at unchanged revision, and keeps pre-edit body for edited pages', async () => {
       await beliefBrain(async b => {
         await seedNoisyMentions(b, 3);
+        // Seed a page restricted by a real folder access rule (recorded visibility='private'), then
+        // widen via restampSource during the stopped gap without changing knowledge_revision.
+        await b.put('notes/n0-vis', beliefPage({
+          type: 'note',
+          title: 'Folder Restricted Note',
+          prose: 'Originally folder-restricted prose.',
+        }));
+        await b.engine.executeRaw(
+          `INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING`,
+          [b.sourceId],
+        );
+        await b.engine.executeRaw(
+          `INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision)
+           VALUES ($1, 'priv-notes', 'notes/n0-vis/', ARRAY['member:owner-example'], 1)`,
+          [b.sourceId],
+        );
+        // Put the restricted page under the rule prefix (lexicographically before notes/n3).
+        await b.put('notes/n0-vis/doc', beliefPage({
+          type: 'note',
+          title: 'Folder Restricted Doc',
+          prose: 'Originally folder-restricted prose.',
+        }));
+        await restampSource(b.engine, b.sourceId);
 
-        // Interrupt after baselining companies/* and notes/n1, notes/n2 so they exist in run #1.
+        // Interrupt after baselining companies/*, notes/n0-vis/doc, notes/n1, notes/n2 so they exist in run #1.
         __setBeliefEmitterFaultForTests(drafts => {
           if (drafts.some(d => d.eventType === 'baseline' && d.slug === 'notes/n3')) {
             throw new Error('stop_after_n2');
@@ -271,6 +297,11 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         });
         expect((res.details as { deleted_edges: number }).deleted_edges).toBe(3);
         expect((res.details as { stopped_incomplete_baselines?: string[] }).stopped_incomplete_baselines).toEqual([b.sourceId]);
+
+        // Remove the folder access rule and restampSource WITHOUT changing knowledge_revision
+        // (exact production restampSource path from src/core/access/policy.ts:200).
+        await b.engine.executeRaw('DELETE FROM access_rules WHERE source_id = $1', [b.sourceId]);
+        await restampSource(b.engine, b.sourceId);
 
         // Edit notes/n2 during the stopped interval while leaving notes/n1 untouched.
         await b.put('notes/n2', beliefPage({
@@ -326,15 +357,42 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         });
         expect(n2AfterReenable.current?.body).toBe('live');
         expect(n2AfterReenable.current?.page?.compiled_truth).toContain('Edited note 2 during stopped gap.');
+
+        // Visibility-changed page at unchanged revision (notes/n0-vis):
+        // before stop stays private for remoteMayRead (and live locally); after re-enable is world-readable AND live!
+        const visBeforeStop = await readPageAtTime(b.engine, {
+          sourceId: b.sourceId,
+          slug: 'notes/n0-vis/doc',
+          at: tDuringFirstRun,
+          withBodies: true,
+        });
+        expect(visBeforeStop.current?.event.visibility).toBe('private');
+        expect(visBeforeStop.current?.body).toBe('live');
+        expect(await remoteMayRead(b.engine, visBeforeStop.page_id, visBeforeStop.current!)).toBe(false);
+
+        const visAfterReenable = await readPageAtTime(b.engine, {
+          sourceId: b.sourceId,
+          slug: 'notes/n0-vis/doc',
+          at: tAfterReenable,
+          withBodies: true,
+        });
+        expect(visAfterReenable.current?.event.visibility).toBe('world');
+        expect(visAfterReenable.current?.body).toBe('live');
+        expect(visAfterReenable.current?.page?.compiled_truth).toContain('Originally folder-restricted prose.');
+        expect(await remoteMayRead(b.engine, visAfterReenable.page_id, visAfterReenable.current!)).toBe(true);
       }, { managed: true, enable: false, databaseUrl: engineCase.databaseUrl });
     }, 180_000);
 
-    test('completed managed baseline (links_certified: journaled_only): stays 100% ledger-consistent and stopIncompleteBaseline is a no-op', async () => {
+    test('completed managed baseline (links_certified: journaled_only): stays 100% ledger-consistent and stopIncompleteBaselineInTx is a no-op', async () => {
       await beliefBrain(async b => {
         await seedNoisyMentions(b, 4);
         await b.enable();
 
-        expect(await stopIncompleteBaseline(b.engine, b.sourceId, 'incomplete_baseline_pruned')).toBe(false);
+        const stopPub = await b.engine.transaction(async tx => {
+          await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [b.sourceId]);
+          return stopIncompleteBaselineInTx(tx, b.sourceId, 'incomplete_baseline_pruned');
+        });
+        expect(stopPub).toBeNull();
         expect((await latestCoverage(b.engine, b.sourceId))?.type).toBe('coverage.complete');
 
         const [beforeInterval] = await coverageIntervals(b.engine, b.sourceId);
@@ -413,17 +471,19 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         await expect(enableBeliefLedger(b.engine, b.sourceId)).rejects.toThrow('stop_immediately');
         __setBeliefEmitterFaultForTests(null);
 
-        // Part A: if target already drifted before batch #1, prune MUST abort without stopping coverage.started.
+        // Part A: mutate target aliases right BETWEEN the initial FOR SHARE peek and the FOR UPDATE
+        // delete transaction -> prune MUST abort with 0 deleted edges AND MUST NOT append coverage.stopped.
         const beforeDriftId = await b.lastId();
-        let mutatedBeforeBatch1 = false;
+        let txSeen = 0;
         const origTx = b.engine.transaction.bind(b.engine);
         const earlyDriftEngine = new Proxy(b.engine, {
           get(target, prop, receiver) {
             if (prop === 'transaction') {
               return async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
                 const res = await origTx(fn);
-                if (!mutatedBeforeBatch1) {
-                  mutatedBeforeBatch1 = true;
+                txSeen++;
+                // tx #1 is plan(), tx #2 is the initial FOR SHARE peek -> mutate alias right before tx #3 (FOR UPDATE).
+                if (txSeen === 2) {
                   await b.engine.setPageAliases('companies/status', b.sourceId, ['status corp']);
                 }
                 return res;
@@ -706,6 +766,13 @@ describe('gbrain repair --dry-run alias (GST-5592)', () => {
       batchSize: 500,
       json: true,
     });
+    expect(parseRepairArgs(['visibility', '--propose', '--dry-run'])).toMatchObject({
+      kind: 'visibility',
+      propose: true,
+      dryRun: true,
+      apply: false,
+    });
+    expect(() => parseRepairArgs(['visibility', '--propose', '--dry-run', '--apply'])).toThrow(/--dry-run.*--apply|--apply.*--dry-run/);
     expect(() => parseRepairArgs(['prune-noisy-mentions', '--dry-run=true'])).toThrow(/does not accept a value/);
     expect(REPAIR_HELP).toContain('--dry-run');
 
@@ -720,8 +787,9 @@ describe('gbrain repair --dry-run alias (GST-5592)', () => {
     expect(err!.fix?.argv).toEqual([
       'gbrain', 'repair', 'prune-noisy-mentions', '--limit', '1', '--batch-size', '500', '--source', 'default', '--dry-run', '--json',
     ]);
-    expect(err!.suggestion).toContain('gbrain repair prune-noisy-mentions --limit 1 --batch-size 500 --source default --dry-run');
-    expect(err!.suggestion).toContain('gbrain repair prune-noisy-mentions --limit 1 --batch-size 500 --source default --apply');
+    expect(err!.suggestion).toContain('Drop --apply to preview');
+    expect(err!.suggestion).toContain('without --dry-run to apply');
+    expect(err!.suggestion).not.toContain('gbrain repair ');
   });
 
   test('runRepairCommand prune-noisy-mentions --dry-run previews without mutating and refuses --dry-run --apply', async () => {
@@ -768,7 +836,10 @@ describe('gbrain repair --dry-run alias (GST-5592)', () => {
     }
     expect(caught).toBeInstanceOf(OperationError);
     expect((caught as OperationError).code).toBe('invalid_params');
-    expect((caught as OperationError).suggestion).toContain('--limit 1');
+    expect((caught as OperationError).fix?.argv).toEqual([
+      'gbrain', 'repair', 'prune-noisy-mentions', '--limit', '1', '--dry-run', '--json',
+    ]);
+    expect((caught as OperationError).suggestion).not.toContain('gbrain repair ');
     const stillRemaining = await engine.executeRaw<{ n: string }>("SELECT count(*)::text AS n FROM links WHERE link_source = 'mentions'");
     expect(Number(stillRemaining[0]!.n)).toBe(1);
   }, 60_000);

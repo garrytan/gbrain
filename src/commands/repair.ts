@@ -306,24 +306,18 @@ function maxUsdRefusal(flag: string, cap: string | undefined, kind: string | und
  * suggested command ever widens repair scope.
  */
 function dryRunApplyRefusal(args: string[]): OperationError {
-  const keep = (drop: string, dropJson: boolean): string[] => {
-    const out: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-      const token = args[i]!;
-      const flag = token.split('=')[0]!;
-      if (flag === drop || (dropJson && flag === '--json')) continue;
-      out.push(token);
-      if (VALUE_FLAGS.has(flag) && !token.includes('=') && i + 1 < args.length) out.push(args[++i]!);
-    }
-    return out;
-  };
-  const previewArgv = ['gbrain', 'repair', ...keep('--apply', true), '--json'];
-  const previewCmd = shellQuote(['gbrain', 'repair', ...keep('--apply', false)]);
-  const applyCmd = shellQuote(['gbrain', 'repair', ...keep('--dry-run', false)]);
+  const preview: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    const flag = token.split('=')[0]!;
+    if (flag === '--apply' || flag === '--json') continue;
+    preview.push(token);
+    if (VALUE_FLAGS.has(flag) && !token.includes('=') && i + 1 < args.length) preview.push(args[++i]!);
+  }
   return invalid(
     '`--dry-run` and `--apply` cannot be combined; `--dry-run` forces a preview.',
-    `Drop --apply to preview: ${previewCmd}, or drop --dry-run to write: ${applyCmd}`,
-    previewArgv,
+    'Drop --apply to preview, or rerun the same command without --dry-run to apply.',
+    ['gbrain', 'repair', ...preview, '--json'],
   );
 }
 
@@ -502,8 +496,8 @@ export function parseRepairArgs(args: string[]): RepairArgs {
   }
   if (parsed.out !== undefined && !parsed.propose) throw invalid('--out applies only with --propose.', 'Preview proposed readers: gbrain repair visibility --propose --out <dir>.', ['gbrain', 'repair', 'visibility', '--propose', '--json']);
   if (parsed.propose) {
-    const extra = args.map(token => token.split('=')[0]!).find(flag => flag.startsWith('-') && !['--propose', '--source', '--out', '--json'].includes(flag));
-    if (extra) throw invalid(`${extra} does not apply with --propose: it only previews, so it takes --source, --out and --json.`,
+    const extra = args.map(token => token.split('=')[0]!).find(flag => flag.startsWith('-') && !['--propose', '--dry-run', '--source', '--out', '--json'].includes(flag));
+    if (extra) throw invalid(`${extra} does not apply with --propose: it only previews, so it takes --dry-run, --source, --out and --json.`,
       'Run gbrain repair visibility --propose, then preview and apply each printed --readers command on its own.', ['gbrain', 'repair', 'visibility', '--propose', ...(parsed.source ? ['--source', parsed.source] : []), '--json']);
   }
   if (parsed.slugsFile !== undefined && parsed.slugs.length) throw invalid('Pass --slug or --slugs-file, not both.', 'List every page in the slugs file, or name them with --slug.', ['gbrain', 'repair', 'visibility', '--json']);
