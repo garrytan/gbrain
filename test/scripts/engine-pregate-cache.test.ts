@@ -13,6 +13,7 @@ import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
 
 type Step = { name?: string; id?: string; uses?: string; if?: string; run?: string; with?: Record<string, string>; env?: Record<string, string>; 'continue-on-error'?: boolean; 'timeout-minutes'?: number };
@@ -279,7 +280,7 @@ describe('engine pre-gate dataset download', () => {
 });
 
 describe('engine pre-gate embedding cache check', () => {
-  const ROOT = new URL('../..', import.meta.url).pathname;
+  const ROOT = fileURLToPath(new URL('../..', import.meta.url));
   const DIMS = 384;
   /** A cache in gbrain-evals' EmbeddingCache shape (eval/runner/longmemeval-cache.ts): WAL mode, float32 blobs. */
   function openCache(f: string): Database {
