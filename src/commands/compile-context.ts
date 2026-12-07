@@ -380,7 +380,10 @@ export async function compileContextInSnapshot(
     // the target's default path so initial default compiles and refresh_argv replays
     // emit byte-identical headers (and --check exits 0 against an unchanged brain).
     const headerCwd = opts.cwd ?? process.cwd();
+    // CLI_ONLY local operator-invoked command (refused on thin clients); outFlag is the operator's own destination path.
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const resolvedOut = opts.outFlag != null ? resolve(headerCwd, opts.outFlag) : null;
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const isDefaultOut = resolvedOut != null && resolvedOut === resolve(defaultOutPath(opts.target, headerCwd));
     const headerOutFlag = resolvedOut && !isDefaultOut ? resolvedOut : undefined;
     const command = `gbrain compile-context --target ${opts.target}${opts.target === 'codex-global' ? '' : ' --include-core'}${headerOutFlag ? ` --out ${formatShellCommand([headerOutFlag])}` : ''}`;
@@ -471,7 +474,10 @@ export async function runCompileContext(
       process.stderr.write('compile-context: --out requires a non-empty file path.\n');
       return EXIT_ERROR;
     }
+    // CLI_ONLY local operator-invoked command (refused on thin clients); flags.out is the operator's own destination path.
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const outPath = flags.out !== undefined ? resolve(cwd, flags.out) : defaultOutPath(flags.target, cwd);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const absOutPath = resolve(cwd, outPath);
     // Core reaches every session that loads this file, so it never goes into a shared (git-tracked) file.
     // --check is strictly read-only and never edits .git/info/exclude.
