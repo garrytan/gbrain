@@ -96,6 +96,9 @@ investigation with `GBRAIN_SCALE_PHASE_LIMIT_MS_<PHASE>` (for example
 `GBRAIN_SCALE_PHASE_LIMIT_MS_VECTORS=3600000`). The vectors phase prints one
 line per batch with its time, dimension and RSS. 20k cells run under a
 130-minute job cap, and `scripts/scale/trend.ts` promotes the nightly size to
-50k only when both engines wrote a 20k report. `test/scripts/scale-watchdog.test.ts`
+50k only when both engines wrote a 20k report. The nightly plan job runs
+`trend.ts` from a sparse checkout of `scripts/scale` alone, so `trend.ts` and
+`ceilings.ts` import nothing outside it; a planner crash fails the job.
+`test/scripts/scale-watchdog.test.ts`
 blocks a child's main thread and checks the named failure arrives within the
 limit plus grace.
