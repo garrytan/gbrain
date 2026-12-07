@@ -160,6 +160,14 @@ const projectionSlugSql = (cols: Columns, table: TrustTable) => table === 'pages
  */
 const relowerableSql = (row: string) => `${row}.write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND ${row}.write_origin->'owner_decision' IS NULL`;
 
+/**
+ * Child rows (facts, takes, timeline entries) the managed sync imported follow a lower-tier page like backfill rows do;
+ * a page the sync wrote is never relowered this way. An `owner_decision` still settles the row (#11217).
+ */
+const relowerableRowSql = (row: string, table: TrustTable) => table === 'pages'
+  ? relowerableSql(row)
+  : `${row}.write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower', 'managed_sync_import') AND ${row}.write_origin->'owner_decision' IS NULL`;
+
 /** Translates the tier trigger's database refusal into the registered `trust_raise_refused` consent error (#11023). */
 async function runTrustWrite<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); }
@@ -628,7 +636,7 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
     return `SELECT x.id, ${src} AS source_id, ${table === 'pages' ? 'x.slug' : 'NULL::text'} AS slug, ${projectionSlugSql(cols, table)} AS proj_slug,
         x.trust_tier AS from_tier, ${trustTierFromRankSql(rule)} AS to_tier
       FROM ${from}
-     WHERE ${relowerableSql('x')} AND ${src} = ANY($1::text[])
+     WHERE ${relowerableRowSql('x', table)} AND ${src} = ANY($1::text[])
        AND (${rule}) IS NOT NULL AND (${rule}) < ${trustRankSql('x.trust_tier')}`;
   };
 
@@ -679,7 +687,7 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
           FROM ${from}
           LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS lp(page_id bigint, page_rank int) ON lp.page_id = pg.id
           ${evCap ? 'LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS ev_lp(page_id bigint, page_rank int) ON ev_lp.page_id = ev.id' : ''}
-         WHERE ${relowerableSql('x')} AND ${src} = ANY($1::text[])
+         WHERE ${relowerableRowSql('x', table)} AND ${src} = ANY($1::text[])
            AND (lp.page_id IS NOT NULL${evCap ? ' OR ev_lp.page_id IS NOT NULL' : ''})
            AND (${effRule}) IS NOT NULL
          ORDER BY x.id`;
@@ -740,7 +748,7 @@ export async function relowerClaimedRows(engine: BrainEngine, opts: { dryRun?: b
         const changed = await withTrustBackfill(tx, () => tx.executeRaw<{ id: number | string; source_id: string; slug: string | null; proj_slug: string | null; from_tier: string; to_tier: string }>(
           `WITH b AS (${candidatesSql(table)})
            UPDATE ${table} t SET trust_tier = b.to_tier, write_origin = $2::text::jsonb FROM b
-            WHERE t.id = b.id AND ${relowerableSql('t')} AND t.trust_tier = b.from_tier
+            WHERE t.id = b.id AND ${relowerableRowSql('t', table)} AND t.trust_tier = b.from_tier
            RETURNING t.id, b.source_id, b.slug, b.proj_slug, b.from_tier, b.to_tier`, [claimed, origin]));
         if (!changed.length) continue;
         for (const row of changed) {
