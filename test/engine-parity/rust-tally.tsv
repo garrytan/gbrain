@@ -157,7 +157,7 @@ test/engine-parity/fact-trajectory-widening.test.ts	3	0
 test/engine-parity/fact-update-guard.test.ts	5	0
 test/engine-parity/fact-visibility-widening.test.ts	5	0
 test/engine-parity/facts-arm-query-strict.test.ts	3	0
-test/engine-parity/facts-conversation-sites.test.ts	23	0
+test/engine-parity/facts-conversation-sites.test.ts	24	0
 test/engine-parity/facts-cycle-sites.test.ts	16	0
 test/engine-parity/facts-cycle.test.ts	15	0
 test/engine-parity/facts-doctor.test.ts	17	0
@@ -423,7 +423,7 @@ test/engine-parity/search-private-fence.test.ts	5	0
 test/engine-parity/search-reads.test.ts	21	0
 test/engine-parity/search-refusal-swallows.test.ts	3	0
 test/engine-parity/search-space-separators.test.ts	1	0
-test/engine-parity/search.test.ts	23	0
+test/engine-parity/search.test.ts	24	0
 test/engine-parity/segment-pending-stamp.test.ts	3	0
 test/engine-parity/segment-regions.test.ts	1	0
 test/engine-parity/segment-sweep-managed.test.ts	1	0
@@ -510,15 +510,15 @@ test/engine-parity/trust-backfill.test.ts	0	1
 test/engine-parity/trust-fence.test.ts	7	0
 test/engine-parity/trust-floor-refusal.test.ts	1	0
 test/engine-parity/trust-keep-ports-sync20.test.ts	3	1
-test/engine-parity/trust-proposals.test.ts	5	0
+test/engine-parity/trust-proposals.test.ts	4	1
 test/engine-parity/trust-reads.test.ts	13	0
-test/engine-parity/trust-review-catalog.test.ts	1	0
+test/engine-parity/trust-review-catalog.test.ts	0	1
 test/engine-parity/trust-tier-reads.test.ts	29	0
 test/engine-parity/trust-withdrawals.test.ts	8	0
 test/engine-parity/trust-write-gate.test.ts	7	0
 test/engine-parity/twin-merge-rows.test.ts	3	0
 test/engine-parity/two-pass-symbol-order.test.ts	3	0
-test/engine-parity/typed-config-reads.test.ts	3	0
+test/engine-parity/typed-config-reads.test.ts	4	0
 test/engine-parity/unbound-claim.test.ts	3	0
 test/engine-parity/unfenced-facts.test.ts	9	0
 test/engine-parity/unowned-refusal-sites.test.ts	4	0
