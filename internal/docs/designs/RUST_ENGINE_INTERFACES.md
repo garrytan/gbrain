@@ -39,7 +39,7 @@ else.
 A member is served the moment its family file exports it: `index.ts` already spreads every family module into
 `STORE_MEMBERS`, and `RustEngine` installs every entry. A member that is not exported keeps refusing. The
 capability a member belongs to (`src/core/rust-engine/members.ts`) does not change; `servedCapabilities()` reports
-a capability only once every member of it is served, so a capability whose members sit in several families turns
+a capability only once every member of it is served and the capabilities it needs are reported (`managed_persistence` needs `persistence_journal` and `transactions`), so a capability whose members sit in several families turns
 on when the last of them lands.
 
 After a family lands members, regenerate the parity coverage file with `bun test/engine-parity/coverage.ts --write`

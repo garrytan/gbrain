@@ -32,7 +32,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | ingest_log | 3 | 3 | yes |
 | keyword_search | 7 | 7 | yes |
 | links | 17 | 20 | no |
-| managed_persistence | 16 | 16 | yes |
+| managed_persistence | 16 | 16 | no |
 | minion_queue | 11 | 20 | no |
 | ontology | 4 | 4 | yes |
 | page_body | 16 | 20 | no |
@@ -50,7 +50,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | transactions | 8 | 10 | no |
 | vector_search | 2 | 2 | yes |
 
-Capabilities the engine reports (19): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `facts`, `files`, `graph`, `ingest_log`, `keyword_search`, `managed_persistence`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `vector_search`.
+Capabilities the engine reports (18): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `facts`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `vector_search`.
 
 Capabilities with no member in the table, so never reported: `entity_identities`, `guest_sources`, `oauth_refresh_families`, `postgres_admin`, `session_state`, `single_owner`, `telemetry`.
 
@@ -62,7 +62,7 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 | `readLedgerSource` | persistence_journal | yes | import on a fresh brain |
 | `hasUnsealedPages` | chunks | no | the remote search and query gap check, which trusted CLI calls skip; where a remote call reaches it, the refusal is caught and read as false, so results can be silently incomplete |
 | `readManagedModeRows` | persistence_journal | yes | reading a brain's storage mode; every LongMemEval call in the counted v0.60.777.0 wave refused here |
-| capability `managed_persistence` | - | yes | every write on a managed brain; gbrain init turns managed storage on, and the swap refuses a managed brain |
+| capability `managed_persistence` | - | no | every write on a managed brain; gbrain init turns managed storage on, and the swap refuses a managed brain |
 | `transaction` | transactions | yes | multi-statement writes; a second process that reaches the brain over the owner socket always refuses transaction callbacks, so the put_page, remember and import command paths stop there where they open a transaction (single forwarded calls such as putPage still run) |
 | `getLinks` | links | yes | graph reads: the get_links operation passes the keyset page option, and the page option and temporal reads still refuse with engine_capability_missing, so gbrain get_links stops even though the member is served |
 | `listPages` | pages | yes | gbrain list (the listColumnsOnly option still refuses) |
