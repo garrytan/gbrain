@@ -585,4 +585,54 @@ describe('cross-modal-eval/runner schema validation and single correction retry'
     expect(unpricedAllowed.exit).toBe(0);
     expect(unpricedAllowed.unpricedCalls).toBe(2);
   });
+
+  test('batch mode rejects --cycles 0 and --cycles 4 before estimation so baseline cost cannot collapse to $0', async () => {
+    const batchPath = join(dir, 'cycles-batch.jsonl');
+    writeFileSync(
+      batchPath,
+      JSON.stringify({ question_id: 'q1', question: 'Which tea?', hypothesis: 'Mint tea.', answer: 'mint' }) + '\n',
+    );
+    let calls = 0;
+    __setChatTransportForTests(async (opts) => {
+      calls++;
+      return reply(
+        opts.model!,
+        JSON.stringify({ scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } }, improvements: [] }),
+      );
+    });
+
+    const zeroExit = await runEvalCrossModal(
+      [
+        '--batch', batchPath,
+        '--output', join(dir, 'zero-cycles.json'),
+        '--limit', '1',
+        '--cycles', '0',
+        '--max-usd', '0.01',
+        '--dimensions', PROBE_QA_DIMENSIONS.join(','),
+        '--slot-a-model', SLOTS[0]!.model,
+        '--slot-b-model', SLOTS[1]!.model,
+        '--slot-c-model', SLOTS[2]!.model,
+      ],
+      { useConfiguredGateway: true },
+    );
+    expect(zeroExit).toBe(1);
+    expect(calls).toBe(0);
+
+    const fourExit = await runEvalCrossModal(
+      [
+        '--batch', batchPath,
+        '--output', join(dir, 'four-cycles.json'),
+        '--limit', '1',
+        '--cycles', '4',
+        '--max-usd', '100',
+        '--dimensions', PROBE_QA_DIMENSIONS.join(','),
+        '--slot-a-model', SLOTS[0]!.model,
+        '--slot-b-model', SLOTS[1]!.model,
+        '--slot-c-model', SLOTS[2]!.model,
+      ],
+      { useConfiguredGateway: true },
+    );
+    expect(fourExit).toBe(1);
+    expect(calls).toBe(0);
+  });
 });

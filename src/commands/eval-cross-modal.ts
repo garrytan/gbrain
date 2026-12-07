@@ -858,7 +858,8 @@ function makeBatchRetryBudgetGate(
     if (micros === null) return () => false;
     baselinePerCycleMicros += micros;
   }
-  let remainingMicros = Math.max(0, maxMicros - baselinePerCycleMicros * cycles * rowsCount);
+  const effectiveCycles = Math.min(3, Math.max(1, Math.floor(cycles)));
+  let remainingMicros = Math.max(0, maxMicros - baselinePerCycleMicros * effectiveCycles * rowsCount);
   return (slot: SlotConfig) => {
     const retryMicros = estimateSlotCallMicros(slot, maxTokens);
     if (retryMicros === null || retryMicros > remainingMicros) return false;
@@ -886,6 +887,12 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   if (limit < 1) {
     process.stderr.write(
       `Error: --limit must be >= 1 (got ${limit}). --limit 0 would bypass the gate.\n`,
+    );
+    return 1;
+  }
+  if (cycles < 1 || cycles > 3) {
+    process.stderr.write(
+      `Error: --cycles must be between 1 and 3 (got ${cycles}).\n`,
     );
     return 1;
   }

@@ -250,7 +250,7 @@ function parseStrictBoundedScore(rawToken: string): number | null {
 function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedModelResult | null {
   const expectedSet = expectedSetFrom(opts);
   const scores: Record<string, ParsedScore> = {};
-  const scoreRe = /["']?(\w[\w_-]*)["']?\s*:\s*\{[^{}]*?["']?score["']?\s*:\s*([^,}\]]+)(?=[,}\]])/g;
+  const scoreRe = /["']?(\w[\w_-]*)["']?\s*:\s*\{[^{}]*?(?<=[{,]\s*)(?:"score"|'score'|score)\s*:\s*([^,}\]]+)(?=[,}\]])/g;
   for (const m of obj.matchAll(scoreRe)) {
     const dim = m[1]!;
     const norm = dim.trim().toLowerCase();
@@ -272,7 +272,7 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
     improvements.push(m[1]!);
   }
 
-  const overallMatch = obj.match(/["']?overall["']?\s*:\s*([^,}\]]+)(?=[,}\]])/);
+  const overallMatch = obj.match(/(?:^|(?<=[{,]\s*))(?:"overall"|'overall'|overall)\s*:\s*([^,}\]]+)(?=[,}\]])/);
   return {
     scores: validatedScores,
     overall: overallMatch ? (parseStrictBoundedScore(overallMatch[1]!) ?? undefined) : undefined,

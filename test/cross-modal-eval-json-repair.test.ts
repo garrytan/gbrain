@@ -269,6 +269,23 @@ describe('cross-modal-eval/json-repair', () => {
     const parsedOverallSci = parseModelJSON(nuclearOverallSci, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
     expect(parsedOverallSci._repaired).toBe(true);
     expect(parsedOverallSci.overall).toBeUndefined();
+
+    // Property-name boundary: "max_score" / "subscore" / prose "my score:" must never match "score".
+    const nuclearSuffixKey = '{ "scores": { "CORRECTNESS": { "max_score": 10, "feedback": "no real score" }, "DIRECTNESS": { "score": 8 } ';
+    expect(() =>
+      parseModelJSON(nuclearSuffixKey, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+
+    const nuclearSubscoreKey = '{ "scores": { "CORRECTNESS": { "subscore": 9 }, "DIRECTNESS": { "score": 8 } ';
+    expect(() =>
+      parseModelJSON(nuclearSubscoreKey, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+
+    const nuclearTightAfterBrace = '{ "scores": { "CORRECTNESS":{"score":10,"feedback":"ok"}, "DIRECTNESS": { "feedback": "ok","score":8 } ';
+    const parsedTight = parseModelJSON(nuclearTightAfterBrace, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
+    expect(parsedTight._repaired).toBe(true);
+    expect(parsedTight.scores.CORRECTNESS!.score).toBe(10);
+    expect(parsedTight.scores.DIRECTNESS!.score).toBe(8);
   });
 
   test('missing-dimension errors never echo raw judge-supplied dimension keys', () => {
