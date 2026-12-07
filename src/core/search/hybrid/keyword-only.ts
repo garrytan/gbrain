@@ -19,7 +19,7 @@ import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { markKeywordHits, stampEvidence } from '../evidence.ts';
 import { applyEvidenceGate, gateFillRows } from '../decide-stage.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
-import { collapsePool, prioritize, prioritizePostCollapse } from './rank.ts';
+import { collapsePool, isPostCollapseDemotedStub, prioritize, prioritizePostCollapse } from './rank.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
 import { warnOncePerProcess } from '../../utils.ts';
 import { hasCJK } from '../../cjk.ts';
@@ -132,7 +132,24 @@ async function keylessRowStages(
   const noEmbedPreExact = await applyAliasHop(engine, noEmbedDeduped, query, aliasHopOpts);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
   const noEmbedExact = own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts));
-  const noEmbedHopped = prioritizePostCollapse(req, inBlocks(own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact))));
+  const noEmbedCollapsed = own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact));
+  let noEmbedHopped: SearchResult[];
+  if (pageBlock) {
+    // GST-4141: keep block-stable pagination intact. Non-stub identity rows stay in block -1;
+    // demoted stubs stay in their organic block (default 0) and demote only within that block.
+    const byBlock = new Map<number, SearchResult[]>();
+    for (const r of inBlocks(noEmbedCollapsed)) {
+      const lead = (r.exact_lookup || r.alias_hit || r.qualified_alias_hit) && !isPostCollapseDemotedStub(req, r);
+      const b = lead ? -1 : (pageBlock.get(pagesOf(r)[0]!) ?? 0);
+      const list = byBlock.get(b);
+      if (list) list.push(r); else byBlock.set(b, [r]);
+    }
+    noEmbedHopped = [...byBlock.keys()]
+      .sort((a, b) => a - b)
+      .flatMap(b => (b < 0 ? byBlock.get(b)! : prioritizePostCollapse(req, byBlock.get(b)!)));
+  } else {
+    noEmbedHopped = prioritizePostCollapse(req, noEmbedCollapsed);
+  }
   stampEvidence(noEmbedHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
   return noEmbedHopped;
 }

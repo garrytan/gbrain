@@ -349,7 +349,21 @@ async function isSkippedThinContactHop(
     return { skip: false };
   }
   const lead = await pageLeadSource(engine, page);
-  return { skip: isThinContactStubText(lead ?? '', page.title, page.slug, page.source_id), lead };
+  if (!isThinContactStubText(lead ?? '', page.title, page.slug, page.source_id)) {
+    return { skip: false, lead };
+  }
+  // A contact-seeded person page with timeline chunks or additional substantive chunks is not a thin stub.
+  if (typeof engine.getChunks === 'function') {
+    try {
+      const chunks = await engine.getChunks(page.slug, { sourceId: page.source_id, excludePrivate: opts.excludePrivate });
+      if (chunks.some(c => c.chunk_source === 'timeline' || (c.chunk_text.trim().length > 0 && !isThinContactStubText(c.chunk_text, page.title, page.slug, page.source_id)))) {
+        return { skip: false, lead };
+      }
+    } catch {
+      // fail-open to the bounded-lead stub check when chunks cannot be inspected
+    }
+  }
+  return { skip: true, lead };
 }
 
 async function aliasInjectedRow(

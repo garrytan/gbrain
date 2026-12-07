@@ -129,7 +129,7 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
   const isThinContact = rows.map(r => {
     if (skipThinContact) return false;
     if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return false;
-    return isThinContactStubRow(r, ctx?.facts?.get(r.page_id)) && isTopicalQueryForPersonRow(query, r);
+    return isThinContactStubRow(r, ctx?.facts?.get(r.page_id)) && isTopicalQueryForPersonRow(query, r, true);
   });
   const hasThinContactCompetitor = isThinContact.some(Boolean) && isThinContact.some(flag => !flag);
   return rows.map((r, i) => {
@@ -214,26 +214,39 @@ export function applyRankPriors(input: SearchResult[], query: string, ctx?: Rank
  * ahead of substantive rows — including rows without a rerank_score in a
  * reranked list. Exact-slug lookups and person-only type filters are untouched.
  */
+/** True when a row qualifies for post-collapse stub demotion under `query` and `ctx`. */
+export function postCollapseStubPriorForRow(
+  r: SearchResult,
+  query: string,
+  ctx?: RankPriorsContext,
+  precomputed?: { slugLookup: boolean; queryLower: string; skipThinContact: boolean },
+): number {
+  if (r.relational_pinned) return 1;
+  const slugLookup = precomputed ? precomputed.slugLookup : isSlugShapedQuery(query);
+  const queryLower = precomputed ? precomputed.queryLower : query.trim().toLowerCase();
+  if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return 1;
+  const fact = ctx?.facts?.get(r.page_id);
+  if (isMergedRedirectStubRow(r, fact)) return REDIRECT_STUB_PRIOR;
+  const skipThinContact = precomputed ? precomputed.skipThinContact : (isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query));
+  if (!skipThinContact && isThinContactStubRow(r, fact) && isTopicalQueryForPersonRow(query, r, true)) {
+    return THIN_CONTACT_STUB_PRIOR;
+  }
+  return 1;
+}
+
 export function applyPostCollapseStubPriors(
   input: SearchResult[],
   query: string,
   ctx?: RankPriorsContext,
 ): SearchResult[] {
   if (input.length <= 1) return input;
-  const slugLookup = isSlugShapedQuery(query);
-  const queryLower = query.trim().toLowerCase();
-  const skipThinContact = isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query);
+  const precomputed = {
+    slugLookup: isSlugShapedQuery(query),
+    queryLower: query.trim().toLowerCase(),
+    skipThinContact: isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query),
+  };
 
-  const stubPrior = input.map(r => {
-    if (r.relational_pinned) return 1;
-    if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return 1;
-    const fact = ctx?.facts?.get(r.page_id);
-    if (isMergedRedirectStubRow(r, fact)) return REDIRECT_STUB_PRIOR;
-    if (!skipThinContact && isThinContactStubRow(r, fact) && isTopicalQueryForPersonRow(query, r)) {
-      return THIN_CONTACT_STUB_PRIOR;
-    }
-    return 1;
-  });
+  const stubPrior = input.map(r => postCollapseStubPriorForRow(r, query, ctx, precomputed));
 
   if (stubPrior.every(p => p === 1) || !stubPrior.some(p => p === 1)) return input;
 
@@ -273,18 +286,31 @@ export function applyPostCollapseStubPriors(
     }
   }
 
-  const orderVal = (r: SearchResult) => (reranked ? (r.rank_score ?? r.rerank_score ?? -Infinity) : r.score);
   const slots = out.map((_, i) => i).filter(i => !out[i].relational_pinned);
   const seq = slots.filter(i => stubPrior[i] === 1).map(i => ({ row: out[i], orig: i, penalized: false }));
+  const firstRerankedInSeq = reranked
+    ? seq.findIndex(item => Number.isFinite(item.row.rank_score) || Number.isFinite(item.row.rerank_score))
+    : -1;
+  const seqOrderVal = (item: { row: SearchResult; orig: number; penalized: boolean }, pos: number): number => {
+    if (!reranked) return item.row.score;
+    const score = item.row.rank_score ?? item.row.rerank_score;
+    if (Number.isFinite(score)) return score!;
+    // Leading unscored non-penalized rows (alias-hopped / exact-lookup / collapse readTarget injections)
+    // sit ahead of the reranked head and must never compare as -Infinity against a demoted stub.
+    if (!item.penalized && (firstRerankedInSeq === -1 || pos < firstRerankedInSeq || item.row.alias_hit || item.row.qualified_alias_hit || item.row.exact_lookup)) {
+      return Infinity;
+    }
+    return -Infinity;
+  };
   for (const i of slots.filter(i => stubPrior[i] !== 1)) {
-    const v = orderVal(out[i]);
+    const v = reranked ? (out[i].rank_score ?? out[i].rerank_score ?? -Infinity) : out[i].score;
     let minPos = 0;
     for (let j = seq.length - 1; j >= 0; j--) {
       if (!seq[j].penalized && seq[j].orig < i) { minPos = j + 1; break; }
     }
     let at = seq.length;
     for (let j = minPos; j < seq.length; j++) {
-      if (orderVal(seq[j].row) < v) { at = j; break; }
+      if (seqOrderVal(seq[j], j) < v) { at = j; break; }
     }
     seq.splice(at, 0, { row: out[i], orig: i, penalized: true });
   }

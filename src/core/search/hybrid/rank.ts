@@ -20,7 +20,7 @@ import { applyFeedbackStage } from '../feedback-boost.ts';
 import { capPerSession } from '../diverse-pool.ts';
 import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
-import { applyPostCollapseStubPriors, applyRankPriors } from '../rank-priors.ts';
+import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
 import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, applyReranker } from '../rerank.ts';
 import type { RerankMeta } from '../../ai/gateway.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
@@ -323,6 +323,11 @@ export function prioritize(req: HybridRequest, rows: SearchResult[]): SearchResu
 /** Post-identity-tier stub hygiene (GST-5496): demotes stubs injected/re-promoted after pass-1 rank priors. */
 export function prioritizePostCollapse(req: HybridRequest, rows: SearchResult[]): SearchResult[] {
   return req.resolvedMode.rank_priors ? applyPostCollapseStubPriors(rows, req.query, rankPriorsCtx(req)) : rows;
+}
+
+/** True when a row qualifies for post-collapse stub demotion (used to keep block-stable pagination intact). */
+export function isPostCollapseDemotedStub(req: HybridRequest, row: SearchResult): boolean {
+  return req.resolvedMode.rank_priors && postCollapseStubPriorForRow(row, req.query, rankPriorsCtx(req)) < 1;
 }
 
 /** Cross-encoder rerank (fail-open), then the relational-row pin; the W3 rerank gate grades the same candidates. */
