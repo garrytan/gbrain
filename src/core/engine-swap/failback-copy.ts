@@ -144,6 +144,9 @@ async function upsertById(tx: BrainEngine, table: string, cols: readonly string[
   await tx.executeRaw(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${table}), 1))`);
 }
 
+/** The page columns putPage never clears on its own (it keeps the old value when given null). */
+const CLEARABLE_PAGE_COLUMNS = ['effective_date', 'effective_date_source', 'import_filename', 'source_path', 'source_kind', 'source_uri', 'ingested_via'] as const;
+
 const jsonText = (v: unknown): string | null => (v === null || v === undefined ? null : JSON.stringify(v));
 
 /**
@@ -176,6 +179,11 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
       import_filename: (p.import_filename ?? null) as string | null, source_path: (p.source_path ?? null) as string | null,
       source_kind: (p.source_kind ?? null) as string | null, source_uri: (p.source_uri ?? null) as string | null, ingested_via: (p.ingested_via ?? null) as string | null,
     }, { ...scope, allowEmptyOverwrite: true });
+    // putPage keeps the stored value where it is given null (COALESCE, right for a normal write); a column cleared on Rust is cleared here.
+    const cleared = CLEARABLE_PAGE_COLUMNS.filter(c => p[c] === null || p[c] === undefined);
+    if (d.primary && cleared.length) {
+      await tx.executeRaw(`UPDATE pages SET ${cleared.map(c => `${c} = NULL`).join(', ')} WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL`, [ref.slug, ref.source_id]);
+    }
     await tx.setPageAliases(ref.slug, ref.source_id, normalizeAliasList((p.frontmatter as Record<string, unknown> | null)?.aliases));
   }
   const pageId = await pageIdOn(tx, ref);
