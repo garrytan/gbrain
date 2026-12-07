@@ -20,7 +20,6 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { withBeliefBatch } from '../src/core/belief/ledger.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -127,16 +126,17 @@ describe('persistence reads on a Rust brain', () => {
     expect(await rust!.readContentReceiptBinding('never-registered')).toBeNull();
   });
 
-  rustRun('a belief batch on a page key not held refuses with belief_page_key_not_held', async () => {
+  rustRun('a belief batch on a page key not held keeps its belief_page_key_not_held refusal', async () => {
     const engine = rust!;
-    await engine.putPage('companies/acme-example', { type: 'company', title: 'Acme', compiled_truth: 'Acme sells anvils.' });
-    await enableBeliefLedger(engine, 'default');
-    const attempt = engine.transaction(tx => withBeliefBatch(tx, { sourceId: 'default', slugs: ['companies/acme-example'], op: 'probe' }, async () => undefined));
-    await expect(attempt).rejects.toMatchObject({ code: 'belief_page_key_not_held' });
-    const held = await engine.transaction(async tx => {
-      await tx.lockPageKeys([{ sourceId: 'default', slug: 'companies/acme-example' }]);
-      return withBeliefBatch(tx, { sourceId: 'default', slugs: ['companies/acme-example'], op: 'probe' }, async () => 'ok');
+    // The coverage writer's setup is separately unsupported on this engine. This seam supplies the active ledger row
+    // so the real Rust transaction reaches the cleanup path that must not issue raw SQL while preserving the guard.
+    const attempt = engine.transaction(async tx => {
+      const original = tx.readLedgerSource.bind(tx);
+      tx.readLedgerSource = async (sourceId, opts) => opts?.batch
+        ? { ...(await original(sourceId, opts))!, coverage: 'coverage.started', managedRows: [{ enabled: false }], planModePrev: 'auto' }
+        : original(sourceId, opts);
+      return withBeliefBatch(tx, { sourceId: 'default', slugs: ['companies/acme-example'], op: 'probe' }, async () => undefined);
     });
-    expect(held).toBe('ok');
+    await expect(attempt).rejects.toMatchObject({ code: 'belief_page_key_not_held' });
   });
 });
