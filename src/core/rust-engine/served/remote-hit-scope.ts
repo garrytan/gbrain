@@ -1,6 +1,6 @@
 /**
- * The argument scopes of the two reads that name the hits of a search (lane L3, slice g4, group C of the A1 pin file):
- * `readHeldHitRows` and `readSegmentRegions`. They are separate from remote-arg-scope.ts, which holds the table they join
+ * The argument scopes of reads that name search hits or link origin pages (lane L3, slice g4, group C of the A1 pin file):
+ * `readHeldHitRows`, `readSegmentRegions` and `readLinkContextOriginPages`. They are separate from remote-arg-scope.ts, which holds the table they join
  * (`ARG_SCOPES`) and the helpers it shares with them (`ScopeKit`): that file imports this one, so this one imports only the
  * types of that file.
  *
@@ -13,6 +13,7 @@
  *  - `readSegmentRegions(hits)` reads each named page and keeps only the chunks that belong to it (a chunk that is not on its
  *    named page has no row), so the pair is already checked in the store. The server keeps the hits whose page the caller may
  *    read; no hit left answers no row.
+ *  - `readLinkContextOriginPages(ids)` keeps only readable page ids in granted sources before reading their context text.
  * The brain owner's credential (bound to config access.owner_member) is not exempt from the page check, as in process: it reads
  * what its page policy reads. The losses, each failing closed, are named in docs/designs/rust-engine/multi-user-server.md.
  */
