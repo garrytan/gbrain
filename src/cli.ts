@@ -64,7 +64,22 @@ async function runFastPath(path: 'help' | 'version' | 'skill-resolver-lane'): Pr
   else console.log(`gbrain ${VERSION}`);
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.env.GBRAIN_INTERNAL_IMAGE_DECODE === '1') {
+  const keepAlive = setInterval(() => {}, 60_000);
+  void import('./core/converters/guards/image-decode-worker.ts')
+    .then((m) => m.runImageDecodeSubprocess())
+    .then(
+      () => {
+        clearInterval(keepAlive);
+        process.exit(0);
+      },
+      (err) => {
+        clearInterval(keepAlive);
+        process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+        process.exit(1);
+      },
+    );
+} else if (import.meta.main) {
   exitOnUnsupportedBun(process.argv[2], VERSION);
   // v0.41.6.0 D5: cleanup registry + signal handlers for SIGTERM/SIGHUP/SIGPIPE/
   // uncaughtException. NOT SIGINT (the existing AbortController path owns SIGINT).
