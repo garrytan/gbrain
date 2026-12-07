@@ -71,6 +71,8 @@ export interface ShadowSupervisorOptions {
   onAsk?: (ask: { id: number; kind: string; [key: string]: unknown }) => Promise<unknown>;
   /** A child was spawned (each restart too): attach.ts asks it whether the last session's seal holds (seal.ts). */
   onStart?: () => void;
+  /** Asked at each spawn: whether the serving process counts the primary's folder rules for the child (follower.ts `folderRulesAtChildStart`), so the child holds its reads for the answer. */
+  checksFolderRules?: () => boolean;
   /** At a disable, before the child's input ends: lets the samples still being read back finish (bounded), so one the disable refuses is recorded lost while the child can still fold it in its last save. */
   settle?: () => Promise<void>;
 }
@@ -158,7 +160,7 @@ export class ShadowSupervisor implements MirrorTransport {
   private closedRecord = false; // a closed record was made durable for this session: later records stay closed
   private stdinRef: (NodeJS.WritableStream & { writableFinished?: boolean }) | null = null;
   private readonly drainWaiters = new Set<() => void>();
-  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle'>;
+  private readonly o: Required<Omit<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle' | 'checksFolderRules'>> & Pick<ShadowSupervisorOptions, 'spawn' | 'recordFault' | 'stillEnabled' | 'onDirty' | 'onAsk' | 'onStart' | 'settle' | 'checksFolderRules'>;
 
   constructor(opts: ShadowSupervisorOptions) {
     this.o = {
@@ -585,7 +587,7 @@ export class ShadowSupervisor implements MirrorTransport {
       const child = (this.o.spawn ?? (defaultSpawn as unknown as NonNullable<ShadowSupervisorOptions['spawn']>))(command, args, {
         stdio: ['pipe', 'pipe', errFd],
         detached: false,
-        env: { ...process.env, GBRAIN_SHADOW_CHILD: '1', GBRAIN_SHADOW_SESSION: session },
+        env: { ...process.env, GBRAIN_SHADOW_CHILD: '1', GBRAIN_SHADOW_SESSION: session, ...(this.o.checksFolderRules?.() ? { GBRAIN_SHADOW_FOLDER_RULES_CHECK: '1' } : {}) },
       });
       this.child = child;
       this.stdinRef = child.stdin as never;

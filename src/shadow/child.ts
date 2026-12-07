@@ -99,6 +99,10 @@ export interface ShadowChildDeps {
   capabilities?: () => Iterable<string>;
   /** The session nonce the supervisor gave this child (GBRAIN_SHADOW_SESSION); asks and answers carry it. */
   session?: string;
+  /** The serving process counts the primary's folder rules when it starts this child (`GBRAIN_SHADOW_FOLDER_RULES_CHECK=1`, set by the supervisor): read lines wait for its answer. */
+  checksFolderRules?: boolean;
+  /** How long they wait before the run counts as holding folder rules (default 5 s). */
+  folderRulesWaitMs?: number;
   /** Seam for tests: called with each ledger row as it is recorded, before it is flushed. */
   onRow?: (row: ShadowLedgerRow) => void;
   /** Seams for tests: the wait before a rerun after a moved check (default: a timer that the end of input cuts short) and its jitter source. */
@@ -231,8 +235,29 @@ interface OpenedStore {
   refusedUnder?: string | null;
 }
 
-/** What one child run was told about the folder rules, which a mark that could not be written does not keep: the engines it opens (the first, a takeover's) share it. */
-const toldByRun = new WeakMap<object, { rules: boolean }>();
+/**
+ * What one child run was told about the folder rules, which a mark that could not be written does not keep: the engines it opens (the first,
+ * a takeover's) share it. `gate` holds the run's read lines until the serving process has answered whether the primary holds any.
+ */
+interface RunRules { rules: boolean; heard: boolean; gate?: Promise<void>; open?: () => void }
+const toldByRun = new WeakMap<object, RunRules>();
+const runRules = (run: object): RunRules => { let r = toldByRun.get(run); if (!r) toldByRun.set(run, r = { rules: false, heard: false }); return r; };
+const FOLDER_RULES_WAIT_MS = 5_000;
+
+/**
+ * Resolves when this run may replay a read. A run whose serving process counts the primary's folder rules at its start (`check`) waits for the
+ * answer (`folder_rules` or `folder_rules_clear`), so no read is served before it; no answer in time counts as folder rules held.
+ */
+export function readsHeld(run: object, check: boolean, waitMs: number): Promise<void> {
+  const r = runRules(run);
+  if (!check || r.heard) return Promise.resolve();
+  r.gate ??= new Promise<void>((resolve) => {
+    const timer = setTimeout(() => { r.rules = true; r.heard = true; resolve(); }, waitMs);
+    (timer as { unref?: () => void }).unref?.();
+    r.open = () => { clearTimeout(timer); resolve(); };
+  });
+  return r.gate;
+}
 
 /**
  * Whether the seeded brain holds folder rules the store lacks, asked at each served read: the seed's gap counts on the two folder-rule
@@ -247,14 +272,22 @@ export function folderRulesOf(shadowDir: string, seedId: string | null, run: obj
   // A seed made without follow (no digests) has no follower to tell any child of a later rule write: it proves nothing.
   const seeded = record === null || seedId === null || record.seed_id !== seedId || record.digests !== true || seedHoldsFolderRules(record.unseeded_gap_rows) || !folderRulesMarkable(shadowDir);
   const began = record?.started_at ?? null;
-  return () => seeded || toldByRun.get(run)?.rules === true || folderRulesWritten(shadowDir, seedId, began);
+  return () => seeded || runRules(run).rules || folderRulesWritten(shadowDir, seedId, began);
 }
 
 /** The primary gained a folder rule or a pending prefix, or a write that may have: this engine and every other child of the shadow refuse what needs them until a reseed. */
 export function noteFolderRules(shadowDir: string, seedId: string | null, engine: () => ShadowEngine | null, run: object = {}): void {
-  toldByRun.set(run, { rules: true });
+  const r = runRules(run);
+  r.rules = true; r.heard = true; r.open?.();
   noteFolderRulesWritten(shadowDir, seedId);
   try { (engine() as { noteFolderRules?: () => void } | null)?.noteFolderRules?.(); } catch { /* the run holds it */ }
+}
+
+/** The serving process's answer at this child's start: `folder_rules` (the primary holds some, or a write may have) or `folder_rules_clear` (it holds none). */
+export function heardFolderRules(shadowDir: string, seedId: string | null, engine: () => ShadowEngine | null, run: object, rules: boolean): void {
+  if (rules) return noteFolderRules(shadowDir, seedId, engine, run);
+  const r = runRules(run);
+  r.heard = true; r.open?.();
 }
 
 /** Opens the Rust store for the child; a failure leaves no engine and names the reason, it never throws. */
@@ -704,7 +737,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   let draining: Promise<void> | null = null;
   const drain = (): Promise<void> => {
     draining ??= (async () => {
-      try { while (pending.length > 0) await handle(pending.shift()!); } finally { draining = null; }
+      try { await readsHeld(deps, deps.checksFolderRules ?? process.env.GBRAIN_SHADOW_FOLDER_RULES_CHECK === '1', deps.folderRulesWaitMs ?? FOLDER_RULES_WAIT_MS); while (pending.length > 0) await handle(pending.shift()!); } finally { draining = null; }
     })();
     return draining;
   };
@@ -717,7 +750,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     let event: { t?: string; counters?: MirrorCounters; pid?: number; dropped?: number };
     try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
     if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); continue; }
-    if (event.t === 'folder_rules') { noteFolderRules(shadowDir, startSeed?.seed_id ?? null, () => engine, deps); continue; } // the serving process wrote a folder rule or a pending prefix (follower.ts)
+    if (event.t === 'folder_rules' || event.t === 'folder_rules_clear') { heardFolderRules(shadowDir, startSeed?.seed_id ?? null, () => engine, deps, event.t === 'folder_rules'); continue; } // the serving process wrote a folder rule or a pending prefix (follower.ts)
     if (event.t === 'answer') { ask.answer(event as never); continue; }
     if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }

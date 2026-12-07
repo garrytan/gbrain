@@ -12,6 +12,10 @@
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { quoteIdent } from '../core/persistence/graduation-digest.ts';
+import type { ReadSource } from './read-pool.ts';
+import { FOLDER_RULE_TABLES } from './seed-gaps.ts';
+import { readsCompleteExpr } from './seed-reads.ts';
 
 const MARK_FILE = 'folder-rules-written.json';
 
@@ -42,5 +46,23 @@ export function folderRulesWritten(dir: string, seedId: string | null, seedStart
     if (seedStartedAt === undefined || seedStartedAt === null) return false;
     const began = Date.parse(seedStartedAt);
     return !Number.isFinite(began) || typeof mark.at !== 'number' || !(mark.at < began);
+  } catch { return true; }
+}
+
+/**
+ * Whether the primary holds a folder rule or a pending prefix right now: the rows of the two tables the seed's gap counts read, counted in one
+ * statement with the reads-complete test of both (a login that reads them only in part would count too few). The serving process asks it
+ * when a child starts: the primary is the record of what no mark could be written for. A count that cannot be read, or is not complete, is yes.
+ */
+export async function primaryHoldsFolderRules(reads: ReadSource): Promise<boolean> {
+  try {
+    const tables = FOLDER_RULE_TABLES.map((name) => ({ name: quoteIdent(name), selectable: true }));
+    const complete = readsCompleteExpr({ role: '', schema: '', tables })!;
+    const counts = tables.map((t, i) => `(SELECT count(*) FROM ${t.name})::bigint::text AS n${i}`).join(', ');
+    return await reads.read(async (tx) => {
+      const [row] = await tx.executeRaw<Record<string, string | null>>(`SELECT ${counts}, coalesce((${complete}), false)::text AS complete`);
+      if (!row || row.complete !== 'true') return true;
+      return tables.some((_t, i) => { const n = Number(row[`n${i}`]); return !Number.isFinite(n) || n > 0; });
+    });
   } catch { return true; }
 }

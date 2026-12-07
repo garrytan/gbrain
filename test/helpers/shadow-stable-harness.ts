@@ -48,7 +48,8 @@ export interface Rig {
   stoppedBy: string | null;
   /** Waits until the child has recorded `n` rows, ends it (it flushes) and returns them. */
   finish(n?: number): Promise<Array<Record<string, unknown>>>;
-  cleanup(): void;
+  /** Ends the supervisor, reconciler and every child; removes the brain dir unless `keepDir` (the serving process exits and another starts on the same dir). */
+  cleanup(keepDir?: boolean): void;
 }
 
 export interface RigOptions {
@@ -104,7 +105,7 @@ export async function startRig(opts: RigOptions): Promise<Rig> {
       input: stdin, writeControl: (line) => { control.fromChild.push(line); stdout.write(line); }, heartbeatMs: 60_000, childId: 'rig',
       loadAddon: async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never }),
       addonSha256: () => 'a'.repeat(64), capabilities: () => ['pages'], readinessPolicyHash: () => 'p1',
-      openEngine: () => engine as never, session: options.env?.GBRAIN_SHADOW_SESSION, onRow: (row) => { (row.rerun === 'pending' ? waiting : seen).push({ ...row }); }, ...o.child,
+      openEngine: () => engine as never, session: options.env?.GBRAIN_SHADOW_SESSION, checksFolderRules: options.env?.GBRAIN_SHADOW_FOLDER_RULES_CHECK === '1', onRow: (row) => { (row.rerun === 'pending' ? waiting : seen).push({ ...row }); }, ...o.child,
     }))); // a real child is another process: it inherits no caller record from the writer's async context
     return proc as unknown as ChildProcess;
   }) as never;
@@ -131,7 +132,7 @@ export async function startRig(opts: RigOptions): Promise<Rig> {
     },
     // A child the supervisor restarted past is still running here (its fake kill() ends nothing): end every child's input, so
     // none keeps a heartbeat writing follower.json into a later test file's spies.
-    cleanup() { attached.supervisor.stop(); attached.reconciler?.stop(); for (const p of procs) if (!p.stdin.writableEnded) p.stdin.end(); rmSync(dir, { recursive: true, force: true }); },
+    cleanup(keepDir = false) { attached.supervisor.stop(); attached.reconciler?.stop(); attached.follower?.close(); for (const p of procs) if (!p.stdin.writableEnded) p.stdin.end(); if (!keepDir) rmSync(dir, { recursive: true, force: true }); },
   };
   return rig;
 }

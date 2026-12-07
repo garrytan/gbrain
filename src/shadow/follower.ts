@@ -18,6 +18,7 @@ import type { ReadSource } from './read-pool.ts';
 import { marksReadableExpr, marksUnreadableInSnapshot, primaryOwnerOnlyGuard, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
 import { relationReadsExpr, relationTables } from './seed-reads.ts';
 import { FOLDER_RULE_TABLES } from './seed-gaps.ts';
+import { primaryHoldsFolderRules } from './folder-rules-written.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
@@ -100,6 +101,8 @@ export interface FollowerOptions {
   markFolderRules?: () => boolean;
   /** How long a mark that could not be written waits before it is tried again with no write to prompt it. Default 1 s. */
   markRetryMs?: number;
+  /** How long the count of the primary's folder rules at a child's start may take before it counts as failed (default 3 s: the child waits 5 s). */
+  folderRulesCountMs?: number;
 }
 
 type RowsItem = Extract<Invalidation, { kind: 'rows' }>;
@@ -142,6 +145,7 @@ export class ShadowFollower implements InvalidationSink {
   /** A write that may have changed the folder rules, whose mark or line to the child is not done yet (the mark failed, or the line was not accepted). */
   private pendingFolderRules = false;
   private markTimer: ReturnType<typeof setTimeout> | null = null;
+  private childStarts = 0;
   private sentQueued = 0;
   /** The `held_from` the child was last told (`heldFrom`): null for nothing held. */
   private sentHeld: number | null = null;
@@ -219,11 +223,21 @@ export class ShadowFollower implements InvalidationSink {
   }
 
   /**
-   * A child was started: while a folder-rules write has no mark on disk, it is told first, before any read line, so a child that starts
-   * after the one that died, with no mark to find, still holds folder rules.
+   * A child was started: it holds its read lines until it hears the answer (child.ts `readsHeld`). A write whose mark is not on disk is told first
+   * (`noteFolderRules`). Then the primary is asked whether it holds a folder rule or a pending prefix, the one record of a write whose mark could
+   * not be written and whose process has gone: any, or a count that failed or took too long, tells the child (`folder_rules`, and the mark is
+   * written again); none lets it serve (`folder_rules_clear`). An answer for a child that has since been replaced is dropped.
    */
   folderRulesAtChildStart(): void {
+    const start = ++this.childStarts;
     try { this.noteFolderRules([]); } catch { /* the follower never fails a write */ }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const slow = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), this.o.folderRulesCountMs ?? 3_000); (timer as { unref?: () => void }).unref?.(); });
+    void Promise.race([primaryHoldsFolderRules(this.o.reads), slow]).catch(() => true).then((holds) => {
+      clearTimeout(timer);
+      if (start !== this.childStarts || this.closed) return;
+      if (holds) { this.pendingFolderRules = true; this.noteFolderRules([]); } else this.send({ t: 'folder_rules_clear' });
+    });
   }
 
   private enqueue(batch: InvalidationBatch): void {
