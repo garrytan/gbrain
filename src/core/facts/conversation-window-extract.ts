@@ -20,9 +20,11 @@ import { conversationOwner, guardOwnerFact, isGenericOwnerSelfRef, isOwnerLabelR
 import { appendContextNote } from './subject-infer.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import type { ConversationSegment } from './conversation-types.ts';
-import { renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
+import { keepQuietClaimsForMessages, ownerHasSurvivingTextInSegment, projectSegmentForExtraction, renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
+import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractFactsFromTurnWithOutcome, type ExtractInput, type ExtractedFact } from './extract.ts';
-import { keepQuietClaims, keptQuiet } from './keep-quiet.ts';
+import { keptQuiet } from './keep-quiet.ts';
 import { isFactPurged, isFactWithdrawn } from './withdrawal.ts';
 import { tagSlots } from './slot-tagging.ts';
 import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
@@ -37,8 +39,10 @@ export interface ConversationWindowRun {
   extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
   /** Skip per-fact embedding calls (e.g. incremental sync with --no-embed). */
   noEmbed?: boolean;
-  /** The run's counters: a window whose slot-tagging call failed adds one to `slot_tagging_failed`. */
-  result: { slot_tagging_failed?: number };
+  /** The run's counters: slot tagging and shadow-mode scrubber telemetry. */
+  result: { slot_tagging_failed?: number; windows_would_noise_skip?: number; shadow_stripped_bytes?: number };
+  /** GST-5464: resolved agent noise scrubber mode for this run. */
+  scrubberMode?: AgentNoiseScrubberMode;
 }
 
 /**
@@ -72,11 +76,22 @@ export function segmentObservationDate(page: Pick<Page, 'slug' | 'frontmatter' |
  * Rows are numbered from `rowNum`; publication renumbers them under the page lock.
  */
 export async function extractConversationWindow(run: ConversationWindowRun, page: Page, seg: ConversationSegment, text: string, rowNum: number,
-  entityHints: ExtractInput['entityHints'], quietFrom: ConversationSegment['messages'] = seg.messages): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts }> {
+  entityHints: ExtractInput['entityHints'], quietFrom: ConversationSegment['messages'] = seg.messages): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; noiseSkipped?: boolean; noiseScrubbed?: boolean }> {
   const sessionId = `${CONVERSATION_FACTS_SOURCE_PREFIX}:${page.slug}`;
   let extracted: ExtractedFact[];
   const owner = await conversationOwner(run.engine, run.sourceId, page);
-  const input: ExtractInput = { turnText: text, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
+  const scrubberMode = run.scrubberMode ?? (await resolveNoiseScrubberConfig(run.engine)).mode;
+  const chatType = (page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type;
+  const preserveGroupSender = chatType === 'group' || chatType === 'room';
+  const projected = projectSegmentForExtraction(page.title || page.slug, seg, { mode: scrubberMode, ownerBasis: owner.basis, ownerLabel: owner.label, preserveGroupSender });
+  if (scrubberMode === 'shadow') {
+    if (projected.wouldSkip) run.result.windows_would_noise_skip = (run.result.windows_would_noise_skip ?? 0) + 1;
+    if (projected.strippedBytes > 0) run.result.shadow_stripped_bytes = (run.result.shadow_stripped_bytes ?? 0) + projected.strippedBytes;
+  }
+  if (projected.noiseSkipped) return { extracted: 0, rows: [], resolution: emptySaveTimeResolutionCounts(), noiseSkipped: true };
+  const noiseScrubbed = scrubberMode === 'on' && projected.droppedTurns > 0;
+  const deliveryText = scrubberMode === 'on' ? projected.modelText : text;
+  const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
     entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(owner.label !== null ? { owner: { label: owner.label, entity: owner.entity, ...(owner.names ? { names: owner.names } : {}) } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };
   if (run.extractor) {
     extracted = await run.extractor(input);
@@ -94,8 +109,8 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   // through the shipped resolver (alias_exact / prefix / fuzzy / slugify) while source scope is known. GBRA-574: a full
   // name with no page keeps its name key (facts.unbacked_entity_keys); no page is created.
   const raws = extracted.map(fact => fact.entity_slug);
-  const ownerSpoke = ownerSpokeInSegment(owner, seg);
-  const ownerSoleHuman = ownerIsSoleNonAssistantSpeaker(owner, seg);
+  const ownerSpoke = ownerHasSurvivingTextInSegment(owner, seg, scrubberMode, { preserveGroupSender }) && ownerSpokeInSegment(owner, seg);
+  const ownerSoleHuman = ownerSpoke && ownerIsSoleNonAssistantSpeaker(owner, seg);
   const ownerLabelRef = new Set<number>();
   const ownerSelfRef = new Set<number>();
   for (let i = 0; i < extracted.length; i++) {
@@ -123,7 +138,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
       unbacked?.delete(i);
     }
   }
-  if (extracted.length === 0) return { extracted: 0, rows: [], resolution };
+  if (extracted.length === 0) return { extracted: 0, rows: [], resolution, ...(noiseScrubbed ? { noiseScrubbed: true } : {}) };
   const visibility = await tightenToStoredPage(run.engine, run.sourceId, run.factVisibility, page);
   const inferredMisses = new Map<number, ConversationInferMiss>();
   const inferred = await inferConversationSubjects(run.engine, run.sourceId, visibility, extracted.map((fact, i) => ({ // #6764
@@ -145,7 +160,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     const fromSelfRef = ownerSelfRef.has(i);
     const preGuardSlug = row.entity_slug ?? null;
     const treatAsInferred = isNullLikeEntity(extracted[i]!.entity_slug) && !fromSelfRef;
-    let next = guardOwnerFact(row, owner, seg, treatAsInferred);
+    let next = guardOwnerFact(row, owner, seg, treatAsInferred, { ownerSpoke });
     // GST-5200: on a page with a trusted speaker_owner marker where owner.label is the sole human speaker in this
     // window, a user-attributed fact with no entity or a generic self-reference binds to owner.entity strictly after
     // third-party resolution, mention inference (requiring clean `no_mention` with zero competing/unresolved names),
@@ -175,14 +190,14 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     kept.push(i);
     guarded.push(next);
   }
-  const quiet = visibility === 'world' ? keepQuietClaims(quietFrom) : [];
+  const quiet = visibility === 'world' ? keepQuietClaimsForMessages(quietFrom) : [];
   const rows = await Promise.all(guarded.map(async row => keptQuiet(row.fact, quiet)
     && !await isFactWithdrawn(run.engine, run.sourceId, 'world', row.fact, row.entity_slug ?? null) ? { ...row, visibility: 'private' as const } : row));
   // GBRA-574: slots come from a second call over facts whose person was named exactly: by identity evidence alone (an
   // exact slug, a unique basename or alias; never a prefix guess or a near name), by subject inference, which needs
   // one live page named in full, or by a name key this window kept (the full name, by construction). Never on
   // BrainBench's injected extractor, and never on GST-5200 owner-fallback rows (which had no explicit subject name).
-  if (run.extractor) return { extracted: extracted.length, rows, resolution };
+  if (run.extractor) return { extracted: extracted.length, rows, resolution, ...(noiseScrubbed ? { noiseScrubbed: true } : {}) };
   const exact: boolean[] = [];
   const remappedUnbacked = unbacked ? new Map<number, string>() : undefined;
   for (const [k, row] of rows.entries()) {
@@ -200,7 +215,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     process.stderr.write(`[extract-conversation-facts] ${page.slug} segment ${seg.startIso}..${seg.endIso}: slot tagging failed; `
       + 'the facts are kept without slots, and --force tags them again\n');
   }
-  return { extracted: extracted.length, rows: tagged.rows, resolution };
+  return { extracted: extracted.length, rows: tagged.rows, resolution, ...(noiseScrubbed ? { noiseScrubbed: true } : {}) };
 }
 
 /** A window the extraction model declined to read: its span and the extract.ts reason. */
@@ -220,26 +235,28 @@ function declinedReason(error: unknown): DeclinedWindow['reason'] | null {
  * its sibling half restates. Every other failure, BudgetExhausted included, is thrown as before.
  */
 export async function extractConversationWindowOrHalves(run: ConversationWindowRun, page: Page, seg: ConversationSegment, rowNum: number,
-  entityHints: ExtractInput['entityHints']): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; declined: DeclinedWindow[]; read: boolean }> {
+  entityHints: ExtractInput['entityHints']): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; declined: DeclinedWindow[]; read: boolean; noiseSkipped: boolean; noiseScrubbed?: boolean }> {
   const title = page.title || page.slug;
   const attempt = async (part: ConversationSegment, at: number) => {
     try {
-      return { ...(await extractConversationWindow(run, page, part, renderSegmentForExtraction(title, part), at, entityHints, seg.messages)), declined: [] as DeclinedWindow[], read: true };
+      const out = await extractConversationWindow(run, page, part, renderSegmentForExtraction(title, part), at, entityHints, seg.messages);
+      if (out.noiseSkipped) return { extracted: 0, rows: [] as ConversationFactRow[], resolution: out.resolution, declined: [] as DeclinedWindow[], read: false, noiseSkipped: true, noiseScrubbed: false };
+      return { ...out, declined: [] as DeclinedWindow[], read: true, noiseSkipped: false, noiseScrubbed: Boolean(out.noiseScrubbed) };
     } catch (error) {
       const reason = run.signal?.aborted ? null : declinedReason(error);
       if (!reason) throw error;
-      return { extracted: 0, rows: [] as ConversationFactRow[], resolution: emptySaveTimeResolutionCounts(), declined: [{ start: part.startIso, end: part.endIso, reason }], read: false };
+      return { extracted: 0, rows: [] as ConversationFactRow[], resolution: emptySaveTimeResolutionCounts(), declined: [{ start: part.startIso, end: part.endIso, reason }], read: false, noiseSkipped: false, noiseScrubbed: false };
     }
   };
   const whole = await attempt(seg, rowNum);
-  if (whole.declined.length === 0 || seg.messages.length < 2) return whole;
+  if (whole.noiseSkipped || whole.declined.length === 0 || seg.messages.length < 2) return whole;
   const mid = Math.ceil(seg.messages.length / 2);
   const first = await attempt(segmentOf(seg.messages.slice(0, mid)), rowNum);
   const second = await attempt(segmentOf(seg.messages.slice(mid)), rowNum + first.extracted);
   const resolution = emptySaveTimeResolutionCounts();
   mergeSaveTimeResolutionCounts(resolution, first.resolution);
   mergeSaveTimeResolutionCounts(resolution, second.resolution);
-  return { extracted: first.extracted + second.extracted, rows: [...first.rows, ...second.rows], resolution, declined: [...first.declined, ...second.declined], read: first.read || second.read };
+  return { extracted: first.extracted + second.extracted, rows: [...first.rows, ...second.rows], resolution, declined: [...first.declined, ...second.declined], read: first.read || second.read, noiseSkipped: first.noiseSkipped && second.noiseSkipped, noiseScrubbed: first.noiseScrubbed || second.noiseScrubbed };
 }
 
 /**
@@ -270,7 +287,11 @@ export function outcomeSession(source: string, slug: string, versionToken: strin
 type OutcomeRow = NewFact & { row_num: number; source_markdown_slug: string };
 
 /** The page outcome of a complete extraction, bound to the parser-input version it read. */
-export function terminalAuditFact(slug: string, rowNum: number, versionToken: string): OutcomeRow {
+export function terminalAuditFact(slug: string, rowNum: number, versionToken: string, opts?: { noiseSkippedWindows?: number; noiseScrubbedWindows?: number }): OutcomeRow {
+  const parts: string[] = [];
+  if (opts?.noiseSkippedWindows && opts.noiseSkippedWindows > 0) parts.push(`noise_skipped_windows=${opts.noiseSkippedWindows}`);
+  if (opts?.noiseScrubbedWindows && opts.noiseScrubbedWindows > 0) parts.push(`noise_scrubbed_windows=${opts.noiseScrubbedWindows}`);
+  const noiseNote = parts.length > 0 ? `${parts.join(';')};nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}` : null;
   return {
     fact: 'EXTRACTION_COMPLETE',
     kind: 'fact',
@@ -279,7 +300,7 @@ export function terminalAuditFact(slug: string, rowNum: number, versionToken: st
     source_session: outcomeSession(TERMINAL_AUDIT_SOURCE, slug, versionToken),
     confidence: 1.0,
     notability: 'low',
-    context: stampExtractorVersion(null),
+    context: stampExtractorVersion(noiseNote),
     row_num: rowNum,
     source_markdown_slug: slug,
   };

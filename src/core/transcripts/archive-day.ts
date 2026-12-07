@@ -19,8 +19,10 @@ import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import type { TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
-import { renderPartContent, renderSessionParts, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
+import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
+import { sanitizeForJsonb } from '../batch-rows.ts';
 
 export type ArchiveChatType = 'direct' | 'group' | 'room';
 
@@ -78,8 +80,33 @@ export function conversationHash8(harness: TranscriptFormat, conversationKey: st
   return createHash('sha256').update(harness + ':' + conversationKey).digest('hex').slice(0, 8);
 }
 
-export function conversationLabel(harness: TranscriptFormat, conversationKey: string, channel?: ArchiveChannel): string {
-  if (channel?.cronJob) return 'cron-' + (slugifySegment(channel.cronJob).slice(0, 24).replace(/-+$/, '') || conversationHash8(harness, conversationKey));
+function redactCronJob(
+  raw: string,
+  patterns?: readonly ImportRedactionPattern[],
+  echoValues?: EchoDictionary,
+): string {
+  let out = redactFindings(sanitizeForJsonb(raw), {
+    ...TRANSCRIPT_LANE_SCAN_OPTS,
+    ...(echoValues?.size ? { echoValues } : {}),
+  }).text;
+  if (patterns) {
+    for (const { regex } of patterns) out = out.replace(regex, '<REDACTED:user-pattern>');
+  }
+  return out;
+}
+
+export function conversationLabel(
+  harness: TranscriptFormat,
+  conversationKey: string,
+  channel?: ArchiveChannel,
+  redactionPatterns?: readonly ImportRedactionPattern[],
+  echoValues?: EchoDictionary,
+): string {
+  if (channel?.verified && channel?.cronJob) {
+    const safeJob = redactCronJob(channel.cronJob, redactionPatterns, echoValues);
+    const labelPart = safeJob.includes('<REDACTED:') ? '' : slugifySegment(safeJob).slice(0, 24).replace(/-+$/, '');
+    return 'cron-' + (labelPart || conversationHash8(harness, conversationKey));
+  }
   if (channel?.verified && (channel.chatType === 'group' || channel.chatType === 'room')) return channel.chatType + '-' + conversationHash8(harness, conversationKey);
   if (channel?.verified && channel.chatType === 'direct') return 'dm';
   return harness;
@@ -96,10 +123,13 @@ export function archiveDayId(harness: TranscriptFormat, conversationKey: string,
 }
 
 /** Counts of <REDACTED:rule> markers per rule in the day's text: the per-day receipt (never values). */
-export function redactionCounts(messages: readonly TranscriptMessage[]): Record<string, number> {
+export function redactionCounts(messages: readonly TranscriptMessage[], extra?: string): Record<string, number> {
   const out: Record<string, number> = {};
   for (const m of messages) {
     for (const hit of (m.text + '\n' + (m.speaker ?? '')).matchAll(/<REDACTED:([A-Za-z0-9_.-]+)>/g)) out[hit[1]!] = (out[hit[1]!] ?? 0) + 1;
+  }
+  if (extra) {
+    for (const hit of extra.matchAll(/<REDACTED:([A-Za-z0-9_.-]+)>/g)) out[hit[1]!] = (out[hit[1]!] ?? 0) + 1;
   }
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
 }
@@ -122,6 +152,10 @@ export interface ArchiveDayInput {
   embeddingHold?: string;
   /** GST-3216: stamp the day's speaker_owner marker (render.ts) when the session shows whose the user turns are. */
   owner?: SpeakerOwnerStamp;
+  /** Hash-stability flag: omit cron_job frontmatter stamp when checking pre-upgrade ledger hashes. */
+  omitCronJobStamp?: boolean;
+  /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
+  redactionPatterns?: readonly ImportRedactionPattern[];
 }
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
@@ -136,7 +170,8 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
   };
   const rendered = renderSessionParts(sub, { sourcePath: '', layout: 'single', partTargetBytes: input.partTargetBytes, ...(input.owner ? { owner: input.owner } : {}) });
-  const label = conversationLabel(harness, input.scopeKey ?? conversationKey, input.channel);
+  const safeCronJob = input.channel?.cronJob ? redactCronJob(input.channel.cronJob, input.redactionPatterns, redacted.echoValues) : undefined;
+  const label = conversationLabel(harness, input.scopeKey ?? conversationKey, input.channel, input.redactionPatterns, redacted.echoValues);
   const baseSlug = archiveDayBaseSlug(harness, day, label, conversationKey);
   const timestamps = slice.messages.map(m => m.timestamp).filter(Boolean);
   const single = rendered.parts.length === 1;
@@ -147,10 +182,11 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     day,
     timezone: input.timezone,
     ...(input.channel?.verified && input.channel.chatType ? { chat_type: input.channel.chatType } : {}),
+    ...(safeCronJob && !input.omitCronJobStamp ? { cron_job: safeCronJob } : {}),
     first_ts: timestamps[0] ?? null,
     last_ts: timestamps[timestamps.length - 1] ?? null,
     messages: slice.messages.length,
-    redactions: redactionCounts(slice.messages),
+    redactions: redactionCounts(slice.messages, !input.omitCronJobStamp ? safeCronJob : undefined),
     complete: input.complete,
     ...(input.embeddingHold ? { embedding_hold: input.embeddingHold } : {}),
   };
