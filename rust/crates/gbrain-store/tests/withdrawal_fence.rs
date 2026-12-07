@@ -1,6 +1,6 @@
 //! The withdrawal check on a malformed facts fence (`facts/withdrawal_fence.rs`): a withdrawal or a purge tombstone
-//! of the source with the fingerprint or the v1 fingerprint of a claim, at the claim's visibility (either when it has
-//! none), under subject `*` or the subject (any subject when none).
+//! of the source with the fingerprint, the v2 fingerprint or the v1 fingerprint of a claim, at the claim's visibility
+//! (either when it has none), under subject `*` or the subject (any subject when none).
 
 mod memory_env;
 
@@ -71,6 +71,34 @@ fn purges_match_either_fingerprint_at_the_visibility_for_the_subject() {
     assert!(has(&b, "Plays chess", Some("world"), Some(OTHER)));
     assert!(!has(&b, "Plays chess", Some("world"), Some(SLUG)));
     assert!(!has(&b, "Flies kites", None, None));
+}
+
+/// `gbrain_fact_fingerprint_v2("Alpha\u{85}Beta.")` on Postgres 16, `en_US.utf8` (the sha256 of "alpha\u{85}beta").
+const V2_HASH: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
+
+/// A purge a shadow seed copied from a Postgres primary under the pre-v353 fingerprint of a claim that holds U+0085
+/// matches the claim as the SQL statement does (it matches `fingerprint_v2` beside the other two), so a malformed
+/// fence holding the claim is refused; a claim without U+0085 has no v2 fingerprint and matches nothing by it.
+#[test]
+fn purges_match_the_v2_fingerprint_of_a_claim_that_holds_u0085() {
+    let b = brain("fence-purges-v2");
+    purge(&b, "default", "world", "*", V2_HASH.into());
+    purge(&b, "default", "private", OTHER, V2_HASH.into());
+
+    assert!(has(&b, "Alpha\u{85}Beta.", Some("world"), Some(SLUG)));
+    assert!(has(&b, "Alpha\u{85}Beta.", None, None));
+    assert!(has(&b, "Alpha\u{85}Beta.", Some("private"), Some(OTHER)));
+    assert!(!has(&b, "Alpha\u{85}Beta.", Some("private"), Some(SLUG)));
+    assert!(!has(&b, "Alpha Beta.", Some("world"), Some(SLUG)));
+    assert!(!has(&b, "Alpha\u{85}Gamma.", Some("world"), Some(SLUG)));
+    assert!(
+        !b.has_withdrawn_fence_claim(
+            "missing",
+            &[claim("Alpha\u{85}Beta.", Some("world"))],
+            Some(SLUG)
+        )
+        .unwrap()
+    );
 }
 
 #[test]
