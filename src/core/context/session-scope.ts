@@ -29,6 +29,8 @@ export const DEFAULT_OWNER_AGENT_IDS: readonly string[] = ['main'];
 export interface SessionScopePolicy {
   /** Allowlist of owner agent IDs (lowercased). Defaults to ['main']. */
   ownerAgentIds?: readonly string[];
+  /** Agents completely opted out of GBrain context/memory (overrides allowlists). */
+  excludedAgentIds?: readonly string[];
   /** Optional allowlist of owner sessionKey glob patterns (* wildcard). */
   ownerSessionPatterns?: readonly string[];
   /**
@@ -44,6 +46,7 @@ export interface SessionScopeInput {
   sessionKey?: string | null;
   sessionId?: string | null;
   agentId?: string | null;
+  agentConflict?: boolean;
   parentSessionKey?: string | null;
   spawnedBy?: string | null;
   requesterSessionKey?: string | null;
@@ -65,6 +68,7 @@ export interface SessionScopeDecision {
 
 export interface PluginSessionScopeConfigInput {
   ownerAgentIds?: unknown;
+  excludedAgentIds?: unknown;
   ownerSessionPatterns?: unknown;
   strictOwnerScope?: unknown;
 }
@@ -101,34 +105,6 @@ function normalizeStringList(raw: unknown): string[] {
   return out;
 }
 
-function readFirstString(sources: Array<Record<string, unknown> | null | undefined>, keys: readonly string[]): string | undefined {
-  for (const src of sources) {
-    if (!src || typeof src !== 'object') continue;
-    for (const k of keys) {
-      const v = src[k];
-      if (typeof v === 'string' && v.trim()) return v.trim();
-    }
-  }
-  return undefined;
-}
-
-function readFirstObject<T>(sources: Array<Record<string, unknown> | null | undefined>, key: string): T | undefined {
-  for (const src of sources) {
-    if (!src || typeof src !== 'object') continue;
-    const v = src[key];
-    if (v && typeof v === 'object' && !Array.isArray(v)) return v as T;
-  }
-  return undefined;
-}
-
-function readFirstBoolean(sources: Array<Record<string, unknown> | null | undefined>, key: string): boolean | undefined {
-  for (const src of sources) {
-    if (!src || typeof src !== 'object') continue;
-    if (typeof src[key] === 'boolean') return src[key] as boolean;
-  }
-  return undefined;
-}
-
 /**
  * Extract all runtime/hook scope signals uniformly across assemble(), compact(),
  * before_prompt_build, and before_model_request.
@@ -161,14 +137,79 @@ export function readScopeContextFromRecords(
   ...sources: Array<Record<string, unknown> | null | undefined>
 ): Omit<SessionScopeInput, 'sessionKey' | 'sessionId' | 'policy'> {
   const lineageList = readAllDistinctStrings(sources, PARENT_LINEAGE_FIELDS);
+  const distinctAgentIds = readAllDistinctStrings(sources, ['agentId']);
+
+  // Evaluate denials across EVERY supplied record so a permissive runtime
+  // field can never mask a call-level denial (fail-closed precedence).
+  let senderIsOwner: boolean | undefined;
+  let memoryAudience: { kind?: unknown } | undefined;
+  let inputProvenance: { kind?: unknown } | undefined;
+  let channelContext: { chat?: { type?: unknown } | null } | undefined;
+  let trigger: string | undefined;
+
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    if (typeof src.senderIsOwner === 'boolean') {
+      if (src.senderIsOwner === false) senderIsOwner = false;
+      else if (senderIsOwner === undefined) senderIsOwner = true;
+    }
+    const aud = src.memoryAudience;
+    if (aud && typeof aud === 'object' && !Array.isArray(aud)) {
+      const kind = typeof (aud as { kind?: unknown }).kind === 'string'
+        ? ((aud as { kind: string }).kind).trim().toLowerCase()
+        : '';
+      if (kind && kind !== 'owner-private') {
+        memoryAudience = aud as { kind?: unknown };
+      } else if (!memoryAudience) {
+        memoryAudience = aud as { kind?: unknown };
+      }
+    }
+    const prov = src.inputProvenance;
+    if (prov && typeof prov === 'object' && !Array.isArray(prov)) {
+      const kind = typeof (prov as { kind?: unknown }).kind === 'string'
+        ? ((prov as { kind: string }).kind).trim().toLowerCase()
+        : '';
+      if (kind === 'inter_session') {
+        inputProvenance = prov as { kind?: unknown };
+      } else if (!inputProvenance) {
+        inputProvenance = prov as { kind?: unknown };
+      }
+    }
+    const cc = src.channelContext;
+    if (cc && typeof cc === 'object' && !Array.isArray(cc)) {
+      const chatObj = (cc as { chat?: { type?: unknown } | null }).chat;
+      const chatType = chatObj && typeof chatObj === 'object' && typeof chatObj.type === 'string'
+        ? chatObj.type.trim().toLowerCase()
+        : '';
+      const existingChatType = channelContext?.chat && typeof channelContext.chat === 'object' && typeof channelContext.chat.type === 'string'
+        ? channelContext.chat.type.trim().toLowerCase()
+        : '';
+      if (chatType && SHARED_CHAT_TYPES.has(chatType)) {
+        channelContext = cc as { chat?: { type?: unknown } | null };
+      } else if (!existingChatType || !SHARED_CHAT_TYPES.has(existingChatType)) {
+        if (chatObj && typeof chatObj === 'object') {
+          channelContext = cc as { chat?: { type?: unknown } | null };
+        } else if (!channelContext) {
+          channelContext = cc as { chat?: { type?: unknown } | null };
+        }
+      }
+    }
+    if (typeof src.trigger === 'string' && src.trigger.trim()) {
+      const t = src.trigger.trim().toLowerCase();
+      if (t === 'event') trigger = src.trigger.trim();
+      else if (trigger === undefined) trigger = src.trigger.trim();
+    }
+  }
+
   return {
-    agentId: readFirstString(sources, ['agentId']),
+    agentId: distinctAgentIds[0],
+    ...(distinctAgentIds.length > 1 ? { agentConflict: true } : {}),
     lineageKeys: lineageList.length > 0 ? lineageList : undefined,
-    memoryAudience: readFirstObject<{ kind?: unknown }>(sources, 'memoryAudience'),
-    inputProvenance: readFirstObject<{ kind?: unknown }>(sources, 'inputProvenance'),
-    channelContext: readFirstObject<{ chat?: { type?: unknown } | null }>(sources, 'channelContext'),
-    senderIsOwner: readFirstBoolean(sources, 'senderIsOwner'),
-    trigger: readFirstString(sources, ['trigger']),
+    memoryAudience,
+    inputProvenance,
+    channelContext,
+    senderIsOwner,
+    trigger,
   };
 }
 
@@ -177,20 +218,18 @@ export function sessionScopePolicyFromPluginConfig(input?: PluginSessionScopeCon
   if (!input || typeof input !== 'object') return {};
   const hasOwnerAgentIds = Array.isArray(input.ownerAgentIds);
   const ownerAgentIds = normalizeStringList(input.ownerAgentIds).map((id) => id.toLowerCase());
+  const excludedAgentIds = normalizeStringList(input.excludedAgentIds).map((id) => id.toLowerCase());
   const ownerSessionPatterns = normalizeStringList(input.ownerSessionPatterns).map((p) => p.slice(0, MAX_PATTERN_LEN));
   const strictOwnerScope = input.strictOwnerScope === true;
   return {
     ...(hasOwnerAgentIds ? { ownerAgentIds } : {}),
+    ...(excludedAgentIds.length > 0 ? { excludedAgentIds } : {}),
     ...(ownerSessionPatterns.length > 0 ? { ownerSessionPatterns } : {}),
     ...(strictOwnerScope ? { strictOwnerScope: true } : {}),
   };
 }
 
-/** Parse lowercased agentId from explicit value or OpenClaw agent:<id>:... sessionKey. */
-export function parseOpenClawAgentId(sessionKey?: string | null, explicitAgentId?: string | null): string | null {
-  if (typeof explicitAgentId === 'string' && explicitAgentId.trim()) {
-    return explicitAgentId.trim().toLowerCase();
-  }
+function extractAgentIdFromSessionKey(sessionKey?: string | null): string | null {
   if (typeof sessionKey !== 'string' || !sessionKey.trim()) return null;
   const parts = sessionKey.trim().toLowerCase().split(':');
   if (parts[0] === 'agent' && parts.length >= 2 && parts[1]) {
@@ -199,14 +238,28 @@ export function parseOpenClawAgentId(sessionKey?: string | null, explicitAgentId
   return null;
 }
 
+/** Parse lowercased agentId from explicit value or OpenClaw agent:<id>:... sessionKey. */
+export function parseOpenClawAgentId(sessionKey?: string | null, explicitAgentId?: string | null): string | null {
+  if (typeof explicitAgentId === 'string' && explicitAgentId.trim()) {
+    return explicitAgentId.trim().toLowerCase();
+  }
+  return extractAgentIdFromSessionKey(sessionKey);
+}
+
 /**
  * Structural OpenClaw session-key classifier aligned with
  * openclaw-skill-plugin-code.ts keyClassOf() and agent-noise-scrubber.ts.
+ *
+ * Hard-deny channel/room segments (webhook, relay, group, channel, direct/dm,
+ * thread) are checked BEFORE privileged owner shapes, and cron/subagent match
+ * ONLY at canonical agent:<id>:(cron|subagent):<slug> positions so a DM peer
+ * named "subagent" or a bare "subagent:..." key cannot elevate privileges.
  */
 export function classifyOpenClawSessionKeyClass(sessionKey?: string | null): OpenClawSessionClass {
   if (typeof sessionKey !== 'string' || !sessionKey.trim()) return 'unknown';
   const parts = sessionKey.trim().toLowerCase().split(':');
   if (parts[0] === 'hook' || parts[0] === 'webhook') return 'webhook';
+  const hasAgentPrefix = parts[0] === 'agent' && parts.length >= 3 && Boolean(parts[1]);
   const rest = parts[0] === 'agent' ? parts.slice(2) : parts;
   if (rest.length === 0 || !rest[0]) return 'unknown';
   if (rest[0] === 'hook' || rest[0] === 'webhook' || rest.includes('hook') || rest.includes('webhook')) {
@@ -229,11 +282,11 @@ export function classifyOpenClawSessionKeyClass(sessionKey?: string | null): Ope
   if (rest.includes('channel') || rest[0].startsWith('channel-')) {
     return 'channel';
   }
-  if (rest[0] === 'cron' && rest.length >= 2 && rest[1]) return 'cron';
-  if (rest.includes('subagent')) return 'subagent';
   if (rest.includes('direct') || rest.includes('dm')) return 'direct';
-  if (rest.length === 1 && rest[0] === 'main') return 'main';
   if (rest.includes('thread')) return 'conversation';
+  if (hasAgentPrefix && rest[0] === 'cron' && rest.length >= 2 && rest[1]) return 'cron';
+  if (hasAgentPrefix && rest[0] === 'subagent' && rest.length >= 2 && rest[1]) return 'subagent';
+  if (rest.length === 1 && rest[0] === 'main') return 'main';
   return 'unknown';
 }
 
@@ -268,9 +321,24 @@ export function matchSessionGlob(pattern: string, value: string): boolean {
 
 function classifyInternal(input: SessionScopeInput, depth: number): SessionScopeDecision {
   const rawKey = typeof input.sessionKey === 'string' ? input.sessionKey.trim() : '';
-  const agentId = parseOpenClawAgentId(rawKey, input.agentId);
+  const explicitAgentId = typeof input.agentId === 'string' && input.agentId.trim() ? input.agentId.trim().toLowerCase() : null;
+  const keyAgentId = extractAgentIdFromSessionKey(rawKey);
   const keyClass = classifyOpenClawSessionKeyClass(rawKey);
   const policy = input.policy;
+  if (input.agentConflict || (explicitAgentId && keyAgentId && explicitAgentId !== keyAgentId)) {
+    return {
+      ownerBrainAllowed: false,
+      sessionClass: keyClass,
+      agentId: explicitAgentId ?? keyAgentId,
+      reason: 'agent_identity_conflict',
+    };
+  }
+  const agentId = explicitAgentId ?? keyAgentId;
+  const excludedAgents = normalizeStringList(policy?.excludedAgentIds).map((id) => id.toLowerCase());
+  const effectiveCheckAgent = agentId ?? (keyClass === 'main' ? 'main' : null);
+  if (effectiveCheckAgent && excludedAgents.includes(effectiveCheckAgent)) {
+    return { ownerBrainAllowed: false, sessionClass: keyClass, agentId: effectiveCheckAgent, reason: 'agent_excluded' };
+  }
 
   const provenanceKind =
     input.inputProvenance && typeof input.inputProvenance === 'object' && typeof input.inputProvenance.kind === 'string'
@@ -420,7 +488,20 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
     return { ownerBrainAllowed: false, sessionClass: 'conversation', agentId: effectiveAgentId, reason: 'session_key_conversation' };
   }
 
+  const hasChannelChatContext = Boolean(
+    input.channelContext &&
+    typeof input.channelContext === 'object' &&
+    input.channelContext.chat &&
+    typeof input.channelContext.chat === 'object',
+  );
+
   if (keyClass === 'main') {
+    // OpenClaw's default dmScope: main routes external DMs onto agent:main:main
+    // carrying channelContext.chat (type: private/direct/dm). Require explicit
+    // owner attestation before emitting owner bytes on any channel-backed main turn.
+    if (hasChannelChatContext && !hasExplicitOwnerAttestation) {
+      return { ownerBrainAllowed: false, sessionClass: 'direct', agentId: effectiveAgentId, reason: 'unverified_dm_on_main' };
+    }
     return { ownerBrainAllowed: true, sessionClass: 'main', agentId: effectiveAgentId, reason: 'session_key_main' };
   }
 
@@ -475,4 +556,53 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
  */
 export function classifySessionOwnerScope(input: SessionScopeInput): SessionScopeDecision {
   return classifyInternal(input, 0);
+}
+
+/**
+ * Authorize compaction across BOTH top-level params AND sessionTarget (the
+ * transcript actually banked), plus factory-bound default identity.
+ */
+export function classifyCompactOwnerScope(opts: {
+  topSessionKey?: string | null;
+  targetSessionKey?: string | null;
+  sessionId?: string | null;
+  defaultAgentId?: string | null;
+  defaultSessionKey?: string | null;
+  records: Array<Record<string, unknown> | null | undefined>;
+  policy?: SessionScopePolicy;
+}): SessionScopeDecision {
+  const topKey = typeof opts.topSessionKey === 'string' && opts.topSessionKey.trim() ? opts.topSessionKey.trim() : null;
+  const targetKey = typeof opts.targetSessionKey === 'string' && opts.targetSessionKey.trim() ? opts.targetSessionKey.trim() : null;
+  const fallbackKey = typeof opts.defaultSessionKey === 'string' && opts.defaultSessionKey.trim() ? opts.defaultSessionKey.trim() : null;
+  const factoryRec = opts.defaultAgentId ? { agentId: opts.defaultAgentId } : undefined;
+  const ctxSignals = readScopeContextFromRecords(factoryRec, ...opts.records);
+
+  const primaryKey = targetKey ?? topKey ?? fallbackKey;
+  const primary = classifySessionOwnerScope({
+    sessionKey: primaryKey,
+    sessionId: opts.sessionId,
+    ...ctxSignals,
+    policy: opts.policy,
+  });
+  if (!primary.ownerBrainAllowed) return primary;
+
+  if (topKey && targetKey && topKey.toLowerCase() !== targetKey.toLowerCase()) {
+    const secondary = classifySessionOwnerScope({
+      sessionKey: topKey,
+      sessionId: opts.sessionId,
+      ...ctxSignals,
+      policy: opts.policy,
+    });
+    if (!secondary.ownerBrainAllowed) return secondary;
+  }
+  if (fallbackKey && primaryKey && fallbackKey.toLowerCase() !== primaryKey.toLowerCase()) {
+    const factoryDecision = classifySessionOwnerScope({
+      sessionKey: fallbackKey,
+      sessionId: opts.sessionId,
+      ...ctxSignals,
+      policy: opts.policy,
+    });
+    if (!factoryDecision.ownerBrainAllowed) return factoryDecision;
+  }
+  return primary;
 }

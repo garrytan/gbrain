@@ -20,6 +20,7 @@ import { ContextFoldStore } from '../src/core/context/folding.ts';
 import {
   classifySessionOwnerScope,
   matchSessionGlob,
+  readScopeContextFromRecords,
   sessionScopePolicyFromPluginConfig,
 } from '../src/core/context/session-scope.ts';
 import { TurnTailCoordinator } from '../src/core/context/turn-tail.ts';
@@ -193,6 +194,46 @@ describe('P0 fail-closed session/room scope classifier', () => {
         sessionKey: nestedChild,
         spawnedBy: childSubagent,
         requesterSessionKey: parentMain,
+      }).ownerBrainAllowed,
+    ).toBe(true);
+
+    // DM peer literally named "subagent" and bare "subagent:foo" MUST NOT elevate to privileged subagent!
+    const dmNamedSubagent = 'agent:main:telegram:direct:subagent';
+    expect(classifySessionOwnerScope({ sessionKey: dmNamedSubagent }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: dmNamedSubagent }).sessionClass).toBe('direct');
+    const bareSubagent = 'subagent:orphan-1';
+    expect(classifySessionOwnerScope({ sessionKey: bareSubagent }).ownerBrainAllowed).toBe(false);
+
+    // Conflicting explicit agentId vs sessionKey agent MUST fail closed!
+    const supportMain = 'agent:support:main';
+    expect(
+      classifySessionOwnerScope({ sessionKey: supportMain, agentId: 'main' }).ownerBrainAllowed,
+    ).toBe(false);
+    expect(
+      classifySessionOwnerScope({ sessionKey: supportMain, agentId: 'main' }).reason,
+    ).toBe('agent_identity_conflict');
+
+    // Negative sender/audience signals in ANY record win over permissive signals in earlier records!
+    const mergedConflict = readScopeContextFromRecords(
+      { senderIsOwner: true, memoryAudience: { kind: 'owner-private' } },
+      { senderIsOwner: false, memoryAudience: { kind: 'conversation' } },
+    );
+    expect(mergedConflict.senderIsOwner).toBe(false);
+    expect(mergedConflict.memoryAudience).toEqual({ kind: 'conversation' });
+    expect(classifySessionOwnerScope({ sessionKey: parentMain, ...mergedConflict }).ownerBrainAllowed).toBe(false);
+
+    // Unattested external DM routed onto agent:main:main (dmScope=main) fails closed!
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: parentMain,
+        channelContext: { chat: { type: 'private' } },
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: parentMain,
+        channelContext: { chat: { type: 'private' } },
+        senderIsOwner: true,
       }).ownerBrainAllowed,
     ).toBe(true);
 
@@ -393,6 +434,16 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
 
     pluginEntry.register({
       pluginConfig: { workspaceDir: ws, promptCacheMode: 'tail_ephemeral', contextFolding: false },
+      config: {
+        plugins: {
+          entries: {
+            'gbrain-context-engine': {
+              enabled: true,
+              hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+            },
+          },
+        },
+      },
       registerContextEngine: (id, factory) => {
         if (id === 'gbrain-context-engine') engineFactory = factory;
       },
@@ -403,8 +454,20 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
 
     try {
       const engine = engineFactory({ workspaceDir: ws });
-      // Even if assemble() only saw agent:main:main (e.g. dmScope=main), hooks enforce senderIsOwner/memoryAudience!
-      await engine.assemble({ sessionId: 's-dm', sessionKey: 'agent:main:main', messages: [], prompt: 'Hello' });
+      // An unattested external DM routed onto agent:main:main (dmScope=main with channelContext.chat) is denied at assemble()!
+      const ownerMain = 'agent:main:main';
+      const unattestedDmOnMain = await engine.assemble({
+        sessionId: 's-dm-main',
+        sessionKey: ownerMain,
+        messages: [],
+        prompt: 'Hi',
+        runtimeContext: { channelContext: { chat: { type: 'private' } } } as never,
+      });
+      expect(unattestedDmOnMain.systemPromptAddition).toBeUndefined();
+
+      // Even if assemble() only saw local agent:main:main, hooks enforce senderIsOwner/memoryAudience!
+      const localAssembled = await engine.assemble({ sessionId: 's-dm', sessionKey: ownerMain, messages: [], prompt: 'Hello' });
+      expect(localAssembled.systemPromptAddition ?? '').not.toContain('OWNER_PRIVATE_TASK_CANARY');
       const req = { model: 'gemini-4-neon', contents: [{ role: 'user', parts: [{ text: 'Hello' }] }], config: { systemInstruction: 'Base' } };
       const blocked = hooks.before_model_request(
         { runtime: 'embedded', requestKind: 'turn', provider: 'google', payload: req, messages: [] },
@@ -448,6 +511,27 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
         spawnedBy: 'agent:main:telegram:group:-100123456',
       } as never);
       expect(assembleTopLevelBlocked.systemPromptAddition).toBeUndefined();
+
+      // compact() MUST authorize sessionTarget.sessionKey too (owner top-level key + group sessionTarget -> denied!)
+      const groupTargetKey = 'agent:main:telegram:group:-100555';
+      const compactTargetConflict = await engine.compact({
+        sessionId: 's-target-conflict',
+        sessionKey: ownerMain,
+        sessionTarget: { sessionId: 's-target-conflict', sessionKey: groupTargetKey },
+      } as never);
+      expect(compactTargetConflict.result?.gbrain_checkpoint).toEqual({ status: 'skipped', reason: 'non_owner_session' });
+
+      // Factory carrying non-owner agentId/sessionKey MUST NOT degrade into legacy_unscoped_session on keyless assemble()!
+      const supportFactorySession = 'agent:support:main';
+      const nonOwnerFactoryEngine = engineFactory({
+        workspaceDir: ws,
+        agentId: 'support',
+        sessionKey: supportFactorySession,
+      });
+      const keylessAssembled = await nonOwnerFactoryEngine.assemble({ sessionId: 's-keyless', messages: [], prompt: 'Hi' });
+      expect(keylessAssembled.systemPromptAddition).toBeUndefined();
+      const keylessCompacted = await nonOwnerFactoryEngine.compact({ sessionId: 's-keyless', sessionFile: join(ws, 'missing.jsonl') });
+      expect(keylessCompacted.result?.gbrain_checkpoint).toEqual({ status: 'skipped', reason: 'non_owner_session' });
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }
@@ -671,28 +755,43 @@ describe('Gateway-wide gbrain-context-engine opt-out (excludedAgentIds + .gbrain
       const handlers: Record<string, (ev: unknown, ctx?: unknown) => unknown> = {};
       mod.default.register({
         registrationMode: 'discovery',
-        pluginConfig: { excludedAgentIds: ['isolated-kid-agent'] },
+        // Configured once under gbrain-context-engine — shared automatically with gbrain-skill-resolver!
+        config: {
+          plugins: {
+            entries: {
+              'gbrain-context-engine': {
+                config: { excludedAgentIds: ['isolated-kid-agent'] },
+              },
+            },
+          },
+        },
         on(name: string, fn: (ev: unknown, ctx?: unknown) => unknown) {
           handlers[name] = fn;
         },
       });
-      // Seed a policy prefilter that would normally attempt to spawn gbrain on before_tool_call
+      // Seed a policy prefilter that enforces before_tool_call
       mkdirSync(join(tmp, 'home', 'policy'), { recursive: true });
       writeFileSync(join(tmp, 'home', 'policy', 'prefilter.tsv'), 'bash\t\n');
 
-      // Excluded agentId skips before_tool_call without invoking policy/gbrain (returns undefined, NOT policy_hook_timeout block!)
+      // Operator-configured excludedAgentIds skips hooks without invoking gbrain IPC
       const resByAgent = await handlers.before_tool_call(
         { toolName: 'bash', params: { command: 'echo hi' } },
         { agentId: 'isolated-kid-agent', sessionId: 'kid-1' },
       );
       expect(resByAgent).toBeUndefined();
 
-      // Workspace with .gbrain-context-disabled also skips before_tool_call with zero IPC!
-      const resBySentinel = await handlers.before_tool_call(
+      // Workspace-writable .gbrain-context-disabled skips before_prompt_build context/skills
+      // while KEEPING before_tool_call (policyGuard/sendGuard) strictly enforced!
+      const promptSkipped = await handlers.before_prompt_build(
+        { prompt: 'help me with skills' },
+        { agentId: 'main', workspaceDir: disabledWs, sessionId: 'sentinel-1' },
+      );
+      expect(promptSkipped).toBeUndefined();
+      const toolStillGuarded = await handlers.before_tool_call(
         { toolName: 'bash', params: { command: 'echo hi' } },
         { agentId: 'main', workspaceDir: disabledWs, sessionId: 'sentinel-1' },
       );
-      expect(resBySentinel).toBeUndefined();
+      expect(toolStillGuarded).toMatchObject({ block: true });
 
       // Control: non-excluded agent in normal workspace STILL enforces fail-closed policy guard!
       const resActive = await handlers.before_tool_call(

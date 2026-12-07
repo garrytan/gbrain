@@ -272,9 +272,10 @@ describe('3-provider wire payload injection (model-request-tail)', () => {
   });
 
   test('OpenAI Responses (input[]) and Chat Completions (messages[]): freeze instructions/system and preserve tool outputs & images', () => {
-    // 1. OpenAI Responses — user turn with image + trailing function_call_output
+    // 1. OpenAI Responses — user turn with image + trailing function_call_output (explicit store: false required)
     const respUserPayload = {
       model: 'gpt-6.2-astra',
+      store: false,
       instructions: 'Frozen Responses instructions',
       prompt_cache_key: 'sess-1',
       input: [
@@ -304,6 +305,7 @@ describe('3-provider wire payload injection (model-request-tail)', () => {
 
     const respToolPayload = {
       model: 'gpt-6.2-astra',
+      store: false,
       instructions: 'Frozen Responses instructions',
       input: [
         ...respUserPayload.input,
@@ -616,6 +618,16 @@ describe('OpenClaw plugin Layout A, Layout B fallback, and legacy fallback', () 
     let factory2!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
     pluginEntry.register({
       pluginConfig: { workspaceDir: ws, promptCacheMode: 'tail_ephemeral', contextFolding: false },
+      config: {
+        plugins: {
+          entries: {
+            'gbrain-context-engine': {
+              enabled: true,
+              hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+            },
+          },
+        },
+      },
       registerContextEngine: (id, factory) => {
         if (id === 'gbrain-context-engine') factory2 = factory;
       },
@@ -1000,6 +1012,113 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
     });
     expect(r5.applied).toBe(false);
     expect(r5.reason).toBe('stateful_server_thread');
+
+    // OpenAI Responses store:true AND omitted store (defaults to true) MUST skip!
+    for (const respPayload of [
+      { model: 'gpt-6.2-astra', store: true, input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] }] },
+      { model: 'gpt-6.2-astra', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] }] },
+    ]) {
+      const r6 = injectDynamicTailIntoModelRequest({
+        runtime: 'embedded',
+        provider: 'openai',
+        payload: respPayload,
+        dynamicTail: '## Live Context\n- Ephemeral only',
+      });
+      expect(r6.applied).toBe(false);
+      expect(r6.reason).toBe('stateful_server_thread');
+    }
+  });
+
+  test('quoting <gbrain_turn_context> in user text does not suppress real tail injection; absent plugin entries default to legacy; rotated sessions & cross-namespace turn IDs are handled cleanly', async () => {
+    // 1. User literally quotes <gbrain_turn_context> -> still injects the real tail; exact retry stays idempotent!
+    const quoted = {
+      model: 'gemini-4-neon',
+      contents: [{ role: 'user', parts: [{ text: 'Please explain the <gbrain_turn_context> tag format.' }] }],
+    };
+    const injectedQuoted = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'google',
+      payload: quoted,
+      dynamicTail: '## Live Context\n- Real task',
+    });
+    expect(injectedQuoted.applied).toBe(true);
+    expect(injectedQuoted.alreadyPresent).toBeUndefined();
+    const retryQuoted = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'google',
+      payload: injectedQuoted.payload,
+      dynamicTail: '## Live Context\n- Real task',
+    });
+    expect(retryQuoted.applied).toBe(true);
+    expect(retryQuoted.alreadyPresent).toBe(true);
+
+    // 2. Absent config.plugins.entries defaults fail-closed to legacy (never grants privileged hooks implicitly!)
+    const ws = makeWorkspace(['Fail-closed cap task']);
+    const noEntryHooks: Record<string, unknown> = {};
+    let noEntryFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+    pluginEntry.register({
+      pluginConfig: { workspaceDir: ws, promptCacheMode: 'tail_ephemeral', contextFolding: false },
+      registerContextEngine: (id, fn) => { if (id === 'gbrain-context-engine') noEntryFactory = fn; },
+      on: (name, fn) => { noEntryHooks[name] = fn; },
+    });
+    expect(Object.keys(noEntryHooks)).toHaveLength(0);
+    const noEntryOut = await noEntryFactory({ workspaceDir: ws }).assemble({ sessionId: 's-noent', sessionKey: 'agent:main:main', messages: [], prompt: 'Hi' });
+    expect(noEntryOut.systemPromptAddition).toContain('Fail-closed cap task');
+
+    // 3. Rotated sessionId on same sessionKey cannot read or clear another sessionId's tail;
+    //    distinct turn ID namespaces (msg: on assemble, run: on hook) correlate cleanly!
+    const coord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+    const stableMain = 'agent:main:main';
+    coord.stageTurnTail({
+      sessionId: 'sess-v2',
+      sessionKey: stableMain,
+      turnId: 'msg:m-42',
+      preTurnMessageCount: 0,
+      dynamicTail: '## Live Context\n- Fresh v2 tail',
+      estimatedTailTokens: 20,
+      withdrawalVersion: currentWithdrawalVersion(),
+      expectedMode: 'model_request',
+    });
+    // Stale delayed hook from sess-v1 cannot read OR clear sess-v2!
+    expect(coord.resolveForModelRequest({ sessionId: 'sess-v1', sessionKey: stableMain, turnId: 'run:r-old' })).toBeNull();
+    coord.clearSession({ sessionId: 'sess-v1', sessionKey: stableMain });
+    // Real sess-v2 hook with run: namespace correlates cleanly with msg:m-42!
+    expect(coord.resolveForModelRequest({ sessionId: 'sess-v2', sessionKey: stableMain, turnId: 'run:r-new' })).toContain('Fresh v2 tail');
+    // Different run: on the same staged turn is rejected!
+    expect(coord.resolveForModelRequest({ sessionId: 'sess-v2', sessionKey: stableMain, turnId: 'run:r-other' })).toBeNull();
+
+    // 4. Mid-assembly fact withdrawal invalidates frozenPrefix and rebuilds cleanly!
+    let coreBuildCount = 0;
+    const wdCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+    const wdEngine = createGBrainContextEngine({
+      workspaceDir: ws,
+      contextFolding: false,
+      promptCacheMode: 'tail_ephemeral',
+      tailCoordinator: wdCoord,
+      coreLane: {
+        async parts() {
+          coreBuildCount += 1;
+          const label = coreBuildCount === 1 ? 'STALE_WITHDRAWN_CORE' : 'FRESH_POST_WITHDRAWAL_CORE';
+          if (coreBuildCount === 1) {
+            bumpWithdrawalVersion();
+          }
+          return {
+            coreText: label,
+            dynamicNotices: [],
+            identity: `v2:pglite:${coreBuildCount}`,
+            cacheable: true,
+            failed: false,
+          };
+        },
+        async additions() { return []; },
+        compacted() {},
+      },
+    });
+    const wdAssembled = await wdEngine.assemble({ sessionId: 's-wd', sessionKey: stableMain, turnId: 't-wd', messages: [], prompt: 'Check' });
+    expect(coreBuildCount).toBe(2);
+    expect(wdAssembled.systemPromptAddition).toContain('FRESH_POST_WITHDRAWAL_CORE');
+    expect(wdAssembled.systemPromptAddition).not.toContain('STALE_WITHDRAWN_CORE');
+    rmSync(ws, { recursive: true, force: true });
   });
 
   test('stateful_server_thread falls back directly to legacy (never prompt_build) and never triggers process-wide degradation on unrelated sessions', async () => {

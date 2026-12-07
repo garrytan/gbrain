@@ -1440,9 +1440,9 @@ export default {
     pruneLogs();
     const daily = setInterval(pruneLogs, 86_400_000);
     if (daily.unref) daily.unref();
-    const excluded = new Set((Array.isArray(api && api.pluginConfig && api.pluginConfig.excludedAgentIds) ? api.pluginConfig.excludedAgentIds : []).filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()));
-    const disabled = (ev, cx) => { if (excluded.has(agentIdOf(ev, cx).toLowerCase())) return true; const ws = (cx && typeof cx.workspaceDir === 'string' && cx.workspaceDir.trim()) || (ev && typeof ev.workspaceDir === 'string' && ev.workspaceDir.trim()) || ''; if (!ws || !isAbsolute(ws)) return false; try { lstatSync(join(ws, '.gbrain-context-disabled')); return true; } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); } };
-    const on = (event, fn) => { try { api.on(event, event === 'skill_changed' ? fn : (ev, cx) => (disabled(ev, cx) ? undefined : fn(ev, cx))); } catch { /* an older host without this event */ } };
+    const excluded = new Set([...(Array.isArray(api?.pluginConfig?.excludedAgentIds) ? api.pluginConfig.excludedAgentIds : []), ...(Array.isArray(api?.config?.plugins?.entries?.['gbrain-context-engine']?.config?.excludedAgentIds) ? api.config.plugins.entries['gbrain-context-engine'].config.excludedAgentIds : [])].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()));
+    const sentinel = (ev, cx) => { const ws = (cx && typeof cx.workspaceDir === 'string' && cx.workspaceDir.trim()) || (ev && typeof ev.workspaceDir === 'string' && ev.workspaceDir.trim()) || ''; if (!ws || !isAbsolute(ws)) return false; try { lstatSync(join(ws, '.gbrain-context-disabled')); return true; } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); } };
+    const on = (event, fn) => { try { api.on(event, event === 'skill_changed' ? fn : (ev, cx) => (excluded.has(agentIdOf(ev, cx).toLowerCase()) || ((event === 'before_prompt_build' || event === 'after_compaction' || event === 'before_reset') && sentinel(ev, cx)) ? undefined : fn(ev, cx))); } catch { /* an older host without this event */ } };
     on('before_prompt_build', async (event, ctx) => { try { return await resolveTurn(event, ctx, {}); } catch { return undefined; } });
     on('before_tool_call', onBeforeToolCall);
     on('after_tool_call', (event, ctx) => { onToolCall(event, ctx); onPolicyAfter(event, ctx); });

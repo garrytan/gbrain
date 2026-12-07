@@ -51,6 +51,8 @@ export interface AssembleTurnParams {
   availableTools?: Set<string>;
   runtimeContext?: Record<string, unknown>;
   scopeParams?: Record<string, unknown>;
+  defaultAgentId?: string | null;
+  defaultSessionKey?: string | null;
   checkpointSid: string | null;
   workspaceDir: string;
   hasHostResolver: boolean;
@@ -106,6 +108,7 @@ async function assembleTailEphemeral(
   params: AssembleTurnParams,
   scope: { sessionClass: string; agentId: string | null },
   deliveryMode: EphemeralDeliveryMode,
+  attempt = 0,
 ): Promise<AssembleTurnResult> {
   const coordinator = params.tailCoordinator!;
   const explicitTurnId = extractExplicitTurnId({
@@ -211,6 +214,12 @@ async function assembleTailEphemeral(
     params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - bundle.estimatedTailTokens) : undefined;
   const assembledMessages = params.foldMessages(params.messages, foldingBudget);
 
+  // If a same-process fact withdrawal/purge committed mid-assembly, rebuild
+  // once under the new withdrawalVersion so no withdrawn prefix escapes.
+  if (currentWithdrawalVersion() !== withdrawalVersion && attempt < 1) {
+    return assembleTailEphemeral(params, scope, deliveryMode, attempt + 1);
+  }
+
   const frozenPrefix = buildFrozenPrefix({
     coreText: bundle.frozenCoreText,
     settledCheckpointBlock: checkpointState.settled ? checkpointState.block : null,
@@ -236,12 +245,31 @@ async function assembleTailEphemeral(
 }
 
 export async function assembleTurn(params: AssembleTurnParams): Promise<AssembleTurnResult> {
-  const scope = classifySessionOwnerScope({
-    sessionKey: params.sessionKey,
+  const factoryRec = params.defaultAgentId ? { agentId: params.defaultAgentId } : undefined;
+  const effectiveSessionKey =
+    (typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined)
+    ?? (typeof params.defaultSessionKey === 'string' && params.defaultSessionKey.trim() ? params.defaultSessionKey.trim() : undefined);
+  const scopeSignals = readScopeContextFromRecords(factoryRec, params.runtimeContext, params.scopeParams);
+  let scope = classifySessionOwnerScope({
+    sessionKey: effectiveSessionKey,
     sessionId: params.sessionId,
-    ...readScopeContextFromRecords(params.runtimeContext, params.scopeParams),
+    ...scopeSignals,
     policy: params.sessionScopePolicy,
   });
+  if (
+    scope.ownerBrainAllowed &&
+    params.defaultSessionKey &&
+    effectiveSessionKey &&
+    params.defaultSessionKey.trim().toLowerCase() !== effectiveSessionKey.toLowerCase()
+  ) {
+    const factoryScope = classifySessionOwnerScope({
+      sessionKey: params.defaultSessionKey,
+      sessionId: params.sessionId,
+      ...scopeSignals,
+      policy: params.sessionScopePolicy,
+    });
+    if (!factoryScope.ownerBrainAllowed) scope = factoryScope;
+  }
 
   if (!scope.ownerBrainAllowed) {
     params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
@@ -278,28 +306,35 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
   }
 
   // Legacy mode (default) or tail_ephemeral fallback when no hook channel is active.
-  const contextBlock = params.buildLiveContextBlock();
-  const checkpointState = params.checkpointSid
-    ? await params.getCheckpointState(params.checkpointSid).catch(() => ({ block: null, settled: true }))
-    : { block: null, settled: true };
-  const memoryAddition = params.buildMemoryAddition();
-  const reflexRes = await params.buildReflex(params.effectiveMessages);
-  const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
-  const coreParts = await params.buildCoreParts(assembledMessages, params.tokenBudget);
-  const parts = [
-    contextBlock,
-    ...(coreParts.coreText ? [coreParts.coreText] : []),
-    ...coreParts.dynamicNotices,
-  ];
-  if (checkpointState.block) parts.push(checkpointState.block);
-  if (memoryAddition) parts.push(memoryAddition);
-  if (reflexRes.text) parts.push(reflexRes.text);
-  const backupNote = params.readBackupNote();
-  if (backupNote) parts.push(backupNote);
+  const buildLegacy = async (attempt: number): Promise<AssembleTurnResult> => {
+    const wdVer = currentWithdrawalVersion();
+    const contextBlock = params.buildLiveContextBlock();
+    const checkpointState = params.checkpointSid
+      ? await params.getCheckpointState(params.checkpointSid).catch(() => ({ block: null, settled: true }))
+      : { block: null, settled: true };
+    const memoryAddition = params.buildMemoryAddition();
+    const reflexRes = await params.buildReflex(params.effectiveMessages);
+    const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
+    const coreParts = await params.buildCoreParts(assembledMessages, params.tokenBudget);
+    if (currentWithdrawalVersion() !== wdVer && attempt < 1) {
+      return buildLegacy(attempt + 1);
+    }
+    const parts = [
+      contextBlock,
+      ...(coreParts.coreText ? [coreParts.coreText] : []),
+      ...coreParts.dynamicNotices,
+    ];
+    if (checkpointState.block) parts.push(checkpointState.block);
+    if (memoryAddition) parts.push(memoryAddition);
+    if (reflexRes.text) parts.push(reflexRes.text);
+    const backupNote = params.readBackupNote();
+    if (backupNote) parts.push(backupNote);
 
-  return {
-    messages: assembledMessages,
-    estimatedTokens: estimateMessageTokens(assembledMessages),
-    systemPromptAddition: parts.join('\n\n'),
+    return {
+      messages: assembledMessages,
+      estimatedTokens: estimateMessageTokens(assembledMessages),
+      systemPromptAddition: parts.join('\n\n'),
+    };
   };
+  return buildLegacy(0);
 }

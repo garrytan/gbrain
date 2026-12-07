@@ -82,7 +82,7 @@
         "items": {
           "type": "string"
         },
-        "description": "Optional allowlist of owner sessionKey glob patterns eligible for owner-scoped brain injection (shared groups, channels, relays, webhooks, non-owner senders, and non-owner spawn lineage remain excluded)"
+        "description": "Optional explicit allowlist of owner sessionKey glob patterns eligible for owner-scoped brain injection; when non-empty, include agent:main:main if main sessions should remain eligible (shared groups, channels, relays, webhooks, non-owner senders, and non-owner spawn lineage remain excluded)"
       },
       "strictOwnerScope": {
         "type": "boolean",

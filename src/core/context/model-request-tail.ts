@@ -103,7 +103,7 @@ function isOpenAiCompatProvider(provider?: string): boolean {
 }
 
 function alreadyHasTailInText(text: unknown, wrappedTail: string): boolean {
-  return typeof text === 'string' && (text.includes(wrappedTail) || text.includes(TURN_TAIL_OPEN_TAG));
+  return typeof text === 'string' && text.includes(wrappedTail);
 }
 
 function isGoogleInteractionsPayload(payload: PlainRecord, provider?: string): boolean {
@@ -219,7 +219,11 @@ function injectOpenAiResponses(
   wrappedTail: string,
   provider?: string,
 ): InjectDynamicTailResult {
+  // OpenAI Responses API defaults store to true when omitted; require explicit
+  // store === false alongside no previous_response_id/conversation so the
+  // ephemeral tail is never persisted into a remote stored response.
   if (
+    payload.store !== false ||
     hasNonEmptyStringField(payload, 'previous_response_id') ||
     hasNonEmptyStringField(payload, 'conversation') ||
     isPlainRecord(payload.conversation)

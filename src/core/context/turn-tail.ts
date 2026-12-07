@@ -196,7 +196,10 @@ export interface SessionRef {
 export interface StagedTurnTail {
   primaryKey: string;
   aliasKey: string | null;
+  sessionId: string | null;
+  sessionKey: string | null;
   boundTurnId: string | null;
+  boundRunId: string | null;
   preTurnMessageCount: number;
   frozenPrefix: string;
   dynamicTail: string;
@@ -219,6 +222,54 @@ function sessionLookupKeys(ref: SessionRef): { primary: string; alias: string | 
 }
 
 /** Extract an explicit host turn identifier from assemble/hook params when present. */
+function tagTurnNamespace(ns: 'turn' | 'run' | 'msg' | 'adv', raw: string): string {
+  const trimmed = raw.trim();
+  if (/^(turn|run|msg|adv):/.test(trimmed)) return trimmed;
+  return `${ns}:${trimmed}`;
+}
+
+function turnNamespaceOf(id: string): string | null {
+  const idx = id.indexOf(':');
+  if (idx <= 0) return null;
+  const prefix = id.slice(0, idx);
+  return prefix === 'turn' || prefix === 'run' || prefix === 'msg' || prefix === 'adv' ? prefix : null;
+}
+
+function sameTurnId(entry: StagedTurnTail, candidate: string | null | undefined): boolean {
+  if (!candidate) return false;
+  if (entry.boundTurnId && entry.boundTurnId === candidate) return true;
+  if (entry.boundRunId && entry.boundRunId === candidate) return true;
+  return false;
+}
+
+function bindOrVerifyTurnId(entry: StagedTurnTail, candidate: string | null): boolean {
+  if (!candidate) return true;
+  if (!entry.boundTurnId) {
+    entry.boundTurnId = candidate;
+    if (turnNamespaceOf(candidate) === 'run') entry.boundRunId = candidate;
+    return true;
+  }
+  if (entry.boundTurnId === candidate) return true;
+  if (entry.boundRunId && entry.boundRunId === candidate) return true;
+  const candNs = turnNamespaceOf(candidate);
+  const boundNs = turnNamespaceOf(entry.boundTurnId);
+  if (candNs === 'run' && boundNs !== 'run') {
+    if (!entry.boundRunId) {
+      entry.boundRunId = candidate;
+      return true;
+    }
+    return entry.boundRunId === candidate;
+  }
+  if (boundNs === 'run' && candNs !== 'run' && candNs !== null) {
+    return true;
+  }
+  const strip = (s: string) => {
+    const ns = turnNamespaceOf(s);
+    return ns ? s.slice(ns.length + 1) : s;
+  };
+  return strip(entry.boundTurnId) === strip(candidate);
+}
+
 export function extractExplicitTurnId(sources: {
   turnId?: unknown;
   runId?: unknown;
@@ -228,25 +279,25 @@ export function extractExplicitTurnId(sources: {
   messages?: readonly unknown[];
 }): string | null {
   const rc = sources.runtimeContext;
-  const candidates: unknown[] = [
-    sources.turnId,
-    sources.runId,
-    sources.currentUserMessageId,
-    sources.advancementKey,
-    rc?.turnId,
-    rc?.runId,
-    rc?.currentUserMessageId,
-    rc?.advancementKey,
+  const tagged: Array<['turn' | 'run' | 'msg' | 'adv', unknown]> = [
+    ['run', sources.runId],
+    ['turn', sources.turnId],
+    ['msg', sources.currentUserMessageId],
+    ['adv', sources.advancementKey],
+    ['run', rc?.runId],
+    ['turn', rc?.turnId],
+    ['msg', rc?.currentUserMessageId],
+    ['adv', rc?.advancementKey],
   ];
-  for (const c of candidates) {
-    if (typeof c === 'string' && c.trim()) return c.trim();
+  for (const [ns, c] of tagged) {
+    if (typeof c === 'string' && c.trim()) return tagTurnNamespace(ns, c);
   }
   if (Array.isArray(sources.messages) && sources.messages.length > 0) {
     const last = sources.messages[sources.messages.length - 1];
     if (last && typeof last === 'object' && !Array.isArray(last)) {
       const rec = last as Record<string, unknown>;
       if (rec.role === 'user' && typeof rec.idempotencyKey === 'string' && rec.idempotencyKey.trim()) {
-        return rec.idempotencyKey.trim();
+        return tagTurnNamespace('msg', rec.idempotencyKey);
       }
     }
   }
@@ -300,7 +351,13 @@ export class TurnTailCoordinator {
   private findEntry(ref: SessionRef): StagedTurnTail | null {
     const keys = sessionLookupKeys(ref);
     if (!keys) return null;
-    return this.staged.get(keys.primary) ?? (keys.alias ? this.staged.get(keys.alias) : undefined) ?? null;
+    const refSid = typeof ref.sessionId === 'string' && ref.sessionId.trim() ? ref.sessionId.trim() : null;
+    const refKey = typeof ref.sessionKey === 'string' && ref.sessionKey.trim() ? ref.sessionKey.trim() : null;
+    const candidate = this.staged.get(keys.primary) ?? (keys.alias ? this.staged.get(keys.alias) : undefined) ?? null;
+    if (!candidate) return null;
+    if (refSid && candidate.sessionId && refSid !== candidate.sessionId) return null;
+    if (refKey && candidate.sessionKey && refKey !== candidate.sessionKey) return null;
+    return candidate;
   }
 
   /** Detect prompt-less mid-turn loop re-assembles so they do not clobber the active bound turn tail. */
@@ -324,7 +381,7 @@ export class TurnTailCoordinator {
    */
   checkPreviousTurnLiveness(ref: SessionRef, nextTurnId?: string | null): EphemeralDeliveryMode {
     const existing = this.findEntry(ref);
-    const isSameTurn = Boolean(existing?.boundTurnId && nextTurnId && existing.boundTurnId === nextTurnId);
+    const isSameTurn = Boolean(existing && sameTurnId(existing, nextTurnId));
     if (
       existing &&
       !isSameTurn &&
@@ -354,11 +411,24 @@ export class TurnTailCoordinator {
   }): void {
     const keys = sessionLookupKeys(params);
     if (!keys) return;
-    this.clearSession(params);
+    for (const k of [keys.primary, keys.alias]) {
+      if (!k) continue;
+      const prev = this.staged.get(k);
+      if (prev) {
+        this.deleteEntry(prev);
+        const idx = this.order.indexOf(prev);
+        if (idx >= 0) this.order.splice(idx, 1);
+      }
+    }
+    const normSid = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : null;
+    const normKey = typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : null;
     const entry: StagedTurnTail = {
       primaryKey: keys.primary,
       aliasKey: keys.alias,
+      sessionId: normSid,
+      sessionKey: normKey,
       boundTurnId: params.turnId,
+      boundRunId: params.turnId && turnNamespaceOf(params.turnId) === 'run' ? params.turnId : null,
       preTurnMessageCount: params.preTurnMessageCount,
       frozenPrefix: params.frozenPrefix ?? '',
       dynamicTail: params.dynamicTail,
@@ -386,10 +456,7 @@ export class TurnTailCoordinator {
       this.clearSession(params);
       return undefined;
     }
-    if (params.turnId) {
-      if (entry.boundTurnId && entry.boundTurnId !== params.turnId) return undefined;
-      entry.boundTurnId = params.turnId;
-    }
+    if (!bindOrVerifyTurnId(entry, params.turnId)) return undefined;
     if (this.effectiveMode(params) !== 'prompt_build') return undefined;
     const formatted = formatEphemeralTurnTail(entry.dynamicTail);
     if (!formatted) return undefined;
@@ -406,10 +473,7 @@ export class TurnTailCoordinator {
       return null;
     }
     if (entry.deliveredByPromptBuild) return null;
-    if (params.turnId) {
-      if (entry.boundTurnId && entry.boundTurnId !== params.turnId) return null;
-      entry.boundTurnId = params.turnId;
-    }
+    if (!bindOrVerifyTurnId(entry, params.turnId)) return null;
     return entry.dynamicTail;
   }
 

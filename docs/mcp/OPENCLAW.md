@@ -106,12 +106,12 @@ ride ephemerally in a `<gbrain_turn_context>` tail:
   fires for a turn, the session degrades automatically to `legacy` delivery so
   context is never silently dropped.
 
-Stateful server-side thread requests (OpenAI Responses with
-`previous_response_id` or `conversation`, or Google Interactions without
+Stateful server-side thread requests (OpenAI Responses without `store: false`
+or with `previous_response_id` / `conversation`, or Google Interactions without
 `store: false` or with `previous_interaction_id`) skip `before_model_request`
 and fall back directly to `legacy` (`systemPromptAddition`, never Layout B
-`before_prompt_build`) so the dynamic tail is never persisted into a remote
-provider thread.
+`before_prompt_build`) from the next turn onward so the dynamic tail is never
+persisted into a remote provider thread.
 
 Within a single turn, `gbrain-context-engine` memoizes its brain reads on
 explicit host turn identifiers (partitioned by brain, source incarnation,
@@ -149,7 +149,9 @@ keyword), or explicit `ownerSessionPatterns`. Configure under
   `openclaw-core.ts` or touch the shared fold store
 - `ownerAgentIds`: array of agent ids permitted to access the owner brain
   (default `["main"]`)
-- `ownerSessionPatterns`: glob patterns for explicit owner DM sessions (hard
+- `ownerSessionPatterns`: explicit allowlist of glob patterns for owner
+  sessions; when non-empty, only matching session keys are eligible (include
+  `agent:main:main` if you want main sessions enabled alongside owner DMs; hard
   denies on groups, channels, relays, webhooks, non-owner senders, and
   non-owner spawn lineage always override patterns)
 - `strictOwnerScope`: defaults to `false` so legacy pre-key callers omitting

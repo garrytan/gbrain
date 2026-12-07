@@ -134,7 +134,7 @@ interface PluginCtx {
   [key: string]: unknown;
 }
 
-export const GBRAIN_CONTEXT_DISABLED_SENTINEL = '.gbrain-context-disabled';
+export const CONTEXT_DISABLED_SENTINEL = '.gbrain-context-disabled';
 const MAX_SENTINEL_CACHE_ENTRIES = 256;
 
 function normalizeExcludedAgentIds(raw: unknown): Set<string> {
@@ -169,7 +169,7 @@ function hasDisabledSentinel(workspaceDir: unknown): boolean {
     return false;
   }
   try {
-    lstatSync(join(workspaceDir, GBRAIN_CONTEXT_DISABLED_SENTINEL));
+    lstatSync(join(workspaceDir, CONTEXT_DISABLED_SENTINEL));
     return true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -226,7 +226,7 @@ function readHookCapabilities(api: PluginApi): {
   }
   const entries = api.config?.plugins?.entries;
   if (!entries || typeof entries !== 'object') {
-    return { canModelRequest: true, canPromptBuild: true, initialMode: 'model_request' };
+    return { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' };
   }
   const entry = entries['gbrain-context-engine'] ?? entries[ENGINE_ID];
   const hooks = entry?.hooks;
@@ -455,6 +455,8 @@ export function register(api: PluginApi) {
       foldStore: ensureFoldStore(),
       promptCacheMode,
       sessionScopePolicy,
+      defaultAgentId: typeof ctx.agentId === 'string' && ctx.agentId.trim() ? ctx.agentId.trim() : undefined,
+      defaultSessionKey: typeof ctx.sessionKey === 'string' && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined,
       tailCoordinator,
     });
   };

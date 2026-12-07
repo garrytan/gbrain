@@ -21,7 +21,7 @@ import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as Refl
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
 import { openClawCoreLane, type OpenClawCoreLane } from './context/openclaw-core.ts';
 import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, unfoldWithConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
-import { classifySessionOwnerScope, readScopeContextFromRecords, type SessionScopePolicy } from './context/session-scope.ts';
+import { classifyCompactOwnerScope, type SessionScopePolicy } from './context/session-scope.ts';
 import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './context/turn-tail.ts';
 import { assembleTurn, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts';
@@ -991,6 +991,8 @@ export function createGBrainContextEngine(ctx: {
   foldStore?: ContextFoldStore;
   promptCacheMode?: PromptCacheMode;
   sessionScopePolicy?: SessionScopePolicy;
+  defaultAgentId?: string | null;
+  defaultSessionKey?: string | null;
   tailCoordinator?: TurnTailCoordinator;
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
@@ -1393,8 +1395,8 @@ export function createGBrainContextEngine(ctx: {
         messages: msgs, effectiveMessages, hasCurrentPrompt, scopeParams,
         runtimeContext: runtimeContext as Record<string, unknown> | undefined,
         hasHostResolver: typeof ctx.resolveEntities === 'function',
-        promptCacheMode: ctx.promptCacheMode,
-        sessionScopePolicy: ctx.sessionScopePolicy,
+        promptCacheMode: ctx.promptCacheMode, sessionScopePolicy: ctx.sessionScopePolicy,
+        defaultAgentId: ctx.defaultAgentId, defaultSessionKey: ctx.defaultSessionKey,
         tailCoordinator: ctx.tailCoordinator,
         turnMemory,
         lastCoreIdentityBySession,
@@ -1433,14 +1435,11 @@ export function createGBrainContextEngine(ctx: {
       const foldSid = params?.sessionId ?? params?.sessionTarget?.sessionId ?? null;
       const foldKey = (typeof params?.sessionKey === 'string' ? params.sessionKey : null) ?? params?.sessionTarget?.sessionKey ?? null;
       ctx.tailCoordinator?.clearSession({ sessionId: foldSid, sessionKey: foldKey });
-      const compactScope = classifySessionOwnerScope({
-        sessionKey: foldKey,
-        sessionId: foldSid,
-        ...readScopeContextFromRecords(
-          params?.runtimeContext as Record<string, unknown> | undefined,
-          params?.sessionTarget as Record<string, unknown> | undefined,
-          params as Record<string, unknown> | undefined,
-        ),
+      const compactScope = classifyCompactOwnerScope({
+        topSessionKey: typeof params?.sessionKey === 'string' ? params.sessionKey : null,
+        targetSessionKey: params?.sessionTarget?.sessionKey ?? null,
+        sessionId: foldSid, defaultAgentId: ctx.defaultAgentId, defaultSessionKey: ctx.defaultSessionKey,
+        records: [params?.runtimeContext as Record<string, unknown> | undefined, params?.sessionTarget as Record<string, unknown> | undefined, params as Record<string, unknown> | undefined],
         policy: ctx.sessionScopePolicy,
       });
       let gbrainCheckpoint: Record<string, unknown>;
