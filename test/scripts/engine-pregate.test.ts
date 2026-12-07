@@ -671,7 +671,7 @@ describe('cancelling questions and bounded cleanup', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 40_000);
+  });
 
   test('all questions share one time budget: a slow search on every question stops the loop, not the step', async () => {
     let ran = 0;
