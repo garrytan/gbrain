@@ -1127,7 +1127,6 @@ src/core/search/entity-facts.ts	execute_raw	1
 src/core/search/evidence-date.ts	execute_raw	3
 src/core/search/evidence-delivery.ts	execute_raw	2
 src/core/search/exact-scan.ts	execute_raw	2
-src/core/search/fact-relevance.ts	execute_raw	1	readUnslottedTransitionRows (GST-5166), the one raw read left in this file: slot-transition reads reusing poolPredicate/ENDED_FACT_SQL until it converts; the dated-history reads (readEntityDatedFacts, readMentionedEntityDatedFacts) now go through the typed listEntityDatedFacts / listMentionedEntityDatedFacts members
 src/core/search/facts-arm.ts	execute_raw	3
 src/core/search/feedback-boost.ts	execute_raw	1
 src/core/search/frontmatter-where.ts	execute_raw	1

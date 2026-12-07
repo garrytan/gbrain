@@ -2133,6 +2133,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listSlotRows': OOS.factsRecallSites,
   'listEntityDatedFacts': OOS.factsRecallSites,
   'listMentionedEntityDatedFacts': OOS.factsRecallSites,
+  'readUnslottedTransitionRows': OOS.factsRecallSites,
   'listPoolUnbackedKeys': OOS.factsRecallSites,
   'listCallOffCueFacts': OOS.factsRecallSites,
   'listPoolEntityPairs': OOS.factsRecallSites,
