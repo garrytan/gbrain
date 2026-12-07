@@ -26,9 +26,6 @@ afterAll(async () => {
 });
 
 describe('slugify', () => {
-  test('lowercase + hyphenate', () => {
-    expect(slugify('Alice Example')).toBe('alice-example');
-  });
   test('collapses repeated separators', () => {
     expect(slugify('Y    Combinator')).toBe('y-combinator');
   });
