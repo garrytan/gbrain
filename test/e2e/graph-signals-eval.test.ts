@@ -35,6 +35,7 @@ import {
   resetTables,
 } from '../../src/eval/longmemeval/harness.ts';
 import { haystackToPages, sessionSlug, type LongMemEvalQuestion } from '../../src/eval/longmemeval/adapter.ts';
+import { buildSlugToRawMap, distinctRetrievedSessions } from '../../src/eval/longmemeval/metrics.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import type { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -83,24 +84,19 @@ async function runQuestion(
     expansion: false,
     graph_signals: graphSignalsOn,
   });
-  const sessionIds = uniqSessionIds(results);
+  const sessionIds = uniqSessionIds(results, q);
   const gt = new Set(q.answer_session_ids ?? []);
   const hit = sessionIds.some(s => gt.has(s));
   return { question_id: q.question_id, hit, session_ids: sessionIds };
 }
 
-function uniqSessionIds(results: any[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const r of results) {
-    // slug is `chat/<session_id>` per adapter.ts.
-    const sid = (r.slug ?? '').replace(/^chat\//, '');
-    if (sid && !seen.has(sid)) {
-      seen.add(sid);
-      out.push(sid);
-    }
-  }
-  return out;
+// Session pages import under hashed slugs (`chat/s-<hash>`, adapter.ts
+// `sessionSlug`), so a slug tail never equals a raw `answer_session_ids`
+// entry. Map each result back to its raw session id through the importer's
+// own per-question slug map (metrics.ts `buildSlugToRawMap`), the same join
+// the LongMemEval harness scores with.
+function uniqSessionIds(results: SearchResult[], q: LongMemEvalQuestion): string[] {
+  return distinctRetrievedSessions(results, buildSlugToRawMap(q)).map(s => s.session_id);
 }
 
 // ---------------------------------------------------------------------------
