@@ -11,8 +11,10 @@ import { isIdentityEntity } from '../entities/resolve.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { contentTokenCount } from './title-match.ts';
 import {
+  THIN_CONTACT_MAX_BODY_CHARS,
   isPersonOnlyTypeFilter,
   isThinContactStubText,
   isTopicalQueryForPersonRow,
@@ -247,16 +249,9 @@ async function applyQualifiedAliasHop(
   }
   const page = await fetchAliasCanonical(engine, ref, opts);
   if (!page) return null;
-  if (
-    results.length > 0
-    && page.type === 'person'
-    && !isPersonOnlyTypeFilter(opts)
-    && isTopicalQueryForPersonRow(lookup.qNorm, page)
-    && isThinContactStubText(page.compiled_truth ?? '', page.title, page.slug, page.source_id)
-  ) {
-    return null;
-  }
-  return [await aliasInjectedRow(engine, page, ref, score, 'qualified_alias_hit'), ...results];
+  const check = await isSkippedThinContactHop(engine, page, lookup.qNorm, results, opts);
+  if (check.skip) return null;
+  return [await aliasInjectedRow(engine, page, ref, score, 'qualified_alias_hit', check.lead), ...results];
 }
 
 /** Cap on pages the single-token alias hop moves or injects per query. */
@@ -299,17 +294,9 @@ async function applyAliasTokenHop(
     }
     const page = await fetchAliasCanonical(engine, ref, opts);
     if (!page || !isIdentityEntity(page.slug, page.type)) continue;
-    if (
-      results.length > 0
-      && page.type === 'person'
-      && qNorm
-      && !isPersonOnlyTypeFilter(opts)
-      && isTopicalQueryForPersonRow(qNorm, page)
-      && isThinContactStubText(page.compiled_truth ?? '', page.title, page.slug, page.source_id)
-    ) {
-      continue;
-    }
-    out.unshift(await aliasInjectedRow(engine, page, ref, injectScore));
+    const check = await isSkippedThinContactHop(engine, page, qNorm, results, opts);
+    if (check.skip) continue;
+    out.unshift(await aliasInjectedRow(engine, page, ref, injectScore, 'alias_hit', check.lead));
     hopped.add(key);
   }
   return out;
@@ -341,9 +328,34 @@ async function fetchAliasCanonical(
   return page;
 }
 
+/** Skip injecting an ultra-thin contact stub on a non-contact topical query when real results exist; segmented-page safe. */
+async function isSkippedThinContactHop(
+  engine: import('../engine.ts').BrainEngine,
+  page: import('../types.ts').Page,
+  query: string,
+  results: SearchResult[],
+  opts: IdentityTierOpts,
+): Promise<{ skip: boolean; lead?: string | null }> {
+  if (
+    results.length === 0
+    || page.type !== 'person'
+    || !query
+    || isPersonOnlyTypeFilter(opts)
+    || !isTopicalQueryForPersonRow(query, page)
+  ) {
+    return { skip: false };
+  }
+  if (isSegmentedPage(page) || (typeof page.body_bytes === 'number' && page.body_bytes > THIN_CONTACT_MAX_BODY_CHARS)) {
+    return { skip: false };
+  }
+  const lead = await pageLeadSource(engine, page);
+  return { skip: isThinContactStubText(lead ?? '', page.title, page.slug, page.source_id), lead };
+}
+
 async function aliasInjectedRow(
   engine: import('../engine.ts').BrainEngine, page: import('../types.ts').Page, ref: { source_id: string }, score: number,
   stamp: 'alias_hit' | 'qualified_alias_hit' = 'alias_hit',
+  leadSource?: string | null,
 ): Promise<SearchResult> {
   return {
     // #2339-sibling: include page_id. The `as SearchResult` cast hid its
@@ -356,7 +368,7 @@ async function aliasInjectedRow(
     type: page.type,
     source_id: page.source_id ?? ref.source_id,
     // Large pages: a bounded, withdrawal-overlaid prefix is sanitized, never the whole body.
-    chunk_text: (await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? ref.source_id, compiled_truth: await pageLeadSource(engine, page) })).slice(0, 200),
+    chunk_text: (await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? ref.source_id, compiled_truth: leadSource !== undefined ? leadSource : await pageLeadSource(engine, page) })).slice(0, 200),
     chunk_index: 0,
     chunk_id: 0,
     score,
