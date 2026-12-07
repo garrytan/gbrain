@@ -68,7 +68,7 @@ async function serveCorpusDir(engine: BrainEngine): Promise<string> {
 async function coreForSession(engine: BrainEngine, sourceId: string): Promise<TurnContextResult['core'] | null> {
   try {
     const block = await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true });
-    return { text: block.text, revision: block.revision, chars_used: block.chars_used, chars_limit: block.chars_limit, truncated: block.truncated };
+    return { text: block.text, revision: block.revision, chars_used: block.chars_used, chars_limit: block.chars_limit, truncated: block.truncated, pages: block.pages.map((p) => ({ source_id: p.source_id, slug: p.slug, chars: p.chars })) };
   } catch {
     return null;
   }
