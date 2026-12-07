@@ -282,7 +282,7 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 
-  // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can interleave them.
+  // Two connections: PGLite and single-user Rust serialize writes; multi-user Rust uses OCC read-set validation and retries. This two-connection lock test runs on Postgres only; multi-user Rust is not covered.
   test.skipIf(!process.env.DATABASE_URL)('an owner change waits for a member\'s page write whose commit check already read the owner, so the page never lands with a former owner\'s readers (Postgres)', async () => {
     for (const arm of arms().filter(a => a.backend === 'postgres')) {
       await resetArm(arm);
@@ -307,7 +307,7 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
     }
   }, 120_000);
 
-  // p2#12. Two connections: PGLite and the Rust store take one write at a time, so only Postgres can interleave them.
+  // p2#12. Two connections: PGLite and single-user Rust serialize writes; multi-user Rust uses OCC read-set validation and retries. This two-connection lock test runs on Postgres only; multi-user Rust is not covered.
   test.skipIf(!process.env.DATABASE_URL)('a former owner\'s page on a source registered while the owner change runs waits for that change and is refused, never lands with no reader limit (Postgres)', async () => {
     const pg = arms().filter(a => a.backend === 'postgres');
     expect(pg.length).toBe(1);
@@ -664,7 +664,7 @@ describe('engine parity: one entity commits whole or not at all (B2, C2, D2, F2 
     expect(arms().length).toBeGreaterThan(0);
   }, 180_000);
 
-  // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can overlap the revocation with the write.
+  // Two connections: PGLite and single-user Rust serialize writes; multi-user Rust uses OCC read-set validation and retries. This revocation lock test runs on Postgres only; multi-user Rust is not covered.
   test.skipIf(!process.env.DATABASE_URL)('a key revoked on a second connection while entity 3\'s write is open never leaves a partial entity (Postgres)', async () => {
     const pg = arms().filter(a => a.backend === 'postgres');
     expect(pg.length).toBe(1);
@@ -901,7 +901,7 @@ describe('engine parity: p2#11, a redacted source slug never takes the trust of 
 });
 
 describe('engine parity: a change to source default\'s federation never lands between a member page\'s commit check and its commit', () => {
-  // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can interleave them.
+  // Two connections: PGLite and single-user Rust serialize writes; multi-user Rust uses OCC read-set validation and retries. This two-connection lock test runs on Postgres only; multi-user Rust is not covered.
   test.skipIf(!process.env.DATABASE_URL)('sources federate default waits for a member\'s page write on another source whose commit check already read default\'s federation (Postgres)', async () => {
     const pg = arms().filter(a => a.backend === 'postgres');
     expect(pg.length).toBe(1);
@@ -961,7 +961,7 @@ describe('engine parity: gbrain config names or clears the brain owner only as g
     expect(got).toEqual(want);
   }, 120_000);
 
-  // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can show the wait.
+  // Two connections: PGLite and single-user Rust serialize writes; multi-user Rust uses OCC read-set validation and retries. This wait test runs on Postgres only; multi-user Rust is not covered.
   test.skipIf(!process.env.DATABASE_URL)('config set and config unset of access.owner_member wait for a page write that holds the source rows (Postgres)', async () => {
     const pg = arms().filter(a => a.backend === 'postgres');
     expect(pg.length).toBe(1);

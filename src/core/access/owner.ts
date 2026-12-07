@@ -156,7 +156,7 @@ export function labelledOnlyOwnerError(member: string, via: 'grant' | 'owner'): 
  * change either waits for that write to commit or commits before the check reads the owner: a page never lands with
  * the readers of an owner that is no longer the owner. A source registered after the change locked the rows is not
  * held, so that check also reads the owner row FOR SHARE, which the change's config write holds until it commits.
- * One writer at a time on PGLite and the Rust store already. A
+ * PGLite and single-user Rust serialize writes; multi-user Rust uses OCC read-set validation and retries. A
  * labelled-only change takes the same locks, so it and an owner change check each other's rule one after the other.
  */
 export async function underSourceLocks(engine: BrainEngine, change: (tx: BrainEngine) => Promise<unknown>): Promise<void> {
