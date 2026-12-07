@@ -357,7 +357,8 @@ export function analyzeCrate(crateDir) {
           if (attrName === 'macro_use') macroUse = true;
           for (let k = 0; k < attr.length; k++) {
             const value = attr[k];
-            if (value.t !== 'STRING') continue;
+            // The identifier STRING shares the literal tag, so only tokens with literal text count.
+            if (value.t !== 'STRING' || typeof value.value !== 'string') continue;
             const key = attr[k - 2]?.t;
             const parents = [];
             for (let at = 0; at < k; at++) {
@@ -405,7 +406,7 @@ export function analyzeCrate(crateDir) {
               addRef(current, [value.value], file, value.pos, test(), { attrBare: true, namespace: key === 'with' ? 'module' : ['from', 'try_from', 'into', 'remote'].includes(key) ? 'type' : 'value' });
               continue;
             }
-            if (boundType && /(?:^|[^A-Za-z0-9_])::/.test(value.value)) {
+            if (boundType && /(?:^|[^\p{ID_Continue}])::/u.test(value.value)) {
               diagnostic(file, value.pos, 'absolute_attribute_path', 'absolute bound paths are not supported');
               continue;
             }

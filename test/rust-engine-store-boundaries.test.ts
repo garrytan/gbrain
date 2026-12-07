@@ -1482,6 +1482,8 @@ const finalSixCases: SixCase[] = [
   { id: 'P3-unreached-source-file', files: { 'pages_orphan.rs': 'use crate::facts::Fact;\npub fn take(_: Fact) {}\n', 'facts.rs': 'pub struct Fact;\n' }, want: 1, diagnostic: 'unloaded_source' },
   { id: 'P3-inline-module-in-macro-definition', files: { 'facts.rs': 'macro_rules! declare { () => { pub mod inner { pub fn g() -> u8 { 1 } } }; }\ndeclare!();\n' }, want: 1, diagnostic: 'banned_macro_module' },
   { id: 'P3-test-path-macro-before-production-module', files: { 'pages.rs': 'macro_rules! m { () => {}; }\n#[cfg(test)]\nself::m! {}\nmod worker;\n', 'pages/worker.rs': 'pub fn work() {}\n' }, want: 0 },
+  { id: 'P4-nonascii-serde-bound', serde: true, files: { 'facts.rs': 'pub mod café { pub trait Trait {} }\n#[derive(serde::Serialize)]\n#[serde(bound = "T: crate::facts::café::Trait")]\npub struct Record<T> { #[serde(skip)] pub a: Option<T> }\n' }, want: 0 },
+  { id: 'P4-allow-STRING-attribute', files: { 'facts.rs': '#[allow(STRING)]\npub fn f() {}\n' }, want: 0 },
 ];
 return finalSixCases;
 })();
