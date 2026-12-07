@@ -183,7 +183,7 @@ describe('configuration', () => {
     ['mapping without client', { mappings: [{ group: 'x' }] }],
     ['unknown key (typo)', { audience: 'x' }],
     ['clock skew too large', { clock_skew_seconds: 3600 }],
-    ['shim without advertise', { advertise: false, shim: { public_client_id: 'x' } }],
+    ['removed /oidc shim key', { shim: { public_client_id: 'x' } }],
     ['groups_from typo', { groups_from: 'id_token' }],
   ];
   for (const [name, over] of bad) {
@@ -192,9 +192,9 @@ describe('configuration', () => {
     });
   }
 
-  test('defaults: audience is the /mcp resource URL, asymmetric algorithms only, advertised, no shim', () => {
+  test('defaults: audience is the /mcp resource URL, asymmetric algorithms only, advertised', () => {
     const c = parseOidcConfig(baseConfig, resourceUrl);
-    expect(c).toMatchObject({ audiences: [RESOURCE], advertise: true, shim: null, groupsFrom: 'token', groupClaims: ['groups'], clockSkewSeconds: 60 });
+    expect(c).toMatchObject({ audiences: [RESOURCE], advertise: true, groupsFrom: 'token', groupClaims: ['groups'], clockSkewSeconds: 60 });
     expect(c.algorithms).not.toContain('HS256');
     expect(c.algorithms).not.toContain('none');
   });

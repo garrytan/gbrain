@@ -129,48 +129,6 @@
     },
     {
       "handlers": [
-        "path",
-        "cors()",
-        "shimMetadata(oidc, shim, oidc . shimIssuer)"
-      ],
-      "method": "get",
-      "path": null,
-      "when": [
-        "if oidc && oidc . config . advertise",
-        "if shim && oidc . shimIssuer"
-      ]
-    },
-    {
-      "handlers": [
-        "mountOAuthCorsGate(corsOAuthOptions)",
-        "express.json({ limit : '16kb' })",
-        "shimRegistration(shim . publicClientId)"
-      ],
-      "method": "post",
-      "path": "/oidc/register",
-      "when": [
-        "if oidc && oidc . config . advertise",
-        "if shim && oidc . shimIssuer",
-        "if shim . publicClientId"
-      ]
-    },
-    {
-      "handlers": [
-        "mountOAuthCorsGate(corsOAuthOptions)",
-        "ctx.ccRateLimiter",
-        "express.raw({ type : ( ) => true , limit : '16kb' })",
-        "shimTokenProxy(oidc, shim)"
-      ],
-      "method": "post",
-      "path": "/oidc/token",
-      "when": [
-        "if oidc && oidc . config . advertise",
-        "if shim && oidc . shimIssuer",
-        "if shim . tokenProxy"
-      ]
-    },
-    {
-      "handlers": [
         "authRouter"
       ],
       "method": "use",

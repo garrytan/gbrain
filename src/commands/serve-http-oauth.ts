@@ -220,8 +220,8 @@ export function mountOAuth(app: Express, ctx: ServeHttpContext): void {
     next();
   });
 
-  // External OIDC (off unless configured): protected-resource metadata patch and the optional /oidc shim.
-  mountExternalOidc(app, ctx, mountOAuthCorsGate(corsOAuthOptions));
+  // External OIDC (off unless configured): name the external issuer in the protected-resource metadata.
+  mountExternalOidc(app, ctx);
   app.use(authRouter);
   app.get('/.well-known/gbrain', (_req, res) => {
     res.json({ version: VERSION, protocol: 'mcp', endpoint: mcpResourceUrl.toString(), profiles: GRANT_PROFILES,

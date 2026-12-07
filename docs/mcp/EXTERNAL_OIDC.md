@@ -75,7 +75,6 @@ JSON file. Set it in the service environment (systemd unit, container env); a
 | `mappings` | required | Ordered `{ "group", "client" }` list. Every client must exist when the server starts. |
 | `advertise` | `true` | Name the provider in the protected-resource metadata so MCP clients log in there. |
 | `scopes` | `openid profile email groups offline_access` | Scopes advertised to MCP clients (metadata and the `WWW-Authenticate` hint). |
-| `shim` | off | `{ "public_client_id", "token_proxy", "rewrite_invalid_grant" }`, see below. |
 
 Unknown keys, http URLs, symmetric algorithms, an empty mapping list, a mapping
 to a client that does not exist and a discovery document naming another issuer
@@ -99,31 +98,26 @@ credentials file (or keep it offline) so the client is only reachable through
 the mapping. Prefer member-less clients without the `admin` scope; the server
 warns at startup when a mapped client holds `admin`.
 
-## Discovery and the optional shim
+## Discovery and client registration
 
 With `advertise` on, `/.well-known/oauth-protected-resource/mcp` lists your
-provider first (GBrain's own issuer stays second, so existing clients keep
-working), and the `401` challenge hints the OIDC scopes.
+provider's issuer first (GBrain's own issuer stays second, so existing clients
+keep working), and the `401` challenge hints the OIDC scopes. The MCP client
+then reads the provider's own metadata (RFC 8414, or OpenID discovery) and
+sends the person to the provider's login page.
 
-MCP clients expect two things from an authorization server that not every
-provider offers: RFC 8414 metadata and dynamic client registration. The shim
-fills the gap, under `/oidc` on the GBrain host:
+GBrain names the provider as itself, never through an alias on the GBrain
+host: MCP clients compare the `iss` of the authorization response (RFC 9207)
+with the issuer they discovered, so an alias fails at every provider that
+sends `iss` (Pocket ID, Keycloak).
 
-- `"shim": {}` publishes `https://brain.example.com/oidc` as the authorization
-  server, with metadata at `/.well-known/oauth-authorization-server/oidc` (and
-  the OpenID variants) built from the provider's own endpoints.
-- `"public_client_id": "<id>"` adds `/oidc/register`, which answers every
-  registration with that **one public client** you created at the provider
-  (PKCE, no secret). Nothing is stored and no secret is issued; which redirect
-  URIs work is decided by the provider's client settings.
-- `"token_proxy": true` serves `/oidc/token`, a pass-through to the provider's
-  token endpoint (rate-limited like `/token`). With `"rewrite_invalid_grant"`
-  (default on) a dead refresh token or code answered with `invalid_request`
-  is returned as `invalid_grant`, so the MCP client starts a fresh login
-  instead of failing forever.
+Most providers do not offer open dynamic client registration. Create one
+**public** client (PKCE, no secret) at the provider for MCP, and give its client
+id to the MCP client (see [Connecting a client](#connecting-a-client)). Which
+redirect URIs work is decided by that client's settings at the provider.
 
-Tokens are still minted and signed only by the provider; the shim never sees a
-password and never signs anything.
+Tokens are minted and signed only by the provider; GBrain never sees a
+password and never signs anything for this path.
 
 ## Pocket ID
 
@@ -135,10 +129,13 @@ default puts `groups` in the ID token and userinfo, not in the access token.
    `https://claude.ai/api/mcp/auth_callback` (claude.ai connectors). Restrict it
    to the groups that may use the brain.
 2. If your Pocket ID version supports API resources, add an API whose
-   identifier is `https://brain.example.com/mcp` and allow the client. Tokens
-   requested with that `resource` then carry it as `aud`. Without it, the
-   access token's `aud` is the client id: put the client id in `audiences`
-   and in `required_azp`.
+   resource is `https://brain.example.com/mcp` and allow the client
+   (user-delegated access). MCP clients send that `resource` (RFC 8707), and
+   Pocket ID refuses the login with `invalid_request` ("The 'resource' or
+   'scope' parameter is invalid") until the client is allowed. Tokens then
+   carry it as `aud`. On a version without API resources the access token's
+   `aud` is the client id: put the client id in `audiences` and in
+   `required_azp`.
 3. Configure:
 
 ```json
@@ -150,8 +147,7 @@ default puts `groups` in the ID token and userinfo, not in the access token.
   "mappings": [
     { "group": "brain-admins", "client": "<operator client id>" },
     { "group": "brain-readers", "client": "<reader client id>" }
-  ],
-  "shim": { "public_client_id": "<pocket id client id>" }
+  ]
 }
 ```
 
@@ -161,8 +157,8 @@ and no userinfo request is made.
 
 ## Zitadel
 
-Zitadel publishes only OpenID discovery (no RFC 8414 document), has no open
-dynamic registration, and answers a dead refresh token with `invalid_request`.
+Zitadel publishes only OpenID discovery (no RFC 8414 document; MCP clients
+fall back to it) and has no open dynamic registration.
 
 1. In your project, create a **User Agent / PKCE** application with
    `Auth Token Type: JWT`, redirect URIs as above (enable dev mode for
@@ -180,19 +176,27 @@ dynamic registration, and answers a dead refresh token with `invalid_request`.
   "mappings": [
     { "group": "brain-admins", "client": "<operator client id>" },
     { "group": "brain-readers", "client": "<reader client id>" }
-  ],
-  "shim": { "public_client_id": "<application client id>", "token_proxy": true }
+  ]
 }
 ```
 
 Opaque Zitadel access tokens are not accepted; the application must issue JWTs.
+Zitadel answers a dead refresh token with `invalid_request` rather than
+`invalid_grant`, so some MCP clients show an error instead of starting a new
+login; reconnect (in Claude Code, `/mcp` and authenticate again).
 
 ## Connecting a client
 
-Claude Code: `claude mcp add --transport http gbrain https://brain.example.com/mcp`,
-then `/mcp` to log in. With the shim's registration endpoint the client id is
-filled in for you; without it pass the provider client id with the client's
-OAuth client-id option. claude.ai: add a custom connector with the `/mcp` URL.
+Claude Code, with the client id of the public client from your provider:
+
+```bash
+claude mcp add --transport http --client-id <provider client id> gbrain https://brain.example.com/mcp
+```
+
+then `/mcp` to log in. If the provider only allows fixed redirect URIs, add
+`--callback-port <port>` and register `http://localhost:<port>/callback`.
+claude.ai: add a custom connector with the `/mcp` URL and the client id in its
+advanced OAuth settings.
 
 ## Security model and threat notes
 

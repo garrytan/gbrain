@@ -15,14 +15,6 @@ const MAX_CLOCK_SKEW_SECONDS = 300;
 const MAX_USERINFO_CACHE_SECONDS = 600;
 
 export interface OidcMapping { group: string; client: string }
-export interface OidcShimConfig {
-  /** The one public client registered at the IdP that the registration shim hands out; null = no /oidc/register. */
-  publicClientId: string | null;
-  /** Serve /oidc/token as a pass-through to the IdP's token endpoint. */
-  tokenProxy: boolean;
-  /** In the token proxy, answer a dead code or refresh token's `invalid_request` as RFC 6749 `invalid_grant`. */
-  rewriteInvalidGrant: boolean;
-}
 export interface ExternalOidcConfig {
   issuer: string;
   audiences: string[];
@@ -35,7 +27,6 @@ export interface ExternalOidcConfig {
   mappings: OidcMapping[];
   advertise: boolean;
   scopes: string[];
-  shim: OidcShimConfig | null;
 }
 
 export class OidcConfigError extends Error {
@@ -46,8 +37,7 @@ export class OidcConfigError extends Error {
 }
 
 const TOP_KEYS = new Set(['issuer', 'audiences', 'algorithms', 'clock_skew_seconds', 'required_azp', 'group_claims', 'groups_from',
-  'userinfo_cache_seconds', 'mappings', 'advertise', 'scopes', 'shim']);
-const SHIM_KEYS = new Set(['public_client_id', 'token_proxy', 'rewrite_invalid_grant']);
+  'userinfo_cache_seconds', 'mappings', 'advertise', 'scopes']);
 
 function fail(message: string): never { throw new OidcConfigError(message); }
 
@@ -107,20 +97,7 @@ export function parseOidcConfig(raw: unknown, resourceUrl: URL): ExternalOidcCon
     if (typeof entry.client !== 'string' || !entry.client.trim()) fail(`mappings[${i}].client must be an OAuth client id`);
     return { group: entry.group, client: entry.client };
   });
-  let shim: OidcShimConfig | null = null;
-  if (obj.shim !== undefined && obj.shim !== null) {
-    if (typeof obj.shim !== 'object' || Array.isArray(obj.shim)) fail('shim must be an object');
-    const s = obj.shim as Record<string, unknown>;
-    unknownKeys(s, SHIM_KEYS, 'shim');
-    if (s.public_client_id !== undefined && (typeof s.public_client_id !== 'string' || !s.public_client_id.trim())) fail('shim.public_client_id must be a non-empty string');
-    shim = {
-      publicClientId: typeof s.public_client_id === 'string' ? s.public_client_id : null,
-      tokenProxy: bool(s.token_proxy, 'shim.token_proxy', false),
-      rewriteInvalidGrant: bool(s.rewrite_invalid_grant, 'shim.rewrite_invalid_grant', true),
-    };
-  }
   const advertise = bool(obj.advertise, 'advertise', true);
-  if (shim && !advertise) fail('shim needs advertise: true (the shim is only reachable through the advertised metadata)');
   return {
     issuer,
     audiences,
@@ -133,7 +110,6 @@ export function parseOidcConfig(raw: unknown, resourceUrl: URL): ExternalOidcCon
     mappings,
     advertise,
     scopes: obj.scopes === undefined ? [...DEFAULT_OIDC_SCOPES] : stringList(obj.scopes, 'scopes', { min: 1 }),
-    shim,
   };
 }
 
