@@ -54,7 +54,7 @@ const KEPT_FIELDS: ReadonlySet<string> = new Set([
   // Result-time collapse and rank priors: folded pages, an unfollowed redirect, an image page's text row.
   'collapsed', 'redirect_to', 'image_page',
   // Present only when the caller asked for `explain: true`.
-  'score_details',
+  'score_details', 'missing_terms',
 ]);
 
 /** Explicit `fields` wins; then trusted local callers get full rows; then the transport's choice (default lean). */
