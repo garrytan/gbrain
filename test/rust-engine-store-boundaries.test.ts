@@ -596,6 +596,28 @@ describe('check-store-boundaries.mjs', () => {
     expect(r.code).toBe(0);
   });
 
+  it('ship round 2: lets a lexical module binding shadow a crate-root alias', () => {
+    const root = copyOfGood();
+    allow(root, 'kv', 'facts');
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nextern crate self as store_root;\n');
+    appendFileSync(join(root, STORE_SRC, 'kv.rs'), '\npub mod store_root { pub use crate::facts::FactRecord; }\n');
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::kv::store_root;\nfn local(_: store_root::FactRecord) {}\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+    expect(bad.stdout).toContain('store_root::FactRecord');
+  });
+
+  it('ship round 2: does not re-export a private sibling import through a glob', () => {
+    const root = copyOfGood();
+    allow(root, 'kv', 'facts');
+    appendFileSync(join(root, STORE_SRC, 'kv.rs'), '\nuse crate::facts::FactRecord;\n');
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::kv::*;\n');
+    const clean = run('--root', root);
+    expect(clean.code).toBe(0);
+    expect(clean.stdout).not.toContain('pages (pages) -> facts (facts)');
+  });
+
   it('review 9: strips comments inside a serde path string', () => {
     const root = copyOfGood();
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(deserialize_with = "crate::/* */facts::de_fact")] struct SerdeComment;\n');

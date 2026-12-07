@@ -365,13 +365,19 @@ export function analyzeCrate(crateDir) {
         }
         if (tok === 'use' && prev !== '::' && prev !== '.') {
           const tree = parseUseTree(toks, i + 1);
+          let visibility = i - 1;
+          if (toks[visibility]?.t === ')') {
+            while (visibility >= start && toks[visibility]?.t !== '(') visibility--;
+            visibility--;
+          }
+          const publicUse = toks[visibility]?.t === 'pub';
           for (const { segs, alias } of tree.paths) {
-            const ref = { scope: current, segs, file, pos: toks[i].pos, test: test(), isUse: true };
+            const ref = { scope: current, segs, file, pos: toks[i].pos, test: test(), isUse: true, publicUse };
             references.push(ref);
             if (segs.at(-1) === '*') current.globs.push(ref);
             else {
               const name = alias ?? (segs.at(-1) === 'self' ? segs.at(-2) : segs.at(-1));
-              bind(current, name, { kind: 'import', ref, test: test() });
+              bind(current, name, { kind: 'import', ref, publicUse, test: test() });
             }
           }
           i = tree.end - 1;
@@ -416,12 +422,16 @@ export function analyzeCrate(crateDir) {
   const unique = values => [...new Map(values.map(v => [v.kind === 'module' ? 'm' + v.value.id : 'i' + v.owner, v])).values()];
   const terminal = owner => ({ kind: 'item', owner });
   const seenResolution = new Set();
-  const lookup = (scope, name, test, trail, lexical = true, namespace = 'any') => {
-    const key = `${scope.id}:${name}:${test}:${lexical}:${namespace}`;
+  const inside = (consumer, owner) => {
+    for (let module = consumer.module; module; module = module.moduleParent) if (module === owner.module) return true;
+    return false;
+  };
+  const lookup = (scope, name, test, trail, lexical = true, namespace = 'any', consumer = scope) => {
+    const key = `${scope.id}:${name}:${test}:${lexical}:${namespace}:${consumer.id}`;
     if (trail.has(key)) return [];
     if (++work > MAX_WORK) throw new Error('resolution_limit: boundary resolver work limit exceeded');
     const next = new Set(trail).add(key);
-    const entries = (scope.bindings.get(name) ?? []).filter(e => (!e.test || test) && (namespace !== 'type' || !e.valueOnly));
+    const entries = (scope.bindings.get(name) ?? []).filter(e => (!e.test || test) && (namespace !== 'type' || !e.valueOnly) && (e.kind !== 'import' || e.publicUse || inside(consumer, scope)));
     // A test-only binding does not replace a production binding during production analysis.
     if (entries.length) return unique(entries.flatMap(entry => {
       if (entry.kind === 'import') return resolvePath(entry.ref.segs, entry.ref.scope, test, next, namespace);
@@ -429,26 +439,29 @@ export function analyzeCrate(crateDir) {
     }));
     const found = [];
     for (const glob of scope.globs) {
-      if (glob.test && !test) continue;
+      if ((glob.test && !test) || (!glob.publicUse && !inside(consumer, scope))) continue;
       for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test, next)) {
-        if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false, namespace));
+        if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false, namespace, consumer));
       }
     }
     if (found.length) return unique(found);
-    return lexical && scope.parent ? lookup(scope.parent, name, test, next, true, namespace) : [];
+    return lexical && scope.parent ? lookup(scope.parent, name, test, next, true, namespace, consumer) : [];
   };
   const resolvePath = (segments, scope, test, trail = new Set(), namespace = 'any') => {
     let segs = segments.slice();
-    if (segs[0] === '::') {
+    const absolute = segs[0] === '::';
+    if (absolute) {
       segs.shift();
       if (!crateAliases.has(segs[0])) return [];
     }
     const crateAlias = crateAliases.has(segs[0]);
     let candidates;
-    if (segs[0] === 'crate' || crateAlias) { candidates = [{ kind: 'module', value: root }]; segs.shift(); }
+    if (segs[0] === 'crate' || (absolute && crateAlias)) { candidates = [{ kind: 'module', value: root }]; segs.shift(); }
     else if (segs[0] === 'self' || segs[0] === 'super') candidates = [{ kind: 'module', value: scope.module }];
     else {
-      candidates = lookup(scope, segs.shift(), test, trail, true, segs.length > 0 ? 'type' : namespace);
+      const first = segs.shift();
+      candidates = lookup(scope, first, test, trail, true, segs.length > 0 ? 'type' : namespace);
+      if (!candidates.length && crateAlias) candidates = [{ kind: 'module', value: root }];
       // Unresolved bare names are external crates or type parameters, not root aliases.
     }
     for (let index = 0; index < segs.length; index++) {
@@ -466,18 +479,18 @@ export function analyzeCrate(crateDir) {
     }
     return candidates;
   };
-  const expandGlob = (module, test, visited = new Set()) => {
+  const expandGlob = (module, test, consumer, visited = new Set()) => {
     if (visited.has(module.id)) return [];
     const next = new Set(visited).add(module.id);
     const all = module === root ? [] : [{ kind: 'module', value: module }];
     for (const name of module.bindings.keys()) {
       if (module === root && !(module.bindings.get(name) ?? []).some(e => e.kind === 'import')) continue;
-      all.push(...lookup(module, name, test, new Set(), false));
+      all.push(...lookup(module, name, test, new Set(), false, 'any', consumer));
     }
     for (const glob of module.globs) {
-      if (glob.test && !test) continue;
+      if ((glob.test && !test) || (!glob.publicUse && !inside(consumer, module))) continue;
       for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test)) {
-        if (target.kind === 'module') all.push(...expandGlob(target.value, test, next));
+        if (target.kind === 'module') all.push(...expandGlob(target.value, test, consumer, next));
         else all.push(target);
       }
     }
@@ -492,7 +505,7 @@ export function analyzeCrate(crateDir) {
     if (ref.segs.at(-1) === '*') {
       // Root globs expose re-exported items, not every top-level module eagerly.
       // Expand chained glob bindings once per visited module and also check bare consumers.
-      targets = targets.flatMap(target => target.kind === 'module' ? expandGlob(target.value, ref.test) : []);
+      targets = targets.flatMap(target => target.kind === 'module' ? expandGlob(target.value, ref.test, ref.scope) : []);
     }
     for (const target of unique(targets)) {
       const to = target.kind === 'module' ? target.value.owner : target.owner;
