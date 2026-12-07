@@ -562,6 +562,54 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(intervals[2]!.links_certified).toBe('journaled_only');
       }, { managed: true, enable: false, databaseUrl: engineCase.databaseUrl });
     }, 180_000);
+
+    test('enableBeliefLedger stops cleanly with restartsExhausted after repeated invalidations and recovers on next enable', async () => {
+      await beliefBrain(async b => {
+        await seedNoisyMentions(b, 2);
+        const { latestCoverage, markIncompleteBaselineInvalidated } = await import('../src/core/belief/coverage.ts');
+
+        // Re-invalidate on every pendingSlugs completion probe (> MAX_INVALIDATED_RESTARTS=3).
+        let invalidations = 0;
+        const origExec = b.engine.executeRaw.bind(b.engine);
+        const stormyEngine = new Proxy(b.engine, {
+          get(target, prop, receiver) {
+            if (prop === 'executeRaw') {
+              return async <T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> => {
+                const rows = await origExec<T>(sql, params);
+                if (sql.includes('FROM pages p WHERE p.source_id = $1') && sql.includes("event_type = 'baseline'") && rows.length === 0) {
+                  const cov = await latestCoverage(b.engine, b.sourceId);
+                  const [srcRow] = await origExec<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [b.sourceId]);
+                  if (cov?.type === 'coverage.started' && srcRow) {
+                    await markIncompleteBaselineInvalidated(b.engine, b.sourceId, srcRow.incarnation, cov.id);
+                    invalidations++;
+                  }
+                }
+                return rows;
+              };
+            }
+            const v = Reflect.get(target, prop, receiver);
+            return typeof v === 'function' ? v.bind(target) : v;
+          },
+        }) as BrainEngine;
+
+        const exhausted = await enableBeliefLedger(stormyEngine, b.sourceId);
+        expect(invalidations).toBeGreaterThanOrEqual(4);
+        expect(exhausted.complete).toBe(false);
+        expect(exhausted.certified).toBe(false);
+        expect(exhausted.restartsExhausted).toBe(true);
+        // Marker stays set so the next enable after pruning finishes restarts cleanly.
+        const marker = await b.engine.getConfig(baselineInvalidatedConfigKey(b.sourceId));
+        expect(marker).not.toBeNull();
+
+        const recovered = await enableBeliefLedger(b.engine, b.sourceId);
+        expect(recovered.complete).toBe(true);
+        expect(recovered.certified).toBe(true);
+        expect(recovered.restartsExhausted).toBeUndefined();
+        expect(await b.engine.getConfig(baselineInvalidatedConfigKey(b.sourceId))).toBeNull();
+        expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
+        expect((await doctorCheck(b)).status).toBe('ok');
+      }, { managed: true, enable: false, databaseUrl: engineCase.databaseUrl });
+    }, 180_000);
   });
 }
 

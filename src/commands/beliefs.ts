@@ -103,7 +103,10 @@ export async function runBeliefs(engine: BrainEngine, args: string[]): Promise<v
     if (sub === 'enable') {
       const sourceId = await target();
       const run = await enableBeliefLedger(engine, sourceId);
-      const outcome = !run.complete ? 'stopped before the baseline finished (a disable ran meanwhile); nothing is certified'
+      const outcome = !run.complete
+        ? (run.restartsExhausted
+          ? `left incomplete after repeated concurrent bulk mention prunes; rerun gbrain beliefs enable --source ${sourceId} once pruning finishes`
+          : 'stopped before the baseline finished (a disable ran meanwhile); nothing is certified')
         : run.certified ? 'certified (managed source)' : 'uncertified (unmanaged source: recorded, never certified)';
       await report(args, { source_id: sourceId, ...run }, `Belief ledger ${run.resumed ? 'resumed' : 'enabled'} on ${sourceId}: ${run.pages} page(s) baselined; ${outcome}.`
         + `${run.unkeyable.length ? ` ${run.unkeyable.length} slug(s) no page key can name were not baselined: ${run.unkeyable.slice(0, 5).join(', ')}.` : ''}`);

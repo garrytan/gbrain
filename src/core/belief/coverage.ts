@@ -18,7 +18,7 @@ import { keyedSubjects, type Subject } from './subjects.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { validateSlug } from '../utils.ts';
 
-export interface CoverageRun { runId: string; resumed: boolean; pages: number; complete: boolean; certified: boolean; unkeyable: string[] }
+export interface CoverageRun { runId: string; resumed: boolean; pages: number; complete: boolean; certified: boolean; unkeyable: string[]; restartsExhausted?: boolean }
 const BASELINE_BATCH = 200;
 const MAX_INVALIDATED_RESTARTS = 3;
 const BASELINE_INVALIDATED_KEY_PREFIX = 'belief.baseline_invalidated_run.';
@@ -226,7 +226,7 @@ export async function enableBeliefLedger(engine: BrainEngine, sourceId: string):
       continue;
     }
     if (restartsExhausted) {
-      return { runId, resumed, pages, complete: false, certified: false, unkeyable };
+      return { runId, resumed, pages, complete: false, certified: false, unkeyable, restartsExhausted: true };
     }
     const complete = end.appendedType === 'coverage.complete' || (end.latest?.type === 'coverage.complete' && end.latest.run === runId);
     if (complete || end.latest?.type !== 'coverage.started' || end.latest.run !== runId) {
