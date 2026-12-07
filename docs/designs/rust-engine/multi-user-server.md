@@ -2160,3 +2160,7 @@ Dated structural inventory limits retained, 2026-12-07:
 - G13 client inventory: broad `client*.ts` scanning stays excluded; only the served client admission function and `served/engine.ts` forwarding callsites are pinned.
 - G13 relocation: the broad receiver inventory counts accesses per file and cannot detect same-count relocation into another function.
 - G13 meaning changes: the HTTP owner-member helper and its config key are now pinned, but other unpinned callee bodies can change under an unchanged callsite.
+
+The sweep now resolves guard-table lookups and helper spreads by lexical declaration identity, including named/default re-exports with a cycle guard. An unresolved import or re-export stays unguarded. Parameter, block and nested helper shadows do not inherit a module guard table.
+
+The sweep names `mintScope`, `scopeGrant`, `checkScope` and `scopeCallerRecord` as **admission reads (the guard itself)**. These are internal session-handle operations, not additions to the remote retrieval allowlist. `releaseScope` is cleanup, not a member of that read class.
