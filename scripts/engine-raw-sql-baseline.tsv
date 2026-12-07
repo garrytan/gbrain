@@ -1010,7 +1010,7 @@ src/core/published-works/import-archive.ts	execute_raw	2	GST-5495: published-wor
 src/core/published-works/linker.ts	execute_raw	4	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/published-works/lock.ts	execute_raw	4	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/published-works/sync.ts	execute_raw	5	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
-src/core/published-works/works-ops.ts	execute_raw	1	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
+src/core/published-works/works-ops.ts	execute_raw	2	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/quarantine-override.ts	execute_raw	1
 src/core/quarantine.ts	execute_raw	1
 src/core/questions/auto-think-migration.ts	execute_raw	1

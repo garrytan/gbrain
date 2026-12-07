@@ -31,6 +31,7 @@ import {
   buildOwnerTranscriptBlock,
   carryOwnerTranscriptFence,
   extractOwnerTranscriptFence,
+  extractProviderTranscript,
 } from '../src/core/published-works/transcript-fence.ts';
 import { parseArchiveText } from '../src/core/published-works/import-archive.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
@@ -40,7 +41,7 @@ import { parsePublishedWorksSourceConfig } from '../src/core/published-works/sou
 import { resolvePublishedWorksFeedsClient } from '../src/core/published-works/source-add.ts';
 import { fetchPublicUrlSnapshot, fetchYouTubeApiHistory, verifyAndFetchYouTubeItem } from '../src/core/published-works/youtube-api.ts';
 import { managedSourceAddInput } from '../src/core/persistence/managed-sources.ts';
-import type { FeedConfig, HttpFetchFn } from '../src/core/published-works/types.ts';
+import { normalizePublishedWorksState, type FeedConfig, type HttpFetchFn } from '../src/core/published-works/types.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 
 function mockResp(body: string, opts: { status?: number; contentType?: string; url?: string } = {}): GuardedHttpResponse {
@@ -473,5 +474,59 @@ describe('published-works Pass 1 hardening regressions', () => {
       frontmatter: { transcript_status: 'owner_attached' },
     } as unknown as Parameters<typeof carryOwnerTranscriptFence>[0];
     expect(carryOwnerTranscriptFence(segmentedExisting, incoming, 'media/video/seg-1.md')).toBe(incoming);
+  });
+
+  test('Round 2 regressions: UUID bearer token rejection, last_feed_index persistence, YouTube invalidPageToken & exact maxResults, extractProviderTranscript', async () => {
+    // 1. UUID path segment without known public prefix is rejected as potential private subscriber feed token
+    expect(() => assertSafePublicUrl('https://feeds.example.com/550e8400-e29b-41d4-a716-446655440000.rss')).toThrow(
+      expect.objectContaining({ code: 'works_private_feed_rejected' }),
+    );
+    expect(() => assertSafePublicUrl('https://podcast-example.com/episodes/550e8400-e29b-41d4-a716-446655440000')).not.toThrow();
+
+    // 2. normalizePublishedWorksState preserves last_feed_index
+    const st = normalizePublishedWorksState({ version: 1, last_feed_index: 2, works: {}, feed_cursors: {}, suppressions: {}, review_candidates: {}, adoption_candidates: {} });
+    expect(st.last_feed_index).toBe(2);
+
+    // 3. YouTube API requests exact remaining maxResults & recovers from HTTP 400 invalidPageToken
+    const feed: FeedConfig = {
+      feed_id: 'yt-paged',
+      kind: 'youtube_playlist',
+      fetch_url: 'https://www.youtube.com/feeds/videos.xml?playlist_id=PL123456789012345',
+      display_url: 'https://www.youtube.com/playlist?list=PL123456789012345',
+      playlist_id: 'PL123456789012345',
+      ownership: 'solo',
+      role: 'host',
+      subtype: 'video',
+      added_at: '2026-01-01T00:00:00.000Z',
+    };
+    const seenUrls: string[] = [];
+    const staleTokenHttp: HttpFetchFn = async (req) => {
+      seenUrls.push(req.url);
+      if (req.url.includes('pageToken=STALE_TOK')) {
+        return mockResp(JSON.stringify({ error: { code: 400, message: 'Invalid pageToken', errors: [{ reason: 'invalidPageToken' }] } }), { status: 400, contentType: 'application/json' });
+      }
+      if (req.url.includes('playlistItems')) {
+        return mockResp(JSON.stringify({
+          items: [{ contentDetails: { videoId: 'vid00000001' } }, { contentDetails: { videoId: 'vid00000002' } }],
+          nextPageToken: 'NEXT_AFTER_2',
+        }), { contentType: 'application/json' });
+      }
+      return mockResp(JSON.stringify({
+        items: [
+          { id: 'vid00000001', status: { privacyStatus: 'public' }, snippet: { title: 'V1', description: '', publishedAt: '2026-03-01T00:00:00Z', channelTitle: 'Acme' }, contentDetails: { duration: 'PT1M' } },
+          { id: 'vid00000002', status: { privacyStatus: 'public' }, snippet: { title: 'V2', description: '', publishedAt: '2026-03-02T00:00:00Z', channelTitle: 'Acme' }, contentDetails: { duration: 'PT1M' } },
+        ],
+      }), { contentType: 'application/json' });
+    };
+    const recovered = await fetchYouTubeApiHistory(feed, { envVar: 'YOUTUBE_API_KEY', key: 'fake' }, 2, staleTokenHttp, undefined, 'STALE_TOK');
+    expect(recovered.items.length).toBe(2);
+    expect(recovered.nextPageToken).toBe('NEXT_AFTER_2');
+    expect(seenUrls.some((u) => u.includes('maxResults=2'))).toBe(true);
+
+    // 4. extractProviderTranscript extracts ## Transcript without capturing ## Transcript (Owner Attached)
+    const sampleBody = '# Title\n\n## Description\n\nDesc\n\n## Transcript\n\nHello caption world.\n\n## Notes\n\nFooter';
+    expect(extractProviderTranscript(sampleBody)).toBe('Hello caption world.');
+    const ownerOnlyBody = '# Title\n\n## Transcript (Owner Attached)\n\n<!-- gbrain:owner-transcript:start -->\nOwner\n<!-- gbrain:owner-transcript:end -->';
+    expect(extractProviderTranscript(ownerOnlyBody)).toBeNull();
   });
 });

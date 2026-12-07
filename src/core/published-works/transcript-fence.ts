@@ -32,6 +32,25 @@ export function stripOwnerTranscriptBlock(body: string): string {
   return [before, after].filter(Boolean).join('\n\n');
 }
 
+/** Extract existing provider captions under `## Transcript` (never `## Transcript (Owner Attached)`), or null. */
+export function extractProviderTranscript(body: string | null | undefined): string | null {
+  if (!body) return null;
+  const withoutOwner = stripOwnerTranscriptBlock(body);
+  const lines = withoutOwner.split('\n');
+  const out: string[] = [];
+  let collecting = false;
+  for (const line of lines) {
+    if (!collecting && /^##\s+Transcript\s*$/i.test(line.trim())) {
+      collecting = true;
+      continue;
+    }
+    if (collecting && /^##\s+/.test(line.trim())) break;
+    if (collecting) out.push(line);
+  }
+  const text = out.join('\n').trim();
+  return text.length > 0 ? text : null;
+}
+
 /** Remove provider captions `## Transcript` section (everything from `## Transcript` until next `## ` heading or EOF). */
 export function stripProviderTranscriptSection(body: string): string {
   const lines = body.split('\n');

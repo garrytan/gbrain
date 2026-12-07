@@ -3,7 +3,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { isScopeSourceConfig, isSourceFederated, parseSourceConfig } from '../sources-load.ts';
-import { folderRestrictedSql, isDerivationPrivate } from '../search/private-visibility.ts';
+import { folderRestrictedSql, isDerivationPrivate, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { worksOwnerSlugInvalid } from './errors.ts';
 import type { NormalizedWorkItem, PublishedWorkOrigin, PublishedWorkRole } from './types.ts';
@@ -42,7 +42,7 @@ async function memberRestrictedSourceIds(engine: Pick<BrainEngine, 'executeRaw'>
   }
 }
 
-async function configuredDefaultSource(engine: Pick<BrainEngine, 'getConfig'>): Promise<string> {
+export async function configuredDefaultSource(engine: Pick<BrainEngine, 'getConfig'>): Promise<string> {
   const v = await engine.getConfig('sources.default');
   return v && isValidSourceId(v) ? v : 'default';
 }
@@ -126,8 +126,11 @@ export async function validateOwnerSlug(
     title: string;
     frontmatter: unknown;
     folder_restricted: boolean;
+    is_world_visible: boolean;
   }>(
-    `SELECT p.slug, p.source_id, p.type, p.title, p.frontmatter, ${folderRestrictedSql('p')} AS folder_restricted
+    `SELECT p.slug, p.source_id, p.type, p.title, p.frontmatter,
+            ${folderRestrictedSql('p')} AS folder_restricted,
+            (${privatePagesFilterFragment('p')}) AS is_world_visible
        FROM pages p
       WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL
       LIMIT 1`,
@@ -136,7 +139,7 @@ export async function validateOwnerSlug(
   if (!row) throw worksOwnerSlugInvalid(ownerSlugRef, 'missing');
   const fm = typeof row.frontmatter === 'string' ? safeJsonObject(row.frontmatter) : (row.frontmatter ?? {});
   if (row.type !== 'person') throw worksOwnerSlugInvalid(ownerSlugRef, 'not_person');
-  if (isDerivationPrivate({ type: row.type, frontmatter: fm, folder_restricted: row.folder_restricted })) {
+  if (!row.is_world_visible || isDerivationPrivate({ type: row.type, frontmatter: fm, folder_restricted: row.folder_restricted })) {
     throw worksOwnerSlugInvalid(ownerSlugRef, 'private');
   }
   return {
@@ -170,6 +173,7 @@ export async function loadLinkableEntities(
       WHERE p.deleted_at IS NULL
         AND p.source_id = ANY($1::text[])
         AND p.type IN ('person', 'book', 'concept', 'company', 'media')
+        AND ${privatePagesFilterFragment('p')}
       ORDER BY p.source_id, p.slug`,
     [sourceIds],
   );

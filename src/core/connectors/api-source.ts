@@ -33,9 +33,10 @@ import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { parseFactsFence } from '../facts-fence.ts';
 import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
+import { contentHash } from '../utils.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
 export const DAY_MS = 86_400_000;
@@ -127,6 +128,7 @@ function sha256FileIfExists(filePath: string): string | null {
 export interface StagedConnectorRemoval {
   relPath: string;
   filePath: string;
+  expectedFileSha: string | null;
   commitMessage: string;
 }
 
@@ -169,7 +171,8 @@ function hasPrivateFactsRow(text: string | null | undefined): boolean {
   try {
     return parseFactsFence(text).facts.some((f) => f.visibility !== 'world');
   } catch {
-    return false;
+    // Fail closed on malformed/unbalanced facts fences so private rows can never slip into public Git.
+    return true;
   }
 }
 
@@ -200,13 +203,20 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
 
     const { importFromContent } = await import('../import-file.ts');
     const existingFm = (existing?.frontmatter ?? {}) as Record<string, unknown>;
-    const preserveAccessFrontmatter = existing && isPrivate
-      ? (p: { frontmatter: Record<string, unknown> }) => {
-        if (existingFm.visibility === 'private') p.frontmatter.visibility = 'private';
-        if (existingFm.readers !== undefined) p.frontmatter.readers = existingFm.readers;
-        if (existingFm.private_reason !== undefined) p.frontmatter.private_reason = existingFm.private_reason;
+    if (existing && isPrivate) {
+      const mergedFm: Record<string, unknown> = { ...parsed.frontmatter };
+      for (const key of ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const) {
+        if (existingFm[key] !== undefined) mergedFm[key] = existingFm[key];
       }
-      : undefined;
+      markdown = serializePageToMarkdown({
+        ...existing,
+        type: parsed.type,
+        title: parsed.title,
+        compiled_truth: parsed.compiled_truth,
+        timeline: parsed.timeline || '',
+        frontmatter: mergedFm,
+      }, parsed.tags);
+    }
     const importOpts = {
       noEmbed: true,
       sourceId,
@@ -214,7 +224,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       preserveGateMarkers: true,
       holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
-      ...(preserveAccessFrontmatter ? { prepareFrontmatter: preserveAccessFrontmatter } : {}),
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}),
     };
     let prepared: PreparedContentImport | undefined;
@@ -234,9 +243,9 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       if (isPrivate || quarantined) {
         if (existsSync(filePath)) {
-          ctx.stagedGit.removals.push({ relPath, filePath, commitMessage: page.privateMessage });
+          ctx.stagedGit.removals.push({ relPath, filePath, expectedFileSha: sha256FileIfExists(filePath), commitMessage: page.privateMessage });
         }
-        // DB-only import so 0 bytes are written to working tree or Git history.
+        // DB-only import so 0 bytes are written to working tree or Git history (markdown already carries preserved access frontmatter).
         const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
         if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
         status = dbRes.status === 'imported' ? 'imported' : 'skipped';
@@ -246,6 +255,33 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         return 'unchanged';
       } else {
         const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
+        if (idx < 0 && existsSync(filePath)) {
+          if (!existing) {
+            throw new OperationError(
+              'revision_conflict',
+              `Unindexed file ${relPath} already exists in the working tree.`,
+              `Commit, move, or remove ${relPath} before re-running gbrain sync --source ${sourceId}.`,
+            );
+          }
+          if (existing.content_hash) {
+            const diskParsed = parseMarkdown(readFileSync(filePath, 'utf8'), relPath);
+            const diskHash = contentHash({
+              title: diskParsed.title,
+              type: diskParsed.type,
+              compiled_truth: diskParsed.compiled_truth,
+              timeline: diskParsed.timeline,
+              frontmatter: diskParsed.frontmatter,
+              tags: [...diskParsed.tags].sort(),
+            });
+            if (diskHash !== existing.content_hash) {
+              throw new OperationError(
+                'revision_conflict',
+                `Working-tree file ${relPath} has unindexed local edits.`,
+                `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${sourceId}.`,
+              );
+            }
+          }
+        }
         const expectedFileSha = idx >= 0 ? ctx.stagedGit.writes[idx]!.expectedFileSha : sha256FileIfExists(filePath);
         const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onStage: page.onStage };
         if (idx >= 0) ctx.stagedGit.writes[idx] = entry;
@@ -346,6 +382,14 @@ export async function flushStagedConnectorGit(
           }
         }
         for (const r of removalsToApply) {
+          const liveSha = sha256FileIfExists(r.filePath);
+          if (liveSha !== r.expectedFileSha) {
+            throw new OperationError(
+              'revision_conflict',
+              `Working-tree file ${r.relPath} changed before private removal could commit.`,
+              `Commit or discard local changes to ${r.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
+            );
+          }
           if (existsSync(r.filePath)) rmSync(r.filePath);
         }
         for (const w of batch.writes) {

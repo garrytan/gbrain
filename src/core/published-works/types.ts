@@ -92,6 +92,7 @@ export interface SuppressionRecord {
   slug: string;
   removed_at: string;
   reason: string | null;
+  work?: WorkRecord;
 }
 
 /** Display-safe summary stored in review_candidates (never persists raw provider transcript_url/body). */
@@ -223,6 +224,7 @@ export function normalizePublishedWorksState(raw: Record<string, unknown> | null
     suppressions: isRecord(raw.suppressions) ? raw.suppressions as Record<string, SuppressionRecord> : {},
     review_candidates: isRecord(raw.review_candidates) ? raw.review_candidates as Record<string, ReviewCandidateRecord> : {},
     adoption_candidates: isRecord(raw.adoption_candidates) ? raw.adoption_candidates as Record<string, AdoptionCandidateRecord> : {},
+    ...(typeof raw.last_feed_index === 'number' && Number.isInteger(raw.last_feed_index) && raw.last_feed_index >= 0 ? { last_feed_index: raw.last_feed_index } : {}),
     ...(raw.item_holds && isRecord(raw.item_holds) ? { item_holds: raw.item_holds as unknown as ItemHoldsState } : {}),
   };
 }

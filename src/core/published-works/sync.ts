@@ -43,6 +43,8 @@ import {
   type EntityMatcherIndex,
   type ValidatedOwner,
 } from './linker.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { extractProviderTranscript } from './transcript-fence.ts';
 import { assignPinnedSlug, renderPublishedWorkPage } from './render.ts';
 import { feedAuthorMismatch, worksRateLimited } from './errors.ts';
 import {
@@ -277,6 +279,7 @@ export interface PublishSingleWorkOpts {
   snapshotOnly?: boolean;
   confirmedRole?: PublishedWorkRole | null;
   transcriptText?: string | null;
+  explicitAliasOf?: string | null;
   nowIso: string;
 }
 
@@ -288,7 +291,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
   const collision = item.has_explicit_url === false
     ? null
     : await findExistingUrlCollision(ctx.engine, ctx.sourceId, item.display_url, pinnedSlug);
-  let aliasOf: string | null = null;
+  let aliasOf: string | null = opts.explicitAliasOf ?? null;
   if (collision) {
     if (onExisting === 'skip') {
       state.adoption_candidates[item.work_key] = {
@@ -382,6 +385,7 @@ export async function loadPublishedWorksState(
     sync_interval_min: cfg.syncIntervalMin,
   }, cfg.dir);
   const cursorKey = connectorDbCursorKey(sourceId, incarnation, identity);
+  if (managed) await managed.applyAccountlessReset();
   const raw = managed
     ? managed.state<Record<string, unknown>>(emptyPublishedWorksState() as unknown as Record<string, unknown>)
     : (await readConnectorDbCursor(engine, cursorKey)).state;
@@ -509,10 +513,11 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
     }
     let items = parsed.items;
     let feedAuthor = parsed.feedAuthor;
-    let nextPageToken: string | null = state.feed_cursors[feed.feed_id]?.next_page_token ?? null;
+    const priorPageToken: string | null = state.feed_cursors[feed.feed_id]?.next_page_token ?? null;
+    let nextPageToken: string | null = priorPageToken;
 
     if (apiKey && (feed.kind === 'youtube_channel' || feed.kind === 'youtube_playlist')) {
-      const apiRes = await fetchYouTubeApiHistory(feed, apiKey, feedItemQuota, deps.http, budget, nextPageToken);
+      const apiRes = await fetchYouTubeApiHistory(feed, apiKey, feedItemQuota, deps.http, budget, priorPageToken);
       nextPageToken = apiRes.nextPageToken;
       if (!feedAuthor && apiRes.feedAuthor) feedAuthor = apiRes.feedAuthor;
       const byKey = new Map(items.map((it) => [it.work_key, it]));
@@ -575,9 +580,18 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
         let transcriptText: string | null = item.transcript_text ?? null;
         const keepOwnerTranscript = existingWork?.transcript_status === 'owner_attached';
         const skipCaptionRefetch = Boolean(existingWork) && !opts.full;
-        if (!keepOwnerTranscript && !skipCaptionRefetch && !transcriptText && !isBudgetExhausted(budget, nowFn())) {
-          if (item.transcript_url) transcriptText = await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget);
-          else if (item.youtube_video_id) transcriptText = await fetchYouTubePublicCaptions(item.youtube_video_id, deps.http, budget);
+        if (!keepOwnerTranscript && !transcriptText) {
+          if (skipCaptionRefetch) {
+            if (existingWork && existingWork.transcript_status === 'available') {
+              const existingPage = await engine.getPage(existingWork.slug, { sourceId });
+              if (existingPage && !isSegmentedPage(existingPage)) {
+                transcriptText = extractProviderTranscript(existingPage.compiled_truth);
+              }
+            }
+          } else if (!isBudgetExhausted(budget, nowFn())) {
+            if (item.transcript_url) transcriptText = await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget);
+            else if (item.youtube_video_id) transcriptText = await fetchYouTubePublicCaptions(item.youtube_video_id, deps.http, budget);
+          }
         }
         const outcome = await stageOrPublishWorkItem({
           ctx, state, item, origin: decision.origin, ownerRole: decision.ownerRole,
@@ -618,7 +632,8 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
         last_error_code: null,
         last_error_message: null,
       };
-    } else if (nextPageToken) {
+    } else if (priorPageToken) {
+      // Do not advance next_page_token when the item loop hit quota/budget partway through this feed's items.
       state.feed_cursors[feed.feed_id] = {
         ...(state.feed_cursors[feed.feed_id] ?? {
           feed_id: feed.feed_id,
@@ -630,7 +645,7 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
           last_error_code: null,
           last_error_message: null,
         }),
-        next_page_token: nextPageToken,
+        next_page_token: priorPageToken,
       };
     }
     state.last_feed_index = feeds.findIndex((f) => f.feed_id === feed.feed_id);
@@ -701,7 +716,8 @@ async function executePublishedWorksSweep(
   const budget = createRunBudget(deps);
   const batchEvery = deps.checkpointBatchSize ?? PW_CHECKPOINT_BATCH_SIZE;
 
-  // Track works staged in uncommitted unmanaged-Git batch so mid-run DB checkpoints never record uncommitted works.
+  // Track works staged in uncommitted unmanaged-Git batch so mid-run DB checkpoints never advance works or feed cursors before commit.
+  const initialFeedCursors = structuredClone(state.feed_cursors);
   const uncommittedStagedKeys = new Set<string>();
   const checkpointSnapshot = (): PublishedWorksState => {
     if (!stagedGit || uncommittedStagedKeys.size === 0) return state;
@@ -709,7 +725,7 @@ async function executePublishedWorksSweep(
     for (const [k, v] of Object.entries(state.works)) {
       if (!uncommittedStagedKeys.has(k)) committedWorks[k] = v;
     }
-    return { ...state, works: committedWorks };
+    return { ...state, works: committedWorks, feed_cursors: initialFeedCursors };
   };
 
   // Fair-share round-robin rotation across feeds so oversized feed #1 never starves feed #2.

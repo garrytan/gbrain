@@ -38,18 +38,19 @@ import {
   resolveYouTubeApiKey,
   verifyAndFetchYouTubeItem,
 } from './youtube-api.ts';
+import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import {
   buildEntityMatcherIndex,
+  configuredDefaultSource,
   linkPublishedWork,
   loadLinkableEntities,
   matchesOwnerName,
   parseQualifiedSlugRef,
+  publicLinkableSources,
   validateOwnerSlug,
 } from './linker.ts';
-import { renderPublishedWorkPage } from './render.ts';
 import {
   buildOwnerTranscriptBlock,
-  extractOwnerTranscriptFence,
   stripOwnerTranscriptBlock,
   stripProviderTranscriptSection,
 } from './transcript-fence.ts';
@@ -65,6 +66,7 @@ import {
 import {
   feedAuthorMismatch,
   worksAmbiguousSource,
+  worksOwnerSlugInvalid,
   worksSourceMissing,
 } from './errors.ts';
 import {
@@ -548,7 +550,7 @@ export async function worksConfirmRole(
           feed_id: candidate.feed_id,
           public_verified: true,
         };
-        await stageOrPublishWorkItem({
+        const outcome = await stageOrPublishWorkItem({
           ctx,
           state,
           item: candidateItem,
@@ -561,6 +563,18 @@ export async function worksConfirmRole(
           confirmedRole: role,
           nowIso,
         });
+        if (outcome === 'skipped_existing') {
+          await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
+          return {
+            source_id: sourceId,
+            status: 'skipped_existing' as const,
+            slug: null,
+            work_key: candidate.work_key,
+            origin: 'first_party' as const,
+            owner_role: role,
+            existing: state.adoption_candidates[candidate.work_key] ?? null,
+          };
+        }
         delete state.review_candidates[slugOrKey];
         targetKey = candidate.work_key;
         targetSlug = state.works[targetKey]!.slug;
@@ -574,40 +588,35 @@ export async function worksConfirmRole(
         const existingBody = existing.compiled_truth ?? '';
         const cleanDesc = extractDescriptionFromBody(existingBody);
         const preservedTags = Array.isArray(existingFm.tags) ? existingFm.tags.filter((t): t is string => typeof t === 'string') : [];
-        const preservedDuration = typeof existingFm.duration === 'string' ? existingFm.duration : null;
-        const preservedAliasOf = typeof existingFm.alias_of === 'string' ? existingFm.alias_of : null;
-        const existingOwnerFence = extractOwnerTranscriptFence(existingBody);
-        const itemForRender = {
-          work_key: rec.work_key,
-          display_url: rec.display_url,
-          title: rec.title,
-          published_at: rec.published_at,
-          subtype: rec.subtype,
-          description: cleanDesc,
-          source_channel: rec.source_channel,
-          duration: preservedDuration,
-          tags: preservedTags,
-        };
         const links = linkPublishedWork(
-          itemForRender,
+          {
+            work_key: rec.work_key,
+            display_url: rec.display_url,
+            title: rec.title,
+            published_at: rec.published_at,
+            subtype: rec.subtype,
+            description: cleanDesc,
+            source_channel: rec.source_channel,
+            tags: preservedTags,
+          },
           { origin: 'first_party', ownerRole: role, owner, index: entityIndex },
         );
-        const rendered = renderPublishedWorkPage({
-          item: itemForRender,
-          slug: rec.slug,
+        // Mutate ONLY origin, owner_role, and derived role/entity edges in frontmatter while keeping body, Content, Transcript, related, tags, duration, and owner fence verbatim.
+        const nextFm: Record<string, unknown> = {
+          ...existingFm,
           origin: 'first_party',
-          ownerRole: role,
-          links,
-          aliasOf: preservedAliasOf,
-        });
-        const finalMarkdown = existingOwnerFence
-          ? (() => {
-              const parsed = parseMarkdown(rendered.markdown);
-              const nextFm = { ...(parsed.frontmatter ?? {}), transcript_status: 'owner_attached' };
-              const nextBody = [parsed.compiled_truth.trimEnd(), `## Transcript (Owner Attached)\n\n${existingOwnerFence}`].filter(Boolean).join('\n\n');
-              return serializePageToMarkdown({ ...existing, frontmatter: nextFm, compiled_truth: nextBody }, preservedTags);
-            })()
-          : rendered.markdown;
+          owner_role: role,
+        };
+        for (const [k, vals] of [
+          ['hosted_by', links.hosted_by],
+          ['authored_by', links.authored_by],
+          ['features', links.features],
+          ['discusses', links.discusses],
+        ] as const) {
+          if (vals.length > 0) nextFm[k] = vals;
+          else delete nextFm[k];
+        }
+        const finalMarkdown = serializePageToMarkdown({ ...existing, frontmatter: nextFm }, preservedTags);
         await publishConnectorPage(ctx, {
           relPath: rec.rel_path,
           markdown: finalMarkdown,
@@ -641,7 +650,27 @@ export async function worksAdopt(
   deps: PublishedWorksSyncDeps = {},
 ) {
   assertPublishedWorksSqlCapability(engine);
-  const { sourceId: existingSrc, slug: existingSlug } = parseQualifiedSlugRef(targetRef, 'default');
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+  const defaultSrc = await configuredDefaultSource(engine);
+  const { sourceId: existingSrc, slug: existingSlug } = parseQualifiedSlugRef(targetRef, defaultSrc);
+  const allowedSources = await publicLinkableSources(engine, cfg.linkSources);
+  if (!allowedSources.has(existingSrc)) {
+    throw worksOwnerSlugInvalid(targetRef, 'restricted_source');
+  }
+  const [visRow] = await engine.executeRaw<{ is_world_visible: boolean }>(
+    `SELECT (${privatePagesFilterFragment('p')}) AS is_world_visible
+       FROM pages p
+      WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL
+      LIMIT 1`,
+    [existingSrc, existingSlug],
+  );
+  if (!visRow) {
+    throw opError('not_found', `Page "${existingSrc}:${existingSlug}" does not exist.`, 'Pass an existing source:slug page reference (for example, default:media/video/example).');
+  }
+  if (!visRow.is_world_visible) {
+    throw worksOwnerSlugInvalid(targetRef, 'private');
+  }
   const existingPage = await engine.getPage(existingSlug, { sourceId: existingSrc });
   if (!existingPage) {
     throw opError('not_found', `Page "${existingSrc}:${existingSlug}" does not exist.`, 'Pass an existing source:slug page reference (for example, default:media/video/example).');
@@ -655,8 +684,6 @@ export async function worksAdopt(
   const displayUrl = normalizePublicDisplayUrl(rawUrl);
   const ytId = extractYouTubeVideoId(displayUrl);
   const workKey = computeWorkKey({ youtubeVideoId: ytId, displayUrl });
-  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
-  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
 
   return withPublishedWorksSync(
     engine,
@@ -682,7 +709,7 @@ export async function worksAdopt(
         public_verified: true,
       };
       await stageOrPublishWorkItem({
-        ctx, state, item, origin: 'first_party', ownerRole: opts.role ?? 'author', owner, entityIndex, onExisting: 'alias', snapshotOnly: true, nowIso,
+        ctx, state, item, origin: 'first_party', ownerRole: opts.role ?? 'author', owner, entityIndex, onExisting: 'alias', snapshotOnly: true, explicitAliasOf: `[[${existingSrc}:${existingSlug}]]`, nowIso,
       });
       if (state.works[workKey]) {
         state.works[workKey]!.adopted_from = { source_id: existingSrc, slug: existingSlug };
@@ -726,12 +753,13 @@ export async function worksRemove(
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const rec = findWorkRecord(state.works, slugOrKey);
       if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId}.`);
-      // Record durable suppression tombstone BEFORE deleting so a mid-delete crash never resurrects the work.
+      // Record durable suppression tombstone (preserving WorkRecord metadata for restore) BEFORE deleting.
       state.suppressions[rec.work_key] = {
         work_key: rec.work_key,
         slug: rec.slug,
         removed_at: nowIso,
         reason: reason ?? null,
+        work: { ...rec },
       };
       await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions, assertLease);
       const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
@@ -775,23 +803,32 @@ export async function worksRestore(
       delete state.suppressions[match.work_key];
       await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions, assertLease);
       let restoredFromSoftDelete = false;
-      // On repo-less database sources, revive the soft-deleted DB row immediately.
-      // On git-backed sources, Git is the parent: clearing the tombstone lets the next sync commit the file back first.
+      // On repo-less database sources, revive the soft-deleted DB row and restore its state.works record immediately.
+      // On git-backed sources, Git is the parent: clearing the tombstone lets the next sync (or works add for snapshots) re-commit the file first.
       if (!managed && cfg.record === 'database') {
         try {
           restoredFromSoftDelete = await restoreConnectorPage(engine, sourceId, match.slug);
+          if (restoredFromSoftDelete && match.work) {
+            state.works[match.work_key] = { ...match.work, updated_at: new Date().toISOString() };
+          }
         } catch {
           restoredFromSoftDelete = false;
         }
       }
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, assertLease });
+      const isSnapshotOnly = Boolean(match.work && match.work.memberships.length === 0);
+      const nextStep = restoredFromSoftDelete
+        ? null
+        : isSnapshotOnly && match.work?.display_url
+          ? `gbrain works add ${match.work.display_url} --source ${sourceId}`
+          : `gbrain sync --source ${sourceId}`;
       return {
         source_id: sourceId,
         work_key: match.work_key,
         slug: match.slug,
         restored: true,
         restored_from_soft_delete: restoredFromSoftDelete,
-        next: `gbrain sync --source ${sourceId}`,
+        next: nextStep,
       };
     },
   );

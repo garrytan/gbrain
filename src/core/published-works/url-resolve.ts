@@ -65,10 +65,17 @@ export function safeHostOf(rawUrl: string): string {
 
 const PUBLIC_HEX_PREDECESSORS = new Set(['shows', 'show', 'episodes', 'episode', 'commit', 'commits', 'blob', 'tree', 'p', 'posts', 'post', 'articles', 'article']);
 
+const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function looksLikeOpaqueSecretSegment(segment: string, prevSegment?: string): boolean {
   const cleaned = segment.replace(/\.(xml|rss|atom|json|vtt|srt)$/i, '');
   if (cleaned.length < 24) return false;
   if (YOUTUBE_CHANNEL_ID_RE.test(cleaned) || YOUTUBE_PLAYLIST_ID_RE.test(cleaned)) return false;
+  // UUID path segments (e.g., subscriber-only podcast feed bearer tokens) require a known public resource prefix.
+  if (UUID_SEGMENT_RE.test(cleaned)) {
+    if (prevSegment && PUBLIC_HEX_PREDECESSORS.has(prevSegment.toLowerCase())) return false;
+    return true;
+  }
   // Normal multi-word human slugs (including Notion-style "<slug>-<32hex>") are not secrets.
   if (/^[a-z0-9]+(?:-[a-z0-9]+){2,}$/i.test(cleaned)) return false;
   // Standalone pure hex IDs under known public resource prefixes (e.g., Acast /public/shows/<24hex>, GitHub /commit/<40hex>).

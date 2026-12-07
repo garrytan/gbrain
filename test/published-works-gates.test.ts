@@ -938,6 +938,97 @@ for (const backend of testBackends()) {
         expect(impRetry.imported).toBe(2);
         expect(impRetry.failed).toBe(0);
         expect(impRetry.partial_reason).toBeNull();
+
+        // Round 2 hardening regressions (DB + staged-Git integration):
+        // (f) Routine second sync preserves previously indexed provider captions (ZERO caption wipe!)
+        const capSrc = 'cap-works';
+        await addSource(engine, {
+          id: capSrc,
+          publishedWorks: {
+            record: 'database',
+            ownerSlug: 'default:people/alice-example',
+            youtubeChannel: 'UC1234567890abcdef123456',
+            ownership: 'solo',
+            role: 'host',
+          },
+        });
+        const capMeta = await loadActivePublishedWorksSource(engine, capSrc);
+        const capCfg = parsePublishedWorksSourceConfig(capMeta.config, '');
+        const capFeedXml = atomFeed({
+          channelTitle: 'Alice Channel',
+          authorName: 'Alice Example',
+          entries: [{ id: 'capvid00001', title: 'Captioned Episode', published: '2026-03-01', description: 'Great talk.' }],
+        });
+        const capHttp: HttpFetchFn = async (req) => {
+          if (req.url.includes('feeds/videos.xml')) return resp(capFeedXml, { contentType: 'application/atom+xml' });
+          if (req.url.includes('watch?v=capvid00001')) return resp('<html>"captionTracks":[{"baseUrl":"https://www.youtube.com/api/timedtext?v=capvid00001"}]</html>', { contentType: 'text/html' });
+          return resp('WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nPROVIDER_CAPTION_SURVIVES_RESYNC\n', { contentType: 'text/vtt' });
+        };
+        const capS1 = await runPublishedWorksSync(engine, capSrc, capCfg, {}, { http: capHttp });
+        expect(capS1.added).toBe(1);
+        const capSlug = capS1.pagesAffected[0]!;
+        expect((await engine.getPage(capSlug, { sourceId: capSrc }))?.compiled_truth).toContain('PROVIDER_CAPTION_SURVIVES_RESYNC');
+        // Second routine sync MUST preserve the provider transcript & report 0 modifications!
+        const capS2 = await runPublishedWorksSync(engine, capSrc, capCfg, {}, { http: capHttp });
+        expect(capS2.modified).toBe(0);
+        const capAfterS2 = (await engine.getPage(capSlug, { sourceId: capSrc }))!;
+        expect(capAfterS2.frontmatter?.transcript_status).toBe('available');
+        expect(capAfterS2.compiled_truth).toContain('PROVIDER_CAPTION_SURVIVES_RESYNC');
+
+        // (g) worksConfirmRole on existing work preserves provider transcript + tags + related without wiping body
+        await worksConfirmRole(engine, capSrc, capSlug, 'author');
+        const capAfterConfirm = (await engine.getPage(capSlug, { sourceId: capSrc }))!;
+        expect(capAfterConfirm.compiled_truth).toContain('PROVIDER_CAPTION_SURVIVES_RESYNC');
+        expect(capAfterConfirm.frontmatter?.owner_role).toBe('author');
+
+        // (h) worksRemove + worksRestore on repo-less database restores state.works so worksList immediately sees it
+        const listAfterRestore = await worksList(engine, { sourceId: 'db-works' });
+        expect(listAfterRestore.sources[0]!.works.some((w) => w.slug === pubSlug)).toBe(true);
+
+        // (i) worksAdopt refuses private pages & populates related on public adoptions
+        await expect(
+          worksAdopt(engine, 'db-works', 'default:private/secret-clip'),
+        ).rejects.toMatchObject({ code: 'works_owner_slug_invalid' });
+        const adoptedPage = (await engine.getPage(adopted.slug!, { sourceId: 'db-works' }))!;
+        expect(adoptedPage.frontmatter?.related).toContain('[[default:articles/manual-essay]]');
+
+        // (j) Derived-private concept is excluded from world-visible catalog linking
+        await engine.putPage('concepts/derived-secret-topic', {
+          type: 'concept',
+          title: 'Derived Secret Topic',
+          compiled_truth: 'Synthesized from a private page.',
+          frontmatter: { visibility: 'world', derived_from: ['private/secret-clip'] },
+        }, { sourceId: 'default' });
+        const derivedHttp: HttpFetchFn = async (req) => resp('<html><head><title>Derived Secret Topic Talk</title></head><body><article>Talking about Derived Secret Topic today.</article></body></html>', { contentType: 'text/html', url: req.url });
+        const derivedAdded = await worksAddSingle(engine, 'db-works', { url: 'https://acme-example.com/essays/derived-test' }, { http: derivedHttp });
+        const derivedSlug = 'slug' in derivedAdded ? derivedAdded.slug! : '';
+        const derivedPage = (await engine.getPage(derivedSlug, { sourceId: 'db-works' }))!;
+        expect(JSON.stringify(derivedPage.frontmatter ?? {})).not.toContain('derived-secret-topic');
+
+        // (k) Staged unmanaged-Git re-sync preserves owner-set visibility:private + readable_by in DB (CRITICAL api-source.ts:240)
+        const gitResyncSlug = s5.pagesAffected[0]!;
+        const existingGitPage = (await engine.getPage(gitResyncSlug, { sourceId: 'my-works' }))!;
+        await engine.putPage(gitResyncSlug, {
+          ...existingGitPage,
+          frontmatter: { ...(existingGitPage.frontmatter ?? {}), visibility: 'private', readable_by: ['alice-example'] },
+        }, { sourceId: 'my-works' });
+        await runPublishedWorksSync(engine, 'my-works', cfg, {}, { http: httpRetitledWithCaptions });
+        const privResynced = (await engine.getPage(gitResyncSlug, { sourceId: 'my-works' }))!;
+        expect(privResynced.frontmatter?.visibility).toBe('private');
+        expect(privResynced.frontmatter?.readable_by).toEqual(['alice-example']);
+
+        // (l) Import --resume deduplicates duplicate URLs across resumed boundary
+        const dupCsv = join(tmpDir, 'dup-resume.csv');
+        writeFileSync(dupCsv, [
+          'url,title',
+          'https://acme-example.com/essays/dup1,"First Title"',
+          'https://acme-example.com/essays/dup1,"Second Overwrite Title"',
+        ].join('\n'));
+        const dup1 = await runWorksImport(engine, 'db-works', { filePath: dupCsv, rawBytes: readFileSync(dupCsv), limit: 1 }, { http: essayHttp });
+        expect(dup1.imported).toBe(1);
+        const dup2 = await runWorksImport(engine, 'db-works', { filePath: dupCsv, rawBytes: readFileSync(dupCsv), resumeCheckpointId: dup1.checkpoint_id }, { http: essayHttp });
+        expect(dup2.imported).toBe(0);
+        expect(dup2.skipped).toBe(2);
       } finally {
         await close();
         rmSync(tmpDir, { recursive: true, force: true });

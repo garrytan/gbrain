@@ -48,19 +48,41 @@ function parseIsoDuration(iso: string | undefined): string | null {
   return `${min}:${String(s).padStart(2, '0')}`;
 }
 
+class InvalidYouTubePageTokenError extends Error {
+  constructor() { super('YouTube API rejected stale pageToken'); }
+}
+
 async function fetchYouTubeApiJson(
   url: string,
   apiKey: YouTubeApiKeyInfo,
   http?: HttpFetchFn,
   budget?: RunBudget,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const res = await guardedFetch(
     url,
-    { maxBytes: PW_MAX_FEED_BYTES, headers: { 'X-Goog-Api-Key': apiKey.key, accept: 'application/json' } },
+    { maxBytes: PW_MAX_FEED_BYTES, headers: { 'X-Goog-Api-Key': apiKey.key, accept: 'application/json' }, signal },
     http,
     budget,
   );
-  if (res.status === 400 || res.status === 401) throw worksAuthRequired(apiKey.envVar);
+  if (res.status === 401) throw worksAuthRequired(apiKey.envVar);
+  if (res.status === 400) {
+    const errText = res.body.toString('utf8').trim();
+    if (errText) {
+      try {
+        const errBody = JSON.parse(errText) as Record<string, unknown>;
+        const errObj = errBody.error as Record<string, unknown> | undefined;
+        const reasons = ((errObj?.errors ?? []) as Array<{ reason?: string }>).map((e) => String(e.reason ?? ''));
+        const msg = String(errObj?.message ?? '');
+        if (reasons.some((r) => r.toLowerCase() === 'invalidpagetoken') || /pagetoken/i.test(msg)) {
+          throw new InvalidYouTubePageTokenError();
+        }
+      } catch (e) {
+        if (e instanceof InvalidYouTubePageTokenError) throw e;
+      }
+    }
+    throw worksAuthRequired(apiKey.envVar);
+  }
   if (res.status === 429) {
     const retryAfter = Number(res.headers.get('retry-after') ?? '');
     throw worksRateLimited('www.googleapis.com', Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
@@ -114,9 +136,22 @@ export async function fetchYouTubeApiHistory(
 
   const videoIds: string[] = [];
   let pageToken: string | undefined = startPageToken ?? undefined;
+  let retriedStaleToken = false;
   while (videoIds.length < maxItems) {
-    const pageUrl = `${YT_API_BASE}/playlistItems?part=contentDetails&maxResults=50&playlistId=${encodeURIComponent(playlistId)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
-    const pageData = await fetchYouTubeApiJson(pageUrl, apiKey, http, budget);
+    // Request only as many items as remain in maxItems so nextPageToken never skips unconsumed entries on the page.
+    const pageSize = Math.min(50, Math.max(1, maxItems - videoIds.length));
+    const pageUrl = `${YT_API_BASE}/playlistItems?part=contentDetails&maxResults=${pageSize}&playlistId=${encodeURIComponent(playlistId)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    let pageData: Record<string, unknown>;
+    try {
+      pageData = await fetchYouTubeApiJson(pageUrl, apiKey, http, budget);
+    } catch (err) {
+      if (err instanceof InvalidYouTubePageTokenError && pageToken && !retriedStaleToken) {
+        retriedStaleToken = true;
+        pageToken = undefined;
+        continue;
+      }
+      throw err;
+    }
     const list = (pageData.items as Array<Record<string, unknown>> | undefined) ?? [];
     for (const row of list) {
       const vid = (row.contentDetails as Record<string, unknown> | undefined)?.videoId;
@@ -181,6 +216,7 @@ export async function verifyAndFetchYouTubeItem(
     sourceId?: string;
     http?: HttpFetchFn;
     budget?: RunBudget;
+    signal?: AbortSignal;
   },
 ): Promise<NormalizedWorkItem> {
   const displayUrl = `https://www.youtube.com/watch?v=${videoId}`;
@@ -190,6 +226,7 @@ export async function verifyAndFetchYouTubeItem(
       opts.apiKey,
       opts.http,
       opts.budget,
+      opts.signal,
     );
     const first = (vData.items as Array<Record<string, unknown>> | undefined)?.[0];
     const status = first?.status as Record<string, unknown> | undefined;
@@ -216,7 +253,7 @@ export async function verifyAndFetchYouTubeItem(
     };
   }
 
-  const res = await guardedFetch(displayUrl, { maxBytes: PW_MAX_FEED_BYTES }, opts.http, opts.budget);
+  const res = await guardedFetch(displayUrl, { maxBytes: PW_MAX_FEED_BYTES, signal: opts.signal }, opts.http, opts.budget);
   if (!res.ok) {
     throw worksPublicStatusUnverified(`yt:${videoId}`, opts.sourceId);
   }
@@ -357,11 +394,11 @@ export async function fetchYouTubePublicCaptions(
 /** Fetch snapshot metadata for a non-YouTube public URL (article/podcast episode page). */
 export async function fetchPublicUrlSnapshot(
   rawUrl: string,
-  opts: { subtype?: NormalizedWorkItem['subtype']; http?: HttpFetchFn; budget?: RunBudget },
+  opts: { subtype?: NormalizedWorkItem['subtype']; http?: HttpFetchFn; budget?: RunBudget; signal?: AbortSignal },
 ): Promise<NormalizedWorkItem> {
   const displayUrl = normalizePublicDisplayUrl(rawUrl);
   const ytId = extractYouTubeVideoId(displayUrl);
-  const res = await guardedFetch(displayUrl, { maxBytes: PW_MAX_FEED_BYTES }, opts.http, opts.budget);
+  const res = await guardedFetch(displayUrl, { maxBytes: PW_MAX_FEED_BYTES, signal: opts.signal }, opts.http, opts.budget);
   if (res.status === 429) {
     const retryAfter = Number(res.headers.get('retry-after') ?? '');
     throw worksRateLimited(safeHostOf(displayUrl), Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
