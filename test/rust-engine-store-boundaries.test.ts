@@ -963,6 +963,35 @@ describe('check-store-boundaries.mjs', () => {
     },
   ];
 
+  for (const [label, source] of [
+    ['imported value alias', 'use crate::*; use crate::kv::helper as facts; fn f(_: facts::FactRecord) {}'],
+    ['enclosing conditional shadow', 'use crate::*; fn f() { #[cfg(any())] struct facts; let _: facts::FactRecord; }'],
+    ['conditional attribute shadow', 'use crate::*; #[cfg_attr(all(), cfg(any()))] use crate::kv as facts; fn f(_: facts::FactRecord) {}'],
+  ]) {
+    it(`deciding exact: ${label} cannot erase an owner`, () => {
+      const root = copyOfGood();
+      appendFileSync(join(root, STORE_SRC, 'kv.rs'), '\npub fn helper() {}\n');
+      appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${source}\n`);
+      expect(run('--root', root).code).toBe(1);
+    });
+  }
+  for (const source of ['type decode = u8;', 'macro_rules! decode { () => { () } }']) {
+    it(`deciding 7c: value attribute rejects a non-value binding ${source.split(' ')[0]}`, () => {
+      const root = copyOfGood();
+      appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${source}\n#[serde(deserialize_with = "decode")] struct T;\n`);
+      const rejected = run('--root', root);
+      expect(rejected.code).toBe(1);
+      expect(rejected.stdout).toContain('[bare_attribute_path]');
+    });
+  }
+
+  it('deciding exact: conditional macro export keeps its owner', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\n#[cfg_attr(all(), macro_export)] macro_rules! make_fact { () => { () } }\n');
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\ncrate::make_fact!();\n');
+    expect(run('--root', root).code).toBe(1);
+  });
+
   for (const { label, setup, expected } of decidingCases) {
     it(`${label}: fails closed`, () => {
       const root = copyOfGood();

@@ -299,8 +299,8 @@ export function analyzeCrate(crateDir) {
           const compact = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
           if (compact === 'test' || isTestCfg(/^cfg\((.*)\)$/.exec(compact)?.[1])) pendingTest = true;
           const attrName = attr[0]?.t;
-          if (attrName === 'cfg' && !pendingTest) conditionalBinding = true;
-          if (attrName === 'macro_export') macroExport = true;
+          if (['cfg', 'cfg_attr'].includes(attrName) && !pendingTest) conditionalBinding = true;
+          if (attrName === 'macro_export' || (attrName === 'cfg_attr' && attr.some(t => t.t === 'macro_export'))) macroExport = true;
           if (attrName === 'macro_use') macroUse = true;
           for (let k = 0; k < attr.length; k++) {
             const value = attr[k];
@@ -418,10 +418,10 @@ export function analyzeCrate(crateDir) {
         }
         if (tok === 'macro_rules' && toks[i + 1]?.t === '!' && isIdent(toks[i + 2]?.t)) {
           const name = toks[i + 2].t;
-          bind(current, name, { kind: 'item', owner: current.owner, valueOnly: true, test: test() });
+          bind(current, name, { kind: 'item', owner: current.owner, valueOnly: true, macroOnly: true, test: test() });
           if (macroExport) {
             exportedMacros.set(name, current.owner);
-            bind(root, name, { kind: 'item', owner: current.owner, valueOnly: true, test: test() });
+            bind(root, name, { kind: 'item', owner: current.owner, valueOnly: true, macroOnly: true, test: test() });
           }
           macroExport = false;
           const open = toks[i + 3]?.t;
@@ -435,7 +435,7 @@ export function analyzeCrate(crateDir) {
         }
         if (isIdent(tok) && toks[i + 1]?.t === '!') macroCalls.push({ scope: current, name: tok, file, pos: toks[i].pos });
         if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'union'].includes(tok) && isIdent(toks[i + 1]?.t)) {
-          bind(current, toks[i + 1].t, { kind: 'item', owner: current.owner, valueOnly: ['fn', 'const', 'static'].includes(tok), conditional: conditionalBinding, file, pos: toks[i].pos, test: test() });
+          bind(current, toks[i + 1].t, { kind: 'item', owner: current.owner, valueOnly: ['fn', 'const', 'static'].includes(tok), typeOnly: ['type', 'trait', 'enum', 'union'].includes(tok), conditional: conditionalBinding, file, pos: toks[i].pos, test: test() });
         }
         if (isIdent(tok) && toks[i + 1]?.t === '::' && (prev !== '::' || !isIdent(toks[i - 2]?.t)) && (prev !== '.' || ['crate', 'self', 'super'].includes(tok)) && !(prev === 'in' && toks[i - 2]?.t === '(' && toks[i - 3]?.t === 'pub' && !toks.slice(start, i).some(t => t.t === '!'))) {
           const segs = prev === '::' ? ['::', tok] : [tok];
@@ -487,13 +487,13 @@ export function analyzeCrate(crateDir) {
     const next = new Set(trail).add(key);
     const entries = (scope.bindings.get(name) ?? []).filter(e => (!e.test || test) && (!['type', 'module'].includes(namespace) || !e.valueOnly) && (e.kind !== 'import' || e.publicUse || inside(consumer, scope)));
     const explicit = unique(entries.flatMap(entry => {
-      if (entry.kind === 'import') return resolvePath(entry.ref.segs, entry.ref.scope, test, next, namespace)
+      if (entry.kind === 'import') return resolvePath(entry.ref.segs, entry.ref.scope, test, next, 'any')
         .filter(target => !(['type', 'module'].includes(namespace) && target.valueOnly));
       return [entry];
     }));
     // A final identifier can name one item in each namespace. Do not let an
     // explicit value suppress a type that arrives through a glob, or vice versa.
-    const matchingExplicit = explicit.filter(e => namespace === 'value' ? e.kind !== 'module' : namespace === 'module' ? e.kind === 'module' : true);
+    const matchingExplicit = explicit.filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' : true);
     if (matchingExplicit.length && namespace !== 'any') return matchingExplicit;
     const found = [];
     for (const glob of scope.globs) {
@@ -502,7 +502,7 @@ export function analyzeCrate(crateDir) {
         if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false, namespace, consumer));
       }
     }
-    if (found.length || explicit.length) return unique([...matchingExplicit, ...found]).filter(e => namespace === 'value' ? e.kind !== 'module' : namespace === 'module' ? e.kind === 'module' : true);
+    if (found.length || explicit.length) return unique([...matchingExplicit, ...found]).filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' : true);
     return lexical && scope.parent ? lookup(scope.parent, name, test, next, true, namespace, consumer) : [];
   };
   const resolvePath = (segments, scope, test, trail = new Set(), namespace = 'any') => {
@@ -557,7 +557,9 @@ export function analyzeCrate(crateDir) {
   for (const scope of scopes) {
     for (const [name, entries] of scope.bindings) {
       const conditional = entries.find(e => e.conditional);
-      const globBinding = scope.globs.some(glob => resolvePath(glob.segs.slice(0, -1), glob.scope, true).some(t => t.kind === 'module' && lookup(t.value, name, true, new Set(), false).length));
+      const lexicalGlobs = [];
+      for (let at = scope; at; at = at.parent) lexicalGlobs.push(...at.globs);
+      const globBinding = lexicalGlobs.some(glob => resolvePath(glob.segs.slice(0, -1), glob.scope, true).some(t => t.kind === 'module' && lookup(t.value, name, true, new Set(), false).length));
       if (conditional && (globBinding || crateAliases.has(name))) {
         diagnostic(conditional.file, conditional.pos, 'conditional_binding_shadow', `conditional binding ${name} can shadow a glob or crate alias`);
       }
