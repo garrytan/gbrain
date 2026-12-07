@@ -34,6 +34,7 @@ import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import type { runFactsPipeline } from '../facts/backstop.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { parseCorpusTurns, type CorpusTurn } from './corpus-turns.ts';
+import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { VERSION } from '../../version.ts';
 import {
   CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FAILURE_SUFFIX, corpusFailureHeld, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
@@ -64,6 +65,9 @@ export interface CorpusWindow {
   endTurn: number;
   /** Offset into that turn's body where the window stops; null when the turn finished. */
   endOffset: number | null;
+  /** Shadow-mode telemetry (set only when scrubberMode === 'shadow'). */
+  shadowWouldSkip?: boolean;
+  shadowStrippedBytes?: number;
 }
 
 export interface CorpusFileStat {
@@ -111,6 +115,9 @@ export interface CorpusWindowRun {
   windowsRemaining: number;
   /** Cumulative across every sweep that worked on this file. */
   result: PipelineResult;
+  /** GST-5464 shadow telemetry when scrubberMode === 'shadow'. */
+  shadowWouldSkip?: number;
+  shadowStrippedBytes?: number;
 }
 
 let invalidKnobWarned = false;
@@ -164,29 +171,69 @@ export function planCorpusWindows(
   from: { turn: number; offset: number },
   maxChars: number = MAX_TURN_TEXT_CHARS,
   skip: ReadonlySet<string> = new Set(),
+  opts?: { scrubberMode?: AgentNoiseScrubberMode },
 ): CorpusWindow[] {
+  const mode = opts?.scrubberMode ?? 'on';
+  const scrubOn = mode === 'on';
+  const scrubShadow = mode === 'shadow';
   const windows: CorpusWindow[] = [];
   let parts: string[] = [];
+  let modelParts: string[] = [];
+  let shadowSurviving = 0;
+  let shadowStrippedBytes = 0;
   let len = 0;
   let last: { turn: number; offset: number | null } = { turn: from.turn - 1, offset: null };
   const flush = (): void => {
-    windows.push({ text: parts.join('\n\n'), endTurn: last.turn, endOffset: last.offset });
+    windows.push({
+      text: modelParts.join('\n\n'),
+      endTurn: last.turn,
+      endOffset: last.offset,
+      ...(scrubShadow ? { shadowWouldSkip: parts.length > 0 && shadowSurviving === 0, shadowStrippedBytes } : {}),
+    });
     parts = [];
+    modelParts = [];
+    shadowSurviving = 0;
+    shadowStrippedBytes = 0;
     len = 0;
   };
   for (let t = from.turn; t < turns.length; t++) {
-    const { header, body } = turns[t];
+    const { header, body, role } = turns[t];
     let offset = t === from.turn ? Math.min(from.offset, body.length) : 0;
     if (offset >= body.length || skip.has(turns[t].sha256)) {
       last = { turn: t, offset: null };
       continue;
     }
+    // Annotate complete-turn exclusion spans & noise class ONCE without mutating
+    // `body` or shifting legacy `.progress` stripped_offset coordinates (GST-5464).
+    const cls = (scrubOn || scrubShadow) ? classifyNoiseTurn(body, { trustedAssistant: role === 'assistant' }) : null;
+    const emitSlice = (sliceStart: number, slice: string): void => {
+      if (!cls) {
+        modelParts.push(header + slice);
+        return;
+      }
+      if (scrubShadow) {
+        modelParts.push(header + slice);
+        if (!cls.noise) {
+          const projected = projectSpansOntoSlice(slice, sliceStart, cls.spans);
+          shadowStrippedBytes += Math.max(0, Buffer.byteLength(slice, 'utf8') - Buffer.byteLength(projected, 'utf8'));
+          if (projected.trim().length > 0) shadowSurviving++;
+        } else {
+          shadowStrippedBytes += Buffer.byteLength(slice, 'utf8');
+        }
+        return;
+      }
+      if (cls.noise) return;
+      const projected = projectSpansOntoSlice(slice, sliceStart, cls.spans);
+      if (projected.trim().length > 0) modelParts.push(header + projected);
+    };
     while (offset < body.length) {
       const sep = parts.length ? 2 : 0;
       const room = maxChars - len - sep - header.length;
       const rest = body.length - offset;
       if (rest <= room) {
-        parts.push(header + body.slice(offset));
+        const slice = body.slice(offset);
+        parts.push(header + slice);
+        emitSlice(offset, slice);
         len += sep + header.length + rest;
         last = { turn: t, offset: null };
         break;
@@ -196,7 +243,9 @@ export function planCorpusWindows(
         continue;
       }
       const cut = cutPoint(body, offset, offset + room);
-      parts.push(header + body.slice(offset, cut));
+      const slice = body.slice(offset, cut);
+      parts.push(header + slice);
+      emitSlice(offset, slice);
       len += sep + header.length + (cut - offset);
       offset = cut;
       last = { turn: t, offset: cut < body.length ? cut : null };
@@ -636,6 +685,8 @@ export async function runCorpusWindows(opts: {
   failures?: { fingerprint: string | null; now?: () => number };
   /** Incremented before each attempted window, thrown or not: the caller's window budget. */
   attempted?: { count: number };
+  /** GST-5464: agent noise scrubber mode (defaults to 'on'). */
+  scrubberMode?: AgentNoiseScrubberMode;
 }): Promise<CorpusWindowRun> {
   const { full, fileStat, signal, source } = opts;
   const incarnation = source?.incarnation ?? null;
@@ -652,22 +703,27 @@ export async function runCorpusWindows(opts: {
     if (cur?.lease && cur.lease.owner !== owner && now - cur.lease.at < CORPUS_PROGRESS_LEASE_STALE_MS) return null;
     return { ...(cur ? rewindNonTerminal(cur) : freshProgress()), ...(source && !cur?.source ? { source } : {}), lease: { owner, at: now } };
   });
+  const scrubOpts = { scrubberMode: opts.scrubberMode ?? ('on' as const) };
   const turns = parseCorpusTurns(opts.raw);
   if (!state) {
     const cur = await readCorpusProgress(full).catch(() => null);
-    const remaining = planCorpusWindows(turns, resumePoint(turns, cur), MAX_TURN_TEXT_CHARS, retiredTurns(cur)).filter((w) => w.text).length;
+    const remaining = planCorpusWindows(turns, resumePoint(turns, cur), MAX_TURN_TEXT_CHARS, retiredTurns(cur), scrubOpts).filter((w) => w.text).length;
     return { status: sourceChanged ? 'source_changed' : 'contended', windowsDone: 0, windowsRemaining: remaining, result: resultOf(cur ?? { ...freshProgress(), generation: 0 }) };
   }
 
   let cursor = resumePoint(turns, state);
-  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state));
+  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts);
   let failure = readCorpusFailure(full);
   let done = 0;
+  let shadowWouldSkip = 0;
+  let shadowStrippedBytes = 0;
   let status: CorpusWindowRun['status'] = 'complete';
   let holding = true;
   try {
     for (let w = 0; w < windows.length; w++) {
       const win = windows[w];
+      if (win.shadowWouldSkip) shadowWouldSkip++;
+      if (win.shadowStrippedBytes) shadowStrippedBytes += win.shadowStrippedBytes;
       const key = windowKey(turns, cursor);
       let r: PipelineResult | null = null;
       let paid = false;
@@ -747,11 +803,18 @@ export async function runCorpusWindows(opts: {
       if (released) state = released;
     }
   }
-  const remaining = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state)).filter((w) => w.text).length;
+  const remaining = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts).filter((w) => w.text).length;
   // Rewritten while extracting: the snapshot's progress stands, but the file
   // is not done; its new turns wait for the next run.
   if (status === 'complete' && !sameCorpusFileStat(fileStat, corpusFileStat(await stat(full)))) status = 'changed';
-  return { status, windowsDone: done, windowsRemaining: status === 'complete' || status === 'changed' ? 0 : remaining, result: resultOf(state) };
+  return {
+    status,
+    windowsDone: done,
+    windowsRemaining: status === 'complete' || status === 'changed' ? 0 : remaining,
+    result: resultOf(state),
+    ...(shadowWouldSkip > 0 ? { shadowWouldSkip } : {}),
+    ...(shadowStrippedBytes > 0 ? { shadowStrippedBytes } : {}),
+  };
 }
 
 /**

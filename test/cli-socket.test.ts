@@ -136,6 +136,8 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_F6', 'GBRAIN_F6_EXTRACT_CAP_USD', 'GBRAIN_F6_INCREMENTAL_TIMEOUT_MS', 'GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS',
   // Loopback Google API digital-twin seam: read only by Google OAuth/sync/probe calls; no warm socket read calls Google APIs.
   'GBRAIN_GOOGLE_API_BASE_URL',
+  // Deterministic agent noise scrubber kill-switch (GST-5464): affects extraction/writeback/harvest only; never read-only socket queries.
+  'GBRAIN_AGENT_NOISE_SCRUBBER',
 ]);
 
 describe('identity', () => {

@@ -25,7 +25,8 @@ import { ownerOf, sourceIdentity, isOwnerSubject, OWNER_MENTION_UNVERIFIED_NOTE,
 import { derivedConversationRow } from './conversation-relink.ts';
 import { inferConversationSubject } from './conversation-subject-infer.ts';
 import { outcomeSession, regularPageVersionToken } from './conversation-window-extract.ts';
-import { MAX_PAGE_SEGMENT_GAP_MINUTES, splitIntoSegments } from './conversation-windows.ts';
+import { MAX_PAGE_SEGMENT_GAP_MINUTES, ownerHasSurvivingTextInSegment, splitIntoSegments } from './conversation-windows.ts';
+import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { dropRekeyDuplicates } from './ontology-rekey.ts';
 import { appendContextNote, CONTEXT_NOTE_SEPARATOR } from './subject-infer.ts';
 import { isFactWithdrawn } from './withdrawal.ts';
@@ -103,7 +104,12 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
   if (parsed.phase !== 'regex_match' || parsed.unrecognized_headings?.length || parsed.date_fallback_count) return { skip: 'window_unprovable' } as const;
   const segments = splitIntoSegments(parsed.messages, { pageTitle: page.title || page.slug, gapMinutes: pageSegmentGapMinutes(page) ??
     (parsed.matched_pattern_id === 'email-thread-heading' ? MAX_PAGE_SEGMENT_GAP_MINUTES : undefined) });
+  const scrubber = await resolveNoiseScrubberConfig(db);
+  if (scrubber.modeReadError) return { skip: 'window_unprovable' } as const;
+  const chatType = (page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type;
+  const preserveGroupSender = chatType === 'group' || chatType === 'room';
   const label = read.marker!.label;
+  const ownerSpoke = (s: (typeof segments)[number]) => ownerHasSurvivingTextInSegment({ label }, s, scrubber.mode, { preserveGroupSender });
   const sameInstant = (a: string, b: string) => a === b || (Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b));
   const matchSegments = (head: string) => {
     const span = /^from (\S+) segment (\S+)\.\.(\S+)$/.exec(head);
@@ -115,8 +121,8 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
     provesWindow: (context: string | null) => {
       const head = (context ?? '').split(CONTEXT_NOTE_SEPARATOR, 1)[0]!;
       const matching = matchSegments(head);
-      if (matching) return matching.length > 0 && matching.every(s => s.messages.some(m => m.speaker === label));
-      return !/\bsegment\b/.test(head) && segments.length === 1 && segments[0]!.messages.some(m => m.speaker === label);
+      if (matching) return matching.length > 0 && matching.every(ownerSpoke);
+      return !/\bsegment\b/.test(head) && segments.length === 1 && ownerSpoke(segments[0]!);
     },
     hasWindow: (context: string | null) => {
       const head = (context ?? '').split(CONTEXT_NOTE_SEPARATOR, 1)[0]!;

@@ -95,7 +95,7 @@ async function rpc(base: string, token: string, method: string, params?: unknown
   return JSON.parse(dataLine ? dataLine.slice('data:'.length) : text).result;
 }
 
-const FULL_SURFACE_KEYS = ['actor', 'admissionOrigin', 'auth', 'config', 'guest', 'inboundFrameBytes', 'isListed', 'logger', 'mcpCaller', 'metaHook', 'noticeLedger', 'notifyToolListChanged', 'onBehalfOf', 'remote', 'resultRows', 'room', 'sourceId', 'surface', 'surfaceCeiling', 'takesHoldersAllowList', 'transport'];
+const FULL_SURFACE_KEYS = ['actor', 'admissionOrigin', 'advisoryDedup', 'auth', 'config', 'guest', 'inboundFrameBytes', 'isListed', 'logger', 'mcpCaller', 'metaHook', 'noticeLedger', 'notifyToolListChanged', 'onBehalfOf', 'remote', 'resultRows', 'room', 'sourceId', 'surface', 'surfaceCeiling', 'takesHoldersAllowList', 'transport'];
 
 describe('POST /mcp dispatch context', () => {
   test('full surface: remote http dispatch with the verified auth and token source scope', async () => {
@@ -118,6 +118,7 @@ describe('POST /mcp dispatch context', () => {
     expect(opts.room).toEqual({ header: undefined, requestMeta: undefined });
     expect(opts.sourceId).toBe('default');
     expect(opts.metaHook).toBe(getBrainHotMemoryMeta);
+    expect(typeof opts.advisoryDedup?.filterWriteResponse).toBe('function');
     expect(opts.surface).toBe('full');
     expect(opts.surfaceCeiling).toBe('full');
     expect(opts.auth?.clientId).toBe(clientId);
