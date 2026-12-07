@@ -1539,8 +1539,35 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
         const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
         expect({ outcome, page: page?.slug ?? null, owner: await arm.engine.getConfig('access.owner_member') })
           .toEqual({ outcome: 'revision_conflict', page: null, owner: 'alice-example' });
-        // The opposite commit order is legal: an owner page write that commits first lands with no reader limit.
-        expect(await dispatchWith(arm.engine, 'put_page', await bobAuth(arm.engine), 'notes/by-bob-2')).toBe('written');
+        // The opposite commit order raced for real: the page write opens and parks after its locked owner read, the
+        // owner change opens under it and parks after its owner write, and the page commits first. The stored page
+        // keeps the readers the policy that governed its commit gave it — no reader limit under the owner writer —
+        // and the change, committing after it, never restamps the page (the loser's reader stamp is absent); the
+        // owner key the change wrote is the one that stays. Had the change won the commit order instead, the write's
+        // rerun would have refused with revision_conflict and this expectation would fail.
+        await setOwner(arm.engine, 'bob-example');
+        const oppositeAuth = await bobAuth(arm.engine);
+        const oppositeWriteGate = parkCall(arm.engine, 'getConfigValues', 1, { match: args => (args[0] as string[]).includes('access.owner_member') && (args[1] as { forShare?: boolean } | undefined)?.forShare === true });
+        const oppositeOwnerGate = parkCall(arm.engine, 'setConfig', 1, { match: args => args[0] === 'access.owner_member' });
+        let oppositeChange: Promise<unknown> = Promise.resolve(), oppositeOutcome = 'not run';
+        try {
+          const oppositePut = dispatchWith(arm.engine, 'put_page', oppositeAuth, 'notes/by-bob-2');
+          await oppositeWriteGate.paused;
+          oppositeChange = setOwner(arm.engine, 'alice-example');
+          await oppositeOwnerGate.paused;
+          oppositeWriteGate.release();
+          oppositeOutcome = await oppositePut;
+          oppositeOwnerGate.release();
+          await oppositeChange;
+        } finally {
+          oppositeWriteGate.release(); oppositeWriteGate.restore();
+          oppositeOwnerGate.release(); oppositeOwnerGate.restore();
+          await oppositeChange.catch(() => undefined);
+        }
+        const oppositePage = await arm.engine.getPage('notes/by-bob-2', { sourceId: 'fresh' });
+        expect({ outcome: oppositeOutcome, readers: oppositePage && (oppositePage.frontmatter?.readable_by ?? 'no reader limit'),
+          owner: await arm.engine.getConfig('access.owner_member') })
+          .toEqual({ outcome: 'written', readers: 'no reader limit', owner: 'alice-example' });
     }
   }, 120_000);
 
