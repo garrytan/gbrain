@@ -1016,9 +1016,14 @@ Which relations are `rows` and which are `derived`:
 - the effect order index (`d 0x06`); duplicate effect ids refuse, and each effect's `request_id` must be a stored
   request. Effect id gaps are not kept: the next id is the largest plus 1;
 - local writers must have unique `credential_hash` values;
+- every `rows` relation's native records match its digest entries: each entry's record exists, and the relation holds no
+  other record under its prefix, so the counts are equal. A mismatch refuses with `invalid_state` and a message that
+  starts `carry_native_mismatch: <relation>: <n> digest entries, <m> native records` and names the first sort key (or
+  record key) at fault. This is an existence and count check; it does not compare column values. `persistence_brain`
+  checks the mode record only (not the shared-skill flag record);
 - `floors` is `{ next_sequence, max_sequence, requests, outstanding, effects, max_effect_id, brain_id }`.
 
 The `rows` and `digest` it returns per relation are computed from the digest entries the caller sent, not from the native
-records re-encoded as Postgres text. Several relations are lossy natively, so a re-encode could not match the
+records re-encoded as Postgres text; the native-record check above ties the two together by existence and count. Several relations are lossy natively, so a re-encode could not match the
 primary's digest; the run compares these with the primary's own digests. Foreign keys other than the ones named above
 (request to worktree, binding to worktree) are not checked.
