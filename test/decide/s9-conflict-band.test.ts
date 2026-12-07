@@ -219,6 +219,28 @@ describe('S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-543
       expectedBand('openai/text-embedding-3-large@1536', 0.79, null, 'override'),
     );
 
+    // Slash-form transport labels match their colon-normalized transport override before upstream canonical or calibrated defaults
+    const transportOnly = parseS9ConflictBandOverrides(JSON.stringify({
+      'azure-openai:text-embedding-3-large@1536': { min: 0.8, max: null },
+      'openrouter:openai/text-embedding-3-large@1536': { min: 0.84, max: null },
+    }));
+    expect(resolveS9ConflictBand('azure-openai/text-embedding-3-large', 1536, transportOnly)).toEqual(
+      expectedBand('azure-openai/text-embedding-3-large@1536', 0.8, null, 'override'),
+    );
+    expect(resolveS9ConflictBand('openrouter/openai/text-embedding-3-large', 1536, transportOnly)).toEqual(
+      expectedBand('openrouter/openai/text-embedding-3-large@1536', 0.84, null, 'override'),
+    );
+    expect(resolveS9ConflictBand('azure-openai/text-embedding-3-large', 1536, aliasOverrides)).toEqual(
+      expectedBand('azure-openai/text-embedding-3-large@1536', 0.76, null, 'override'),
+    );
+    const routerOverrides = parseS9ConflictBandOverrides(JSON.stringify({
+      'openai:text-embedding-3-large@1536': { min: 0.72, max: null },
+      'openrouter:openai/text-embedding-3-large@1536': { min: 0.84, max: null },
+    }));
+    expect(resolveS9ConflictBand('openrouter/openai/text-embedding-3-large', 1536, routerOverrides)).toEqual(
+      expectedBand('openrouter/openai/text-embedding-3-large@1536', 0.84, null, 'override'),
+    );
+
     // Uncalibrated models stay exact-key-only: an openai override never leaks onto azure-openai or slash-form uncalibrated models
     const uncalibratedOverrides = parseS9ConflictBandOverrides(JSON.stringify({
       'openai:text-embedding-3-small@1536': { min: 0.9, max: null },
