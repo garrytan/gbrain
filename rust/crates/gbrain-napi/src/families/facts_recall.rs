@@ -1,5 +1,5 @@
 //! The candidate-pool reads of a fact recall: `readFactsEmbeddingColumn`, `listNearestFacts`, `listSlotRows`,
-//! `listPoolUnbackedKeys`, `listCallOffCueFacts`, `listPoolEntityPairs` and `listPooledFactRows`, and memory_recall's two reads,
+//! `readUnslottedTransitionRows`, `listPoolUnbackedKeys`, `listCallOffCueFacts`, `listPoolEntityPairs` and `listPooledFactRows`, and memory_recall's two reads,
 //! `readFactWrittenDates` and `readOwnMemberFactIds` (its dates and own-page flag).
 //!
 //! One `#[napi] impl Brain` block; each method runs one `gbrain_store::facts::recall` call on the pool through
@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use crate::store_binding::{Brain, required};
 use gbrain_store::facts::recall::{
-    CueArgs, NearestArgs, OwnMemberArgs, PairsArgs, PooledRowsArgs, SlotArgs, UnbackedArgs,
+    CueArgs, NearestArgs, OwnMemberArgs, PairsArgs, PooledRowsArgs, SlotArgs, TransitionArgs,
+    UnbackedArgs,
 };
 
 #[napi]
@@ -100,6 +101,19 @@ impl Brain {
         self.run(env, move |s| {
             let a: SlotArgs = required(args, "listSlotRows args")?;
             s.list_slot_rows(&a)
+        })
+    }
+
+    /// `readUnslottedTransitionRows(args)`: resolves the unslotted conversation facts of the pairs that hold a transition cue.
+    #[napi]
+    pub fn read_unslotted_transition_rows<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: TransitionArgs = required(args, "readUnslottedTransitionRows args")?;
+            s.read_unslotted_transition_rows(&a)
         })
     }
 
