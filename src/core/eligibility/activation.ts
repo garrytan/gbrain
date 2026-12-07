@@ -41,6 +41,10 @@ export interface ActivationVerdict {
    * "unconfirmed, agent-written" label, so it never reaches proactive context unlabeled.
    */
   unconfirmed: boolean;
+  /** GST-5461: true when a facts row carries a non-null row_num (markdown ## Facts fence row). */
+  fenced?: boolean;
+  /** GST-5461: stored facts.source_markdown_slug for domain-safe clustering (absent on non-fact tables). */
+  sourceMarkdownSlug?: string | null;
 }
 
 const TABLE_SQL: Readonly<Record<EligibilityTable, string>> = {
@@ -53,8 +57,9 @@ export async function activationVerdicts(engine: Exec, refs: readonly Activation
   const byTable = new Map<EligibilityTable, number[]>();
   for (const r of refs) if (Number.isFinite(r.id)) byTable.set(r.table, [...(byTable.get(r.table) ?? []), r.id]);
   for (const [table, ids] of byTable) {
-    const rows = await engine.executeRaw<{ id: number | string; trust_tier: string; flagged: boolean }>(
-      `SELECT a.id, a.trust_tier, ${activationSuppressedSql(table, 'a')} AS flagged FROM ${TABLE_SQL[table]} a WHERE a.id = ANY($1::bigint[])`, [[...new Set(ids)]]);
+    const factCols = table === 'facts' ? ', (a.row_num IS NOT NULL) AS fenced, a.source_markdown_slug' : '';
+    const rows = await engine.executeRaw<{ id: number | string; trust_tier: string; flagged: boolean; fenced?: boolean; source_markdown_slug?: string | null }>(
+      `SELECT a.id, a.trust_tier, ${activationSuppressedSql(table, 'a')} AS flagged${factCols} FROM ${TABLE_SQL[table]} a WHERE a.id = ANY($1::bigint[])`, [[...new Set(ids)]]);
     for (const row of rows) {
       const tier = storedTrustTier(row.trust_tier);
       const flagged = row.flagged === true;
@@ -63,6 +68,8 @@ export async function activationVerdicts(engine: Exec, refs: readonly Activation
         belowFloor: policy.floor ? !admitsTrust(tier, policy.floor) : false,
         suppressed: policy.suppressFlagged === true && flagged,
         unconfirmed: flagged,
+        ...(row.fenced === true ? { fenced: true } : {}),
+        ...(typeof row.source_markdown_slug === 'string' ? { sourceMarkdownSlug: row.source_markdown_slug } : {}),
       });
     }
   }
@@ -71,7 +78,7 @@ export async function activationVerdicts(engine: Exec, refs: readonly Activation
 
 export interface ActivationPartition<T> {
   /** `unconfirmed`: the kept row carries an unconfirmed instruction-family flag; render its label. */
-  kept: Array<{ item: T; tier: TrustTier; unconfirmed: boolean }>;
+  kept: Array<{ item: T; tier: TrustTier; unconfirmed: boolean; fenced?: boolean; sourceMarkdownSlug?: string | null }>;
   /** Items activation control withheld (authorized for an explicit read, not for injection). */
   withheld: number;
 }
@@ -95,7 +102,13 @@ export async function partitionForActivation<T>(
     const v = verdicts.get(`${ref.table}:${ref.id}`);
     if (!v || v.belowFloor) continue;
     if (v.suppressed) { withheld++; continue; }
-    kept.push({ item, tier: v.tier, unconfirmed: v.unconfirmed });
+    kept.push({
+      item,
+      tier: v.tier,
+      unconfirmed: v.unconfirmed,
+      ...(v.fenced ? { fenced: true } : {}),
+      ...(v.sourceMarkdownSlug !== undefined ? { sourceMarkdownSlug: v.sourceMarkdownSlug } : {}),
+    });
   }
   return { kept, withheld };
 }

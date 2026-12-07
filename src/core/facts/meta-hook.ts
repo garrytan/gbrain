@@ -36,19 +36,34 @@
  */
 
 import type { OperationContext } from './../operations.ts';
-import type { BrainEngine, FactRow } from './../engine.ts';
+import { MAX_SEARCH_LIMIT, type BrainEngine, type FactRow } from './../engine.ts';
 import { effectiveConfidence } from './decay.ts';
 import { readHolders } from '../ops/context.ts';
-import { collapseHotFacts } from './capture-dedup.ts';
+import { collapseHotFacts, type CollapsedHotFact } from './capture-dedup.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
-import { partitionForActivation, suppressionSummary } from '../eligibility/activation.ts';
+import { partitionForActivation, suppressionSummary, type ActivationPartition, type SuppressionSummary } from '../eligibility/activation.ts';
 import { trustFields } from '../eligibility/labels.ts';
-import { quoteFacts } from '../search/transcript-quote.ts';
+import { factsFromQuotedPages, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
 import { callerRelaxesPrivacy, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { isConfigTruthy } from '../config.ts';
-import { callerIdentityKey } from '../access/member-facts.ts';
+import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { admitsTrust, OWNER_TIER_FLOOR } from '../trust/tier.ts';
+import {
+  canCorroborateCluster,
+  DEFAULT_LOOKBACK_DAYS,
+  effectiveRecencyAnchor,
+  HOT_MEMORY_RANKING_KEY,
+  parseHotMemoryRanking,
+  selectHotMemoryFacts,
+  utcDayOf,
+  type HotMemoryCandidate,
+  type HotMemoryLane,
+  type HotMemoryRankingMode,
+  type HotMemoryTailScoring,
+} from './reinforcement.ts';
 
 const DEFAULT_TTL_MS = 30_000;
 const DEFAULT_TOP_K = 10;
@@ -65,10 +80,22 @@ export const HOT_MEMORY_CACHE_MAX_ENTRIES = 1000;
 
 /** DB-plane, default false: hot memory never falls back to other sessions' facts. */
 export const HOT_MEMORY_SESSION_ONLY_KEY = 'context.hot_memory.session_only';
+export { HOT_MEMORY_RANKING_KEY, type HotMemoryLane, type HotMemoryRankingMode };
 
 /** The serve-side reading of `context.hot_memory.session_only`; an unreadable value keeps the default (false). */
 export async function readHotMemorySessionOnly(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
   return isConfigTruthy(await engine.getConfig(HOT_MEMORY_SESSION_ONLY_KEY).catch(() => null));
+}
+
+/** DB-plane reading of `context.hot_memory.ranking`; unset or unreadable values default safely to legacy 'recent'. */
+export async function readHotMemoryRanking(engine: Partial<Pick<BrainEngine, 'getConfig'>>): Promise<HotMemoryRankingMode> {
+  if (typeof engine.getConfig !== 'function') return 'recent';
+  try {
+    return parseHotMemoryRanking(await engine.getConfig(HOT_MEMORY_RANKING_KEY));
+  } catch (err) { // silent-read-ok: unreadable runtime ranking switch defaults safely to legacy 'recent' mode
+    rethrowCapabilityRefusal(err);
+    return 'recent';
+  }
 }
 
 interface CacheEntry {
@@ -77,6 +104,9 @@ interface CacheEntry {
   withdrawals?: string;
   /** The trust policy generation the payload was built under (ENG-11). */
   trustGeneration?: string;
+  engineKey: string;
+  sourceId: string;
+  sessionId: string | null;
 }
 
 const _cache = new Map<string, CacheEntry>();
@@ -91,7 +121,7 @@ export function invalidateHotMemoryForEngine(engine: object): void {
   _generations.set(engine, (_generations.get(engine) ?? 0) + 1);
   const key = ENGINE_KEYS.get(engine);
   if (!key) return;
-  for (const k of _cache.keys()) if (k.split('::')[0] === key) _cache.delete(k);
+  for (const [k, v] of _cache) if (v.engineKey === key) _cache.delete(k);
 }
 
 /**
@@ -132,10 +162,234 @@ function cacheSet(key: string, entry: CacheEntry): void {
  * try/catch in dispatch.ts, so this function is allowed to throw — but it
  * should fail cleanly rather than throw on the happy path.
  */
+export interface GetBrainHotMemoryOpts {
+  topK?: number;
+  ttlMs?: number;
+  sessionOnly?: boolean;
+  untrusted?: boolean;
+  /** Override `context.hot_memory.ranking`; defaults to reading DB config ('recent' when unset). */
+  ranking?: HotMemoryRankingMode;
+  /** Surface opt-in: allow widened 90d fallback & D1 session-fill when ranking !== 'recent'. False on passive MCP _meta. */
+  allowWidenedFallback?: boolean;
+  /** Fact IDs (and collapsed duplicates containing them) to exclude before topK selection. */
+  excludeFactIds?: readonly number[];
+  /** Internal eval/test override for tail scoring ('actr' default, 'effective_confidence' for Arm 1 control). */
+  tailScoring?: HotMemoryTailScoring;
+  /** Internal deterministic clock for tests/evals; bypasses wall-clock TTL cache when supplied. */
+  now?: Date;
+}
+
+type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
+type RankedHotRow = CollapsedHotFact<FactRow> & {
+  collapsed_ids: number[];
+  _lane: HotMemoryLane;
+  _reinforcedDays: number;
+  _unconfirmed: boolean;
+};
+
+/**
+ * GST-5461 Step 1 non-legacy selection pipeline:
+ *   1. Fetch session facts + (Choice D1, when allowWidenedFallback && !sessionOnly) widened 90d pool.
+ *   2. Apply read-time slot ends.
+ *   3. Partition each raw candidate via activation control BEFORE collapsing (so a withheld newer
+ *      copy never hides an eligible older duplicate).
+ *   4. Domain-partitioned collapseHotFacts (visibility + member-page isolation) preserving constituent IDs.
+ *   5. Third-party quoted provenance check + trust-gated capture-cluster corroboration days.
+ *   6. selectHotMemoryFacts: protected 25% recency head + ACT-R × GBrain trust/confidence tail.
+ */
+async function selectRankedHotFacts(
+  ctx: OperationContext,
+  params: {
+    sourceId: string;
+    sessionId: string | null;
+    sessionOnly: boolean;
+    allowWidenedFallback: boolean;
+    topK: number;
+    visibility: ('world' | 'private')[] | undefined;
+    excludePrivate: boolean;
+    worldOnly: boolean;
+    policy: Awaited<ReturnType<typeof proactiveEligibility>>;
+    eligibility: Awaited<ReturnType<typeof proactiveEligibility>>;
+    excludeSet: ReadonlySet<number>;
+    tailScoring: HotMemoryTailScoring;
+    now: Date;
+  },
+): Promise<{ rows: RankedHotRow[]; suppressed: SuppressionSummary | undefined }> {
+  const {
+    sourceId, sessionId, sessionOnly, allowWidenedFallback, topK,
+    visibility, excludePrivate, worldOnly, policy, eligibility, excludeSet, tailScoring, now,
+  } = params;
+
+  const sessionLimit = Math.min(topK * 3, MAX_SEARCH_LIMIT);
+  let fetched: FactRow[] = [];
+  if (sessionId) {
+    fetched = await ctx.engine.listFactsBySession(sourceId, sessionId, {
+      activeOnly: true, limit: sessionLimit, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
+    });
+  }
+  if (!sessionOnly) {
+    if (allowWidenedFallback && fetched.length < sessionLimit) {
+      const since = new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * 86_400_000);
+      const wide = await ctx.engine.listFactsSince(sourceId, since, {
+        activeOnly: true, limit: MAX_SEARCH_LIMIT, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
+      });
+      if (fetched.length === 0) {
+        fetched = wide;
+      } else {
+        const seen = new Set(fetched.map((r) => r.id));
+        for (const row of wide) {
+          if (!seen.has(row.id)) {
+            seen.add(row.id);
+            fetched.push(row);
+          }
+        }
+      }
+    } else if (!allowWidenedFallback && fetched.length === 0) {
+      fetched = await ctx.engine.listFactsSince(sourceId, new Date(now.getTime() - 24 * 60 * 60 * 1000), {
+        activeOnly: true, limit: sessionLimit, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
+      });
+    }
+  }
+
+  fetched = await applySlotEnds(
+    ctx.engine,
+    { sourceId, worldOnly, excludePrivate, minTrust: policy.floor, suppressFlagged: policy.suppressFlagged },
+    fetched,
+    { activeOnly: true },
+  );
+  if (fetched.length === 0) return { rows: [], suppressed: undefined };
+
+  // Astra High #8: per-raw-candidate activation BEFORE collapse so a withheld newer duplicate never hides an eligible older copy.
+  const { kept: admitted, withheld } = await partitionForActivation(
+    ctx.engine,
+    fetched,
+    (r) => ({ table: 'facts', id: r.id }),
+    policy,
+  );
+  const suppressed = suppressionSummary(withheld);
+  if (admitted.length === 0) return { rows: [], suppressed };
+
+  // Domain-partitioned collapse: private never pools with world; member-owned pages never pool with shared or other members.
+  const admittedById = new Map<number, AdmittedFact>(admitted.map((m) => [m.item.id, m]));
+  const domains = new Map<string, FactRow[]>();
+  for (const m of admitted) {
+    const domainKey = `${m.item.visibility}\u0000${ownedPageWithdrawalSubject(m.sourceMarkdownSlug) ?? ''}`;
+    const list = domains.get(domainKey);
+    if (list) list.push(m.item);
+    else domains.set(domainKey, [m.item]);
+  }
+
+  const collapsedClusters: Array<{ rep: CollapsedHotFact<FactRow>; members: AdmittedFact[]; allIds: number[] }> = [];
+  for (const partRows of domains.values()) {
+    const memberToRep = new Map<number, number>();
+    const collapsed = await collapseHotFacts(ctx.engine, sourceId, partRows, memberToRep);
+    const byRep = new Map<number, AdmittedFact[]>();
+    for (const [memberId, repId] of memberToRep) {
+      const m = admittedById.get(memberId);
+      if (!m) continue;
+      const list = byRep.get(repId);
+      if (list) list.push(m);
+      else byRep.set(repId, [m]);
+    }
+    for (const rep of collapsed) {
+      const members = byRep.get(rep.id) ?? [admittedById.get(rep.id)!];
+      const allIds = members.map((m) => m.item.id).sort((a, b) => a - b);
+      if (excludeSet.size > 0 && allIds.some((id) => excludeSet.has(id))) continue;
+      collapsedClusters.push({ rep, members, allIds });
+    }
+  }
+  if (collapsedClusters.length === 0) return { rows: [], suppressed };
+
+  // Check third-party chat/transcript page provenance across all surviving cluster members.
+  const idsForQuoteCheck: number[] = [];
+  for (const c of collapsedClusters) {
+    for (const m of c.members) {
+      if (!isQuotedFactSource(m.item.source)) idsForQuoteCheck.push(m.item.id);
+    }
+  }
+  const quotedPageIds =
+    idsForQuoteCheck.length > 0 && typeof ctx.engine.executeRaw === 'function'
+      ? await factsFromQuotedPages(ctx.engine, idsForQuoteCheck)
+      : new Set<number>();
+
+  const candidates: HotMemoryCandidate<CollapsedHotFact<FactRow> & { collapsed_ids: number[]; _unconfirmed: boolean }>[] =
+    collapsedClusters.map(({ rep, members, allIds }) => {
+      // Never let a newer untrusted or flagged duplicate downgrade a clean trusted member of the same cluster.
+      const cleanMembers = members.filter((m) => !m.unconfirmed && m.tier !== 'external_untrusted');
+      const repMember =
+        cleanMembers.length > 0 && (admittedById.get(rep.id)!.unconfirmed || admittedById.get(rep.id)!.tier === 'external_untrusted')
+          ? cleanMembers.reduce((a, b) =>
+              b.item.created_at.getTime() > a.item.created_at.getTime() ||
+              (b.item.created_at.getTime() === a.item.created_at.getTime() && b.item.id > a.item.id)
+                ? b
+                : a,
+            )
+          : admittedById.get(rep.id)!;
+
+      const ownerBacked = cleanMembers.some((m) => admitsTrust(m.tier, OWNER_TIER_FLOOR));
+      const scopeMembers = ownerBacked
+        ? cleanMembers.filter((m) => admitsTrust(m.tier, OWNER_TIER_FLOOR))
+        : members;
+      const collapsedIds = scopeMembers.map((m) => m.item.id).sort((a, b) => a - b);
+      const slugs = rep.entity_slugs;
+      const repRow: CollapsedHotFact<FactRow> & { collapsed_ids: number[]; _unconfirmed: boolean } = {
+        ...repMember.item,
+        ...(slugs ? { entity_slugs: slugs } : {}),
+        collapsed_ids: collapsedIds.length > 0 ? collapsedIds : allIds,
+        _unconfirmed: repMember.unconfirmed,
+      };
+
+      const isQuotedMember = (m: AdmittedFact) =>
+        isQuotedFactSource(m.item.source) || quotedPageIds.has(m.item.id);
+      const quotedProvenance = scopeMembers.some(isQuotedMember);
+      const inSession = sessionId !== null && scopeMembers.some((m) => m.item.source_session === sessionId);
+      const repAnchor = effectiveRecencyAnchor({ ...repMember.item, fenced: repMember.fenced });
+
+      const corroborators = members.filter((m) =>
+        canCorroborateCluster(
+          { trustTier: m.tier, unconfirmed: m.unconfirmed, quotedProvenance: isQuotedMember(m) },
+          repMember.tier,
+        ),
+      );
+      let firstObservedAt = repAnchor;
+      let recencyAnchor = repAnchor;
+      const reinforcementDays: string[] = [];
+      if (corroborators.length > 0) {
+        const anchors = corroborators.map((m) => effectiveRecencyAnchor({ ...m.item, fenced: m.fenced }));
+        firstObservedAt = anchors.reduce((min, d) => (d.getTime() < min.getTime() ? d : min), anchors[0]!);
+        recencyAnchor = anchors.reduce((max, d) => (d.getTime() > max.getTime() ? d : max), anchors[0]!);
+        for (const a of anchors) {
+          const day = utcDayOf(a);
+          if (day) reinforcementDays.push(day);
+        }
+      }
+
+      return {
+        fact: repRow,
+        trustTier: repMember.tier,
+        fenced: repMember.fenced,
+        inSession,
+        unconfirmed: repMember.unconfirmed,
+        quotedProvenance,
+        firstObservedAt,
+        recencyAnchor,
+        reinforcementDays,
+      };
+    });
+
+  const selected = selectHotMemoryFacts(candidates, { topK, asOf: now, tailScoring });
+  const rows: RankedHotRow[] = selected.map((s) => ({
+    ...s.fact,
+    _lane: s.lane,
+    _reinforcedDays: s.reinforcedDays,
+  }));
+  return { rows, suppressed };
+}
+
 export async function getBrainHotMemoryMeta(
   name: string,
   ctx: OperationContext,
-  opts: { topK?: number; ttlMs?: number; sessionOnly?: boolean; untrusted?: boolean } = {},
+  opts: GetBrainHotMemoryOpts = {},
 ): Promise<Record<string, unknown> | undefined> {
   // Don't inject on tool calls that themselves manipulate hot memory —
   // the agent doesn't need the brain's hot memory wrapped around its own
@@ -181,17 +435,23 @@ export async function getBrainHotMemoryMeta(
   // GST-687: an untrusted (remote MCP) reader gets facts below the owner's tier quoted; it is part of the key.
   const untrusted = opts.untrusted ?? ctx.remote !== false;
   const topK = Math.max(1, Math.min(opts.topK ?? DEFAULT_TOP_K, 25));
+  const allowWidenedFallback = opts.allowWidenedFallback === true;
+  const tailScoring: HotMemoryTailScoring = opts.tailScoring ?? 'actr';
+  const excludeIds = opts.excludeFactIds?.length
+    ? [...new Set(opts.excludeFactIds.filter((id) => Number.isFinite(id)))].sort((a, b) => a - b)
+    : [];
+  const excludeSet = new Set(excludeIds);
+  const useCache = opts.now === undefined;
 
-  // The watermark and the trust generation are read before the rows, so a
-  // build that raced a forget or a trust transition stores the older value
-  // and the next hit rebuilds. The eligibility is read after the generation:
-  // a `trust.%` config change bumps it.
-  // The two are independent, so they are sent together (one round trip).
+  // The watermark, trust generation, and runtime ranking switch are read before
+  // the rows in one concurrent wave, so a build that raced a forget, trust
+  // transition, or config flip never stores stale state and serial depth stays flat.
   const generation = _generations.get(ctx.engine) ?? 0;
   const withdrawalsRead = withdrawalWatermark(ctx.engine, sourceId);
   const trustGenerationRead = readTrustGeneration(ctx.engine);
+  const rankingRead = opts.ranking !== undefined ? Promise.resolve(opts.ranking) : readHotMemoryRanking(ctx.engine);
   trustGenerationRead.catch(() => {});
-  const withdrawals = await withdrawalsRead;
+  const [withdrawals, ranking] = await Promise.all([withdrawalsRead, rankingRead]);
   let trustGeneration: string;
   let policy: Awaited<ReturnType<typeof proactiveEligibility>>;
   try {
@@ -200,25 +460,45 @@ export async function getBrainHotMemoryMeta(
   } catch {
     return undefined;
   }
-  // The effective eligibility is part of the key: two connections with
-  // different floors never share an entry.
-  // GST-359 C2: and the caller's identity (attested actor, member, audience): a member's own private facts ride the
-  // payload, so two people behind one credential and one session id never share an entry. Unbound callers add nothing.
+  // Collision-free structured cache key (Astra High #10): covers engine, source,
+  // visibility tier, session (distinguishing null from '_'), allow-list, eligibility,
+  // session-only, quoting, topK, ranking mode, widened-fallback opt-in, tail scoring,
+  // excluded IDs, and attested caller identity.
+  const engineKey = engineCacheField(ctx.engine);
   const identityKey = ctx.remote === false ? '' : callerIdentityKey();
-  const cacheKey = `${engineCacheField(ctx.engine)}::${encodeCacheField(sourceId)}::${tier}::${encodeCacheField(sessionId ?? '_')}::${allowListHash}::${encodeCacheField(eligibilityCacheField(policy))}::${sessionOnly ? 'session-only' : 'fallback'}::${untrusted ? 'quoted' : 'raw'}${identityKey ? `::xid=${identityKey}` : ''}`;
+  const cacheKey = JSON.stringify([
+    engineKey,
+    sourceId,
+    tier,
+    sessionId,
+    allowListHash,
+    eligibilityCacheField(policy),
+    sessionOnly,
+    untrusted,
+    topK,
+    ranking,
+    allowWidenedFallback,
+    tailScoring,
+    excludeIds.length ? excludeIds : null,
+    identityKey,
+  ]);
 
   // Cache hit?
-  const cached = _cache.get(cacheKey);
-  if (cached) {
-    if (cached.expiresAt > Date.now() && cached.withdrawals === withdrawals && cached.trustGeneration === trustGeneration) return cached.payload;
-    // Expired or withdrawn since: evict BEFORE the rebuild. If the rebuild
-    // below throws (the caller's try/catch absorbs it), the dead entry must
-    // not linger — with remote-influencable keys, lingering corpses defeat
-    // the size bound.
-    _cache.delete(cacheKey);
+  if (useCache) {
+    const cached = _cache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt > Date.now() && cached.withdrawals === withdrawals && cached.trustGeneration === trustGeneration) return cached.payload;
+      // Expired or withdrawn since: evict BEFORE the rebuild. If the rebuild
+      // below throws (the caller's try/catch absorbs it), the dead entry must
+      // not linger — with remote-influencable keys, lingering corpses defeat
+      // the size bound.
+      _cache.delete(cacheKey);
+    }
   }
-  const store = (entry: CacheEntry) => {
-    if ((_generations.get(ctx.engine) ?? 0) === generation) cacheSet(cacheKey, { ...entry, withdrawals, trustGeneration });
+  const store = (entry: { expiresAt: number; payload: Record<string, unknown> | undefined }) => {
+    if (useCache && (_generations.get(ctx.engine) ?? 0) === generation) {
+      cacheSet(cacheKey, { ...entry, withdrawals, trustGeneration, engineKey, sourceId, sessionId });
+    }
   };
 
   // Build a fresh payload. Visibility tier: remote → world-only;
@@ -226,9 +506,55 @@ export async function getBrainHotMemoryMeta(
   const visibility = worldOnly ? ['world'] as ('world' | 'private')[] : undefined;
 
   // Floor, quarantined pages and needs_rederive apply in SQL; activation
-  // control runs after ranking so the withheld count can be reported.
+  // control runs per-candidate (ranked mode) or after collapse (legacy mode).
   const eligibility = { ...policy, suppressFlagged: false };
+  const now = opts.now ?? new Date();
 
+  if (ranking !== 'recent') {
+    const { rows: rankedRows, suppressed } = await selectRankedHotFacts(ctx, {
+      sourceId, sessionId, sessionOnly, allowWidenedFallback, topK,
+      visibility, excludePrivate, worldOnly, policy, eligibility, excludeSet, tailScoring, now,
+    });
+    if (rankedRows.length === 0 && !suppressed) {
+      store({ expiresAt: Date.now() + ttl, payload: undefined });
+      return undefined;
+    }
+    const quotedRows = await quoteFacts(ctx.engine, rankedRows, untrusted);
+    const payload = {
+      brain_hot_memory: {
+        source_id: sourceId,
+        session_id: sessionId,
+        ...(suppressed ? { suppressed } : {}),
+        facts: quotedRows.map((r) => ({
+          id: r.id,
+          fact: r.fact,
+          kind: r.kind,
+          notability: r.notability,
+          entity_slug: r.entity_slug,
+          ...(r.entity_slugs ? { entity_slugs: r.entity_slugs } : {}),
+          valid_from: r.valid_from?.toISOString() ?? null,
+          created_at: r.created_at.toISOString(),
+          context: r.context ?? null,
+          confidence: Number(effectiveConfidence(r, now).toFixed(3)),
+          ...(r.attributed_to ? { attributed_to: r.attributed_to } : {}),
+          ...trustFields(r.trust_tier, r.write_origin),
+          ...(r._unconfirmed ? { unconfirmed: true as const } : {}),
+          ...(r.quoted ? { quoted: r.quoted } : {}),
+          lane: r._lane,
+          ...(r._reinforcedDays > 0 ? { reinforced_days: r._reinforcedDays } : {}),
+        })),
+      },
+    };
+    let expiresAt = Date.now() + ttl;
+    for (const r of rankedRows) {
+      const vu = r.valid_until?.getTime();
+      if (vu !== undefined && Number.isFinite(vu) && vu < expiresAt) expiresAt = vu;
+    }
+    store({ expiresAt, payload });
+    return payload;
+  }
+
+  // Legacy 'recent' mode (default under sb2-03 B1): 100% byte-identical behavior, 0 extra reads.
   // #5888 V2: over-fetch so collapsing duplicates still fills topK.
   let fetched: FactRow[] = [];
   if (sessionId) {
@@ -239,7 +565,7 @@ export async function getBrainHotMemoryMeta(
   // If no session-scoped rows, fall back to recent across the source, unless
   // the caller asked for this session's facts only.
   if (fetched.length === 0 && !sessionOnly) {
-    fetched = await ctx.engine.listFactsSince(sourceId, new Date(Date.now() - 24 * 60 * 60 * 1000), {
+    fetched = await ctx.engine.listFactsSince(sourceId, new Date(now.getTime() - 24 * 60 * 60 * 1000), {
       activeOnly: true, limit: topK * 3, visibility, excludePrivate, fingerprint: true, eligibility,
     });
   }
@@ -253,12 +579,12 @@ export async function getBrainHotMemoryMeta(
   // One representative per (fingerprint, entity) group, then sort by
   // effective confidence (decayed) before truncating.
   const collapsed = await collapseHotFacts(ctx.engine, sourceId, fetched);
-  const now = new Date();
   collapsed.sort((a, b) => effectiveConfidence(b, now) - effectiveConfidence(a, now));
   const { kept, withheld } = await partitionForActivation(ctx.engine, collapsed, r => ({ table: 'facts', id: r.id }), policy);
-  const rows = kept.slice(0, topK).map(k => k.item);
+  const eligibleKept = excludeSet.size > 0 ? kept.filter(k => !excludeSet.has(k.item.id)) : kept;
+  const rows = eligibleKept.slice(0, topK).map(k => k.item);
   // Under trust.agent_activation=allow (the default) a flagged fact stays in the block, labeled unconfirmed.
-  const unconfirmed = new Set(kept.filter(k => k.unconfirmed).map(k => k.item.id));
+  const unconfirmed = new Set(eligibleKept.filter(k => k.unconfirmed).map(k => k.item.id));
   const suppressed = suppressionSummary(withheld);
   if (rows.length === 0 && !suppressed) {
     store({ expiresAt: Date.now() + ttl, payload: undefined });
@@ -312,18 +638,11 @@ export async function getBrainHotMemoryMeta(
 
 /** Invalidate the cache for a (source_id, session_id) pair after extraction. */
 export function bumpHotMemoryCache(sourceId: string, sessionId: string | null): void {
-  // Walk the cache and prune any entry matching this source+session
-  // regardless of visibility tier, allow-list hash, OR engine — key layout is
-  // engine::encField(source)::tier::encField(session)::allowHash::eligibility::scope. Pruning
-  // across engines is deliberate over-invalidation: a bump is a freshness
-  // signal and a stale-drop on a sibling engine costs one rebuild, never a
-  // leak. Components are ':'-encoded, so split('::') slices cleanly even
-  // when the source/session id itself contains '::' (F5).
-  const encSource = encodeCacheField(sourceId);
-  const encSession = encodeCacheField(sessionId ?? '_');
-  for (const k of _cache.keys()) {
-    const parts = k.split('::');
-    if (parts[1] === encSource && parts[3] === encSession) _cache.delete(k);
+  // Walk the cache and prune any entry matching this exact (sourceId, sessionId)
+  // across engines, tiers, allow-lists, and ranking modes. Matching stored entry
+  // metadata avoids delimiter collisions and keeps null distinct from '_'.
+  for (const [k, v] of _cache) {
+    if (v.sourceId === sourceId && v.sessionId === sessionId) _cache.delete(k);
   }
 }
 
@@ -339,12 +658,6 @@ function engineCacheField(engine: object): string {
     ENGINE_KEYS.set(engine, k);
   }
   return k;
-}
-
-/** Percent-encode ':' so a caller-controlled id can't inject the '::' key
- * delimiter (F5). Cheap, reversible, and keeps keys human-readable. */
-function encodeCacheField(v: string): string {
-  return v.replace(/:/g, '%3A');
 }
 
 /** Test helper: clear the cache. */

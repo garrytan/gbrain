@@ -462,6 +462,38 @@ entity cards, volunteered pages and `recall` are unchanged, and so is the
 `_meta.brain_hot_memory` block on MCP tool calls. `gbrain config unset
 context.hot_memory.session_only` restores the fallback.
 
+### Hot memory ranking (`context.hot_memory.ranking`)
+
+By default (`recent`), hot memory keeps legacy 24-hour fallback behavior, which
+leaves a quiet session after a weekend with no fallback facts. To recover
+standing preferences and decisions across idle gaps while protecting what just
+happened, enable `recency_head` (DB plane, opt-in):
+
+```bash
+gbrain config set context.hot_memory.ranking recency_head
+```
+
+**Say to your agent:** *"Turn on recency-head hot memory ranking so standing
+preferences survive a quiet weekend."* Your agent runs the command above.
+
+With `recency_head` enabled on `turn_context` and `context_pack`:
+
+- **Session-first backfill:** Current-session facts stay first; remaining open
+  slots backfill from the last 90 days of ranked history unless
+  `context.hot_memory.session_only` is enabled.
+- **Protected 25% recency head:** The newest `ceil(topK / 4)` trusted facts stay
+  pinned at the front and survive token-budget trimming ahead of older tail
+  facts. Untrusted, unconfirmed, and quoted third-party rows never enter the
+  protected head.
+- **Capture-cluster reinforcement:** Tail slots rank by blended ACT-R
+  activation and trust/confidence decay, rewarding trusted facts corroborated
+  across distinct UTC days in the same visibility and member-page domain.
+
+Passive MCP `_meta.brain_hot_memory` payloads keep the 24-hour fallback window
+so idle brains do not inflate tool responses. `reinforced` is accepted and uses
+the same ranked path until persistent cross-day reinforcement ships in Step 2;
+`gbrain config unset context.hot_memory.ranking` returns to legacy `recent`.
+
 ## Privacy and visibility
 
 - **What the assistant said** is saved as its own fact, never as yours. The
