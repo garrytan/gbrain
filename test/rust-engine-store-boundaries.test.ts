@@ -1385,4 +1385,37 @@ return finalFiveCases;
     if (c.id.startsWith('META-') && c.id.includes('leading')) expect(result.stdout).toContain('banned_macro_metavariable_path');
   });
 
+  const lastCases = (() => {
+type LastCase = { id: string; files: Record<string, string>; domains?: Record<string, string>; allow?: string[][]; serde?: boolean; want: number; diagnostic?: string };
+const derives = '#[derive(serde::Serialize, serde::Deserialize)]\n';
+const finalFourCases: LastCase[] = [
+  { id: 'F1-unicode-decomposed', files: { kv: 'pub use crate::facts::FactRecord as Café;\n', facts: 'pub struct FactRecord;\n', pages: 'use crate::kv::Cafe\u0301;\npub fn take(_: Cafe\u0301) {}\n' }, allow: [['kv', 'facts']], want: 1, diagnostic: 'crosses a domain boundary' },
+  { id: 'F1-unicode-precomposed-control', files: { kv: 'pub use crate::facts::FactRecord as Café;\n', facts: 'pub struct FactRecord;\n', pages: 'use crate::kv::Café;\npub fn take(_: Café) {}\n' }, allow: [['kv', 'facts']], want: 1, diagnostic: 'crosses a domain boundary' },
+  { id: 'F1-unicode-same-domain', domains: { facts: 'pages' }, files: { kv: 'pub use crate::facts::FactRecord as Café;\n', facts: 'pub struct FactRecord;\n', pages: 'use crate::kv::Cafe\u0301;\npub fn take(_: Cafe\u0301) {}\n' }, allow: [['kv', 'facts']], want: 0 },
+  { id: 'F1-unicode-module-alias', files: { kv: 'pub use crate::facts as Café;\n', facts: 'pub struct FactRecord;\n', pages: 'use crate::kv::Cafe\u0301::FactRecord;\npub fn take(_: FactRecord) {}\n' }, allow: [['kv', 'facts']], want: 1, diagnostic: 'crosses a domain boundary' },
+  { id: 'F2-directional-rename', serde: true, files: { pages: derives + 'pub struct Record {\n #[serde(rename(serialize = "display-name", deserialize = "display_name"))]\n value: u32,\n}\n' }, want: 0 },
+  { id: 'F2-directional-rename-all', serde: true, files: { pages: derives + '#[serde(rename_all(serialize = "kebab-case", deserialize = "snake_case"))]\npub struct Record { display_name: u32 }\n' }, want: 0 },
+  { id: 'F2-directional-rename-all-fields', serde: true, files: { pages: derives + '#[serde(rename_all_fields(serialize = "kebab-case", deserialize = "snake_case"))]\npub enum Record { One { display_name: u32 } }\n' }, want: 0 },
+  { id: 'F2-nested-bound-control', serde: true, files: { pages: '#[derive(serde::Serialize)]\n#[serde(bound(serialize = "u32: crate::facts::Marker"))]\npub struct Record { value: u32 }\n', facts: 'pub trait Marker {}\nimpl Marker for u32 {}\n' }, want: 1, diagnostic: 'crosses a domain boundary' },
+  { id: 'F3-unrelated-macro-reexport', files: { kv: 'macro_rules! PageRecord { () => {} }\n', pages: 'pub struct PageRecord;\n', lib: 'pub use crate::pages::PageRecord;\n' }, allow: [['(root)', 'pages']], want: 0 },
+  { id: 'F3-ordinary-reexport-control', files: { pages: 'pub struct PageRecord;\n', lib: 'pub use crate::pages::PageRecord;\n' }, allow: [['(root)', 'pages']], want: 0 },
+  { id: 'F4-generated-glob', files: { kv: 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', pages: 'use crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  { id: 'F4-generated-explicit-control', files: { kv: 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', pages: 'use crate::kv::Generated;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  { id: 'F4-ordinary-glob-control', files: { kv: 'pub struct Generated;\n', pages: 'use crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 0 },
+  { id: 'F4-generated-chained-glob', files: { kv: 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', lib: 'pub mod relay { pub use crate::kv::*; }\n', pages: 'use crate::relay::*;\npub fn take(_: Generated) {}\n' }, domains: { relay: 'core' }, want: 1, diagnostic: 'banned_generated_item_import' },
+];
+return finalFourCases;
+})();
+  for (const c of lastCases) it(`last ${c.id}`, () => {
+    const root = mkdtempSync(join(tmpdir(), 'store-last-four-')); tempDirs.push(root);
+    const domains: Record<string, string> = { kv: 'core', pages: 'pages', facts: 'facts', ...c.domains };
+    const header = 'pub mod kv;\npub mod pages;\npub mod facts;\n';
+    const files = { kv: '', pages: '', facts: '', ...c.files, lib: header + (c.files.lib ?? '') };
+    for (const [name, text] of Object.entries(files)) { const p = join(root, STORE_SRC, name + '.rs'); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); }
+    const data = join(root, 'rust/scripts/store-boundaries'); mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, 'domains.tsv'), Object.entries(domains).map(r => r.join('\t')).join('\n') + '\n');
+    for (const name of ['allowlist.tsv', 'baseline.tsv']) writeFileSync(join(data, name), (c.allow ?? []).map(r => r.join('\t')).join('\n') + '\n');
+    const r = run('--root', root); expect(r.code).toBe(c.want); if (c.diagnostic) expect(r.stdout).toContain(c.diagnostic);
+  });
+
 });
