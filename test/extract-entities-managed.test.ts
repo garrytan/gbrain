@@ -7,7 +7,9 @@
  * its canonical file) and the stub's journal holds both requests; the backlink is the edge the bullet's markdown link
  * derives at publication, not a direct database row. G6: a new entity's stub carries its timeline bullet in its own
  * put_page (one request, one commit), and one call's entity writes are submitted as one batch, which Postgres publishes
- * as one group. Synthetic content only.
+ * as one group. Until a managed entity publishes as one write (the lane owner's ruling, part b), a name that needs a new
+ * stub is refused with managed_extract_stub_unavailable before anything is written for it; the stub tests below assert
+ * that refusal, and part b restores the stub halves. Synthetic content only.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -18,7 +20,6 @@ import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testWaitMs } from './helpers/wait-for.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
-import { FIXTURE_MEMBER } from './engine-parity/bound-key.ts';
 import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
 
 const op = operations.find(o => o.name === 'extract_entities')!;
@@ -31,6 +32,10 @@ async function seed(engine: BrainEngine) {
 }
 /** The existing entity page, written through put_page: the page door on a managed brain, so it has its canonical file. */
 const seedEntity = (ctx: OperationContext) => operations.find(o => o.name === 'put_page')!.handler(ctx, { slug: 'people/alice-example', content: ALICE });
+const seedCedar = (ctx: OperationContext) => operations.find(o => o.name === 'put_page')!.handler(ctx,
+  { slug: 'people/cedar-example', content: '---\ntype: person\ntitle: Cedar Example\n---\n\nA person.\n' });
+type Refusal = { code?: string; message?: string; why?: string };
+const refusal = (p: Promise<unknown>) => p.then(() => null, e => e as Refusal);
 const page = async (engine: BrainEngine, slug: string) => (await engine.executeRaw<{ trust_tier: string; frontmatter: Record<string, unknown> }>(
   "SELECT trust_tier, frontmatter FROM pages WHERE slug=$1 AND deleted_at IS NULL", [slug]))[0];
 const timeline = async (engine: BrainEngine, slug: string) => engine.executeRaw<{ trust_tier: string }>(
@@ -43,8 +48,6 @@ const backlinks = async (engine: BrainEngine, slug: string) => engine.executeRaw
 const DIRECT_EDGE = [{ link_type: '', link_source: 'markdown' }];
 /** G5: a managed brain writes no direct backlink; the edge is the one the timeline bullet's `[source](source)` link derives. */
 const BULLET_EDGE = { link_type: 'mentions', link_source: 'markdown' };
-/** A managed stub also derives the edge its `source:` frontmatter field names. */
-const STUB_EDGES = [BULLET_EDGE, { link_type: 'source', link_source: 'frontmatter' }];
 
 const snapshot = async (engine: BrainEngine) => Object.fromEntries(await Promise.all(['people/cedar-example', 'people/alice-example'].map(async slug => {
   const row = await page(engine, slug);
@@ -52,7 +55,8 @@ const snapshot = async (engine: BrainEngine) => Object.fromEntries(await Promise
     timeline: (await timeline(engine, slug)).map(t => t.trust_tier), backlinks: await backlinks(engine, slug) }];
 })));
 const TEXT = 'Lunch with Cedar Example and Alice Example today.';
-const UNTRUSTED_TEXT = 'Lunch with Cedar Example today.';
+const ALICE_TEXT = 'Lunch with Alice Example today.';
+const UNTRUSTED_TEXT = 'Lunch with Cedar Example and Alice Example today.';
 type Baseline = { result: Awaited<ReturnType<typeof run>>; rows: Awaited<ReturnType<typeof snapshot>> };
 const plainEngines: PGLiteEngine[] = [];
 let baseline: Baseline;
@@ -79,87 +83,85 @@ async function unmanaged(text: string, untrusted: boolean): Promise<Baseline> {
 
 for (const databaseUrl of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABASE_URL] : [])])
 describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres' : 'pglite'})`, () => {
-  test('a new entity gets a quarantined stub, a timeline row and a backlink; an existing entity gets its timeline row', async () => {
-    const text = TEXT;
+  test('a new entity is refused with managed_extract_stub_unavailable and nothing is written for it; an existing entity gets its timeline row', async () => {
     const plain = baseline;
     expect(plain.rows['people/cedar-example']).toMatchObject({ provenance: 'auto-extracted', status: 'unverified' });
-    expect(plain.rows['people/cedar-example']!.timeline).toHaveLength(1);
     expect(plain.rows['people/alice-example']!.timeline).toHaveLength(1);
+    expect(plain.rows['people/alice-example']!.backlinks).toEqual(DIRECT_EDGE);
     await managedBrain(async ({ engine, ctx }) => {
       await seedEntity(ctx);
-      const result = await run(ctx, text);
+      // The interim guard: Cedar would need a stub, so the call stops before any write for it, with the typed refusal.
+      const error = await refusal(run(ctx, TEXT));
+      expect({ code: error?.code, names: error?.message?.includes('people/cedar-example') }).toEqual({ code: 'managed_extract_stub_unavailable', names: true });
+      const journal = await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE slug='people/cedar-example'");
+      expect({ page: (await page(engine, 'people/cedar-example')) !== undefined, timeline: await timeline(engine, 'people/cedar-example'), journal })
+        .toEqual({ page: false, timeline: [], journal: [] });
+      // The existing entity alone still matches the unmanaged brain row for row (the edge is the bullet's, as in G5).
+      const result = await run(ctx, ALICE_TEXT);
       expect(result.status).toBe('ok');
-      expect(result.entities.find(e => e.slug === 'people/cedar-example')).toMatchObject({ action: 'created', quarantined: true, timelineAdded: true, backlinkCreated: true });
-      expect(result.entities.find(e => e.slug === 'people/alice-example')).toMatchObject({ action: 'updated', timelineAdded: true, backlinkCreated: true });
+      const alice = plain.result.entities.find(e => e.slug === 'people/alice-example')!;
       expect(result.entities.map(({ slug, action, timelineAdded, backlinkCreated }) => ({ slug, action, timelineAdded, backlinkCreated })))
-        .toEqual(plain.result.entities.map(({ slug, action, timelineAdded, backlinkCreated }) => ({ slug, action, timelineAdded, backlinkCreated })));
-      expect(plain.rows['people/cedar-example']!.backlinks).toEqual(DIRECT_EDGE);
-      expect(plain.rows['people/alice-example']!.backlinks).toEqual(DIRECT_EDGE);
-      expect(await snapshot(engine)).toEqual({
-        'people/cedar-example': { ...plain.rows['people/cedar-example'], backlinks: STUB_EDGES },
-        'people/alice-example': { ...plain.rows['people/alice-example'], backlinks: [BULLET_EDGE] },
-      });
-      const journal = await engine.executeRaw<{ operation: string; state: string }>(
-        "SELECT operation, state FROM persistence_requests WHERE slug='people/cedar-example' ORDER BY sequence");
-      // G6: the stub's timeline bullet rides in its put_page, so the new entity is one request and one commit.
-      expect(journal).toEqual([{ operation: 'put_page', state: 'committed' }]);
+        .toEqual([{ slug: alice.slug, action: alice.action, timelineAdded: alice.timelineAdded, backlinkCreated: alice.backlinkCreated }]);
+      expect((await snapshot(engine))['people/alice-example']).toEqual({ ...plain.rows['people/alice-example'], backlinks: [BULLET_EDGE] });
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
-  test('an untrusted source page caps the stub and timeline tier as on an unmanaged brain', async () => {
+  test('an untrusted source page caps the timeline tier as on an unmanaged brain; a new entity is still refused', async () => {
     const plain = untrustedBaseline;
     expect(plain.rows['people/cedar-example']!.tier).toBe('external_untrusted');
+    expect(plain.rows['people/alice-example']!.timeline).toEqual(['external_untrusted']);
     await managedBrain(async ({ engine, ctx }) => {
       await seedEntity(ctx);
-      await run(ctx, UNTRUSTED_TEXT);
-      expect(plain.rows['people/cedar-example']!.backlinks).toEqual(DIRECT_EDGE);
-      expect(await snapshot(engine)).toEqual({ ...plain.rows, 'people/cedar-example': { ...plain.rows['people/cedar-example'], backlinks: STUB_EDGES } });
+      expect((await refusal(run(ctx, UNTRUSTED_TEXT)))?.code).toBe('managed_extract_stub_unavailable');
+      await run(ctx, ALICE_TEXT);
+      const rows = await snapshot(engine);
+      expect(rows['people/cedar-example']!.tier).toBeUndefined();
+      expect(rows['people/alice-example']).toEqual({ ...plain.rows['people/alice-example'], backlinks: [BULLET_EDGE] });
     }, { databaseUrl, setup: async ({ engine }) => {
       await seed(engine);
       await engine.executeRaw("UPDATE pages SET trust_tier='external_untrusted' WHERE slug='meetings/notes'");
     } });
   }, 180_000);
 
-  test('a refused write returns its envelope, never a raw guard error, and writes no stub', async () => {
+  test('a refused write returns its envelope, never a raw guard error, and writes no timeline row', async () => {
     await managedBrain(async ({ engine, ctx }) => {
+      await seedEntity(ctx);
       await engine.transaction(async tx => {
         await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true),set_config('gbrain.persistence_protocol','2',true)");
         await tx.executeRaw("UPDATE sources SET archived=true WHERE id='default'");
       });
-      const error = await run(ctx, 'Lunch with Cedar Example today.').then(() => null, e => e as { code?: string; message: string });
+      const error = await refusal(run(ctx, ALICE_TEXT));
       expect(error?.code).toBe('source_changed');
       expect(error?.message).not.toContain('writer_coordinator_required');
-      expect(await page(engine, 'people/cedar-example')).toBeUndefined();
+      expect(await timeline(engine, 'people/alice-example')).toEqual([]);
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
-  test('a stub write still pending stops the batch with write_pending and names what was already written', async () => {
+  test('a timeline write still pending stops the batch with write_pending and names what was already written', async () => {
     await managedBrain(async ({ engine, ctx }) => {
       await seedEntity(ctx);
-      // Alice's timeline row is a page-door write too, so only the stub's put_page is held back, past the reply deadline.
+      await seedCedar(ctx);
+      // Both entities exist, so each is one add_timeline_entry; only the second (Cedar's) is held, past the reply deadline.
       let release!: () => void;
       const held = new Promise<void>(resolve => { release = resolve; });
-      installFaultHook(async (point, detail) => { if (point === 'consumer:preparing' && detail.operation === 'put_page') await held; });
-      const error = await run({ ...ctx, writeWaitMs: testWaitMs(5_000) }, 'Lunch with Alice Example and Cedar Example today.')
-        .then(() => null, e => e as { code?: string; why?: string })
-        .finally(() => { installFaultHook(undefined); release(); });
+      let seen = 0;
+      installFaultHook(async (point, detail) => { if (point === 'consumer:preparing' && detail.operation === 'add_timeline_entry' && ++seen === 2) await held; });
+      const error = await refusal(run({ ...ctx, writeWaitMs: testWaitMs(5_000) }, 'Lunch with Alice Example and Cedar Example today.')
+        .finally(() => { installFaultHook(undefined); release(); }));
       expect(error?.code).toBe('write_pending');
       if (!databaseUrl) {
         expect(error?.why).toContain('1 of 2 entities were written before Cedar Example: people/alice-example');
-        // The accepted stub publishes on its own; its timeline row and backlink wait for the rerun.
-        expect(await timeline(engine, 'people/cedar-example')).toEqual([]);
-        expect(await backlinks(engine, 'people/cedar-example')).toEqual([]);
+        expect(await timeline(engine, 'people/alice-example')).toHaveLength(1);
         return;
       }
-      // G6 on Postgres: Alice's bullet and Cedar's stub are one publication group, so the held stub holds Alice's bullet
-      // too: nothing was written yet, and the reply claims no entity as written.
+      // G6 on Postgres: both bullets are one publication group, so the held bullet holds Alice's too: nothing was
+      // written yet, and the reply claims no entity as written.
       expect(error?.why ?? '').not.toContain('were written before');
       expect(await timeline(engine, 'people/alice-example')).toEqual([]);
-      expect(await page(engine, 'people/cedar-example')).toBeUndefined();
       // Released, both accepted writes publish together, each committed, in one transaction.
       let rows: Array<{ slug: string; state: string; published: string | null }> = [];
       for (const start = Date.now(); Date.now() - start < 30_000; await new Promise(r => setTimeout(r, 200))) {
-        rows = await engine.executeRaw("SELECT slug,state,published_at::text AS published FROM persistence_requests WHERE slug IN ('people/alice-example','people/cedar-example') AND operation IN ('put_page','add_timeline_entry') AND intent ? 'page_batch' ORDER BY slug");
+        rows = await engine.executeRaw("SELECT slug,state,published_at::text AS published FROM persistence_requests WHERE slug IN ('people/alice-example','people/cedar-example') AND operation='add_timeline_entry' AND intent ? 'page_batch' ORDER BY slug");
         if (rows.length === 2 && rows.every(row => row.state === 'committed')) break;
       }
       expect(rows.map(row => [row.slug, row.state])).toEqual([['people/alice-example', 'committed'], ['people/cedar-example', 'committed']]);
@@ -169,16 +171,15 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
-  // Already green before the unmanaged stub fix: the managed stub is a put_page, which stamps the member's readers.
-  test('a member key\'s new stub carries that member\'s reader label, as on an unmanaged brain', async () => {
+  // A member key's call takes the same interim refusal: no stub, so no page without the member's reader label.
+  test('a member key\'s new entity is refused with managed_extract_stub_unavailable and no page is written', async () => {
     await managedBrain(async ({ engine }) => {
       await memberKey(engine);
       const live = await startServeHttp(engine, { surface: 'full' });
       try {
         const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/notes' });
-        expect({ ok: reply.ok, actions: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action]),
-          readers: (await page(engine, 'people/cedar-example'))?.frontmatter.readable_by ?? null })
-          .toEqual({ ok: true, actions: [['people/cedar-example', 'created']], readers: [`member:${FIXTURE_MEMBER}`] });
+        expect({ ok: reply.ok, code: reply.code, page: (await page(engine, 'people/cedar-example')) !== undefined })
+          .toEqual({ ok: false, code: 'managed_extract_stub_unavailable', page: false });
       } finally { await live.close(); }
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
@@ -315,8 +316,8 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     } });
   }, 180_000);
 
-  // Already green before the unmanaged stub fix: the managed stub is a create-only put_page, so a page written at its
-  // slug after the call looked is kept. Known limit: the race stops the whole batch with the refusal.
+  // A page written at a new entity's slug after the call looked is kept: the call planned a stub, so it stops with the
+  // interim refusal before any write of its own.
   test('a page written at a new entity\'s slug while the call runs is kept, and the batch stops with the refusal', async () => {
     await managedBrain(async ({ engine, ctx }) => {
       const original = engine.getPage;
@@ -332,7 +333,7 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
         const error = await run(ctx, 'Lunch with Cedar Example today.').then(() => null, e => e as { code?: string });
         expect(raced).toBe(true);
         expect({ code: error?.code, body: (await engine.getPage('people/cedar-example'))?.compiled_truth })
-          .toEqual({ code: 'revision_required', body: 'Written meanwhile.' });
+          .toEqual({ code: 'managed_extract_stub_unavailable', body: 'Written meanwhile.' });
       } finally { spy.mockRestore(); }
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);

@@ -519,13 +519,27 @@ const MANAGED_ENTITY_BATCH = 50;
 const timelineEntryFor = (sourceSlug: string, context: string) =>
   ({ date: new Date().toISOString().split('T')[0] ?? '', summary: `Referenced in [${sourceSlug}](${sourceSlug}) — ${context}`, source: sourceSlug });
 
-/** Completes a managed entity's plan with its timeline bullet: the gate decides whether it is written and whether a stub carries it inline. */
+/**
+ * Completes a managed entity's plan with its timeline bullet: the gate decides whether it is written and whether a stub
+ * carries it inline. An entity is one unit: until a managed entity publishes as one write, a name that needs a new stub
+ * (whose trust lowering, and a flagged bullet, follow it as separate writes) is refused here, before anything is written
+ * for it, so no stub ever commits without its bullet or its tier. A hidden page and a missing one both plan a stub, so
+ * both take this refusal alike.
+ */
 async function managedEntity(engine: BrainEngine, step: ManagedEntity, context: string): Promise<ManagedEntity> {
+  if (step.stub !== null) throw managedSecondWrite(step.result.slug, 'a new entity page');
   const entry = timelineEntryFor(step.sourceSlug, context);
   // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
   const assessment = assessTimelineForGate(entry, derivedGateInput(step.derivation.trust), await derivedGateConfig(engine));
   if (!timelineRowAllowed(assessment)) return step;
-  return { ...step, entry, inline: step.stub !== null && assessment.verdict === 'allow' && renderTimelineEntry(entry, step.result.slug) !== null };
+  return { ...step, entry, inline: false };
+}
+
+/** The typed refusal of a managed entity that would take more than one write. */
+function managedSecondWrite(slug: string, what: string): OperationError {
+  return opError('managed_extract_stub_unavailable',
+    `extract_entities did not write ${slug}: on a managed brain, ${what} takes more than one write, so nothing was written for this name.`,
+    'Create the entity page with put_page (its timeline entry inline), then run extract_entities again; entities already written are updated, not duplicated.');
 }
 
 /** A stub's markdown; an inline bullet is spliced into its timeline, as add_timeline_entry would after it. */
@@ -540,7 +554,9 @@ function stubMarkdown(step: ManagedEntity): string {
  * G6: writes planned managed entities as page-mutation batches: every entity's first write (its stub, or its bullet),
  * then the bullets of stubs whose bullet the gate flagged. A stub's page is lowered to the derived tier after it lands;
  * an unknown-tier derivation lowers its new timeline row as on an unmanaged brain. G5: the bullet's [source](source) link
- * is the backlink, derived by the publication from the page's markdown. Each entity settles on its own.
+ * is the backlink, derived by the publication from the page's markdown. Each entity settles on its own. While
+ * managedEntity refuses a new stub, every step here is an existing page's bullet; the stub paths stay for the single
+ * publication that replaces them.
  */
 async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[]): Promise<Array<EnrichmentResult | { error: unknown }>> {
   if (!steps.length) return [];

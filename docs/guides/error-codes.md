@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 970 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 971 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -229,6 +229,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="maintenance_disabled"></a>[`maintenance_disabled`](../reference/error-codes-catalog.md#maintenance_disabled) | caller | 0 | Free unattended upkeep is off on this brain (maintenance.auto is false), so nothing ran. |
 | <a id="maintenance_owned_by_autopilot"></a>[`maintenance_owned_by_autopilot`](../reference/error-codes-catalog.md#maintenance_owned_by_autopilot) | caller | 0 | An autopilot keeps this brain maintained (its brain-wide pass stamped autopilot.last_global_at within 48 hours), so free upkeep did nothing. |
 | <a id="maintenance_owned_by_serve"></a>[`maintenance_owned_by_serve`](../reference/error-codes-catalog.md#maintenance_owned_by_serve) | caller | 0 | A live gbrain serve owns this brain and runs free upkeep while idle, so the scheduled upkeep run did nothing (serve owns upkeep). |
+| <a id="managed_extract_stub_unavailable"></a>[`managed_extract_stub_unavailable`](../reference/error-codes-catalog.md#managed_extract_stub_unavailable) | caller | 1 | extract_entities refused a name on a managed brain because it would create a new entity page, which takes more than one write there; nothing was written for that name. |
 | <a id="managed_failure_unsettled"></a>[`managed_failure_unsettled`](../reference/error-codes-catalog.md#managed_failure_unsettled) | caller | 1 | The recorded managed sync failure is not settled by the imported state, so it was not acknowledged. |
 | <a id="manual_only_skipped"></a>[`manual_only_skipped`](../reference/error-codes-catalog.md#manual_only_skipped) | consent | 1 | An automatic remediation run (`gbrain onboard --auto`, `doctor --remediate`, MCP `run_onboard`, autopilot) did not submit a manual-only step: the schema-pack upgrade (`unify-types`) or the paid takes bootstrap (`extract-takes-from-pages`). |
 | <a id="method_not_allowed"></a>[`method_not_allowed`](../reference/error-codes-catalog.md#method_not_allowed) | caller | 1 | The HTTP method is not allowed on this endpoint. |

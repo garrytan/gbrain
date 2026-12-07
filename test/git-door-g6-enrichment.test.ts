@@ -1,7 +1,7 @@
 /**
  * G6 (git-canonical memory): extract_entities (enrichment-service.ts enrichEntity) on a strict source. Its managed
- * branch writes a stub page through put_page and the mention's timeline bullet through add_timeline_entry, both page
- * mutations through the door. Target for a batch of three entities: every page at HEAD with the content its row
+ * branch writes the mention's timeline bullet through add_timeline_entry, a page mutation through the door; a name that
+ * needs a new stub page is refused before any write until a managed entity publishes as one write. Target for a batch of three entities: every page at HEAD with the content its row
  * holds, a clean tree, no git-gap census gap, and at most one commit per publication group (test/helpers/strict-door-audit.ts).
  * Runs on PGLite, and on Postgres through test/e2e/git-door-g6-enrichment-postgres.test.ts. Synthetic content only.
  */
@@ -36,18 +36,19 @@ async function expectMentions(engine: BrainEngine, result: Entities): Promise<vo
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
   describe(`[${backend}] G6: extract_entities on a strict source writes only through the door`, () => {
-    test('three new entity stubs and their timeline bullets: at HEAD, clean, no census gap, one commit per group', () => managedBrain(async ({ engine, ctx, root }) => {
+    // Until a managed entity publishes as one write (the lane owner's ruling, part b), a name that needs a new stub is
+    // refused before any write: no page, no journal row, no commit. Part b restores the three-stub door audit here.
+    test('three new entities are refused before any write: no page, no journal row, no commit', () => managedBrain(async ({ engine, ctx, root }) => {
       await strictSource(engine);
       await put(ctx, SOURCE, '---\ntype: meeting\ntitle: Source A\n---\n\nMet people.\n');
       await settleManagedGitEffects(engine);
       const since = await headCommit(root);
-      const result = await op.handler(ctx, { text: TEXT, source_slug: SOURCE }) as Entities;
-      expect(result.entities.map(e => [e.slug, e.action, e.timelineAdded]).sort()).toEqual(ENTITIES.map(slug => [slug, 'created', true]).sort());
-      await expectMentions(engine, result);
+      const error = await Promise.resolve(op.handler(ctx, { text: TEXT, source_slug: SOURCE })).then(() => null, e => e as { code?: string });
+      expect(error?.code).toBe('managed_extract_stub_unavailable');
       await settleManagedGitEffects(engine);
-      const audit = await auditDoor(engine, root, { since, slugs: ENTITIES });
-      console.log(summarizeAudit(`enrichment stubs ${backend}`, audit));
-      expectDoorTarget(audit, engine.kind);
+      const written = await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE slug = ANY($1::text[])
+        UNION ALL SELECT slug FROM persistence_requests WHERE slug = ANY($1::text[])`, [ENTITIES]);
+      expect({ written, head: await headCommit(root) }).toEqual({ written: [], head: since });
     }, { databaseUrl, setup }), 180_000);
 
     test('three existing entity pages get their timeline bullets: at HEAD, clean, no census gap, one commit per group', () => managedBrain(async ({ engine, ctx, root }) => {
