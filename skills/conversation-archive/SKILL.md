@@ -251,7 +251,11 @@ gbrain extract-conversation-facts --types conversation --max-cost-usd 5
 ```
 
 This is the shipped batch extractor (`gbrain extract-conversation-facts
---help` for workers, per-page `--slug`, resumability). Entity pages,
+--help` for workers, per-page `--slug`, resumability, and `--include-cron [jobs]`).
+Archived OpenClaw scheduled-job (cron) day pages stay archived but are skipped by
+default (`facts.extract_cron_jobs`, default `none`), and deterministic agent-noise
+scrubbing runs before extraction (`facts.agent_noise_scrubber`, default `on`, or
+`off`/`shadow`). Entity pages,
 backlinks, and deeper enrichment route through the existing
 [ingest](../ingest/SKILL.md) / [enrich](../enrich/SKILL.md) skills — do not
 re-implement them here.

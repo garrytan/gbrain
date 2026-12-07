@@ -20,7 +20,9 @@ import { conversationOwner, guardOwnerFact, isGenericOwnerSelfRef, isOwnerLabelR
 import { appendContextNote } from './subject-infer.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import type { ConversationSegment } from './conversation-types.ts';
-import { renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
+import { ownerHasSurvivingTextInSegment, projectSegmentForExtraction, quietSourceMessagesFor, renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
+import type { AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractFactsFromTurnWithOutcome, type ExtractInput, type ExtractedFact } from './extract.ts';
 import { keepQuietClaims, keptQuiet } from './keep-quiet.ts';
 import { isFactPurged, isFactWithdrawn } from './withdrawal.ts';
@@ -39,6 +41,8 @@ export interface ConversationWindowRun {
   noEmbed?: boolean;
   /** The run's counters: a window whose slot-tagging call failed adds one to `slot_tagging_failed`. */
   result: { slot_tagging_failed?: number };
+  /** GST-5464: resolved agent noise scrubber mode for this run. */
+  scrubberMode?: AgentNoiseScrubberMode;
 }
 
 /**
@@ -72,11 +76,15 @@ export function segmentObservationDate(page: Pick<Page, 'slug' | 'frontmatter' |
  * Rows are numbered from `rowNum`; publication renumbers them under the page lock.
  */
 export async function extractConversationWindow(run: ConversationWindowRun, page: Page, seg: ConversationSegment, text: string, rowNum: number,
-  entityHints: ExtractInput['entityHints'], quietFrom: ConversationSegment['messages'] = seg.messages): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts }> {
+  entityHints: ExtractInput['entityHints'], quietFrom: ConversationSegment['messages'] = seg.messages): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; noiseSkipped?: boolean }> {
   const sessionId = `${CONVERSATION_FACTS_SOURCE_PREFIX}:${page.slug}`;
   let extracted: ExtractedFact[];
   const owner = await conversationOwner(run.engine, run.sourceId, page);
-  const input: ExtractInput = { turnText: text, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
+  const scrubberMode = run.scrubberMode ?? (await resolveNoiseScrubberConfig(run.engine)).mode;
+  const projected = projectSegmentForExtraction(page.title || page.slug, seg, { mode: scrubberMode, ownerBasis: owner.basis, ownerLabel: owner.label });
+  if (projected.noiseSkipped) return { extracted: 0, rows: [], resolution: emptySaveTimeResolutionCounts(), noiseSkipped: true };
+  const deliveryText = scrubberMode === 'on' ? projected.modelText : text;
+  const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
     entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(owner.label !== null ? { owner: { label: owner.label, entity: owner.entity, ...(owner.names ? { names: owner.names } : {}) } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };
   if (run.extractor) {
     extracted = await run.extractor(input);
@@ -94,8 +102,8 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   // through the shipped resolver (alias_exact / prefix / fuzzy / slugify) while source scope is known. GBRA-574: a full
   // name with no page keeps its name key (facts.unbacked_entity_keys); no page is created.
   const raws = extracted.map(fact => fact.entity_slug);
-  const ownerSpoke = ownerSpokeInSegment(owner, seg);
-  const ownerSoleHuman = ownerIsSoleNonAssistantSpeaker(owner, seg);
+  const ownerSpoke = ownerHasSurvivingTextInSegment(owner, seg, scrubberMode) && ownerSpokeInSegment(owner, seg);
+  const ownerSoleHuman = ownerSpoke && ownerIsSoleNonAssistantSpeaker(owner, seg);
   const ownerLabelRef = new Set<number>();
   const ownerSelfRef = new Set<number>();
   for (let i = 0; i < extracted.length; i++) {
@@ -145,7 +153,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     const fromSelfRef = ownerSelfRef.has(i);
     const preGuardSlug = row.entity_slug ?? null;
     const treatAsInferred = isNullLikeEntity(extracted[i]!.entity_slug) && !fromSelfRef;
-    let next = guardOwnerFact(row, owner, seg, treatAsInferred);
+    let next = guardOwnerFact(row, owner, seg, treatAsInferred, { ownerSpoke });
     // GST-5200: on a page with a trusted speaker_owner marker where owner.label is the sole human speaker in this
     // window, a user-attributed fact with no entity or a generic self-reference binds to owner.entity strictly after
     // third-party resolution, mention inference (requiring clean `no_mention` with zero competing/unresolved names),
@@ -175,7 +183,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     kept.push(i);
     guarded.push(next);
   }
-  const quiet = visibility === 'world' ? keepQuietClaims(quietFrom) : [];
+  const quiet = visibility === 'world' ? keepQuietClaims(quietSourceMessagesFor(quietFrom)) : [];
   const rows = await Promise.all(guarded.map(async row => keptQuiet(row.fact, quiet)
     && !await isFactWithdrawn(run.engine, run.sourceId, 'world', row.fact, row.entity_slug ?? null) ? { ...row, visibility: 'private' as const } : row));
   // GBRA-574: slots come from a second call over facts whose person was named exactly: by identity evidence alone (an
@@ -220,26 +228,28 @@ function declinedReason(error: unknown): DeclinedWindow['reason'] | null {
  * its sibling half restates. Every other failure, BudgetExhausted included, is thrown as before.
  */
 export async function extractConversationWindowOrHalves(run: ConversationWindowRun, page: Page, seg: ConversationSegment, rowNum: number,
-  entityHints: ExtractInput['entityHints']): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; declined: DeclinedWindow[]; read: boolean }> {
+  entityHints: ExtractInput['entityHints']): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; declined: DeclinedWindow[]; read: boolean; noiseSkipped: boolean }> {
   const title = page.title || page.slug;
   const attempt = async (part: ConversationSegment, at: number) => {
     try {
-      return { ...(await extractConversationWindow(run, page, part, renderSegmentForExtraction(title, part), at, entityHints, seg.messages)), declined: [] as DeclinedWindow[], read: true };
+      const out = await extractConversationWindow(run, page, part, renderSegmentForExtraction(title, part), at, entityHints, seg.messages);
+      if (out.noiseSkipped) return { extracted: 0, rows: [] as ConversationFactRow[], resolution: out.resolution, declined: [] as DeclinedWindow[], read: false, noiseSkipped: true };
+      return { ...out, declined: [] as DeclinedWindow[], read: true, noiseSkipped: false };
     } catch (error) {
       const reason = run.signal?.aborted ? null : declinedReason(error);
       if (!reason) throw error;
-      return { extracted: 0, rows: [] as ConversationFactRow[], resolution: emptySaveTimeResolutionCounts(), declined: [{ start: part.startIso, end: part.endIso, reason }], read: false };
+      return { extracted: 0, rows: [] as ConversationFactRow[], resolution: emptySaveTimeResolutionCounts(), declined: [{ start: part.startIso, end: part.endIso, reason }], read: false, noiseSkipped: false };
     }
   };
   const whole = await attempt(seg, rowNum);
-  if (whole.declined.length === 0 || seg.messages.length < 2) return whole;
+  if (whole.noiseSkipped || whole.declined.length === 0 || seg.messages.length < 2) return whole;
   const mid = Math.ceil(seg.messages.length / 2);
   const first = await attempt(segmentOf(seg.messages.slice(0, mid)), rowNum);
   const second = await attempt(segmentOf(seg.messages.slice(mid)), rowNum + first.extracted);
   const resolution = emptySaveTimeResolutionCounts();
   mergeSaveTimeResolutionCounts(resolution, first.resolution);
   mergeSaveTimeResolutionCounts(resolution, second.resolution);
-  return { extracted: first.extracted + second.extracted, rows: [...first.rows, ...second.rows], resolution, declined: [...first.declined, ...second.declined], read: first.read || second.read };
+  return { extracted: first.extracted + second.extracted, rows: [...first.rows, ...second.rows], resolution, declined: [...first.declined, ...second.declined], read: first.read || second.read, noiseSkipped: first.noiseSkipped && second.noiseSkipped };
 }
 
 /**

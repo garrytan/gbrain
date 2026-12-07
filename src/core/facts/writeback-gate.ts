@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import { stripPastedContent } from '../transcripts/pasted-content.ts';
+import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 
 /** Every gate skip is a BY-DESIGN filter outcome, not a failure — heartbeat
  * writers classify these `outcome: 'ok'` so alerting on 'degraded' never
@@ -33,6 +34,7 @@ export const WRITEBACK_SKIP_REASONS = [
   'quoted_or_tool_output',
   'bulk_paste',
   'pasted_content',
+  'agent_envelope_only',
 ] as const;
 export type WritebackSkipReason = (typeof WRITEBACK_SKIP_REASONS)[number];
 
@@ -111,7 +113,7 @@ export function turnHash24(normalized: string): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 24);
 }
 
-export function gateWritebackTurn(text: unknown): WritebackGateResult {
+export function gateWritebackTurn(text: unknown, opts?: { scrubberMode?: AgentNoiseScrubberMode }): WritebackGateResult {
   if (typeof text !== 'string') return { ok: false, reason: 'empty' };
   const trimmed = text.trim();
 
@@ -131,8 +133,14 @@ export function gateWritebackTurn(text: unknown): WritebackGateResult {
   // 4. pasted_content (#5812): Claude Code paste blocks are someone else's
   //    words, so every later rule and the banked text see only the user's
   //    own words. A turn that was only pasted text banks nothing.
-  const own = stripPastedContent(trimmed).text.trim();
-  if (own.length === 0) return { ok: false, reason: 'pasted_content' };
+  const afterPaste = stripPastedContent(trimmed).text.trim();
+  if (afterPaste.length === 0) return { ok: false, reason: 'pasted_content' };
+  let own = afterPaste;
+  if ((opts?.scrubberMode ?? 'on') === 'on') {
+    const cls = classifyNoiseTurn(afterPaste, { trustedAssistant: false });
+    if (cls.noise) return { ok: false, reason: 'agent_envelope_only' };
+    if (cls.spans.length > 0) own = cls.scrubbed.trim();
+  }
   if (own.length < (CJK_RE.test(own) ? MIN_TURN_CHARS_CJK : MIN_TURN_CHARS)) {
     return { ok: false, reason: 'too_short' };
   }

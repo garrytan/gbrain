@@ -761,6 +761,7 @@ export function printUsage(): void {
 export async function runConfig(engine: BrainEngine, args: string[]) {
   if (subcommandHelpRequested(args, ROUTERS.config)) { printUsage(); return; }
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return;
+  if (await (await import('./config/noise-scrubber.ts')).handleNoiseScrubberConfigCli(engine, args, hostBrainSelected)) return;
   const action = args[0] as (typeof CONFIG_SUBCOMMANDS)[number] | undefined;
 
   // The writer admin lock is reserved for `gbrain sources writer lock|unlock`; --force is no escape.
@@ -817,6 +818,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
           if (fileSwept.length > 0) saveConfig(cfg);
         }
       }
+      fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected));
       if (keys.length === 0 && fileSwept.length === 0) {
         console.log(`No keys match prefix "${prefix}".`);
         return;

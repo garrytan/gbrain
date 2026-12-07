@@ -1,6 +1,7 @@
 import { lookupRefsForSlugs } from './link-reconciliation.ts';
 import { collectWantedLinks, isWantedPagesEnabled, type WantedLinkInput } from './wanted-links.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
+import { resolveNoiseScrubberConfig } from './facts/noise-scrubber-config.ts';
 /**
  * Serve-resident maintenance sweep [CX-P0.1, CX-P0.3, CX2-4].
  *
@@ -756,6 +757,7 @@ async function runCorpusIngestPass(
   // #6785: a capped window re-arms once when this fingerprint changed since its last failure.
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
+  const scrubberMode = (await resolveNoiseScrubberConfig(engine)).mode;
   const parkedAt = now();
   for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
     let entries: string[];
@@ -932,10 +934,13 @@ async function runCorpusIngestPass(
       // at turn boundaries (#5887) and may finish over several sweeps.
       let r: Awaited<ReturnType<typeof runFactsPipeline>>;
       if (wbMeta) {
-        const turn = await windows.runCorpusTurn({
-          full, signal, incarnation: fileSource.incarnation, failures: { fingerprint, now }, attempted,
-          extract: () => runFactsPipeline(corpusTextForExtraction(name, raw), pipelineCtx),
-        });
+        const wbText = corpusTextForExtraction(name, raw, { scrubberMode });
+        const turn = wbText.trim().length === 0
+          ? { status: 'complete' as const, result: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] } }
+          : await windows.runCorpusTurn({
+              full, signal, incarnation: fileSource.incarnation, failures: { fingerprint, now }, attempted,
+              extract: () => runFactsPipeline(wbText, pipelineCtx),
+            });
         if (turn.status !== 'complete') {
           abortLoop = turn.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[turn.status], abortLoop ? candidates.length - i : 1);
@@ -945,7 +950,7 @@ async function runCorpusIngestPass(
         r = turn.result;
       } else {
         const run = await windows.runCorpusWindows({
-          full, raw, fileStat, overBudget, signal,
+          full, raw, fileStat, overBudget, signal, scrubberMode,
           source: { id: fileSource.sourceId, incarnation: fileSource.incarnation },
           maxWindows: Math.min(windows.CORPUS_WINDOWS_PER_SWEEP, windowsLeft),
           extract: text => runFactsPipeline(text, pipelineCtx),

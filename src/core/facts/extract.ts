@@ -33,6 +33,8 @@ import { resolveModelDetailed, type ResolveSource } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import type { BrainEngine, NewFact, FactKind, FactAttribution } from '../engine.ts';
 import { normalizeExtractedMetricLabel } from './extract-from-fence.ts';
+import { classifyNoiseTurn, isAgentMetaTalk } from '../transcripts/agent-noise-scrubber.ts';
+import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { CHANGE_CUE } from './slots.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
@@ -223,9 +225,10 @@ export const JUNK_FACT_PATTERNS: readonly RegExp[] = [
 export function isJunkFact(text: string, kind?: string): boolean {
   const t = text.trim();
   if (!t) return true;
-  return JUNK_FACT_PATTERNS.some(
+  if (JUNK_FACT_PATTERNS.some(
     (rx) => !(kind === 'commitment' && rx === PLAN_NARRATION_PATTERN) && rx.test(t),
-  );
+  )) return true;
+  return kind !== 'commitment' && isAgentMetaTalk(t);
 }
 
 export async function isJunkFilterEnabled(engine?: BrainEngine): Promise<boolean> {
@@ -626,8 +629,20 @@ export async function extractFactsFromTurnWithOutcome(
   if (input.isDreamGenerated) return { ok: true, facts: [] };
   if (!input.turnText) return { ok: true, facts: [] };
 
+  // Layer 2/3 pre-8k trusted-preamble scrub on single-turn inputs (GST-5464).
+  // Never treats untyped turnText as an assistant turn; surviving pre-neutralization
+  // text feeds both prompt slicing and #7125 restoreNeutralized.
+  let turnSource = input.turnText;
+  const turnCls = classifyNoiseTurn(turnSource, { trustedAssistant: false });
+  if (turnCls.noise || turnCls.spans.length > 0) {
+    const scrubber = await resolveNoiseScrubberConfig(input.engine);
+    if (scrubber.mode === 'on') {
+      if (turnCls.noise) return { ok: true, facts: [] };
+      turnSource = turnCls.scrubbed;
+    }
+  }
   // Anti-loop + sanitization of the prompt copy only (#7125).
-  const rawTurn = input.turnText.slice(0, MAX_TURN_TEXT_CHARS);
+  const rawTurn = turnSource.slice(0, MAX_TURN_TEXT_CHARS);
   let cleaned = rawTurn;
   for (const p of INJECTION_PATTERNS) cleaned = cleaned.replace(p.rx, p.replacement);
   cleaned = cleaned.trim();
