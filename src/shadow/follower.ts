@@ -17,6 +17,7 @@ import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type In
 import type { ReadSource } from './read-pool.ts';
 import { marksReadableExpr, marksUnreadableInSnapshot, primaryOwnerOnlyGuard, primaryOwnerOnlyHeld, relationRead } from './seed.ts';
 import { relationReadsExpr, relationTables } from './seed-reads.ts';
+import { FOLDER_RULE_TABLES } from './seed-gaps.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
@@ -34,6 +35,13 @@ const UNMAPPED = 'unmapped_write:';
  */
 const movesComparedRows = (item: Invalidation): boolean =>
   item.kind === 'invalid' ? !(item.reason.startsWith(UNMAPPED) && bookkeepingMember(item.reason.slice(UNMAPPED.length))) : COMPARED_RELATIONS.has(item.relation);
+/** The primary's folder rules and pending prefixes: tables the seed leaves behind, so the store never sees a write to them (seed-gaps.ts). */
+const FOLDER_RULE_RELATIONS: ReadonlySet<string> = new Set(FOLDER_RULE_TABLES);
+/**
+ * Whether an item may have changed the folder rules: one naming either table, or a write nothing describes (`invalid`), except an unmapped
+ * write by a bookkeeping journal member. The child is told (`folder_rules`), and the store refuses what needs those rules from then on.
+ */
+const mayWriteFolderRules = (item: Invalidation): boolean => item.kind === 'invalid' ? movesComparedRows(item) : FOLDER_RULE_RELATIONS.has(item.relation);
 const TYPED = new Set(['smallint', 'integer', 'bigint', 'uuid', 'text', 'character varying']);
 
 /** The global mark `closeMarks` stores: the store hides every row a mark could protect while it is there (rust `owner_only_marks::CLOSURE`). */
@@ -123,6 +131,8 @@ export class ShadowFollower implements InvalidationSink {
   private draining: Promise<void> | null = null;
   private lastSeq: number | null = null;
   private pendingInvalid: string | null = null;
+  /** A write that may have changed the folder rules, not yet told to the child (it was not accepted). */
+  private pendingFolderRules = false;
   private sentQueued = 0;
   /** The `held_from` the child was last told (`heldFrom`): null for nothing held. */
   private sentHeld: number | null = null;
@@ -177,8 +187,15 @@ export class ShadowFollower implements InvalidationSink {
     } catch { /* the follower never fails a write */ }
   }
 
+  /** Tells the child when `items` may have changed the folder rules; a line it did not accept goes out with the next batch. */
+  private noteFolderRules(items: readonly Invalidation[]): void {
+    if (items.some(mayWriteFolderRules)) this.pendingFolderRules = true;
+    if (this.pendingFolderRules && this.send({ t: 'folder_rules' })) this.pendingFolderRules = false;
+  }
+
   private enqueue(batch: InvalidationBatch): void {
     try {
+      this.noteFolderRules(batch.items);
       if (this.closed) { this.noteLost(batch); return; }
       if (this.queue.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
       this.queue.push(batch);
@@ -188,6 +205,7 @@ export class ShadowFollower implements InvalidationSink {
 
   /** A write after `close()`: recorded as lost at once, unless it names only relations outside the seed plan (a lease, a queue), which the store never follows. */
   private lostAfterClose(items: readonly Invalidation[], reason = 'published_after_close'): void {
+    this.noteFolderRules(items);
     if (!this.planNow || items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost(reason); }
   }
 
@@ -219,6 +237,7 @@ export class ShadowFollower implements InvalidationSink {
    * `close()` a write is recorded as lost when its call commits, not after its read.
    */
   pend(planned: readonly Invalidation[]): SeatFill {
+    this.noteFolderRules(planned);
     this.pends++;
     this.published++;
     const counted = planned.some(movesComparedRows);
@@ -397,6 +416,7 @@ export class ShadowFollower implements InvalidationSink {
     this.lastSeq = batch.seq;
     if (!this.probed) { this.probed = true; try { this.o.onFirstBatch?.(); } catch { /* best effort */ } }
     if (this.pendingInvalid && this.send({ t: 'watermark', valid: false, reason: this.pendingInvalid })) this.pendingInvalid = null;
+    this.noteFolderRules([]);
     if (batch.items.length === 0) return; // a pended write that changed nothing: its batch keeps `seq` whole
     const plan = await this.plan();
     const byRelation = new Map<string, RowsItem[]>();

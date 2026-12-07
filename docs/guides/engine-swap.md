@@ -164,7 +164,10 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    purge (`withdrawal_overlay`). On a brain with an owner-only source, `get_timeline` stays `capability_missing` until
    the lineage port. A caller record on a restricted brain (one with members, a folder rule or pending folder coverage, or a page that names readers) refuses
    every one of these reads (`folder_rules_unseeded`), as the shadow seed copies no folder rules, so MCP reads on such
-   a brain stay uncompared. A global owner-only mark refuses them under the lineage form (`owner_only_closed`), and a
+   a brain stay uncompared. A read with no caller record (the CLI, a callerless shadow sample) refuses the same way only while the brain holds folder
+   rules: the seed's gap counts on `access_rules` and `access_pending_coverage` are above zero or missing, or a write to either table was
+   seen after the seed (the shadow follower tells every child, until a reseed). A brain with `readable_by` pages and no folder rule keeps
+   those reads compared. A global owner-only mark refuses them under the lineage form (`owner_only_closed`), and a
    caller with a private-readable grant refuses `getPage` and `listPages` (`private_grant`). A store seeded before
    this build has no record of the owner-only global marks and held flag the seed dropped, and these reads refuse until you reseed it. This build also moves the shadow adapter version, so it opens a new evidence epoch and counts start again from zero. Status counts each refusal under `reads.uncomparable_by_reason` (`<capability>:<name>`, or the
    capability alone), and criterion 2 prints the counts beside `capability_missing_7d`. A read with no remote policy

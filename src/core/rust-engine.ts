@@ -96,11 +96,14 @@ export interface OpenRustEngineOptions {
    */
   createStore?: boolean;
   /**
-   * True: the store is a shadow seed's copy of a primary brain, which lacks the tables the seed leaves behind
+   * Set: the store is a shadow seed's copy of a primary brain, which lacks the tables the seed leaves behind
    * (rust/docs/store/seed.md), so the members that would read them refuse by name (rust-engine/seeded-store.ts). The
-   * shadow child and the shadow replay set it. Unset for a store that holds its brain.
+   * shadow child and the shadow replay set it. Unset for a store that holds its brain. `true`, and an object that does not
+   * say, take the brain to hold folder rules (the store has none, so a read that needs them refuses). `folderRules` is
+   * what the seed's gap counts on `access_rules` and `access_pending_coverage` say: false only when both were zero; a
+   * function is asked at each served call (a later write of a rule, seen elsewhere, makes it true). Once true it stays true.
    */
-  seeded?: boolean;
+  seeded?: boolean | { folderRules?: boolean | (() => boolean) };
   /**
    * Runs before EVERY election this engine starts: the first `connect` and each takeover after the owner went away. It
    * returns the release the engine calls once that election and the store open it led to have ended. A throw refuses the
@@ -271,13 +274,31 @@ export class RustEngine implements BrainEngine {
     this.databasePath = opts.databasePath;
     this._ownerWaitMs = opts.ownerWaitMs;
     this._createStore = opts.createStore !== false;
-    this.seeded = opts.seeded === true;
+    this.seeded = opts.seeded === true || (typeof opts.seeded === 'object' && opts.seeded !== null);
+    const rules = typeof opts.seeded === 'object' && opts.seeded !== null ? opts.seeded.folderRules : undefined;
+    this._folderRules = rules === undefined || rules === true;
+    this._folderRulesNow = typeof rules === 'function' ? rules : undefined;
     this._openAdmission = opts.admit;
     this._verifyStore = opts.verifyStore;
   }
 
   /** `OpenRustEngineOptions.seeded`. */
   readonly seeded: boolean;
+
+  private _folderRules: boolean;
+  private readonly _folderRulesNow: (() => boolean) | undefined;
+  readonly _seededStore = { folderRules: (): boolean => this.holdsFolderRules() };
+
+  /** Whether the brain this seeded store was copied from holds folder rules the store lacks (`OpenRustEngineOptions.seeded`). It never goes back to false. */
+  holdsFolderRules(): boolean {
+    if (!this._folderRules) {
+      try { if (this._folderRulesNow && this._folderRulesNow() !== false) this._folderRules = true; } catch { this._folderRules = true; }
+    }
+    return this._folderRules;
+  }
+
+  /** The primary gained a folder rule or a pending prefix (or a write that may have): reads that need folder rules refuse from now on. */
+  noteFolderRules(): void { this._folderRules = true; }
 
   /** `OpenRustEngineOptions.createStore`. */
   private readonly _createStore: boolean;
@@ -882,7 +903,7 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
       const run = () => runServedCall(this, member, async () => {
         const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
         const call = () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args);
-        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call) : call);
+        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call, this._seededStore) : call);
       });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')

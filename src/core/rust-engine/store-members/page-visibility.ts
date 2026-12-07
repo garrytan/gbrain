@@ -17,7 +17,7 @@
 import type { CallerPageAccessRow, PagePolicyPart, PrivateOnlySlugScope } from '../../engine-sql/page-visibility.ts';
 import { callerAccessAllowedSql, callerAccessRecord, currentCallerAccess, privatePagesFilterForCaller, privatePagesFilterFragment, withCallerAccess } from '../../search/private-visibility.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { callerFolders, callerReference, judgeWidenedCaller, ownerOnlyFormIn, renderForStoreCaller, storePageTextPolicy } from './private-provenance.ts';
+import { callerFolders, callerReference, judgeWidenedCaller, ownerOnlyFormIn, refuseUnseededFolderRules, renderForStoreCaller, storePageTextPolicy } from './private-provenance.ts';
 import type { StorePrivacyPolicy } from './private-provenance.ts';
 
 /**
@@ -27,6 +27,7 @@ import type { StorePrivacyPolicy } from './private-provenance.ts';
  */
 function callerPolicy(member: string, part: PagePolicyPart): StorePrivacyPolicy {
   if (part === 'read') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true });
+  refuseUnseededFolderRules(member);
   // A caller on a brain that names no readers renders the short form: the store hides what names readers whoever the caller is (`open`).
   const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
   const policy = judgeWidenedCaller<StorePrivacyPolicy>(readers => {

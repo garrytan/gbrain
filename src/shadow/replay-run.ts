@@ -23,6 +23,7 @@ import { FanOutSeedTarget, refusePostgresArm, SqlSeedTarget, type ArmImport } fr
 import { ReplayError } from './replay-errors.ts';
 import { childEnv, hmacKey, prepareRun, removeRun, type ReplayReport, type RunSpec } from './replay.ts';
 import { runSeed, type SeedRecord, type SeedTarget } from './seed.ts';
+import { seedHoldsFolderRules } from './seed-gaps.ts';
 import { readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 
 export interface BaseManifest {
@@ -112,7 +113,7 @@ async function replayEpoch(deps: NightlyDeps, cap: string, sealed: EpochPointer,
     version: 1, epoch: sealed.id, brain_key: deps.brainKey, hmac_key: hmacKey(cap), seeded_ids: paths.seededIds,
     arms: { pglite: paths.pglite, rust: paths.rust },
     ...(deps.rustDir ? { rust_dir: deps.rustDir } : {}),
-    cut: manifest.cut, seed_losses_present: seedLosses(manifest), segments: paths.segments, ...(unverified ? { tail_unverified: unverified } : {}),
+    cut: manifest.cut, seed_losses_present: seedLosses(manifest), folder_rules: seedHoldsFolderRules(manifest.seed.unseeded_gap_rows), segments: paths.segments, ...(unverified ? { tail_unverified: unverified } : {}),
   };
   writePrivateJson(join(runDir, 'run.json'), spec);
   const child = deps.spawnChild(runDir, childEnv(deps.env, paths.home));

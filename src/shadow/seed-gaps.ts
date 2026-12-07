@@ -21,6 +21,21 @@ export type SeedCount = (table: string, sql: string, params?: unknown[]) => Prom
 
 const plainCount = (query: SeedQuery): SeedCount => async (_table, sql, params) => Number((await query(sql, params))[0]?.n ?? 0);
 
+/** The primary tables that hold the folder rules and the pending prefixes: gap tables, so the seed leaves them behind. */
+export const FOLDER_RULE_TABLES = ['access_rules', 'access_pending_coverage'] as const;
+
+/**
+ * Whether a seed's brain holds folder rules the store lacks: any gap count on a table of {@link FOLDER_RULE_TABLES} above zero,
+ * or one that is missing or not a number (a record from before the count, or an unreadable one: fail closed). Zero in both is
+ * the only way it is false.
+ */
+export function seedHoldsFolderRules(gaps: Record<string, unknown> | null | undefined): boolean {
+  return FOLDER_RULE_TABLES.some((table) => {
+    const n = gaps?.[table];
+    return typeof n !== 'number' || !Number.isFinite(n) || n > 0;
+  });
+}
+
 /** A table name or column name taken from the plan or the catalog, safe to quote. */
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 

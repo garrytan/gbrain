@@ -49,7 +49,7 @@ import { MEMBER_PAGE_PREFIX } from '../../access/principals.ts';
 import { ownerOnlyFactSql, ownerOnlyTakeSql, ownerOnlyTimelineSql } from '../../access/owner-only.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall } from './common.ts';
-import { onSeededStore } from '../seeded-store.ts';
+import { onSeededStore, seededFolderRules } from '../seeded-store.ts';
 import { validQualifiedRuleId } from '../../access/folder-rules.ts';
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import type { HybridSearchOpts, PostFusionOpts } from '../../search/hybrid.ts';
@@ -185,11 +185,16 @@ const FACT_FORMS = [
  * Refuses a caller record on a restricted brain when the store is a shadow seed's copy: the seed copies no folder rules or
  * folder-rule stamps, so the store would show a member a row the primary hides (`folder_rules_unseeded`). It judges the
  * caller as it arrived, before any text comparison, whatever opts the member sends; a read with no caller record (the CLI, a
- * callerless shadow sample) and a brain that never named readers (`restricted` false) are not refused.
+ * callerless shadow sample) is refused only while the seeded brain holds folder rules (`seededFolderRules`: the primary's text
+ * tests the page's rule stamps and the pending prefixes, which the store lacks), and a brain that never named readers
+ * (`restricted` false) is not refused.
  */
 export function refuseUnseededFolderRules(member: string): void {
-  if (onSeededStore() && callerAccessRecord() !== null && currentCallerAccess().restricted !== false) {
-    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  if (!onSeededStore()) return;
+  if (callerAccessRecord() !== null) {
+    if (currentCallerAccess().restricted !== false) refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  } else if (seededFolderRules()) {
+    refuseMember(member, 'a read with no caller on a brain that holds folder rules: the store holds none', 'folder_rules_unseeded');
   }
 }
 
@@ -295,6 +300,7 @@ export function storePrivacyPolicy(
  * coverage or a relaxed privacy setting renders other text and refuses.
  */
 export function storeFloorPolicy(member: string): StorePrivacyPolicy {
+  refuseUnseededFolderRules(member);
   const text = normalizeConceptInputs(remoteProvenanceFloorSql('facts'));
   const floor = (sql: string, open: boolean): StorePrivacyPolicy =>
     ({ ...factPolicyFlags(sql), entityPrivacy: false, provenanceOnly: true, ...(open ? { open: true } : {}) });
@@ -412,7 +418,7 @@ export function storePageTextPolicy(
   // On a seeded store, a caller record on a restricted brain refuses before the no-caller comparison below, for every family
   // (not only those that opt in with `callerRecord`): an unbound remote record renders that same text under its remote
   // policy, yet the primary judges it by folder rules and folder-rule stamps the seed never copies. A read with no caller
-  // record (the CLI, a callerless shadow sample) still compares.
+  // record (the CLI, a callerless shadow sample) is refused only while the brain holds folder rules; otherwise it compares.
   refuseUnseededFolderRules(member);
   const seeded = opts.callerRecord === true && onSeededStore();
   const policy = judgeWidenedCaller<StorePrivacyPolicy>(callerReaders => {

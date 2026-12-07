@@ -36,8 +36,10 @@ import { createWriteComparer } from './write-compare-child.ts';
 import { droppedWeight, readOwed, sampleQualifyingWeight, sampleWeight, WriteTally, type OwedRecord } from './write-compare.ts';
 import { appendRecall, IntervalGate, recallEligible, RECALL_INTERVAL_MS, scoreRecall, type RankedKey } from './recall.ts';
 import { isShadowReadMember, SHADOW_READ_MEMBERS, type ShadowReadMember } from './reads.ts';
+import { folderRulesWritten, noteFolderRulesWritten } from './folder-rules-written.ts';
 import { journalPath } from './reseed-state.ts';
 import { readSeedRecord, type SeedRecord } from './seed.ts';
+import { seedHoldsFolderRules } from './seed-gaps.ts';
 import { shadowStatePath } from './state.ts';
 
 export const SHADOW_CHILD_CALL_TIMEOUT_MS = 10_000;
@@ -229,6 +231,17 @@ interface OpenedStore {
   refusedUnder?: string | null;
 }
 
+/**
+ * Whether the seeded brain holds folder rules the store lacks, asked at each served read: the seed's gap counts on the two folder-rule
+ * tables (seed-gaps.ts; no record, another seed or a count that is missing or unreadable counts as yes), or a mark that a write named them
+ * since (folder-rules-written.ts: a mark under this seed, whichever process's child made it).
+ */
+export function folderRulesOf(shadowDir: string, seedId: string | null): () => boolean {
+  const record = readSeedRecord(shadowDir);
+  const seeded = record === null || seedId === null || record.seed_id !== seedId || seedHoldsFolderRules(record.unseeded_gap_rows);
+  return () => seeded || folderRulesWritten(shadowDir, seedId);
+}
+
 /** Opens the Rust store for the child; a failure leaves no engine and names the reason, it never throws. */
 async function openRustStore(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
@@ -243,7 +256,7 @@ async function openRustStore(
   // The first one must find the seed the child read before it opened, the seed its evidence epoch names.
   const guard = storeGuard(shadowDir, { waitMs: deps.admissionWaitMs, pollMs: deps.admissionPollMs, expectSeedId: startSeedId });
   try {
-    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, seeded: true, admit, verifyStore }) as unknown as ShadowEngine);
+    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, seeded: { folderRules: folderRulesOf(shadowDir, startSeedId) }, admit, verifyStore }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
     engine = open(load.addon, storePath, guard.admit, guard.verifyStore);
     // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it.
@@ -452,6 +465,11 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   epochNow(); // the role is known now: an owner (or a child whose store did not open for another reason) opens its epoch before the first row
 
   // The follower (apply lines and reconcile calls) works on the same Rust store; it exists once the engine is open.
+  /** The primary gained a folder rule or a pending prefix, or a write that may have: this engine and every other child of the shadow refuse what needs them until a reseed. */
+  const noteFolderRules = (): void => {
+    noteFolderRulesWritten(shadowDir, startSeed?.seed_id ?? null);
+    try { (engine as { noteFolderRules?: () => void } | null)?.noteFolderRules?.(); } catch { /* the mark is on disk */ }
+  };
   const follower = (): FollowChild => followerFor(shadowDir, deps, now, () => engine, recordRustError, curEpoch);
   let follow = follower();
   const stalled = new Set<Promise<unknown>>();
@@ -690,6 +708,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     let event: { t?: string; counters?: MirrorCounters; pid?: number; dropped?: number };
     try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
     if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); continue; }
+    if (event.t === 'folder_rules') { noteFolderRules(); continue; } // the serving process wrote a folder rule or a pending prefix (follower.ts)
     if (event.t === 'answer') { ask.answer(event as never); continue; }
     if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }

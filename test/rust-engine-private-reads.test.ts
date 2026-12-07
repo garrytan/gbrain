@@ -96,7 +96,7 @@ beforeAll(async () => {
   const { storePath } = await seedInto(primary, addon, dir, 'pglite');
   // The store is a shadow seed's copy (seedInto), so it is opened as one: the members refuse what the seed leaves behind
   // (rust-engine/seeded-store.ts). A store that holds its brain serves those reads (test/engine-parity's Rust arm).
-  rust = openRustEngine({ addon, databasePath: storePath, seeded: true });
+  rust = openRustEngine({ addon, databasePath: storePath, seeded: { folderRules: false } });
   await rust.connect({ engine: 'pglite', database_path: storePath } as never);
 }, 180_000);
 
@@ -408,7 +408,7 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
     await put(VAULT, 'vault');
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(primary2, addon, dir2, 'pglite');
-    rust2 = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
+    rust2 = openRustEngine({ addon, databasePath: storePath, seeded: { folderRules: false } }); // a seed's copy (seedInto)
     await rust2.connect({ engine: 'pglite', database_path: storePath } as never);
   }, 180_000);
   afterAll(async () => {
@@ -521,7 +521,7 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
     await primary3.executeRaw("INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1), gen_random_uuid(), 'test', 'test')", ['Globally purged claim']);
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(primary3, addon, dir3, 'pglite');
-    rust3 = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
+    rust3 = openRustEngine({ addon, databasePath: storePath, seeded: { folderRules: false } }); // a seed's copy (seedInto)
     await rust3.connect({ engine: 'pglite', database_path: storePath } as never);
   }, 180_000);
   afterAll(async () => {
@@ -597,7 +597,7 @@ describe('owner-only marks the store does not judge: a private read under the li
     if (marks.length) await p.executeRaw('SELECT gbrain_owner_only_hold()');
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
     const { storePath } = await seedInto(p, addon, d, 'pglite');
-    const r = openRustEngine({ addon, databasePath: storePath, seeded: true }); // a seed's copy (seedInto)
+    const r = openRustEngine({ addon, databasePath: storePath, seeded: { folderRules: false } }); // a seed's copy (seedInto)
     await r.connect({ engine: 'pglite', database_path: storePath } as never);
     return { dir: d, primary: p, rust: r };
   }
@@ -730,6 +730,7 @@ describe('fact reads and the page reads without a caller record refuse a restric
     return Promise.resolve().then(fn).then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
   };
   const RECORD = { identity: ['member:bob-example'], hidePrivate: true, applyRemoteReadPolicy: true };
+  const NO_FOLDER_RULES = { folderRules: () => false };
   const ENTITY = 'people/alice-example';
   const CALLS: Array<[string, unknown[]]> = [
     ['listFactsByEntity', ['default', ENTITY, { excludePrivate: true }]],
@@ -748,10 +749,10 @@ describe('fact reads and the page reads without a caller record refuse a restric
       expect(await refusalOf(() => withSeededStore(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(seeded.brain, ...args)))))
         .toBe('engine_capability_missing:folder_rules_unseeded');
       expect(seeded.calls).toEqual([]);
-      // Off a seeded store, and on a seeded store with no caller record or on an unrestricted brain, it is not this refusal.
+      // Off a seeded store, and on a seeded store with no caller record (a brain with no folder rules) or on an unrestricted brain, it is not this refusal.
       for (const run of [
         () => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(recording().brain, ...args)),
-        () => withSeededStore(() => members[member]!(recording().brain, ...args)),
+        () => withSeededStore(() => members[member]!(recording().brain, ...args), NO_FOLDER_RULES),
         () => withSeededStore(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(recording().brain, ...args))),
       ]) {
         expect(await refusalOf(run)).not.toBe('engine_capability_missing:folder_rules_unseeded');
@@ -763,4 +764,113 @@ describe('fact reads and the page reads without a caller record refuse a restric
     expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, read))).toBe('engine_capability_missing:folder_rules_unseeded');
     expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, read))).toBe('served');
   });
+});
+
+describe('a read with no caller record on a seeded store refuses by name while the brain holds folder rules (no addon)', () => {
+  // The no-caller page policy renders `folder_rule_ids IS NULL` and the pending-prefix test (folderRulesAllowedSql with no
+  // satisfied rule). The seed copies neither the rules nor their stamps, so while the seed's gap counts on access_rules and
+  // access_pending_coverage are above zero, unknown, or a rule was written since, each read below refuses before the store
+  // is read. A brain with neither (the fixture: readable_by pages only) answers these reads as the primary does, so they
+  // are served; a store that holds its brain (not seeded) and a caller on a brain that never named readers are served too.
+  const recording = () => {
+    const calls: string[] = [];
+    const brain = new Proxy({}, { get: (_t, prop) => async () => { calls.push(String(prop)); return []; } });
+    return { brain: brain as never, calls };
+  };
+  const members = STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>;
+  const refusalOf = async (fn: () => Promise<unknown>) => {
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    return Promise.resolve().then(fn).then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
+  };
+  const REFUSED = 'engine_capability_missing:folder_rules_unseeded';
+  const RULES = { folderRules: () => true };
+  const NO_RULES = { folderRules: () => false };
+  const PAGE = { source_id: 'default', slug: OPEN };
+  const CALLS: Array<[string, unknown[]]> = [
+    ['scanExactBatch', [{ phrase: Q, excludePrivate: true }, 0, 10, 1000]],
+    ['listWantedPages', [{ excludePrivate: true, limit: 10, offset: 0 }]],
+    ['resolveChainAnchorRows', [OPEN, { excludePrivate: true }]],
+    ['readPageHiddenFromCaller', ['default', OPEN, { policy: 'read' }]],
+    ['readPageHiddenFromCaller', ['default', OPEN, { policy: 'access' }]],
+    ['readCallerPageAccess', [[PAGE], { policy: 'read' }]],
+    ['readCallerPageAccess', [[PAGE], { policy: 'access' }]],
+    ['readPageWorldVisible', ['default', OPEN]],
+    ['readPrivateOnlySlugs', [[OPEN]]],
+    ['listFactsByEntity', ['default', 'people/alice-example', { excludePrivate: true }]],
+    ['listFactsSince', ['default', new Date(0), { excludePrivate: true }]],
+    ['findTrajectory', [{ entitySlug: 'people/alice-example', remote: true, excludePrivate: true }]],
+    ['isFolderRestricted', ['default', OPEN]],
+  ];
+  for (const [member, args] of CALLS) {
+    const label = `${member}${(args[args.length - 1] as { policy?: string } | undefined)?.policy ? `(${(args[args.length - 1] as { policy: string }).policy})` : ''}`;
+    test(`${label}: no caller record refuses when the gap counts are above zero, and when they are unknown; not when they are zero or off a seeded store`, async () => {
+      // (a) a gap count above zero, and (b) a count that is unknown (no count recorded: the scope's default) refuse before the store is read.
+      const above = recording();
+      expect(await refusalOf(() => withSeededStore(() => members[member]!(above.brain, ...args), RULES))).toBe(REFUSED);
+      expect(above.calls).toEqual([]);
+      expect(await refusalOf(() => withSeededStore(() => members[member]!(recording().brain, ...args)))).toBe(REFUSED);
+      expect(await refusalOf(() => withSeededStore(() => members[member]!(recording().brain, ...args), { folderRules: () => { throw new Error('unreadable'); } }))).toBe(REFUSED);
+      // Off a seeded store the read is not this refusal.
+      expect(await refusalOf(() => members[member]!(recording().brain, ...args))).not.toBe(REFUSED);
+      // (c) counts of zero: the primary has no folder rule to apply, so the store answers as it does. readPageWorldVisible
+      // judges under a restricted record of its own, which refuses on a seeded store whatever the counts say.
+      if (member !== 'readPageWorldVisible') {
+        expect(await refusalOf(() => withSeededStore(() => members[member]!(recording().brain, ...args), NO_RULES))).not.toBe(REFUSED);
+        expect(await refusalOf(() => withSeededStore(() => withCallerAccess({ identity: [], restricted: false }, () => members[member]!(recording().brain, ...args)), RULES))).not.toBe(REFUSED);
+      }
+    });
+  }
+  test('storeFloorPolicy: no caller record refuses while the brain holds folder rules; serves the floor with none and off a seeded store', async () => {
+    const { storeFloorPolicy } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    expect(await refusalOf(async () => withSeededStore(() => storeFloorPolicy('findActiveSingleFact'), RULES))).toBe(REFUSED);
+    expect(await refusalOf(async () => withSeededStore(() => storeFloorPolicy('findActiveSingleFact')))).toBe(REFUSED);
+    expect(await refusalOf(async () => withSeededStore(() => { storeFloorPolicy('findActiveSingleFact'); }, NO_RULES))).not.toBe(REFUSED);
+    expect(await refusalOf(async () => { storeFloorPolicy('findActiveSingleFact'); })).not.toBe(REFUSED);
+  });
+  test('the seed record says: gap counts of zero on both tables are the only way the brain holds no folder rules', async () => {
+    const { seedHoldsFolderRules } = await import('../src/shadow/seed-gaps.ts');
+    expect(seedHoldsFolderRules({ access_rules: 0, access_pending_coverage: 0 })).toBe(false);
+    expect(seedHoldsFolderRules({ access_rules: 1, access_pending_coverage: 0 })).toBe(true);
+    expect(seedHoldsFolderRules({ access_rules: 0, access_pending_coverage: 2 })).toBe(true);
+    expect(seedHoldsFolderRules({ access_rules: 0 })).toBe(true); // a count that was never recorded
+    expect(seedHoldsFolderRules({ access_rules: 0, access_pending_coverage: '0' })).toBe(true);
+    expect(seedHoldsFolderRules({ access_rules: 0, access_pending_coverage: Number.NaN })).toBe(true);
+    expect(seedHoldsFolderRules({})).toBe(true);
+    expect(seedHoldsFolderRules(null)).toBe(true);
+    expect(seedHoldsFolderRules(undefined)).toBe(true);
+  });
+  withAddon('on a seeded Rust store a read with no caller record rejects folder_rules_unseeded when the seed counted rules, or none were counted; is served when it counted none', async () => {
+    const read = (engine: BrainEngine) => () => engine.listFactsByEntity('default', 'people/alice-example', { excludePrivate: true });
+    expect(await refusalOf(read(rust))).toBe('served'); // the fixture's seed counted none (opened with { folderRules: false })
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const { storePath } = await seedInto(primary, addon, mkdtempSync(join(tmpdir(), 'gbrain-rust-folder-rules-')), 'pglite');
+    for (const seeded of [true, {}, { folderRules: true }, { folderRules: () => true }] as const) {
+      const r = openRustEngine({ addon, databasePath: storePath, seeded });
+      await r.connect({ engine: 'pglite', database_path: storePath } as never);
+      try { expect(await refusalOf(read(r))).toBe(REFUSED); } finally { await r.disconnect().catch(() => undefined); }
+    }
+  }, 60_000);
+  withAddon('(d) a folder rule written after the seed makes the same store refuse, for good', async () => {
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const { storePath } = await seedInto(primary, addon, mkdtempSync(join(tmpdir(), 'gbrain-rust-folder-rules-')), 'pglite');
+    let written = false;
+    const byProbe = openRustEngine({ addon, databasePath: storePath, seeded: { folderRules: () => written } });
+    await byProbe.connect({ engine: 'pglite', database_path: storePath } as never);
+    try {
+      const read = () => byProbe.listFactsByEntity('default', 'people/alice-example', { excludePrivate: true });
+      expect(await refusalOf(read)).toBe('served');
+      written = true; // another process's child saw the primary gain a rule and left its mark
+      expect(await refusalOf(read)).toBe(REFUSED);
+      written = false; // the flag does not go back until a reseed (a new engine)
+      expect(await refusalOf(read)).toBe(REFUSED);
+    } finally { await byProbe.disconnect().catch(() => undefined); }
+    const noted = openRustEngine({ addon, databasePath: storePath, seeded: { folderRules: false } });
+    await noted.connect({ engine: 'pglite', database_path: storePath } as never);
+    try {
+      const read = () => noted.listFactsByEntity('default', 'people/alice-example', { excludePrivate: true });
+      expect(await refusalOf(read)).toBe('served');
+      noted.noteFolderRules(); // this process's follower saw a write naming access_rules
+      expect(await refusalOf(read)).toBe(REFUSED);
+    } finally { await noted.disconnect().catch(() => undefined); }
+  }, 60_000);
 });
