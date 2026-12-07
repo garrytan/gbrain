@@ -484,18 +484,34 @@ async function waitsOnLock(engine: BrainEngine, done: Promise<unknown>, waiters 
 /**
  * Runs `change` once, right after the commit check of a member's new page (folderReadersStillHold) read the live owner
  * (defaultSourceWriterIsOwner reads the owner key, then the owner's member row), inside the page's write transaction.
+ * The commit check is the only caller that reads the owner key FOR SHARE (folderReadersStillHold passes lock: true;
+ * every preparation read stays unlocked), so the seam is pinned by that locked owner-key read inside
+ * defaultSourceWriterIsOwner followed by its member-row readLiveMember — never by sniffing the async
+ * folderReadersStillHold frame out of `new Error().stack`: bun stitches async caller frames into stacks only since
+ * 1.4, so under bun 1.3 the frame never appeared and the change never fired.
  */
 function afterCommitOwnerRead(engine: BrainEngine, change: () => Promise<unknown>): { fired: () => boolean; restore: () => void } {
   const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const readLiveMember = target.readLiveMember!;
-  let fired = false;
+  const getConfigValues = target.getConfigValues!;
+  let ownerRowLocked = false, fired = false;
+  target.getConfigValues = async function (this: unknown, ...args: unknown[]) {
+    const stack = new Error().stack ?? '';
+    const result = await getConfigValues.apply(this, args);
+    ownerRowLocked = stack.includes('defaultSourceWriterIsOwner')
+      && Array.isArray(args[0]) && (args[0] as string[]).includes('access.owner_member')
+      && (args[1] as { forShare?: boolean } | undefined)?.forShare === true;
+    return result;
+  };
   target.readLiveMember = async function (this: unknown, ...args: unknown[]) {
     const stack = new Error().stack ?? '';
     const result = await readLiveMember.apply(this, args);
-    if (!fired && stack.includes('folderReadersStillHold') && stack.includes('defaultSourceWriterIsOwner')) { fired = true; await change(); }
+    const lockedOwnerRead = ownerRowLocked && stack.includes('defaultSourceWriterIsOwner');
+    ownerRowLocked = false;
+    if (!fired && lockedOwnerRead) { fired = true; await change(); }
     return result;
   };
-  return { fired: () => fired, restore: () => { target.readLiveMember = readLiveMember; } };
+  return { fired: () => fired, restore: () => { target.readLiveMember = readLiveMember; target.getConfigValues = getConfigValues; } };
 }
 
 /** The timeline rows and links the call left between the entity page `slug` and notes/lunch (none for a page that is absent). */
