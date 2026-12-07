@@ -459,13 +459,11 @@ const UNCALLED: readonly string[] = [
   'readRefreshTiming',
   'readRemirrorEffects',
   'readRequestIndexStates',
-  'readSourceCheckoutRoot',
   'readSourceWriteRow',
   'readSyncAdmissionEffects',
   'readSyncAdmissionSettingRow',
   'readSyncConversionRows',
   'readSyncPassRow',
-  'readUnembeddedPageSummary',
   'readWorktreeAdmission',
   'readWriteRequestProgress',
   'readWriteWatermarkRow',
@@ -493,7 +491,6 @@ const UNCALLED: readonly string[] = [
   'writeFenceScanRecord',
   'writeSyncAdmissionStamp',
   'writeSyncPassRow',
-  'writerReleaseStore',
 ];
 
 function methodNames(): string[] {
@@ -2634,22 +2631,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
     expect(await engine.readRequestIndexStates([])).toEqual([]);
   },
 
-  readSourceCheckoutRoot: async () => {
-    // Reads the source's incarnation and its checkout root (the source's own path when this host binds none); null for an unknown source.
-    const src = 'smoke-readSourceCheckoutRoot';
-    try {
-      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, '/var/tmp/smoke-readSourceCheckoutRoot')`, [src]);
-      const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = $1`, [src]);
-      expect(await engine.readSourceCheckoutRoot(src, null)).toEqual({ incarnation, root: '/var/tmp/smoke-readSourceCheckoutRoot' });
-      expect(await engine.readSourceCheckoutRoot(src, '00000000-0000-4000-8000-0000000b0471')).toEqual({ incarnation, root: '/var/tmp/smoke-readSourceCheckoutRoot' });
-      const def = await engine.readSourceCheckoutRoot('default', null);
-      expect(def).not.toBeNull();
-      expect(typeof def!.incarnation).toBe('string');
-      expect(await engine.readSourceCheckoutRoot(`${src}-none`, null)).toBeNull();
-    } finally {
-      await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
-    }
-  },
   readSourceWriteRow: async () => {
     // Returns the source's incarnation, archived flag, checkout path and config kind and role; a source with none of them reads null fields, and an unknown id gives null.
     const plain = 'smoke-p6-g5-write-row-plain';
@@ -2711,30 +2692,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
     expect(await engine.readSyncPassRow('smoke-g02-src', '00000000-0000-4000-8000-000000000202')).toBeNull();
   },
 
-  readUnembeddedPageSummary: async () => {
-    // Counts the source's live pages with a chunk that has no vector, with the oldest edit, skipping embed_skip pages, deleted pages and other sources.
-    const src = 'smoke-readUnembeddedPageSummary';
-    try {
-      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, $1)`, [src]);
-      expect(await engine.readUnembeddedPageSummary(src, 'embedding')).toEqual({ pages: 0, oldest: null, held: 0 });
-      const note = async (slug: string, frontmatter: Record<string, unknown> = {}) => {
-        await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: slug, timeline: '', frontmatter }, { sourceId: src });
-        await engine.sealChunks(slug, [{ chunk_index: 0, chunk_text: slug, chunk_source: 'compiled_truth' }], { sourceId: src });
-      };
-      await note('smoke/unembedded/waiting');
-      await note('smoke/unembedded/also-waiting');
-      await note('smoke/unembedded/skipped', { embed_skip: { reason: 'manual' } });
-      await note('smoke/unembedded/gone');
-      await engine.softDeletePage('smoke/unembedded/gone', { sourceId: src });
-      const got = await engine.readUnembeddedPageSummary(src, 'embedding');
-      expect({ pages: Number(got.pages), held: Number(got.held) }).toEqual({ pages: 2, held: 0 });
-      expect(got.oldest).toBeInstanceOf(Date);
-      expect(await engine.readUnembeddedPageSummary(`${src}-none`, 'embedding')).toEqual({ pages: 0, oldest: null, held: 0 });
-    } finally {
-      await engine.executeRaw(`DELETE FROM pages WHERE source_id = $1`, [src]);
-      await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
-    }
-  },
   readWorktreeAdmission: async () => {
     // An unknown worktree reads as no worktree, no refresh, unbound; a known one reports its state and epoch, its active refresh, and whether the source binding holds.
     const src = 'smoke-p6-g5-admission';
@@ -3280,24 +3237,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
       expect(after!.value!.lease_token).toBe('other');
     } finally {
       await engine.executeRaw('DELETE FROM op_checkpoints WHERE fingerprint = $1', [`${src}:${inc}`]);
-    }
-  },
-  writerReleaseStore: async () => {
-    // Builds the writer-release store, whose reads list the configured sources and their local paths and return numeric binding counts.
-    const src = 'smoke-writerReleaseStore';
-    try {
-      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ($1, $1, '/var/tmp/smoke-writerReleaseStore')`, [src]);
-      const store = await engine.writerReleaseStore();
-      const configured = await store.configuredSources(false);
-      expect(configured.map((r) => r.id)).toContain('default');
-      const mine = configured.find((r) => r.id === src);
-      expect(mine).toMatchObject({ id: src, local_path: '/var/tmp/smoke-writerReleaseStore' });
-      expect(await store.sourceLocalPaths()).toContain('/var/tmp/smoke-writerReleaseStore');
-      expect(await store.boundSourceIds()).not.toContain(src);
-      expect(typeof (await store.sourceBindingCount())).toBe('number');
-      expect(typeof (await store.writerProtocolCount())).toBe('number');
-    } finally {
-      await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]);
     }
   },
 };

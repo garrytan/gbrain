@@ -192,6 +192,9 @@ test/engine-parity/page-vector-overflow.test.ts
 test/engine-parity/page-visibility.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
+test/engine-parity/persistence-checkout-root.test.ts
+test/engine-parity/persistence-journal-limits.test.ts
+test/engine-parity/persistence-unembedded-summary.test.ts
 test/engine-parity/private-page-reads.test.ts
 test/engine-parity/put-source-fork.test.ts
 test/engine-parity/raw-sql.test.ts

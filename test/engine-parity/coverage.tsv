@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # covered: 347/775
 # lifecycle: 9/9
-# pages: 38/53
+# pages: 39/53
 # search: 7/7
 # search_reads: 11/11
 # link_reads: 0/2
@@ -30,7 +30,7 @@
 # sync_aliases: 10/10
 # config: 6/7
 # import_guards: 9/14
-# persistence_journal: 1/104
+# persistence_journal: 4/104
 # page_purge: 0/14
 # mention_pass: 0/1
 # entity_reads: 2/2
@@ -89,7 +89,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	2	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	19	no	yes	yes	serves
+transaction	lifecycle	yes	21	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -138,7 +138,7 @@ markSourceSynced	pages	yes	8	no	yes	yes	serves
 advanceSyncCheckpoint	pages	no	0	no	-	-	-
 insertSource	pages	no	0	no	-	-	-
 readPageSizeRows	pages	no	0	no	-	-	-
-holdPageEmbedding	pages	no	0	no	-	-	-
+holdPageEmbedding	pages	yes	1	no	yes	yes	serves
 listPrefixSampledPages	pages	yes	1	no	yes	yes	serves
 listCorpusSample	pages	yes	1	no	yes	yes	serves
 getPageSealState	pages	yes	1	no	yes	yes	serves
@@ -318,7 +318,7 @@ stageManifestRows	segmented_body	yes	12	no	yes	yes	serves
 readManifest	segmented_body	yes	7	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-
 stageSegmentChunks	segmented_body	yes	8	no	yes	yes	serves
-createSegmentedPageShell	segmented_body	yes	17	no	yes	yes	serves
+createSegmentedPageShell	segmented_body	yes	18	no	yes	yes	serves
 flipBodyGeneration	segmented_body	yes	22	no	yes	yes	serves
 sealSegmentedPage	segmented_body	yes	5	no	yes	yes	serves
 openBodyStaging	segmented_body	yes	13	no	yes	yes	serves
@@ -349,7 +349,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	5	no	yes	yes	serves
-setConfig	config	yes	12	no	yes	yes	serves
+setConfig	config	yes	13	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -367,13 +367,13 @@ applyTransactionSettings	import_guards	yes	2	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
 readCurrentWriteTrust	import_guards	no	0	no	-	-	-
 setWriteContext	import_guards	no	0	no	-	-	-
-readLedgerSource	import_guards	yes	1	no	yes	yes	serves
+readLedgerSource	import_guards	yes	3	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
-readJournalLimitRows	persistence_journal	no	0	no	-	-	-
+readJournalLimitRows	persistence_journal	yes	1	no	yes	yes	serves
 listFenceHoldRows	persistence_journal	no	0	no	-	-	-
 lockGenerationKey	persistence_journal	no	0	no	-	-	-
 readLiveGenerationRow	persistence_journal	no	0	no	-	-	-
@@ -397,8 +397,8 @@ readSyncPassRow	persistence_journal	no	0	no	-	-	-
 readLiveSyncPassRows	persistence_journal	no	0	no	-	-	-
 writeSyncPassRow	persistence_journal	no	0	no	-	-	-
 readWriteWatermarkRow	persistence_journal	no	0	no	-	-	-
-readSourceCheckoutRoot	persistence_journal	no	0	no	-	-	-
-readUnembeddedPageSummary	persistence_journal	no	0	no	-	-	-
+readSourceCheckoutRoot	persistence_journal	yes	1	no	yes	yes	serves
+readUnembeddedPageSummary	persistence_journal	yes	1	no	yes	yes	serves
 readGenerationRestored	persistence_journal	no	0	no	-	-	-
 clearTieHeldGenerationRows	persistence_journal	no	0	no	-	-	-
 listHeldGenerationRows	persistence_journal	no	0	no	-	-	-
