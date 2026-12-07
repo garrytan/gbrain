@@ -517,6 +517,7 @@ function canonicalizeNode(value: unknown, depth: number, opts: CanonOpts, state:
       if (opts.stripRecursiveKeys?.has(k)) continue;
       const v = record[k];
       if (v === undefined) continue;
+      if (k.length > MAX_HASH_WORK_BYTES) return null;
       const ks = JSON.stringify(k);
       if (!chargeBytes(state, parts.length > 0 ? `,${ks}:` : `${ks}:`)) return null;
       const vs = canonicalizeNode(v, depth + 1, opts, state);
@@ -575,9 +576,16 @@ function tryParseJsonObject(value: unknown): Record<string, unknown> | null {
  * crash-replay (`subagent_tool_executions.error` / `output`) always produce
  * the exact same normalized string.
  */
+function stripErrorEnvelope(text: string): string {
+  const trimmed = text.trim();
+  const beforeStack = trimmed.split(/\r?\n\s+at\s+/)[0] ?? trimmed;
+  return beforeStack.replace(/^(?:[A-Za-z_$][A-Za-z0-9_$]*)?Error:\s*/i, '').trim();
+}
+
 export function normalizeErrorOutcome(raw: unknown): string {
   const cleaned = typeof raw === 'string' ? stripLoopWarningFromTranscriptOutput(raw).output : raw;
-  const obj = tryParseJsonObject(cleaned);
+  const normalizedInput = typeof cleaned === 'string' ? stripErrorEnvelope(cleaned) : cleaned;
+  const obj = tryParseJsonObject(normalizedInput);
   if (obj) {
     if (typeof obj.code === 'string' && obj.code.trim().length > 0) {
       return `code:${obj.code.trim()}`;
@@ -589,18 +597,14 @@ export function normalizeErrorOutcome(raw: unknown): string {
         : safeJsonStringify(obj);
     return normalizeErrorString(nested);
   }
-  return normalizeErrorString(typeof cleaned === 'string' ? cleaned : safeJsonStringify(cleaned));
+  return normalizeErrorString(typeof normalizedInput === 'string' ? normalizedInput : safeJsonStringify(normalizedInput));
 }
 
 function normalizeErrorString(text: string): string {
-  const trimmed = text.trim();
-  if (/^tool ".*" is not (?:in the registry for this subagent|available)$/i.test(trimmed)) {
+  const withoutClassPrefix = (stripErrorEnvelope(text).split(/\r?\n/)[0] ?? '').trim();
+  if (/^tool ".*" is not (?:in the registry for this subagent|available)$/i.test(withoutClassPrefix)) {
     return 'code:tool_not_registered';
   }
-  // Drop stack trace frames (legacy Anthropic persists e.stack; gateway persists e.message).
-  const beforeStack = trimmed.split(/\r?\n\s+at\s+/)[0] ?? trimmed;
-  const firstLine = beforeStack.split(/\r?\n/)[0] ?? beforeStack;
-  const withoutClassPrefix = firstLine.replace(/^(?:[A-Za-z_$][A-Za-z0-9_$]*)?Error:\s*/i, '');
   const scrubbed = withoutClassPrefix
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>')
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/g, '<ts>')

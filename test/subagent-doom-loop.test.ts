@@ -1178,12 +1178,29 @@ describe('Accounting, intra-turn burst, audit privacy, and skillopt default', ()
       .toBe(normalizeErrorOutcome('missing page'));
     expect(normalizeErrorOutcome('OperationError: missing page'))
       .toBe(normalizeErrorOutcome('Error: missing page'));
+    // JSON-encoded error message inside Error.stack must match raw live err.message
+    const jsonMsg = '{"code":"not_found","message":"missing page"}';
+    expect(normalizeErrorOutcome(`Error: ${jsonMsg}\n    at fn (x.ts:1:1)`))
+      .toBe(normalizeErrorOutcome(jsonMsg));
+    expect(normalizeErrorOutcome('Error: tool "foo" is not available\n    at fn (x.ts:1:1)'))
+      .toBe('code:tool_not_registered');
+    // Mixed 4-live + 1-replayed JSON-error stack sequence must hard-stop on the 5th call
+    const tracker = new DoomLoopTracker(DEFAULT_DOOM_LOOP_CONFIG, new Set(['brain_get_page']));
+    for (let i = 1; i <= 4; i++) {
+      tracker.record({ messageIdx: i * 2 - 1, ordinal: 0, toolName: 'brain_get_page', input: { slug: 'notes/a' }, output: jsonMsg, isError: true });
+    }
+    const fifth = tracker.record({
+      messageIdx: 9, ordinal: 0, toolName: 'brain_get_page', input: { slug: 'notes/a' },
+      output: `Error: ${jsonMsg}\n    at fn (x.ts:1:1)`, isError: true,
+    });
+    expect(fifth.action).toBe('stop');
   });
 
   test('R51-fix3: canonicalizer enforces recursion depth cap (ineligible, never throws RangeError)', () => {
     let deep: Record<string, unknown> = { leaf: 1 };
     for (let i = 0; i < 80; i++) deep = { next: deep };
     expect(computeTargetKey('brain_search', deep)).toBeNull();
+    expect(computeTargetKey('brain_search', { ['k'.repeat(262_145)]: 1 })).toBeNull();
     const tracker = new DoomLoopTracker(DEFAULT_DOOM_LOOP_CONFIG, new Set(['brain_search']));
     for (let i = 1; i <= 5; i++) {
       const d = tracker.record({ messageIdx: i * 2 - 1, ordinal: 0, toolName: 'brain_search', input: deep, output: { ok: true }, isError: false });
