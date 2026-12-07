@@ -448,6 +448,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(res.complete).toBe(true);
         expect((res.details as { deleted_edges: number }).deleted_edges).toBe(6);
         expect((res.details as { remaining_edges: number }).remaining_edges).toBe(0);
+        expect((res.details as { invalidated_baselines?: string[] }).invalidated_baselines).toEqual([secondSource]);
 
         // secondSource got ZERO new belief_events and ZERO origin page locks.
         const secondAfterCount = Number((await b.engine.executeRaw<{ n: string }>(
@@ -547,6 +548,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(prunedMidWalk).toBe(true);
         expect(completed.complete).toBe(true);
         expect(completed.certified).toBe(true);
+        // Restart resets the pages counter so it reflects the final completed run only (companies/status + companies/kubernetes + 4 notes = 6).
+        expect(completed.pages).toBe(6);
         expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
         expect(await preimageGaps(b.engine, b.sourceId, { deep: true })).toEqual([]);
         expect((await doctorCheck(b)).status).toBe('ok');

@@ -66,7 +66,7 @@ export async function latestCoverage(engine: Pick<BrainEngine, 'executeRaw'>, so
  * exact causal order (e.g. `coverage.stopped` before `coverage.started`).
  */
 async function appendCoverage(engine: BrainEngine, sourceId: string,
-  decide: (latest: Coverage | null, tx: BrainEngine, incarnation: string) => Promise<CoverageEventSpec | CoverageEventSpec[] | null>): Promise<{ latest: Coverage | null; appended: Record<string, unknown> | null; appendedType: string | null }> {
+  decide: (latest: Coverage | null, tx: BrainEngine, incarnation: string) => Promise<CoverageEventSpec | CoverageEventSpec[] | null>): Promise<{ latest: Coverage | null; appended: Record<string, unknown> | null; appendedType: string | null; incarnation: string }> {
   const publicationIds: string[] = [];
   const out = await engine.transaction(async tx => {
     publicationIds.length = 0;
@@ -75,7 +75,7 @@ async function appendCoverage(engine: BrainEngine, sourceId: string,
     const latest = await latestCoverage(tx, sourceId);
     const next = await decide(latest, tx, source.incarnation);
     const events = next ? (Array.isArray(next) ? next : [next]) : [];
-    if (!events.length) return { latest, appended: null, appendedType: null };
+    if (!events.length) return { latest, appended: null, appendedType: null, incarnation: source.incarnation };
     for (const ev of events) {
       const publicationId = randomUUID();
       publicationIds.push(publicationId);
@@ -84,7 +84,7 @@ async function appendCoverage(engine: BrainEngine, sourceId: string,
       { publicationId, origin: 'live', purgesPossible: false });
     }
     const last = events.at(-1)!;
-    return { latest, appended: last.cause, appendedType: last.eventType };
+    return { latest, appended: last.cause, appendedType: last.eventType, incarnation: source.incarnation };
   });
   if (publicationIds.length) await markBeliefCommits(engine, publicationIds);
   return out;
@@ -189,6 +189,8 @@ export async function enableBeliefLedger(engine: BrainEngine, sourceId: string):
       after = slugs[slugs.length - 1]!;
       const latest = await latestCoverage(engine, sourceId);
       if (latest?.type !== 'coverage.started' || latest.run !== runId) break;
+      const invalidated = await readInvalidatedRun(engine, sourceId);
+      if (invalidated && invalidated === `${start.incarnation}:${latest.id}`) break;
     }
     restartsExhausted = false;
     const end = await appendCoverage(engine, sourceId, async (latest, tx, incarnation) => {
@@ -216,6 +218,7 @@ export async function enableBeliefLedger(engine: BrainEngine, sourceId: string):
       runId = String(end.appended!.run);
       resumed = false;
       restarts++;
+      pages = 0;
       attempted.clear();
       unbaselined.length = 0;
       unkeyable.length = 0;

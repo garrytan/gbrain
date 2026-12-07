@@ -819,6 +819,9 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       : new Map<number, number>();
     let remainingEdges = 0;
     for (const count of remainingMap.values()) remainingEdges += count;
+    const invalidatedBaselines = stats
+      ? [...new Set([...stats.invalidated_runs].map(key => key.split(' ')[0]!))].sort()
+      : [];
     return {
       details: {
         deleted_edges: stats?.deleted_edges ?? 0,
@@ -826,6 +829,7 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
         batch_size: stats?.batch_size ?? normalizePruneBatchSize(opts.batchSize),
         pruned_targets: stats?.pruned_targets ?? result.applied,
         remaining_edges: remainingEdges,
+        ...(invalidatedBaselines.length ? { invalidated_baselines: invalidatedBaselines } : {}),
       },
     };
   },
@@ -847,6 +851,10 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       }
     } else if (typeof details.deleted_edges === 'number') {
       lines.push(`  pruned: ${details.deleted_edges} plain auto-mention edge(s) across ${details.pruned_targets ?? 0} target(s) in ${details.batches ?? 0} batch(es) (batch_size=${details.batch_size ?? DEFAULT_PRUNE_BATCH_SIZE}; remaining=${details.remaining_edges ?? 0})`);
+      const invalidated = details.invalidated_baselines as string[] | undefined;
+      if (invalidated && invalidated.length > 0) {
+        lines.push(`  invalidated_baselines: ${invalidated.join(', ')} (incomplete belief baseline marked to restart on next gbrain beliefs enable --source <id>)`);
+      }
     }
     return lines;
   },
