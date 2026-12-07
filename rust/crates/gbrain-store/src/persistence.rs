@@ -71,6 +71,7 @@ mod checkpoint_validation;
 mod connector_attempts;
 mod connector_orphans;
 mod diagnostic_checkpoints;
+mod doctor_checkpoint_rows;
 mod dream_reads;
 mod effect_retry_reads;
 mod effect_scans;
