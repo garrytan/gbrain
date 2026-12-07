@@ -4,7 +4,9 @@
 //! source". It lives at `t 0x01 source \0 visibility \0 subject \0 fact_hash` with the JSON value
 //! `{"withdrawn_at_us": <i64>}`; the key is the table's primary key. `subject` `*` covers every
 //! subject. `fact_hash` is the claim's fingerprint ([`fact_fingerprint`]); rows from before v174
-//! carry the v1 fingerprint ([`fact_fingerprint_v1`]), and every read matches both.
+//! carry the v1 fingerprint ([`fact_fingerprint_v1`]), and a seeded Postgres row may carry the v2 one
+//! ([`fact_fingerprint_v2`]); a claim's hashes are [`claim_hashes`], which the reads that match the SQL's three-way
+//! `IN` list share.
 //!
 //! Deleting a source removes its withdrawals (`ON DELETE CASCADE`, [`remove_source_rows`]). A slug
 //! rename does not move them; the rename callers move them with `moveFactWithdrawalSubject`.
@@ -177,35 +179,27 @@ pub(crate) fn source_withdrawals(read: &dyn KvRead, source_id: &str) -> Result<V
     }
 }
 
-/// Every withdrawal of `source_id` at `visibility` whose fingerprint is `claim`'s fingerprint or
-/// its v1 fingerprint, as its subject and the time it was made: the rows
-/// `gbrain_preserve_fact_withdrawal` reads.
+/// The ledger hashes that name `claim`, in the order the SQL lists them: `gbrain_fact_fingerprint`,
+/// `gbrain_fact_fingerprint_v2` (only where it differs, [`fact_fingerprint_v2`]) and `gbrain_fact_fingerprint_v1`. Every
+/// withdrawal check that matches a claim against the ledger takes its hashes from here, so the forms cannot drift apart.
+pub(crate) fn claim_hashes(claim: &str) -> Vec<String> {
+    let mut hashes = vec![fact_fingerprint(claim)];
+    hashes.extend(fact_fingerprint_v2(claim));
+    hashes.push(fact_fingerprint_v1(claim));
+    hashes
+}
+
+/// Every withdrawal of `source_id` at `visibility` whose hash names `claim` ([`claim_hashes`]), as its subject and the
+/// time it was made: the rows `gbrain_preserve_fact_withdrawal` reads. A fact withdrawn only under a v2 hash a shadow
+/// seed copied counts too, as in `eligibleFactEmbedding` (src/core/facts/embedding-identity.ts): its text never reaches
+/// the provider.
 pub(crate) fn withdrawals_of(
     read: &dyn KvRead,
     source_id: &str,
     visibility: &str,
     claim: &str,
 ) -> Result<Vec<(String, i64)>> {
-    withdrawals_under(
-        read,
-        source_id,
-        visibility,
-        &[fact_fingerprint(claim), fact_fingerprint_v1(claim)],
-    )
-}
-
-/// [`withdrawals_of`] that also matches the claim's v2 fingerprint ([`fact_fingerprint_v2`]), as `eligibleFactEmbedding`
-/// (src/core/facts/embedding-identity.ts) does: a fact withdrawn only under a v2 hash a shadow seed copied stays out of
-/// the embedding scans, so its text never reaches the provider.
-pub(crate) fn withdrawals_of_with_v2(
-    read: &dyn KvRead,
-    source_id: &str,
-    visibility: &str,
-    claim: &str,
-) -> Result<Vec<(String, i64)>> {
-    let mut hashes = vec![fact_fingerprint(claim), fact_fingerprint_v1(claim)];
-    hashes.extend(fact_fingerprint_v2(claim));
-    withdrawals_under(read, source_id, visibility, &hashes)
+    withdrawals_under(read, source_id, visibility, &claim_hashes(claim))
 }
 
 fn withdrawals_under(
@@ -238,8 +232,8 @@ fn withdrawals_under(
 }
 
 /// `EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $source AND w.visibility =
-/// $visibility AND w.fact_hash IN (gbrain_fact_fingerprint(claim), gbrain_fact_fingerprint_v1(claim))
-/// AND (w.subject = '*' OR w.subject = entity))`: a NULL entity matches only `*`.
+/// $visibility AND w.fact_hash IN (gbrain_fact_fingerprint(claim), gbrain_fact_fingerprint_v2(claim),
+/// gbrain_fact_fingerprint_v1(claim)) AND (w.subject = '*' OR w.subject = entity))`: a NULL entity matches only `*`.
 pub(crate) fn withdrawn_claim(
     read: &dyn KvRead,
     source_id: &str,
@@ -247,7 +241,7 @@ pub(crate) fn withdrawn_claim(
     claim: &str,
     entity: Option<&str>,
 ) -> Result<bool> {
-    for hash in [fact_fingerprint(claim), fact_fingerprint_v1(claim)] {
+    for hash in claim_hashes(claim) {
         for who in std::iter::once("*").chain(entity) {
             if at(read, &[source_id, visibility, who, &hash])?.is_some() {
                 return Ok(true);
@@ -378,7 +372,7 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 
 impl Store {
     /// `hasCoveringFactWithdrawal`: whether a withdrawal at `visibility` with fingerprint
-    /// `fact_hash` or the v1 fingerprint of `claim`, and subject `*` or `subject`, exists.
+    /// `fact_hash` or the v2 or v1 fingerprint of `claim`, and subject `*` or `subject`, exists.
     pub fn has_covering_fact_withdrawal(
         &self,
         source_id: &str,
@@ -399,8 +393,9 @@ impl Store {
             ],
         )?;
         let read = self.read()?;
-        let v1 = fact_fingerprint_v1(claim);
-        for hash in [fact_hash, v1.as_str()] {
+        let mut hashes = vec![fact_hash.to_string()];
+        hashes.extend(claim_hashes(claim).into_iter().skip(1));
+        for hash in &hashes {
             for who in ["*", subject] {
                 if at(&*read, &[source_id, visibility, who, hash])?.is_some() {
                     return Ok(true);
@@ -411,7 +406,7 @@ impl Store {
     }
 
     /// `isFactWithdrawn` (src/core/engine-sql/trust-withdrawals.ts): whether a withdrawal of the
-    /// source (fingerprint or v1 fingerprint of `claim`; subject `*`, `entity_slug` or
+    /// source (fingerprint, v2 or v1 fingerprint of `claim`; subject `*`, `entity_slug` or
     /// `member_page`) or a purge tombstone (fingerprint; subject `*` or `entity_slug`) covers the
     /// claim. A None `visibility` matches either visibility; a None subject matches nothing.
     pub fn is_fact_withdrawn(
@@ -434,7 +429,7 @@ impl Store {
         )?;
         let read = self.read()?;
         let visibilities: Vec<&str> = visibility.map_or(VISIBILITIES.to_vec(), |v| vec![v]);
-        let hashes = [fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+        let hashes = claim_hashes(claim);
         for vis in &visibilities {
             for hash in &hashes {
                 for who in std::iter::once("*").chain(entity_slug).chain(member_page) {

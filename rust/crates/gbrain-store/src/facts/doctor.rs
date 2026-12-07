@@ -636,7 +636,7 @@ fn withdrawn_for_embedding(read: &dyn KvRead, row: &FactRecord) -> Result<bool> 
         .source_markdown_slug
         .as_deref()
         .filter(|s| s.starts_with("memory/members/"));
-    Ok(crate::trust::withdrawals::withdrawals_of_with_v2(
+    Ok(crate::trust::withdrawals::withdrawals_of(
         read,
         &row.source_id,
         &row.visibility,
