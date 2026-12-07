@@ -298,3 +298,16 @@ test('known limit: reused rename source can reject novel destination content', (
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit('new.txt', 'reused source');
   expect(f.run().exitCode).toBe(1);
 });
+test('criss-cross best bases fail closed rather than hiding a candidate undo', () => {
+  const f = fixture(); f.git('switch', '-q', 'part'); const a = f.commit('keep.txt', 'branch A');
+  f.git('switch', '-q', 'master'); const b = f.commit('keep.txt', 'branch B');
+  const master = f.git('commit-tree', `${a}^{tree}`, '-p', a, '-p', b, '-m', 'master merge');
+  f.git('update-ref', 'refs/remotes/origin/master', master);
+  const head = f.git('commit-tree', `${b}^{tree}`, '-p', b, '-p', a, '-m', 'candidate merge');
+  expect(f.git('merge-base', '--all', master, head).split('\n').length).toBe(2);
+  const r = f.run('--head', head); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('multiple_merge_bases');
+});
+test('plain branch capability contract change is selected', () => {
+  const f = fixture(); f.commit('src/core/engine-capabilities.ts', '// engine contract');
+  expect(f.run('--branch', 'fix/capabilities').stdout.toString()).not.toContain('not a Rust PR');
+});

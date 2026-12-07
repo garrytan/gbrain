@@ -67,12 +67,18 @@ function exceptions(value: unknown, masterTree: Map<string, string>, headTree: M
   return allowed;
 }
 
+function uniqueMergeBase(root: string, a: string, b: string): string {
+  const bases = git(root, 'merge-base', '--all', a, b).trim().split('\n').filter(Boolean);
+  if (bases.length !== 1) throw new Error('multiple_merge_bases: ambiguous touched-path scope; merge current master plainly');
+  return bases[0]!;
+}
+
 export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef = 'origin/master', bootstrapPolicy = false) {
   root = git(root, 'rev-parse', '--show-toplevel').trim();
   if (git(root, 'rev-parse', '--is-shallow-repository').trim() !== 'false') throw new Error('Full history required; shallow repository refused');
   const head = commitId(root, headRef);
   const master = commitId(root, masterRef);
-  const bases = new Set([git(root, 'merge-base', head, master).trim()]);
+  const bases = new Set([uniqueMergeBase(root, head, master)]);
   const headTree = tree(root, head);
   const masterTree = tree(root, master);
   const plan = jsonFile(root, head, headTree, PLAN);
@@ -103,7 +109,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     if (!base) throw new Error('Cannot compute merge-base');
     for (const c of git(root, 'rev-list', '--reverse', `${base}..${master}`).trim().split('\n').filter(Boolean)) commits.add(c);
   }
-  const fork = git(root, 'merge-base', head, master).trim();
+  const fork = uniqueMergeBase(root, head, master);
   const touched = new Set(git(root, 'diff', '--name-only', '--no-renames', '-z', fork, head).split('\0').filter(Boolean));
   const differences = git(root, 'diff', '--name-only', '--no-renames', '-z', master, head).split('\0').filter(path => path && touched.has(path));
   const staleCopies: string[] = [];
@@ -173,6 +179,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
 // Files that decide or wire an engine, not ordinary engine consumers.
 const ENGINE_WIRING = new Set([
   'scripts/dev/rust-engine-bootstrap.sh', // installs the Rust engine development toolchain
+  'src/core/engine-capabilities.ts', // defines reported capabilities and operation admission
   'src/core/sql-engine-kind.ts', // classifies SQL versus Rust execution
   'src/core/engine-factory.ts', // wraps the selected engine
   'src/core/engine-construct.ts', // chooses and constructs an engine
@@ -186,7 +193,7 @@ export function isRustPullRequest(root: string, headRef: string, branch: string)
   root = git(root, 'rev-parse', '--show-toplevel').trim();
   if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
   const head = commitId(root, headRef); const master = commitId(root, 'origin/master');
-  const base = git(root, 'merge-base', master, head).trim();
+  const base = uniqueMergeBase(root, master, head);
   return git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').some(path =>
     ENGINE_WIRING.has(path) || /^(rust\/|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path));
 }
