@@ -141,7 +141,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     }
   }
   const reverted: RevertedCommit[] = [...undone].map(([commit, paths]) => ({ commit, paths: [...paths].sort() }));
-  return { head, master, bases: [...bases], checked: commits.size, reverted, staleCopies, unlistedDeletions };
+  return { head, master, bases: [...bases], checked: new Set([...commits, ...undone.keys()]).size, reverted, staleCopies, unlistedDeletions };
 }
 
 if (import.meta.main) {
