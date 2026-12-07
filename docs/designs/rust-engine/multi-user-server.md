@@ -862,10 +862,12 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     - Cause: on an ordinary frame the guard and the member each read a fresh snapshot of the store. A held transaction reads one
       bound view, so the loss does not apply there.
     - Fix: in multi-user mode `remoteMemberPolicy` runs a guarded member a remote caller reaches on the engine itself (not a
-      transaction handle) inside one read-only optimistic transaction (`inOneSnapshot`): the guard and the member run once on
-      its handle, and the transaction always rolls back. Nothing commits, no commit position moves, a write inside it fails
-      `25006`, no `write_conflict` runs it again, and no store writer is held (a commit by another writer lands while it reads).
-      TypeScript only.
+      transaction handle) inside one read-only optimistic transaction (`inOneSnapshot`, `withRollbackOnly` in
+      `optimistic-transaction.ts`): the guard and the member run once on its handle, and the attempt always rolls back. Nothing
+      commits, no commit position moves, a write inside it fails `25006`, no `write_conflict` runs it again (the conflict probe
+      and the rerun age are not read), a cancel after the member answered still ends it `cancelled`, and no store writer is held
+      (a commit by another writer lands while it reads). The check and the answer come from the same snapshot; a read already
+      in flight can still return the version that snapshot holds. TypeScript only.
     - Not covered: the two side writes (`bumpPageRetrievals`, `insertRetrievalEvents`, `OWNER_IPC_REMOTE_SIDE_WRITES`) keep their
       check and their write in two snapshots, as a write cannot run in a read-only transaction.
     - Multi-user mode off: no non-owner remote caller reaches a guarded read. The served wire does not start
@@ -911,9 +913,13 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     - G2 (M11), fixed for guarded reads (above). What stays: the usage stamp and the retrieval event a remote caller sends check
       access and then write in a newer snapshot, so a page hidden in between can still be stamped or recorded once. A guarded
       read on an ordinary frame now costs one read-only transaction per call (a GUESS from one loopback machine, 3 alternating
-      runs of 2000 calls of `readPageTitlesById`: one id p50 0.34-0.36 to 0.81-0.82 ms, p99 0.61-0.66 to 1.16-1.29 ms; twenty
-      ids p50 0.79-0.81 to 1.42-1.43 ms, p99 2.02-2.17 to 3.28-3.33 ms), and when
-      `GBRAIN_RUST_TXN_DEADLINE_MS` is set it also ends at that transaction deadline.
+      runs of 2000 calls of `readPageTitlesById`: one id p50 0.352-0.358 to 0.721-0.743 ms, p99 0.607-0.673 to 1.119-1.140 ms; twenty
+      ids p50 0.801-0.805 to 1.338-1.362 ms, p99 2.039-2.292 to 3.155-3.406 ms). When the read has no deadline of its own,
+      `GBRAIN_RUST_TXN_DEADLINE_MS` (if set) is its default time budget, and the read ends `timeout` when it runs out. A guarded
+      read now reads through an optimistic transaction, which looks at held keys: it fails `write_conflict` (retryable, run
+      once) when another transaction holds a key it reads while that transaction runs again after a lost commit (its retry
+      keys). Before M11 such a read did not look at held keys (`test/rust-served-m11-one-snapshot.test.ts` answers `ok` on the
+      code before M11).
     - G5: `listPoolUnbackedKeys` asks only whether a live page backs a key, so a page the caller may not read can keep a key out
       of the unbacked list. Not fixed.
     - The native typed-claim scan (`recall.rs`) has no bound of its own: the 16384 bound caps only the server's checks, after the

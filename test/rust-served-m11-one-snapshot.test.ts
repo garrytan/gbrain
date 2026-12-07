@@ -17,6 +17,7 @@
  *    - a member that fails with `write_conflict` inside the snapshot read runs once, and the caller gets that failure;
  *    - a read of a key that another transaction holds on its run again (retry keys) answers `write_conflict` at once, runs
  *      once and does not wait in that key's line (a loss: before M11 such a read did not look at key locks).
+ *    - a cancel that lands after the snapshot read answered ends the call cancelled (`withRollbackOnly`), not answered.
  * 2. Fails on: a guard and a member that read different snapshots; a read that writes, reruns or holds the writer; a
  *    guarded read on an ordinary frame that runs on the engine itself; a side write moved into the read-only snapshot; a
  *    snapshot read that runs again after a conflict (it then waits for the held key).
@@ -38,9 +39,9 @@ import { listenServed, type ServedListener } from '../src/core/rust-engine/serve
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
 import { servedServerOptionsFor, startRustListen } from '../src/core/rust-engine/served/serve-listen.ts';
 import { storePositionReader } from '../src/core/rust-engine/served/positions.ts';
+import { withRollbackOnly } from '../src/core/rust-engine/optimistic-transaction.ts';
 import { openPrincipalSession } from '../src/core/rust-engine/principal-session.ts';
 import { ownerHelloCapabilities, remoteFrameMark } from '../src/core/rust-engine/owner-ipc/remote-check.ts';
-import { rustMultiuserFromEnv } from '../src/core/rust-engine/multiuser-switch.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
@@ -224,6 +225,19 @@ describeAddon('M11: a guarded remote read on an ordinary frame reads one snapsho
     expect((await frame('getPage', [slug, { sourceId: 'default' }]) as Outcome & { value: { title: string } }).value.title).toBe('M11 held by B');
   });
 
+  test('a cancel that lands after the snapshot read answered ends it cancelled, with no answer and nothing written', async () => {
+    const controller = new AbortController();
+    let runs = 0;
+    const err = await outside(() => owner.transaction(async (tx) => {
+      runs++;
+      await tx.setConfig('m11.cancelled', 'x').catch(() => undefined);
+      const page = await tx.getPage('notes/m11-dates', { sourceId: 'default' });
+      controller.abort();
+      return page;
+    }, withRollbackOnly({ signal: controller.signal }))).then(() => null, (e: { name?: string }) => e);
+    expect({ runs, name: err?.name, written: await owner.getConfig('m11.cancelled') }).toEqual({ runs: 1, name: 'AbortError', written: null });
+  });
+
   test('a member that fails with a write conflict in the snapshot read runs once, and the caller gets its failure', async () => {
     const id = await pageId('notes/m11-dates');
     const { seen, restore } = hook('readPageDateFieldsByIds', async () => {
@@ -235,14 +249,25 @@ describeAddon('M11: a guarded remote read on an ordinary frame reads one snapsho
   });
 });
 
-describeAddon('M11: with multi-user mode off no non-owner remote caller reaches a guarded read', () => {
+if (HAVE_ADDON && process.env.GBRAIN_TEST_M11_MODE_OFF !== '1') {
+  test('M11: prove the mode-off routes in a process with the environment switch off', async () => {
+    const child = Bun.spawn([process.execPath, 'test', import.meta.path, '-t', 'M11: with multi-user mode off'], {
+      env: { ...process.env, GBRAIN_RUST_MULTIUSER: '0', GBRAIN_TEST_M11_MODE_OFF: '1' },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    expect({ code, output: code === 0 ? '' : stdout + stderr }).toEqual({ code: 0, output: '' });
+    expect(stderr).toContain('1 pass');
+  }, 120_000);
+}
+
+const describeModeOff = HAVE_ADDON && process.env.GBRAIN_TEST_M11_MODE_OFF === '1' ? describe : describe.skip;
+describeModeOff('M11: with multi-user mode off no non-owner remote caller reaches a guarded read', () => {
   let dir = '';
   let owner: RustEngine;
   beforeAll(async () => {
-    // Mode off needs the environment switch off as well as the config row. The test preload removes the switch
-    // (test/helpers/operator-env-preload.ts: GBRAIN_RUST_MULTIUSER is not on its keep-lists); only
-    // GBRAIN_TEST_KEEP_AMBIENT_ENV=1 keeps it, and no lane runs this file with both. Such a run is refused here by name.
-    expect({ environmentSwitch: rustMultiuserFromEnv() }).toEqual({ environmentSwitch: false });
     dir = mkdtempSync(join(tmpdir(), 'gbrain-m11-off-'));
     owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir });
     await owner.connect({ engine: 'rust', database_path: dir } as never);

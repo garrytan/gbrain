@@ -31,11 +31,13 @@
  *
  * One snapshot (M11, coordinator ruling EMBER-L3-M11-A:2355-PST, fix A): in multi-user mode a guarded member a remote caller
  * reaches on an ordinary frame (the engine itself, not a transaction it holds) runs its check and its read in one read-only
- * transaction (`inOneSnapshot`), so a page hidden after the check is not read. The transaction always rolls back: nothing
- * commits, no commit position moves, no write conflict runs it again, and no writer is held. A call inside a transaction the
- * caller holds (served/session-calls.ts) already reads that transaction's one snapshot. The two side writes
- * (OWNER_IPC_REMOTE_SIDE_WRITES) keep their check and their write in two snapshots: a page hidden in between can still be
- * stamped or recorded once (a named loss). With multi-user mode off no member principal exists, so the call runs as before.
+ * transaction (`inOneSnapshot`), so a page hidden after the check is not read. The transaction always rolls back
+ * (optimistic-transaction.ts `withRollbackOnly`): nothing commits, no commit position moves, no write conflict runs it again
+ * (a read of a key another transaction holds on its run again fails `write_conflict`, a named loss), and no writer is held.
+ * A call inside a transaction the caller holds (served/session-calls.ts) already reads that transaction's one snapshot. The
+ * two side writes (OWNER_IPC_REMOTE_SIDE_WRITES) keep their check and their write in two snapshots: a page hidden in between
+ * can still be stamped or recorded once (a named loss). With multi-user mode off no member principal exists, so the call runs
+ * as before.
  *
  * A local caller's call, and every member off the table, runs unchanged.
  */
@@ -48,6 +50,7 @@ import { nextReadablePage } from './remote-scan-guard.ts';
 import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
 import { OWNER_IPC_REMOTE_SIDE_WRITES } from '../owner-ipc/routes.ts';
+import { withRollbackOnly } from '../optimistic-transaction.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -114,26 +117,12 @@ function oneSnapshot(engine: object): boolean {
 }
 
 /**
- * Runs `run` once on a read-only transaction of `engine` and always rolls it back (the callback ends by throwing `end`), so
- * the check and the read share one snapshot and nothing commits. `run`'s own answer or error is the result; a second run
- * (the store running the callback again) is never made.
+ * Runs `run` once on a read-only transaction of `engine` that always rolls back (optimistic-transaction.ts
+ * `withRollbackOnly`), so the check and the read share one snapshot and nothing commits. `run`'s own answer or error is the
+ * result: a read that meets another transaction's key lock ends `write_conflict` and is not run again.
  */
-async function inOneSnapshot(engine: BrainEngine, run: (tx: BrainEngine) => Promise<unknown>): Promise<unknown> {
-  const end = new Error('one snapshot read ended');
-  let outcome: { ok: true; value: unknown } | { ok: false; error: unknown } | undefined;
-  try {
-    await engine.transaction(async (tx) => {
-      if (!outcome) {
-        try { outcome = { ok: true, value: await run(tx) }; } catch (error) { outcome = { ok: false, error }; }
-      }
-      throw end;
-    }, { readOnly: true, signal: requestSignal() });
-  } catch (error) {
-    if (error !== end || !outcome) throw error;
-  }
-  if (!outcome) throw end;
-  if (!outcome.ok) throw outcome.error;
-  return outcome.value;
+function inOneSnapshot(engine: BrainEngine, run: (tx: BrainEngine) => Promise<unknown>): Promise<unknown> {
+  return engine.transaction(run, withRollbackOnly({ signal: requestSignal() }));
 }
 
 /** The remote caller's check for `member` on `engine`, or undefined when the member has none (it runs unchanged). */
