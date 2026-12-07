@@ -1603,3 +1603,175 @@ fn a_finish_after_accept_with_no_receipt_is_refused_and_a_carry_write_voids_the_
     assert!(e.starts_with("invalid_state: carry_sealed"), "{e}");
     assert!(e.contains("no finish receipt"), "{e}");
 }
+
+fn brain_with_skills(s: &Store) -> SeedRow {
+    full(
+        s,
+        "persistence_brain",
+        &[
+            ("singleton", "1"),
+            ("brain_id", U5),
+            ("enabled", "t"),
+            ("activated_at", TS),
+            ("writer_protocol_floor", "2"),
+            ("skill_bundles_enabled", "t"),
+            ("writer_version_cutoff", TS),
+            ("mode_epoch", "6"),
+        ],
+    )
+}
+
+fn protocol_row(s: &Store, epoch: &str, version: &str) -> SeedRow {
+    full(
+        s,
+        "persistence_writer_protocols",
+        &[
+            ("worktree_id", U1),
+            ("host_id", U2),
+            ("owner_epoch", epoch),
+            ("protocol_version", version),
+            ("registered_at", TS),
+        ],
+    )
+}
+
+#[test]
+fn the_shared_skill_flag_is_adopted_only_when_the_current_owner_epoch_has_a_protocol_2_registration()
+ {
+    let s = store();
+    // The seed has copied the sources before the carry begins; the carry claims the store the seed owns.
+    let incarnation = U6;
+    let source: SeedRow = [
+        ("id", "main"),
+        ("name", "main"),
+        ("local_path", "/p"),
+        ("config", "{}"),
+        ("incarnation", incarnation),
+        ("created_at", TS),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), Some(v.to_owned())))
+    .collect();
+    s.import_relation(SEED, "sources", vec![source]).unwrap();
+    // Worktree 1 is owned by host 2 at epoch 2 and carries source `main`.
+    put_one(
+        &s,
+        "persistence_worktrees",
+        full(
+            &s,
+            "persistence_worktrees",
+            &[
+                ("id", U1),
+                ("owner_host_id", U2),
+                ("owner_epoch", "2"),
+                ("topology_generation", "1"),
+                ("state", "active"),
+                ("heartbeat_at", TS),
+                ("created_at", TS),
+            ],
+        ),
+    );
+    put_one(
+        &s,
+        "persistence_source_bindings",
+        full(
+            &s,
+            "persistence_source_bindings",
+            &[
+                ("source_id", "main"),
+                ("source_incarnation", incarnation),
+                ("worktree_id", U1),
+                ("relative_path", "."),
+                ("topology_generation", "1"),
+            ],
+        ),
+    );
+    put_one(&s, "persistence_brain", brain_with_skills(&s));
+    // The registration is of the previous epoch: the primary refuses publication for the source, so the flag is
+    // not adopted.
+    put_one(
+        &s,
+        "persistence_writer_protocols",
+        protocol_row(&s, "1", "2"),
+    );
+    let flag = |s: &Store| {
+        crate::shared_skill_publication::publication_flag_in(&*s.read().unwrap()).unwrap()
+    };
+    let first = finish(&s);
+    assert_eq!(flag(&s), (false, 2));
+    assert_eq!(first.floors.shared_publication, "not_adopted");
+    // The owner registers at its current epoch: the carry (a delta) brings the row, and finish adopts the flag.
+    put_one(
+        &s,
+        "persistence_writer_protocols",
+        protocol_row(&s, "2", "2"),
+    );
+    let second = finish(&s);
+    assert_eq!(flag(&s), (true, 2));
+    assert_eq!(second.floors.shared_publication, "adopted");
+    // The owner moves on to epoch 3 without registering: the flag is taken back.
+    put_one(
+        &s,
+        "persistence_worktrees",
+        full(
+            &s,
+            "persistence_worktrees",
+            &[
+                ("id", U1),
+                ("owner_host_id", U2),
+                ("owner_epoch", "3"),
+                ("topology_generation", "1"),
+                ("state", "active"),
+                ("heartbeat_at", TS),
+                ("created_at", TS),
+            ],
+        ),
+    );
+    assert_eq!(finish(&s).floors.shared_publication, "not_adopted");
+    assert_eq!(flag(&s), (false, 2));
+    // A protocol 1 registration is not one the table holds.
+    let e = code(put(
+        &s,
+        "persistence_writer_protocols",
+        vec![protocol_row(&s, "3", "1")],
+    ));
+    assert!(
+        e.starts_with("invalid_argument") && e.contains("protocol_version"),
+        "{e}"
+    );
+    // An archived source needs no registration.
+    let s = store();
+    let archived: SeedRow = [
+        ("id", "main"),
+        ("name", "main"),
+        ("local_path", "/p"),
+        ("config", "{}"),
+        ("incarnation", U6),
+        ("created_at", TS),
+        ("archived", "t"),
+        ("archived_at", TS),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), Some(v.to_owned())))
+    .collect();
+    s.import_relation(SEED, "sources", vec![archived]).unwrap();
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    put_one(
+        &s,
+        "persistence_source_bindings",
+        full(
+            &s,
+            "persistence_source_bindings",
+            &[
+                ("source_id", "main"),
+                ("source_incarnation", U6),
+                ("worktree_id", U1),
+                ("relative_path", "."),
+                ("topology_generation", "1"),
+            ],
+        ),
+    );
+    put_one(&s, "persistence_brain", brain_with_skills(&s));
+    assert_eq!(finish(&s).floors.shared_publication, "adopted");
+    assert_eq!(flag(&s), (true, 2));
+}

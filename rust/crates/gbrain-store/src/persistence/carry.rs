@@ -115,6 +115,10 @@ pub struct CarryFloors {
     pub max_effect_id: i64,
     /// The store identity after finish.
     pub brain_id: String,
+    /// What finish did with the shared-skill publication flag the brain row carries: `adopted`, `not_adopted` (the
+    /// row enables it but a worktree the primary would let publish has no protocol-2 registration at its current
+    /// owner epoch), or `off` (the row does not enable it).
+    pub shared_publication: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,6 +577,7 @@ impl Store {
             check_git_canonical(&*tx)?;
             check_writer_protocols(&*tx)?;
             let adopted = adopt_identity(tx)?;
+            let shared_publication = adopt_publication_flag(tx)?;
             let mut relations = Vec::new();
             for s in specs() {
                 let d = digest_of(&*tx, s.relation)?;
@@ -594,6 +599,7 @@ impl Store {
                     brain_id: get_json::<StoredFormat>(&*tx, &keys::meta("format"))?
                         .map(|f| f.brain_id)
                         .unwrap_or_default(),
+                    shared_publication: shared_publication.to_owned(),
                 },
             };
             put_json(tx, &keys::meta(RECEIPT), &finish)?;
@@ -811,4 +817,93 @@ fn adopt_identity(tx: &mut dyn KvWrite) -> Result<Option<String>> {
         put_json(tx, &keys::meta("format"), &format)?;
     }
     Ok(brain_id)
+}
+
+/// Adopts the shared-skill publication flag the carried `persistence_brain` row holds. The primary lets a source
+/// publish only through an active worktree bound to it whose current owner host and epoch have a protocol-2
+/// registration (`assertSharedSkillPersistence`; the activation guard asks the same of every such worktree). The store
+/// keeps one flag, so it adopts it only when every worktree bound to a live source meets that; otherwise it keeps the
+/// flag off (the floor as carried) and answers `not_adopted`. Returns `adopted`, `not_adopted` or `off`.
+fn adopt_publication_flag(tx: &mut dyn KvWrite) -> Result<&'static str> {
+    let Some(row) = rows_of(&*tx, "persistence_brain")?.into_iter().next() else {
+        return Ok("off");
+    };
+    let wants = text(&row, "skill_bundles_enabled").is_some_and(|v| matches!(v, "t" | "true"));
+    let floor = text(&row, "writer_protocol_floor")
+        .and_then(|n| n.parse::<i64>().ok())
+        .unwrap_or(1);
+    let activated = text(&row, "activated_at")
+        .and_then(crate::seed::timestamp_us)
+        .unwrap_or(0);
+    let adopt = wants && owners_registered(&*tx)?;
+    crate::shared_skill_publication::set_publication_flag_in(tx, adopt, floor, activated)?;
+    Ok(match (wants, adopt) {
+        (false, _) => "off",
+        (true, true) => "adopted",
+        (true, false) => "not_adopted",
+    })
+}
+
+/// Every source binding that names a live source (same incarnation, not archived) has an `active` worktree whose
+/// owner host and epoch are registered at protocol 2.
+fn owners_registered(read: &dyn KvRead) -> Result<bool> {
+    let live: BTreeSet<(String, String)> = crate::sources::all_sources(read)?
+        .into_iter()
+        .filter(|s| !s.archived)
+        .map(|s| (s.id, s.incarnation.to_ascii_lowercase()))
+        .collect();
+    let registered: BTreeSet<(String, String, i64)> =
+        rows_of(read, "persistence_writer_protocols")?
+            .iter()
+            .filter(|r| text(r, "protocol_version") == Some("2"))
+            .filter_map(|r| {
+                Some((
+                    text(r, "worktree_id")?.to_ascii_lowercase(),
+                    text(r, "host_id")?.to_ascii_lowercase(),
+                    text(r, "owner_epoch")?.parse().ok()?,
+                ))
+            })
+            .collect();
+    let Some(nat) = native("persistence_source_bindings") else {
+        return Ok(true);
+    };
+    let mut bound: Vec<(String, String, String)> = Vec::new();
+    crate::kv::scan_prefix(read, &(nat.prefix)()?, false, &mut |_, v| {
+        if let Ok(b) = serde_json::from_slice::<serde_json::Value>(v) {
+            let field = |k: &str| {
+                b.get(k)
+                    .and_then(|x| x.as_str())
+                    .map(str::to_ascii_lowercase)
+            };
+            if let (Some(source), Some(incarnation), Some(worktree)) = (
+                b.get("source_id").and_then(|x| x.as_str()),
+                field("source_incarnation"),
+                field("worktree_id"),
+            ) {
+                bound.push((source.to_owned(), incarnation, worktree));
+            }
+        }
+        true
+    })?;
+    // Looked up after the scan: a read inside a scan callback would open the table twice.
+    for (source, incarnation, worktree) in bound {
+        if !live.contains(&(source, incarnation)) {
+            continue;
+        }
+        let record: Option<serde_json::Value> =
+            get_json(read, &super::worktrees::worktree_key(&worktree))?;
+        let covered = record.is_some_and(|w| {
+            w.get("state").and_then(|x| x.as_str()) == Some("active")
+                && w.get("owner_host_id")
+                    .and_then(|x| x.as_str())
+                    .zip(w.get("owner_epoch").and_then(serde_json::Value::as_i64))
+                    .is_some_and(|(host, epoch)| {
+                        registered.contains(&(worktree.clone(), host.to_ascii_lowercase(), epoch))
+                    })
+        });
+        if !covered {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

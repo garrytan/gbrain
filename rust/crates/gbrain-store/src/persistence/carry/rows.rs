@@ -664,9 +664,9 @@ fn remove_op_checkpoint_path(tx: &mut dyn KvWrite, id: &SeedRow) -> Result<()> {
 
 // ---- persistence_brain and the derived relations -------------------------------------------
 
-/// The brain row: the mode record (`enabled`, `mode_epoch`, `activated_at`) and the shared-publication flag
-/// (`skill_bundles_enabled`, `writer_protocol_floor`) are written here. `brain_id` and `writer_version_cutoff` are
-/// the store's identity record; `carry.rs` finish adopts them from the stored row.
+/// The brain row: the mode record (`enabled`, `mode_epoch`, `activated_at`) is written here. `brain_id` and
+/// `writer_version_cutoff` are the store's identity record, and `skill_bundles_enabled` and `writer_protocol_floor`
+/// the shared-publication flag; `carry.rs` finish adopts them from the stored row.
 fn put_brain(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
     singleton(row)?;
     req_uuid(row, "brain_id")?;
@@ -679,21 +679,17 @@ fn put_brain(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         "activated_at_us": activated_at_us,
     });
     put_json(tx, &super::super::worktrees::brain_mode_key(), &mode)?;
+    // The shared-publication flag (`skill_bundles_enabled`, `writer_protocol_floor`) is finish's: it adopts it only
+    // when the carried owners are registered at protocol 2 (`carry.rs`, `adopt_publication_flag`).
     let floor = req_i64(row, "writer_protocol_floor")?;
     if !(1..=2).contains(&floor) {
         return Err(StoreError::invalid(
             "carry persistence_brain.writer_protocol_floor: is not 1 or 2",
         ));
     }
-    let skill = row
-        .bool("skill_bundles_enabled")?
+    row.bool("skill_bundles_enabled")?
         .ok_or_else(|| null(row, "skill_bundles_enabled"))?;
-    crate::shared_skill_publication::set_publication_flag_in(
-        tx,
-        skill,
-        floor,
-        activated_at_us.unwrap_or(0),
-    )
+    Ok(())
 }
 
 fn remove_brain(tx: &mut dyn KvWrite, _: &SeedRow) -> Result<()> {
@@ -717,9 +713,10 @@ fn put_writer_protocol(_: &mut dyn KvWrite, row: &Row) -> Result<()> {
     req_i64(row, "owner_epoch")?;
     req_ts(row, "registered_at")?;
     match row.i32("protocol_version")? {
-        Some(1 | 2) => Ok(()),
+        // `persistence_writer_protocols_protocol_version_check`: the table holds protocol 2 registrations only.
+        Some(2) => Ok(()),
         _ => Err(StoreError::invalid(
-            "carry persistence_writer_protocols.protocol_version: is not 1 or 2",
+            "carry persistence_writer_protocols.protocol_version: is not 2",
         )),
     }
 }
@@ -806,7 +803,14 @@ static SPECS: &[Spec] = &[
     Spec {
         relation: "persistence_brain",
         key: &["singleton"],
-        identity: &["singleton", "brain_id", "writer_version_cutoff"],
+        identity: &[
+            "singleton",
+            "brain_id",
+            "writer_version_cutoff",
+            "activated_at",
+            "writer_protocol_floor",
+            "skill_bundles_enabled",
+        ],
         keep_row: false,
         columns: &[
             "singleton",
