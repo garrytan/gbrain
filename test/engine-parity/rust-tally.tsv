@@ -477,6 +477,7 @@ test/engine-parity/served-remote-graph.test.ts	2	0
 test/engine-parity/served-remote-health.test.ts	5	0
 test/engine-parity/served-remote-ingest-log.test.ts	1	0
 test/engine-parity/served-remote-keyword-search.test.ts	1	0
+test/engine-parity/served-g5-member-reads.test.ts	1	0
 test/engine-parity/served-remote-links.test.ts	1	0
 test/engine-parity/served-remote-minion-queue.test.ts	3	0
 test/engine-parity/served-remote-ontology.test.ts	3	0

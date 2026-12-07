@@ -45,8 +45,11 @@ const invoke = async <T>(engine: BrainEngine, member: keyof BrainEngine & string
     const receiverMethod = this[member] as unknown as (...receiverArgs: unknown[]) => Promise<T>;
     return receiverMethod.apply(this, callArgs);
   };
-  const guarded = remoteMemberPolicy(engine, member, forward);
-  return caller(claim, () => guarded(...args) as Promise<T>);
+  const servedClient = (engine as unknown as { capabilities?: ReadonlySet<string> }).capabilities?.has('served') === true;
+  // A served client transports this call to an owner that already runs remoteMemberPolicy with its authenticated request
+  // context. Applying the local wrapper too would make the client perform owner-only policy reads before it reaches wire.
+  const target = servedClient ? forward.bind(engine) : remoteMemberPolicy(engine, member, forward);
+  return caller(claim, () => target(...args) as Promise<T>);
 };
 
 const slugs = (rows: Array<{ slug: string }>) => {
