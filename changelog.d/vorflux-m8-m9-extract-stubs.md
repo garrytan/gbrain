@@ -35,7 +35,8 @@
 - If a deleted page at the name is purged while the plain save of name extraction runs, the whole call can stop with an internal error instead of skipping that name.
 - If the belief history cannot be updated after a page from name extraction is saved, the call can report its own new page as a create race.
 - On a brain with managed persistence, if the page that name extraction found at a name is renamed, or deleted and a new page saved at that name, while the call runs, that page can get the timeline entry. The caller can read and write that page.
+- On a brain with managed persistence, name extraction's reply judges `backlinkCreated` with the caller's group membership as it was when the call started. A member removed from a group while the call runs can still see `true` for a source page shared with that group.
 - On Postgres, a source registered while the brain owner changes is not locked by that change. A member's new page on that source, saved at the same moment, can still be kept under the former owner's sharing.
 
 ### For contributors
-- The privacy fixes in this change were reviewed across model families by `gpt-6.2-astra` (four rounds; each failing case it found is now a test, except the strict owner read under the labelled-only grant lock, which has no test of its own). The two other planned cross-family reviews have not run yet.
+- The privacy fixes in this change were reviewed across model families by `gpt-6.2-astra` (five rounds; each failing case it found is now a test). The two other planned cross-family reviews have not run yet.

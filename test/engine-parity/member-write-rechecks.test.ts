@@ -314,10 +314,10 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
         await blocker;
         const outcomes = { [first]: await one, [second]: await two };
         const [member] = await arm.engine.readAccessMembers({ id: 'alice-example' });
-        expect({ firstWaited, secondWaited, ...outcomes,
-          owner: await arm.engine.getConfig('access.owner_member') ?? null, labelledOnly: member?.labelled_only === true })
-          .toEqual({ firstWaited: true, secondWaited: true, [first]: 'ok', [second]: 'access_labelled_only_owner',
-            owner: first === 'owner' ? 'alice-example' : null, labelledOnly: first === 'grant' });
+        expect({ firstWaited, secondWaited, outcomes,
+          ownerId: await arm.engine.getConfig('access.owner_member') ?? null, labelledOnly: member?.labelled_only === true })
+          .toEqual({ firstWaited: true, secondWaited: true, outcomes: { [first]: 'ok', [second]: 'access_labelled_only_owner' },
+            ownerId: first === 'owner' ? 'alice-example' : null, labelledOnly: first === 'grant' });
       }
     }, 120_000);
   }

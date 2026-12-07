@@ -279,6 +279,10 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
       const deletePage = operations.find(o => o.name === 'delete_page')!.handler;
       await putPage(ctx, { slug: 'people/cedar-example', content: '---\ntype: person\ntitle: Cedar Example\n---\n\nSee [Private](meetings/private).\n' });
       await memberKey(engine);
+      // The private page and the link to it are there before the hook is armed, so the test starts from a hidden backlink.
+      const before = await engine.executeRaw<{ readers: unknown }>(`SELECT t.frontmatter->'readable_by' AS readers FROM links l
+        JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id WHERE f.slug='people/cedar-example' AND t.slug='meetings/private'`);
+      expect(before.map(r => r.readers)).toEqual([['member:alice-example']]);
       const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       const raw = target.executeRaw!;
       let fired = false, checking = false;
