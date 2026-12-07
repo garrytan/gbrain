@@ -89,7 +89,7 @@ describe('CLI dispatch shape (master AST)', () => {
     const shape = await expectNormalizerStable(extractCliDispatch, astNormalizer);
     expect(shape.sets.CLI_ONLY).toEqual([...CLI_ONLY].sort());
     expect(shape.sets.THIN_CLIENT_REFUSED_COMMANDS).toEqual([...THIN_CLIENT_REFUSED_COMMANDS].sort());
-    expect(shape.switchCases.length).toBe(88); // +1: gbrain ledger (L2 action ledger); +1: gbrain value (roadmap PR 3); +2: gbrain correct and gbrain rules (C2); +1: gbrain propose (lane 5 O2); +1: gbrain people (#9906)
+    expect(shape.switchCases.length).toBe(89); // +1: gbrain ledger (L2 action ledger); +1: gbrain value (roadmap PR 3); +2: gbrain correct and gbrain rules (C2); +1: gbrain propose (lane 5 O2); +1: gbrain people (#9906); +1: gbrain works (GST-5495)
     expect(Object.keys(shape.commands).length).toBeGreaterThanOrEqual(shape.sets.CLI_ONLY.length);
   });
 

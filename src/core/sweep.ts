@@ -379,21 +379,21 @@ async function runLinksTimelinePass(
   // edit between SELECT and stamp stays stale and re-sweeps. Deferred pages are left out in SQL, before the LIMIT.
   const deferred = await liveDeferredPages(engine, sourceId, cutoffIso);
   skip('segmented_page_deferred', deferred.length);
-  const recent = await engine.executeRaw<{ slug: string; updated_at_iso: string; body_storage: string | null; body_bytes: number | null; read_at: string }>(
-    `SELECT slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
-            body_storage, body_bytes
-       FROM pages
-      WHERE source_id = $1
-        AND deleted_at IS NULL
-        AND updated_at >= $2::timestamptz
-        AND (links_extracted_at IS NULL OR updated_at > links_extracted_at)
-        AND NOT (slug = ANY($4::text[]))
-      ORDER BY updated_at DESC
+  const recent = await engine.executeRaw<{ slug: string; updated_at_iso: string; body_storage: string | null; body_bytes: number | null; read_at: string; source_kind: string | null }>(
+    `SELECT p.slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
+            to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
+            p.body_storage, p.body_bytes, s.config->>'kind' AS source_kind
+       FROM pages p LEFT JOIN sources s ON s.id = p.source_id
+      WHERE p.source_id = $1
+        AND p.deleted_at IS NULL
+        AND p.updated_at >= $2::timestamptz
+        AND (p.links_extracted_at IS NULL OR p.updated_at > p.links_extracted_at)
+        AND NOT (p.slug = ANY($4::text[]))
+      ORDER BY p.updated_at DESC
       LIMIT $3`,
     [sourceId, cutoffIso, batchLimit, deferred],
   );
-  const readAt = recent[0]?.read_at; if (!readAt) return;
+  const readAt = recent[0]?.read_at; if (!readAt) return; const skipBodyLinks = recent[0]?.source_kind === 'published-works';
 
   // resolveCandidateSources + stampExtracted are the shared helpers the
   // extract command exports precisely so sibling walkers can't drift from
@@ -401,10 +401,9 @@ async function runLinksTimelinePass(
   const { resolveCandidateSources, stampExtracted, resolveLinkFallbackDefault } = await import('../commands/extract.ts');
 
   const resolver = makeResolver(engine, { mode: 'batch', sourceId });
-  const globalBasename = await isGlobalBasenameEnabled(engine);
+  const [globalBasename, { loadActivePackForLocalEngine }] = await Promise.all([isGlobalBasenameEnabled(engine), import('./schema-pack/best-effort.ts')]);
   // #3190: pack-aware verbs — the sweep must type edges the same way the
   // extract command does or reconciliation flip-flops the link_type.
-  const { loadActivePackForLocalEngine } = await import('./schema-pack/best-effort.ts');
   const pack = (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null;
   if (linksEnabled && !pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
 
@@ -460,7 +459,7 @@ async function runLinksTimelinePass(
       if (linksEnabled) {
         // skipFrontmatter matches user-invoked `gbrain extract links`
         // (frontmatter backfill stays a migration-orchestrator concern).
-        const extracted = await linksOf(snapshot, { skipFrontmatter: true, globalBasename, pack, temporal: segmented,
+        const extracted = await linksOf(snapshot, { skipFrontmatter: true, ...(skipBodyLinks ? { skipBodyLinks: true } : {}), globalBasename, pack, temporal: segmented,
           ...(segmented && timelineEnabled ? { onBlock: timelineOf } : {}) });
         if (extracted.temporalBody) temporalBodies.set(slug, extracted.temporalBody);
         if (extracted.candidates.length > 0) {
