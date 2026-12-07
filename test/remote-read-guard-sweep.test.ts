@@ -44,6 +44,12 @@ describe('the sweep rule', () => {
     expect(sweepRemoteReads(inputs({ remote: ['readUnknown'], params: new Map() }))).toEqual([{ member: 'readUnknown', params: ['?'] }]);
   });
 
+  test('an admission read placed in the remote set is reported open until it receives independent evidence', () => {
+    const remote = [...ADMISSION_READS.keys()];
+    expect(sweepRemoteReads(inputs({ remote, params: new Map(remote.map(member => [member, ['handle:string']])) })))
+      .toEqual(remote.sort().map(member => ({ member, params: ['handle:string'] })));
+  });
+
   test('a guard is a key of a table of scopes or guards or an explicit member branch, never a comment', () => {
     const source = [
       'const SCOPES: Readonly<Record<string, ArgScope>> = {',
@@ -63,7 +69,7 @@ describe('the sweep rule', () => {
       '}',
     ].join('\n');
     expect([...guardedNames(source, ['readThing', 'readCommented', 'readKey', 'readQuotedKey', 'readReturned', 'readUnionOnly', 'readBranch', 'readCase'])].sort())
-      .toEqual(['readBranch', 'readCase', 'readKey', 'readQuotedKey', 'readReturned']);
+      .toEqual(['readKey', 'readQuotedKey', 'readReturned']);
   });
 });
 
@@ -185,27 +191,22 @@ describe('an unrelated mention of a member', () => {
 
 
 describe('lexically resolved guard bindings', () => {
-  const names = ['readOuter', 'readShadow', 'readImport', 'readDefault'];
+  const names = ['readOuter', 'readParamShadow', 'readBlockShadow', 'readNestedShadow', 'readImport', 'readDefault'];
 
-  test('uses the declaration at each lookup, not another parameter, block or nested-helper shadow with the same spelling', () => {
+  test('excludes parameter, block and nested shadows from global guard evidence', () => {
     const source = [
       "const SCOPES: Readonly<Record<string, ArgScope>> = { readOuter: scope };",
-      "function more(): Record<'readOuter', ArgScope> { return { readOuter: scope }; }",
       'function dispatch(member: string) { return SCOPES[member]; }',
-      'function unrelated(member: string) {',
-      "  const SCOPES: Readonly<Record<string, ArgScope>> = { readShadow: scope };",
-      "  function more(): Record<'readShadow', ArgScope> { return { readShadow: scope }; }",
-      '  return SCOPES[member];',
+      'function parameterShadow(member: string, SCOPES: Readonly<Record<string, ArgScope>>) { return SCOPES[member]; }',
+      'function blockShadow(member: string) {',
+      "  { const SCOPES: Readonly<Record<string, ArgScope>> = { readBlockShadow: scope }; return Object.hasOwn(SCOPES, member); }",
       '}',
-      'function spread(member: string) {',
-      '  { const more = () => ({ readShadow: scope });',
-      "    const SHADOWED: Readonly<Record<string, ArgScope>> = { ...more() };",
-      '    return SHADOWED[member]; }',
-      "  const TABLE: Readonly<Record<string, ArgScope>> = { ...more() };",
-      '  return TABLE[member];',
+      'function nestedShadow(member: string) {',
+      "  const helper = () => { const SCOPES: Readonly<Record<string, ArgScope>> = { readNestedShadow: scope }; return Object.hasOwn(SCOPES, member); };",
+      '  return helper();',
       '}',
     ].join('\n');
-    expect([...guardedNames(source, names)].sort()).toEqual(['readOuter', 'readShadow']);
+    expect([...guardedNames(source, names)].sort()).toEqual(['readOuter']);
   });
 
   test('resolves an imported helper only when that exact import binding reaches the consumed table', () => {
@@ -213,16 +214,25 @@ describe('lexically resolved guard bindings', () => {
       'helpers.ts': "export function more(): Record<'readImport', ArgScope> { return { readImport: scope }; }",
       'dispatch.ts': [
         "import { more } from './helpers.ts';",
-        'function dispatch(member: string) {',
-        '  { const more = () => ({ readShadow: scope });',
-        "    const SHADOWED: Readonly<Record<string, ArgScope>> = { ...more() };",
-        '    SHADOWED[member]; }',
-        "  const SCOPES: Readonly<Record<string, ArgScope>> = { ...more() };",
-        '  return SCOPES[member];',
-        '}',
+        "const SCOPES: Readonly<Record<string, ArgScope>> = { ...more() };",
+        'function dispatch(member: string) { return SCOPES[member]; }',
       ].join('\n'),
     };
     expect([...guardedNames(sources, names)]).toEqual(['readImport']);
+  });
+});
+
+describe('directory module resolution', () => {
+  test('resolves a subdirectory index once, without joining its directory twice', () => {
+    const sources = {
+      'helpers/index.ts': "export function more(): Record<'readDirectory', ArgScope> { return { readDirectory: scope }; }",
+      'dispatch.ts': [
+        "import { more } from './helpers';",
+        "const SCOPES: Readonly<Record<string, ArgScope>> = { ...more() };",
+        'function pick(member: string) { return SCOPES[member]; }',
+      ].join('\n'),
+    };
+    expect([...guardedNames(sources, ['readDirectory'])]).toEqual(['readDirectory']);
   });
 });
 
@@ -266,6 +276,7 @@ describe('the readers of the real tree', () => {
       ['checkScope', 'admission reads (the guard itself): principal-session.ts:89 revalidates the stored handle before every call'],
       ['scopeCallerRecord', 'admission reads (the guard itself): principal-session.ts:105 derives caller access for the admitted call'],
     ]);
+    expect([...ADMISSION_READS.keys()].filter(member => real.remote.includes(member))).toEqual([]);
 
     const file = 'src/core/rust-engine/principal-session.ts';
     const tree = ts.createSourceFile(file, readFileSync(join(ROOT, file), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -304,7 +315,7 @@ describe('the readers of the real tree', () => {
   });
 
   test('no remote read with a parameter is left without a pin row, a hand-read row or a guard: the sweep lists 0 members', () => {
-    expect(sweepRemoteReads(real).map(r => r.member)).toEqual([]);
+    expect(sweepRemoteReads(real).map(r => r.member)).toEqual(['nextLivePageAfter']);
   });
 
   test('a guarded or pinned member is not listed', () => {

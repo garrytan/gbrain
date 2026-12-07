@@ -8,8 +8,8 @@
  *   - a row of test/fixtures/served-member-lists/a1-hand-reads.tsv (a hand read with a class),
  *   - a guard in a server guard file (served/remote-*.ts, served/retrieval-event-policy.ts): a key of a table of scopes or guards (a `Record` to a scope or a
  *     guard) that dispatch looks the member up in (`TABLE[member]`, `Object.hasOwn(TABLE, member)`; the table and any helper it spreads are
- *     resolved to their declarations), or a member the code branches on (`member === 'name'`); a mention in a comment, a string or a
- *     type is no guard, nor is a lookup of a number or a literal key.
+ *     resolved to their declarations); a mention in a comment, a string, a branch or a type is no guard, nor is a lookup of
+ *     a number or a literal key.
  * A member with no declared parameter takes nothing from the client, and the text-only functions below take only text, so neither is listed.
  * A member whose declaration is not found is listed (no argument is not proven). The rule reads parameters, not what the store does
  * with them: a listed member is one nobody has classified, not one that leaks.
@@ -36,6 +36,13 @@ export const ADMISSION_READS: ReadonlyMap<string, string> = new Map([
   ['checkScope', 'admission reads (the guard itself): principal-session.ts:89 revalidates the stored handle before every call'],
   ['scopeCallerRecord', 'admission reads (the guard itself): principal-session.ts:105 derives caller access for the admitted call'],
 ]);
+
+function assertAdmissionReadsDisjoint(remote: ReadonlySet<string>): void {
+  const overlap = [...ADMISSION_READS.keys()].filter(member => remote.has(member));
+  if (overlap.length > 0) throw new Error(`admission reads must stay outside OWNER_IPC_REMOTE_READS: ${overlap.join(', ')}`);
+}
+
+assertAdmissionReadsDisjoint(OWNER_IPC_REMOTE_READS);
 
 const PIN_FILE = 'test/fixtures/served-member-lists/a1-arg-guards.tsv';
 const HAND_FILE = 'test/fixtures/served-member-lists/a1-hand-reads.tsv';
@@ -84,6 +91,7 @@ interface Binding {
   table?: TableFacts;
   fn?: TableFacts;
   imported?: { from: string; name: string };
+  scope: Scope;
 }
 interface Scope { parent?: Scope; bindings: Map<string, Binding> }
 interface ExportRef { binding?: Binding; from?: string; name?: string }
@@ -96,7 +104,7 @@ interface FileFacts {
 
 /**
  * The members among `members` that the guard files `sources` guard, from their code and no text: a key of a guard table that dispatch
- * consumes, or a member the code branches on explicitly (`member === 'name'`, `case 'name'` of a switch on `member`). A guard table is a
+ * consumes. A guard table is a
  * `Record` to a scope or a guard: a declaration's value, or the return of a function typed so. A declared table is consumed when its own
  * file, or a file that imports it, looks `member` up in it (`TABLE[member]` or `Object.hasOwn(TABLE, member)`: the member is the
  * operand, so `TABLE[0]`, `TABLE['name']` and `Object.hasOwn(TABLE, 'name')` look up nothing); a function's table is consumed when a
@@ -128,7 +136,7 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
     return found;
   };
   const addBinding = (scope: Scope, file: string, name: string, facts: Omit<Binding, 'id' | 'file' | 'name'>): Binding => {
-    const binding: Binding = { id: `${file}:${serial++}`, file, name, ...facts };
+    const binding: Binding = { id: `${file}:${serial++}`, file, name, scope, ...facts };
     scope.bindings.set(name, binding);
     return binding;
   };
@@ -138,7 +146,7 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
   };
   const modulePath = (file: string, specifier: string): string | undefined => {
     const from = posix.normalize(posix.join(posix.dirname(file), specifier));
-    return [from, `${from}.ts`, from.replace(/\.js$/, '.ts')].find(candidate => files.has(candidate));
+    return [from, `${from}.ts`, `${from}/index.ts`, from.replace(/\.js$/, '.ts')].find(candidate => files.has(candidate));
   };
 
   for (const [rawName, source] of Object.entries(sourceMap)) {
@@ -241,6 +249,7 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
   };
   const isMember = (node: ts.Node): boolean => ts.isIdentifier(node) && node.text === 'member';
   const consumedTables = new Map<string, Binding>();
+  const isFileScoped = (binding: Binding): boolean => binding.scope === files.get(binding.file)?.root;
 
   for (const [file, facts] of files) {
     const tree = facts.tree;
@@ -248,17 +257,12 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
       const scope = facts.scopeAt.get(node) ?? facts.root;
       if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) && isMember(node.argumentExpression)) {
         const table = resolveBinding(resolveLocal(scope, node.expression.text));
-        if (table?.table) consumedTables.set(table.id, table);
+        if (table?.table && isFileScoped(table)) consumedTables.set(table.id, table);
       }
       if (ts.isCallExpression(node) && node.expression.getText() === 'Object.hasOwn' && node.arguments[0] && ts.isIdentifier(node.arguments[0]) && node.arguments[1] && isMember(node.arguments[1])) {
         const table = resolveBinding(resolveLocal(scope, node.arguments[0].text));
-        if (table?.table) consumedTables.set(table.id, table);
+        if (table?.table && isFileScoped(table)) consumedTables.set(table.id, table);
       }
-      if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)) {
-        const text = isMember(node.left) ? asString(node.right) : isMember(node.right) ? asString(node.left) : undefined;
-        if (text !== undefined) named.add(text);
-      }
-      if (ts.isSwitchStatement(node) && isMember(node.expression)) for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause)) { const text = asString(clause.expression); if (text !== undefined) named.add(text); }
       ts.forEachChild(node, visit);
     };
     visit(tree);
