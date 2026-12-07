@@ -1,0 +1,13 @@
+Mon 01:03:51 start 5.10 arm rust plan 3c8abc4f71 repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Mon 01:04:00 cut: blob check 5.10: 2627 of 2627 copied files match their source blob; 150 rebuilt hub files; 1008 absent
+Mon 01:04:00 cut committed in its worktree: d6d0684f6d
+Mon 01:07:43 addon 5.10 built c5681218f76931a5
+Mon 01:07:43 addon 5.10 c5681218f76931a5
+Mon 02:29:28 shards done in 4905s; rc!=0: 64
+Mon 02:29:28 suite: 67780 pass / 569 fail / 341 skip / 1 errors; failing files 277
+Mon 02:29:28 parse check: failing.tsv holds 569 (shards: 569 fail, 1 errors)
+Mon 02:29:30 addon G 5ff4162efe18f279
+Mon 02:29:31 addon master 45c1a800c89a0f0e
+Mon 02:54:16 solo: 277 files, 6 at once, 1485s
+Mon 02:54:16 solo done
+Mon 02:54:16 done 5.10
