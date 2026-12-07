@@ -78,6 +78,43 @@ describe('emitByTypeSummary is atomic', () => {
     expect(existsSync(`${p}.summary.tmp`)).toBe(false);
     expect(lines(p).map((r) => r.kind)).toEqual(['by_type_summary']);
   });
+
+  test('registers memscore, search_latency_ms, retrieved_context_tokens, and reader_input_tokens in _meta.metric_glossary when memscore is present', () => {
+    const p = join(dir, 'with-memscore.ndjson');
+    emitByTypeSummary(p, {
+      schema_version: 2,
+      kind: 'by_type_summary',
+      metric: 'recall_all@k',
+      k: 5,
+      excluded_abstention: 0,
+      recall_by_type: {},
+      aggregate: { total: 1, all_hit: 1, all_rate: 1, any_hit: 1, any_rate: 1 },
+      legacy_rows: 0,
+      gold_missing_from_haystack: 0,
+      slug_collisions: 0,
+      run_config: {},
+      memscore: {
+        quality_metric: 'recall_all@5',
+        quality_label: 'recall_all@5',
+        quality: { n_expected: 1, n_observed: 1, n_missing: 0, value: 1 },
+        search_latency_ms: { n_expected: 1, n_observed: 1, n_missing: 0, p50: 12, p95: 12, mean: 12, engine_kind: 'pglite' },
+        retrieved_context_tokens: { n_expected: 1, n_observed: 1, n_missing: 0, p50: 300, p95: 300, mean: 300, basis: 'estimate_tokens_cjk_char4' },
+        reader_input_tokens: { n_expected: 0, n_observed: 0, n_missing: 0, p50: null, p95: null, mean: null, basis: 'provider_reader_input_tokens', n_not_applicable: 1, n_no_reader_abstentions: 0 },
+        pre_search_failures: 0,
+        selected_questions_expected: 1,
+        selected_questions_observed: 1,
+        engine_kind: 'pglite',
+        complete: true,
+        incomplete_reasons: [],
+        formatted: 'MemScore (recall_all@5): 100.0% / 12ms p50 / 300tok',
+      },
+    });
+    const [summary] = lines(p);
+    expect(summary._meta.metric_glossary.memscore).toBeTruthy();
+    expect(summary._meta.metric_glossary.search_latency_ms).toBeTruthy();
+    expect(summary._meta.metric_glossary.retrieved_context_tokens).toBeTruthy();
+    expect(summary._meta.metric_glossary.reader_input_tokens).toBeTruthy();
+  });
 });
 
 describe('compactJsonlByQuestionId (append-as-you-go resume files)', () => {
