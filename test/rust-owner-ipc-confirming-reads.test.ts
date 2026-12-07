@@ -5,6 +5,9 @@
  * is a member that only reads, and the three errors' answers before and after the send.
  */
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import ts from 'typescript';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 import { OWNER_IPC_CONFIRMING_READS } from '../src/core/rust-engine/owner-ipc/confirming-reads.ts';
 import {
@@ -132,5 +135,74 @@ describe('the owner errors render a read-only fix and redact host details over H
     }
     // The CLI view keeps them: the local user can act on them.
     expect(JSON.stringify(toAgentError(errors[0]!, { transport: 'cli', render: cliRenderContext() }))).toContain('/home/user-example');
+  });
+});
+
+/**
+ * The members of BrainEngine whose answer holds functions, read from the declared types: a member whose awaited result
+ * is an object with a function-valued property (the stores), or is itself a function. A function does not cross the
+ * owner socket, so a client given such an answer would receive it stripped to an empty object.
+ */
+function membersAnsweringWithFunctions(): { objects: string[]; functions: string[] } {
+  const root = resolve(import.meta.dir, '..');
+  const config = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile);
+  const options = ts.parseJsonConfigFileContent(config.config, ts.sys, root).options;
+  const entry = join(root, 'src/core/engine.ts');
+  const program = ts.createProgram({ rootNames: [entry], options: { ...options, noEmit: true } });
+  const checker = program.getTypeChecker();
+  const file = program.getSourceFile(entry)!;
+  const declaration = file.statements.find((node): node is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(node) && node.name.text === 'BrainEngine')!;
+  const engine = checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(declaration.name)!);
+  const holdsFunctions = (type: ts.Type): boolean => checker.getPropertiesOfType(type)
+    .some(property => checker.getTypeOfSymbol(property).getCallSignatures().length > 0);
+  const objects = new Set<string>();
+  const functions = new Set<string>();
+  for (const member of checker.getPropertiesOfType(engine)) {
+    for (const signature of checker.getTypeOfSymbol(member).getCallSignatures()) {
+      const answer = checker.getAwaitedType(signature.getReturnType()) ?? signature.getReturnType();
+      for (const part of answer.isUnion() ? answer.types : [answer]) {
+        if (part.getCallSignatures().length > 0) { functions.add(member.name); continue; }
+        // Built-in containers (Map, Set, Date, string, ...) have methods but are data on the wire.
+        const builtIn = (part.symbol?.declarations ?? []).some(d => program.isSourceFileDefaultLibrary(d.getSourceFile()));
+        if (part.flags & ts.TypeFlags.Object && !builtIn && holdsFunctions(part)) objects.add(member.name);
+      }
+    }
+  }
+  return { objects: [...objects].sort(), functions: [...functions].sort() };
+}
+
+describe('a member whose answer holds functions is refused on the owner socket', () => {
+  const MANAGED_STORES = ['gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'manualLinkStore', 'refreshStore', 'groupPublishStore'];
+  const PERSISTENCE_STORES = ['worktreeClaimStore', 'writerAdminStore', 'writerReleaseStore', 'publicationJournalStore', 'persistenceUpkeepStore', 'chronicleStore'];
+
+  // Value: protects=a client of the owner fails closed on a store instead of receiving an object with its functions stripped;
+  // fails_when=a BrainEngine member answers with an object of functions and its OWNER_IPC_ROUTES entry is not 'refuse'; why_new=six
+  // persistence stores were left out of the refused set (they were forwarded and came back as {}) and the old docs test only named
+  // two members; seam=the TypeScript checker over BrainEngine; no_claim=what a refused call says
+  test('every BrainEngine member that answers with an object of functions is refused, the managed and persistence stores included', () => {
+    const { objects } = membersAnsweringWithFunctions();
+    expect(objects).toEqual(expect.arrayContaining([...MANAGED_STORES, ...PERSISTENCE_STORES]));
+    expect(objects.filter(member => OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES] !== 'refuse')).toEqual([]);
+    expect(Object.entries(OWNER_IPC_ROUTES).filter(([member]) => member.endsWith('Store') && member !== 'pingStore')
+      .filter(([, route]) => route !== 'refuse').map(([member]) => member)).toEqual([]);
+  }, 120_000);
+
+  // Value: protects=a member that answers with a bare function is never forwarded; fails_when=such a member is routed 'forward';
+  // why_new=the same hole as the stores, one level up; seam=the TypeScript checker over BrainEngine; no_claim=which route it takes
+  test('a member that answers with a function is not forwarded', () => {
+    const { functions } = membersAnsweringWithFunctions();
+    expect(functions.filter(member => OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES] === 'forward')).toEqual([]);
+  }, 120_000);
+
+  // Value: protects=the routes.ts header names every refused member; fails_when=a member is added to the REFUSE set and the header
+  // still lists the old members (the owner socket's refusals are read from that paragraph); why_new=six stores joined the set after
+  // the header named only two; seam=none; no_claim=the rest of the header
+  test('the routes.ts header names exactly the refused members', () => {
+    const refused = Object.entries(OWNER_IPC_ROUTES).filter(([, route]) => route === 'refuse').map(([member]) => member).sort();
+    const source = readFileSync(join(import.meta.dir, '..', 'src/core/rust-engine/owner-ipc/routes.ts'), 'utf8');
+    const paragraph = source.slice(source.indexOf(' * - `refuse`:'), source.indexOf('Before any of these'));
+    expect(paragraph.length).toBeGreaterThan(200);
+    const named = [...new Set([...paragraph.matchAll(/`(\w+)`/g)].map(m => m[1]!).filter(name => name in OWNER_IPC_ROUTES))].sort();
+    expect(named).toEqual(refused);
   });
 });
