@@ -27,9 +27,9 @@ a store that already exists: a PGLite store with no `PG_VERSION` file is refused
 because connecting would otherwise initialize a new, empty brain. With a store in place, it opens the brain without
 migrating it and reads whether the brain uses managed storage. A managed brain is refused with `engine_swap_refused`
 (reason `managed_storage`) unless the build's Rust engine serves managed mode and the managed-swap switch is on (config
-`engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`, which wins when set; off by default). The switch stays off because the
-swap does not yet carry the managed-mode tables to the Rust store, so a managed brain would come up unmanaged on Rust.
-Turn it on only to test a build that carries managed mode across the swap. The Rust engine holds managed storage on one
+`engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`, which wins when set; off by default). With the switch on, the swap
+carries the managed-mode tables to the Rust store (see [the managed carry](#the-managed-carry)), so a managed brain comes
+up managed on Rust. The switch stays off by default while managed swaps are new. The Rust engine holds managed storage on one
 host; managed mode on a multi-user Rust store waits for the multi-user branch. With the switch on, a managed brain gets
 its plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). It names one loss
 today ([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict row 74a): `gbrain sync` of a Google, meetings, Slack,
@@ -177,6 +177,28 @@ A refused write wrote nothing (a compound operation may have made earlier writes
 the run. Read the run on the brain's host with `gbrain engine swap --status --json`, then finish it there with
 `gbrain engine swap --to rust --resume`; retry the write after the run reports `succeeded`. A remote client cannot
 finish the run: tell the brain's operator.
+
+<a id="the-managed-carry"></a>
+### The managed carry
+
+With the managed-swap switch on, a managed brain's managed-mode tables (`persistence_brain`, the source bindings, the
+deletion review holds and the rest) move to the Rust store as its own records, so the brain is managed on Rust after the
+switch. The Rust store names the tables it takes in its managed carry plan; a store whose plan misses one refuses the
+run with `managed_storage`. An unmanaged brain's run is unchanged: its seed plan never names these tables.
+
+1. **Pre-copy** (before the write fence). The run turns on change tracking on the primary (triggers that record each
+   changed key in a separate `gbrain_carry` schema), then copies every table in batches. The copy position is in
+   the run record, so `--resume` continues where a stopped copy left off.
+2. **Delta** (behind the fence). Each key that changed since the tracking went on is read again and copied, or deleted
+   when the row is gone. A truncated table, or tracking that is no longer intact, is copied again in full.
+3. **Verify.** Every table's row count and every changed row's digest must equal the primary's. The brain's mode record
+   is held back from the Rust store during the final reconcile, so its writer guard does not refuse the reconcile's
+   repairs, and it is copied last, after that reconcile. Any difference refuses the swap with the fence kept, and the old
+   engine keeps authority.
+
+The tracking is dropped when the run ends. Known loss: a tracking trigger that the table owner or a superuser disables
+and enables again inside one transaction leaves no trace in the catalog, so the writes made while it was off are not in
+the delta.
 
 <a id="fingerprint-rule"></a>
 ### The fingerprint rule
@@ -498,16 +520,14 @@ Every refusal leaves the current engine in charge and writes nothing. The `reaso
 
 The brain uses managed storage (`persistence_brain.enabled` is true, or a writer claims a source through
 `persistence_source_bindings` while it is false), and either the build's Rust engine does not serve
-managed mode or the managed-swap switch (config `engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`) is off. The switch is
-off by default: the swap does not yet copy the managed-mode tables (`persistence_brain` and the rest) to the Rust store,
-so the brain would come up on Rust with its writer coordinator off. This is checked before the refresh journal and before
+managed mode or the managed-swap switch (config `engine.swap.managed`, or `GBRAIN_SWAP_MANAGED=1`) is off, or the build's
+Rust store does not carry every managed-mode table (its managed carry plan). The switch is off by default. This is checked before the refresh journal and before
 any readiness criterion, and again after the wait for a settled shadow status, so managed storage turned on during that
-wait still refuses (or, where a managed brain may swap, makes the plan read the brain as managed). A claimed source counts because the swap does not copy the claim either, and classic sync
-refuses a claimed source only while the claim is there: the refusal names the claimed sources. Needs the user's decision:
-keep the brain on its current engine, with managed storage on, until a build carries managed mode across the swap. Do not
-turn managed storage off to swap: the swap does not carry the deletion review holds managed storage keeps, so retention
-could then delete a page that waits for review. Turn the switch on only to test a build that carries managed mode
-across the swap. A persistence state that is missing or malformed refuses with
+wait still refuses (or, where a managed brain may swap, makes the plan read the brain as managed). A claimed source counts as managed,
+and the refusal names the claimed sources. Needs the user's decision: keep the brain on its current engine, with managed
+storage on, or turn the switch on and swap with the managed carry. Do not turn managed storage off to swap: an unmanaged
+swap does not carry the deletion review holds managed storage keeps, so retention could then delete a page that waits for
+review. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
 
 `GBRAIN_SWAP_MANAGED` wins whenever it is set, and an empty value reads as off. `gbrain config get engine.swap.managed`
@@ -519,17 +539,16 @@ The run checks first when it starts, before it writes the recovery checkpoint: a
 the run cannot carry, is refused with no checkpoint written, so a refused run never leaves a checkpoint file behind.
 The run checks again at the write fence, because a brain can turn managed between the plan and the run. A run whose
 approved plan read the brain as unmanaged is refused if the brain is managed by then, even with the switch on: the plan
-the user approved named no managed-mode losses. Before the drain the run asks the build's Rust engine whether its seed
-plan copies every managed-mode table (every `persistence_*` table except `persistence_graduation`, the fence's own row);
-this build's does not, so a managed brain is refused there even with the switch on. Inside the fence it re-reads managed
+the user approved named no managed-mode losses. The run asks the build's Rust store once for its managed carry plan; a
+store whose plan does not carry every managed-mode table refuses a managed brain even with the switch on. Inside the fence it re-reads managed
 mode under the fence's table locks with a shared row lock, so a Postgres primary whose transactions default to
 `REPEATABLE READ` refuses a change that committed while the fence waited instead of reading the older value. A brain that
 turned managed there is refused and the fence is rolled back. Either way the run stops before anything is copied or
 switched, keeps its recovery checkpoint and leaves the brain on its current engine, which still takes writes; the next
 attempt of the same run drains again. A run resumed with the fence already up (`fenced` or `verified`) checks again
 before the final verification and before the switch; a managed brain is refused there and the fence stays up. The fence
-also refuses the write that would turn managed storage off, so that run can finish only on a build whose swap copies the
-managed-mode tables; until then the brain keeps its current engine and its recovery checkpoint. The fence step reads
+also refuses the write that would turn managed storage off, so that run can finish only on a build whose swap carries the
+managed-mode tables with the switch on; until then the brain keeps its current engine and its recovery checkpoint. The fence step reads
 the fence first: a run whose fence already committed (a stop after the fence and before the record moved on) is checked
 as a run with the fence up, never as one stopped before it. The custody row and the fence commit together, so a refusal
 inside the fence leaves no run owning the primary.
@@ -538,11 +557,11 @@ A run approved before the brain used managed storage (its record says `managed` 
 because an older build wrote it) is not approved for a managed brain. Its `--resume` asks the user to read the managed
 plan and its known losses (`gbrain engine swap --to rust --plan`) and approve that plan for the run with
 `gbrain engine swap --to rust --resume --expect <hash>`. The record then says `managed` and stores the approved plan
-hash and a digest of its known losses, and every managed check of the run still applies (the switch, and a seed plan
-that copies the managed-mode tables). This is the way out for a run that stopped with the fence up on an older build.
+hash and a digest of its known losses, and every managed check of the run still applies (the switch, and a managed
+carry plan that carries every managed-mode table). This is the way out for a run that stopped with the fence up on an older build.
 The approval is written only after the resume's pre-run plan checks pass: a `--resume --expect` those checks refuse
-leaves the run unapproved. A check the run itself makes later (for example, that the build's seed plan copies the
-managed-mode tables) can still refuse after the approval is written; the run then stays approved and stopped. A later
+leaves the run unapproved. A check the run itself makes later (for example, that the build's managed carry plan carries
+every managed-mode table) can still refuse after the approval is written; the run then stays approved and stopped. A later
 bare `--resume` accepts the approval only while the digest of the managed losses matches; when the losses changed, it
 asks for approval of the current plan again. A managed record without that digest (an earlier build) is accepted only
 when its plan hash is the current plan's; when the hash changed, the refusal says so and does not claim the losses

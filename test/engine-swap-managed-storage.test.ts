@@ -415,7 +415,7 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
       expect(doc.docs).toBe('https://github.com/garrytan/gbrain/blob/master/docs/guides/engine-swap.md#managed_storage');
       expect(doc.fix.next).toBe('ask_user');
       expect(doc.fix.verify.argv).toEqual(['gbrain', 'engine', 'swap', '--to', 'rust', '--plan', '--json']);
-      expect(String(doc.why)).toContain('does not yet carry managed mode');
+      expect(String(doc.why)).toContain('so the swap does not carry managed mode');
       expect(String(doc.fix.user_message)).toContain('engine.swap.managed');
       expect(String(doc.fix.user_message)).toContain('GBRAIN_SWAP_MANAGED=1');
       expect(String(doc.fix.user_message)).not.toContain('cannot hold a managed brain');
@@ -424,7 +424,7 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
       const text = await swapPlan(engine, false, { ...env });
       expect(text.code).toBe(3);
       expect(text.stdout).toBe('');
-      expect(text.error).toContain('Error [engine_swap_refused]: The swap is refused: this brain uses managed storage, and the swap does not yet carry managed mode to the Rust engine.');
+      expect(text.error).toContain('Error [engine_swap_refused]: The swap is refused: this brain uses managed storage, and the managed-swap switch is off, so the swap does not carry managed mode to the Rust engine.');
       expect(text.error).toContain('Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/engine-swap.md#managed_storage');
     });
   }
