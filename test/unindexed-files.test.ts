@@ -309,6 +309,17 @@ test('the maintenance phase stores the result and schedules the paths; a dry run
   expect((await engine.getPage('notes/b', { sourceId: s.id }))?.title).toBe('B');
 }), 240_000);
 
+test('a source registered on a plain directory is skipped as sync_not_applicable, not reported as an error, and the phase stays ok', () => each(async engine => {
+  const id = `unidx-plain-${randomUUID().replace(/-/g, '').slice(0, 12)}`, root = join(home, id);
+  mkdirSync(root, { recursive: true }); writeFileSync(join(root, 'a.md'), note('A'));
+  await unmanaged(engine, async () => { await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, root, '{}']); await claimWorktree(engine, id, root); });
+  await expect(resolveManagedSyncContext(engine, { sourceId: id, noPull: true } as SyncOpts)).rejects.toMatchObject({ code: 'sync_not_applicable' });
+  const phase = await runUnindexedFilesPhase(engine, { dryRun: false });
+  expect(phase.details.skipped).toContainEqual({ source_id: id, reason: 'sync_not_applicable' });
+  expect(phase.details.errors).toEqual([]);
+  expect(phase.status).toBe('ok');
+}), 240_000);
+
 test('retry-held --unindexed refuses a connector source with invalid_params', () => each(async engine => {
   const id = `unidx-conn-${randomUUID().slice(0, 8)}`;
   await unmanaged(engine, () => engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES($1,$1,'{"kind":"github"}'::jsonb)`, [id]));
