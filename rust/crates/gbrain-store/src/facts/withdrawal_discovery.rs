@@ -33,6 +33,7 @@ use crate::links::no_nul;
 use crate::page_body::live_facts_slot_rows;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 use crate::trust::fingerprint::fact_fingerprint_v1;
+use crate::trust::withdrawals::claim_hashes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -309,7 +310,7 @@ fn claim_matches(incoming: &[DiscoveryCandidate], keys: &[DiscoveryKey]) -> Vec<
         let Some(claim) = i.claim.as_deref() else {
             continue;
         };
-        let hashes = [fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+        let hashes = claim_hashes(claim);
         let matched = keys.iter().any(|w| {
             i.visibility.as_deref().is_none_or(|v| v == w.visibility)
                 && (w.subject == "*" || w.subject == i.slug)

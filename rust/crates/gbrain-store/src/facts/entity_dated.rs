@@ -36,7 +36,7 @@ use crate::keyword::{FtsConfig, TsQuery, plainto_tsquery_in, to_tsvector_in, ts_
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::withdrawals::withdrawals_of_with_v2;
+use crate::trust::withdrawals::withdrawals_of;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -105,7 +105,7 @@ enum Branch {
 /// Whether the withdrawal ledger covers the row's claim (`fact_withdrawals` of its source and visibility under the current, v2
 /// or v1 fingerprint, with a subject `withdrawalCoversFactSql` reaches).
 fn withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    for (subject, _) in withdrawals_of_with_v2(read, &row.source_id, &row.visibility, &row.fact)? {
+    for (subject, _) in withdrawals_of(read, &row.source_id, &row.visibility, &row.fact)? {
         if covers_fact(read, row, &subject)? {
             return Ok(true);
         }
