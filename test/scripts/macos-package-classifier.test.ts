@@ -49,14 +49,23 @@ test('workflow bounds API glue and defaults every failed classification to the f
   const workflow: any = load(readFileSync(new URL('../../.github/workflows/rust-engine.yml', import.meta.url), 'utf8'));
   const scope = workflow.jobs.scope.steps.find((s: any) => s.id === 'scope').run;
   expect(scope).toContain('timeout -k 2 45 node scripts/rust-macos-scope.mjs');
-  const output = `/var/tmp/audit/r2/scope-${Date.now()}.out`;
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(`${tmpdir()}/macos-scope-`);
+  const output = `${dir}/github-output`;
   try {
     const r = spawnSync('bash', ['-euo', 'pipefail', '-c', scope], { cwd: '/', env: { PATH: process.env.PATH, EVENT: 'pull_request', GITHUB_OUTPUT: output }, encoding: 'utf8' });
     expect(r.status).toBe(0);
     expect(readFileSync(output, 'utf8')).toContain('darwin-arm64');
     expect(readFileSync(output, 'utf8')).toContain('rust=true');
-  } finally { (await import('node:fs')).rmSync(output, { force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
   expect(workflow.on.pull_request.paths).toContain('package.json');
   expect(workflow.on.push.paths).toContain('package.json');
   expect(workflow.jobs.scope.steps.some((s: any) => s.uses?.startsWith('actions/checkout@'))).toBe(true);
+});
+test('type declaration declares every runtime export', async () => {
+  const { readFileSync } = await import('node:fs');
+  const declaration = readFileSync(new URL('../../scripts/rust-macos-scope.d.mts', import.meta.url), 'utf8');
+  const runtime = await import('../../scripts/rust-macos-scope.mjs');
+  for (const name of Object.keys(runtime)) expect(declaration).toContain(`export function ${name}(`);
 });
