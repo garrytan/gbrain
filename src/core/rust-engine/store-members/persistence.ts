@@ -414,7 +414,7 @@ export const insertTopologyChange: StoreMember<[row: TopologyChangeInsert], Topo
 /**
  * The belief ledger's view of a source (trust/belief_history.rs): its incarnation, purge epoch and newest coverage
  * event, and whether a fact, take or page purge tombstone or a raised epoch makes a purge possible. A batch also
- * returns the one unmanaged brain row and the plan-cache mode it replaced: inside a transaction with coverage active it
+ * returns the brain's managed-mode row (read as `readManagedModeRows` does) and the plan-cache mode it replaced: inside a transaction with coverage active it
  * sets the transaction's `plan_cache_mode` to `force_generic_plan` (store-members/transactions.ts keeps it), as the SQL
  * batch does with `set_config`. The store has no planner, so the setting changes nothing else.
  */
@@ -425,7 +425,7 @@ export const readLedgerSource = async function readLedgerSource(this: RustEngine
   const scope = this._txScope && !this._txScope.ended ? this._txScope : null;
   const planModePrev = scope?.settings.get(PLAN_CACHE_SETTING) ?? PLAN_CACHE_MODE;
   if (scope && row.coverage !== null && row.coverage !== 'coverage.stopped') scope.settings.set(PLAN_CACHE_SETTING, 'force_generic_plan');
-  return { ...row, managedRows: [{ enabled: false }], planModePrev };
+  return { ...row, managedRows: [{ enabled: (await readBrainMode(brain, 'readLedgerSource')).enabled }], planModePrev };
 };
 
 /** The sources with a coverage event about the subject in their current incarnation, by id. */

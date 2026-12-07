@@ -184,6 +184,16 @@ describe('engine parity: import path guards', () => {
     return { unknown, probe: view(probe), batch, covered, plain };
   });
 
+  parityTest('readLedgerSource batch probe reports the brain as managed once managed mode is on', { methods: ['readLedgerSource', 'transaction'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'work');
+    const enabledRows = async () => engine.transaction(async tx => (await tx.readLedgerSource('work', { batch: true }))?.managedRows);
+    const before = await enabledRows();
+    await engine.transaction(async tx => { await (await tx.writerReleaseStore()).setBrainEnabled(true); });
+    const after = await enabledRows();
+    expect({ before, after }).toEqual({ before: [{ enabled: false }], after: [{ enabled: true }] });
+    return { before, after };
+  });
+
   parityTest('isFolderRestricted is false for an open folder and true under a folder rule or a pending prefix', { methods: ['isFolderRestricted'] }, async (engine, backend) => {
     await createSource(engine, backend, 'work');
     const open = await engine.isFolderRestricted('work', 'people/alice-example');
