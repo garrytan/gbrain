@@ -944,8 +944,8 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
     reach: ['engine.openStoreIfOpen', 'open.brain.commitPosition', 'open.brain.lastCommitPosition x2', 'store.brain', 'store.commitLog', 'store.readBrain'],
   },
   "served/remote-arg-scope.ts": {
-    reason: "guard reads that decide what a remote caller may see (page refs, core-edit notices, name variants, belief history, writer rows); they run after remoteCallRefusal, under the caller's scope",
-    reach: ['engine.filterPageIdsByFrontmatter', 'engine.listPageRefsByIds x3', 'engine.listPendingCoreEditNotices', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow'],
+    reason: "guard reads that decide what a remote caller may see (page refs, bounded default-core page classification, core-edit notices, name variants, belief history, writer rows); they run after remoteCallRefusal, under the caller's scope",
+    reach: ['engine.filterPageIdsByFrontmatter', 'engine.getPage', 'engine.listPageRefsByIds x3', 'engine.listPendingCoreEditNotices', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow'],
   },
   "served/remote-claim.ts": {
     reason: "guard reads of the stored write grant of a token or an OAuth client, to build the caller's claim after remoteCallRefusal",

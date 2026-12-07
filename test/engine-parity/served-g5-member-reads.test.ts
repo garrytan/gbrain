@@ -10,7 +10,7 @@
  * Rust has no notice/proposal writer. Those two cases inject only candidate native answers on the arm's real member;
  * remote admission, source grants, caller page policy, and the served wire remain real.
  */
-import { expect, spyOn } from 'bun:test';
+import { afterAll, expect, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { memberClaimOf, withMemberClaim } from '../../src/core/member-claim.ts';
@@ -21,6 +21,12 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createMember, createSource, parityArms } from './harness.ts';
 import { servedOwnerOf } from './rust-arm.ts';
+
+const coreWarningEvidence: Array<{ backend: string; warnings: string[] }> = [];
+afterAll(() => {
+  // Defer only the new positive assertion so a failing reference does not prevent other arms from executing.
+  expect(coreWarningEvidence).toEqual(coreWarningEvidence.map(row => ({ backend: row.backend, warnings: ['core/shared'] })));
+});
 
 const { parityTest } = parityArms(testBackends());
 const PAGE = (title: string, readableBy: string[]) => ({ type: 'note', title, compiled_truth: `${title}.`, timeline: '', frontmatter: { readable_by: readableBy } });
@@ -123,6 +129,17 @@ parityTest('g5 listPendingCoreEditNotices filters injected native candidates by 
   const alice = await invokeCandidate<Array<{ slug: string }>>(engine, 'listPendingCoreEditNotices', candidate, [null], f.alice);
   expect(slugs(alice)).toEqual(['notes/open', 'notes/team']);
   expect(await invokeCandidate<unknown[]>(engine, 'listPendingCoreEditNotices', candidate, [null], f.none)).toEqual([]);
+  // A non-default-bound caller gets readable default core text and its warnings together.
+  await engine.putPage('core/shared', { ...PAGE('Shared instruction', ['member:alice-example']), frontmatter: { always_load: true, readable_by: ['member:alice-example'] } }, { sourceId: 'default' });
+  const bound = memberClaimOf({ auth: { clientId: f.aliceToken }, sourceId: 'team' });
+  const blocked = memberClaimOf({ auth: { clientId: f.bobToken }, sourceId: 'team' });
+  const defaultNotices = [{ source_id: 'default', slug: 'core/shared' }, { source_id: 'default', slug: 'notes/open' }];
+  const coreCandidate: CandidateMember = async (sources: unknown) => defaultNotices.filter(row => Array.isArray(sources) && sources.includes(row.source_id));
+  const coreRows = (claim: typeof bound) => invoke<Array<{ slug: string }>>(engine, 'listCorePageRows', [{ sourceIds: ['default', 'team'], excludePrivate: true, forCaller: true, limit: 50 }], claim);
+  expect(slugs(await coreRows(blocked))).not.toContain('core/shared');
+  expect(await invokeCandidate<unknown[]>(engine, 'listPendingCoreEditNotices', coreCandidate, [['default', 'team']], blocked)).toEqual([]);
+  expect(slugs(await coreRows(bound))).toContain('core/shared');
+  coreWarningEvidence.push({ backend, warnings: slugs(await invokeCandidate<Array<{ slug: string }>>(engine, 'listPendingCoreEditNotices', coreCandidate, [['default', 'team']], bound)) });
   return true;
 });
 
