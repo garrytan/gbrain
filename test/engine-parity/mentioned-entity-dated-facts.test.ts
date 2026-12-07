@@ -123,7 +123,7 @@ const facts = (rows: FactCandidate[]) => rows.map(r => r.fact);
 type Opts = NonNullable<Parameters<typeof readMentionedEntityDatedFacts>[5]>;
 
 describe('engine parity: the dated facts of other entities that mention a named one', () => {
-  parityTest('the active and the ended branch: mention rows, ended rows and the rows each branch leaves out', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy'] }, async (engine, backend) => {
+  parityTest('the active and the ended branch: mention rows, ended rows and the rows each branch leaves out', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listMentionedEntityDatedFacts'] }, async (engine, backend) => {
     await seed(engine, backend);
     const read = async (exclude: readonly string[] = KEYS, phrases: readonly string[] = PHRASES, sourceId = SRC) =>
       (await readMentionedEntityDatedFacts(engine, scope(), sourceId, exclude, phrases)).map(view);
@@ -153,7 +153,7 @@ describe('engine parity: the dated facts of other entities that mention a named 
     return out;
   });
 
-  parityTest('the pool read policy: world-only, private provenance and a second source', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy'] }, async (engine, backend) => {
+  parityTest('the pool read policy: world-only, private provenance and a second source', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listMentionedEntityDatedFacts'] }, async (engine, backend) => {
     await seed(engine, backend);
     const read = async (extra: Record<string, unknown> = {}, sourceId = SRC) =>
       facts(await readMentionedEntityDatedFacts(engine, scope(extra), sourceId, KEYS, PHRASES));
@@ -182,7 +182,7 @@ describe('engine parity: the dated facts of other entities that mention a named 
     return out;
   });
 
-  parityTest('how a phrase matches: words in order, a % in the phrase, a stopword, a trimmed or repeated phrase and the first four', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy'] }, async (engine, backend) => {
+  parityTest('how a phrase matches: words in order, a % in the phrase, a stopword, a trimmed or repeated phrase and the first four', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listMentionedEntityDatedFacts'] }, async (engine, backend) => {
     await seed(engine, backend);
     const read = async (phrases: readonly string[]) => facts(await readMentionedEntityDatedFacts(engine, scope(), SRC, KEYS, phrases));
     const out = {
@@ -205,7 +205,7 @@ describe('engine parity: the dated facts of other entities that mention a named 
     return out;
   });
 
-  parityTest('targetWindows and limit: the window tiers and the per-branch cut', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy'] }, async (engine, backend) => {
+  parityTest('targetWindows and limit: the window tiers and the per-branch cut', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listMentionedEntityDatedFacts'] }, async (engine, backend) => {
     await seed(engine, backend);
     const read = async (opts: Opts) => facts(await readMentionedEntityDatedFacts(engine, scope(), SRC, KEYS, PHRASES, opts));
     const out = {
@@ -307,7 +307,7 @@ describe('engine parity: the dated facts of other entities that mention a named 
   });
 
   // Its own case: the withdrawal ledger write is the one seed member a Rust brain may still refuse, so the other cases do not need it.
-  parityTest('the withdrawal ledger: a withdrawn ended claim never shows', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'insertFactWithdrawal'] }, async (engine, backend) => {
+  parityTest('the withdrawal ledger: a withdrawn ended claim never shows', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'insertFactWithdrawal', 'listMentionedEntityDatedFacts'] }, async (engine, backend) => {
     await seed(engine, backend, true);
     const names = facts(await readMentionedEntityDatedFacts(engine, scope(), SRC, KEYS, PHRASES));
     // One entry for every subject (`*`) and one for bob's own row; both rows are ended, and neither comes back.
