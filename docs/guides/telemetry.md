@@ -36,10 +36,10 @@ the same commands, and anything it holds expires unsent after 7 days.
 | `anonymous` | Setup, upgrade and doctor results and daily counts, with no install id. |
 | `community` | The same, plus a random install id, so a setup and a later upgrade on one machine can be linked. |
 
-`GBRAIN_TELEMETRY=off` in the environment forces `off` whatever the setting says,
-with one known gap listed in the deployment blockers: a `.env` file in the current
-directory that sets `GBRAIN_TELEMETRY` also drops an exported
-`GBRAIN_TELEMETRY=off`, so the saved answer applies there.
+`GBRAIN_TELEMETRY=off` in the environment forces `off` whatever the setting says.
+If a `.env` file in the current directory assigns `GBRAIN_TELEMETRY`, quarantine
+fails closed and forces `GBRAIN_TELEMETRY=off` so a repository `.env` can never
+defeat the kill switch.
 
 ## What is sent, and what never is
 
@@ -94,11 +94,10 @@ local id, `forget` returns `no_id` without a request. The human-readable
 
 ## Known limits
 
-The server side is not deployed yet. The [telemetry deployment blockers](../../internal/archive/TODOS.md#opt-in-telemetry-client-follow-ups-filed-2026-11-22-telemetry-pr-2)
-must be fixed first. Among them, a send still finishing on the
-server can bring back a record `forget` just deleted, an opt-out that lands while a
-send is starting can still let that one batch go, and `pulse` exits 0 on an
-answer that carries no data.
+This build still ships no default telemetry address. All pre-deploy client and
+backend blockers are fixed; once the Supabase migration and edge functions are
+deployed and pass `verify.sh`, a follow-up change sets the default project
+address and publishable key in `src/core/telemetry/endpoint.ts`.
 
 ## How sending works
 
