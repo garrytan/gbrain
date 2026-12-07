@@ -104,6 +104,8 @@ Scanning master also selects deleted or renamed importers and removed imports. E
 `tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
 Exact and single-wildcard aliases resolve before loader matching. Invalid JSON/config fails closed;
 inherited tsconfig aliases and nonliteral imports are outside this bounded rule, a named limit.
+Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
+Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
 The checker compares the merge-base-to-head file list for plain branch names.
 Other files, including transitive-only addon importers, are outside scope: a named limit unless another selector matches.
 Conservative import text matches can select comments or strings; this can cause extra inspection, not execution.
@@ -127,8 +129,9 @@ the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
 when master changes its bound path entry. Exceptions name an ancestral master commit. Exact-pair approval remains valid
 through unrelated merges, and becomes active again if master restores its bound pair. A deletion needs explicit null `headBlob` and
 `headMode` values. Reason-only exceptions and wildcard paths are invalid.
-A stale-copy exception must also name the undone `masterCommit`; the named commit must remain an ancestor of master. A modified resurrection after a post-fork master deletion
-also needs a row naming that deletion commit. A whole-path exception cannot hide undone commits.
+A stale-copy or modified-resurrection exception also needs a `masterCommit` that is an ancestor of master;
+it need not name the specific undone or deletion commit. Exact committed mode/blob pairs bind the approval.
+The check refuses unapproved stale copies and deletions of changes master already has; it does not require a specific named undone commit.
 Known limit: reusing a renamed source can reject novel destination content.
 Use the existing exact exception mechanism or merge master plainly to clear it.
 

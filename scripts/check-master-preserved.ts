@@ -207,6 +207,8 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
   const config = entries.has('tsconfig.json') ? JSON.parse(git(root, 'show', `${ref}:tsconfig.json`)) : {};
   const options = config.compilerOptions ?? {};
   const aliases = Object.entries(options.paths ?? {}) as [string, string[]][];
+  const isLoader = (path: string): boolean =>
+    posix.normalize(path).replace(/\.(?:js|ts)$/, '').replace(/\/index$/, '') === 'src/core/rust-engine/addon-loader';
   // Direct literal imports (including type/dynamic imports and re-exports) count.
   // Conservative text matches can over-select; transitive importers are outside scope.
   return changed.some(path => {
@@ -216,14 +218,14 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
     for (const match of imports) {
       const specifier = match[1]!;
       const resolved = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(path), specifier)) : specifier;
-      if (resolved === 'src/core/rust-engine/addon-loader.ts') return true;
+      if (isLoader(resolved)) return true;
       for (const [pattern, targets] of aliases) {
         const star = pattern.indexOf('*');
         const prefix = star < 0 ? pattern : pattern.slice(0, star);
         const suffix = star < 0 ? '' : pattern.slice(star + 1);
         if (star < 0 ? specifier !== pattern : !specifier.startsWith(prefix) || !specifier.endsWith(suffix) || specifier.length < prefix.length + suffix.length) continue;
         const capture = star < 0 ? '' : specifier.slice(prefix.length, specifier.length - suffix.length);
-        if (targets.some(target => posix.normalize(posix.join(options.baseUrl ?? '.', target.replace('*', capture))) === 'src/core/rust-engine/addon-loader.ts')) return true;
+        if (targets.some(target => isLoader(posix.join(options.baseUrl ?? '.', target.replace('*', capture))))) return true;
       }
     }
     return false;

@@ -369,3 +369,9 @@ for (const [alias, specifier, target] of [
   writeFileSync(join(f.root, 'tsconfig.json'), '{}');
   expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
 });
+
+for (const suffix of ['', '.js', '/index', '/index.js', '/index.ts']) test(`direct loader importer with ${suffix || 'no extension'} is selected`, () => {
+  const f = fixture();
+  f.commit('src/eval/example/resolution.ts', `import '../../core/rust-engine/addon-loader${suffix}';`);
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+});
