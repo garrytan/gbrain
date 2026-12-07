@@ -29,6 +29,7 @@
 import { describe, expect } from 'bun:test';
 import { archiveSource, createSource, basisEmbedding, parityArms, restrictFolder, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { V2_CLAIM, V2_HASH, ledgerPurge, v2Reference } from './v2-ledger.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -386,6 +387,25 @@ describe('engine parity: group 5 facts conversation publication and relink state
     };
     expect(out).toEqual({ anySubject: [1, 3], ownSubject: [1], unbackedKey: [1, 3], marker: [2], unmatched: [], empty: [] });
     return out;
+  });
+
+  // A purge tombstone under the v2 hash of a claim that holds U+0085 (see v2-ledger.ts) covers the claim where the arm computes that hash.
+  const tombstoneV2 = v2Reference({ anySubject: [1, 3], ownSubject: [1], otherClaim: [] }, { anySubject: [], ownSubject: [], otherClaim: [] });
+  parityTest('listPurgeTombstoneMatches covers a claim under a tombstone recorded with the v2 fingerprint of a claim that holds U+0085, where the arm computes one', {
+    methods: ['insertFactPurge', 'listPurgeTombstoneMatches'],
+  }, async (engine, backend) => {
+    expect(await ledgerPurge(engine, { visibility: 'world', subject: '*', hash: V2_HASH })).toBe(true);
+    expect(await ledgerPurge(engine, { visibility: 'private', subject: 'people/zed-example', hash: V2_HASH })).toBe(true);
+    const matches = async (claims: Array<[string, string, string | null, string | null]>) =>
+      (await engine.listPurgeTombstoneMatches(SRC, {
+        facts: claims.map(c => c[0]), visibilities: claims.map(c => c[1]), entitySlugs: claims.map(c => c[2]), sources: claims.map(c => c[3]),
+      })).map(r => Number(r.ord)).sort((x, y) => x - y);
+    const out = {
+      anySubject: await matches([[V2_CLAIM, 'world', 'people/other', 'x'], [V2_CLAIM, 'private', 'people/other', 'x'], [V2_CLAIM, 'world', null, null]]),
+      ownSubject: await matches([[V2_CLAIM, 'private', 'people/zed-example', 'x'], [V2_CLAIM, 'private', 'people/ana-example', 'x']]),
+      otherClaim: await matches([['Alpha Gamma.', 'world', null, 'x']]),
+    };
+    return tombstoneV2(engine, backend, out);
   });
 
   parityTest('listMergedEntityAliases maps an alias that no longer names a live page to its live canonical page', {

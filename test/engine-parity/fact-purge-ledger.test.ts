@@ -25,6 +25,7 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { V2_CLAIM, V2_HASH, ledgerPurge, ledgerWithdrawals, v2Reference } from './v2-ledger.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -161,5 +162,29 @@ describe('engine parity: the fact purge ledger', () => {
       memberPageArgument: true, memberPage: true, memberAsEntity: true, memberNotNamed: false, purgeWildcard: true,
       purgeAnyVisibility: true, purgeNotByMemberPage: false, purgeOtherSubject: true, otherSource: false, unknownClaim: false });
     return { isPurged, isWithdrawn };
+  });
+
+  // Ledger rows under the v2 hash of a claim that holds U+0085 (see v2-ledger.ts) cover the claim where the arm computes that hash.
+  const purgedV2 = v2Reference({ claim: true, otherClaim: false }, { claim: false, otherClaim: false });
+  parityTest('isFactPurged matches a tombstone recorded with the v2 fingerprint of a claim that holds U+0085, where the arm computes one', {
+    methods: ['insertFactPurge', 'isFactPurged'],
+  }, async (engine, backend) => {
+    expect(await ledgerPurge(engine, { visibility: 'world', subject: '*', hash: V2_HASH })).toBe(true);
+    const out = { claim: await engine.isFactPurged(SRC, 'world', V2_CLAIM, SLUG), otherClaim: await engine.isFactPurged(SRC, 'world', 'Alpha Gamma.', SLUG) };
+    return purgedV2(engine, backend, out);
+  });
+
+  const withdrawnV2 = v2Reference({ claim: true, otherClaim: false, active: false }, { claim: false, otherClaim: false, active: true });
+  parityTest('isFactWithdrawn and the insert-time withdrawal check honour a withdrawal recorded under the v2 fingerprint of a claim that holds U+0085, where the arm computes one', {
+    methods: ['isFactWithdrawn', 'insertFact', 'readFactActivity'],
+  }, async (engine, backend) => {
+    await ledgerWithdrawals(engine, backend, [{ visibility: 'world', subject: '*', hash: V2_HASH }]);
+    const saved = await engine.insertFact({ fact: V2_CLAIM, entity_slug: null, kind: 'fact', visibility: 'world', source: 'mcp:remember' }, { source_id: SRC });
+    const out = {
+      claim: await engine.isFactWithdrawn(SRC, 'world', V2_CLAIM, null, null),
+      otherClaim: await engine.isFactWithdrawn(SRC, 'world', 'Alpha Gamma.', null, null),
+      active: (await engine.readFactActivity(saved.id, SRC))?.active,
+    };
+    return withdrawnV2(engine, backend, out);
   });
 });

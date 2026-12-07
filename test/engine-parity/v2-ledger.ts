@@ -62,8 +62,8 @@ export const ledgerPurge = (engine: BrainEngine, row: { visibility: 'world' | 'p
  * case, outside the arm loop: the Rust arm is held to the answer the Postgres arm gave in the same run, so a Rust reader
  * that leaves out the v2 hash is red on it and nothing here changes when that reader is fixed.
  */
-export function v2Reference<T>(honoured: T, ignored: T): (engine: BrainEngine, backend: ParityBackend, answer: T) => Promise<{ agreesWithItsFold: true }> {
-  let postgres: { answer: T } | null = null;
+export function v2Reference(honoured: unknown, ignored: unknown): (engine: BrainEngine, backend: ParityBackend, answer: unknown) => Promise<{ agreesWithItsFold: true }> {
+  let postgres: { answer: unknown } | null = null;
   return async (engine, backend, answer) => {
     if (backend === 'postgres') {
       await assertEnUsPostgres(engine);
