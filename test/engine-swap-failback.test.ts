@@ -245,6 +245,28 @@ for (const arm of arms) {
       expect((await w.primary.getPage('notes/old-example', scope))!.compiled_truth).toBe('Removed on Rust later.');
     }, 180_000);
 
+    scenario('a write on Rust between the plan check and the copy is refused before anything is written', undefined, async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      // runFailback reads both engines to check the plan hash, then again before it copies; a write lands between the two.
+      const listAll = w.rust.listAllPageRefs.bind(w.rust);
+      let reads = 0;
+      w.rust.listAllPageRefs = async () => {
+        if (++reads === 2) await w.rust.putPage('notes/slipped-in', { type: 'note', title: 'Slipped in', compiled_truth: 'Written after the plan was checked.', timeline: '', frontmatter: { tags: [] } });
+        return listAll();
+      };
+      const error = await inHome(w, () => runFailback(w.deps, plan.plan_hash)).then(() => null, (e: unknown) => e);
+      w.rust.listAllPageRefs = listAll;
+      expect((error as OperationError).code).toBe('preview_changed');
+      expect(reads).toBe(2);
+      // Nothing was written: the primary has none of the Rust edits, still fenced, and no failback state was recorded.
+      expect((await w.primary.getPage('people/alice-example'))!.compiled_truth).toBe('Alice runs widget-co.');
+      expect(await w.primary.getPage('notes/slipped-in')).toBeNull();
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      expect(configEngine(w)).toBe('rust');
+      expect(readSwapRecord(w.deps.recordPath)!.failback).toBeUndefined();
+    }, 180_000);
+
     scenario('failback refuses without a succeeded swap, and on a changed plan', undefined, async w => {
       const record = readSwapRecord(w.deps.recordPath)!;
       writeSwapRecord(w.deps.recordPath, { ...record, state: 'verified', switch: undefined });

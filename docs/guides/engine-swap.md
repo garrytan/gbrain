@@ -224,17 +224,26 @@ The plan shows, before anything is written:
   swap makes failback refuse by name (`failback_unavailable`) instead of losing them;
 - the [fingerprint rule](#fingerprint-rule).
 
+Soft-deleted pages follow the Rust engine: a page soft-deleted on Rust is soft-deleted on the old primary with the same
+deletion time and every dependent row kept, so `gbrain restore` works inside its 72-hour window; a page the Rust engine
+purged is deleted from the old primary for good. A page seal that differs counts as a difference and is copied, so a tag
+added on Rust does not leave a sealed page unsealed. A page created and soft-deleted on Rust after the swap is not copied
+(no read call returns the rows of a soft-deleted page).
+
 A run checks the plan hash (`preview_changed`), that no other process owns the Rust store or uses the old primary
 (`brain_in_use`) and the routes. Then, each step recorded in the swap's run record:
 
 1. **Copy.** Only what differs is written to the old primary, as the swap run, so its write fence lets these writes
    and no others through. The Rust store is never written; it stays as a recovery point.
+   The copy is exactly the plan the hash named: the run reads both engines once more before it writes, and a write on
+   Rust since the plan check changes the hash (`preview_changed`) and nothing is written.
 2. **Verify.** Both engines are read again and must agree on every read call (`failback_mismatch` names the first
    parts that differ), and the reverse fingerprint probe must pass.
-3. **Switch.** The config names the old engine again (and its saved Postgres `database_url`). A last read of both
-   engines must still agree, or the config goes back to the Rust engine.
-4. **Release and probe.** The write fence is dropped and the old primary's graduation row closed in one transaction,
-   and a fresh `gbrain` process must open the old engine.
+3. **Switch.** The Rust store takes no more writes: a write another process sends to it is refused
+   (`engine_swap_write_fenced`), never acked and then lost. The config names the old engine again (and its saved Postgres `database_url`). A last read of both
+   engines must still agree, or the config goes back to the Rust engine and the store takes writes again.
+4. **Release and probe.** The old primary's write fence is dropped and its graduation row closed in one transaction, then
+   the Rust store's fence is lifted (a later swap can fence it again), and a fresh `gbrain` process must open the old engine.
 
 A brain that fails back can swap again later with a new plan.
 
