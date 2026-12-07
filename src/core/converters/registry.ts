@@ -56,6 +56,7 @@ export interface ConvertDocumentHint {
   readonly extension?: string;
   readonly mimetype?: string;
   readonly charset?: string;
+  readonly originalOriginId?: string;
 }
 
 function normalizeExtension(hint: ConvertDocumentHint): string | undefined {
@@ -331,6 +332,7 @@ export class DocumentConverterRegistry {
     const originalSha256 = createHash('sha256').update(bytes).digest('hex');
     const serialized = serializeConvertedDocument(result, {
       originalFilename: hint.filename ? basename(hint.filename) : undefined,
+      ...(hint.originalOriginId ? { originalOriginId: hint.originalOriginId } : {}),
       originalSha256,
       originalBytes: bytes.byteLength,
     });

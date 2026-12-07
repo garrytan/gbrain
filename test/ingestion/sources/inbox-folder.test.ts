@@ -524,7 +524,7 @@ describe('InboxFolderSource — file ingestion', () => {
     fs.writeFileSync(outsideFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     const pendingDir = path.join(inboxDir, '.pending');
     await writePendingDropRecord(pendingDir, {
-      key: 'rec1',
+      key: '1'.repeat(24),
       originalPath: outsideFile,
       filename: 'outside-photo.png',
       contentHash: 'a'.repeat(64),

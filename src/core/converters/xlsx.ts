@@ -97,7 +97,16 @@ function resolveCellValue(
     return val === '1' || val.toLowerCase() === 'true' ? 'TRUE' : 'FALSE';
   }
   const v = findChild(cell, 'v');
-  return v ? collectElementText(v) : '';
+  const cached = v ? collectElementText(v) : '';
+  if (cached.length > 0) return cached;
+  const f = findChild(cell, 'f');
+  if (f) {
+    const formula = collectElementText(f).trim();
+    if (formula.length > 0) {
+      return formula.startsWith('=') ? formula : `=${formula}`;
+    }
+  }
+  return '';
 }
 
 export class XlsxConverter implements DocumentConverter {
@@ -158,7 +167,17 @@ export class XlsxConverter implements DocumentConverter {
       if (!targetPath || !zip.hasEntry(targetPath)) continue;
 
       const sheetRaw = zip.readEntry(targetPath);
-      const sheetRoot = parseXmlSafe(sheetRaw, limits);
+      let sheetRowsCappedAtParse = false;
+      const sheetRoot = parseXmlSafe(sheetRaw, limits, {
+        stopAfterChild: {
+          parentLocalName: 'sheetData',
+          childLocalName: 'row',
+          maxChildren: maxRows,
+          onTruncate: () => {
+            sheetRowsCappedAtParse = true;
+          },
+        },
+      });
       const sheetData = findChild(sheetRoot, 'sheetData');
       if (!sheetData) continue;
 
@@ -227,6 +246,10 @@ export class XlsxConverter implements DocumentConverter {
           wroteHeader = true;
           if (!writer.appendLine(`| ${Array.from({ length: activeCols }, () => '---').join(' | ')} |`)) break;
         }
+      }
+
+      if (sheetRowsCappedAtParse && !writer.truncated) {
+        writer.markTruncated(`max_rows (${maxRows})`);
       }
 
       if (colCapped && !writer.truncated) {

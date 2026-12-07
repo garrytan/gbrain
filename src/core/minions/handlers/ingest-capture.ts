@@ -51,7 +51,7 @@ import { assertMemberPageWriter, assertScopePageWriter } from '../../access/memb
 import { validateSlug, normalizeSlug } from '../../utils.ts';
 import { REVISION_BACKFILL_PENDING, RevisionBackfillPendingError } from '../../page-state/types.ts';
 import { appliedCaptureRequestPrefix, readAppliedCapture, recordAppliedCapture, saveAppliedCapture } from '../../ingestion/applied-captures.ts';
-import { defaultInboxSnapshotDir, readConfinedSnapshot, SNAPSHOT_SHA256_RE } from '../../ingestion/snapshot-store.ts';
+import { readConfinedSnapshot, resolveConfiguredSnapshotDir, SNAPSHOT_SHA256_RE } from '../../ingestion/snapshot-store.ts';
 import { defaultDocumentConverterRegistry } from '../../converters/registry.ts';
 import { MIME_CSV, MIME_DOCX, MIME_PPTX, MIME_SVG, MIME_TSV, MIME_XLSX, parseZipMaxRatioConfig, readOptionalEngineConfig } from '../../converters/types.ts';
 
@@ -380,7 +380,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     // Markdown string to visibility/readers, writeGate, CAS, and both writers.
     let effectiveContent = event.content;
     if (!isTombstone && payloadPlan.snapshotSha256) {
-      const snapshotDir = handlerOpts.snapshotDir ?? defaultInboxSnapshotDir();
+      const snapshotDir = await resolveConfiguredSnapshotDir(engine, handlerOpts.snapshotDir);
       const snapshotBytes = await readConfinedSnapshot(snapshotDir, payloadPlan.snapshotSha256, handlerOpts.maxSnapshotBytes);
       const maxZipRatio = parseZipMaxRatioConfig(await readOptionalEngineConfig(engine, 'ingestion.zip_max_ratio'));
       const origFilename = typeof event.metadata?.original_filename === 'string' ? event.metadata.original_filename : undefined;

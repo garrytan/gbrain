@@ -333,8 +333,23 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     // and thin-client installs.
     let convertedMarkdown: string | null = null;
     try {
-      const maxCompressionRatio = engine ? parseZipMaxRatioConfig(await readOptionalEngineConfig(engine, 'ingestion.zip_max_ratio')) : undefined;
-      const prepared = await prepareLocalCaptureFile(parsed.filePath, maxCompressionRatio !== undefined ? { maxCompressionRatio } : undefined);
+      const prepared = await prepareLocalCaptureFile(parsed.filePath, async () => {
+        if (isThinClient(cfg)) return undefined;
+        let localEngine = engine;
+        if (!localEngine && options.getEngine) {
+          try {
+            localEngine = await options.getEngine();
+            engine = localEngine;
+          // silent-read-ok: if local engine is unavailable, fall back to default zip ratio and let capture report connection state
+          } catch {
+            return undefined;
+          }
+        }
+        const ratio = localEngine
+          ? parseZipMaxRatioConfig(await readOptionalEngineConfig(localEngine, 'ingestion.zip_max_ratio'))
+          : undefined;
+        return ratio !== undefined ? { maxCompressionRatio: ratio } : undefined;
+      });
       if (prepared.converted) {
         convertedMarkdown = prepared.markdown;
         if (prepared.truncated) {

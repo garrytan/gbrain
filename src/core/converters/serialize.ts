@@ -10,6 +10,8 @@ import {
 export interface SerializeDocumentMeta {
   /** Basename or path — serializer ALWAYS reduces to safe basename only! */
   readonly originalFilename?: string;
+  /** Opaque source-scoped origin identifier (relative key or SHA-256 path digest, never an absolute path). */
+  readonly originalOriginId?: string;
   /** SHA-256 hex digest of raw original input bytes. */
   readonly originalSha256: string;
   /** Byte length of raw original input bytes. */
@@ -137,6 +139,11 @@ export function serializeConvertedDocument(
     ? (result.truncatedReason?.trim() || 'budget_limit')
     : undefined;
 
+  // eslint-disable-next-line no-control-regex
+  const safeOriginId = typeof meta.originalOriginId === 'string'
+    ? meta.originalOriginId.replace(/[\r\n\x00-\x1f\x7f]+/g, '').trim().slice(0, 128)
+    : '';
+
   const fmLines: string[] = [
     '---',
     `title: ${yamlScalar(title)}`,
@@ -144,6 +151,7 @@ export function serializeConvertedDocument(
     `converted_from: ${yamlScalar(result.convertedFrom)}`,
     `converter_id: ${yamlScalar(result.converterId)}`,
     `original_filename: ${yamlScalar(safeFilename)}`,
+    ...(safeOriginId ? [`original_origin_id: ${yamlScalar(safeOriginId)}`] : []),
     `original_sha256: ${yamlScalar(sha256Hex)}`,
     `original_bytes: ${Math.max(0, Math.floor(meta.originalBytes))}`,
   ];

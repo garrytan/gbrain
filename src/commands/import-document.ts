@@ -1,11 +1,13 @@
 import { lstatSync, readdirSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { gitLsFiles } from '../core/git-visible-files.ts';
 import type { ImportResult } from '../core/import-file.ts';
 import {
   admitConvertedDocumentFile,
   isConvertibleDocumentPath,
 } from './import-admission.ts';
+import { createSymlinkAncestorGuard, gitIgnoresDir } from './import-reserved-paths.ts';
 import { hasMalformedPathSegment, isPathPruned, pruneDir } from '../core/sync.ts';
 
 export interface DocumentImportCliFlags {
@@ -30,10 +32,44 @@ export function parseDocumentImportFlags(args: readonly string[]): DocumentImpor
  * Walks `dir` for opt-in `--convert-documents` files (.docx, .xlsx, .pptx, .csv,
  * .tsv, .svg) using the same symlink and directory-pruning rules as `collectSyncableFiles`.
  */
+function gitListConvertibleDocumentFiles(
+  dir: string,
+  includeHidden?: string[],
+): string[] | null {
+  const stdout = gitLsFiles(dir, ['--cached', '--others', '--exclude-standard', '-z']);
+  if (stdout === null) return null;
+  if (stdout === '' && gitIgnoresDir(dir)) return null;
+  const out: string[] = [];
+  const throughSymlink = createSymlinkAncestorGuard(dir);
+  for (const rel of stdout.split('\0')) {
+    if (!rel) continue;
+    if (hasMalformedPathSegment(rel)) continue;
+    if (isPathPruned(rel.split(sep).join('/'), includeHidden)) continue;
+    if (!isConvertibleDocumentPath(rel)) continue;
+    if (throughSymlink(dirname(rel))) continue;
+    const full = join(dir, rel);
+    let st;
+    try {
+      st = lstatSync(full);
+    // silent-read-ok: file deleted or unreadable between git ls-files and lstat is skipped
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    out.push(full);
+  }
+  return out.sort();
+}
+
 export function collectConvertibleDocumentFiles(
   dir: string,
   includeHidden?: string[],
+  includeGitignored?: boolean,
 ): string[] {
+  if (!includeGitignored) {
+    const gitFiles = gitListConvertibleDocumentFiles(dir, includeHidden);
+    if (gitFiles) return gitFiles;
+  }
   const out: string[] = [];
   const visited = new Set<string>();
 
@@ -84,9 +120,10 @@ export function mergeConvertibleDocuments(
   singleFile: boolean,
   convertDocuments: boolean,
   includeHidden?: string[],
+  includeGitignored?: boolean,
 ): string[] {
   if (singleFile || !convertDocuments) return baseFiles;
-  const extra = collectConvertibleDocumentFiles(dir, includeHidden);
+  const extra = collectConvertibleDocumentFiles(dir, includeHidden, includeGitignored);
   if (extra.length === 0) return baseFiles;
   const merged = new Set(baseFiles);
   for (const f of extra) merged.add(f);

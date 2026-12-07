@@ -96,46 +96,76 @@ function listInfoForParagraph(
   return { indent, ordered };
 }
 
-function renderRunText(run: XmlElement): string {
+interface InlineByteBudget {
+  remaining: number;
+  truncated: boolean;
+}
+
+function pushBounded(parts: string[], piece: string, budget: InlineByteBudget): boolean {
+  if (piece.length === 0) return true;
+  if (budget.truncated || budget.remaining <= 0) {
+    budget.truncated = true;
+    return false;
+  }
+  const bytes = Buffer.byteLength(piece, 'utf8');
+  if (bytes > budget.remaining) {
+    budget.truncated = true;
+    return false;
+  }
+  parts.push(piece);
+  budget.remaining -= bytes;
+  return true;
+}
+
+function renderRunText(run: XmlElement, budget: InlineByteBudget): string {
   const parts: string[] = [];
   for (const child of run.children) {
+    if (budget.truncated) break;
     if (!isXmlElement(child)) continue;
     const local = child.localName;
-    if (local === 't' || local === 'delText' || local === 'instrText') {
-      if (local === 't') {
-        for (const c of child.children) {
-          if (typeof c === 'string') parts.push(c);
+    if (local === 't') {
+      for (const c of child.children) {
+        if (typeof c === 'string') {
+          if (!pushBounded(parts, c, budget)) break;
         }
       }
     } else if (local === 'tab') {
-      parts.push('\t');
+      if (!pushBounded(parts, '\t', budget)) break;
     } else if (local === 'br' || local === 'cr') {
-      parts.push('\n');
+      if (!pushBounded(parts, '\n', budget)) break;
     } else if (local === 'footnoteReference') {
       const id = getAttr(child, 'id');
       if (id && /^[a-zA-Z0-9_-]+$/.test(id)) {
-        parts.push(`[^${id}]`);
+        if (!pushBounded(parts, `[^${id}]`, budget)) break;
       }
     }
   }
   return parts.join('');
 }
 
-function renderParagraphContent(
-  p: XmlElement,
+function renderParagraphInto(
+  container: XmlElement,
   rels: ReadonlyMap<string, OoxmlRelationship>,
-): string {
-  const parts: string[] = [];
-  for (const child of p.children) {
+  parts: string[],
+  budget: InlineByteBudget,
+  depth = 0,
+): void {
+  if (depth > 16 || budget.truncated) return;
+  for (const child of container.children) {
+    if (budget.truncated) return;
     if (!isXmlElement(child)) continue;
     if (child.localName === 'r') {
-      parts.push(renderRunText(child));
+      const piece = renderRunText(child, budget);
+      if (piece) parts.push(piece);
     } else if (child.localName === 'hyperlink') {
       const rId = getRelIdAttr(child);
       const linkTextParts: string[] = [];
+      const linkBudget: InlineByteBudget = { remaining: budget.remaining, truncated: false };
       for (const hc of child.children) {
+        if (linkBudget.truncated) break;
         if (isXmlElement(hc) && hc.localName === 'r') {
-          linkTextParts.push(renderRunText(hc));
+          const runPiece = renderRunText(hc, linkBudget);
+          if (runPiece) linkTextParts.push(runPiece);
         }
       }
       const linkText = linkTextParts.join('').trim();
@@ -147,15 +177,53 @@ function renderParagraphContent(
       const safeUrl = isHyperlinkRel ? sanitizeExternalHyperlink(rel.target) : null;
       if (linkText && safeUrl) {
         const escapedLabel = linkText.replace(/\]/g, '\\]').replace(/\[/g, '\\[');
-        parts.push(`[${escapedLabel}](${safeUrl})`);
+        const formatted = `[${escapedLabel}](${safeUrl})`;
+        if (!pushBounded(parts, formatted, budget)) return;
       } else if (linkText) {
-        parts.push(linkText);
+        if (!pushBounded(parts, linkText, budget)) return;
       }
-    } else if (child.localName === 'smartTag' || child.localName === 'sdt' || child.localName === 'ins') {
-      parts.push(renderParagraphContent(child, rels));
+      if (linkBudget.truncated) {
+        budget.truncated = true;
+        return;
+      }
+    } else if (child.localName === 'sdt') {
+      const content = findChild(child, 'sdtContent');
+      if (content) renderParagraphInto(content, rels, parts, budget, depth + 1);
+    } else if (
+      child.localName === 'sdtContent' ||
+      child.localName === 'smartTag' ||
+      child.localName === 'ins' ||
+      child.localName === 'customXml'
+    ) {
+      renderParagraphInto(child, rels, parts, budget, depth + 1);
     }
   }
-  return parts.join('');
+}
+
+function renderParagraphContent(
+  p: XmlElement,
+  rels: ReadonlyMap<string, OoxmlRelationship>,
+  writer: BoundedMarkdownWriter,
+): { text: string; truncated: boolean } {
+  const budget: InlineByteBudget = { remaining: writer.remainingBytes, truncated: false };
+  const parts: string[] = [];
+  renderParagraphInto(p, rels, parts, budget, 0);
+  return { text: parts.join(''), truncated: budget.truncated };
+}
+
+function collectCellParagraphs(container: XmlElement, out: XmlElement[], depth = 0): void {
+  if (depth > 16) return;
+  for (const child of container.children) {
+    if (!isXmlElement(child)) continue;
+    if (child.localName === 'p') {
+      out.push(child);
+    } else if (child.localName === 'sdt') {
+      const content = findChild(child, 'sdtContent');
+      if (content) collectCellParagraphs(content, out, depth + 1);
+    } else if (child.localName === 'sdtContent' || child.localName === 'customXml' || child.localName === 'ins') {
+      collectCellParagraphs(child, out, depth + 1);
+    }
+  }
 }
 
 function renderTable(
@@ -168,16 +236,21 @@ function renderTable(
 
   const parsedRows: string[][] = [];
   let maxCols = 0;
+  const tableBudget: InlineByteBudget = { remaining: writer.remainingBytes, truncated: false };
   for (const tr of rows) {
-    if (writer.truncated) return;
+    if (writer.truncated || tableBudget.truncated) break;
     const cells: string[] = [];
     for (const tc of findChildren(tr, 'tc')) {
+      if (tableBudget.truncated) break;
+      const paraNodes: XmlElement[] = [];
+      collectCellParagraphs(tc, paraNodes);
       const paraTexts: string[] = [];
-      for (const child of tc.children) {
-        if (isXmlElement(child) && child.localName === 'p') {
-          const text = renderParagraphContent(child, rels).trim();
-          if (text) paraTexts.push(text);
-        }
+      for (const pNode of paraNodes) {
+        const parts: string[] = [];
+        renderParagraphInto(pNode, rels, parts, tableBudget, 0);
+        const text = parts.join('').trim();
+        if (text) paraTexts.push(text);
+        if (tableBudget.truncated) break;
       }
       cells.push(paraTexts.join(' '));
     }
@@ -186,7 +259,10 @@ function renderTable(
       parsedRows.push(cells);
     }
   }
-  if (parsedRows.length === 0 || maxCols === 0) return;
+  if (parsedRows.length === 0 || maxCols === 0) {
+    if (tableBudget.truncated) writer.markTruncated('output_byte_limit');
+    return;
+  }
 
   const padRow = (row: string[]): string[] => {
     const out = row.slice(0, maxCols);
@@ -198,6 +274,10 @@ function renderTable(
   if (!writer.appendLine(`| ${Array.from({ length: maxCols }, () => '---').join(' | ')} |`)) return;
   for (let i = 1; i < parsedRows.length; i++) {
     if (!writer.appendTableRow(padRow(parsedRows[i]!))) return;
+  }
+  if (tableBudget.truncated) {
+    writer.markTruncated('output_byte_limit');
+    return;
   }
   writer.appendLine();
 }
@@ -237,39 +317,58 @@ export class DocxConverter implements DocumentConverter {
     const writer = new BoundedMarkdownWriter({ maxBytes: limits.maxOutputBytes, onOverflow: 'truncate' });
 
     let prevWasList = false;
-    for (const child of body.children) {
-      currentConversionBudget()?.check();
-      if (writer.truncated) break;
-      if (!isXmlElement(child)) continue;
+    const renderBlocks = (container: XmlElement, depth = 0): void => {
+      if (depth > 16 || writer.truncated) return;
+      for (const child of container.children) {
+        currentConversionBudget()?.check();
+        if (writer.truncated) break;
+        if (!isXmlElement(child)) continue;
 
-      if (child.localName === 'p') {
-        const text = renderParagraphContent(child, rels).trim();
-        if (!text) continue;
-        const heading = headingLevelForParagraph(child);
-        if (heading > 0) {
+        if (child.localName === 'p') {
+          const rendered = renderParagraphContent(child, rels, writer);
+          const text = rendered.text.trim();
+          if (text) {
+            const heading = headingLevelForParagraph(child);
+            if (heading > 0) {
+              if (prevWasList) writer.appendLine();
+              prevWasList = false;
+              writer.appendLine(`${'#'.repeat(heading)} ${text.replace(/\s+/g, ' ')}`);
+              writer.appendLine();
+            } else {
+              const list = listInfoForParagraph(child, numOrdered);
+              if (list) {
+                prevWasList = true;
+                const prefix = '  '.repeat(list.indent) + (list.ordered ? '1. ' : '- ');
+                writer.appendLine(`${prefix}${text.replace(/\n+/g, ' ')}`);
+              } else {
+                if (prevWasList) writer.appendLine();
+                prevWasList = false;
+                writer.appendLine(text);
+                writer.appendLine();
+              }
+            }
+          }
+          if (rendered.truncated) {
+            writer.markTruncated('output_byte_limit');
+            break;
+          }
+        } else if (child.localName === 'tbl') {
           if (prevWasList) writer.appendLine();
           prevWasList = false;
-          writer.appendLine(`${'#'.repeat(heading)} ${text.replace(/\s+/g, ' ')}`);
-          writer.appendLine();
-          continue;
+          renderTable(child, rels, writer);
+        } else if (child.localName === 'sdt') {
+          const sdtContent = findChild(child, 'sdtContent');
+          if (sdtContent) renderBlocks(sdtContent, depth + 1);
+        } else if (
+          child.localName === 'sdtContent' ||
+          child.localName === 'customXml' ||
+          child.localName === 'ins'
+        ) {
+          renderBlocks(child, depth + 1);
         }
-        const list = listInfoForParagraph(child, numOrdered);
-        if (list) {
-          prevWasList = true;
-          const prefix = '  '.repeat(list.indent) + (list.ordered ? '1. ' : '- ');
-          writer.appendLine(`${prefix}${text.replace(/\n+/g, ' ')}`);
-          continue;
-        }
-        if (prevWasList) writer.appendLine();
-        prevWasList = false;
-        writer.appendLine(text);
-        writer.appendLine();
-      } else if (child.localName === 'tbl') {
-        if (prevWasList) writer.appendLine();
-        prevWasList = false;
-        renderTable(child, rels, writer);
       }
-    }
+    };
+    renderBlocks(body, 0);
 
     // Optional footnotes.xml (skip Word's internal separator / continuationSeparator rows).
     if (!writer.truncated) {
@@ -285,8 +384,13 @@ export class DocxConverter implements DocumentConverter {
             if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) continue;
             const parts: string[] = [];
             for (const p of findChildren(fn, 'p')) {
-              const t = renderParagraphContent(p, rels).trim();
+              const rendered = renderParagraphContent(p, rels, writer);
+              const t = rendered.text.trim();
               if (t) parts.push(t);
+              if (rendered.truncated) {
+                writer.markTruncated('output_byte_limit');
+                break;
+              }
             }
             const joined = parts.join(' ').trim();
             if (joined) notes.push({ id, text: joined });

@@ -16,6 +16,13 @@ export interface XmlElement {
   readonly children: ReadonlyArray<XmlElement | string>;
 }
 
+export interface SafeXmlStopAfterChild {
+  readonly parentLocalName: string;
+  readonly childLocalName: string;
+  readonly maxChildren: number;
+  readonly onTruncate?: () => void;
+}
+
 export interface SafeXmlOptions {
   readonly maxNodes?: number;
   readonly maxDepth?: number;
@@ -23,6 +30,8 @@ export interface SafeXmlOptions {
   readonly maxTextBytes?: number;
   /** Error code raised when DOCTYPE/ENTITY/PI attacks are encountered (e.g. 'svg_active_content' for SVG). */
   readonly unsafeConstructCode?: DocumentErrorCode;
+  /** Optional early-stop after parsing maxChildren matching direct children of parentLocalName (e.g. XLSX sheetData rows). */
+  readonly stopAfterChild?: SafeXmlStopAfterChild;
 }
 
 function failXml(
@@ -340,8 +349,20 @@ export function parseXmlSafe(
   const len = text.length;
   let pos = 0;
 
+  const stopRule = opts.stopAfterChild;
+  if (stopRule && /<!(?:DOCTYPE|ENTITY)\b/i.test(text)) {
+    failXml(
+      unsafeCode,
+      'XML DOCTYPE/ENTITY declarations are forbidden.',
+      'Remove DTD/DOCTYPE/ENTITY declarations from the XML file and retry.',
+      'xml_doctype_forbidden',
+    );
+  }
+
   let localNodes = 0;
   let localTextBytes = 0;
+  let matchedStopChildren = 0;
+  let stoppedEarly = false;
   let root: XmlElement | null = null;
   const stack: Array<{ tag: string; prefix: string; localName: string; attrs: Record<string, string>; children: Array<XmlElement | string> }> = [];
 
@@ -537,6 +558,27 @@ export function parseXmlSafe(
       failXml('document_unreadable', 'XML document has multiple root elements.', 'Ensure the XML file has a single root element.', 'xml_multiple_roots');
     }
 
+    if (
+      stopRule &&
+      stack.length > 0 &&
+      stack[stack.length - 1]!.localName === stopRule.parentLocalName &&
+      localName === stopRule.childLocalName
+    ) {
+      if (matchedStopChildren >= stopRule.maxChildren) {
+        stopRule.onTruncate?.();
+        while (stack.length > 1) {
+          const popped = stack.pop()!;
+          stack[stack.length - 1]!.children.push(popped);
+        }
+        if (stack.length === 1) {
+          root = stack.pop()!;
+        }
+        stoppedEarly = true;
+        break;
+      }
+      matchedStopChildren++;
+    }
+
     chargeNode();
 
     const parsedAttrs = parseXmlTagAttributes(text, pos, tagName, maxAttributes, unsafeCode, chargeText);
@@ -564,7 +606,7 @@ export function parseXmlSafe(
     }
   }
 
-  if (stack.length > 0) {
+  if (!stoppedEarly && stack.length > 0) {
     failXml(
       'document_unreadable',
       `Unclosed XML element "<${stack[stack.length - 1]!.tag}>".`,

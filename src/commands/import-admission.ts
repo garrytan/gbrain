@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, lstatSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename, extname } from 'node:path';
+import { basename, extname, resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { importFromContent, type ImportResult } from '../core/import-file.ts';
 import { opError, type OperationContext } from '../core/ops/contract.ts';
@@ -145,12 +145,20 @@ export async function admitConvertedDocumentFile(
   };
   const maxInputBytes = limits.maxInputBytes ?? DEFAULT_CONVERSION_LIMITS.maxInputBytes;
 
+  const normalizedRel = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const expectedOriginId = normalizedRel.includes('/')
+    ? (normalizedRel.length <= 120
+        ? `rel:${normalizedRel}`
+        : `rel_sha256:${createHash('sha256').update(normalizedRel, 'utf8').digest('hex').slice(0, 32)}`)
+    : `path_sha256:${createHash('sha256').update(resolve(filePath), 'utf8').digest('hex').slice(0, 32)}`;
+
   const rawBytes = await readBoundedDocumentFile(filePath, maxInputBytes);
   const { serialized } = await defaultDocumentConverterRegistry.convertAndSerialize(
     rawBytes,
     {
       filename: basename(filePath),
       extension: extname(filePath).toLowerCase(),
+      originalOriginId: expectedOriginId,
     },
     limits,
   );
@@ -160,16 +168,21 @@ export async function admitConvertedDocumentFile(
   const snapshot = await engine.readPageSnapshot(targetSlug, { sourceId: sid, includeDeleted: true });
   const existing = snapshot?.page ?? (await engine.getPage(targetSlug, { sourceId: sid, includeDeleted: true }));
 
+  const observedRevision: string | null = snapshot?.revision ?? existing?.knowledge_revision ?? null;
   let expectedRevision: string | undefined;
   if (existing && !existing.deleted_at) {
     const fm = (existing.frontmatter ?? {}) as Record<string, unknown>;
     const existingConvertedFrom = typeof fm.converted_from === 'string' && fm.converted_from.length > 0 ? fm.converted_from : null;
-    const existingOriginalFilename = typeof fm.original_filename === 'string' ? fm.original_filename : null;
+    const existingOriginalFilename = typeof fm.original_filename === 'string' && fm.original_filename.length > 0 ? fm.original_filename : null;
+    const existingOriginId = typeof fm.original_origin_id === 'string' && fm.original_origin_id.length > 0 ? fm.original_origin_id : null;
     const existingOriginalSha = typeof fm.original_sha256 === 'string' ? fm.original_sha256 : null;
 
     const ownedBySameDocument =
       existingConvertedFrom !== null &&
-      (existingOriginalFilename === null || existingOriginalFilename === serialized.originalFilename);
+      existingOriginalFilename !== null &&
+      existingOriginalFilename === serialized.originalFilename &&
+      existingOriginId !== null &&
+      existingOriginId === expectedOriginId;
 
     if (!ownedBySameDocument) {
       throw opError(
@@ -187,7 +200,7 @@ export async function admitConvertedDocumentFile(
       return { slug: targetSlug, status: 'skipped', chunks: 0, error: 'unchanged' };
     }
 
-    expectedRevision = snapshot?.revision ?? existing.knowledge_revision ?? undefined;
+    expectedRevision = observedRevision ?? undefined;
   }
 
   const managed = await managedPersistenceEnabled(engine);
@@ -213,6 +226,7 @@ export async function admitConvertedDocumentFile(
         source_kind: 'document-import',
         source_uri: serialized.originalFilename,
         ingested_via: 'import-document',
+        ...(opts.noEmbed ? { defer_embedding: true } : {}),
         ...(expectedRevision ? { expected_revision: expectedRevision } : {}),
         request_id: randomUUID(),
       },
@@ -226,18 +240,6 @@ export async function admitConvertedDocumentFile(
     };
   }
 
-  if (expectedRevision) {
-    const latest = await engine.readPageSnapshot(targetSlug, { sourceId: sid, includeDeleted: true });
-    const latestRev = latest?.revision ?? latest?.page?.knowledge_revision;
-    if (latestRev && latestRev !== expectedRevision) {
-      throw opError(
-        'revision_conflict',
-        `Page "${targetSlug}" changed concurrently while preparing converted document "${serialized.originalFilename}".`,
-        'Rerun gbrain import on the document so it binds to the current page revision.',
-      );
-    }
-  }
-
   return importFromContent(engine, targetSlug, serialized.markdown, {
     noEmbed: opts.noEmbed,
     sourceId: opts.sourceId,
@@ -245,6 +247,7 @@ export async function admitConvertedDocumentFile(
     source_uri: serialized.originalFilename,
     ingested_via: 'import-document',
     remote: false,
+    expectedBaseRevision: observedRevision,
     holdNoncanonicalPrivate: true,
     writeGate: {
       tier: 'external_untrusted',

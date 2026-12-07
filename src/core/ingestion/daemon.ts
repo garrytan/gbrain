@@ -164,6 +164,7 @@ interface SourceState {
 export class IngestionDaemon {
   private readonly opts: IngestionDaemonOpts;
   private readonly dedup: DedupWindow;
+  private readonly inFlightDispatches: Map<string, Promise<{ accepted: boolean; reason?: string }>> = new Map();
   private readonly sources: Map<string, SourceState> = new Map();
   private readonly supervision: SupervisionConfig;
   private readonly rateLimit: RateLimitConfig;
@@ -450,6 +451,8 @@ export class IngestionDaemon {
     // 'trickle' for v0.38 back-compat.
     const sourceMode = state.registration.source.mode ?? 'trickle';
     let markedDedupKey: string | null = null;
+    let flightKey: string | null = null;
+    const flightControl: { resolve?: (res: { accepted: boolean; reason?: string }) => void } = {};
     if (sourceMode === 'trickle') {
       // #3756: tombstones dedup on (source_kind, 'tombstone', slug) — two
       // deletes of the same slug within the window are one delete, and a
@@ -460,50 +463,73 @@ export class IngestionDaemon {
       const dedupKey = effectiveEvent.kind === 'tombstone'
         ? `tombstone\0${effectiveEvent.slug}`
         : effectiveEvent.content_hash;
+      const candidateFlightKey = `${sourceKind}\0${dedupKey}`;
       const isNew = this.dedup.mark(sourceKind, dedupKey);
       if (!isNew) {
-        // Silent dedup hit. dedup.hits counter already incremented.
+        const inflight = this.inFlightDispatches.get(candidateFlightKey);
+        if (inflight) {
+          const settled = await inflight;
+          return settled.accepted ? { accepted: true, reason: 'dedup_hit' } : settled;
+        }
+        // Already committed within the dedup window.
         return { accepted: true, reason: 'dedup_hit' };
       }
       markedDedupKey = dedupKey;
+      flightKey = candidateFlightKey;
+      const flightPromise = new Promise<{ accepted: boolean; reason?: string }>((resolve) => {
+        flightControl.resolve = resolve;
+      });
+      this.inFlightDispatches.set(flightKey, flightPromise);
     }
     // Migration mode: skip the dedup window entirely. The source's own
     // idempotency layer is the authoritative duplicate gate; reaching here
     // means the source already decided this event should land.
 
-    // 3. Rate limit (token-bucket-ish: count events in trailing window).
-    const nowMs = this.now();
-    const windowStart = nowMs - this.rateLimit.windowMs;
-    state.rateLimitTimestamps = state.rateLimitTimestamps.filter((t) => t > windowStart);
-    if (state.rateLimitTimestamps.length >= this.rateLimit.capacity) {
-      if (markedDedupKey !== null) this.dedup.unmark(sourceKind, markedDedupKey);
-      state.rateLimitHits++;
-      this.opts.logger.warn(
-        `[ingestion] source '${sourceId}' rate limit hit ` +
-          `(${this.rateLimit.capacity} events / ${this.rateLimit.windowMs}ms); dropping event`,
-      );
-      return { accepted: false, reason: 'rate_limited' };
-    }
-    state.rateLimitTimestamps.push(nowMs);
-    state.eventCount++;
-
-    // 4. Dispatch.
+    let result: { accepted: boolean; reason?: string } = { accepted: false, reason: 'dispatch_failed' };
     try {
-      const outcome = await this.opts.dispatch(effectiveEvent);
-      if (outcome.kind === 'failed') {
+      // 3. Rate limit (token-bucket-ish: count events in trailing window).
+      const nowMs = this.now();
+      const windowStart = nowMs - this.rateLimit.windowMs;
+      state.rateLimitTimestamps = state.rateLimitTimestamps.filter((t) => t > windowStart);
+      if (state.rateLimitTimestamps.length >= this.rateLimit.capacity) {
         if (markedDedupKey !== null) this.dedup.unmark(sourceKind, markedDedupKey);
+        state.rateLimitHits++;
         this.opts.logger.warn(
-          `[ingestion] source '${sourceId}' dispatch failed: ${outcome.error}`,
+          `[ingestion] source '${sourceId}' rate limit hit ` +
+            `(${this.rateLimit.capacity} events / ${this.rateLimit.windowMs}ms); dropping event`,
         );
-        return { accepted: false, reason: 'dispatch_failed' };
+        result = { accepted: false, reason: 'rate_limited' };
+        return result;
       }
-      return { accepted: true };
-    } catch (err) {
-      if (markedDedupKey !== null) this.dedup.unmark(sourceKind, markedDedupKey);
-      this.opts.logger.error(
-        `[ingestion] source '${sourceId}' dispatcher threw: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return { accepted: false, reason: 'dispatch_threw' };
+      state.rateLimitTimestamps.push(nowMs);
+      state.eventCount++;
+
+      // 4. Dispatch.
+      try {
+        const outcome = await this.opts.dispatch(effectiveEvent);
+        if (outcome.kind === 'failed') {
+          if (markedDedupKey !== null) this.dedup.unmark(sourceKind, markedDedupKey);
+          this.opts.logger.warn(
+            `[ingestion] source '${sourceId}' dispatch failed: ${outcome.error}`,
+          );
+          result = { accepted: false, reason: 'dispatch_failed' };
+          return result;
+        }
+        result = { accepted: true };
+        return result;
+      } catch (err) {
+        if (markedDedupKey !== null) this.dedup.unmark(sourceKind, markedDedupKey);
+        this.opts.logger.error(
+          `[ingestion] source '${sourceId}' dispatcher threw: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        result = { accepted: false, reason: 'dispatch_threw' };
+        return result;
+      }
+    } finally {
+      if (flightKey !== null) {
+        this.inFlightDispatches.delete(flightKey);
+        flightControl.resolve?.(result);
+      }
     }
   }
 

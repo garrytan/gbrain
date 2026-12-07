@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { chmod, link, lstat, mkdir, open, readdir, readlink, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { DocumentConversionError } from '../converters/types.ts';
 import { opError } from '../ops/contract.ts';
@@ -9,6 +9,7 @@ import { relativeEscapesRoot } from '../path-confine.ts';
 
 export const DEFAULT_SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
 export const SNAPSHOT_SHA256_RE = /^[0-9a-f]{64}$/;
+export const PENDING_KEY_RE = /^[0-9a-f]{24}$/;
 
 /** Default trusted inbox root under ~/.gbrain/inbox (honors GBRAIN_HOME). */
 export function defaultInboxDir(): string {
@@ -18,6 +19,51 @@ export function defaultInboxDir(): string {
 /** Default fixed private snapshot directory under ~/.gbrain/inbox/.snapshots. */
 export function defaultInboxSnapshotDir(): string {
   return join(defaultInboxDir(), '.snapshots');
+}
+
+async function readOptionalSnapshotConfig(
+  engine: { getConfig?: (key: string) => Promise<string | null> } | null | undefined,
+  key: string,
+): Promise<string | null> {
+  if (!engine || typeof engine.getConfig !== 'function') return null;
+  try {
+    const val = await engine.getConfig(key);
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+  // silent-read-ok: optional snapshot store config key absent or unreadable falls back to defaults
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the trusted inbox snapshot directory shared by InboxFolderSource and
+ * the production ingest_capture worker. Never reads untrusted event metadata.
+ */
+export async function resolveConfiguredSnapshotDir(
+  engine?: { getConfig?: (key: string) => Promise<string | null> } | null,
+  explicitSnapshotDir?: string,
+): Promise<string> {
+  if (typeof explicitSnapshotDir === 'string' && explicitSnapshotDir.trim().length > 0) {
+    return resolve(explicitSnapshotDir.trim());
+  }
+  const configuredSnapshotDir = await readOptionalSnapshotConfig(engine, 'ingestion.snapshot_dir');
+  if (configuredSnapshotDir) {
+    return resolve(configuredSnapshotDir);
+  }
+  const configuredInboxDir = await readOptionalSnapshotConfig(engine, 'ingestion.inbox_dir');
+  const inboxBase = resolve(configuredInboxDir ?? defaultInboxDir());
+  const configuredSubdir = await readOptionalSnapshotConfig(engine, 'ingestion.snapshot_subdir');
+  const subdir = configuredSubdir ?? '.snapshots';
+  const candidate = resolve(inboxBase, subdir);
+  const rel = relative(inboxBase, candidate);
+  if (!rel || rel === '.' || relativeEscapesRoot(rel) || isAbsolute(rel)) {
+    throw opError(
+      'invalid_params',
+      'Configured ingestion.snapshot_subdir escapes the configured inbox directory.',
+      'Set ingestion.snapshot_subdir to a single subdirectory name such as ".snapshots".',
+    );
+  }
+  return candidate;
 }
 
 function noFollowReadFlags(): number {
@@ -112,13 +158,16 @@ export interface AnchoredFileRead {
   readonly sha256: string;
   readonly size: number;
   readonly mtimeMs: number;
+  readonly dev: number;
+  readonly ino: number;
 }
 
 /**
  * Verifies `absPath` sits strictly beneath `rootDir` with zero symlinks in
  * any component at or below `rootDir`, opens ONE file descriptor with
- * O_NOFOLLOW, enforces `maxBytes` while reading from that same fd, and returns
- * the raw bytes + SHA-256 digest.
+ * O_NOFOLLOW, re-verifies post-open fd confinement and ancestor (dev, ino)
+ * stability to defeat ancestor-swap TOCTOU, enforces `maxBytes` while reading
+ * from that same fd, and returns the raw bytes + SHA-256 digest + (dev, ino).
  */
 export async function readAnchoredRegularFile(
   rootDir: string,
@@ -146,9 +195,12 @@ export async function readAnchoredRegularFile(
       'Point InboxFolderSource at a real local directory rather than a symlink.',
     );
   }
+  const rootReal = await realpath(rootAbs);
 
-  // Walk every path segment below rootAbs and reject any symlink component.
+  // Walk every path segment below rootAbs, rejecting any symlink component and
+  // recording each ancestor directory's (dev, ino) for post-open verification.
   const segments = rel.split(sep).filter((s) => s.length > 0);
+  const ancestorIds: Array<{ path: string; dev: number; ino: number }> = [];
   let cursor = rootAbs;
   for (let i = 0; i < segments.length; i++) {
     cursor = join(cursor, segments[i]!);
@@ -160,16 +212,20 @@ export async function readAnchoredRegularFile(
         'Copy the real file into the inbox directory instead of placing a symlink.',
       );
     }
-    if (i < segments.length - 1 && !segSt.isDirectory()) {
-      throw opError(
-        'invalid_params',
-        `Inbox path component "${segments[i]}" is not a directory.`,
-        'Place the file under a valid directory inside the inbox.',
-      );
+    if (i < segments.length - 1) {
+      if (!segSt.isDirectory()) {
+        throw opError(
+          'invalid_params',
+          `Inbox path component "${segments[i]}" is not a directory.`,
+          'Place the file under a valid directory inside the inbox.',
+        );
+      }
+      ancestorIds.push({ path: cursor, dev: segSt.dev, ino: segSt.ino });
     }
   }
 
-  // Single anchored open with O_NOFOLLOW; fstat + bounded read on the SAME fd.
+  // Single anchored open with O_NOFOLLOW; verify post-open fd confinement and
+  // ancestor stability on the SAME fd before reading any bytes.
   const handle = await open(targetAbs, noFollowReadFlags());
   try {
     const st = await handle.stat();
@@ -178,6 +234,57 @@ export async function readAnchoredRegularFile(
         'invalid_params',
         `Inbox target "${basename(targetAbs)}" is not a regular file.`,
         'Drop a regular file into the inbox directory.',
+      );
+    }
+
+    // Kernel-verified post-open fd path check on Linux (/proc/self/fd/<fd>).
+    if (process.platform === 'linux' && typeof handle.fd === 'number') {
+      let fdTarget: string | null = null;
+      try {
+        fdTarget = await readlink(`/proc/self/fd/${handle.fd}`);
+      // silent-read-ok: /proc may be unmounted in restricted containers; fall back to realpath + inode verification below
+      } catch {
+        fdTarget = null;
+      }
+      if (fdTarget !== null) {
+        const cleanFdTarget = fdTarget.endsWith(' (deleted)') ? fdTarget.slice(0, -10) : fdTarget;
+        const fdRel = relative(rootReal, cleanFdTarget);
+        if (!fdRel || fdRel === '.' || relativeEscapesRoot(fdRel) || isAbsolute(fdRel)) {
+          throw opError(
+            'permission_denied',
+            'Opened inbox file descriptor resolved outside the anchored inbox root.',
+            'Copy the real file directly into the inbox directory without symlinks.',
+          );
+        }
+      }
+    }
+
+    // Re-verify parent realpath and ancestor (dev, ino) + leaf (dev, ino) while fd is open.
+    const parentReal = await realpath(dirname(targetAbs));
+    const parentRel = relative(rootReal, parentReal);
+    if (relativeEscapesRoot(parentRel) || isAbsolute(parentRel)) {
+      throw opError(
+        'permission_denied',
+        'Inbox ancestor directory escaped the anchored root during open.',
+        'Drop regular files directly inside the inbox directory without moving or symlinking parent folders.',
+      );
+    }
+    for (const anc of ancestorIds) {
+      const postAnc = await lstat(anc.path);
+      if (postAnc.isSymbolicLink() || !postAnc.isDirectory() || postAnc.dev !== anc.dev || postAnc.ino !== anc.ino) {
+        throw opError(
+          'permission_denied',
+          'Inbox ancestor directory changed concurrently during open.',
+          'Retry once the inbox directory structure is stable.',
+        );
+      }
+    }
+    const postLeaf = await lstat(targetAbs);
+    if (postLeaf.isSymbolicLink() || postLeaf.dev !== st.dev || postLeaf.ino !== st.ino) {
+      throw opError(
+        'permission_denied',
+        'Inbox target changed concurrently during open.',
+        'Retry once the file write has finished.',
       );
     }
     if (st.size > maxBytes) {
@@ -211,7 +318,7 @@ export async function readAnchoredRegularFile(
 
     const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    return { bytes, sha256, size: bytes.byteLength, mtimeMs: st.mtimeMs };
+    return { bytes, sha256, size: bytes.byteLength, mtimeMs: st.mtimeMs, dev: st.dev, ino: st.ino };
   } finally {
     await handle.close();
   }
@@ -421,21 +528,36 @@ export interface PendingDropRecord {
   readonly originalPath: string;
   readonly filename: string;
   readonly contentHash: string;
+  readonly contentType?: string;
+  readonly sizeBytes?: number;
   readonly snapshotSha256?: string;
   readonly createdAt: string;
+}
+
+function assertValidPendingKey(key: string): string {
+  if (typeof key !== 'string' || !PENDING_KEY_RE.test(key)) {
+    throw opError(
+      'invalid_params',
+      'Pending drop key must be a 24-character lowercase hex identifier.',
+      'Inspect and clean up malformed files in the inbox .pending directory.',
+    );
+  }
+  return key;
 }
 
 export async function writePendingDropRecord(
   pendingDir: string,
   record: PendingDropRecord,
 ): Promise<void> {
+  const validKey = assertValidPendingKey(record.key);
   await ensurePrivateDir(pendingDir);
-  const path = join(pendingDir, `${record.key}.json`);
-  await writeFile(path, JSON.stringify(record) + '\n', { mode: 0o600 });
+  const path = join(pendingDir, `${validKey}.json`);
+  await writeFile(path, JSON.stringify({ ...record, key: validKey }) + '\n', { mode: 0o600 });
 }
 
 export async function removePendingDropRecord(pendingDir: string, key: string): Promise<void> {
-  const path = join(pendingDir, `${key}.json`);
+  const validKey = assertValidPendingKey(key);
+  const path = join(pendingDir, `${validKey}.json`);
   await unlink(path).catch(() => {});
 }
 
@@ -450,25 +572,40 @@ export async function listPendingDropRecords(pendingDir: string): Promise<Pendin
   const out: PendingDropRecord[] = [];
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
+    const fileKey = name.slice(0, -5);
+    if (!PENDING_KEY_RE.test(fileKey)) continue;
     try {
-      const raw = await readFile(join(pendingDir, name), 'utf8');
+      const fullPath = join(pendingDir, name);
+      const st = await lstat(fullPath);
+      if (st.isSymbolicLink() || !st.isFile() || st.size > 64 * 1024) continue;
+      const handle = await open(fullPath, noFollowReadFlags());
+      let raw: string;
+      try {
+        raw = await handle.readFile({ encoding: 'utf8' });
+      } finally {
+        await handle.close();
+      }
       const parsed = JSON.parse(raw) as Partial<PendingDropRecord>;
       if (
-        typeof parsed.key === 'string' &&
+        parsed.key === fileKey &&
         typeof parsed.originalPath === 'string' &&
         typeof parsed.filename === 'string' &&
         typeof parsed.contentHash === 'string'
       ) {
         out.push({
-          key: parsed.key,
+          key: fileKey,
           originalPath: parsed.originalPath,
           filename: parsed.filename,
           contentHash: parsed.contentHash,
-          ...(typeof parsed.snapshotSha256 === 'string' ? { snapshotSha256: parsed.snapshotSha256 } : {}),
+          ...(typeof parsed.contentType === 'string' ? { contentType: parsed.contentType } : {}),
+          ...(typeof parsed.sizeBytes === 'number' && Number.isFinite(parsed.sizeBytes) ? { sizeBytes: parsed.sizeBytes } : {}),
+          ...(typeof parsed.snapshotSha256 === 'string' && SNAPSHOT_SHA256_RE.test(parsed.snapshotSha256)
+            ? { snapshotSha256: parsed.snapshotSha256 }
+            : {}),
           createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
         });
       }
-    // silent-read-ok: corrupt or vanished pending record skipped during scan; operator can inspect .pending/
+    // silent-read-ok: corrupt, mismatched, or vanished pending record skipped during scan; operator can inspect .pending/
     } catch {
       // operator can inspect .pending/
     }

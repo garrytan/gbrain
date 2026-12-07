@@ -601,7 +601,7 @@ export async function runImport(
     strategy, includeGitignored,
     includeHidden: opts.includeHidden, metafilePages: await readMetafilePagesMode(engine),
     onExcluded: (rel) => { malformedExcluded.push(rel); },
-  }), dir, singleFile, convertDocuments, opts.includeHidden);
+  }), dir, singleFile, convertDocuments, opts.includeHidden, includeGitignored);
   console.error(
     `[gbrain phase] import.collect_files done ${Date.now() - _walkT0}ms files=${allFiles.length}`,
   );

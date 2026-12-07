@@ -19,7 +19,8 @@ import { assertManagedFilesystemWrite } from '../../persistence/filesystem-guard
  */
 
 import { watch, type FSWatcher, type ChokidarOptions } from 'chokidar';
-import { mkdir, rename, lstat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, rename, lstat, readFile } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import { resolve, basename, isAbsolute, join, relative, extname } from 'node:path';
 import {
@@ -37,10 +38,13 @@ import {
   ensurePrivateDir,
   listPendingDropRecords,
   readAnchoredRegularFile,
+  readConfinedSnapshot,
   removePendingDropRecord,
+  SNAPSHOT_SHA256_RE,
   writeImmutableSnapshot,
   writePendingDropRecord,
   writeRejectedReasonSidecar,
+  type PendingDropRecord,
 } from '../snapshot-store.ts';
 import {
   computeContentHash,
@@ -179,6 +183,185 @@ interface InboxDropContext {
   readonly writeRejectedReason: boolean;
   readonly maxInputBytes: number;
   readonly isUnderInternalDir: (absPath: string) => boolean;
+  readonly scheduleRescan: (absPath: string, ctx: IngestionSourceContext) => void;
+}
+
+interface CapturedFileIdentity {
+  readonly dev?: number;
+  readonly ino?: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly sha256?: string;
+}
+
+async function archiveOriginalIfUnchanged(
+  cfg: InboxDropContext,
+  absPath: string,
+  filename: string,
+  pendingKey: string,
+  identity: CapturedFileIdentity,
+  ctx: IngestionSourceContext,
+): Promise<{ replaced: boolean }> {
+  let cur;
+  try {
+    cur = await lstat(absPath);
+  // silent-read-ok: original already moved or removed before post-ack archive
+  } catch {
+    return { replaced: false };
+  }
+  if (cur.isSymbolicLink() || !cur.isFile()) {
+    return { replaced: true };
+  }
+  if (
+    (identity.dev !== undefined && cur.dev !== identity.dev) ||
+    (identity.ino !== undefined && cur.ino !== identity.ino) ||
+    cur.size !== identity.size ||
+    cur.mtimeMs !== identity.mtimeMs
+  ) {
+    return { replaced: true };
+  }
+  if (identity.sha256) {
+    try {
+      const checkRead = await readAnchoredRegularFile(cfg.inboxDirAbs, absPath, cfg.maxInputBytes);
+      if (checkRead.sha256 !== identity.sha256) {
+        return { replaced: true };
+      }
+    } catch {
+      return { replaced: true };
+    }
+  }
+
+  const stagedPath = join(cfg.pendingDirAbs, `.archiving-${pendingKey}`);
+  try {
+    await rename(absPath, stagedPath);
+  } catch (err) {
+    ctx.logger.warn(
+      `inbox-folder: failed to stage ${absPath} for archive: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return { replaced: false };
+  }
+
+  // Final byte verification after move to defeat microsecond overwrite races.
+  if (identity.sha256) {
+    try {
+      const stagedBytes = await readFile(stagedPath);
+      const stagedSha = createHash('sha256').update(stagedBytes).digest('hex');
+      if (stagedSha !== identity.sha256) {
+        if (!existsSync(absPath)) {
+          await rename(stagedPath, absPath).catch(() => {});
+        }
+        return { replaced: true };
+      }
+    } catch {
+      if (!existsSync(absPath)) {
+        await rename(stagedPath, absPath).catch(() => {});
+      }
+      return { replaced: true };
+    }
+  }
+
+  try {
+    const todayDir = join(cfg.archiveDirAbs, archiveDateFolder(new Date()));
+    await mkdir(todayDir, { recursive: true });
+    const dest = uniqueArchivePath(todayDir, filename);
+    await rename(stagedPath, dest);
+  } catch (err) {
+    if (!existsSync(absPath)) {
+      await rename(stagedPath, absPath).catch(() => {});
+    }
+    ctx.logger.warn(
+      `inbox-folder: failed to archive ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return { replaced: false };
+}
+
+async function replayPendingSnapshotRecord(
+  cfg: InboxDropContext,
+  rec: PendingDropRecord,
+  ctx: IngestionSourceContext,
+): Promise<void> {
+  const snapSha = rec.snapshotSha256;
+  if (!snapSha || !SNAPSHOT_SHA256_RE.test(snapSha)) return;
+
+  let snapBytes: Buffer;
+  try {
+    snapBytes = await readConfinedSnapshot(cfg.snapshotDirAbs, snapSha, cfg.maxInputBytes);
+  } catch (err) {
+    ctx.logger.warn(
+      `inbox-folder: pending snapshot ${snapSha.slice(0, 12)} for ${rec.filename} is unreadable; dropping pending record: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    await removePendingDropRecord(cfg.pendingDirAbs, rec.key);
+    return;
+  }
+
+  const contentType = (rec.contentType as IngestionContentType | undefined) ?? detectContentType(rec.filename);
+  const ev: IngestionEvent = {
+    source_id: cfg.id,
+    source_kind: cfg.kind,
+    source_uri: rec.originalPath,
+    received_at: rec.createdAt,
+    content_type: contentType,
+    content: `snapshot:sha256:${snapSha}`,
+    content_hash: rec.contentHash,
+    untrusted_payload: false,
+    metadata: {
+      original_filename: rec.filename,
+      size_bytes: snapBytes.byteLength,
+      is_text: false,
+      mime_hint: contentType,
+      snapshot_sha256: snapSha,
+    },
+  };
+
+  let accepted = true;
+  if (typeof ctx.emitWithAck === 'function') {
+    try {
+      const ack = await ctx.emitWithAck(ev);
+      accepted = ack?.accepted === true;
+    } catch (err) {
+      ctx.logger.error(
+        `inbox-folder: replay dispatch failed for pending snapshot ${rec.filename}; retaining pending record: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+  } else {
+    ctx.emit(ev);
+  }
+
+  if (!accepted) {
+    ctx.logger.warn(
+      `inbox-folder: replay dispatch not acknowledged for ${rec.filename}; retaining pending record`,
+    );
+    return;
+  }
+
+  const resolvedOrig = resolve(rec.originalPath);
+  if (cfg.archiveAfterEmit && existsSync(resolvedOrig)) {
+    try {
+      const curRead = await readAnchoredRegularFile(cfg.inboxDirAbs, resolvedOrig, cfg.maxInputBytes);
+      if (curRead.sha256 === snapSha) {
+        assertManagedFilesystemWrite(resolvedOrig);
+        const res = await archiveOriginalIfUnchanged(
+          cfg,
+          resolvedOrig,
+          rec.filename,
+          rec.key,
+          { dev: curRead.dev, ino: curRead.ino, size: curRead.size, mtimeMs: curRead.mtimeMs, sha256: snapSha },
+          ctx,
+        );
+        if (res.replaced) cfg.scheduleRescan(resolvedOrig, ctx);
+      } else {
+        // Original path now holds a newer version — leave it alone and ingest it cleanly.
+        cfg.scheduleRescan(resolvedOrig, ctx);
+      }
+    // silent-read-ok: original vanished or became unreadable after immutable snapshot replay already succeeded
+    } catch {
+      // already replayed
+    }
+  }
+
+  await removePendingDropRecord(cfg.pendingDirAbs, rec.key);
 }
 
 async function recordInboxRejection(
@@ -240,6 +423,7 @@ async function handleInboxFileAdd(
   let contentHash: string;
   let sizeBytes = info.size;
   let snapshotSha256: string | undefined;
+  let capturedIdentity: CapturedFileIdentity;
 
   if (isText) {
     try {
@@ -247,6 +431,7 @@ async function handleInboxFileAdd(
       sizeBytes = read.size;
       content = read.bytes.toString('utf8');
       contentHash = computeContentHash(content);
+      capturedIdentity = { dev: read.dev, ino: read.ino, size: read.size, mtimeMs: read.mtimeMs, sha256: read.sha256 };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await recordInboxRejection(cfg, ctx, filename, 'document_unreadable', `failed to read ${absPath}: ${msg}`);
@@ -260,6 +445,7 @@ async function handleInboxFileAdd(
       snapshotSha256 = snap.sha256;
       content = `snapshot:sha256:${snap.sha256}`;
       contentHash = computeContentHash(`${absPath}|${snap.sha256}`);
+      capturedIdentity = { dev: read.dev, ino: read.ino, size: read.size, mtimeMs: read.mtimeMs, sha256: read.sha256 };
     } catch (err) {
       const code =
         err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
@@ -280,6 +466,7 @@ async function handleInboxFileAdd(
     const statDigest = computeContentHash(`${absPath}|${anchoredMeta.size}|${anchoredMeta.mtimeMs}`);
     content = `unsupported:${contentType}:${statDigest.slice(0, 16)}`;
     contentHash = statDigest;
+    capturedIdentity = { size: anchoredMeta.size, mtimeMs: anchoredMeta.mtimeMs };
   }
 
   const ev: IngestionEvent = {
@@ -308,6 +495,8 @@ async function handleInboxFileAdd(
     originalPath: absPath,
     filename,
     contentHash,
+    contentType,
+    sizeBytes,
     ...(snapshotSha256 ? { snapshotSha256 } : {}),
     createdAt: ev.received_at,
   }).catch((err) => {
@@ -338,20 +527,27 @@ async function handleInboxFileAdd(
     return;
   }
 
+  let replacedDuringDispatch = false;
   if (cfg.archiveAfterEmit) {
-    try {
-      const todayDir = join(cfg.archiveDirAbs, archiveDateFolder(new Date()));
-      await mkdir(todayDir, { recursive: true });
-      const dest = uniqueArchivePath(todayDir, filename);
-      await rename(absPath, dest);
-    } catch (err) {
-      ctx.logger.warn(
-        `inbox-folder: failed to archive ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+    const archiveOutcome = await archiveOriginalIfUnchanged(
+      cfg,
+      absPath,
+      filename,
+      pendingKey,
+      capturedIdentity,
+      ctx,
+    );
+    replacedDuringDispatch = archiveOutcome.replaced;
   }
 
   await removePendingDropRecord(cfg.pendingDirAbs, pendingKey);
+
+  if (replacedDuringDispatch) {
+    ctx.logger.info(
+      `inbox-folder: ${filename} was replaced while awaiting dispatch ack; skipping archive of newer version and scheduling re-ingest`,
+    );
+    cfg.scheduleRescan(absPath, ctx);
+  }
 }
 
 export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionSource {
@@ -400,6 +596,7 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
     writeRejectedReason,
     maxInputBytes,
     isUnderInternalDir,
+    scheduleRescan: (p, ctx) => scheduleHandle(p, ctx),
   };
 
   async function handleAdd(absPath: string, ctx: IngestionSourceContext): Promise<void> {
@@ -450,7 +647,13 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
           await removePendingDropRecord(pendingDirAbs, rec.key);
           continue;
         }
-        if (!existsSync(resolvedRec)) {
+        if (rec.snapshotSha256 && SNAPSHOT_SHA256_RE.test(rec.snapshotSha256)) {
+          void replayPendingSnapshotRecord(dropCtx, rec, ctx).catch((err) => {
+            ctx.logger.error(
+              `inbox-folder: unexpected error replaying pending snapshot ${rec.key}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+        } else if (!existsSync(resolvedRec)) {
           await removePendingDropRecord(pendingDirAbs, rec.key);
         } else {
           scheduleHandle(resolvedRec, ctx);

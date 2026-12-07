@@ -44,11 +44,14 @@ export function shouldConvertCaptureFile(head: Buffer, filePath: string): boolea
   return false;
 }
 
+export type CaptureLimitResolver =
+  | Partial<ConversionBudgetLimits>
+  | (() => Promise<Partial<ConversionBudgetLimits> | undefined> | Partial<ConversionBudgetLimits> | undefined);
+
 export async function prepareLocalCaptureFile(
   filePath: string,
-  limitOverrides?: Partial<ConversionBudgetLimits>,
+  limitOverrides?: CaptureLimitResolver,
 ): Promise<CaptureFileOutcome> {
-  const maxInputBytes = limitOverrides?.maxInputBytes ?? DEFAULT_CONVERSION_LIMITS.maxInputBytes;
   const handle = await open(filePath, 'r');
   try {
     const st = await handle.stat();
@@ -69,6 +72,9 @@ export async function prepareLocalCaptureFile(
     if (!shouldConvertCaptureFile(head, filePath)) {
       return { converted: false, size: st.size };
     }
+
+    const resolvedLimits = typeof limitOverrides === 'function' ? await limitOverrides() : limitOverrides;
+    const maxInputBytes = resolvedLimits?.maxInputBytes ?? DEFAULT_CONVERSION_LIMITS.maxInputBytes;
 
     if (st.size > maxInputBytes) {
       throw new DocumentConversionError(
@@ -106,7 +112,7 @@ export async function prepareLocalCaptureFile(
         filename: basename(filePath),
         extension: extname(filePath).toLowerCase(),
       },
-      limitOverrides,
+      resolvedLimits,
     );
 
     return {

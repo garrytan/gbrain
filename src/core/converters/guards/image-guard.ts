@@ -1,6 +1,9 @@
 import { DocumentConversionError } from '../types.ts';
+import { fileURLToPath } from 'node:url';
+import { bunSpawn } from '../../spawn.ts';
 import {
-  decodeIsobmffToPng,
+  decodeSubprocessDecodeResponse,
+  encodeSubprocessDecodeRequest,
   IMAGE_DECODE_WORKER_VERSION,
   type ImageDecodeWorkerRequest,
   type ImageDecodeWorkerResponse,
@@ -37,6 +40,12 @@ export interface ImagePixelGuardOptions {
   readonly maxPixels?: number;
   readonly maxDimension?: number;
   readonly timeoutMs?: number;
+  /** Test seam: force the killable subprocess path (and optional delay) even outside a compiled binary. @internal */
+  readonly _subprocess?: {
+    readonly force?: boolean;
+    readonly execArgv?: readonly string[];
+    readonly testDelayMs?: number;
+  };
 }
 
 export interface IsobmffDimensionsReport {
@@ -612,11 +621,10 @@ export async function decodeGuardedIsobmffImage(
   };
 
   let res: ImageDecodeWorkerResponse;
-  const canSpawnWorker =
-    typeof Worker !== 'undefined' &&
-    !/[\\/](\$bunfs|~BUN)[\\/]/.test(import.meta.url);
+  const isCompiledBinary = /[\\/](\$bunfs|~BUN)[\\/]/.test(import.meta.url);
+  const useSubprocess = opts._subprocess?.force === true || isCompiledBinary || typeof Worker === 'undefined';
 
-  if (canSpawnWorker) {
+  if (!useSubprocess) {
     res = await new Promise<ImageDecodeWorkerResponse>((resolvePromise, rejectPromise) => {
       let settled = false;
       const worker = new Worker(new URL('./image-decode-worker.ts', import.meta.url));
@@ -663,9 +671,78 @@ export async function decodeGuardedIsobmffImage(
       worker.postMessage({ ...req, bytes: copy }, [copy.buffer]);
     });
   } else {
-    // Compiled single-binary VFS fallback: container header guard already ran
-    // above, and post-decode pixel check still enforces bounds before PNG encode.
-    res = await decodeIsobmffToPng(req);
+    // Compiled single-binary (or non-Worker) killable subprocess path:
+    // enforces the exact same wall-clock timeout with SIGKILL isolation so
+    // a slow HEIC/AVIF decode can NEVER hang the shipped CLI or worker.
+    const cmd: string[] = opts._subprocess?.execArgv
+      ? [...opts._subprocess.execArgv]
+      : isCompiledBinary
+        ? [process.execPath]
+        : [process.execPath, fileURLToPath(new URL('../../../cli.ts', import.meta.url))];
+
+    const frame = encodeSubprocessDecodeRequest({
+      ...req,
+      ...(typeof opts._subprocess?.testDelayMs === 'number'
+        ? { testDelayMs: opts._subprocess.testDelayMs }
+        : {}),
+    });
+
+    const proc = bunSpawn(cmd, {
+      env: { GBRAIN_INTERNAL_IMAGE_DECODE: '1' },
+      stdin: frame,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // Process already exited.
+      }
+    }, timeoutMs);
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      (timer as { unref?: () => void }).unref!();
+    }
+
+    try {
+      const [stdoutArr, stderrText, exitCode] = await Promise.all([
+        new Response(proc.stdout).arrayBuffer(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      clearTimeout(timer);
+      if (timedOut) {
+        throw new DocumentConversionError(
+          'document_limit_exceeded',
+          `HEIC/AVIF decode exceeded the ${timeoutMs}ms subprocess timeout and was terminated.`,
+          'Re-export the image as PNG or JPEG and import that copy instead.',
+          'image_decode_timeout',
+        );
+      }
+      if (exitCode !== 0) {
+        throw new DocumentConversionError(
+          'document_unreadable',
+          `Isolated image decode subprocess exited with code ${exitCode}${stderrText.trim() ? `: ${stderrText.trim().slice(0, 200)}` : ''}.`,
+          'Verify the HEIC/AVIF file is not corrupted and re-export it.',
+          'image_worker_error',
+        );
+      }
+      res = decodeSubprocessDecodeResponse(Buffer.from(stdoutArr));
+    } catch (err) {
+      clearTimeout(timer);
+      if (timedOut) {
+        throw new DocumentConversionError(
+          'document_limit_exceeded',
+          `HEIC/AVIF decode exceeded the ${timeoutMs}ms subprocess timeout and was terminated.`,
+          'Re-export the image as PNG or JPEG and import that copy instead.',
+          'image_decode_timeout',
+        );
+      }
+      throw err;
+    }
   }
 
   if (!res.ok) {
