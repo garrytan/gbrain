@@ -66,8 +66,22 @@ export const listExtractionInputReceipts: Member<'listExtractionInputReceipts'> 
 export const listUnpricedDerivationModels: Member<'listUnpricedDerivationModels'> = async (brain) =>
   storeCall({ member: 'listUnpricedDerivationModels' }, () => brain.listUnpricedDerivationModels());
 
-/** Belief ledger rows: the store keeps no `belief_events`, so no source is a recorded one and no tombstone is listed. */
-export const listRecordedTombstones: Member<'listRecordedTombstones'> = async () => [];
+/** Expired tombstones of sources with a belief ledger. The store's expiry read supplies the exact delete clock. */
+export const listRecordedTombstones: Member<'listRecordedTombstones'> = async (brain, hours, released) => {
+  const releasedIds = new Set(released.map(Number));
+  const rows = await storeCall({ member: 'listRecordedTombstones' }, () => brain.listExpiredPages(hours));
+  const sources = new Map<string, boolean>();
+  const out = [];
+  for (const row of rows as Array<{ id: number; source_id: string; slug: string; deleted_us: string }>) {
+    let recorded = sources.get(row.source_id);
+    if (recorded === undefined) {
+      recorded = await storeCall({ member: 'listRecordedTombstones' }, () => brain.hasBeliefEvents(row.source_id));
+      sources.set(row.source_id, recorded);
+    }
+    if (recorded || releasedIds.has(Number(row.id))) out.push(row);
+  }
+  return out;
+};
 /**
  * Held and capped large pages with chunks still waiting, by source, state and reason, from the store's budget ledger,
  * pages and chunks. The column name is checked as the SQL engines check it (`withEmbeddingColumn`); the store keeps one
