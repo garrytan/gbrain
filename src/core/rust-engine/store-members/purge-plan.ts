@@ -33,7 +33,7 @@ import type { BrainEngine } from '../../engine.ts';
 import { escapeFenceCell } from '../../fence-shared.ts';
 import { purgeProbeShape } from '../../facts/purge-plan-statements.ts';
 import type { PurgeProbe } from '../../engine-sql/facts-purge-plan.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, transactionStatement, type StoreMember } from './common.ts';
 import { RECEIPT_ABSENT_SLUG_STORES, STORE_ABSENT_PROBE_TABLES } from './purge-absent-stores.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -125,7 +125,7 @@ export const listStagingsHoldingClaim: Member<'listStagingsHoldingClaim'> = (bra
     sourceId, claimLower: claim.toLowerCase(), claim, cellLower: escapeFenceCell(claim).toLowerCase() }));
 
 /** The store keeps no raw staging parts, so there is no part edge to read. */
-export const listStagingPartEdges: Member<'listStagingPartEdges'> = async () => [];
+export const listStagingPartEdges: Member<'listStagingPartEdges'> = transactionStatement('listStagingPartEdges', []);
 
 /** The store counts by the fact ids; every caller passes `refs` as those ids in text. */
 export const countPurgeReviewRows: Member<'countPurgeReviewRows'> = async (brain, sourceId, _refs, factIds) => {

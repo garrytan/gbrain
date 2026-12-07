@@ -10,15 +10,15 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { SlugRepairSourceRow, SlugSpellingCandidateRow, SourceSlugSpellingCandidateRow, SpellingKeyPageRow } from '../../engine-sql/slug-spelling-repair.ts';
 import { SLUG_SPELLING_CANDIDATE_BATCH } from '../../engine-sql/slug-spelling-repair.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
-export const readRowSecurityTables: Member<'readRowSecurityTables'> = async () => [];
+export const readRowSecurityTables: Member<'readRowSecurityTables'> = transactionStatement('readRowSecurityTables', []);
 export const listSlugSpellingCandidates: Member<'listSlugSpellingCandidates'> = async (brain, afterId) =>
   await storeCall({ member: 'listSlugSpellingCandidates' }, () => brain.listSlugSpellingCandidates(afterId, SLUG_SPELLING_CANDIDATE_BATCH)) as SlugSpellingCandidateRow[];
-export const readServerEncoding: Member<'readServerEncoding'> = async () => 'UTF8';
-export const readRowSecurityBrainTables: Member<'readRowSecurityBrainTables'> = async () => [];
+export const readServerEncoding: Member<'readServerEncoding'> = transactionStatement('readServerEncoding', 'UTF8');
+export const readRowSecurityBrainTables: Member<'readRowSecurityBrainTables'> = transactionStatement('readRowSecurityBrainTables', []);
 export const readSlugRepairSource: Member<'readSlugRepairSource'> = async (brain, sourceId) =>
   await storeCall({ member: 'readSlugRepairSource', sourceId }, () => brain.readSlugRepairSource(sourceId)) as SlugRepairSourceRow | null;
 export const listSourceSlugSpellingCandidates: Member<'listSourceSlugSpellingCandidates'> = async (brain, sourceId, afterId) =>

@@ -10,7 +10,7 @@
  */
 import { normalizeOauthClientRow, type OauthClientInsert, type OauthClientPatch, type OauthClientPatchGuard, type OauthClientPatched, type OauthClientRow } from '../../engine-sql/oauth-clients.ts';
 import { OAUTH_CLIENT_PROBE_COLUMNS, type DeletedOAuthClient, type OauthClientGrantInsert, type OauthClientProbe } from '../../engine-sql/access-credentials.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, type StoreMember, transactionStatement } from './common.ts';
 import { refusing } from './constraint-errors.ts';
 
 export const insertOauthClient: StoreMember<[row: OauthClientInsert], void> = async (brain, row) => {
@@ -54,7 +54,7 @@ export const insertOauthClientGrant: StoreMember<[row: OauthClientGrantInsert], 
 };
 
 /** The upgrade migrations that clamp a lifetime do not run on a Rust brain, so no client was clamped. */
-export const readTokenLifetimeClampedClients: StoreMember<[], string[]> = async () => [];
+export const readTokenLifetimeClampedClients: StoreMember<[], string[]> = transactionStatement('readTokenLifetimeClampedClients', []);
 
 /** The inspection columns the admin clients list reads (harness/client-setup.ts CLIENT_INSPECTION_COLUMNS). */
 const ADMIN_CLIENT_COLUMNS = ['client_id', 'client_name', 'redirect_uris', 'grant_types', 'token_endpoint_auth_method', 'client_id_issued_at',
