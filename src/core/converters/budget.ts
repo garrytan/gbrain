@@ -94,6 +94,11 @@ export class ConversionBudget {
     }
   }
 
+  remainingXmlNodes(customLimit?: number): number {
+    const cap = customLimit ?? this.limits.maxXmlNodes;
+    return Math.max(0, cap - this._xmlNodes);
+  }
+
   chargeXmlNodes(delta: number, customLimit?: number): void {
     this.check();
     this._xmlNodes += delta;

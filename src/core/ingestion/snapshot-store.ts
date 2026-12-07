@@ -534,6 +534,15 @@ export interface PendingDropRecord {
   readonly createdAt: string;
 }
 
+export function isSafeSingleFilename(name: string): boolean {
+  if (typeof name !== 'string' || name.length === 0 || name.length > 255) return false;
+  if (name === '.' || name === '..') return false;
+  if (name.includes('/') || name.includes('\\')) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(name)) return false;
+  return true;
+}
+
 function assertValidPendingKey(key: string): string {
   if (typeof key !== 'string' || !PENDING_KEY_RE.test(key)) {
     throw opError(
@@ -550,6 +559,14 @@ export async function writePendingDropRecord(
   record: PendingDropRecord,
 ): Promise<void> {
   const validKey = assertValidPendingKey(record.key);
+  const expectedName = basename(resolve(record.originalPath));
+  if (!isSafeSingleFilename(record.filename) || record.filename !== expectedName) {
+    throw opError(
+      'invalid_params',
+      'Pending drop filename must be a single path component matching originalPath.',
+      'Inspect and clean up malformed files in the inbox .pending directory.',
+    );
+  }
   await ensurePrivateDir(pendingDir);
   const path = join(pendingDir, `${validKey}.json`);
   await writeFile(path, JSON.stringify({ ...record, key: validKey }) + '\n', { mode: 0o600 });
@@ -590,6 +607,8 @@ export async function listPendingDropRecords(pendingDir: string): Promise<Pendin
         parsed.key === fileKey &&
         typeof parsed.originalPath === 'string' &&
         typeof parsed.filename === 'string' &&
+        isSafeSingleFilename(parsed.filename) &&
+        parsed.filename === basename(resolve(parsed.originalPath)) &&
         typeof parsed.contentHash === 'string'
       ) {
         out.push({

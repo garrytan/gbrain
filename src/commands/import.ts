@@ -752,7 +752,7 @@ export async function runImport(
       // up images when GBRAIN_EMBEDDING_MULTIMODAL=true so this branch is
       // unreachable when the gate is off; defense-in-depth check anyway.
       if (settled?.status === 'rejected') throw settled.reason;
-      const result = settled ? settled.value : company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
+      const result = settled ? settled.value : company ? await importCompanyBrainFile(eng, filePath, sourceId!) : (await maybeImportConvertibleDocument(eng, filePath, importRelPath, { noEmbed, sourceId, ...(!singleFile ? { isDirectoryImport: true } : {}), ...(singleFile && explicitSlug ? { slug: explicitSlug } : {}) })) ?? (managedImport
         ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })

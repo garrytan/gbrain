@@ -226,12 +226,38 @@ function collectCellParagraphs(container: XmlElement, out: XmlElement[], depth =
   }
 }
 
+function collectTableDescendants(
+  container: XmlElement,
+  targetLocalName: 'tr' | 'tc',
+  out: XmlElement[],
+  depth = 0,
+): void {
+  if (depth > 16) return;
+  for (const child of container.children) {
+    if (!isXmlElement(child)) continue;
+    if (child.localName === targetLocalName) {
+      out.push(child);
+    } else if (child.localName === 'sdt') {
+      const content = findChild(child, 'sdtContent');
+      if (content) collectTableDescendants(content, targetLocalName, out, depth + 1);
+    } else if (
+      child.localName === 'sdtContent' ||
+      child.localName === 'customXml' ||
+      child.localName === 'ins' ||
+      child.localName === 'smartTag'
+    ) {
+      collectTableDescendants(child, targetLocalName, out, depth + 1);
+    }
+  }
+}
+
 function renderTable(
   tbl: XmlElement,
   rels: ReadonlyMap<string, OoxmlRelationship>,
   writer: BoundedMarkdownWriter,
 ): void {
-  const rows = findChildren(tbl, 'tr');
+  const rows: XmlElement[] = [];
+  collectTableDescendants(tbl, 'tr', rows);
   if (rows.length === 0) return;
 
   const parsedRows: string[][] = [];
@@ -240,7 +266,9 @@ function renderTable(
   for (const tr of rows) {
     if (writer.truncated || tableBudget.truncated) break;
     const cells: string[] = [];
-    for (const tc of findChildren(tr, 'tc')) {
+    const cellNodes: XmlElement[] = [];
+    collectTableDescendants(tr, 'tc', cellNodes);
+    for (const tc of cellNodes) {
       if (tableBudget.truncated) break;
       const paraNodes: XmlElement[] = [];
       collectCellParagraphs(tc, paraNodes);
@@ -377,20 +405,28 @@ export class DocxConverter implements DocumentConverter {
         if (fnRaw) {
           const fnRoot = parseXmlSafe(fnRaw, limits);
           const notes: Array<{ id: string; text: string }> = [];
+          const fnBudget: InlineByteBudget = { remaining: writer.remainingBytes, truncated: false };
           for (const fn of findChildren(fnRoot, 'footnote')) {
+            if (fnBudget.truncated || writer.truncated) break;
             const fnType = (getAttr(fn, 'type') ?? '').toLowerCase();
             if (fnType === 'separator' || fnType === 'continuationseparator') continue;
             const id = getAttr(fn, 'id');
             if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) continue;
+            const overhead = Buffer.byteLength(`[^${id}]: \n`, 'utf8');
+            if (fnBudget.remaining <= overhead) {
+              fnBudget.truncated = true;
+              break;
+            }
+            fnBudget.remaining -= overhead;
+            const fnParas: XmlElement[] = [];
+            collectCellParagraphs(fn, fnParas);
             const parts: string[] = [];
-            for (const p of findChildren(fn, 'p')) {
-              const rendered = renderParagraphContent(p, rels, writer);
-              const t = rendered.text.trim();
+            for (const p of fnParas) {
+              if (fnBudget.truncated) break;
+              const pParts: string[] = [];
+              renderParagraphInto(p, rels, pParts, fnBudget, 0);
+              const t = pParts.join('').trim();
               if (t) parts.push(t);
-              if (rendered.truncated) {
-                writer.markTruncated('output_byte_limit');
-                break;
-              }
             }
             const joined = parts.join(' ').trim();
             if (joined) notes.push({ id, text: joined });
@@ -402,6 +438,9 @@ export class DocxConverter implements DocumentConverter {
             for (const note of notes) {
               if (!writer.appendLine(`[^${note.id}]: ${note.text}`)) break;
             }
+          }
+          if (fnBudget.truncated && !writer.truncated) {
+            writer.markTruncated('output_byte_limit');
           }
         }
       } catch (err) {

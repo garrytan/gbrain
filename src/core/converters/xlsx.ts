@@ -81,11 +81,14 @@ function resolveCellValue(
   const type = getAttr(cell, 't') ?? '';
   if (type === 's') {
     const v = findChild(cell, 'v');
-    const idx = v ? Number.parseInt(collectElementText(v).trim(), 10) : -1;
-    if (Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length) {
-      return sharedStrings[idx]!;
+    const rawIdx = v ? collectElementText(v).trim() : '';
+    if (rawIdx.length > 0) {
+      const idx = Number.parseInt(rawIdx, 10);
+      if (Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length) {
+        return sharedStrings[idx]!;
+      }
+      return '';
     }
-    return '';
   }
   if (type === 'inlineStr') {
     const isEl = findChild(cell, 'is');
@@ -94,7 +97,9 @@ function resolveCellValue(
   if (type === 'b') {
     const v = findChild(cell, 'v');
     const val = v ? collectElementText(v).trim() : '';
-    return val === '1' || val.toLowerCase() === 'true' ? 'TRUE' : 'FALSE';
+    if (val.length > 0) {
+      return val === '1' || val.toLowerCase() === 'true' ? 'TRUE' : 'FALSE';
+    }
   }
   const v = findChild(cell, 'v');
   const cached = v ? collectElementText(v) : '';
@@ -167,14 +172,15 @@ export class XlsxConverter implements DocumentConverter {
       if (!targetPath || !zip.hasEntry(targetPath)) continue;
 
       const sheetRaw = zip.readEntry(targetPath);
-      let sheetRowsCappedAtParse = false;
+      let sheetTruncateReason: 'max_children' | 'xml_node_limit' | null = null;
       const sheetRoot = parseXmlSafe(sheetRaw, limits, {
         stopAfterChild: {
           parentLocalName: 'sheetData',
           childLocalName: 'row',
           maxChildren: maxRows,
-          onTruncate: () => {
-            sheetRowsCappedAtParse = true;
+          truncateOnNodeLimit: true,
+          onTruncate: (reason) => {
+            sheetTruncateReason = reason;
           },
         },
       });
@@ -248,8 +254,10 @@ export class XlsxConverter implements DocumentConverter {
         }
       }
 
-      if (sheetRowsCappedAtParse && !writer.truncated) {
+      if (sheetTruncateReason === 'max_children' && !writer.truncated) {
         writer.markTruncated(`max_rows (${maxRows})`);
+      } else if (sheetTruncateReason === 'xml_node_limit' && !writer.truncated) {
+        writer.markTruncated(`xml_node_limit (${limits.maxXmlNodes})`);
       }
 
       if (colCapped && !writer.truncated) {

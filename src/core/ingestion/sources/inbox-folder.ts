@@ -19,8 +19,8 @@ import { assertManagedFilesystemWrite } from '../../persistence/filesystem-guard
  */
 
 import { watch, type FSWatcher, type ChokidarOptions } from 'chokidar';
-import { createHash } from 'node:crypto';
-import { mkdir, rename, lstat, readFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { link, lstat, mkdir, rename, unlink } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import { resolve, basename, isAbsolute, join, relative, extname } from 'node:path';
 import {
@@ -36,6 +36,7 @@ import {
   assertAnchoredRegularFile,
   DEFAULT_SNAPSHOT_MAX_BYTES,
   ensurePrivateDir,
+  isSafeSingleFilename,
   listPendingDropRecords,
   readAnchoredRegularFile,
   readConfinedSnapshot,
@@ -73,6 +74,8 @@ export interface InboxFolderSourceOpts {
   inboxDir: string;
   /** Archive subdir name (relative to inbox). Default '.archived'. */
   archiveSubdir?: string;
+  /** Explicit snapshot directory override (e.g. from resolveConfiguredSnapshotDir). */
+  snapshotDir?: string;
   /** Private content-addressed snapshot subdir (relative to inbox). Default '.snapshots'. */
   snapshotSubdir?: string;
   /** Private recoverable pending-drop subdir (relative to inbox). Default '.pending'. */
@@ -89,8 +92,12 @@ export interface InboxFolderSourceOpts {
   awaitStabilityMs?: number;
   /** Debounce between identical-path events. Default 500. */
   debounceMs?: number;
-  /** Test seam. */
+  /** Test seam: custom watcher factory. */
   _watchFactory?: (paths: string, opts: ChokidarOptions) => FSWatcher;
+  /** Test seam: override snapshot reads during startup replay. */
+  _readSnapshotOverride?: (snapshotDir: string, sha256: string, maxBytes: number) => Promise<Buffer>;
+  /** Test seam: hook invoked right after renaming a drop to its staging path before hash verification. */
+  _afterStageForArchiveHook?: (stagedPath: string, origPath: string) => Promise<void>;
 }
 
 /** Map extension -> content_type. Unknown extensions become 'unknown' and
@@ -159,16 +166,44 @@ function archiveDateFolder(d: Date): string {
  * filename already exists (two captures of the same name on the same
  * day), suffix with `-1`, `-2`, ... before the extension.
  */
+const TRANSIENT_SNAPSHOT_ERR_CODES: ReadonlySet<string> = new Set([
+  'EMFILE',
+  'ENFILE',
+  'EAGAIN',
+  'EBUSY',
+  'EIO',
+  'EINTR',
+  'ENOMEM',
+]);
+
+const STARTUP_REPLAY_CONCURRENCY = 4;
+
+function isTransientSnapshotReadError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && TRANSIENT_SNAPSHOT_ERR_CODES.has(code);
+}
+
 function uniqueArchivePath(dir: string, filename: string): string {
-  const candidate = join(dir, filename);
+  if (!isSafeSingleFilename(filename)) {
+    throw new Error(`inbox-folder: unsafe archive filename "${filename}"`);
+  }
+  const dirAbs = resolve(dir);
+  const assertConfined = (target: string): string => {
+    const rel = relative(dirAbs, resolve(target));
+    if (!rel || rel === '.' || relativeEscapesRoot(rel) || isAbsolute(rel)) {
+      throw new Error(`inbox-folder: archive path escapes destination root: "${filename}"`);
+    }
+    return target;
+  };
+  const candidate = assertConfined(join(dirAbs, filename));
   if (!existsSync(candidate)) return candidate;
   const ext = extname(filename);
   const stem = filename.slice(0, filename.length - ext.length);
   for (let i = 1; i < 1000; i++) {
-    const next = join(dir, `${stem}-${i}${ext}`);
+    const next = assertConfined(join(dirAbs, `${stem}-${i}${ext}`));
     if (!existsSync(next)) return next;
   }
-  return join(dir, `${stem}-${Date.now()}${ext}`);
+  return assertConfined(join(dirAbs, `${stem}-${Date.now()}${ext}`));
 }
 
 interface InboxDropContext {
@@ -184,6 +219,8 @@ interface InboxDropContext {
   readonly maxInputBytes: number;
   readonly isUnderInternalDir: (absPath: string) => boolean;
   readonly scheduleRescan: (absPath: string, ctx: IngestionSourceContext) => void;
+  readonly readSnapshot: (snapshotDir: string, sha256: string, maxBytes: number) => Promise<Buffer>;
+  readonly afterStageForArchiveHook?: (stagedPath: string, origPath: string) => Promise<void>;
 }
 
 interface CapturedFileIdentity {
@@ -231,7 +268,8 @@ async function archiveOriginalIfUnchanged(
     }
   }
 
-  const stagedPath = join(cfg.pendingDirAbs, `.archiving-${pendingKey}`);
+  const stageNonce = randomBytes(6).toString('hex');
+  const stagedPath = join(cfg.pendingDirAbs, `.archiving-${pendingKey}-${stageNonce}`);
   try {
     await rename(absPath, stagedPath);
   } catch (err) {
@@ -241,21 +279,61 @@ async function archiveOriginalIfUnchanged(
     return { replaced: false };
   }
 
-  // Final byte verification after move to defeat microsecond overwrite races.
+  if (cfg.afterStageForArchiveHook) {
+    await cfg.afterStageForArchiveHook(stagedPath, absPath);
+  }
+
+  const restoreStagedSafely = async (): Promise<void> => {
+    let stagedStat;
+    try {
+      stagedStat = await lstat(stagedPath);
+    // silent-read-ok: staged file already vanished before restore
+    } catch {
+      return;
+    }
+    if (stagedStat.isSymbolicLink() || !stagedStat.isFile()) {
+      await unlink(stagedPath).catch(() => {});
+      return;
+    }
+    try {
+      await link(stagedPath, absPath);
+      await unlink(stagedPath).catch(() => {});
+      return;
+    } catch (linkErr) {
+      const code = (linkErr as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') return;
+    }
+    // Original path is already occupied (or cross-device): move staged file to a unique
+    // non-colliding recovery name inside inboxDirAbs so neither version is lost or stranded.
+    const safeBase = isSafeSingleFilename(filename) ? filename : basename(absPath);
+    const ext = extname(safeBase);
+    const stem = safeBase.slice(0, safeBase.length - ext.length);
+    for (let i = 1; i <= 100; i++) {
+      const recovered = join(cfg.inboxDirAbs, `${stem}-recovered-${stageNonce.slice(0, 6)}-${i}${ext}`);
+      try {
+        await link(stagedPath, recovered);
+        await unlink(stagedPath).catch(() => {});
+        cfg.scheduleRescan(recovered, ctx);
+        return;
+      } catch (recErr) {
+        const recCode = (recErr as NodeJS.ErrnoException | null)?.code;
+        if (recCode === 'EEXIST') continue;
+        break;
+      }
+    }
+    ctx.logger.warn(`inbox-folder: unable to restore staged file ${stagedPath}; preserving in place`);
+  };
+
+  // Final bounded no-follow byte verification after move to defeat microsecond overwrite races.
   if (identity.sha256) {
     try {
-      const stagedBytes = await readFile(stagedPath);
-      const stagedSha = createHash('sha256').update(stagedBytes).digest('hex');
-      if (stagedSha !== identity.sha256) {
-        if (!existsSync(absPath)) {
-          await rename(stagedPath, absPath).catch(() => {});
-        }
+      const stagedRead = await readAnchoredRegularFile(cfg.pendingDirAbs, stagedPath, cfg.maxInputBytes);
+      if (stagedRead.sha256 !== identity.sha256) {
+        await restoreStagedSafely();
         return { replaced: true };
       }
     } catch {
-      if (!existsSync(absPath)) {
-        await rename(stagedPath, absPath).catch(() => {});
-      }
+      await restoreStagedSafely();
       return { replaced: true };
     }
   }
@@ -266,9 +344,7 @@ async function archiveOriginalIfUnchanged(
     const dest = uniqueArchivePath(todayDir, filename);
     await rename(stagedPath, dest);
   } catch (err) {
-    if (!existsSync(absPath)) {
-      await rename(stagedPath, absPath).catch(() => {});
-    }
+    await restoreStagedSafely();
     ctx.logger.warn(
       `inbox-folder: failed to archive ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
     );
@@ -284,18 +360,34 @@ async function replayPendingSnapshotRecord(
   const snapSha = rec.snapshotSha256;
   if (!snapSha || !SNAPSHOT_SHA256_RE.test(snapSha)) return;
 
-  let snapBytes: Buffer;
-  try {
-    snapBytes = await readConfinedSnapshot(cfg.snapshotDirAbs, snapSha, cfg.maxInputBytes);
-  } catch (err) {
+  const resolvedOrig = resolve(rec.originalPath);
+  const safeFilename = basename(resolvedOrig);
+  if (!isSafeSingleFilename(rec.filename) || rec.filename !== safeFilename) {
     ctx.logger.warn(
-      `inbox-folder: pending snapshot ${snapSha.slice(0, 12)} for ${rec.filename} is unreadable; dropping pending record: ${err instanceof Error ? err.message : String(err)}`,
+      `inbox-folder: dropping pending record ${rec.key} with mismatched or unsafe filename`,
     );
     await removePendingDropRecord(cfg.pendingDirAbs, rec.key);
     return;
   }
 
-  const contentType = (rec.contentType as IngestionContentType | undefined) ?? detectContentType(rec.filename);
+  let snapBytes: Buffer;
+  try {
+    snapBytes = await cfg.readSnapshot(cfg.snapshotDirAbs, snapSha, cfg.maxInputBytes);
+  } catch (err) {
+    if (isTransientSnapshotReadError(err)) {
+      ctx.logger.warn(
+        `inbox-folder: transient error reading pending snapshot ${snapSha.slice(0, 12)} for ${safeFilename}; retaining pending record: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+    ctx.logger.warn(
+      `inbox-folder: pending snapshot ${snapSha.slice(0, 12)} for ${safeFilename} is permanently unreadable; dropping pending record: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    await removePendingDropRecord(cfg.pendingDirAbs, rec.key);
+    return;
+  }
+
+  const contentType = (rec.contentType as IngestionContentType | undefined) ?? detectContentType(safeFilename);
   const ev: IngestionEvent = {
     source_id: cfg.id,
     source_kind: cfg.kind,
@@ -336,7 +428,6 @@ async function replayPendingSnapshotRecord(
     return;
   }
 
-  const resolvedOrig = resolve(rec.originalPath);
   if (cfg.archiveAfterEmit && existsSync(resolvedOrig)) {
     try {
       const curRead = await readAnchoredRegularFile(cfg.inboxDirAbs, resolvedOrig, cfg.maxInputBytes);
@@ -345,7 +436,7 @@ async function replayPendingSnapshotRecord(
         const res = await archiveOriginalIfUnchanged(
           cfg,
           resolvedOrig,
-          rec.filename,
+          safeFilename,
           rec.key,
           { dev: curRead.dev, ino: curRead.ino, size: curRead.size, mtimeMs: curRead.mtimeMs, sha256: snapSha },
           ctx,
@@ -562,7 +653,7 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
   const pendingSubdir = opts.pendingSubdir ?? '.pending';
   const rejectedSubdir = opts.rejectedSubdir ?? '.rejected';
   const archiveDirAbs = join(inboxDirAbs, archiveSubdir);
-  const snapshotDirAbs = join(inboxDirAbs, snapshotSubdir);
+  const snapshotDirAbs = opts.snapshotDir ? resolve(opts.snapshotDir) : join(inboxDirAbs, snapshotSubdir);
   const pendingDirAbs = join(inboxDirAbs, pendingSubdir);
   const rejectedDirAbs = join(inboxDirAbs, rejectedSubdir);
   const archiveAfterEmit = opts.archiveAfterEmit ?? true;
@@ -597,6 +688,8 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
     maxInputBytes,
     isUnderInternalDir,
     scheduleRescan: (p, ctx) => scheduleHandle(p, ctx),
+    readSnapshot: opts._readSnapshotOverride ?? readConfinedSnapshot,
+    ...(opts._afterStageForArchiveHook ? { afterStageForArchiveHook: opts._afterStageForArchiveHook } : {}),
   };
 
   async function handleAdd(absPath: string, ctx: IngestionSourceContext): Promise<void> {
@@ -631,6 +724,7 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
 
       // Reconcile any unacknowledged pending drops left over from a prior crash.
       const unacked = await listPendingDropRecords(pendingDirAbs);
+      const pendingSnapshotReplays: PendingDropRecord[] = [];
       for (const rec of unacked) {
         const resolvedRec = resolve(rec.originalPath);
         const relRec = relative(inboxDirAbs, resolvedRec);
@@ -648,16 +742,29 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
           continue;
         }
         if (rec.snapshotSha256 && SNAPSHOT_SHA256_RE.test(rec.snapshotSha256)) {
-          void replayPendingSnapshotRecord(dropCtx, rec, ctx).catch((err) => {
-            ctx.logger.error(
-              `inbox-folder: unexpected error replaying pending snapshot ${rec.key}: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          });
+          pendingSnapshotReplays.push(rec);
         } else if (!existsSync(resolvedRec)) {
           await removePendingDropRecord(pendingDirAbs, rec.key);
         } else {
           scheduleHandle(resolvedRec, ctx);
         }
+      }
+      if (pendingSnapshotReplays.length > 0) {
+        let nextIdx = 0;
+        const workerCount = Math.min(STARTUP_REPLAY_CONCURRENCY, pendingSnapshotReplays.length);
+        const runReplayWorker = async (): Promise<void> => {
+          while (nextIdx < pendingSnapshotReplays.length) {
+            const rec = pendingSnapshotReplays[nextIdx++]!;
+            try {
+              await replayPendingSnapshotRecord(dropCtx, rec, ctx);
+            } catch (err) {
+              ctx.logger.error(
+                `inbox-folder: unexpected error replaying pending snapshot ${rec.key}: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
+        };
+        void Promise.all(Array.from({ length: workerCount }, () => runReplayWorker()));
       }
 
       // World-writable warning. mode & 0o002 = world-write bit set.

@@ -20,7 +20,8 @@ export interface SafeXmlStopAfterChild {
   readonly parentLocalName: string;
   readonly childLocalName: string;
   readonly maxChildren: number;
-  readonly onTruncate?: () => void;
+  readonly truncateOnNodeLimit?: boolean;
+  readonly onTruncate?: (reason: 'max_children' | 'xml_node_limit') => void;
 }
 
 export interface SafeXmlOptions {
@@ -331,6 +332,44 @@ function parseXmlTagAttributes(
   return { attrs, selfClosing, nextPos: pos };
 }
 
+interface MutableXmlElement {
+  tag: string;
+  prefix: string;
+  localName: string;
+  attrs: Record<string, string>;
+  children: Array<XmlElement | string>;
+}
+
+function collapseOpenStackToRoot(stack: MutableXmlElement[]): XmlElement | null {
+  while (stack.length > 1) {
+    const popped = stack.pop()!;
+    stack[stack.length - 1]!.children.push(popped);
+  }
+  return stack.length === 1 ? stack.pop()! : null;
+}
+
+function tryTruncateAtNodeLimit(
+  stopRule: SafeXmlStopAfterChild | undefined,
+  stack: MutableXmlElement[],
+  localNodes: number,
+  maxNodes: number,
+  budget: ReturnType<typeof currentConversionBudget>,
+): XmlElement | null | undefined {
+  if (
+    !stopRule?.truncateOnNodeLimit ||
+    !(localNodes + 1 > maxNodes || (budget !== undefined && budget.remainingXmlNodes(maxNodes) <= 0))
+  ) {
+    return undefined;
+  }
+  const parentIdx = stack.findIndex((el) => el.localName === stopRule.parentLocalName);
+  if (parentIdx === -1 || !stack[parentIdx]!.children.some((c) => isXmlElement(c) && c.localName === stopRule.childLocalName)) {
+    return undefined;
+  }
+  stack.length = parentIdx + 1;
+  stopRule.onTruncate?.('xml_node_limit');
+  return collapseOpenStackToRoot(stack);
+}
+
 export function parseXmlSafe(
   raw: Buffer,
   limits: ConversionBudgetLimits = DEFAULT_CONVERSION_LIMITS,
@@ -364,7 +403,7 @@ export function parseXmlSafe(
   let matchedStopChildren = 0;
   let stoppedEarly = false;
   let root: XmlElement | null = null;
-  const stack: Array<{ tag: string; prefix: string; localName: string; attrs: Record<string, string>; children: Array<XmlElement | string> }> = [];
+  const stack: MutableXmlElement[] = [];
 
   const chargeNode = (): void => {
     localNodes++;
@@ -565,18 +604,19 @@ export function parseXmlSafe(
       localName === stopRule.childLocalName
     ) {
       if (matchedStopChildren >= stopRule.maxChildren) {
-        stopRule.onTruncate?.();
-        while (stack.length > 1) {
-          const popped = stack.pop()!;
-          stack[stack.length - 1]!.children.push(popped);
-        }
-        if (stack.length === 1) {
-          root = stack.pop()!;
-        }
+        stopRule.onTruncate?.('max_children');
+        root = collapseOpenStackToRoot(stack);
         stoppedEarly = true;
         break;
       }
       matchedStopChildren++;
+    }
+
+    const truncatedRoot = tryTruncateAtNodeLimit(stopRule, stack, localNodes, maxNodes, budget);
+    if (truncatedRoot !== undefined) {
+      root = truncatedRoot;
+      stoppedEarly = true;
+      break;
     }
 
     chargeNode();

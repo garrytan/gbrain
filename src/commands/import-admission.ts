@@ -125,6 +125,7 @@ export interface AdmitConvertedDocumentOptions {
   readonly sourceId?: string;
   readonly noEmbed?: boolean;
   readonly slug?: string;
+  readonly isDirectoryImport?: boolean;
   readonly limitOverrides?: Partial<ConversionBudgetLimits>;
   readonly logger?: OperationContext['logger'];
 }
@@ -146,7 +147,7 @@ export async function admitConvertedDocumentFile(
   const maxInputBytes = limits.maxInputBytes ?? DEFAULT_CONVERSION_LIMITS.maxInputBytes;
 
   const normalizedRel = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
-  const expectedOriginId = normalizedRel.includes('/')
+  const expectedOriginId = opts.isDirectoryImport
     ? (normalizedRel.length <= 120
         ? `rel:${normalizedRel}`
         : `rel_sha256:${createHash('sha256').update(normalizedRel, 'utf8').digest('hex').slice(0, 32)}`)

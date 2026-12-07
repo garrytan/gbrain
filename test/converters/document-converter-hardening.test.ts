@@ -9,6 +9,8 @@ import { admitConvertedDocumentFile } from '../../src/commands/import-admission.
 import { mergeConvertibleDocuments } from '../../src/commands/import-document.ts';
 import { defaultDocumentConverterRegistry } from '../../src/core/converters/index.ts';
 import { decodeGuardedIsobmffImage } from '../../src/core/converters/guards/image-guard.ts';
+import { parseXmlSafe } from '../../src/core/converters/guards/xml-safe.ts';
+import { DEFAULT_CONVERSION_LIMITS, DocumentConversionError } from '../../src/core/converters/types.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { activatePersistence } from '../../src/core/persistence/activation.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
@@ -18,6 +20,7 @@ import {
   readAnchoredRegularFile,
   removePendingDropRecord,
   writeImmutableSnapshot,
+  writePendingDropRecord,
 } from '../../src/core/ingestion/snapshot-store.ts';
 import { createInboxFolderSource, type InboxFolderSourceOpts } from '../../src/core/ingestion/sources/inbox-folder.ts';
 import { IngestionDaemon } from '../../src/core/ingestion/daemon.ts';
@@ -728,6 +731,450 @@ describe('database-backed hardening regressions (#2, #5, #6, #8, #13)', () => {
       console.error = origErr;
       await engine.setConfig('ingestion.zip_max_ratio', '');
     }
+  });
+
+  test('B1: directory import uses rel:<path> across checkout moves; single-file import keeps path_sha256 isolation', async () => {
+    const root1 = fs.mkdtempSync(path.join(tmpRoot, 'dir-move-a-'));
+    const root2 = fs.mkdtempSync(path.join(tmpRoot, 'dir-move-b-'));
+    const top1 = path.join(root1, 'top-moved.csv');
+    const top2 = path.join(root2, 'top-moved.csv');
+    fs.writeFileSync(top1, 'k,v\na,1\n');
+    fs.writeFileSync(top2, 'k,v\na,2\n');
+
+    const r1 = await admitConvertedDocumentFile(engine, top1, 'top-moved.csv', {
+      noEmbed: true,
+      isDirectoryImport: true,
+    });
+    expect(r1.status).toBe('imported');
+    const r2 = await admitConvertedDocumentFile(engine, top2, 'top-moved.csv', {
+      noEmbed: true,
+      isDirectoryImport: true,
+    });
+    expect(r2.status).toBe('imported');
+
+    fs.mkdirSync(path.join(root1, 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(root2, 'sub'), { recursive: true });
+    const single1 = path.join(root1, 'sub', 'solo.csv');
+    const single2 = path.join(root2, 'sub', 'solo.csv');
+    fs.writeFileSync(single1, 'x,y\n1,2\n');
+    fs.writeFileSync(single2, 'x,y\n3,4\n');
+    const s1 = await admitConvertedDocumentFile(engine, single1, 'sub/solo.csv', { noEmbed: true });
+    expect(s1.status).toBe('imported');
+    await expect(
+      admitConvertedDocumentFile(engine, single2, 'sub/solo.csv', { noEmbed: true }),
+    ).rejects.toMatchObject({ code: 'slug_conflict' });
+  });
+
+  test('B2: DOCX footnotes share one decrementing byte budget and never bypass maxOutputBytes', async () => {
+    const fnParagraphs = Array.from({ length: 40 }, (_, i) =>
+      `<w:footnote w:id="${i + 1}"><w:p><w:hyperlink r:id="rId1"><w:r><w:t>${'LINKTEXT'.repeat(20)}</w:t></w:r></w:hyperlink></w:p></w:footnote>`,
+    ).join('');
+    const docx = buildSyntheticZip([
+      {
+        name: '[Content_Types].xml',
+        data: '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>',
+      },
+      {
+        name: 'word/document.xml',
+        data: '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Body text</w:t></w:r></w:p></w:body></w:document>',
+      },
+      {
+        name: 'word/_rels/document.xml.rels',
+        data: `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.test/${'a'.repeat(300)}" TargetMode="External"/></Relationships>`,
+      },
+      {
+        name: 'word/footnotes.xml',
+        data: `<?xml version="1.0"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${fnParagraphs}</w:footnotes>`,
+      },
+    ]);
+    const res = await defaultDocumentConverterRegistry.convert(
+      docx,
+      { filename: 'fn-bomb.docx', extension: '.docx' },
+      { maxOutputBytes: 1024 },
+    );
+    expect(res.truncated).toBe(true);
+    expect(Buffer.byteLength(res.markdown, 'utf8')).toBeLessThanOrEqual(1024);
+    expect(res.markdown).toContain('Body text');
+    expect(res.markdown).toContain('## Footnotes');
+  });
+
+  test('B8: DOCX tables unwrap w:sdt/w:sdtContent at row and cell boundaries', async () => {
+    const docx = buildSyntheticZip([
+      {
+        name: '[Content_Types].xml',
+        data: '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>',
+      },
+      {
+        name: 'word/document.xml',
+        data:
+          '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+          '<w:tbl>' +
+          '<w:tr><w:tc><w:p><w:r><w:t>ColA</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>ColB</w:t></w:r></w:p></w:tc></w:tr>' +
+          '<w:sdt><w:sdtContent><w:tr>' +
+          '<w:sdt><w:sdtContent><w:tc><w:p><w:r><w:t>WrappedCell1</w:t></w:r></w:p></w:tc></w:sdtContent></w:sdt>' +
+          '<w:tc><w:p><w:r><w:t>WrappedCell2</w:t></w:r></w:p></w:tc>' +
+          '</w:tr></w:sdtContent></w:sdt>' +
+          '</w:tbl>' +
+          '</w:body></w:document>',
+      },
+    ]);
+    const res = await defaultDocumentConverterRegistry.convert(docx, {
+      filename: 'sdt-table.docx',
+      extension: '.docx',
+    });
+    expect(res.markdown).toContain('WrappedCell1');
+    expect(res.markdown).toContain('WrappedCell2');
+  });
+
+  test('B9: XLSX uncached boolean formula emits formula text instead of FALSE, while cached boolean keeps TRUE/FALSE', async () => {
+    const xlsx = buildSyntheticZip([
+      {
+        name: 'xl/workbook.xml',
+        data: '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Logic" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data: '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data:
+          '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"><c r="A1" t="inlineStr"><is><t>Expr</t></is></c><c r="B1" t="inlineStr"><is><t>EmptyV</t></is></c><c r="C1" t="inlineStr"><is><t>CachedFalse</t></is></c><c r="D1" t="inlineStr"><is><t>CachedTrue</t></is></c></row>' +
+          '<row r="2"><c r="A2" t="b"><f>1=1</f></c><c r="B2" t="b"><f>2&gt;3</f><v></v></c><c r="C2" t="b"><v>0</v></c><c r="D2" t="b"><v>1</v></c></row>' +
+          '</sheetData></worksheet>',
+      },
+    ]);
+    const res = await defaultDocumentConverterRegistry.convert(xlsx, {
+      filename: 'bool-formula.xlsx',
+      extension: '.xlsx',
+    });
+    expect(res.markdown).toContain('=1=1');
+    expect(res.markdown).toContain('=2>3');
+    expect(res.markdown).toContain('FALSE');
+    expect(res.markdown).toContain('TRUE');
+    expect(res.markdown).not.toContain('| FALSE | FALSE | FALSE | TRUE |');
+  });
+
+  test('B10: wide 12k x 15 XLSX sheet truncates cleanly at row boundary under default 250k node cap; pre-sheetData XML bomb still throws', async () => {
+    const cols = 15;
+    const rowCount = 12_000;
+    const colLetters = ['A','B','C','D','E','F','G','H','I','J','K','L','M','N','O'];
+    const rowParts: string[] = [];
+    for (let r = 1; r <= rowCount; r++) {
+      let cells = '';
+      for (let c = 0; c < cols; c++) {
+        cells += `<c r="${colLetters[c]}${r}"><v>${r + c}</v></c>`;
+      }
+      rowParts.push(`<row r="${r}">${cells}</row>`);
+    }
+    const wideXlsx = buildSyntheticZip([
+      {
+        name: 'xl/workbook.xml',
+        data: '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Wide" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data: '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data: `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowParts.join('')}</sheetData></worksheet>`,
+      },
+    ]);
+    const res = await defaultDocumentConverterRegistry.convert(wideXlsx, {
+      filename: 'wide-12k-15.xlsx',
+      extension: '.xlsx',
+    });
+    expect(res.truncated).toBe(true);
+    expect(res.truncatedReason).toContain('xml_node_limit');
+    expect(res.markdown).toContain('## Wide');
+
+    // Also prove 60,000-row x 4-column sheet with DEFAULT limits truncates cleanly at max_rows (10000).
+    const narrowRows: string[] = [];
+    for (let r = 1; r <= 60_000; r++) {
+      narrowRows.push(`<row r="${r}"><c r="A${r}"><v>${r}</v></c><c r="B${r}"><v>${r + 1}</v></c><c r="C${r}"><v>${r + 2}</v></c><c r="D${r}"><v>${r + 3}</v></c></row>`);
+    }
+    const narrowXlsx = buildSyntheticZip([
+      {
+        name: 'xl/workbook.xml',
+        data: '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Narrow60k" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data: '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data: `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${narrowRows.join('')}</sheetData></worksheet>`,
+      },
+    ]);
+    const narrowRes = await defaultDocumentConverterRegistry.convert(narrowXlsx, {
+      filename: 'narrow-60k-4.xlsx',
+      extension: '.xlsx',
+    });
+    expect(narrowRes.truncated).toBe(true);
+    expect(narrowRes.truncatedReason).toContain('max_rows (10000)');
+    expect(narrowRes.markdown).toContain('## Narrow60k');
+
+    const bombSheet = Buffer.from(
+      `<?xml version="1.0"?><worksheet><noise>${'<x/>'.repeat(1_000)}</noise><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`,
+      'utf8',
+    );
+    expect(() =>
+      parseXmlSafe(bombSheet, { ...DEFAULT_CONVERSION_LIMITS, maxXmlNodes: 200 }, {
+        stopAfterChild: {
+          parentLocalName: 'sheetData',
+          childLocalName: 'row',
+          maxChildren: 100,
+          truncateOnNodeLimit: true,
+        },
+      }),
+    ).toThrow(DocumentConversionError);
+  }, 30_000);
+
+  test('B3: InboxFolderSource honors custom snapshotDir override and excludes it from watching', async () => {
+    const inboxDir = fs.mkdtempSync(path.join(tmpRoot, 'inbox-b3-'));
+    const customSnapDir = path.join(inboxDir, 'custom-snaps');
+    const emitted: IngestionEvent[] = [];
+    const stub = makeStubWatcher();
+    const src = createInboxFolderSource({
+      inboxDir,
+      snapshotDir: customSnapDir,
+      debounceMs: 10,
+      awaitStabilityMs: 10,
+      _watchFactory: () => stub.watcher,
+    });
+    stub.fireReady();
+    await src.start({
+      engine,
+      config: {},
+      emit: (ev) => emitted.push(ev),
+      emitWithAck: async (ev) => {
+        emitted.push(ev);
+        return { accepted: true };
+      },
+      abortSignal: new AbortController().signal,
+      logger: { info() {}, warn() {}, error() {} },
+    });
+    const csvPath = path.join(inboxDir, 'b3.csv');
+    fs.writeFileSync(csvPath, 'k,v\n1,2\n');
+    stub.fireAdd(csvPath);
+    const internalNoise = path.join(customSnapDir, 'ignored.csv');
+    fs.writeFileSync(internalNoise, 'x,y\n9,9\n');
+    stub.fireAdd(internalNoise);
+    await waitFor(() => emitted.length >= 1, 2000);
+    await new Promise((r) => setTimeout(r, 60));
+    await src.stop();
+
+    expect(emitted).toHaveLength(1);
+    const sha = emitted[0]!.metadata?.snapshot_sha256 as string;
+    expect(typeof sha).toBe('string');
+    expect(fs.existsSync(path.join(customSnapDir, sha))).toBe(true);
+    expect(fs.existsSync(path.join(inboxDir, '.snapshots', sha))).toBe(false);
+  });
+
+  test('B5: pending drop record rejects path-traversal filename on write and list', async () => {
+    const inboxDir = fs.mkdtempSync(path.join(tmpRoot, 'inbox-b5-'));
+    const pendingDir = path.join(inboxDir, '.pending');
+    fs.mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
+    const origPath = path.join(inboxDir, 'legit.csv');
+    fs.writeFileSync(origPath, 'a,b\n1,2\n');
+    const validKey = 'abcdef0123456789abcdef01';
+
+    await expect(
+      writePendingDropRecord(pendingDir, {
+        key: validKey,
+        originalPath: origPath,
+        filename: '../../escaped.csv',
+        contentHash: 'deadbeef',
+        createdAt: new Date().toISOString(),
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' });
+
+    fs.writeFileSync(
+      path.join(pendingDir, `${validKey}.json`),
+      JSON.stringify({
+        key: validKey,
+        originalPath: origPath,
+        filename: '../../escaped.csv',
+        contentHash: 'deadbeef',
+        createdAt: new Date().toISOString(),
+      }),
+    );
+    const listed = await listPendingDropRecords(pendingDir);
+    expect(listed).toHaveLength(0);
+  });
+
+  test('B6 & B7: archive staging preserves both a staged replacement and a newly arrived file without stranding in .pending, and uses bounded no-follow staged reads', async () => {
+    const inboxDir = fs.mkdtempSync(path.join(tmpRoot, 'inbox-b67-'));
+    const pendingDir = path.join(inboxDir, '.pending');
+    const emitted: IngestionEvent[] = [];
+    const stub = makeStubWatcher();
+    const csvPath = path.join(inboxDir, 'race.csv');
+    let hookStageCalls = 0;
+
+    const src = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 10,
+      awaitStabilityMs: 10,
+      maxInputBytes: 512,
+      _afterStageForArchiveHook: async (stagedPath, origPath) => {
+        hookStageCalls++;
+        if (hookStageCalls === 1) {
+          // Simulate: v2 had been staged, AND v3 arrived at origPath before hash check finished.
+          fs.writeFileSync(stagedPath, 'a,b\nv2-changed,2\n');
+          fs.writeFileSync(origPath, 'a,b\nv3-newest,3\n');
+        }
+      },
+      _watchFactory: () => stub.watcher,
+    });
+    stub.fireReady();
+    await src.start({
+      engine,
+      config: {},
+      emit: (ev) => emitted.push(ev),
+      emitWithAck: async (ev) => {
+        emitted.push(ev);
+        return { accepted: true };
+      },
+      abortSignal: new AbortController().signal,
+      logger: { info() {}, warn() {}, error() {} },
+    });
+
+    fs.writeFileSync(csvPath, 'a,b\nv1,1\n');
+    stub.fireAdd(csvPath);
+    await waitFor(() => hookStageCalls >= 1 && emitted.length >= 2, 3000);
+    await new Promise((r) => setTimeout(r, 120));
+    await src.stop();
+
+    // Nothing left stranded in .pending/.
+    const leftoverStaging = fs.readdirSync(pendingDir).filter((n) => n.startsWith('.archiving-'));
+    expect(leftoverStaging).toHaveLength(0);
+    // Both v2 (recovered from stage) and v3 (at origPath) must have been preserved/ingested (never clobbered!).
+    const allArchivedAndInbox: string[] = [];
+    const walkTxt = (d: string) => {
+      for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+        if (entry.name === '.snapshots' || entry.name === '.pending') continue;
+        const full = path.join(d, entry.name);
+        if (entry.isDirectory()) walkTxt(full);
+        else allArchivedAndInbox.push(fs.readFileSync(full, 'utf8'));
+      }
+    };
+    walkTxt(inboxDir);
+    const combined = allArchivedAndInbox.join('\n---\n');
+    expect(combined).toContain('v2-changed');
+    expect(combined).toContain('v3-newest');
+
+    // B7 explicit symlink & oversized refusal on staged post-rename read:
+    const outsideSecret = path.join(tmpRoot, 'outside-b7-secret.txt');
+    fs.writeFileSync(outsideSecret, 'TOP-SECRET-OUTSIDE');
+    const b7Inbox = fs.mkdtempSync(path.join(tmpRoot, 'inbox-b7-sym-'));
+    const b7Pending = path.join(b7Inbox, '.pending');
+    const b7Stub = makeStubWatcher();
+    const b7Csv = path.join(b7Inbox, 'sym-race.csv');
+    let b7StageHooked = false;
+    const b7Src = createInboxFolderSource({
+      inboxDir: b7Inbox,
+      debounceMs: 10,
+      awaitStabilityMs: 10,
+      maxInputBytes: 256,
+      _afterStageForArchiveHook: async (stagedPath) => {
+        if (!b7StageHooked) {
+          b7StageHooked = true;
+          fs.unlinkSync(stagedPath);
+          fs.symlinkSync(outsideSecret, stagedPath);
+        }
+      },
+      _watchFactory: () => b7Stub.watcher,
+    });
+    b7Stub.fireReady();
+    await b7Src.start({
+      engine,
+      config: {},
+      emit() {},
+      emitWithAck: async () => ({ accepted: true }),
+      abortSignal: new AbortController().signal,
+      logger: { info() {}, warn() {}, error() {} },
+    });
+    fs.writeFileSync(b7Csv, 'a,b\n1,2\n');
+    b7Stub.fireAdd(b7Csv);
+    await waitFor(() => b7StageHooked, 2000);
+    await new Promise((r) => setTimeout(r, 80));
+    await b7Src.stop();
+    // Outside target must never be archived into .archived/
+    const archivedFiles: string[] = [];
+    const archDir = path.join(b7Inbox, '.archived');
+    if (fs.existsSync(archDir)) {
+      const scan = (d: string) => {
+        for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+          const f = path.join(d, e.name);
+          if (e.isDirectory()) scan(f);
+          else archivedFiles.push(f);
+        }
+      };
+      scan(archDir);
+    }
+    expect(archivedFiles).toHaveLength(0);
+    expect(fs.readdirSync(b7Pending).filter((n) => n.startsWith('.archiving-'))).toHaveLength(0);
+  });
+
+  test('B4: transient snapshot read errors retain pending record instead of deleting it', async () => {
+    const inboxDir = fs.mkdtempSync(path.join(tmpRoot, 'inbox-b4-'));
+    const snapDir = path.join(inboxDir, '.snapshots');
+    const pendingDir = path.join(inboxDir, '.pending');
+    const bytes = Buffer.from('a,b\n1,2\n', 'utf8');
+    const bytesSha = createHash('sha256').update(bytes).digest('hex');
+    const snap = await writeImmutableSnapshot(snapDir, bytes, bytesSha);
+    const key = '11223344556677889900aabb';
+    const origPath = path.join(inboxDir, 'transient.csv');
+    await writePendingDropRecord(pendingDir, {
+      key,
+      originalPath: origPath,
+      filename: 'transient.csv',
+      contentHash: 'h-transient',
+      contentType: 'text/csv',
+      sizeBytes: bytes.byteLength,
+      snapshotSha256: snap.sha256,
+      createdAt: new Date().toISOString(),
+    });
+
+    const transientErr = Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+    const stub = makeStubWatcher();
+    const src = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 10,
+      awaitStabilityMs: 10,
+      _readSnapshotOverride: async () => {
+        throw transientErr;
+      },
+      _watchFactory: () => stub.watcher,
+    });
+    stub.fireReady();
+    await src.start({
+      engine,
+      config: {},
+      emit() {},
+      emitWithAck: async () => ({ accepted: true }),
+      abortSignal: new AbortController().signal,
+      logger: { info() {}, warn() {}, error() {} },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    await src.stop();
+
+    const remaining = await listPendingDropRecords(pendingDir);
+    expect(remaining.map((r) => r.key)).toContain(key);
+  });
+
+  test('PREGATE_NO_LANE: embedded WASM ambient declarations in src/types/image-decoders.d.ts match real asset paths', async () => {
+    const dtsPath = path.resolve(import.meta.dir, '../../src/types/image-decoders.d.ts');
+    expect(fs.existsSync(dtsPath)).toBe(true);
+    const pngWasm = await import('@jsquash/png/codec/pkg/squoosh_png_bg.wasm');
+    const avifWasm = await import('@jsquash/avif/codec/dec/avif_dec.wasm');
+    expect(typeof pngWasm.default).toBe('string');
+    expect(typeof avifWasm.default).toBe('string');
+    expect(fs.existsSync(pngWasm.default)).toBe(true);
+    expect(fs.existsSync(avifWasm.default)).toBe(true);
   });
 
 });
