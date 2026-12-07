@@ -108,6 +108,18 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
+  // A name refused while planning stops the call, but the existing entities planned before it are still written, and
+  // the refusal names them, so a retry knows they are done.
+  test('an existing entity planned before a refused new entity gets its timeline entry, and the refusal names it', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await seedEntity(ctx);
+      const error = await refusal(run(ctx, 'Lunch with Alice Example and Cedar Example today.'));
+      expect({ code: error?.code, namesAlice: (error?.why ?? '').includes('people/alice-example'), alice: (await timeline(engine, 'people/alice-example')).length,
+        cedar: (await page(engine, 'people/cedar-example')) !== undefined })
+        .toEqual({ code: 'managed_extract_stub_unavailable', namesAlice: true, alice: 1, cedar: false });
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
   test('an untrusted source page caps the timeline tier as on an unmanaged brain; a new entity is still refused', async () => {
     const plain = untrustedBaseline;
     expect(plain.rows['people/cedar-example']!.tier).toBe('external_untrusted');
@@ -187,7 +199,7 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
   }, 180_000);
 
   // An entity page the member cannot read stops the call as a missing one does: the same refusal, and the readable
-  // entity planned before it is written in neither case, so neither the reply nor that entity's page tells them apart.
+  // entity planned before it is written in both cases, so neither the reply nor that entity's page tells them apart.
   test('a member key\'s call naming an entity page it cannot read gets the reply a missing entity gets, and the same writes', async () => {
     const outcome = async (hiddenCedar: boolean) => {
       let out: unknown;
@@ -207,7 +219,7 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
       return out;
     };
     const missing = await outcome(false);
-    expect(missing).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable', dell: 0 });
+    expect(missing).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable', dell: 1 });
     expect(await outcome(true)).toEqual(missing);
   }, 240_000);
 
@@ -264,7 +276,7 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
       await hiddenPage(engine, 'people/zed-private-example', 'Cedar Example');
       await engine.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'people/cedar-example', 'people/zed-private-example')");
     });
-    expect(missing).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable', timelines: [0] });
+    expect(missing).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable', timelines: [1] });
     expect({ leaks: aliased.reply.includes('zed-private'), aliased }).toEqual({ leaks: false, aliased: missing });
   }, 240_000);
 

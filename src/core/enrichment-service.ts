@@ -544,12 +544,14 @@ export async function enrichEntities(
     if (config?.throttle !== false) {
       await waitForCapacity({ maxAttempts: 5 }); // shorter timeout for batch items
     }
-    const plan = () => planEntity(engine, req, { trusted: config?.trusted, sourceId: config?.sourceId, ctx: config?.ctx, sourceHidden: config?.sourceHidden, sourceRedacted: config?.sourceRedacted });
-    let step: EnrichmentResult | ManagedEntity;
-    try {
-      step = await plan();
-      if ('managed' in step && pending.some(entry => entry.step.result.slug === (step as ManagedEntity).result.slug)) { await flush(); step = await plan(); }
-    } catch (e) { throw refused(e, req.entityName); }
+    // A name refused while it is planned stops the call, but the entities planned before it are written first (a
+    // failure there stops the call in their place), so the refusal names every entity that was written.
+    const plan = async () => {
+      try { return await planEntity(engine, req, { trusted: config?.trusted, sourceId: config?.sourceId, ctx: config?.ctx, sourceHidden: config?.sourceHidden, sourceRedacted: config?.sourceRedacted }); }
+      catch (e) { await flush(); throw refused(e, req.entityName); }
+    };
+    let step = await plan();
+    if ('managed' in step && pending.some(entry => entry.step.result.slug === (step as ManagedEntity).result.slug)) { await flush(); step = await plan(); }
     if ('managed' in step) pending.push({ step, name: req.entityName });
     else settle(step, req.entityName);
     if (pending.length >= MANAGED_ENTITY_BATCH) await flush();
