@@ -49,6 +49,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { authenticateToken } from '../src/core/rust-engine/served/auth.ts';
 import { OWNER_IPC_REMOTE_DENY, OWNER_IPC_REMOTE_HAND_READS, OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { rustMultiuserConfigOn, rustMultiuserFromEnv, rustMultiuserOfBrain } from '../src/core/rust-engine/multiuser-switch.ts';
@@ -81,7 +82,16 @@ function pageIdGuarded(): Set<string> {
 
 /** A record initializer is exempt only when the entire expression is the null literal. */
 function buildsRecord(source: string): boolean {
-  return /\brecord:\s*(?!CallerAccess|null\b)\w/.test(source);
+  const file = ts.createSourceFile('served.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'record') {
+      if (node.initializer.kind !== ts.SyntaxKind.NullKeyword) found = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
 }
 
 test('the record-build exemption accepts only a complete null initializer, not its prefix or type syntax', () => {
