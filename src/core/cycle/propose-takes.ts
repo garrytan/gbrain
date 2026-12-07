@@ -1113,6 +1113,15 @@ class ProposeTakesPhase extends BaseCyclePhase {
       result.rejected_claims_skipped += proposals.length - fresh.length;
       proposals = fresh;
 
+      // #11181: pending proposals made from an older body of this page no
+      // longer match what the page says; take them out of the review queue.
+      await engine.executeRaw(
+        `UPDATE take_proposals SET status = 'superseded'
+          WHERE source_id = $1 AND page_slug = $2 AND status = 'pending'
+            AND NOT (content_hash = ANY($3::text[]))`,
+        [sourceId, page.slug, cacheKeys],
+      );
+
       // Write proposals to take_proposals. #2138: the idempotency key is
       // per-CLAIM — take_proposals_idempotency_idx folds md5(claim_text) into
       // the per-page tuple (migration v125), so a multi-claim page keeps every
