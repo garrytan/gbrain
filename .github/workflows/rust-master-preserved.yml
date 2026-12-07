@@ -1,0 +1,44 @@
+name: Rust master preservation
+
+# Separate from rust-engine.yml: no path filter can suppress this required-check
+# candidate when a cut drops files outside rust/. Branch protection is configured
+# separately by the repository operator, not by this workflow.
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-master-preserved-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  master-preserved:
+    name: Rust master preserved
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Inspect the real PR tree, never GitHub's synthetic merge tree.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - name: Refuse unapproved master tree differences
+        shell: bash
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          case "$HEAD_BRANCH" in
+            rust-engine/*|vorflux/part*|vorflux/ci-refuse-master-undo)
+              bun scripts/check-master-preserved.ts
+              ;;
+            *) echo 'master-preserved: PASS (not a Rust branch)' ;;
+          esac

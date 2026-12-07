@@ -84,6 +84,31 @@ comes first, vCPU-minutes second.
 `test/scripts/ci-runner-routing.test.ts` pins capacity and platform routing;
 `.github/actionlint.yaml` declares the exact custom runner labels.
 
+### Rust master preservation
+
+`rust-master-preserved.yml` runs the stable `Rust master preserved` check on every
+pull request to master, without a path filter. It checks `rust-engine/*` (including
+`rust-engine/parts-manifest`) and `vorflux/part*`; other branches report success.
+The guard's own branch also runs the check before its first merge. Making
+`Rust master preserved` required is a separate branch-protection setting; the
+workflow does not change it.
+
+`bun scripts/check-master-preserved.ts` fetches master and compares committed Git
+tree entries, including deletion and file mode. It protects paths touched by master
+since the merge-base, any cut plan's `master` commit, and the original first-parent
+fork. The fork range catches a tree reset after a master merge even without a plan.
+Every comparison uses master's current content, not intermediate commit content.
+A conservative fallback also protects PR-different paths with any master history,
+so fast-forward resets cannot erase the baseline. Existing-file Rust edits thus
+need explicit exceptions even when master last changed those files before the fork.
+An intentional Rust change needs an exact path and a nonempty reason in
+`scripts/master-preserved-allowlist.json`; wildcard exceptions are invalid.
+Missing history, failed fetches and invalid policies fail closed.
+
+Run the focused tests with
+`bun test test/scripts/check-master-preserved.test.ts test/scripts/rust-master-preserved-workflow.test.ts`.
+The script header documents the shared entry point for cut tools.
+
 ### Event parity
 
 Every test file and Bun cell runs on each push to master, nightly, on manual
