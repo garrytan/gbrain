@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
+import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { dbOnlyVerdict, hasUnresolvedDbOnlyDeclaration, isDeclaredDbOnlySlug, loadStorageConfig, type StorageConfig } from '../storage-config.ts';
 
@@ -72,4 +73,23 @@ export function isSourceDbOnlySlug(root: string, slug: string, onInvalid: 'refus
     if (onInvalid === 'refuse') throw error;
     return false;
   }
+}
+
+/**
+ * #11182: whether a file import targets a declared `storage.db_only` slug,
+ * checking the import root first and then the source's configured checkout root.
+ */
+export async function isImportDbOnlySlug(
+  engine: Pick<BrainEngine, 'getSource' | 'getConfig'>,
+  sourceId: string,
+  slug: string,
+  sourceRoot?: string,
+): Promise<boolean> {
+  if (sourceRoot && isSourceDbOnlySlug(sourceRoot, slug, 'not_db_only')) return true;
+  const source = typeof engine.getSource === 'function' ? await engine.getSource(sourceId) : null;
+  let root = source?.local_path || null;
+  if (!root && sourceId === 'default' && typeof engine.getConfig === 'function') {
+    root = (await engine.getConfig('sync.repo_path')) || null;
+  }
+  return !!root && root !== sourceRoot && isSourceDbOnlySlug(root, slug, 'not_db_only');
 }
