@@ -51,6 +51,7 @@ import { assertMemberPageWriter, assertScopePageWriter } from '../../access/memb
 import { validateSlug, normalizeSlug } from '../../utils.ts';
 import { REVISION_BACKFILL_PENDING, RevisionBackfillPendingError } from '../../page-state/types.ts';
 import { appliedCaptureRequestPrefix, readAppliedCapture, recordAppliedCapture, saveAppliedCapture } from '../../ingestion/applied-captures.ts';
+import { detectBinarySignature } from '../../capture-content.ts';
 
 export interface IngestCaptureResult {
   slug: string;
@@ -165,6 +166,50 @@ export async function assertWebhookWriterMayReplace(engine: BrainEngine, writer:
   return stored?.revision ?? null;
 }
 
+function assertIngestCapturePayload(event: IngestionEvent, isTombstone: boolean): void {
+  if (isTombstone) {
+    if (event.untrusted_payload !== false) {
+      throw new Error(
+        'ingest_capture: refusing tombstone without an explicit trusted marker — ' +
+          'deletes are only honored from trusted local emitters that set ' +
+          'untrusted_payload: false on the event',
+      );
+    }
+    return;
+  }
+
+  const isText =
+    event.content_type === 'text/markdown' ||
+    event.content_type === 'text/plain' ||
+    event.content_type === 'text/html' ||
+    event.content_type === 'application/json';
+  if (!isText) {
+    throw new Error(
+      `ingest_capture: content_type '${event.content_type}' requires a content-type ` +
+        `processor that is not yet installed. Install a processor skillpack ` +
+        `(e.g. gbrain-audio-transcribe, gbrain-image-ocr) or pre-extract the ` +
+        `content to text/markdown before emitting.`,
+    );
+  }
+
+  if (event.metadata?.is_text === false) {
+    throw new Error(
+      `ingest_capture: refusing non-text payload (metadata.is_text is false) for ` +
+        `content_type '${event.content_type}'. Pre-extract text before emitting.`,
+    );
+  }
+
+  const contentHead = Buffer.from(event.content.slice(0, 64), 'utf8');
+  const binSig = detectBinarySignature(contentHead);
+  if (binSig !== null || event.content.includes('\0')) {
+    throw new Error(
+      `ingest_capture: refusing binary payload for content_type '${event.content_type}' ` +
+        `(${binSig ? `detected ${binSig}` : 'contains NUL byte'}). ` +
+        `Pre-extract text before emitting.`,
+    );
+  }
+}
+
 export function makeIngestCaptureHandler(engine: BrainEngine) {
   return async function ingestCaptureHandler(job: MinionJobContext): Promise<IngestCaptureResult> {
     const data = job.data as { event?: unknown; slug?: unknown; sourceId?: unknown; writer?: unknown };
@@ -184,48 +229,10 @@ export function makeIngestCaptureHandler(engine: BrainEngine) {
     // through put_page will use this flag.
     const untrustedPayload = event.untrusted_payload === true;
 
-    // For text-typed events, content is the inline markdown/text. For
-    // binary types (image/audio/video/pdf), content is a path-or-URI that
-    // the content-type processor pipeline transforms. The v1 wave lands
-    // the text path; processors arrive in subsequent commits.
-    const isText =
-      event.content_type === 'text/markdown' ||
-      event.content_type === 'text/plain' ||
-      event.content_type === 'text/html' ||
-      event.content_type === 'application/json' ||
-      event.content_type === 'unknown';
-
     // #3756: tombstones carry no importable content — they name a page to
     // delete. Content-type gating below is an import concern; skip it.
     const isTombstone = event.kind === 'tombstone';
-
-    if (isTombstone && event.untrusted_payload !== false) {
-      // Trusted-source gate: an untrusted channel (webhook payload, URL
-      // fetcher) must never be able to delete pages. FAIL-CLOSED: deletes
-      // require the EXPLICIT trusted marker (untrusted_payload: false) —
-      // rejecting only `=== true` left an omitted flag treated as trusted,
-      // so any emitter that forgot the field could tombstone pages. Fail
-      // the job loud so the attempt is visible in the jobs ledger, not
-      // silently dropped.
-      throw new Error(
-        'ingest_capture: refusing tombstone without an explicit trusted marker — ' +
-          'deletes are only honored from trusted local emitters that set ' +
-          'untrusted_payload: false on the event',
-      );
-    }
-
-    if (!isText && !isTombstone) {
-      // Binary content without a processor would land as a path-string
-      // page, which isn't useful. Surface as job-level error so the
-      // operator sees the gap in `gbrain doctor` and can decide whether
-      // to install the appropriate skillpack-distributed processor.
-      throw new Error(
-        `ingest_capture: content_type '${event.content_type}' requires a content-type ` +
-          `processor that is not yet installed. Install a processor skillpack ` +
-          `(e.g. gbrain-audio-transcribe, gbrain-image-ocr) or pre-extract the ` +
-          `content to text/markdown before emitting.`,
-      );
-    }
+    assertIngestCapturePayload(event, isTombstone);
 
     // noEmbed defaults to true. Mirrors the sync handler's pattern:
     // embed runs as a separate Minion job (autopilot's embed phase OR an

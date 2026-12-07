@@ -332,4 +332,67 @@ describe('ingestion roundtrip — multi-source coordination', () => {
 
     await daemon.stop();
   }, 15_000);
+
+  test('unrecognized binary drops (.docx/.xlsx/.pptx) never save raw local paths as pages while .md/.txt/.csv still ingest cleanly', async () => {
+    const { logger } = captureLogger();
+    const handler = makeIngestCaptureHandler(engine);
+    const dispatchedEvents: IngestionEvent[] = [];
+
+    const daemon = new IngestionDaemon({
+      engine,
+      logger,
+      dispatch: captureDispatcher(handler, dispatchedEvents),
+    });
+    daemons.push(daemon);
+
+    fs.mkdirSync(inboxDir, { recursive: true });
+    const source = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 50,
+      awaitStabilityMs: 100,
+      _watchFactory: pollingWatchFactory,
+    });
+    daemon.register({ source });
+
+    const zipMagic = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const docxPath = path.join(inboxDir, 'proposal.docx');
+    const xlsxPath = path.join(inboxDir, 'model.xlsx');
+    const pptxPath = path.join(inboxDir, 'slides.pptx');
+    fs.writeFileSync(docxPath, zipMagic);
+    fs.writeFileSync(xlsxPath, zipMagic);
+    fs.writeFileSync(pptxPath, zipMagic);
+
+    const mdPath = path.join(inboxDir, 'note.md');
+    const txtPath = path.join(inboxDir, 'memo.txt');
+    const csvPath = path.join(inboxDir, 'table.csv');
+    fs.writeFileSync(mdPath, '# Inbox markdown note\n\nStill works identically.');
+    fs.writeFileSync(txtPath, 'Plain text inbox memo body.');
+    fs.writeFileSync(csvPath, 'org,tier\nacme-example,pro\n');
+
+    await daemon.start();
+    await waitFor(() => dispatchedEvents.length >= 3, 15000);
+    await new Promise((r) => setTimeout(r, 250));
+
+    expect(dispatchedEvents).toHaveLength(3);
+    const rows = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
+      'SELECT slug, compiled_truth FROM pages ORDER BY slug',
+    );
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      expect(row.compiled_truth).not.toContain(docxPath);
+      expect(row.compiled_truth).not.toContain(xlsxPath);
+      expect(row.compiled_truth).not.toContain(pptxPath);
+      expect(row.compiled_truth).not.toContain(csvPath);
+      expect(row.compiled_truth).not.toContain(inboxDir);
+    }
+    expect(rows.some((r) => r.compiled_truth.includes('Still works identically.'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('Plain text inbox memo body.'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('acme-example,pro'))).toBe(true);
+
+    expect(fs.existsSync(docxPath)).toBe(true);
+    expect(fs.existsSync(xlsxPath)).toBe(true);
+    expect(fs.existsSync(pptxPath)).toBe(true);
+
+    await daemon.stop();
+  }, 15_000);
 });

@@ -138,6 +138,68 @@ describe('ingest_capture handler — validation + routing', () => {
     );
   });
 
+  test('rejects unknown content_type (including legacy inbox-folder path-pointer jobs) without saving a page', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const rawPath = '/Users/alice-example/.gbrain/inbox/report.docx';
+    const legacyInboxEv = makeEvent({
+      source_id: 'inbox-folder',
+      source_kind: 'inbox-folder',
+      source_uri: rawPath,
+      content_type: 'unknown',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+      metadata: { original_filename: 'report.docx', size_bytes: 2048, is_text: false },
+    });
+    await expect(handler(makeJob({ event: legacyInboxEv, slug: 'inbox/legacy-docx' }))).rejects.toThrow(
+      /content_type 'unknown' requires a content-type processor/,
+    );
+
+    const bareUnknownEv = makeEvent({
+      content_type: 'unknown',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+    });
+    await expect(handler(makeJob({ event: bareUnknownEv, slug: 'inbox/bare-unknown' }))).rejects.toThrow(
+      /content_type 'unknown' requires a content-type processor/,
+    );
+
+    const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages');
+    expect(rows).toHaveLength(0);
+  });
+
+  test('rejects text-labeled event with metadata.is_text === false without saving a page', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const rawPath = '/Users/alice-example/.gbrain/inbox/deck.pptx';
+    const ev = makeEvent({
+      content_type: 'text/plain',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+      metadata: { is_text: false },
+    });
+    await expect(handler(makeJob({ event: ev, slug: 'inbox/non-text-flag' }))).rejects.toThrow(
+      /refusing non-text payload/,
+    );
+
+    const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages');
+    expect(rows).toHaveLength(0);
+  });
+
+  test('rejects text-labeled event containing binary signature or NUL byte without saving a page', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const pdfPayload = '%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj';
+    await expect(
+      handler(makeJob({ event: makeEvent({ content_type: 'text/plain', content: pdfPayload }), slug: 'inbox/bin-sig' })),
+    ).rejects.toThrow(/refusing binary payload/);
+
+    const nulPayload = 'header\0binary-body';
+    await expect(
+      handler(makeJob({ event: makeEvent({ content_type: 'text/markdown', content: nulPayload }), slug: 'inbox/bin-nul' })),
+    ).rejects.toThrow(/refusing binary payload/);
+
+    const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages');
+    expect(rows).toHaveLength(0);
+  });
+
   test('untrusted_payload flag round-trips to the result', async () => {
     const handler = makeIngestCaptureHandler(engine);
     const ev = makeEvent({ content: 'untrusted', untrusted_payload: true });
