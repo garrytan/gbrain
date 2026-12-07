@@ -16,6 +16,8 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import type { PurgeStoreProbe } from '../../src/core/engine-sql/purge-verify.ts';
+import { boundedProbe } from '../../src/core/facts/purge-verify.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -192,6 +194,60 @@ describe('engine parity: write gate holds follow their page id', () => {
       const afterOwner = { first: await alive(first), second: await alive(second) };
       const out = { distinct: first !== second, reused, afterReused, owner, afterOwner };
       expect(out).toEqual({ distinct: true, reused: 1, afterReused: { first: true, second: false }, owner: 1, afterOwner: { first: false, second: false } });
+      return out;
+    },
+  );
+
+  parityTest(
+    'the readers that look a hold up by slug find a bound hold through its page after a rename',
+    {
+      methods: ['putPage', 'getPage', 'updateSlug', 'upsertWriteGateHold', 'readFenceOverlayRows', 'readConceptStatedKinds', 'transaction', 'countPurgeProbe',
+        'setPurgeProbeTimeout'],
+    },
+    async (engine) => {
+      const idOf = async (slug: string) => Number((await engine.getPage(slug))!.id);
+      const factHold = (slug: string, fingerprint: string, extra: Record<string, unknown> = {}) =>
+        ({ ...hold('default', slug), fingerprint, payload: { row_num: 1, fact: 'x' }, ...extra });
+      await engine.putPage('notes/a', note('Alpha'));
+      const p = await idOf('notes/a');
+      await engine.upsertWriteGateHold(factHold('notes/a', 'fp-1'));
+      await engine.updateSlug('notes/a', 'notes/b');
+      // A new page takes the old name.
+      await engine.putPage('notes/a', note('Alpha again'));
+      const q = await idOf('notes/a');
+
+      // The fence overlay: is the row's fingerprint held on the page at this slug.
+      const incoming = [{ row_num: 1, claim: 'x', visibility: 'world', fp: 'fp-1' }];
+      const overlayHeld = async (slug: string) => (await engine.readFenceOverlayRows({ sourceId: 'default', slug }, incoming, { hideHeld: true }))[0]!.held;
+      const overlay = { renamed: await overlayHeld('notes/b'), reusedName: await overlayHeld('notes/a') };
+
+      // The stated-row check of a concept rebuild.
+      const lists = { derivedLinkSources: ['markdown'], statedLabelKeys: ['access'], synthesisKeys: ['type', 'title'] };
+      const stated = async (id: number, slug: string) => (await engine.readConceptStatedKinds(id, 'default', slug, lists)).kinds.includes('write_gate_holds');
+      const concept = { renamed: await stated(p, 'notes/b'), reusedName: await stated(q, 'notes/a') };
+
+      // The purge receipt's probe: what a purge of the page at this slug would leave behind.
+      const residue = async (slug: string, pageId?: number) => {
+        const probe: PurgeStoreProbe = { kind: 'slug_key', store: 'write_gate_holds', sourceId: 'default', slug, ...(pageId === undefined ? {} : { pageId }) };
+        const result = await boundedProbe(engine, probe, performance.now() + 60_000);
+        return 'unverified' in result ? result.unverified : result.count;
+      };
+      // An unbound hold at a name a page was renamed away from.
+      await engine.putPage('notes/old', note('Old'));
+      await engine.updateSlug('notes/old', 'notes/new');
+      const n = await idOf('notes/new');
+      await engine.upsertWriteGateHold(factHold('notes/old', 'fp-2'));
+      const probe = {
+        renamed: await residue('notes/b', p), reusedName: await residue('notes/a', q), noId: await residue('notes/b'),
+        unboundOwner: await residue('notes/new', n), unboundKept: await residue('notes/new', 2_000_000),
+      };
+
+      const out = { overlay, concept, probe };
+      expect(out).toEqual({
+        overlay: { renamed: true, reusedName: false },
+        concept: { renamed: true, reusedName: false },
+        probe: { renamed: 1, reusedName: 0, noId: 0, unboundOwner: 1, unboundKept: 0 },
+      });
       return out;
     },
   );
