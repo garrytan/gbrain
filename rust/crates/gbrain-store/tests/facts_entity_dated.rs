@@ -421,6 +421,25 @@ fn an_ended_fact_withdrawn_under_its_en_us_fingerprint_stays_out_of_the_dated_re
 
 #[test]
 #[ignore = "waits for the shared fingerprint helper on master"]
+fn an_ended_fact_withdrawn_under_its_en_us_circled_letter_fingerprint_stays_out_of_the_dated_read()
+{
+    // U+24B6 lower-cases to U+24D0 under `en_US.utf8`, but the Rust legacy fold does not make that substitution.
+    let claim = "Ⓐlpha joined";
+    let b = brain_withdrawn_on_en_us("facts-entity-dated-en-us-circled", claim);
+    page(&b, "notes/open");
+    insert(
+        &b,
+        vec![
+            json!({ "fact": claim, "valid_from": "2016-01-01T00:00:00.000Z", "valid_until": "2016-12-31T00:00:00.000Z" }),
+            json!({ "fact": "ended and kept", "valid_from": "2018-01-01T00:00:00.000Z", "valid_until": "2019-01-01T00:00:00.000Z" }),
+        ],
+    );
+    let got = read(&b, json!({}));
+    assert_eq!(names(&got["ended"]), ["ended and kept"]);
+}
+
+#[test]
+#[ignore = "waits for the shared fingerprint helper on master"]
 fn an_ended_mention_withdrawn_under_its_en_us_fingerprint_stays_out_of_the_mention_read() {
     let claim = "Project\u{1680}Alpha shipped";
     let b = brain_withdrawn_on_en_us("facts-mentioned-dated-en-us", claim);
