@@ -93,6 +93,11 @@ function writersOf(rust: BrainEngine, primary: BrainEngine, record: SwapRecord, 
 }
 
 
+/** True when `rust` is the Rust engine holding the store (the owner), whose store the failback fence marks. */
+function ownsRustStore(rust: BrainEngine): boolean {
+  return typeof (rust as unknown as { openStore?: unknown }).openStore === 'function';
+}
+
 export function renderFailbackPlan(p: FailbackPlan): string {
   const kd = (d: { add: number; change: number; remove: number }) => `${d.add} added, ${d.change} changed, ${d.remove} removed`;
   const fields = Object.entries(p.losses.not_carried_fields).map(([t, cols]) => `${t}.${cols.join(`, ${t}.`)}`);
@@ -147,6 +152,7 @@ export async function runEngineFailback(args: FailbackArgs, io: FailbackIo, deps
       routeCheck: () => routeOverrideRefusal(io.envNames, io.services),
       progress: line => io.err(line),
       beforeProbe: close,
+      ...(ownsRustStore(rust) ? { rustFence: async (op, runId) => (await import('../core/rust-engine/swap-fence-op.ts')).engineSwapFence(rust!, op, runId) } : {}),
     };
     if (args.resume) {
       const done = await runFailback(fb, record.failback?.plan_hash ?? '');
