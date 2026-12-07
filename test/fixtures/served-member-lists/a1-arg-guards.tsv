@@ -79,6 +79,7 @@ listCallOffCueFacts	the fact pool comes from the client scope and (source, entit
 listChunklessPagesWithContent	lists private page content without excludePrivate
 listConfigKeys	enumerates owner-token config keys
 listCorpusSample	random sample exposes private page slugs
+listDriftConflictGroups	the source, the live-page and excludePrivate flags and the slug prefixes come from the client; without requireLivePage it lists the conflict slugs of deleted pages
 listEmbeddingStateRows	slug-level rows with no privacy filter
 listEnrichCandidates	candidate lists show private thin pages
 listEntityKeyRows	identity keys; no remote need
@@ -106,15 +107,20 @@ listStaleFrontmatterKeyPages	maintenance page rows; no remote caller
 listSupersessions	fact supersessions; factPolicy flag-gated
 listTakes	take rows; privacy flag-gated
 listTypedClaimFactsAtPages	the slugs come from the client across sources and the member applies no fact privacy filter, so it returns private claim rows; the recall caller drops them afterward
+listWakeWatches	the principal comes from the client and the server does not check it, so any principal's watches can be listed
 livePageIdsAt	client picks slug and source refs
 loadContradictionsTrend	contradiction data; no remote need
 pageCollapseFacts	client picks page id; the server does not check that the caller may read those pages
 pagesLinkingTo	client picks page ids; exposes linking slugs
 projectionRebuildProgress	progress counters only; counted across every source and private page, with the scope the client chose
 readAccessMembers	by-id form answers for any id the client names (display_name, email, kind, groups): household placement looks up stored reader ids, so it cannot be limited to the caller; the list and email forms are refused
+readAccessTokenMemberGrant	the access token id is the principal claim the client sends; the token's scopes, source grant and allowed operations come back for any live token id named
+readAccessTokenReceiptGrant	the access token id is the principal claim the client sends; the token's grant columns come back for any live token id named
 readAccessTokenWriteGrant	answers the scopes, source grant and revocation of any client-named legacy token; the server guard (served/remote-arg-scope.ts) refuses any token but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readAdmissionSource	answers the local path, kind, role and guest settings of any source the client names; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
 readCycleLocks	operator job state; no remote need
+readDriftConflictBounds	the source id comes from the client; the answer is that source's request sequence range, with no source-grant check
+readDriftConflictDetails	the source and slugs come from the client; paths true also returns each page's recorded source path, with no page-policy check
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
 readFolderAccess	readers is a client argument and coverage rows are not filtered to readable sources; pin readers to the caller's bound identity
 readGuestRefPages	guest ref pages by ids and keys the client chose, soft-deleted pages included; the server guard (served/remote-arg-scope.ts) narrows them to the grant and forces the caller's page policy, row kept by ruling EMBER-L3:0912-PST
@@ -124,6 +130,8 @@ readLedgerSource	ledger source internals; no remote need
 readLocalWriterRow	returns credential hash to remote
 readManagedModeRows	host configuration; no remote need
 readManifest	client picks page id; the server does not check that the caller may read those pages
+readOAuthClientMemberGrant	the OAuth client id is the principal claim the client sends; the client's scope, sources, allowed operations and grant revision come back for any live client id named
+readOAuthClientReceiptGrant	the OAuth client id is the principal claim the client sends; the client's grant columns come back for any live client id named
 readOAuthClientWriteGrant	answers the scopes, source and deletion of any client-named OAuth client; the server guard (served/remote-arg-scope.ts) refuses any client but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readOwnerOnlySourceConfig	answers the full config of any source the client names, an owner-only source included; the server guard (served/remote-arg-scope.ts) refuses a source outside the grant and answers only the owner-only mark, row kept by ruling EMBER-L3-g1-split:1727-PST
 readPageRevisionAttribution	the page id is a client argument and the writer's principal id comes back for any page; the op checks visibility first, the raw member does not
@@ -134,14 +142,18 @@ readPersistenceBrainId	host brain id, no page data; one remote read: the A1 swap
 readProjectionReadiness	readiness counters only; counted across every source and private page, with the scope the client chose
 readProjectionReadinessGeneration	generation counter only; counted across every source and private page, with the scope the client chose
 readReferrerRecordPages	page ids come from the client; no privacy or member check, so it answers the title and dates of any page id, soft-deleted ones too
+readRequestEffects	the request id comes from the client; it returns that request's effect rows with no check that the caller wrote it
+readRowAttribution	privacy applies only when the client sends worldOnly or excludePrivate on the target; the row id and page are the client's
 readSegmentDerivations	client picks occurrence ids
 readSegmentRegions	page and chunk ids come from the client; no privacy or member check, so it answers the stored byte position of any chunk
 readSegmentTexts	client picks content hashes; no page binding
+readSharedSkillPolicyRow	the source id comes from the client; the stored shared-skill policy of any source comes back, with no check of the caller's own grant
 readSourceMembership	tells whether any client-named source exists, its incarnation and whether it is archived; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
 readSourcesNotReadable	the readable set and `excludePrivate` come from the client; the server guard (served/remote-arg-scope.ts) reads the grant as the readable set and sets excludePrivate, row kept by ruling EMBER-L3-g1-split:1727-PST
 readTransactionSettings	operator settings; no remote need
 readWriteAttributionNames	the request, OAuth client, token and local writer ids are client arguments; the operation, client name, token name and writer lane come back for any id named
 readWriteRequestsByRequestIds	the principal comes from the client, so a caller could read the write requests of another principal; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
+readWriteWatermarkRow	the source id comes from the client; the answer is that source's indexed commit and request counts, with no source-grant check
 readWriterSlugFence	the principal comes from the client, so a caller could read another OAuth client's or local writer's slug fence; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 relationalChainHop	client picks page ids; the server does not check that the caller may read those pages
 relationalFanout	client picks page ids; the server does not check that the caller may read those pages

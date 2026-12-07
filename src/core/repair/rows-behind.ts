@@ -31,6 +31,7 @@ import { ROWS_BEHIND_DOCS, rowRefusal, scanRowsBehind, type RowBehind } from '..
 import { SYNC_READ_BOUND } from '../persistence/sync-blobs.ts';
 import { readGitHold, writeGitHold, type GitHoldRecord } from '../persistence/sync-holds.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export const rowsBehindPreviewCommand = (sourceId: string) => `gbrain repair rows-behind --source ${sourceId}`;
 const previewFix = (sourceId: string) => readFix('Previews the rows behind the sync checkpoint again; writes nothing.', { argv: ['gbrain', 'repair', 'rows-behind', '--source', sourceId, '--json'] });
@@ -178,7 +179,7 @@ async function applyRow(ctx: OperationContext, row: ApprovedRow, embed: boolean)
       beforeHash: sha256(bytes), resultDigest: row.digest!, expected_revision: row.revision, noEmbed: !embed, repairKind: 'rows-behind' });
     return { applied: true, outcome: 'reimported', detail: { request_id: requestId, path: row.path, checkpoint: row.checkpoint, blob: row.blob, status: outcome.status, hold_cleared: outcome.hold_cleared === true } };
   } catch (error) {
-    if (acceptedPendingReceipt(error) || !(error instanceof OperationError)) throw error;
+    if (acceptedPendingReceipt(error) || !(error instanceof OperationError) || isTransactionContention(error)) throw error;
     if (['changed_since_preview', 'revision_conflict', 'page_identity_changed', 'page_not_found', 'source_changed'].includes(error.code)) return changed(error.code, { request_id: requestId });
     if (error.code === 'sync_in_progress') return { applied: false, outcome: 'skipped', reason: 'sync_in_progress', detail: { request_id: requestId, message: error.message } };
     throw error;

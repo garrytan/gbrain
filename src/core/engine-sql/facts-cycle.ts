@@ -52,21 +52,44 @@ export async function listFreshExtractionOutcomes(raw: EngineRawRead, sourceId: 
   );
 }
 
-/** The fence row numbers of one page coordinate. */
-export interface FenceRowGroupRow { source_id: string; source_markdown_slug: string; row_nums: number[]; all_expired: boolean }
+/** One conversation-miner (`cli:extract-conversation-facts*`) row of a page coordinate, as the fence compare reads it. */
+export interface FenceCliRow { row_num: number; fact: string; visibility: string; expired: boolean }
 
 /**
- * The v0.32.2 verify read: every page coordinate with fenced rows (a row number, not a conversation-miner `cli:` row),
- * its row numbers in order and whether every one is expired. No ORDER BY: the groups come back in no set order.
+ * The fence row numbers of one page coordinate: the fence-owned rows (`row_nums`, `all_expired` over those only, true for
+ * none) and the conversation-miner rows (`cli_rows`; Postgres may hand the JSON back as text).
+ */
+export interface FenceRowGroupRow {
+  source_id: string;
+  source_markdown_slug: string;
+  row_nums: number[];
+  cli_rows: FenceCliRow[] | string;
+  all_expired: boolean;
+}
+
+/**
+ * The v0.32.2 verify read: every page coordinate with a row number, split into fence-owned rows (including `cli:remember`)
+ * and conversation-miner rows (`cli:extract-conversation-facts*`, #10995) so miner rows present in a page's fence compare
+ * like-for-like by (row number, claim, visibility, expiry) while fence-less miner rows stay excluded; `all_expired` (#6685)
+ * tracks only the fence-owned rows. Groups come back by source and slug.
  */
 export async function listFenceRowGroups(raw: EngineRawRead): Promise<FenceRowGroupRow[]> {
   return raw<FenceRowGroupRow>(
-    `SELECT source_id, source_markdown_slug, array_agg(row_num ORDER BY row_num) AS row_nums,
-              bool_and(expired_at IS NOT NULL) AS all_expired
+    `SELECT source_id,
+              source_markdown_slug,
+              COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), ARRAY[]::integer[]) AS row_nums,
+              COALESCE(
+                json_agg(
+                  json_build_object('row_num', row_num, 'fact', fact, 'visibility', visibility, 'expired', expired_at IS NOT NULL)
+                  ORDER BY row_num
+                ) FILTER (WHERE COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'),
+                '[]'::json
+              ) AS cli_rows,
+              COALESCE(bool_and(expired_at IS NOT NULL) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), true) AS all_expired
          FROM facts
         WHERE row_num IS NOT NULL
-          AND COALESCE(source, '') NOT LIKE 'cli:%'
-        GROUP BY source_id, source_markdown_slug`,
+        GROUP BY source_id, source_markdown_slug
+        ORDER BY source_id, source_markdown_slug`,
   );
 }
 

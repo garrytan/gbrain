@@ -359,50 +359,49 @@ export async function lockPageById(raw: EngineRawRead, pageId: number): Promise<
 export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string; carried: boolean }
 
 /**
- * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free
- * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer
- * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.
+ * Which active rows of the page the enclosing publication retires (and which may therefore hand their free relink to a
+ * replacement row). `none`: no active row; `all`: every active row; `windows`: the active rows in the `replace` window
+ * keys, plus, when `live` is set, the active rows outside the `live` window keys (and every unanchored active row).
  */
 export type RelinkCarryActiveScope =
   | { kind: 'none' }
   | { kind: 'all' }
   | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
 
+/** Options of listClearedRelinkedFacts: `candidates` limits the claims read; `activeScope` also reads active rows (see RelinkCarryActiveScope). */
+export interface ClearedRelinkedFactsOpts { candidates?: readonly string[]; activeScope?: RelinkCarryActiveScope }
+
+/** The predicate of an active row the publication retires, for scope `windows`. */
+function retiringWindowsFragment(scope: { replace: readonly string[]; live: readonly string[] | null }): SqlFragment {
+  const parts: SqlFragment[] = [];
+  if (scope.replace.length > 0) parts.push(sqlFragment`(f.source_window IS NOT NULL AND ${trustedSql(WINDOW_KEY_SQL)} = ANY(${[...scope.replace]}::text[]))`);
+  if (scope.live !== null) parts.push(sqlFragment`(f.source_window IS NULL OR NOT (${trustedSql(WINDOW_KEY_SQL)} = ANY(${[...scope.live]}::text[])))`);
+  return parts.length ? sqlFragment`(f.expired_at IS NULL AND (${joinFragments(parts, ' OR ')}))` : sqlFragment`FALSE`;
+}
+
 /**
- * The page's prior conversation rows stating one of the claims `facts`, the rows the publication retires first, then newest
- * first (#10443: expired rows are kept as history, so the caller takes each claim's first row). With no `activeScope` only
- * expired rows are read; with one, active rows are read too and `retiring` decides which active rows rank first and may
- * carry (GST-5200). `carried` marks a carry-eligible row a relink had linked to a still-live entity page, whose entity a
- * replacement inherits (a stored window always has all three key parts, facts_source_window_chk, so the window test is
- * never NULL on a real row). The text is master's caller text, except that the window scope binds the window keys once per
- * use of the retiring predicate, numbered in order of appearance (master bound the page first and reused $4 and $5).
+ * The page's conversation facts a replacement row may inherit an entity from, newest first (#10443: expired rows are kept
+ * as history, so the caller takes each claim's newest prior row). `carried` marks a row a relink had linked to a
+ * still-live entity page, whose entity a replacement inherits. Without `activeScope` only expired rows are read. With it
+ * (GST-5200) active rows are read too: an active row the publication retires sorts first and may be carried, an expired
+ * row may be carried, and an active row the publication keeps is read (so a newer kept row vetoes an older relink) but
+ * never carried.
  */
-export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string, facts: readonly string[],
-  activeScope?: RelinkCarryActiveScope): Promise<ClearedRelinkedFactRow[]> {
-  const expiryFilter = activeScope ? '' : ' AND f.expired_at IS NOT NULL';
-  // The retiring predicate appears twice (carry eligibility and the ORDER BY); each use binds its own copy of the window
-  // keys, so renderFragment numbers every placeholder in order.
-  const retiring = (): SqlFragment => {
-    if (!activeScope || activeScope.kind === 'none') return sqlFragment`FALSE`;
-    if (activeScope.kind === 'all') return sqlFragment`f.expired_at IS NULL`;
-    const parts: SqlFragment[] = [];
-    if (activeScope.replace.length > 0) {
-      parts.push(sqlFragment`(f.source_window IS NOT NULL AND ${trustedSql(WINDOW_KEY_SQL)} = ANY(${[...activeScope.replace]}::text[]))`);
-    }
-    if (activeScope.live !== null) {
-      parts.push(sqlFragment`(f.source_window IS NULL OR NOT (${trustedSql(WINDOW_KEY_SQL)} = ANY(${[...activeScope.live]}::text[])))`);
-    }
-    return parts.length > 0 ? sqlFragment`(f.expired_at IS NULL AND (${joinFragments(parts, ' OR ')}))` : sqlFragment`FALSE`;
-  };
-  const carryEligible = !activeScope || activeScope.kind === 'all' ? sqlFragment`TRUE`
-    : activeScope.kind === 'none' ? sqlFragment`f.expired_at IS NOT NULL`
-      : sqlFragment`(f.expired_at IS NOT NULL OR ${retiring()})`;
-  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${carryEligible} AND ${trustedSql(RELINKED_DERIVED_ROW)}
+export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string, opts: ClearedRelinkedFactsOpts = {}): Promise<ClearedRelinkedFactRow[]> {
+  const scope = opts.activeScope;
+  const retiring = !scope || scope.kind === 'none' ? sqlFragment`FALSE`
+    : scope.kind === 'all' ? sqlFragment`f.expired_at IS NULL` : retiringWindowsFragment(scope);
+  const eligible = !scope || scope.kind === 'all' ? null
+    : scope.kind === 'none' ? sqlFragment`f.expired_at IS NOT NULL` : sqlFragment`(f.expired_at IS NOT NULL OR ${retiring})`;
+  const carried = eligible ? sqlFragment`${eligible} AND ${trustedSql(RELINKED_DERIVED_ROW)}` : sqlFragment`${trustedSql(RELINKED_DERIVED_ROW)}`;
+  const claims = opts.candidates ? sqlFragment` AND f.fact = ANY(${[...opts.candidates]}::text[])` : sqlFragment``;
+  const expiry = scope ? sqlFragment`` : sqlFragment` AND f.expired_at IS NOT NULL`;
+  const order = scope ? sqlFragment`(CASE WHEN ${retiring} THEN 0 ELSE 1 END), f.id DESC` : sqlFragment`f.id DESC`;
+  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${carried}
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
       FROM facts f
-      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.fact = ANY(${[...facts]}::text[])
-        AND f.source LIKE 'cli:extract-conversation-facts%'${trustedSql(expiryFilter)}
-      ORDER BY (CASE WHEN ${retiring()} THEN 0 ELSE 1 END), f.id DESC`);
+      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug}${claims} AND f.source LIKE 'cli:extract-conversation-facts%'${expiry}
+      ORDER BY ${order}`);
   return raw<ClearedRelinkedFactRow>(text, params);
 }
 

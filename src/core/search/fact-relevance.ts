@@ -37,8 +37,8 @@ import type { FactPoolScope, FactPoolFilters, RelevanceVector } from '../engine-
 export { ENDED_FACT_SQL } from '../engine-sql/facts-trust.ts';
 import { CALLED_OFF } from '../engine-sql/facts-recall.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
-import { RETRACTION } from './saved-facts-match.ts';
-import type { SlotRow, UnslottedTransitionRow } from '../facts/slots.ts';
+import { RETRACTION } from './retraction-cues.ts';
+import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);

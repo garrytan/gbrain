@@ -150,11 +150,8 @@ async function sourceBoundary(engine: BrainEngine, sourceId: string, jobName: Re
   return { canonicalRoot, worktreeRoot, sourceCreatedAt: source.created_at.toISOString() };
 }
 
-/**
- * An engine the principal check reads through: an OAuth client through readOauthClient, a legacy token through its
- * typed readJobPrincipal, or (a test double) only executeRaw.
- */
-export type JobPrincipalEngine = Pick<BrainEngine, 'readOauthClient'> & (Pick<BrainEngine, 'readJobPrincipal'> | Pick<BrainEngine, 'executeRaw'>);
+/** An engine the principal check reads through: the typed readJobPrincipal (an OAuth client's row and a legacy token's), or (a test double) only executeRaw. */
+export type JobPrincipalEngine = Pick<BrainEngine, 'readJobPrincipal'> | Pick<BrainEngine, 'executeRaw'>;
 
 export async function assertCurrentRemoteJobPrincipal(engine: JobPrincipalEngine, authority: RemoteJobAuthority): Promise<void> {
   const { principal, grant } = authority;
@@ -162,8 +159,8 @@ export async function assertCurrentRemoteJobPrincipal(engine: JobPrincipalEngine
   let scopes: string[], sourceId: string | undefined;
   if (principal.kind === 'oauth_client') {
     // No fallback projections: an incomplete auth schema cannot authorize background work.
-    const found = await engine.readOauthClient(principal.id);
-    const row = found && requireOauthClientColumns(found as unknown as Record<string, unknown>, ['client_id', 'deleted_at', 'scope', 'source_id', 'bound_slug_prefixes', 'surface', 'allowed_operations']);
+    const found = await read(principal);
+    const row = found && requireOauthClientColumns(found, ['client_id', 'deleted_at', 'scope', 'source_id', 'bound_slug_prefixes', 'surface', 'allowed_operations']);
     if (!row || row.deleted_at != null) deny('OAuth client is missing or revoked', `OAuth client ${principal.id} was deleted or revoked, so this job does not run. Reconnect with a current client and submit a new job.`);
     scopes = typeof row.scope === 'string' ? row.scope.split(/\s+/).filter(Boolean) : [];
     sourceId = typeof row.source_id === 'string' ? row.source_id : undefined;
@@ -254,8 +251,8 @@ async function assertCurrentAgent(engine: BrainEngine, a: RemoteAgentAuthority, 
     return;
   }
   // Preserve the older explicit authority shape for already accepted jobs.
-  const found = await engine.readOauthClient(a.principal.id);
-  const row = found && requireOauthClientColumns(found as unknown as Record<string, unknown>, ['deleted_at', 'scope', 'source_id', 'bound_tools', 'bound_source_id', 'bound_slug_prefixes']);
+  const found = await engine.readJobPrincipal({ kind: 'oauth_client', id: a.principal.id });
+  const row = found && requireOauthClientColumns(found, ['deleted_at', 'scope', 'source_id', 'bound_tools', 'bound_source_id', 'bound_slug_prefixes']);
   if (!row || row.deleted_at != null) deny('agent owner is missing or revoked', `OAuth client ${a.principal.id}, which owns this agent job, was deleted or revoked. Reconnect with a current client and submit a new job.`);
   const scopes = typeof row.scope === 'string' ? row.scope.split(/\s+/) : [];
   if (!hasScope(a.grant.scopes, 'agent') || !hasScope(scopes, 'agent')) deny('original and current grants must include agent scope',

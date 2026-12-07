@@ -30,7 +30,12 @@ function stripOwnerFallbackNote(context: string | null | undefined): string | nu
   return parts.length ? parts.join(CONTEXT_NOTE_SEPARATOR) : null;
 }
 
-/** Which active rows of the page the enclosing publication retires (defined with the statement that reads it, engine-sql/facts-conversation.ts). */
+/**
+ * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free
+ * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer
+ * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.
+ * Defined with the statement that reads it (engine-sql/facts-conversation.ts).
+ */
 export type { RelinkCarryActiveScope };
 
 const isRelinkCandidate = (row: { entity_slug?: string | null; context?: string | null }): boolean =>
@@ -47,7 +52,8 @@ export async function inheritRelinkedEntities<T extends { fact: string; entity_s
   const candidates = [...new Set(rows.filter(isRelinkCandidate).map(row => row.fact))];
   if (!candidates.length) return rows;
   // #10443: expired rows are kept as history, so only each claim's newest prior row decides; an older relink never overrides a later entity.
-  const prior = await db.listClearedRelinkedFacts(sourceId, slug, candidates, opts.activeScope);
+  // GST-5200: with an active scope the read also takes active rows; a retiring one sorts first and may be carried.
+  const prior = await db.listClearedRelinkedFacts(sourceId, slug, { candidates, ...(opts.activeScope ? { activeScope: opts.activeScope } : {}) });
   if (!prior.length) return rows;
   const byClaim = new Map<string, { entity_slug: string; context: string; carried: boolean }>();
   for (const p of prior) if (!byClaim.has(p.fact)) byClaim.set(p.fact, p);

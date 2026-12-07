@@ -1196,7 +1196,7 @@ fn a_log_brain_at_an_older_base_upgrades_inside_the_log() {
         let mut tx = kv.begin_write().unwrap();
         let mut format: Value =
             serde_json::from_slice(&tx.get(&keys::meta("format")).unwrap().unwrap()).unwrap();
-        format["log"]["base_format"] = json!(gbrain_store::FORMAT_VERSION + 1);
+        format["log"]["base_format"] = json!(gbrain_store::SEEDED_FORMAT_VERSION + 1);
         tx.put(&keys::meta("format"), &serde_json::to_vec(&format).unwrap())
             .unwrap();
         tx.commit().unwrap();

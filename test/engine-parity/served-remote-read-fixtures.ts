@@ -6,6 +6,7 @@
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { chunk } from './chunk-fixtures.ts';
+import { recordingEngine } from './harness.ts';
 
 /** The owner's stdio pipe as a remote caller: world facts only, the default source. */
 export const STDIO = { remote: true, admissionOrigin: 'interactive', transport: 'stdio', takesHoldersAllowList: ['world'], sourceId: 'default' } as const;
@@ -60,3 +61,10 @@ export async function remoteCall(engine: BrainEngine, op: string, params: Record
 
 /** The hidden markers a text carries. */
 export const leaked = (text: string): string[] => HIDDEN_MARKS.filter(mark => text.includes(mark));
+
+/** The recording proxy: the members called and the typed refusals. */
+export function watched(engine: BrainEngine) {
+  const calls = new Set<string>();
+  const refusals: unknown[] = [];
+  return { engine: recordingEngine(engine, calls, refusals), calls, refused: () => refusals.map(e => String((e as { message?: unknown }).message ?? e).slice(0, 120)) };
+}

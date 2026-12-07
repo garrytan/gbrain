@@ -18,7 +18,11 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { runCli } from '../helpers/cli-spawn.ts';
 import { operations, operationsByName } from '../../src/core/operations.ts';
 import {
   CODE_CALLERS_DESCRIPTION,
@@ -70,6 +74,30 @@ describe('v0.34 W3 — code-intel MCP ops registered', () => {
     expect(operationsByName.code_refs!.scope).toBe('read');
     expect(operationsByName.code_refs!.description).toStartWith(CODE_REFS_DESCRIPTION);
   });
+
+  test('all six suspended code-read ops are localOnly', () => {
+    for (const name of ['code_callers', 'code_callees', 'code_def', 'code_refs', 'code_blast', 'code_flow']) {
+      expect(operationsByName[name]!.localOnly).toBe(true);
+    }
+  });
+
+  test('gbrain call dispatches code_def on the trusted local host', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-code-local-'));
+    const dbPath = join(home, '.gbrain', 'brain.pglite');
+    mkdirSync(join(home, '.gbrain'), { recursive: true });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: dbPath }));
+    const localEngine = new PGLiteEngine();
+    try {
+      await localEngine.connect({ engine: 'pglite', database_path: dbPath });
+      await localEngine.initSchema();
+      await localEngine.disconnect();
+      const result = await runCli(['call', 'code_def', '{"symbol":"exampleFn"}'], { home, cwd: home });
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).symbol).toBe('exampleFn');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test('all four code_* ops have a symbol param marked required', () => {
     for (const opName of ['code_callers', 'code_callees', 'code_def', 'code_refs']) {

@@ -418,9 +418,11 @@ call '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","a
 ## Temporary code-inspection availability
 
 `code_def`, `code_refs`, `code_callers`, `code_callees`, `code_blast`, and
-`code_flow` are temporarily restricted to explicitly trusted local callers.
-Remote and unset-trust calls receive an availability error before code storage
-or traversal caches are read. Remote search also omits optional code-graph
+`code_flow` are marked `localOnly` and temporarily restricted to explicitly
+trusted local callers. Remote HTTP MCP catalogs (`tools/list`, `request_tools`)
+do not advertise them and remote MCP calls return `unknown_tool`; direct
+in-handler remote or unset-trust calls still receive an availability error
+before code storage or traversal caches are read. Remote search also omits optional code-graph
 expansion. Rebuilding search chunks restores ordinary chunk retrieval; it does
 not lift this separate code-tool restriction. No remote permission override is
 available. Trusted local code commands retain their existing behavior.

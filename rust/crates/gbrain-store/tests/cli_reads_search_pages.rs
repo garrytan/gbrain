@@ -203,15 +203,19 @@ fn twin_page(store: &Store, source_id: &str, slug: &str, frontmatter: Value) -> 
         .unwrap()
 }
 
-fn twin_query(slug: &str, source_ids: Option<&[&str]>, private: bool) -> PageTwinQuery {
+fn twin_query(slug: &str, source_ids: Option<&[&str]>, hide_private: bool) -> PageTwinQuery {
     PageTwinQuery {
         slug: slug.into(),
         source_ids: source_ids.map(|ids| ids.iter().map(|s| s.to_string()).collect()),
-        exclude_private: private.then(|| PrivacyPolicy {
-            honor_aliases: true,
-            entity_privacy: true,
-            ..Default::default()
-        }),
+        exclude_private: hide_private.then(twin_privacy_policy),
+    }
+}
+
+fn twin_privacy_policy() -> PrivacyPolicy {
+    PrivacyPolicy {
+        honor_aliases: true,
+        entity_privacy: true,
+        ..Default::default()
     }
 }
 

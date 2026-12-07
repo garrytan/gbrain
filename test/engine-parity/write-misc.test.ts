@@ -762,7 +762,7 @@ describe('engine parity: write misc', () => {
         live: { name: 'live', scopes: ['admin'], revoked: false },
         upper: 'live',
         revoked: { name: 'revoked', revoked: true },
-        clientLive: { client_id: 'client-live', deleted_at: false, scope: 'admin', source_id: 'default', bound_slug_prefixes: null, surface: 'full', allowed_operations: null },
+        clientLive: { client_id: 'client-live', deleted_at: false, scope: 'admin', source_id: 'default', bound_slug_prefixes: null, surface: 'full', allowed_operations: null, bound_tools: null, bound_source_id: null },
         clientGone: { scope: 'read', source_id: null, deleted: true },
         tokenAsClient: null,
         clientAsToken: 'refused',

@@ -1,6 +1,6 @@
 #!/bin/bash
 # trunk-docs-gate.sh <sha> <base>
-# Docs-only lane of the trunk push gate (Ember ruling, 2026-11-21 4:47 AM PST: a docs-only push to
+# Docs-only lane of the trunk push gate (trunk lead ruling, 2026-11-21 4:47 AM PST: a docs-only push to
 # rust-engine/main is gated by docs-repo-paths + build-llms, then CI on the exact pushed head).
 # It passes only when:
 #   1. <base> has a full GATE PASS in /var/tmp/trunk/pushgate-logs/<base>/summary.txt (the code tree was gated),

@@ -171,7 +171,11 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   if (changes.sourceId != null && changes.sourcesNone === undefined) after.sourcesNone = false;
   after.boundBrainId = normalizeGrantBrain(after.boundBrainId);
   if (after.sourcesNone === true && after.readShared === true && patch.readShared !== true) throw (await import('./read-shared.ts')).readSharedNoSourceRefusal('client', before.clientId);
-  validateClientGrant(after, await grantValidationContext(db, opts.servingBrainId));
+  const validationCtx = await grantValidationContext(db, opts.servingBrainId);
+  validateClientGrant(after, {
+    ...validationCtx,
+    ...(before.allowedOperations ? { retainedOperationNames: new Set(before.allowedOperations) } : {}),
+  });
   if (JSON.stringify({ ...after, revision: before.revision }) === JSON.stringify(before)) {
     return { before, after: before, revision: before.revision, dryRun: opts.dryRun === true };
   }
@@ -225,7 +229,11 @@ export async function recordFirstConsentInTransaction(db: GrantDatabase, clientI
       : await db.readSourceArchivedForShare(after.sourceId);
     if (archived !== false) throw new GrantError('invalid_grant', `Source "${after.sourceId}" is not active; review a fresh request`);
   }
-  validateClientGrant(after, await grantValidationContext(db));
+  const consentCtx = await grantValidationContext(db);
+  validateClientGrant(after, {
+    ...consentCtx,
+    ...(before.allowedOperations ? { retainedOperationNames: new Set(before.allowedOperations) } : {}),
+  });
   await persistGrant(db, before, after, actor, 'consent');
   return { before, after, revision: 1, dryRun: false };
 }

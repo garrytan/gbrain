@@ -94,7 +94,7 @@ export interface FactsStatementMembers {
   listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
   /** The unexpired audit rows of `slugs` written by one of `sources`, by slug, the rows of `preferredSource` first within a page. */
   listFreshExtractionOutcomes(sourceId: string, slugs: string[], sources: string[], preferredSource: string): Promise<FactsCycleSql.ExtractionOutcomeRow[]>;
-  /** Every page coordinate with fenced rows (no `cli:` rows): its row numbers in order and whether every row is expired. No set order. */
+  /** Every page coordinate with a row number: its fence-owned row numbers in order, its conversation-miner rows and whether every fence-owned row is expired. By source and slug. */
   listFenceRowGroups(): Promise<FactsCycleSql.FenceRowGroupRow[]>;
   /** The source and page slug (the row's page, else its entity) of fact `id`, or null for no such row. */
   readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
@@ -807,7 +807,7 @@ export interface FactsStatementMembers {
   /** Locks one page row until the transaction ends. */
   lockPageById(pageId: number): Promise<void>;
   /** The page's expired conversation facts, newest first; `carried` marks one a relink had linked to a still-live entity page (#10443: the caller takes each claim's newest row). */
-  listClearedRelinkedFacts(sourceId: string, slug: string, facts: readonly string[], activeScope?: FactsConversationSql.RelinkCarryActiveScope): Promise<FactsConversationSql.ClearedRelinkedFactRow[]>;
+  listClearedRelinkedFacts(sourceId: string, slug: string, opts?: FactsConversationSql.ClearedRelinkedFactsOpts): Promise<FactsConversationSql.ClearedRelinkedFactRow[]>;
   /** How many of the facts `ids` carry an embedding. */
   countEmbeddedFactsAmong(sourceId: string, ids: number[]): Promise<number>;
   // Facts statements, write path and recall pool reads (engine-sql/facts-trust.ts, facts-recall.ts)

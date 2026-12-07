@@ -100,6 +100,7 @@ test/engine-parity/derivation-inputs.test.ts	5	0
 test/engine-parity/derivation-purge-record.test.ts	5	0
 test/engine-parity/derivation-sweep.test.ts	4	0
 test/engine-parity/derived-edge-nonowner-proof.test.ts	2	0
+test/engine-parity/disabled-member-writes.test.ts	6	0
 test/engine-parity/distinct-page-writers.test.ts	2	0
 test/engine-parity/doctor-acc.test.ts	9	0
 test/engine-parity/doctor-brain.test.ts	4	0
@@ -169,7 +170,7 @@ test/engine-parity/fact-trajectory-widening.test.ts	3	0
 test/engine-parity/fact-update-guard.test.ts	5	0
 test/engine-parity/fact-visibility-widening.test.ts	5	0
 test/engine-parity/facts-arm-query-strict.test.ts	3	0
-test/engine-parity/facts-conversation-sites.test.ts	23	0
+test/engine-parity/facts-conversation-sites.test.ts	24	0
 test/engine-parity/facts-cycle-sites.test.ts	16	0
 test/engine-parity/facts-cycle.test.ts	15	0
 test/engine-parity/facts-doctor.test.ts	17	0
@@ -273,7 +274,7 @@ test/engine-parity/local-writer-admin.test.ts	2	0
 test/engine-parity/local-writer-rotate.test.ts	4	0
 test/engine-parity/loop-mutes.test.ts	5	0
 test/engine-parity/managed-claims-on-rust.test.ts	6	0
-test/engine-parity/managed-git-commit-holds.test.ts	5	0
+test/engine-parity/managed-git-commit-holds.test.ts	4	1
 test/engine-parity/managed-import-sources-extract.test.ts	0	0
 test/engine-parity/managed-on-rust.test.ts	12	0
 test/engine-parity/managed-publication-rerun.test.ts	4	0
@@ -419,7 +420,7 @@ test/engine-parity/repair-fence-records.test.ts	4	0
 test/engine-parity/repair-fence-scans.test.ts	3	0
 test/engine-parity/repair-frontmatter-holds.test.ts	0	1
 test/engine-parity/repair-generation-kinds.test.ts	6	0
-test/engine-parity/repair-history-kinds.test.ts	14	0
+test/engine-parity/repair-history-kinds.test.ts	15	0
 test/engine-parity/repair-hold-reads.test.ts	3	0
 test/engine-parity/repair-owner-kinds.test.ts	5	0
 test/engine-parity/repair-page-reads.test.ts	3	0
@@ -491,9 +492,11 @@ test/engine-parity/served-remote-g1-search-probes.test.ts	2	0
 test/engine-parity/served-remote-graph.test.ts	2	0
 test/engine-parity/served-remote-health.test.ts	5	0
 test/engine-parity/served-remote-ingest-log.test.ts	1	0
+test/engine-parity/served-remote-jobs.test.ts	4	0
 test/engine-parity/served-remote-keyword-search.test.ts	1	0
 test/engine-parity/served-remote-links.test.ts	1	0
 test/engine-parity/served-remote-minion-queue.test.ts	3	0
+test/engine-parity/served-remote-oauth-principal.test.ts	3	0
 test/engine-parity/served-remote-ontology.test.ts	3	0
 test/engine-parity/served-remote-page-body.test.ts	1	0
 test/engine-parity/served-remote-page-versions.test.ts	1	0
@@ -505,11 +508,15 @@ test/engine-parity/served-remote-resolve.test.ts	4	0
 test/engine-parity/served-remote-salience.test.ts	2	0
 test/engine-parity/served-remote-search-reads.test.ts	9	0
 test/engine-parity/served-remote-segmented.test.ts	4	0
+test/engine-parity/served-remote-skills-catalog.test.ts	1	0
+test/engine-parity/served-remote-skills-membership.test.ts	0	0
 test/engine-parity/served-remote-sources.test.ts	5	0
 test/engine-parity/served-remote-takes.test.ts	3	0
 test/engine-parity/served-remote-think.test.ts	4	0
 test/engine-parity/served-remote-timeline.test.ts	2	0
 test/engine-parity/served-remote-transactions.test.ts	1	0
+test/engine-parity/served-remote-watches.test.ts	2	0
+test/engine-parity/served-remote-write-requests.test.ts	6	0
 test/engine-parity/served-remote-writes.test.ts	6	0
 test/engine-parity/session-state-cap.test.ts	13	0
 test/engine-parity/session-state.test.ts	7	0
@@ -519,6 +526,7 @@ test/engine-parity/skill-pack-roots.test.ts	2	0
 test/engine-parity/slack-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/slot-ends-callers.test.ts	3	0
 test/engine-parity/slot-ends-refusal.test.ts	1	0
+test/engine-parity/slot-ends-unslotted-gap.test.ts	1	0
 test/engine-parity/slug-normalize.test.ts	4	13
 test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/snapshot-body-generation.test.ts	3	0
@@ -548,6 +556,7 @@ test/engine-parity/sync-checkpoint-callers.test.ts	1	0
 test/engine-parity/sync-checkpoint.test.ts	2	0
 test/engine-parity/sync-import-provenance.test.ts	4	0
 test/engine-parity/sync-pass-pages.test.ts	4	0
+test/engine-parity/sync-pass-row-first-lease.test.ts	1	0
 test/engine-parity/sync-requests.test.ts	3	0
 test/engine-parity/sync-restored-file-holds.test.ts	0	1
 test/engine-parity/sync-route.test.ts	6	0
@@ -556,7 +565,7 @@ test/engine-parity/sync-run.test.ts	1	0
 test/engine-parity/sync-stamp.test.ts	2	0
 test/engine-parity/sync-status-reads.test.ts	10	0
 test/engine-parity/sync-swap-reads.test.ts	6	0
-test/engine-parity/sync-txn-rerun.test.ts	4	0
+test/engine-parity/sync-txn-rerun.test.ts	3	1
 test/engine-parity/sync20-trust-a.test.ts	2	0
 test/engine-parity/take-held-rows.test.ts	2	0
 test/engine-parity/take-proposals.test.ts	9	0

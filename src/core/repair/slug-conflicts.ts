@@ -89,6 +89,7 @@ import { gitChildEnv } from '../git-env.ts';
 import { commitPushCommand } from '../git/commit-push.ts';
 import { recordSlugLineAlias } from '../page-state/rename-alias.ts';
 import { canonicalOriginPage, originConflictMessage } from '../persistence/origin-guard.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 type Tier = 'deterministic' | 'llm';
 type DeterministicRule = 'absent_page' | 'different_type';
@@ -657,7 +658,7 @@ async function write(ctx: OperationContext, src: FenceSource, cand: Candidate, a
       const persistence = outcome.persistence as { git_state?: string } | undefined;
       return { applied: true, outcome: 'repaired', detail: { ...detail, mode: 'managed', imported: outcome.status, hold_cleared: await kept(outcome.hold_cleared === true), committed: persistence?.git_state ?? 'not_requested' }, ...spend };
     } catch (error) {
-      if (error instanceof OperationError && ['changed_since_preview', 'revision_conflict', 'page_identity_changed', 'source_changed'].includes(error.code)) {
+      if (error instanceof OperationError && !isTransactionContention(error) && ['changed_since_preview', 'revision_conflict', 'page_identity_changed', 'source_changed'].includes(error.code)) {
         await kept(false);
         return { applied: false, outcome: 'skipped', reason: 'changed_since_read', detail: { ...detail, message: `${cand.path} changed while it was being repaired; the next run reads it again.` }, ...spend };
       }

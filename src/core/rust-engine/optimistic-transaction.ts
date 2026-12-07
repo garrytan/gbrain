@@ -45,15 +45,20 @@ interface Executor { Pool: new (threads: number) => { shutdown(waitMs: number): 
 type Attempt<T> = { kind: 'done'; value: T } | { kind: 'conflict'; error: unknown };
 
 /**
- * What a rerun of one transaction keeps from the runs before it: the keys they lost on (a rerun queues for them first)
- * and the first run's single-flight age (a rerun keeps its place, wait-die). In process the retry loop below keeps it;
+ * What a rerun of one transaction keeps from the runs before it: the keys they lost on (a rerun queues for them first:
+ * the store's write-conflict keys, hex, and the page keys a single-flight wait-die refusal named, `pages`, keyed by
+ * `<source>/<slug>`) and the first run's single-flight age (a rerun keeps its place, wait-die). In process the retry loop below keeps it;
  * a transaction over the wire is run again by its client from a fresh server transaction, so the brain server carries
  * it from the lost run to the client's rerun (served/session-calls.ts) in the transaction's options
  * (`withTransactionRerun`).
  */
-export interface TransactionRerun { readonly keys: Set<string>; readonly age: { value?: number } }
+export interface TransactionRerun {
+  readonly keys: Set<string>;
+  readonly pages: Map<string, { source_id: string; slug: string }>;
+  readonly age: { value?: number };
+}
 
-export function newTransactionRerun(): TransactionRerun { return { keys: new Set(), age: {} }; }
+export function newTransactionRerun(): TransactionRerun { return { keys: new Set(), pages: new Map(), age: {} }; }
 
 /** The options key that carries a rerun's state; a symbol, so no caller sets it by accident or over the wire. */
 const TRANSACTION_RERUN: unique symbol = Symbol('gbrain.transaction-rerun') as never;
@@ -85,9 +90,16 @@ function transactionDeadlineOf(opts: TransactionOptions | undefined): number | u
  */
 export function noteLostConflict(rerun: TransactionRerun, error: unknown): boolean {
   if (!isConflict(error)) return false;
+  noteLostKey(rerun, error);
+  return true;
+}
+
+/** Records the key a lost run names (a write-conflict key, or the page key of a single-flight refusal) into `rerun`. */
+function noteLostKey(rerun: TransactionRerun, error: unknown): void {
   const lost = conflictHex(error);
   if (lost) rerun.keys.add(lost);
-  return true;
+  const page = flightKey(error);
+  if (page) rerun.pages.set(`${page.source_id}/${page.slug}`, page);
 }
 
 /** The rerun state `opts` carry (`withTransactionRerun`), or a fresh one. */
@@ -171,6 +183,22 @@ function deadlineError(member: string): Error {
 /** The full key (hex) a store `write_conflict` names, or null (a single-flight refusal names a page key instead). */
 function conflictHex(error: unknown): string | null {
   return /write conflict on key ([0-9a-f]+)$/.exec(error instanceof Error ? error.message : '')?.[1] ?? null;
+}
+
+/**
+ * The page key a single-flight wait-die refusal names (gbrain-store transactions.rs `single_flight_conflict`), or null.
+ * A source id never holds a `/` (source-id.ts), so the first one ends it; the slug runs to the refusal's fixed tail.
+ * The error or a cause under it (at most 5 deep) may carry it: a member can wrap the store's refusal.
+ */
+function flightKey(error: unknown): { source_id: string; slug: string } | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current != null; depth++) {
+    const message = current instanceof Error ? current.message : '';
+    const hit = /write conflict on single-flight key ([^/\s]+)\/(.+?): an older transaction holds it/.exec(message);
+    if (hit) return { source_id: hit[1]!, slug: hit[2]! };
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
 }
 
 /** The key a store `write_conflict` names (hex), cut to a readable length, or null. */
@@ -274,13 +302,14 @@ export async function runOptimisticTransaction<T>(
   // The keys earlier runs lost on (a rerun queues for them first, as a retried Store::write does) and the first run's
   // single-flight age (a rerun keeps it, so it becomes the oldest and gets through, wait-die); carried in from a lost
   // run over the wire when the brain server runs a client's rerun.
-  const { keys: retryKeys, age } = transactionRerunOf(opts);
+  const rerunState = transactionRerunOf(opts);
+  const { keys: retryKeys, pages: retryPages, age } = rerunState;
   for (let attempt = 1; ; attempt++) {
     if (deadlineAt !== undefined && Date.now() >= deadlineAt) throw deadlineError('transaction');
-    const outcome = await runAttempt(engine, state, context, opts, deadlineAt, { keys: [...retryKeys].sort(), age }, run);
+    const pages = [...retryPages.keys()].sort().map(key => retryPages.get(key)!);
+    const outcome = await runAttempt(engine, state, context, opts, deadlineAt, { keys: [...retryKeys].sort(), pages, age }, run);
     if (outcome.kind === 'done') return outcome.value;
-    const lost = conflictHex(outcome.error);
-    if (lost) retryKeys.add(lost);
+    noteLostKey(rerunState, outcome.error);
     if (attempt > OPTIMISTIC_TRANSACTION_RETRIES) {
       await refuseIfSessionLost(engine, accessScopeHandle(), deadlineAt);
       throw contentionExhausted(attempt, outcome.error);
@@ -295,7 +324,7 @@ async function runAttempt<T>(
   context: TransactionScopes,
   opts: TransactionOptions | undefined,
   deadlineAt: number | undefined,
-  rerun: { keys: string[]; age: { value?: number } },
+  rerun: { keys: string[]; pages: Array<{ source_id: string; slug: string }>; age: { value?: number } },
   run: (scope: RustTransactionScope) => Promise<T>,
 ): Promise<Attempt<T>> {
   const signal = opts?.signal;
@@ -314,6 +343,9 @@ async function runAttempt<T>(
       await brain.beginTransaction(rootBrain, opts?.readOnly === true, {
         mode: 'optimistic', ...(deadlineAt !== undefined ? { deadlineAtMs: deadlineAt } : {}),
         ...(rerun.keys.length ? { retryKeys: rerun.keys } : {}),
+        // The page keys an earlier run was refused on (wait-die): the store queues for them first, bounded by the
+        // deadline, else by its own limit (gbrain-store RETRY_PAGE_KEY_WAIT), and holds them until the attempt ends.
+        ...(rerun.pages.length ? { retryPageKeys: rerun.pages.map(page => ({ sourceId: page.source_id, slug: page.slug })) } : {}),
         ...(rerun.age.value !== undefined ? { age: rerun.age.value } : {}),
         // A principal session's write transaction re-reads the session's token, member and owner records inside itself:
         // a change since the gate refuses it `permission_denied` here, or its commit as a conflict (the rerun refuses).

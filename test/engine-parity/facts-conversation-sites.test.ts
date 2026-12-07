@@ -639,7 +639,7 @@ describe('engine parity: group 5 facts conversation publication and relink state
     const otherPage = await relinked('other page', 'people/alive', {}, 'conversations/c2');
     for (const id of [older, newer, dead, missing, plain, otherSource, otherPage]) expect(await engine.expireFact(id)).toBe(true);
     expect(active).toBeGreaterThan(0);
-    const found = await engine.listClearedRelinkedFacts(SRC, PAGE, ['plain', 'missing', 'dead', 'newer', 'older', 'active', 'other source', 'other page']);
+    const found = await engine.listClearedRelinkedFacts(SRC, PAGE);
     expect(found).toEqual([
       { fact: 'plain', entity_slug: 'people/alive', context: 'no marker', carried: false },
       { fact: 'missing', entity_slug: 'people/missing', context: 'said; entity relinked from missing', carried: false },
@@ -647,47 +647,41 @@ describe('engine parity: group 5 facts conversation publication and relink state
       { fact: 'newer', entity_slug: 'people/alive', context: 'said; entity relinked from newer', carried: true },
       { fact: 'older', entity_slug: 'people/alive', context: 'said; entity relinked from older', carried: true },
     ]);
-    expect(await engine.listClearedRelinkedFacts(SRC, 'conversations/none', ['plain'])).toEqual([]);
+    expect(await engine.listClearedRelinkedFacts(SRC, 'conversations/none')).toEqual([]);
     return found;
   });
 
-  parityTest('listClearedRelinkedFacts reads only the named claims, and an active scope adds active rows, the retiring ones first, carried only when eligible (GST-5200)', {
+  parityTest('listClearedRelinkedFacts with candidates and an active scope reads the retired active rows first and carries only an expired or retiring relinked row', {
     methods: ['putPage', 'insertFacts', 'expireFact', 'stampConversationSourceWindows', 'listClearedRelinkedFacts'],
   }, async (engine) => {
-    await engine.putPage(PAGE, note('Chat'));
     await engine.putPage('people/alive', note('Alive', 'body', {}, 'person'));
-    // Every row states the claim `claim`; the context names the row, so an answer shows the order.
-    const row = (label: string) => derived(engine, PAGE, 'claim', { entity_slug: 'people/alive', context: `said; entity relinked from ${label}` });
-    const expired = await row('expired');
-    const inReplace = await row('replace');
-    const inLive = await row('live');
-    await row('unanchored');
-    const other = await derived(engine, PAGE, 'unnamed', { entity_slug: 'people/alive', context: 'said; entity relinked from unnamed' });
+    const relinked = (text: string) => derived(engine, PAGE, text, { entity_slug: 'people/alive', context: `said; entity relinked from ${text}` });
+    const expired = await relinked('claim');
     expect(await engine.expireFact(expired)).toBe(true);
-    expect(await engine.expireFact(other)).toBe(true);
-    // A stored window always has all three key parts (facts_source_window_chk), so a key is never NULL here.
-    await engine.stampConversationSourceWindows([{ id: inReplace, w: win(1, 1, 'r') }, { id: inLive, w: win(1, 2, 'l') }]);
-    const read = async (scope?: Parameters<BrainEngine['listClearedRelinkedFacts']>[3]) =>
-      (await engine.listClearedRelinkedFacts(SRC, PAGE, ['claim'], scope)).map(r => `${/from ([a-z]+)/.exec(r.context)?.[1]}:${r.carried}`);
+    const inWindow = await relinked('claim');
+    const kept = await relinked('kept');
+    const loose = await relinked('loose');
+    const plain = await derived(engine, PAGE, 'claim', { entity_slug: 'people/alive', context: 'no marker' });
+    await engine.stampConversationSourceWindows([{ id: inWindow, w: win(1, 1, 'a') }, { id: kept, w: win(1, 2, 'b') }, { id: plain, w: win(1, 3, 'c') }]);
+    const read = async (opts: Parameters<typeof engine.listClearedRelinkedFacts>[2]) =>
+      (await engine.listClearedRelinkedFacts(SRC, PAGE, opts)).map(r => `${r.fact}:${r.context === 'no marker' ? 'plain' : 'relinked'}:${r.carried}`);
     const out = {
-      plain: await read(),
-      all: await read({ kind: 'all' }),
-      none: await read({ kind: 'none' }),
-      replaceOnly: await read({ kind: 'windows', replace: ['1:1:r'], live: null }),
-      liveOnly: await read({ kind: 'windows', replace: [], live: ['1:2:l'] }),
-      both: await read({ kind: 'windows', replace: ['1:1:r'], live: ['1:2:l'] }),
-      neither: await read({ kind: 'windows', replace: [], live: null }),
-      unnamed: await engine.listClearedRelinkedFacts(SRC, PAGE, []),
+      expiredOnly: await read({ candidates: ['claim'] }),
+      none: await read({ candidates: ['claim'], activeScope: { kind: 'none' } }),
+      all: await read({ candidates: ['claim'], activeScope: { kind: 'all' } }),
+      replace: await read({ candidates: ['claim'], activeScope: { kind: 'windows', replace: ['1:1:a'], live: null } }),
+      live: await read({ activeScope: { kind: 'windows', replace: [], live: ['1:1:a', '1:3:c'] } }),
+      nothing: await read({ candidates: ['claim'], activeScope: { kind: 'windows', replace: [], live: null } }),
+      noClaims: await read({ candidates: [] }),
     };
     expect(out).toEqual({
-      plain: ['expired:true'],
-      all: ['unanchored:true', 'live:true', 'replace:true', 'expired:true'],
-      none: ['unanchored:false', 'live:false', 'replace:false', 'expired:true'],
-      replaceOnly: ['replace:true', 'unanchored:false', 'live:false', 'expired:true'],
-      liveOnly: ['unanchored:true', 'replace:true', 'live:false', 'expired:true'],
-      both: ['unanchored:true', 'replace:true', 'live:false', 'expired:true'],
-      neither: ['unanchored:false', 'live:false', 'replace:false', 'expired:true'],
-      unnamed: [],
+      expiredOnly: ['claim:relinked:true'],
+      none: ['claim:plain:false', 'claim:relinked:false', 'claim:relinked:true'],
+      all: ['claim:plain:false', 'claim:relinked:true', 'claim:relinked:true'],
+      replace: ['claim:relinked:true', 'claim:plain:false', 'claim:relinked:true'],
+      live: ['loose:relinked:true', 'kept:relinked:true', 'claim:plain:false', 'claim:relinked:false', 'claim:relinked:true'],
+      nothing: ['claim:plain:false', 'claim:relinked:false', 'claim:relinked:true'],
+      noClaims: [],
     });
     return out;
   });

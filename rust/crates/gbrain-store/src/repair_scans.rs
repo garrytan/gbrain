@@ -159,6 +159,8 @@ pub struct RepairScanPage {
     pub updated_ms: f64,
     pub deleted: bool,
     pub database_only_reason: Option<String>,
+    /// The origin a privacy rule withheld from `source_path`. The store keeps no withheld origin: always null.
+    pub withheld_source_path: Option<String>,
 }
 
 /// `listRepairScanPages`'s query: `ids` (any state), else `slugs` (live, non-blank origin), else
@@ -195,6 +197,7 @@ fn scan_page(page: PageRecord) -> RepairScanPage {
         updated_ms: page.updated_at_us as f64 / 1000.0,
         deleted: page.deleted_at_us.is_some(),
         database_only_reason: page.database_only_reason,
+        withheld_source_path: None,
         slug: page.slug,
     }
 }

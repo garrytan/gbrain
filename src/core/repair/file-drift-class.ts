@@ -46,6 +46,7 @@ import type { ProgressReporter } from '../progress.ts';
 import { fileCommitEvidenceBatch, heldLiveDrift, readDriftEvidence, type CommitEvidence } from './file-drift-compare.ts';
 import { artifactDirectory, asLocalCli, HELD_WINDOW_PAGES, keptProtectedPartsDetail, prepareDriftPage, selectedByGlobs, writeArtifact } from './file-drift.ts';
 import type { RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 /** The progress record of a whole-class apply, keyed by the manifest hash (`op_checkpoints`). */
 export const CLASS_PROGRESS_OP = 'file-drift-class-progress';
@@ -359,7 +360,7 @@ async function applyPage(engine: BrainEngine, sel: ClassSelection, manifest: Cla
     await runReconcileApply(engine, { source_id: sel.sourceId, slug: pin.slug, preview: page.preview, request_id: requestId, keep_file_bytes: true });
     return { applied: true };
   } catch (error) {
-    if (acceptedPendingReceipt(error) || !(error instanceof OperationError) || ['owner_unavailable', 'writer_lock_unavailable', 'writer_busy', 'write_pending', 'queue_capacity'].includes(error.code)) throw error;
+    if (acceptedPendingReceipt(error) || !(error instanceof OperationError) || isTransactionContention(error) || ['owner_unavailable', 'writer_lock_unavailable', 'writer_busy', 'write_pending', 'queue_capacity'].includes(error.code)) throw error;
     const changed = ['revision_conflict', 'page_identity_changed', 'page_not_found', 'source_changed'].includes(error.code);
     return { applied: false, reason: changed ? 'changed_since_preview' : `refused_${error.code}` };
   }

@@ -39,7 +39,7 @@ import {
 import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_TXN_SETTINGS, frameMemberClaim, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { OWNER_RUN_OPERATION } from '../owner-ipc/whole-op.ts';
 import { frameAccessWire } from '../owner-ipc/frame-access.ts';
-import { remoteWholeOperationCall, replayableWholeCall } from './remote-whole-ops.ts';
+import { remoteWholeOperationCall, replayableWholeCall, rerunWholeRead } from './remote-whole-ops.ts';
 import { LOCAL_OWNER, RECHECK_MS, authenticateToken, probeCallRefusal, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
 import {
   servedAdminPath, servedAuthRefused, servedPositionNotReached, servedPositionRefused, servedProtocol, servedReqConflict,
@@ -52,7 +52,7 @@ import {
   type ByteBudget,
 } from './framing.ts';
 import { storePositionReader, waitForPosition, type PositionReader } from './positions.ts';
-import { sessionCalls } from './session-calls.ts';
+import { sessionCalls, wireId, wireTxnRef } from './session-calls.ts';
 import { primaryFollowerSession, type FollowerServeOptions, type PrimaryFollowerSession } from './follower-serve.ts';
 import { FOLLOWER_CAP } from './follower-frames.ts';
 import { MAX_REQUEST_WAITERS, REQUEST_ID, RequestTable, type StoredOutcome } from './requests.ts';
@@ -210,7 +210,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   let chain: Promise<void> = Promise.resolve();
   // Calls whose preparation has not reached the dispatcher yet, so a cancel can still stop them.
   const preparing = new Map<number, AbortController>();
-  const queued = new Map<number, number>(); // call frames in the chain by id, from arrival: a transaction frame checks them
+  const queued = new Map<number, AbortController>(); // call frames in the chain by id, from arrival: a transaction frame checks them, a cancel or a close aborts them (review G12, G13)
   let follower: PrimaryFollowerSession | null = null;
   let recheckTimer: ReturnType<typeof setInterval> | null = null;
   let helloTimer: ReturnType<typeof setTimeout> | null = null;
@@ -329,12 +329,12 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 
   const replica = sessionReplica({ gate: state.gate, positions: state.positions, writeFrame, encodeErr }); // replica acks
 
-  const prepareCall = async (sent: Record<string, unknown>, tail: Buffer | null, bytes: number): Promise<void> => {
+  const prepareCall = async (sent: Record<string, unknown>, tail: Buffer | null, bytes: number, abort: AbortController): Promise<void> => {
     const prepared = principal!, frame = prepared.claim ? { ...sent, claim: prepared.claim } : sent; // `prepared`: what the frame is baked under; a member key: the stored claim (B3)
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
     const member = String(kind === 'fn' ? frame.name : frame.member);
-    if (refusedReusedId(id, member)) return; // before every answer by id (a replay too); frames prepare one at a time
+    if (abort.signal.aborted || closed || refusedReusedId(id, member)) return; // cancelled or closed in the chain: never runs, never replies (review G13)
     const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);
     if (stale) { replyDirect(id, member, stale); return; }
     let remote: boolean;
@@ -370,9 +370,10 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       const ph = replayHash(kind, member, args, access, remote, frame);
       // A retry with no record runs again only when that cannot write twice: a member-only read, a journaled operation
       // (its receipt answers), or a whole read with no write of its own (remote-whole-ops.ts replayableWholeRead).
-      const rerunnable = ownerMemberOnlyReads(member) || journaled
-        || (frame.retry === true && await replayableWholeCall(kind, member, args));
-      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable);
+      const rerunnable = ownerMemberOnlyReads(member) || journaled || (frame.retry === true && await replayableWholeCall(kind, member, args));
+      // Every whole read is re-authorized on every resend, whatever parameters it carries, never answered from its record (review G7).
+      const rerun = await rerunWholeRead(kind, member, args); if (abort.signal.aborted || closed) return; // cancelled during the awaits: before it takes or drops a record
+      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable, rerun);
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
@@ -385,11 +386,9 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       }
     }
     const tracked = entry && (entry.kind === 'fresh' || entry.kind === 'replay') ? entry.entry : null;
-    // Until the call reaches the dispatcher this preparation owns its request record: every way out before that
-    // forgets it, so a retry never waits on a call that will not run (review G5).
+    // Until the call reaches the dispatcher this preparation owns its request record: every way out forgets it (review G5).
     let handed = false;
-    const abort = new AbortController();
-    preparing.set(id, abort);
+    preparing.set(id, abort); // the controller the frame was queued with, so one cancel reaches it wherever it is
     try {
       // Read-your-writes (I-2): wait for the published position before the call is queued.
       if (frame.min_position !== undefined && caps.has('positions')) {
@@ -442,7 +441,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   };
 
   // Returning callbacks and transactions over the wire (session-calls.ts).
-  const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls } = sessionCalls({
+  const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, refuseMalformed, onTxnFrame, closeCalls } = sessionCalls({
     side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
     afterCommit: position => replica.afterCommit(position),
   });
@@ -460,20 +459,20 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     }
     switch (frame.t) {
       case 'call': case 'fn': {
-        const id = Number(frame.id); queued.set(id, (queued.get(id) ?? 0) + 1);
-        chain = chain.then(() => prepareCall(frame, tail, bytes)).catch(error => {
-          replyDirect(id, String(frame.t === 'fn' ? frame.name : frame.member), error);
-        }).finally(() => { const left = queued.get(id)! - 1; if (left > 0) queued.set(id, left); else queued.delete(id); });
+        const { id, member } = callFields(frame);
+        if (member === null || !Number.isInteger(id)) { refuseMalformed(id, 'frame', 'call_fields'); return; }
+        if (refusedReusedId(id, member, true)) return; // at arrival too: the owner may reply and free the id while the chain is held (review G12)
+        const abort = new AbortController(); queued.set(id, abort);
+        chain = chain.then(() => prepareCall(frame, tail, bytes, abort)).catch(error => replyDirect(id, member, error)).finally(() => { if (queued.get(id) === abort) queued.delete(id); });
         return;
       }
       case 'cancel': {
-        const id = Number(frame.id);
-        preparing.get(id)?.abort();
-        side.cancel(calls, id); cancelInTransaction(id); // and a call in a transaction the client holds
+        const id = wireId(frame.id); if (!Number.isInteger(id)) { refuseMalformed(id, 'frame', 'cancel_id'); return; }
+        queued.get(id)?.abort(); preparing.get(id)?.abort(); side.cancel(calls, id); cancelInTransaction(id); // waiting, preparing, running, in a transaction
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': { const refused = probeCallRefusal(principal, 'txn', 'transaction', frame); if (refused) replyDirect(Number(frame.id), 'transaction', refused); else onTxnFrame(frame); return; } // at once: a call frame sent before it holds its id from arrival (queued)
+      case 'txn': { onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame)); return; } // at once: a call frame sent before it holds its id from arrival (queued)
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)
@@ -489,6 +488,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (helloTimer) clearTimeout(helloTimer);
       if (recheckTimer) clearInterval(recheckTimer);
       releaseReader?.();
+      for (const abort of queued.values()) abort.abort();
       for (const abort of preparing.values()) abort.abort();
       closeCalls();
       follower?.close();
@@ -507,6 +507,16 @@ async function grantHeld<T>(engine: BrainEngine, token: string, prepared: Authen
   try { moved = revision(await recheckToken(engine, token, prepared, verify)) !== revision(prepared); } catch { /* a failed recheck is a moved grant */ }
   if (moved) { abandon(); throw servedAuthRefused('grant_moved', member); }
   return run() as Awaited<T>;
+}
+
+/**
+ * The id and the member (or function name) of a call or fn frame: a NaN id when it is not a number or numeric string, and a null
+ * member when the name is not a string or the transaction reference is neither a string nor a number. Nothing is converted
+ * before its type is known (review G14).
+ */
+function callFields(frame: Record<string, unknown>): { id: number; member: string | null } {
+  const named = frame.t === 'fn' ? frame.name : frame.member;
+  return { id: wireId(frame.id), member: typeof named === 'string' && wireTxnRef(frame.txn) !== null ? named : null };
 }
 
 /**

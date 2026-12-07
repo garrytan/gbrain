@@ -509,6 +509,16 @@ export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown>
     const v = value as { refused: unknown };
     return { ...v, refused: v.refused === null ? null : 'refused' };
   },
+  // GST-5166 on Rust (known gap, part 8): a slot ends at the next slotted value, not at a later unslotted transition, so
+  // the end dates differ. Set aside the date of each end (a YYYY-MM-DD string); which stints end must still match.
+  'slot-end-presence': (value): unknown => {
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return 'ended';
+    if (Array.isArray(value)) return value.map((item) => DIVERGENCE_NORMALIZERS['slot-end-presence']!(item));
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, DIVERGENCE_NORMALIZERS['slot-end-presence']!(item)]));
+    }
+    return value;
+  },
 };
 
 const DIVERGENCE_DIR = join(import.meta.dir, '..', 'rust-expected-divergence');

@@ -177,7 +177,7 @@ fn stored_window(w: &Option<Value>) -> Option<Value> {
 }
 
 /// Whether the row has a `source_window` (`source_window IS NOT NULL`).
-fn anchored(row: &FactRecord) -> bool {
+pub(crate) fn anchored(row: &FactRecord) -> bool {
     row.source_window.as_ref().is_some_and(|w| !w.is_null())
 }
 

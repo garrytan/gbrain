@@ -27,6 +27,10 @@ const rows: Row[] = readFileSync(MANIFEST, 'utf8').split('\n')
   .map(line => { const [file = '', status = '', reason = ''] = line.split('\t'); return { file, status, reason }; });
 
 describe('the served Rust parity set manifest', () => {
+  test('the manifest has no trailing whitespace', () => {
+    expect(readFileSync(MANIFEST, 'utf8').split('\n').filter(line => /[ \t]+$/.test(line))).toEqual([]);
+  });
+
   test('rows are sorted (byte order) and unique, with a status of served or excluded', () => {
     const files = rows.map(r => r.file);
     expect(files).toEqual([...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));

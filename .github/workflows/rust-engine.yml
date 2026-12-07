@@ -4,19 +4,25 @@ name: Rust engine
 # gbrain: the last job proves that by removing Rust from PATH and building the normal binary.
 #
 # Jobs:
-#   checks     formatting, clippy, unit tests, and cargo-deny (licenses, sources, advisories).
-#              The advisory check downloads the RustSec database, so it needs network access.
+#   checks     the store boundary check, formatting, clippy, unit tests, and cargo-deny (licenses, sources,
+#              advisories). The advisory check downloads the RustSec database, so it needs network access.
+#              The boundary check (rust/scripts/check-store-boundaries.mjs, plain Node, under a second, no Rust
+#              needed) fails when a gbrain-store file adds an import across the planned crate boundaries that
+#              rust/scripts/store-boundaries/allowlist.tsv does not list (docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
 #   linux-addon  builds the Linux x64 addon once per run (`bun run rust:build`) and hands it to every Linux job
 #              that loads it as a seven-day artifact, so no other Linux job installs Rust or builds the addon.
+#   darwin-addon  builds the macOS arm64 addon once per run (only when a macOS cell is picked) and hands it to the
+#              two macOS cells of the addon job as a seven-day artifact.
 #   addon      runs the Bun smoke test (rust/smoke/run.ts, including a `bun build --compile` executable) on
-#              Linux x64 (the addon linux-addon built) and macOS arm64 (built here), then runs the engine tests
+#              Linux x64 (the addon linux-addon built) and macOS arm64 (the addon darwin-addon built), then runs the engine tests
 #              against the built addon (the store tests and
 #              the Rust arm of the engine parity suite), then the CLI parity test
 #              (test/rust-cli-parity.serial.test.ts: each read command on a Rust brain is equal to PGLite,
 #              refused with a typed refusal, or has no Rust engine; only a diverged command fails), checks
 #              that the built addon, installed as a release asset, loads with no override, then uploads the
 #              .node file. Releases build and publish the addon in release.yml, not here. Each target is one
-#              cell, named "Addon and Bun smoke / <target>".
+#              cell, named "Addon and Bun smoke / <target>"; macOS is two cells, "(part 1/2)" and "(part 2/2)", that
+#              run about half of the engine test lanes each, in parallel (scripts/rust-engine-pool-split.ts).
 #              Speed: the built .node file is cached under the git tree id of rust/, so a run whose rust/
 #              tree matches an earlier run's reuses that addon and skips the Rust toolchain, the Cargo
 #              cache and the build (any change under rust/ builds again; the Cargo target cache, keyed
@@ -41,7 +47,7 @@ name: Rust engine
 #              PostgreSQL's wparser_def.c. Third-party notices: third-party/postgresql/NOTICE.md.
 #   scope      reads a pull request's changed files and picks the advisory check and addon cells.
 #
-# Compiler cache: a build of the addon (linux-addon, the macOS cell) runs rustc through sccache 0.19.0 (a pinned
+# Compiler cache: a build of the addon (linux-addon, darwin-addon) runs rustc through sccache 0.19.0 (a pinned
 # prebuilt binary checked against its SHA-256), with its cache directory saved under Cargo.lock and the toolchain.
 # Cargo rebuilds every workspace crate after a fresh checkout (new file times); sccache answers the ones whose
 # sources did not change. It cannot cache the napi crate (a cdylib), proc-macro crates or the link, so a build
@@ -288,11 +294,14 @@ jobs:
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
             fi
           fi
-          linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest"}'
+          # part is this cell's share of the engine test lanes, k/n: Linux runs all of them in one cell; macOS runs two
+          # cells in parallel, each about half (scripts/rust-engine-pool-split.ts).
+          linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest","part":"1/1"}'
           # Unverified before the first CI run: the dylib name (libgbrain_napi.dylib) and Bun
           # loading an unsigned .node with process.dlopen.
-          darwin='{"target":"darwin-arm64","runner":"macos-26"}'
-          if [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
+          darwin1='{"target":"darwin-arm64","runner":"macos-26","part":"1/2"}'
+          darwin2='{"target":"darwin-arm64","runner":"macos-26","part":"2/2"}'
+          if [ "$macos" = true ]; then targets="[$linux,$darwin1,$darwin2]"; else targets="[$linux]"; fi
           echo "scope: event=$EVENT rust=$rust macos=$macos"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
@@ -315,6 +324,11 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
+      # Runs first and needs only the runner's Node, so a boundary failure shows before the Rust build.
+      - name: Store crate boundaries (no new cross-domain imports)
+        run: |
+          node rust/scripts/check-store-boundaries.mjs --self-test
+          node rust/scripts/check-store-boundaries.mjs
       # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
       # uses ships rustup; a runner without it fails here rather than piping an installer into sh.
       - name: Install the pinned Rust toolchain
@@ -601,22 +615,19 @@ jobs:
             rust/target
           key: ${{ steps.cachename.outputs.value }}
 
-  # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
-  # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
-  # The Linux cell takes the addon linux-addon built; the macOS cell builds its own. The job waits for linux-addon
-  # but still runs when it failed, so the macOS cell keeps its result; the Linux cell then fails at its download,
-  # unless the cache holds an addon that passed its smoke test from the same rust/ tree, build scripts and workflow file.
-  addon:
-    name: Addon and Bun smoke / ${{ matrix.target }}
-    needs: [scope, linux-addon]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' }}
-    runs-on: ${{ matrix.runner }}
-    # 55 minutes: up to 10 for setup, the addon download or a macOS build, 40 for the pool step, and the steps after it.
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.scope.outputs.targets) }}
+  # Builds the macOS arm64 addon once per run and hands it to the two macOS cells of the addon job below, as linux-addon
+  # does for Linux, so neither cell installs Rust or builds. Runs only when the scope job picked a macOS cell. The
+  # addon cache entry for the key below is saved by the addon job's first macOS cell, after its smoke test passes.
+  darwin-addon:
+    name: Build the macOS addon once
+    needs: scope
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' && contains(needs.scope.outputs.targets, 'darwin-arm64') }}
+    runs-on: macos-26
+    # 35 minutes: up to 10 for setup, 25 for the build step.
+    timeout-minutes: 35
+    outputs:
+      key: ${{ steps.addonkey.outputs.value }}
+      reused: ${{ steps.addoncache.outputs.cache-hit }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -633,31 +644,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
-      - name: Take the Linux addon built once for this run
-        if: matrix.target == 'linux-x64-glibc'
-        id: handoff
-        continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
-        with:
-          name: gbrain-engine-addon-build-linux-x64-glibc
-          path: rust/target/addon
-      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: first
-      # the copy linux-addon saved under this run's id, then the entry the addon job's Linux cell saved under
-      # linux-addon's key once its smoke test passed. When both are gone, re-run every job of the workflow.
-      - name: Take the same addon from the cache when the handoff artifact is gone
-        if: matrix.target == 'linux-x64-glibc' && steps.handoff.outcome == 'failure'
-        timeout-minutes: 5
-        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
-          restore-keys: |
-            ${{ needs.linux-addon.outputs.key }}
-          fail-on-cache-miss: true
-      # The macOS cell's key is linux-addon's key (see the comment there) plus the runner image and the macOS SDK,
+      # The key is linux-addon's key (see the comment there) plus the runner image and the macOS SDK,
       # so an image or Xcode update builds again rather than reusing an addon linked against the old SDK.
       - name: Name the built addon from the rust/ tree, the runner image and the SDK
-        if: matrix.target != 'linux-x64-glibc'
         id: addonkey
         shell: bash
         run: |
@@ -673,20 +662,19 @@ jobs:
           host="$(sw_vers -productVersion)"
           image="$(printf '%s' "${ImageOS:-none}-${ImageVersion:-none}-macos$host-sdk$sdk" | tr -c 'A-Za-z0-9._-' '_')"
           echo "rust/ tree: $tree; build scripts (pre, main, post): $build ($recipe); workflow file: $workflow; image: $image"
-          echo "value=rust-addon-node-v1-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-$image-$tree-$recipe-$workflow" >> "$GITHUB_OUTPUT"
+          echo "value=rust-addon-node-v1-darwin-arm64-${{ runner.os }}-${{ runner.arch }}-$image-$tree-$recipe-$workflow" >> "$GITHUB_OUTPUT"
       - name: Reuse the addon built from the same rust/ tree
-        if: matrix.target != 'linux-x64-glibc'
         id: addoncache
         timeout-minutes: 5
         continue-on-error: true
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
-          path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
+          path: rust/target/addon/gbrain_engine.darwin-arm64.node
           key: ${{ steps.addonkey.outputs.value }}
       # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
       # uses ships rustup; a runner without it fails here rather than piping an installer into sh.
       - name: Install the pinned Rust toolchain
-        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true'
+        if: steps.addoncache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -702,14 +690,14 @@ jobs:
           cargo --version
       # The cache names are built in a step so the cache key lines hold no long literal value.
       - name: Name the caches from the lock file and toolchain
-        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true'
+        if: steps.addoncache.outputs.cache-hit != 'true'
         id: cachename
         run: |
           echo "value=rust-addon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
           echo "sccache=sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
       - name: Restore the Cargo registry and build directory
         id: cargocache
-        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true'
+        if: steps.addoncache.outputs.cache-hit != 'true'
         timeout-minutes: 5
         continue-on-error: true
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -724,7 +712,7 @@ jobs:
       # sccache: see the "Compiler cache" note in the header.
       - name: Install sccache 0.19.0
         id: sccache
-        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true' && env.GBRAIN_CI_SCCACHE != 'off'
+        if: steps.addoncache.outputs.cache-hit != 'true' && env.GBRAIN_CI_SCCACHE != 'off'
         timeout-minutes: 3
         continue-on-error: true
         working-directory: ${{ runner.temp }}
@@ -779,59 +767,40 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      # The PGLite schema snapshot (test/fixtures/pglite-snapshot.tar, the one `bun run test` builds) lets each test
-      # process open PGLite without replaying every migration. On macOS it builds next to cargo, which leaves CPUs idle
-      # while it compiles one large crate. It has its own deadline (SNAPSHOT_SECONDS; macOS has no timeout(1), so the
-      # loop below stops it): a stalled snapshot cannot hold the job to its timeout. A failed or stopped snapshot is a
-      # warning: the tests then run with a cold PGLite init.
-      - name: Build the addon (macOS only, skipped when reused) and the PGLite schema snapshot
+      - name: Build the addon
+        if: steps.addoncache.outputs.cache-hit != 'true'
         timeout-minutes: 25
         shell: bash
-        env:
-          PREBUILT: ${{ matrix.target == 'linux-x64-glibc' }}
-          REUSED: ${{ steps.addoncache.outputs.cache-hit }}
-          SNAPSHOT_SECONDS: '600'
         run: |
           set -euo pipefail
-          status="$RUNNER_TEMP/pglite-snapshot.status"
-          log="$RUNNER_TEMP/pglite-snapshot.log"
-          (
-            bun scripts/build-pglite-snapshot.ts > "$log" 2>&1 &
-            pid=$!
-            deadline=$((SECONDS + SNAPSHOT_SECONDS))
-            while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
-            if kill -0 "$pid" 2>/dev/null; then
-              echo "The snapshot build passed its ${SNAPSHOT_SECONDS}s deadline and was stopped." >> "$log"
-              kill -TERM "$pid" 2>/dev/null || true
-              for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-              kill -KILL "$pid" 2>/dev/null || true
-              wait "$pid" 2>/dev/null || true
-              echo failed
-            elif wait "$pid"; then
-              echo ok
-            else
-              echo failed
-            fi > "$status"
-          ) &
-          snapshot_pid=$!
-          if [ "$PREBUILT" = true ]; then
-            echo "Using the addon linux-addon built for this run; no Rust build."
-          elif [ "$REUSED" = true ]; then
-            echo "Reusing the addon built from this rust/ tree; no Rust build."
+          if [ -n "${RUSTC_WRAPPER:-}" ]; then
+            echo "Compiler cache: on (sccache)."
           else
-            if [ -n "${RUSTC_WRAPPER:-}" ]; then
-              echo "Compiler cache: on (sccache)."
-            else
-              echo "::warning title=Compiler cache off::sccache is off (GBRAIN_CI_SCCACHE=${GBRAIN_CI_SCCACHE:-unset}) or did not install or start; building with plain cargo."
-            fi
-            bun run rust:build
-            if [ -n "${RUSTC_WRAPPER:-}" ]; then sccache --show-stats || true; fi
+            echo "::warning title=Compiler cache off::sccache is off (GBRAIN_CI_SCCACHE=${GBRAIN_CI_SCCACHE:-unset}) or did not install or start; building with plain cargo."
           fi
-          wait "$snapshot_pid"
-          if [ "$(cat "$status")" != ok ]; then
-            echo "::warning::The PGLite schema snapshot did not build; the tests run with a cold PGLite init."
-            cat "$log"
-          fi
+          bun run rust:build
+          if [ -n "${RUSTC_WRAPPER:-}" ]; then sccache --show-stats || true; fi
+      - name: Hand the addon to this run's macOS jobs
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: gbrain-engine-addon-build-darwin-arm64
+          path: rust/target/addon/gbrain_engine.darwin-arm64.node
+          if-no-files-found: error
+          # Seven days covers "Re-run failed jobs" in the week after a run; past that, the copy below serves it.
+          retention-days: 7
+          # A re-run of this job replaces the first attempt's copy instead of failing on the existing name.
+          overwrite: true
+      # The same addon under this run's id, for a job re-run after the artifact expired. The addon job's first macOS cell
+      # saves the reuse entry only after its smoke test passes, so a run whose smoke test failed has only this copy.
+      - name: Keep this run's addon for its re-runs
+        if: steps.addoncache.outputs.cache-hit != 'true'
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.darwin-arm64.node
+          key: ${{ format('rust-addon-handoff-{0}-darwin-arm64', github.run_id) }}
       - name: Keep the compiler cache
         if: steps.sccachestart.outcome == 'success' && github.event_name == 'push'
         timeout-minutes: 5
@@ -841,7 +810,7 @@ jobs:
           path: ${{ runner.temp }}/sccache
           key: ${{ steps.cachename.outputs.sccache }}-${{ github.run_id }}
       - name: Keep the Cargo registry and build directory
-        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true' && steps.cargocache.outputs.cache-hit != 'true'
+        if: steps.addoncache.outputs.cache-hit != 'true' && steps.cargocache.outputs.cache-hit != 'true'
         timeout-minutes: 5
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -851,6 +820,121 @@ jobs:
             ~/.cargo/git
             rust/target
           key: ${{ steps.cachename.outputs.value }}
+
+  # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
+  # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
+  # Every cell takes the addon its build job made once for this run (linux-addon, darwin-addon) and runs a pool of the
+  # engine test lanes. Linux is one cell that runs every lane ("part 1/1"). macOS is two cells, "part 1/2" and "part 2/2",
+  # each running about half of the lanes in parallel with the other, so the macOS pool is not one long job; both read the
+  # same lane list and scripts/rust-engine-pool-split.ts gives each lane to exactly one of them. The job waits for both
+  # build jobs but still runs when one failed or was skipped (no macOS cell, or none for a pull request that leaves it
+  # out), so the other target keeps its result; a cell whose build failed then fails at its download, unless the cache holds
+  # an addon that passed its smoke test from the same rust/ tree, build scripts and workflow file.
+  addon:
+    # Linux keeps its name; each macOS cell shows its part, e.g. "Addon and Bun smoke / darwin-arm64 (part 1/2)".
+    name: Addon and Bun smoke / ${{ matrix.part == '1/1' && matrix.target || format('{0} (part {1})', matrix.target, matrix.part) }}
+    needs: [scope, linux-addon, darwin-addon]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    # 55 minutes: up to 10 for setup and the addon download, 40 for the pool step, and the steps after it.
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.scope.outputs.targets) }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      # Names this cell's addon build (the key and whether it was reused come from the build job of its target) and its
+      # part for artifact names, where a slash is not allowed.
+      - name: Name this cell's addon build and part
+        id: cell
+        shell: bash
+        env:
+          LINUX_KEY: ${{ needs.linux-addon.outputs.key }}
+          LINUX_REUSED: ${{ needs.linux-addon.outputs.reused }}
+          DARWIN_KEY: ${{ needs.darwin-addon.outputs.key }}
+          DARWIN_REUSED: ${{ needs.darwin-addon.outputs.reused }}
+          TARGET: ${{ matrix.target }}
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          [[ "$PART" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || { echo "::error::matrix part '$PART' is not k/n."; exit 1; }
+          if [ "$TARGET" = linux-x64-glibc ]; then key="$LINUX_KEY"; reused="$LINUX_REUSED"; else key="$DARWIN_KEY"; reused="$DARWIN_REUSED"; fi
+          {
+            echo "key=$key"
+            echo "reused=$reused"
+            echo "slug=${BASH_REMATCH[1]}of${BASH_REMATCH[2]}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Take the addon built once for this run
+        id: handoff
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: gbrain-engine-addon-build-${{ matrix.target }}
+          path: rust/target/addon
+      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: first
+      # the copy its build job saved under this run's id, then the entry the addon job's first cell of the target saved
+      # under the build job's key once its smoke test passed. When both are gone, re-run every job of the workflow.
+      - name: Take the same addon from the cache when the handoff artifact is gone
+        if: steps.handoff.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
+          key: ${{ format('rust-addon-handoff-{0}-{1}', github.run_id, matrix.target) }}
+          restore-keys: |
+            ${{ steps.cell.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # The PGLite schema snapshot (test/fixtures/pglite-snapshot.tar, the one `bun run test` builds) lets each test
+      # process open PGLite without replaying every migration. It has its own deadline (SNAPSHOT_SECONDS; macOS has no
+      # timeout(1), so the loop below stops it): a stalled snapshot cannot hold the job to its timeout. A failed or
+      # stopped snapshot is a warning: the tests then run with a cold PGLite init.
+      - name: Build the PGLite schema snapshot
+        timeout-minutes: 15
+        shell: bash
+        env:
+          SNAPSHOT_SECONDS: '600'
+        run: |
+          set -euo pipefail
+          status="$RUNNER_TEMP/pglite-snapshot.status"
+          log="$RUNNER_TEMP/pglite-snapshot.log"
+          bun scripts/build-pglite-snapshot.ts > "$log" 2>&1 &
+          pid=$!
+          deadline=$((SECONDS + SNAPSHOT_SECONDS))
+          while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "The snapshot build passed its ${SNAPSHOT_SECONDS}s deadline and was stopped." >> "$log"
+            kill -TERM "$pid" 2>/dev/null || true
+            for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            echo failed > "$status"
+          elif wait "$pid"; then
+            echo ok > "$status"
+          else
+            echo failed > "$status"
+          fi
+          if [ "$(cat "$status")" != ok ]; then
+            echo "::warning::The PGLite schema snapshot did not build; the tests run with a cold PGLite init."
+            cat "$log"
+          fi
       - name: Smoke test under Bun (in-process cases, process.exit, compiled executable)
         shell: bash
         run: |
@@ -858,16 +942,16 @@ jobs:
           export GBRAIN_RUST_ENGINE_ADDON="$PWD/rust/target/addon/gbrain_engine.${{ matrix.target }}.node"
           test -f "$GBRAIN_RUST_ENGINE_ADDON"
           bun rust/smoke/run.ts
-      # Saved only after the smoke test passes, so a later run never reuses an addon that does not load. The Linux
-      # cell saves under the key linux-addon read, when linux-addon built the addon.
+      # Saved only after the smoke test passes, so a later run never reuses an addon that does not load. One cell per
+      # target saves it (the first part), under the key its build job read, when that job built the addon.
       - name: Keep the addon for runs with the same rust/ tree
-        if: (matrix.target == 'linux-x64-glibc' && needs.linux-addon.outputs.reused != 'true') || (matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true')
+        if: steps.cell.outputs.reused != 'true' && startsWith(matrix.part, '1/')
         timeout-minutes: 3
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
-          key: ${{ matrix.target == 'linux-x64-glibc' && needs.linux-addon.outputs.key || steps.addonkey.outputs.value }}
+          key: ${{ steps.cell.outputs.key }}
       # The memory-verb conformance suite on a fresh Rust brain, as test.yml runs it on a fresh PGLite brain. It fails,
       # never skips: on a missing addon, on a brain init did not make on Rust, on any failed or skipped check, and on a
       # migrations_pending notice (a fresh brain must start with its migrations done). --synthesize asserts the clean
@@ -937,7 +1021,8 @@ jobs:
       #     test. The put file (test/rust-cli-put.test.ts) runs in the shadow-follow job, which also has PostgreSQL, so its
       #     Postgres cases run there.
       # Every lane's log is printed in its own group after the pool ends; any failed lane fails the step.
-      - name: Engine tests against the built addon (store, holds, swap, parity suite Rust arm, install, migrations, shadow, transactions, CLI parity, tokens, MCP)
+      - id: pool
+        name: Engine tests against the built addon (store, holds, swap, parity suite Rust arm, install, migrations, shadow, transactions, CLI parity, tokens, MCP)
         # 40 minutes, not 28: the macOS pool needed about 31.5 minutes (run 46601416764: 458 of 561 lanes in 28 minutes, 3 at
         # once), then 38 (run 47364156273: 2286 s), then run 47392403858 hit this limit with one lane unfinished. Most of
         # that is Bun starting 549 times for parity files that mostly run a few seconds, so the small parity files now share
@@ -947,6 +1032,8 @@ jobs:
         env:
           # Read only by the receipt-lane files; the stress gate finds each file's owner by this key on this step.
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          # This cell's share of the lanes, k/n (matrix.part): Linux "1/1" runs every lane, each macOS cell about half.
+          POOL_PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           pool="$RUNNER_TEMP/test-pool"
@@ -961,22 +1048,26 @@ jobs:
           # Lanes that ran with a cold PGLite init before the pool (no schema snapshot): the CLI flows that migrate,
           # swap or upgrade a brain.
           nosnap='GBRAIN_NO_SNAPSHOT=1'
-          : > "$pool/order.txt"
+          : > "$pool/all-order.txt"
           # A lane is a numbered pair of files, <id>.name and <id>.cmd; only the digit ids pass through xargs and the
           # result loop, so no lane name (taken from a filename for parity lanes) is parsed by either.
           lanes=0
           lane() {
             lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
-            printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.cmd"; echo "$id" >> "$pool/order.txt"
+            printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.cmd"; echo "$id" >> "$pool/all-order.txt"
           }
           # The longest lanes first (measured on the macOS runner, run 47392403858, seconds in brackets), then the other
           # special lanes, then the parity files, then the short files.
-          lane engine-swap-run "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts"   # 377
           lane owner-client-writes "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-client-writes -- bun test --timeout=900000 test/rust-owner-client-writes.serial.test.ts"   # 302
           lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"   # 182
           lane engine-swap-kill "env $nosnap $arm bun test --timeout=300000 test/engine-swap-kill.serial.test.ts"   # 181
           lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"   # 147
           lane token-member-parity "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/token-member-cli-parity.serial.test.ts"   # 145 (it did not finish in that run)
+          # engine-swap-run (585 s on macOS, run 47441308037) runs in 3 parts: part k runs every 3rd case from case k
+          # (GBRAIN_TEST_PART in the test file), so the parts together run each of its cases once.
+          lane engine-swap-run-1of3 "env $nosnap $arm GBRAIN_TEST_PART=1/3 bun test --timeout=120000 test/engine-swap-run.serial.test.ts"   # ~195
+          lane engine-swap-run-2of3 "env $nosnap $arm GBRAIN_TEST_PART=2/3 bun test --timeout=120000 test/engine-swap-run.serial.test.ts"   # ~195
+          lane engine-swap-run-3of3 "env $nosnap $arm GBRAIN_TEST_PART=3/3 bun test --timeout=120000 test/engine-swap-run.serial.test.ts"   # ~195
           lane owner-notsent-rerun "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-notsent-rerun -- bun test --timeout=900000 test/rust-owner-notsent-rerun.serial.test.ts"
           lane apply-migrations-rust-owner "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-owner -- bun test --timeout=900000 test/apply-migrations-rust-owner.serial.test.ts"
           lane apply-migrations-rust-swap "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-swap -- bun test --timeout=900000 test/apply-migrations-rust-swap.serial.test.ts"
@@ -1060,8 +1151,42 @@ jobs:
           lane principal-session-writes "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store principal-session-writes -- $t test/rust-principal-session-commit.serial.test.ts test/rust-session-background-consumer.serial.test.ts test/rust-principal-session-two-images.serial.test.ts"
           lane raw-read-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-raw-read-refusal.serial.test.ts"
           # A member's calls on the brain host's own HTTP server of a multi-user brain: the session each call runs in, the reads it
+          # Addon test files that no job ran with the addon before (scripts/trunk/addon-test-gaps.tsv held them): one Bun process
+          # The comment after each lane is its solo run time on Linux in seconds.
+          # each, the addon required (a missing build fails, no test may skip), no database. Two read the Rust arm switch instead.
           # may make, its bound token, and the stub pages extract_entities creates for it. A missing addon is an error.
+          lane bench-rust-owner-cleanup "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/bench-rust-owner-cleanup.test.ts"   # 2s
+          lane doctor-missing-brain-rust "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/doctor-missing-brain-rust.test.ts"   # 8s
+          lane doctor-rust-owner-client "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/doctor-rust-owner-client.serial.test.ts"   # 76s
+          lane engine-swap-store-fence-owner "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/engine-swap-store-fence-owner.test.ts"   # 1s
+          lane extract-mentions-engines "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/extract-mentions-engines.serial.test.ts"   # 46s
+          lane init-force-engine-preservation "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/init-force-engine-preservation.test.ts"   # 51s
+          lane managed-commands-over-owner-socket "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/managed-commands-over-owner-socket.serial.test.ts"   # 36s
+          lane page-purge-rust-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/page-purge-rust-refusal.test.ts"   # 1s
+          lane questions-rust-stops "env $arm bun test --timeout=120000 test/questions-rust-stops.test.ts"   # 3s
+          lane refusal-swallow-autopilot "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/refusal-swallow-autopilot.test.ts"   # 2s
+          lane refusal-swallow-oneshot "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/minions/refusal-swallow-oneshot.test.ts"   # 3s
+          lane refusal-swallow-ops "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/refusal-swallow-ops.test.ts"   # 3s
+          lane refusal-swallow-worker "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/minions/refusal-swallow-worker.test.ts"   # 3s
+          lane rust-brain-migrate-commands "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-brain-migrate-commands.serial.test.ts"   # 6s
+          lane rust-cli-register-client "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-cli-register-client.serial.test.ts"   # 8s
+          lane rust-embedding-effect "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-embedding-effect.test.ts"   # 4s
+          lane rust-embedding-vector-presence "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-embedding-vector-presence.test.ts"   # 1s
+          lane rust-engine-snapshot-overlay "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-snapshot-overlay.test.ts"   # 1s
+          lane rust-engine-spend-rollback "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-spend-rollback.test.ts"   # 0s
+          lane rust-engine-sync-admission-stamp "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-sync-admission-stamp.test.ts"   # 2s
+          lane rust-fence-holds "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-fence-holds.test.ts"   # 3s
+          lane rust-init-embedding-config "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-init-embedding-config.test.ts"   # 1s
+          lane rust-managed-refresh-hold "env $arm bun test --timeout=120000 test/rust-managed-refresh-hold.test.ts"   # 1s
+          lane rust-missing-store-read-commands "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-missing-store-read-commands.test.ts"   # 11s
+          lane rust-owner-clients "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-owner-clients.test.ts"   # 10s
+          lane rust-owner-failover "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-owner-failover.test.ts"   # 1s
+          lane rust-owner-ipc "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-owner-ipc.test.ts"   # 67s
+          lane rust-store-newer-format-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-store-newer-format-refusal.test.ts"   # 0s
+          lane rust-withdrawal-effects "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-withdrawal-effects.test.ts"   # 4s
+          lane serve-transport-application-name "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/serve-transport-application-name.test.ts"   # 2s
           lane served-member-sessions "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store served-member-sessions -- $t test/rust-http-session-post-call.serial.test.ts test/rust-owner-ipc-audience-takeover.serial.test.ts test/rust-host-member-reads.serial.test.ts test/rust-served-member-token.serial.test.ts test/rust-host-member-entity-stubs.serial.test.ts"
+          lane shadow-rechunk-chunk-ids "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/shadow-rechunk-chunk-ids.test.ts"   # 1s
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'
           id="$1"; pool="$2"; started=$(date +%s)
@@ -1072,8 +1197,22 @@ jobs:
           echo "finished $(cat "$pool/$id.name"): exit $rc, ${secs}s"
           exit 0
           LANE
+          # Every cell builds the whole lane list above, so the numbers and names of the lanes are the same in all of them;
+          # then this cell keeps its part of it in order.txt (scripts/rust-engine-pool-split.ts: heaviest lanes first, each to
+          # the part with the least weight so far, every lane in exactly one part; part 1/1 keeps all of them, in this order).
+          bun scripts/rust-engine-pool-split.ts "$pool" "$POOL_PART"
+          # The three "no test ran" checks below read the receipts of a lane that ran in this cell. Each runs when a lane
+          # with its receipt name is in this cell's part; the full list must hold one for each, or a lane that was dropped
+          # from the list would leave the check skipped in every cell instead of failing it.
+          for tag in rust-store rust-private-reads rust-cli; do
+            if ! grep -q "run-with-receipt\\.sh $tag " "$pool"/[0-9][0-9][0-9].cmd; then
+              echo "::error::No lane of the pool holds a $tag receipt, so its no-test-ran check would never run."; exit 1
+            fi
+          done
+          ran="$(while read -r id; do sed -n 's/.*run-with-receipt\.sh \([^ ]*\) .*/\1/p' "$pool/$id.cmd"; done < "$pool/order.txt" | sort -u | tr '\n' ' ')"
+          echo "receipts=$ran" >> "$GITHUB_OUTPUT"
           cpus="$(getconf _NPROCESSORS_ONLN)"
-          echo "pool: $(wc -l < "$pool/order.txt" | tr -d ' ') lanes, $cpus at once, snapshot ${GBRAIN_PGLITE_SNAPSHOT:-off}"
+          echo "pool part $POOL_PART: $(wc -l < "$pool/order.txt" | tr -d ' ') of $(wc -l < "$pool/all-order.txt" | tr -d ' ') lanes, $cpus at once, snapshot ${GBRAIN_PGLITE_SNAPSHOT:-off}"
           started=$(date +%s)
           xargs -P "$cpus" -I '{}' bash "$pool/run-lane.sh" '{}' "$pool" < "$pool/order.txt"
           echo "pool wall time: $(( $(date +%s) - started ))s"
@@ -1103,27 +1242,37 @@ jobs:
           done < "$pool/order.txt"
           exit "$failed"
       # A lane that hangs until the step's or the job's timeout never reaches the log printout above, so keep every
-      # lane's log (<id>.name names the lane of <id>.log). A job timeout cancels the job, hence cancelled().
+      # lane's log (<id>.name names the lane of <id>.log). A job timeout cancels the job, hence cancelled(). One artifact per
+      # cell: the part is in the name, so the two macOS cells do not collide.
       - name: Keep the engine test logs when the pool fails or times out
         if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: engine-test-logs-${{ matrix.target }}
+          name: engine-test-logs-${{ matrix.target }}-${{ steps.cell.outputs.slug }}
           path: ${{ runner.temp }}/test-pool/
           if-no-files-found: ignore
           retention-days: 14
       # Every lane run through run-with-receipt.sh with the rust-store name (the shadow, transaction, apply-migrations, upgrade and owner-client-writes
-      # lanes and the withdrawn-lead lane) is read here: a skipped or missing test in any of them fails the job.
+      # lanes and the withdrawn-lead lane) is read here: a skipped or missing test in any of them fails the job. A cell reads the
+      # receipts of its own lanes only: the pool step lists the receipt names of the lanes it ran (steps.pool.outputs.receipts),
+      # and checks that the whole lane list holds each name, so a lane that runs in the other macOS cell is not reported as
+      # having run no test here, and a lane dropped from the list fails every cell.
       - name: Fail the withdrawn-lead lane when no test ran
+        if: contains(format(' {0} ', steps.pool.outputs.receipts), ' rust-store ')
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-store
       - name: Fail the private-reads lane when no test ran
+        if: contains(format(' {0} ', steps.pool.outputs.receipts), ' rust-private-reads ')
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-private-reads
       - name: Fail the CLI parity lane when no test ran
+        if: contains(format(' {0} ', steps.pool.outputs.receipts), ' rust-cli ')
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      # One copy of the addon per target, from its first part: both macOS cells hold the same file.
+      - name: Keep the addon as an artifact
+        if: startsWith(matrix.part, '1/')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: gbrain-engine-addon-${{ matrix.target }}
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
@@ -1583,3 +1732,4 @@ jobs:
             exit 1
           fi
           grep -q 'cargo was not found' rust-build.log
+

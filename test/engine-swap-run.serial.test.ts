@@ -10,7 +10,7 @@
  * calls are replaced to inject a full disk; the primary, the store, the reconcile and the digests are real.
  * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test as bunTest } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,6 +39,25 @@ import { withEnv } from './helpers/with-env.ts';
 import { PROBE_TOKEN_TTL_MS, probeTokenName, storeProbeCredential } from '../src/core/engine-swap/probe-token.ts';
 import { defaultProbeTokenCall } from '../src/commands/engine-swap.ts';
 import { authenticateToken, OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY, PROBE_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
+
+/**
+ * CI runs this file's cases in parts, one lane each (rust-engine.yml: GBRAIN_TEST_PART=k/n). Part k runs every n-th
+ * case in declaration order, starting at case k, and skips the rest, so the n parts together run each case once.
+ * Unset, every case runs. A malformed value fails the file, so a lane typo never runs zero cases.
+ */
+const PART = ((raw: string | undefined) => {
+  if (!raw) return null;
+  const m = /^(\d+)\/(\d+)$/.exec(raw);
+  const k = m ? Number(m[1]) : 0, n = m ? Number(m[2]) : 0;
+  if (!m || n < 1 || k < 1 || k > n) throw new Error(`GBRAIN_TEST_PART must be k/n with 1 <= k <= n, got ${JSON.stringify(raw)}`);
+  return { k, n };
+})(process.env.GBRAIN_TEST_PART);
+let caseIndex = 0;
+const test = ((name: string, fn: () => unknown, timeout?: number) => {
+  const mine = !PART || caseIndex % PART.n === PART.k - 1;
+  caseIndex++;
+  return (mine ? bunTest : bunTest.skip)(name, fn as never, timeout);
+}) as typeof bunTest;
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);

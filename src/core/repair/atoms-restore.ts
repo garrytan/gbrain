@@ -33,6 +33,7 @@ import { ATOM_REEXTRACT_RETIRED_BY } from '../persistence/atom-retirement-hold.t
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { declareDerivation, deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export const ATOMS_RESTORE_INTENT = 'managed_maintenance_restore_reextract_atom';
 
@@ -136,7 +137,7 @@ async function restoreAtom(ctx: OperationContext, atom: RestorableAtom): Promise
     try {
       await submitMaintenanceIntent(engine, authority, atom.slug, { kind: ATOMS_RESTORE_INTENT, expected_revision: atom.revision, deleted_page: true, atom }, requestId);
     } catch (error) {
-      if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) return changed(error.message);
+      if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) return changed(error.message);
       if (error instanceof OperationError && error.code === 'source_changed') return { applied: false, outcome: 'file_conflict', reason: error.message, detail: { request_id: requestId } };
       throw error;
     }

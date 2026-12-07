@@ -49,11 +49,28 @@ pub(crate) fn task_error(error: StoreError) -> TaskError {
 }
 
 /// Runs one store call for a member and encodes its result as JSON for JavaScript (`Brain::run`),
-/// on the pool thread inside the task's panic boundary (`error::guard`). A panic in the member, or
-/// while its result is encoded, leaves a bound transaction rollback-only before it goes on to the
-/// boundary: a statement the member ran before the panic has merged, and nothing after the panic
-/// may commit it (`Store::abort_after_panic`, memory only).
+/// on the pool thread inside the task's panic boundary (`error::guard`). On a bound transaction
+/// that has ended (`store_closed`) or that a panic left rollback-only (`invalid_state`, "the
+/// transaction is aborted: ..."), the member does not run: a member that answers from memory
+/// (`getBrainIdentity`, the cycle listing's instant) is refused like one that reads a record, as
+/// PGLite and Postgres refuse every statement there. A panic in the member, or while its result is
+/// encoded, leaves a bound transaction rollback-only before it goes on to the boundary: a statement
+/// the member ran before the panic has merged, and nothing after the panic may commit it
+/// (`Store::abort_after_panic`, memory only).
 pub(crate) fn call_store_encoded<T: Serialize>(
+    store: &Store,
+    work: impl FnOnce(&Store) -> Result<T, StoreError>,
+) -> Result<Value, TaskError> {
+    call_store_encoded_unchecked(store, |s| {
+        s.check_transaction()?;
+        work(s)
+    })
+}
+
+/// `call_store_encoded` without the transaction check, for the members that end a transaction or
+/// its context and so must run on an aborted or ended one: `rollbackTransaction` and
+/// `clearWriteTrust` (`Brain::run_unchecked`).
+pub(crate) fn call_store_encoded_unchecked<T: Serialize>(
     store: &Store,
     work: impl FnOnce(&Store) -> Result<T, StoreError>,
 ) -> Result<Value, TaskError> {
@@ -167,12 +184,35 @@ pub struct Brain {
 
 impl Brain {
     /// Runs `work` on the pool against the open store. The store handle is taken now, on the
-    /// calling thread, so calls run against the brain that was open when they were made.
+    /// calling thread, so calls run against the brain that was open when they were made. On a
+    /// bound transaction that has ended or is rollback-only, `work` does not run
+    /// (`call_store_encoded`).
     pub(crate) fn run<'env, T: Serialize + Send + 'static>(
         &self,
         env: &'env Env,
         work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
     ) -> napi::Result<Object<'env>> {
+        self.run_with(env, work, true)
+    }
+
+    /// `run` without the transaction check, for `rollbackTransaction` and `clearWriteTrust`.
+    pub(crate) fn run_unchecked<'env, T: Serialize + Send + 'static>(
+        &self,
+        env: &'env Env,
+        work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> napi::Result<Object<'env>> {
+        self.run_with(env, work, false)
+    }
+
+    fn run_with<'env, T: Serialize + Send + 'static, W>(
+        &self,
+        env: &'env Env,
+        work: W,
+        checked: bool,
+    ) -> napi::Result<Object<'env>>
+    where
+        W: FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    {
         let store = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let deadline = self.deadline;
         let swap_run = self.swap_run.clone();
@@ -180,7 +220,7 @@ impl Brain {
             let store = store.ok_or_else(|| {
                 TaskError::new(gbrain_store::error::STORE_CLOSED, "the brain is not open")
             })?;
-            call_store_encoded(&store, |store| {
+            let work = move |store: &Store| {
                 let call = || match deadline {
                     None => work(store),
                     Some(at) => gbrain_store::call_context::with_deadline(Some(at), || work(store)),
@@ -189,7 +229,12 @@ impl Brain {
                     None => call(),
                     Some(run_id) => gbrain_store::swap_fence::with_run(Some(run_id), call),
                 }
-            })
+            };
+            if checked {
+                call_store_encoded(&store, work)
+            } else {
+                call_store_encoded_unchecked(&store, work)
+            }
         })
     }
 

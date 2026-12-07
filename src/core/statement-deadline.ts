@@ -119,7 +119,7 @@ const DOCTOR_PATH_TYPED_READS: readonly string[] = [
   'listNameVariantCandidates', 'readSoleSourceId', 'readFirstSourceId', 'listSourceIds', 'countDatedMeetingPages',
   'entityFeatureCoverage', 'countDerivedRowTaint', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates',
   'readBrainMaturity', 'readOpCheckpointKeys', 'readGitHoldRecords', 'readLiveSyncPassRows',
-  // links_extraction_lag's census (extraction-lag.ts): master bounds it through this wrapper's executeRaw.
+  // links_extraction_lag's census (extraction-lag.ts), the statement master runs through this wrapper's executeRaw.
   'readExtractionLagCounts',
 ];
 /** The typed reads (engine-sql/decide-store.ts) that replaced statements this wrapper bounded through executeRaw: decide_health. */

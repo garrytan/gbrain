@@ -65,6 +65,7 @@ import { compareWriterVersions, recentWriterVersions, writerVersionLabel } from 
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export const EXTRACTOR_FACTS_INTENT = 'managed_maintenance_restore_extractor_facts';
 export { EXTRACTOR_FACTS_SOURCE_PREFIX } from '../engine-sql/facts-repair.ts';
@@ -316,7 +317,7 @@ async function restoreManaged(engine: BrainEngine, config: Parameters<typeof wai
       }
       return { restored: (receipt.restored as number[] | undefined) ?? [], changed: (receipt.changed_since_preview as number[] | undefined) ?? [] };
     } catch (error) {
-      if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) return unchanged;
+      if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) return unchanged;
       throw error;
     }
   }

@@ -27,7 +27,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import type { Notice } from '../agent-output.ts';
+import type { Action, Notice } from '../agent-output.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from './policy.ts';
 import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION, countIndexDuePages, countIndexDuePagesAt, splitStoredFingerprint } from './pass.ts';
 
@@ -38,6 +38,7 @@ export interface MentionCoverage {
   pending_pages: number;
   last_pass_at: string | null;
   degraded?: true;
+  pending_sources?: string[];
 }
 
 const toIso = (v: unknown): string | null => {
@@ -67,6 +68,7 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
   const rows = await engine.readMentionIndexStatus(sourceIds);
   const bySource = new Map(rows.map(r => [r.source_id, r]));
   let pending = 0;
+  const degradedSources: string[] = [];
   let failed = false;
   let unsettled = false;
   let last: string | null = null;
@@ -76,12 +78,15 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
     if (lastPass && (!last || lastPass > last)) last = lastPass;
     if (!policy.enabled) continue;
     if (!row || row.state === 'disabled') {
-      pending += hide ? await engine.countLivePagesInSource(sourceId, { excludePrivate: true }) : await engine.countLivePagesInSource(sourceId);
+      const sourcePending = hide ? await engine.countLivePagesInSource(sourceId, { excludePrivate: true }) : await engine.countLivePagesInSource(sourceId);
+      pending += sourcePending;
+      if (sourcePending > 0) degradedSources.push(sourceId);
       continue;
     }
     if (row.state === 'failed') failed = true;
     // A pass that had no time to save a changed name list leaves the row pending with no page counted due yet.
     if (row.state === 'pending') unsettled = true;
+    const rowDegraded = row.state === 'failed' || row.state === 'pending';
     const stored = splitStoredFingerprint(row.policy_fingerprint);
     if (stored.versions !== INDEX_VERSION_STAMP) {
       // Counted by another binary: recount once (pages behind this binary's versions are due whatever their updated_at) and save it.
@@ -89,22 +94,35 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
       // counted_at is the count's own statement time less the margin, never the write's time (see MENTION_COUNT_MARGIN_SECONDS).
       await engine.recountMentionIndexStatus(sourceId, { pending: due, fingerprint: `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, expectedFingerprint: row.policy_fingerprint, countedAt })
         .catch(() => undefined);
-      pending += hide ? await callerDue(sourceId) : due;
+      const sourcePending = hide ? await callerDue(sourceId) : due;
+      pending += sourcePending;
+      if (sourcePending > 0 || rowDegraded) degradedSources.push(sourceId);
       continue;
     }
     // The saved count includes pages this caller may not read: count the ones it may read instead.
     if (hide && Number(row.pending ?? 0) > 0) {
-      pending += await callerDue(sourceId);
+      const sourcePending = await callerDue(sourceId);
+      pending += sourcePending;
+      if (sourcePending > 0 || rowDegraded) degradedSources.push(sourceId);
       continue;
     }
     // Pages written at or after the last count that are not scanned at their current content (the index on updated_at keeps it small).
     const since = hide
       ? await engine.countMentionDueSince(sourceId, countedSince(row.counted_at) ?? '-infinity', MENTION_EXTRACTOR_VERSION, { excludePrivate: true })
       : await engine.countMentionDueSince(sourceId, countedSince(row.counted_at) ?? '-infinity', MENTION_EXTRACTOR_VERSION);
-    pending += Number(row.pending ?? 0) + since;
+    const sourcePending = Number(row.pending ?? 0) + since;
+    pending += sourcePending;
+    if (sourcePending > 0 || rowDegraded) degradedSources.push(sourceId);
   }
   const state: CoverageState = !policy.enabled ? 'disabled' : failed ? 'failed' : pending > 0 || unsettled ? 'pending' : 'complete';
-  return { state, pending_pages: policy.enabled ? pending : 0, last_pass_at: last, ...(state === 'complete' ? {} : { degraded: true as const }) };
+  const pendingSources = policy.enabled && degradedSources.length > 0 ? [...new Set(degradedSources)] : undefined;
+  return {
+    state,
+    pending_pages: policy.enabled ? pending : 0,
+    last_pass_at: last,
+    ...(state === 'complete' ? {} : { degraded: true as const }),
+    ...(pendingSources ? { pending_sources: pendingSources } : {}),
+  };
 }
 
 const WHY: Record<Exclude<CoverageState, 'complete'>, (c: MentionCoverage) => string> = {
@@ -136,10 +154,36 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
       consent: [], actor: 'user', requires_exclusive: false, why: 'Makes this page type linkable; the next `gbrain extract --stale` links pages that name it.',
       verify: { argv: ['gbrain', 'config', 'get', 'mentions.entity_types'] } } };
   }
+  const MAX_CHAINED_SOURCES = 8;
+  const sources = [...new Set((coverage.pending_sources ?? []).filter((id): id is string => typeof id === 'string' && id.length > 0))];
+  const catchUp = (id?: string): string[] => ['gbrain', 'extract', '--stale', '--catch-up', ...(id ? ['--source-id', id] : [])];
+  const fixBase = {
+    consent: [] as Action['consent'],
+    actor: 'agent' as const,
+    requires_exclusive: false,
+    why: 'Scans the pending pages for entity names and links them; free (no model calls). Then call entity again.',
+  };
+  const overflow = Math.max(0, sources.length - MAX_CHAINED_SOURCES);
+  const scopedWhy = overflow > 0
+    ? `${why} Showing the first ${MAX_CHAINED_SOURCES} pending sources (${overflow} more pending source${overflow === 1 ? '' : 's'} remain; rerun after catching up these ${MAX_CHAINED_SOURCES}).`
+    : why;
+  const argvs: string[][] = sources.length === 0
+    ? [catchUp()]
+    : sources.slice(0, MAX_CHAINED_SOURCES).map(id => catchUp(id));
+  const chained = argvs.length > 1;
+  const chain = (steps: string[][]): Pick<Action, 'argv' | 'chain_then' | 'then'> => ({
+    argv: steps[0],
+    ...(chained ? { chain_then: true as const } : {}),
+    ...(steps.length > 1 ? { then: { ...fixBase, ...chain(steps.slice(1)) } } : {}),
+  });
   return {
-    code: 'mention_index', kind: 'degraded', why,
-    fix: { argv: ['gbrain', 'extract', '--stale', '--catch-up'], consent: [], actor: 'agent', requires_exclusive: false,
+    code: 'mention_index',
+    kind: 'degraded',
+    why: scopedWhy,
+    fix: {
+      ...fixBase,
+      ...chain(argvs),
       verify: { argv: ['gbrain', 'doctor', '--only', 'links_extraction_lag', '--json'] },
-      why: 'Scans the pending pages for entity names and links them; free (no model calls). Then call entity again.' },
+    },
   };
 }
