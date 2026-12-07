@@ -34,7 +34,7 @@ import {
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
 import { managedLossesDigest, managedRunGate, type ManagedRunGate } from './plan.ts';
 import {
-  CarryError, carryAndVerifyManaged, dropManagedTracking, managedCarryPlanDigest, precopyManaged, readManagedCarryPlan,
+  CarryError, carryAndVerifyManaged, dropManagedTracking, managedCarryPlanDigest, precopyManaged, readManagedCarryPlan, withholdManagedMode,
   type CarryDeps, type ManagedCarryPlan,
 } from './managed-carry.ts';
 import {
@@ -288,7 +288,9 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         'A checkpoint that changed after it was written is never trusted. The primary keeps authority.');
     }
     if (state === 'checkpointed') {
-      if (managed) {
+      // A run killed after its fence committed but before its record said so skips the pre-copy: the carry behind the fence
+      // copies everything, and the fence step below refuses or records the fence that is up.
+      if (managed && !(await primaryFenced(deps.primary, record.run_id))) {
         // The managed pre-copy runs before the drain, with the change tracking on, so the fence waits only for the delta.
         await managedStep(record, deps, () => gate(deps.primary, 'before_drain'));
         await carryStep(record, deps, gate, (d, plan) => precopyManaged(d, record, plan));
@@ -320,18 +322,25 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       continue;
     }
     if (state === 'fenced') {
-      if (managed) await carryStep(record, deps, gate, (d, plan) => carryAndVerifyManaged(d, record, plan));
+      // The mode record goes into the Rust store only after the final reconcile, whose repairs its guard would refuse.
+      if (managed) await carryStep(record, deps, gate, d => withholdManagedMode(d));
       const rust = await deps.openRust();
       try {
         record.verify = await verifyEngines({ primary: deps.primary, reads: rust.reads, rpc: rust.rpc, dir: deps.shadowDir, intervalRows: deps.intervalRows, seedPlanDigest: record.seed_plan_digest });
       } catch (error) {
         const reason: SwapRefusalReason = error instanceof SwapVerifyError ? error.reason : 'verification_incomplete';
-        fail(record, deps, state, error instanceof SwapVerifyError ? reason : 'verify_failed', reason);
+        // A managed run pinned to another build's seed plan has a way on: approving the plan again takes this build's
+        // (src/commands/engine-swap.ts resumeRecord). An unmanaged run keeps the message it always had.
+        const repin = managed && error instanceof SwapVerifyError && error.kind === 'seed_plan_changed';
+        fail(record, deps, state, repin ? 'seed_plan_changed' : error instanceof SwapVerifyError ? reason : 'verify_failed', reason);
         throw swapRefusal(reason, `the final verification stopped: ${error instanceof SwapVerifyError ? error.message : 'the Rust store did not answer'}.`,
-          'The primary keeps authority and stays fenced; the diagnostics are kept in the run record.');
+          repin
+            ? 'The primary keeps authority and stays fenced. Read the plan (gbrain engine swap --to rust --plan), then approve it for this run with gbrain engine swap --to rust --resume --expect <plan hash>: the run then verifies against this build\'s seed plan.'
+            : 'The primary keeps authority and stays fenced; the diagnostics are kept in the run record.');
       } finally {
         await rust.close();
       }
+      if (managed) await carryStep(record, deps, gate, (d, plan) => carryAndVerifyManaged(d, record, plan));
       advance(record, deps, 'verified');
       continue;
     }

@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { CARRY_SCHEMA, CARRY_ROW_TRIGGER, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS } from '../src/core/engine-sql/managed-carry-tracking.ts';
 import {
-  CarryError, carryAndVerifyManaged, managedCarryPlanDigest, planCarriesManagedMode, precopyManaged, type CarryDeps, type ManagedCarryPlan,
+  CarryError, MODE_RELATION, carryAndVerifyManaged, managedCarryPlanDigest, planCarriesManagedMode, precopyManaged, type CarryDeps, type ManagedCarryPlan,
 } from '../src/core/engine-swap/managed-carry.ts';
 import type { SwapRecord } from '../src/core/engine-swap/record.ts';
 import { carryingPlan } from './helpers/managed-carry-plan.ts';
@@ -113,6 +113,8 @@ describe('managed carry (PGLite primary, fake store)', () => {
     await precopyManaged(deps(store), r, carryingPlan());
     expect(r.managed_carry!.precopy.done).toBe(true);
     expect(store.rel.get('persistence_worktrees')!.size).toBe(7);
+    // The mode record stays out of the store until the carry behind the fence (MODE_RELATION).
+    expect(store.rel.get(MODE_RELATION)?.size ?? 0).toBe(0);
     // Live writes between the pre-copy and the fence.
     await worktrees(8, 9);
     await engine.executeRaw(`DELETE FROM persistence_worktrees WHERE id = '${WT(2)}'`);
@@ -120,7 +122,8 @@ describe('managed carry (PGLite primary, fake store)', () => {
     await engine.executeRaw(`UPDATE sync_wanted_markers SET requested_by = 'other' WHERE source_id = 'default'`);
     await carryAndVerifyManaged(deps(store), r, carryingPlan());
     expect(store.rel.get('persistence_worktrees')!.size).toBe(await primaryCount('persistence_worktrees'));
-    expect(r.managed_carry!.delta).toMatchObject({ carried: 4, deleted: 2, recopied: [] });
+    expect(r.managed_carry!.delta).toMatchObject({ carried: 4, deleted: 2, recopied: [MODE_RELATION] });
+    expect(store.rel.get(MODE_RELATION)!.size).toBe(1);
     const v = r.managed_carry!.verified!;
     expect(v.plan_digest).toBe(managedCarryPlanDigest(carryingPlan()));
     expect(v.relations.find(x => x.relation === 'persistence_worktrees')).toMatchObject({ rows: 8, checked_keys: 5 });
@@ -170,7 +173,7 @@ describe('managed carry (PGLite primary, fake store)', () => {
     await engine.executeRaw('TRUNCATE sync_wanted_markers');
     await engine.executeRaw(`INSERT INTO sync_wanted_markers (source_id, intent, requested_by) VALUES ('default', 'pull', 'after')`);
     await carryAndVerifyManaged(deps(store), r, carryingPlan());
-    expect(r.managed_carry!.delta!.recopied).toEqual(['sync_wanted_markers']);
+    expect(r.managed_carry!.delta!.recopied).toEqual([MODE_RELATION, 'sync_wanted_markers']);
     expect(store.rel.get('sync_wanted_markers')!.size).toBe(1);
     expect([...store.rel.get('sync_wanted_markers')!.values()]).not.toEqual(before);
   });

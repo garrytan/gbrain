@@ -82,6 +82,19 @@ function relationsOf(plan: ManagedCarryPlan): ManagedCarryRelationPlan[] {
   return [...plan.relations].sort((a, b) => (a.relation < b.relation ? -1 : a.relation > b.relation ? 1 : 0));
 }
 
+/**
+ * The relation that holds the brain's mode. The Rust store applies its managed writer guard once it holds a mode record
+ * that says managed, and the shadow follower and the final reconcile write pages into it as replicas, with no write scope:
+ * the guard would refuse them. So the pre-copy leaves this relation out, the run takes it out of the store again before
+ * the final reconcile (`withholdManagedMode`), and the carry behind the fence copies it last, after that reconcile.
+ */
+export const MODE_RELATION = 'persistence_brain';
+
+/** Takes the brain's mode record out of the Rust store, so the final reconcile's repairs are not refused by its guard. */
+export async function withholdManagedMode(d: CarryDeps): Promise<void> {
+  await d.rpc('carryManagedClear', { runId: d.runId, relation: MODE_RELATION }, CALL_MS);
+}
+
 export interface CarryDeps {
   primary: BrainEngine;
   rpc: Rpc;
@@ -154,7 +167,7 @@ export async function precopyManaged(d: CarryDeps, record: SwapRecord, plan: Man
     d.save();
   }
   if (carry.precopy.done) return;
-  const relations = relationsOf(plan);
+  const relations = relationsOf(plan).filter(r => r.relation !== MODE_RELATION);
   const start = carry.precopy.relation === null ? 0 : relations.findIndex(r => r.relation === carry!.precopy.relation);
   for (let i = Math.max(0, start); i < relations.length; i++) {
     const r = relations[i]!;
@@ -218,7 +231,8 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   const carry = record.managed_carry!;
   const relations = relationsOf(plan);
   const intact = await trackingIntact(d.primary, d.runId).catch(() => false);
-  const recopy = new Set<string>(intact ? [] : relations.map(r => r.relation));
+  // The mode record is always copied whole here: the pre-copy left it out (MODE_RELATION).
+  const recopy = new Set<string>(intact ? [MODE_RELATION] : relations.map(r => r.relation));
   const changed = new Map<string, CarryChange[]>();
   let changes = 0;
   if (intact) {

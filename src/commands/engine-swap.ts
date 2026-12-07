@@ -399,6 +399,16 @@ async function resumeRecord(existing: SwapRecord, expect: string | undefined, c:
     existing.updated_at = at;
     writeSwapRecord(c.runDeps.recordPath, existing, c.runDeps.fs ?? REAL_FS);
   }
+  // A managed run approved with --expect on this build takes this build's seed plan: the run counted its gaps on another
+  // build's plan, and the final verification refuses a store whose plan differs from the pinned one, so without the new
+  // pin a managed run behind the fence would stay stranded there. The plan hash does not cover the seed plan.
+  const pin = c.plan.seed.gaps.plan_digest;
+  if (expect !== undefined && existing.managed === true && pin !== undefined && existing.seed_plan_digest !== pin) {
+    const at = (c.runDeps.now?.() ?? new Date()).toISOString();
+    existing.seed_plan_digest = pin;
+    existing.updated_at = at;
+    writeSwapRecord(c.runDeps.recordPath, existing, c.runDeps.fs ?? REAL_FS);
+  }
   return existing;
 }
 

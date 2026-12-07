@@ -22,7 +22,8 @@ export type Rpc = <T>(method: string, args?: Record<string, unknown>, timeoutMs?
 
 /** Why the verification stopped: the refusal reason it maps to, and a sanitized detail (counts and names only). */
 export class SwapVerifyError extends Error {
-  constructor(readonly reason: 'digest_mismatch' | 'fingerprint_semantics_differ' | 'verification_incomplete', detail: string) {
+  /** `seed_plan_changed`: the store's seed plan differs from the pinned one (SwapRecord.seed_plan_digest). */
+  constructor(readonly reason: 'digest_mismatch' | 'fingerprint_semantics_differ' | 'verification_incomplete', detail: string, readonly kind?: 'seed_plan_changed') {
     super(detail);
   }
 }
@@ -124,7 +125,7 @@ export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapReco
   // The plan's count read the seed plan without the store (advisory); the store's plan is the authority. A different
   // plan means the plan counted against other homes, so its READY does not stand.
   if (d.seedPlanDigest !== undefined && seedPlanDigest(plan) !== d.seedPlanDigest) {
-    throw new SwapVerifyError('verification_incomplete', `the Rust store's seed plan (${seedPlanDigest(plan)}) differs from the one the plan counted gaps with (${d.seedPlanDigest})`);
+    throw new SwapVerifyError('verification_incomplete', `the Rust store's seed plan (${seedPlanDigest(plan)}) differs from the one the plan counted gaps with (${d.seedPlanDigest})`, 'seed_plan_changed');
   }
   // Behind the fence no write can land, so this count is the one the switch acts on: a row the Rust store has no home
   // for would be left behind by the swap (the seed's count in seed.json is taken at seed time and may be stale).
@@ -134,7 +135,7 @@ export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapReco
   }
   const reconciler = new Reconciler({ dir: d.dir, reads: d.reads, rpc: d.rpc, intervalRows: d.intervalRows });
   const first = await reconciler.run('full');
-  if (first.error) throw new SwapVerifyError('verification_incomplete', `the final reconcile failed (${first.error.split(':')[0]})`);
+  if (first.error) throw new SwapVerifyError('verification_incomplete', `the final reconcile failed (${first.error})`);
   const floors = await primaryFloors(d.reads, plan);
   const allocators = await d.rpc<Array<{ relation: string; counter: string; primary_max: string | null; ok: boolean }>>('allocatorAdvance', { primaryFloor: floors }, 60_000);
   if (!allocators.every(a => a.ok)) throw new SwapVerifyError('verification_incomplete', `${allocators.filter(a => !a.ok).length} allocator(s) stayed at or below the primary's high-water mark`);

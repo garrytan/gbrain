@@ -117,6 +117,17 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   expect((error as OperationError).reason).toBe(reason);
 }
 
+
+/** Makes the run's Rust store report a managed carry plan that carries nothing (a build without the managed carry). */
+function withoutManagedCarry(w: World): void {
+  const honest = w.deps.openRust;
+  w.deps.openRust = async () => {
+    const side = await honest();
+    const rpc = (async (method: string, params: unknown, ms?: number) => (method === 'managedCarryPlan' ? { version: 1, relations: [] } : side.rpc(method as never, params as never, ms as never))) as typeof side.rpc;
+    return { ...side, rpc };
+  };
+}
+
 (HAVE_ADDON ? describe : describe.skip)('engine swap run on PGLite', () => {
   beforeEach(() => { world = null; });
   afterEach(async () => {
@@ -339,12 +350,13 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   // `approved` is the managed mode the approved plan read (the run record's `managed`); `says` is the refusal's cause.
   for (const [label, over, config, approved, says] of [
     ['the switch off', {}, null, true, 'The managed-swap switch is off'],
-    ['the switch on but a seed plan that does not copy the managed-mode tables', { managedSwapEnv: '1' }, null, true, 'seed plan does not copy the managed-mode tables'],
-    ['the switch on in config but a seed plan that does not copy the managed-mode tables', {}, 'true', true, 'seed plan does not copy the managed-mode tables'],
+    ['the switch on but a store that does not carry the managed-mode tables', { managedSwapEnv: '1' }, null, true, 'managed carry plan does not carry the managed-mode tables'],
+    ['the switch on in config but a store that does not carry the managed-mode tables', {}, 'true', true, 'managed carry plan does not carry the managed-mode tables'],
     ['the switch on but a plan approved while the brain was unmanaged', { managedSwapEnv: '1' }, null, false, 'The approved plan read this brain as unmanaged'],
   ] as const) {
     test(`a brain that is managed when the run starts, with ${label}, is refused managed_storage before the recovery checkpoint`, async () => {
       const w = await open(over);
+      withoutManagedCarry(w);
       await w.primary.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       if (config !== null) await w.primary.setConfig('engine.swap.managed', config);
       const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash', approved), w.deps).then(() => null, (e: unknown) => e));
@@ -368,9 +380,9 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   }
 
   // A run recorded at fenced or verified by a build that had no fence check can hold a managed brain. Its resume checks again
-  // before it copies or switches: this build's seed plan does not copy the managed-mode tables, so the switch alone is not enough.
+  // before it copies or switches: a store that does not carry the managed-mode tables refuses it, the switch alone is not enough.
   for (const at of ['fenced', 'verified'] as SwapState[]) {
-    test(`a managed brain resumed at ${at} with the switch on is refused managed_storage, and the fence stays up`, async () => {
+    test(`a managed brain resumed at ${at} with the switch on, on a store that does not carry managed mode, is refused managed_storage, and the fence stays up`, async () => {
       let armed = true;
       const w = await open({ managedSwapEnv: '1', beforeState: (s) => { if (armed && s === at) { armed = false; throw new Error('killed'); } } });
       const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
@@ -381,11 +393,12 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
       await withGraduationRun(w.primary, stopped.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
       // Approved as managed (a re-approval with --resume --expect), so the refusal is the seed plan's, not the approval's.
       stopped.managed = true;
+      withoutManagedCarry(w);
       const error = await inHome(w, async () => runSwapStates(stopped, w.deps).then(() => null, (e: unknown) => e));
       expect(error).toBeInstanceOf(OperationError);
       expect((error as OperationError).reason).toBe('managed_storage');
       expect(String((error as OperationError).why)).toContain('The run stopped with the write fence up');
-      expect(String((error as OperationError).why)).toContain('seed plan does not copy the managed-mode tables');
+      expect(String((error as OperationError).why)).toContain('managed carry plan does not carry the managed-mode tables');
       const fix = (error as OperationError).fix as { user_message?: string; requires_exclusive?: boolean };
       expect(fix.user_message).toContain('on a build whose swap copies the managed-mode tables');
       expect(fix.user_message).toContain('the fence also refuses the write that would turn managed storage off');
@@ -495,6 +508,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(await primaryFenced(w.primary, stopped.run_id)).toBe(true);
     await withGraduationRun(w.primary, stopped.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
     stopped.managed = true;
+    withoutManagedCarry(w);
     const error = await inHome(w, async () => runSwapStates(stopped, w.deps).then(() => null, (e: unknown) => e));
     expect(error).toBeInstanceOf(OperationError);
     expect((error as OperationError).reason).toBe('managed_storage');
