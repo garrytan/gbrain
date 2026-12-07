@@ -1,0 +1,391 @@
+import { createHash } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
+import { chmod, lstat, mkdir, open, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { gbrainPath } from '../config.ts';
+import { DocumentConversionError } from '../converters/types.ts';
+import { opError } from '../ops/contract.ts';
+import { relativeEscapesRoot } from '../path-confine.ts';
+
+export const DEFAULT_SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
+export const SNAPSHOT_SHA256_RE = /^[0-9a-f]{64}$/;
+
+/** Default fixed private snapshot directory under ~/.gbrain/inbox/.snapshots. */
+export function defaultInboxSnapshotDir(): string {
+  return join(gbrainPath('inbox'), '.snapshots');
+}
+
+function noFollowReadFlags(): number {
+  return typeof fsConstants.O_NOFOLLOW === 'number'
+    ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW
+    : fsConstants.O_RDONLY;
+}
+
+function exclusiveCreateFlags(): number {
+  const base = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
+  return typeof fsConstants.O_NOFOLLOW === 'number' ? base | fsConstants.O_NOFOLLOW : base;
+}
+
+/**
+ * Ensures `dirPath` exists as a real (non-symlink) directory with private 0700 mode.
+ */
+export async function ensurePrivateDir(dirPath: string): Promise<void> {
+  await mkdir(dirPath, { recursive: true, mode: 0o700 });
+  const st = await lstat(dirPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw opError(
+      'permission_denied',
+      `Expected private directory at "${basename(dirPath)}" but found a symlink or non-directory.`,
+      'Remove the symlink or non-directory inside the inbox directory and restart ingestion.',
+    );
+  }
+  await chmod(dirPath, 0o700).catch(() => {
+    // Non-fatal on filesystems without POSIX mode bits.
+  });
+}
+
+export interface AnchoredFileRead {
+  readonly bytes: Buffer;
+  readonly sha256: string;
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+/**
+ * Verifies `absPath` sits strictly beneath `rootDir` with zero symlinks in
+ * any component at or below `rootDir`, opens ONE file descriptor with
+ * O_NOFOLLOW, enforces `maxBytes` while reading from that same fd, and returns
+ * the raw bytes + SHA-256 digest.
+ */
+export async function readAnchoredRegularFile(
+  rootDir: string,
+  absPath: string,
+  maxBytes: number = DEFAULT_SNAPSHOT_MAX_BYTES,
+): Promise<AnchoredFileRead> {
+  const rootAbs = resolve(rootDir);
+  const targetAbs = resolve(absPath);
+  const rel = relative(rootAbs, targetAbs);
+
+  if (!rel || rel === '.' || relativeEscapesRoot(rel) || isAbsolute(rel)) {
+    throw opError(
+      'permission_denied',
+      'Refusing to read a file outside the anchored inbox root directory.',
+      'Drop the file directly inside the inbox directory without symlinks or traversal.',
+    );
+  }
+
+  // Verify the inbox root itself is a real directory (not a symlink).
+  const rootSt = await lstat(rootAbs);
+  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) {
+    throw opError(
+      'permission_denied',
+      'Inbox root directory is a symlink or not a directory.',
+      'Point InboxFolderSource at a real local directory rather than a symlink.',
+    );
+  }
+
+  // Walk every path segment below rootAbs and reject any symlink component.
+  const segments = rel.split(sep).filter((s) => s.length > 0);
+  let cursor = rootAbs;
+  for (let i = 0; i < segments.length; i++) {
+    cursor = join(cursor, segments[i]!);
+    const segSt = await lstat(cursor);
+    if (segSt.isSymbolicLink()) {
+      throw opError(
+        'permission_denied',
+        `Refusing symlink component "${segments[i]}" inside inbox path.`,
+        'Copy the real file into the inbox directory instead of placing a symlink.',
+      );
+    }
+    if (i < segments.length - 1 && !segSt.isDirectory()) {
+      throw opError(
+        'invalid_params',
+        `Inbox path component "${segments[i]}" is not a directory.`,
+        'Place the file under a valid directory inside the inbox.',
+      );
+    }
+  }
+
+  // Single anchored open with O_NOFOLLOW; fstat + bounded read on the SAME fd.
+  const handle = await open(targetAbs, noFollowReadFlags());
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw opError(
+        'invalid_params',
+        `Inbox target "${basename(targetAbs)}" is not a regular file.`,
+        'Drop a regular file into the inbox directory.',
+      );
+    }
+    if (st.size > maxBytes) {
+      throw new DocumentConversionError(
+        'document_limit_exceeded',
+        `Inbox file "${basename(targetAbs)}" (${st.size} bytes) exceeds the ${maxBytes}-byte limit.`,
+        'Split or shrink the file so it stays under 32 MiB before dropping it into the inbox.',
+        'inbox_input_size_limit',
+      );
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.alloc(64 * 1024);
+    let pos = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, pos);
+      if (bytesRead <= 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new DocumentConversionError(
+          'document_limit_exceeded',
+          `Inbox file "${basename(targetAbs)}" grew past the ${maxBytes}-byte limit during read.`,
+          'Split or shrink the file so it stays under 32 MiB before dropping it into the inbox.',
+          'inbox_input_size_limit',
+        );
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+      pos += bytesRead;
+    }
+
+    const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    return { bytes, sha256, size: bytes.byteLength, mtimeMs: st.mtimeMs };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Writes an immutable content-addressed snapshot under `snapshotDir/<sha256>`
+ * using exclusive create (O_CREAT | O_EXCL, mode 0600). If a snapshot with that
+ * exact SHA-256 already exists, verifies it is a non-symlink regular file whose
+ * bytes hash to `sha256`.
+ */
+export async function writeImmutableSnapshot(
+  snapshotDir: string,
+  bytes: Buffer,
+  sha256: string,
+): Promise<{ snapshotPath: string; sha256: string }> {
+  const digest = sha256.toLowerCase();
+  if (!SNAPSHOT_SHA256_RE.test(digest)) {
+    throw opError(
+      'invalid_params',
+      'Snapshot digest must be a 64-character lowercase hex SHA-256 string.',
+      'Recompute the file SHA-256 before writing an inbox snapshot.',
+    );
+  }
+
+  await ensurePrivateDir(snapshotDir);
+  const snapshotPath = join(snapshotDir, digest);
+
+  try {
+    const handle = await open(snapshotPath, exclusiveCreateFlags(), 0o600);
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync().catch(() => {});
+    } finally {
+      await handle.close();
+    }
+    await chmod(snapshotPath, 0o600).catch(() => {});
+    return { snapshotPath, sha256: digest };
+  } catch (err) {
+    if ((err as { code?: string })?.code !== 'EEXIST') throw err;
+    // Content-addressed file already exists — verify non-symlink regular file + exact SHA-256!
+    const existing = await readConfinedSnapshot(snapshotDir, digest, Math.max(bytes.byteLength, DEFAULT_SNAPSHOT_MAX_BYTES));
+    if (existing.byteLength !== bytes.byteLength) {
+      throw opError(
+        'local_conflict',
+        `Existing immutable snapshot ${digest.slice(0, 12)} length disagrees with incoming bytes.`,
+        'Inspect and remove the corrupted file under .snapshots/ before retrying.',
+      );
+    }
+    return { snapshotPath, sha256: digest };
+  }
+}
+
+/**
+ * Reads an immutable snapshot strictly confined to the trusted host-configured
+ * `snapshotDir`. Validates hex SHA-256 (zero path traversal), rejects symlinks
+ * on both directory and file (O_NOFOLLOW), enforces `maxBytes`, and verifies
+ * the SHA-256 digest of the read bytes matches `snapshotSha256`.
+ */
+export async function readConfinedSnapshot(
+  snapshotDir: string,
+  snapshotSha256: string,
+  maxBytes: number = DEFAULT_SNAPSHOT_MAX_BYTES,
+): Promise<Buffer> {
+  const digest = snapshotSha256.trim().toLowerCase();
+  if (!SNAPSHOT_SHA256_RE.test(digest)) {
+    throw opError(
+      'invalid_params',
+      'Invalid inbox snapshot reference; expected a 64-char hex SHA-256 digest.',
+      'Re-drop the file into the inbox folder to mint a fresh snapshot reference.',
+    );
+  }
+
+  const dirAbs = resolve(snapshotDir);
+  let dirSt;
+  try {
+    dirSt = await lstat(dirAbs);
+  } catch {
+    throw new DocumentConversionError(
+      'document_unreadable',
+      `Inbox snapshot directory is unavailable; snapshot ${digest.slice(0, 12)} cannot be read.`,
+      'Re-drop the source file into the inbox folder or capture it directly with gbrain capture --file.',
+      'snapshot_dir_missing',
+    );
+  }
+  if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+    throw opError(
+      'permission_denied',
+      'Inbox snapshot directory is a symlink or not a directory; refusing confined snapshot read.',
+      'Replace the .snapshots symlink with a private local directory (mode 0700).',
+    );
+  }
+
+  const targetPath = join(dirAbs, digest);
+  let targetSt;
+  try {
+    targetSt = await lstat(targetPath);
+  } catch {
+    throw new DocumentConversionError(
+      'document_unreadable',
+      `Inbox snapshot ${digest.slice(0, 12)} was not found in the private snapshot store.`,
+      'Re-drop the source file into the inbox folder or capture it directly with gbrain capture --file.',
+      'snapshot_not_found',
+    );
+  }
+  if (targetSt.isSymbolicLink() || !targetSt.isFile()) {
+    throw opError(
+      'permission_denied',
+      `Inbox snapshot ${digest.slice(0, 12)} is a symlink or non-regular file; refusing read.`,
+      'Remove the invalid entry from .snapshots/ and re-drop the source file.',
+    );
+  }
+
+  const handle = await open(targetPath, noFollowReadFlags());
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw opError(
+        'permission_denied',
+        `Inbox snapshot ${digest.slice(0, 12)} is not a regular file.`,
+        'Remove the invalid entry from .snapshots/ and re-drop the source file.',
+      );
+    }
+    if (st.size > maxBytes) {
+      throw new DocumentConversionError(
+        'document_limit_exceeded',
+        `Inbox snapshot ${digest.slice(0, 12)} (${st.size} bytes) exceeds the ${maxBytes}-byte limit.`,
+        'Split or shrink the source file so it stays under 32 MiB.',
+        'snapshot_size_limit',
+      );
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.alloc(64 * 1024);
+    let pos = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buf, 0, buf.length, pos);
+      if (bytesRead <= 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new DocumentConversionError(
+          'document_limit_exceeded',
+          `Inbox snapshot ${digest.slice(0, 12)} exceeded the ${maxBytes}-byte limit during read.`,
+          'Split or shrink the source file so it stays under 32 MiB.',
+          'snapshot_size_limit',
+        );
+      }
+      chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+      pos += bytesRead;
+    }
+
+    const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+    const actualSha = createHash('sha256').update(bytes).digest('hex');
+    if (actualSha !== digest) {
+      throw new DocumentConversionError(
+        'document_unreadable',
+        `Inbox snapshot ${digest.slice(0, 12)} failed SHA-256 integrity verification.`,
+        'Remove the corrupted file from .snapshots/ and re-drop the original document.',
+        'snapshot_sha256_mismatch',
+      );
+    }
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+export interface PendingDropRecord {
+  readonly key: string;
+  readonly originalPath: string;
+  readonly filename: string;
+  readonly contentHash: string;
+  readonly snapshotSha256?: string;
+  readonly createdAt: string;
+}
+
+export async function writePendingDropRecord(
+  pendingDir: string,
+  record: PendingDropRecord,
+): Promise<void> {
+  await ensurePrivateDir(pendingDir);
+  const path = join(pendingDir, `${record.key}.json`);
+  await writeFile(path, JSON.stringify(record) + '\n', { mode: 0o600 });
+}
+
+export async function removePendingDropRecord(pendingDir: string, key: string): Promise<void> {
+  const path = join(pendingDir, `${key}.json`);
+  await unlink(path).catch(() => {});
+}
+
+export async function listPendingDropRecords(pendingDir: string): Promise<PendingDropRecord[]> {
+  let names: string[];
+  try {
+    names = await readdir(pendingDir);
+  // silent-read-ok: missing .pending directory on fresh inbox means zero pending drops
+  } catch {
+    return [];
+  }
+  const out: PendingDropRecord[] = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const raw = await readFile(join(pendingDir, name), 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PendingDropRecord>;
+      if (
+        typeof parsed.key === 'string' &&
+        typeof parsed.originalPath === 'string' &&
+        typeof parsed.filename === 'string' &&
+        typeof parsed.contentHash === 'string'
+      ) {
+        out.push({
+          key: parsed.key,
+          originalPath: parsed.originalPath,
+          filename: parsed.filename,
+          contentHash: parsed.contentHash,
+          ...(typeof parsed.snapshotSha256 === 'string' ? { snapshotSha256: parsed.snapshotSha256 } : {}),
+          createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
+        });
+      }
+    // silent-read-ok: corrupt or vanished pending record skipped during scan; operator can inspect .pending/
+    } catch {
+      // operator can inspect .pending/
+    }
+  }
+  return out;
+}
+
+export async function writeRejectedReasonSidecar(
+  rejectedDir: string,
+  filename: string,
+  code: string,
+  message: string,
+): Promise<void> {
+  await ensurePrivateDir(rejectedDir);
+  const safeBase = basename(filename).replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 180) || 'file';
+  const sidecarPath = join(rejectedDir, `${safeBase}.reason.txt`);
+  const body = `code: ${code}\ntime: ${new Date().toISOString()}\nreason: ${message}\n`;
+  await writeFile(sidecarPath, body, { mode: 0o600 });
+}

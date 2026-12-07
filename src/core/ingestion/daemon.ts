@@ -401,6 +401,16 @@ export class IngestionDaemon {
           );
         });
       },
+      async emitWithAck(event: IngestionEvent): Promise<{ accepted: boolean; reason?: string }> {
+        try {
+          return await daemon.handleEmit(state, event);
+        } catch (err) {
+          daemon.opts.logger.error(
+            `[ingestion] source '${sourceId}' dispatch error: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          return { accepted: false, reason: 'dispatch_threw' };
+        }
+      },
       engine: daemon.opts.engine,
       logger: daemon.wrapLogger(sourceId),
       abortSignal: state.abortController.signal,
@@ -415,7 +425,7 @@ export class IngestionDaemon {
    *   3. Check rate limit — drop on bucket exhausted.
    *   4. Dispatch to Minion queue via opts.dispatch.
    */
-  private async handleEmit(state: SourceState, event: IngestionEvent): Promise<void> {
+  private async handleEmit(state: SourceState, event: IngestionEvent): Promise<{ accepted: boolean; reason?: string }> {
     const sourceId = state.registration.source.id;
     const sourceKind = state.registration.source.kind;
 
@@ -425,7 +435,7 @@ export class IngestionDaemon {
       this.opts.logger.warn(
         `[ingestion] source '${sourceId}' emitted invalid event: ${validationErr.message}`,
       );
-      return;
+      return { accepted: false, reason: 'invalid_event' };
     }
 
     // Defense in depth: validated event but kind mismatch means the source
@@ -452,7 +462,7 @@ export class IngestionDaemon {
       const isNew = this.dedup.mark(sourceKind, dedupKey);
       if (!isNew) {
         // Silent dedup hit. dedup.hits counter already incremented.
-        return;
+        return { accepted: true, reason: 'dedup_hit' };
       }
     }
     // Migration mode: skip the dedup window entirely. The source's own
@@ -469,7 +479,7 @@ export class IngestionDaemon {
         `[ingestion] source '${sourceId}' rate limit hit ` +
           `(${this.rateLimit.capacity} events / ${this.rateLimit.windowMs}ms); dropping event`,
       );
-      return;
+      return { accepted: false, reason: 'rate_limited' };
     }
     state.rateLimitTimestamps.push(nowMs);
     state.eventCount++;
@@ -481,11 +491,14 @@ export class IngestionDaemon {
         this.opts.logger.warn(
           `[ingestion] source '${sourceId}' dispatch failed: ${outcome.error}`,
         );
+        return { accepted: false, reason: 'dispatch_failed' };
       }
+      return { accepted: true };
     } catch (err) {
       this.opts.logger.error(
         `[ingestion] source '${sourceId}' dispatcher threw: ${err instanceof Error ? err.message : String(err)}`,
       );
+      return { accepted: false, reason: 'dispatch_threw' };
     }
   }
 

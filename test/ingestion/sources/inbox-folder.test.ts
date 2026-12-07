@@ -223,7 +223,7 @@ describe('InboxFolderSource — file ingestion', () => {
     await harness.stop();
   });
 
-  test('binary file: path-only content, hash from path+stat', async () => {
+  test('binary media file emits an opaque marker rather than leaking a raw local path', async () => {
     const stub = makeStubWatcher();
     const source = createInboxFolderSource({
       inboxDir,
@@ -241,8 +241,9 @@ describe('InboxFolderSource — file ingestion', () => {
 
     await waitFor(() => harness.events.length === 1, 1500);
     expect(harness.events[0]?.content_type).toBe('image/*');
-    // For binary, content is the absolute path (NOT the bytes).
-    expect(harness.events[0]?.content).toBe(f);
+    // Opaque marker — never leaks the local filesystem path into event.content.
+    expect(harness.events[0]?.content).toMatch(/^unsupported:image\/\*:[0-9a-f]{16}$/);
+    expect(harness.events[0]?.content).not.toContain(f);
     expect(harness.events[0]?.metadata?.is_text).toBe(false);
     await harness.stop();
   });
@@ -356,11 +357,12 @@ describe('InboxFolderSource — file ingestion', () => {
     await harness.stop();
   });
 
-  test('unrecognized extensions (.docx/.xlsx/.pptx/.csv/.svg/.yaml/.xml/.env/no-extension) are refused in place and never emit raw paths', async () => {
+  test('unrecognized extensions (.yaml/.xml/.env/no-extension) are refused in place with sidecar reasons and never emit raw paths', async () => {
     const stub = makeStubWatcher();
     const source = createInboxFolderSource({
       inboxDir,
       debounceMs: 20,
+      writeRejectedReason: true,
       _watchFactory: () => stub.watcher,
     });
     const harness = new IngestionTestHarness();
@@ -368,13 +370,7 @@ describe('InboxFolderSource — file ingestion', () => {
     stub.fireReady();
     await startPromise;
 
-    const zipMagic = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
     const cases: Array<[string, Buffer | string]> = [
-      ['report.docx', zipMagic],
-      ['budget.xlsx', zipMagic],
-      ['deck.pptx', zipMagic],
-      ['metrics.csv', 'company,arr\nacme-example,1000\n'],
-      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Flow</title></svg>'],
       ['config.yaml', 'owner: alice-example\n'],
       ['feed.xml', '<root><item>ok</item></root>'],
       ['.env', 'SYNTHETIC_TOKEN=placeholder-value\n'],
@@ -397,6 +393,126 @@ describe('InboxFolderSource — file ingestion', () => {
     for (const f of files) {
       expect(fs.existsSync(f)).toBe(true);
     }
+    // Sidecar reasons are written under .rejected/
+    const rejectedDir = path.join(inboxDir, '.rejected');
+    expect(fs.existsSync(path.join(rejectedDir, 'config.yaml.reason.txt'))).toBe(true);
     await harness.stop();
+  });
+
+  test('convertible documents (.docx/.xlsx/.pptx/.csv/.tsv/.svg) write private 0600 snapshots under .snapshots/ and never emit raw paths', async () => {
+    const stub = makeStubWatcher();
+    const source = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 20,
+      _watchFactory: () => stub.watcher,
+    });
+    const harness = new IngestionTestHarness();
+    const startPromise = harness.run(source);
+    stub.fireReady();
+    await startPromise;
+
+    const zipMagic = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const cases: Array<[string, Buffer | string, import('../../../src/core/ingestion/types.ts').IngestionContentType]> = [
+      ['report.docx', zipMagic, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      ['budget.xlsx', zipMagic, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+      ['deck.pptx', zipMagic, 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+      ['metrics.csv', 'company,arr\nacme-example,1000\n', 'text/csv'],
+      ['scores.tsv', 'company\tarr\nacme-example\t1000\n', 'text/tab-separated-values'],
+      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Flow</title></svg>', 'image/svg+xml'],
+    ];
+
+    for (const [name, body] of cases) {
+      const f = path.join(inboxDir, name);
+      fs.writeFileSync(f, body);
+      stub.fireAdd(f);
+    }
+
+    await waitFor(() => harness.events.length === cases.length, 3000);
+
+    const snapshotDir = path.join(inboxDir, '.snapshots');
+    expect(fs.statSync(snapshotDir).mode & 0o777).toBe(0o700);
+
+    for (const [name, , expectedMime] of cases) {
+      const ev = harness.events.find((e) => e.metadata?.original_filename === name);
+      expect(ev).toBeDefined();
+      expect(ev!.content_type).toBe(expectedMime);
+      expect(ev!.content).toMatch(/^snapshot:sha256:[0-9a-f]{64}$/);
+      expect(ev!.content).not.toContain(inboxDir);
+      const sha = String(ev!.metadata?.snapshot_sha256 ?? '');
+      expect(sha).toMatch(/^[0-9a-f]{64}$/);
+      const snapPath = path.join(snapshotDir, sha);
+      expect(fs.existsSync(snapPath)).toBe(true);
+      expect(fs.statSync(snapPath).mode & 0o777).toBe(0o600);
+    }
+    await harness.stop();
+  });
+
+  test('ack-before-archive keeps the file in place on dispatch failure and recovers on retry', async () => {
+    const stub = makeStubWatcher();
+    const source = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 20,
+      _watchFactory: () => stub.watcher,
+    });
+
+    let shouldFail = true;
+    const emitted: unknown[] = [];
+    const logs: Array<{ level: string; msg: string }> = [];
+    const ac = new AbortController();
+    const ctx = {
+      engine: null as never,
+      config: {},
+      emit: () => {},
+      emitWithAck: async (ev: unknown) => {
+        if (shouldFail) throw new Error('downstream dispatch failed');
+        emitted.push(ev);
+        return { accepted: true };
+      },
+      abortSignal: ac.signal,
+      logger: {
+        info: (msg: string) => { logs.push({ level: 'info', msg }); },
+        warn: (msg: string) => { logs.push({ level: 'warn', msg }); },
+        error: (msg: string) => { logs.push({ level: 'error', msg }); },
+      },
+    };
+
+    const startPromise = source.start(ctx);
+    stub.fireReady();
+    await startPromise;
+
+    const f = path.join(inboxDir, 'retry-me.csv');
+    fs.writeFileSync(f, 'col\nval\n');
+    stub.fireAdd(f);
+
+    await waitFor(
+      () => logs.some((l) => l.level === 'error' && l.msg.includes('dispatch failed')),
+      2000,
+    );
+    // File MUST NOT have been archived because emitWithAck rejected.
+    expect(fs.existsSync(f)).toBe(true);
+    expect(emitted).toHaveLength(0);
+    // Pending marker remains on disk for recovery.
+    const pendingDir = path.join(inboxDir, '.pending');
+    expect(fs.readdirSync(pendingDir).filter((n) => n.endsWith('.json')).length).toBe(1);
+
+    // Now simulate restart recovery with a succeeding dispatcher.
+    await source.stop();
+    shouldFail = false;
+
+    const stub2 = makeStubWatcher();
+    const source2 = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 20,
+      _watchFactory: () => stub2.watcher,
+    });
+    const start2 = source2.start(ctx);
+    stub2.fireReady();
+    await start2;
+
+    await waitFor(() => emitted.length === 1, 2000);
+    // After successful ack, the file is archived and .pending/ is cleared.
+    await waitFor(() => !fs.existsSync(f), 2000);
+    expect(fs.readdirSync(pendingDir).filter((n) => n.endsWith('.json')).length).toBe(0);
+    await source2.stop();
   });
 });

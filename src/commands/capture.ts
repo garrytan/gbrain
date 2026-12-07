@@ -31,6 +31,8 @@
  */
 
 import { readFileSync, statSync } from 'node:fs';
+import { prepareLocalCaptureFile } from './capture-convert.ts';
+import { isDocumentConversionError, parseZipMaxRatioConfig, readOptionalEngineConfig } from '../core/converters/types.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
@@ -325,29 +327,56 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     inputLabel = 'stdin';
   } else if (parsed.filePath) {
     inputLabel = parsed.filePath;
-    // Wave B: a trusted local file over the page ceiling streams (src/cli/commands/append.ts streamLocalCapture).
-    if (!isThinClient(cfg) && (statSync(parsed.filePath, { throwIfNoEntry: false })?.size ?? 0) > PAGE_MAX_BYTES) {
-      try {
-        const streamed = await (await import('../cli/commands/append.ts')).streamLocalCapture(parsed.filePath, parsed, async () => engine ??= await options.getEngine!());
-        if (streamed) {
-          const { captured_at, ...receipt } = streamed;
-          return printReceipt({ ...receipt, written: false, source_kind: 'capture-cli', captured_at }, parsed.quiet ?? false, parsed.json ?? false);
-        }
-      } catch (error) {
+    // GST-5463 (sb2-06): sniff magic bytes + extension from a single open handle
+    // BEFORE the >24 MiB streaming branch so convertible documents up to 32 MiB
+    // convert cleanly to bounded Markdown across PGLite, Postgres, managed git,
+    // and thin-client installs.
+    let convertedMarkdown: string | null = null;
+    try {
+      const maxCompressionRatio = engine ? parseZipMaxRatioConfig(await readOptionalEngineConfig(engine, 'ingestion.zip_max_ratio')) : undefined;
+      const prepared = await prepareLocalCaptureFile(parsed.filePath, maxCompressionRatio !== undefined ? { maxCompressionRatio } : undefined);
+      if (prepared.converted) {
+        convertedMarkdown = prepared.markdown;
+      }
+    } catch (error) {
+      if (isDocumentConversionError(error)) {
         if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
-        console.error(`gbrain capture: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(`gbrain capture: ${error.message}`);
         const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
         return setCliExitVerdict(1);
       }
-    }
-    try {
-      // No encoding => returns Buffer; binary guard sees raw bytes.
-      rawBuffer = readFileSync(parsed.filePath);
-    } catch (e) {
       console.error(
-        `gbrain capture: failed to read ${parsed.filePath}: ${e instanceof Error ? e.message : String(e)}`,
+        `gbrain capture: failed to read ${parsed.filePath}: ${error instanceof Error ? error.message : String(error)}`,
       );
       process.exit(1);
+    }
+    if (convertedMarkdown !== null) {
+      rawBuffer = Buffer.from(convertedMarkdown, 'utf8');
+    } else {
+      // Wave B: a trusted local file over the page ceiling streams (src/cli/commands/append.ts streamLocalCapture).
+      if (!isThinClient(cfg) && (statSync(parsed.filePath, { throwIfNoEntry: false })?.size ?? 0) > PAGE_MAX_BYTES) {
+        try {
+          const streamed = await (await import('../cli/commands/append.ts')).streamLocalCapture(parsed.filePath, parsed, async () => engine ??= await options.getEngine!());
+          if (streamed) {
+            const { captured_at, ...receipt } = streamed;
+            return printReceipt({ ...receipt, written: false, source_kind: 'capture-cli', captured_at }, parsed.quiet ?? false, parsed.json ?? false);
+          }
+        } catch (error) {
+          if (await reportPersistenceCliError(error, parsed.json ?? false)) return;
+          console.error(`gbrain capture: ${error instanceof Error ? error.message : String(error)}`);
+          const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
+          return setCliExitVerdict(1);
+        }
+      }
+      try {
+        // No encoding => returns Buffer; binary guard sees raw bytes.
+        rawBuffer = readFileSync(parsed.filePath);
+      } catch (e) {
+        console.error(
+          `gbrain capture: failed to read ${parsed.filePath}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+        process.exit(1);
+      }
     }
   } else if (parsed.content) {
     // Positional content: already a JS string, but route through a Buffer

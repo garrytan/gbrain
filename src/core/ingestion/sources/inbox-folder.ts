@@ -2,47 +2,44 @@ import { assertManagedFilesystemWrite } from '../../persistence/filesystem-guard
 /**
  * InboxFolderSource — drop-in capture target for Shortcuts / AirDrop / Drafts.
  *
- * Watches `~/.gbrain/inbox/` by default. When a file appears (anyone can
- * drop one — iOS Shortcuts share-extension, macOS AirDrop, Drafts export,
- * Finder drag), the source emits an IngestionEvent then moves the file to
- * `~/.gbrain/inbox/.archived/YYYY-MM-DD/<filename>` so the user has a
- * visible audit trail of what was captured AND the inbox dir stays
- * uncluttered.
+ * Watches `~/.gbrain/inbox/` by default. Incoming regular files are acquired
+ * via root-anchored component checks (zero symlinks anywhere below inboxDir)
+ * and a single O_NOFOLLOW file descriptor:
  *
- * This is the magical-moment ingestion path for mobile capture without
- * building a mobile app: any iOS Shortcut that writes to your synced
- * iCloud folder pointed at the brain's inbox lands as a brain page within
- * seconds.
- *
- * Design constraints:
- *
- *   - Symlinks are NOT followed at the dir level (chokidar followSymlinks
- *     false). Per-file symlink rejection at emit time is layered defense
- *     against a user dragging a symlink in directly.
- *
- *   - World-writable inbox dir warning at startup. The inbox accepts ANY
- *     file from ANY local process; if the dir is world-writable then any
- *     unprivileged process on the host can plant content. Warn loud so
- *     the user can tighten permissions.
- *
- *   - Archive dir is local-only — no DB write. The IngestionEvent flowing
- *     through put_page is the canonical brain record; the archive copy is
- *     just for the user's "did this get captured?" audit.
- *
- *   - Content-type detection by extension. Most drops will be `.md` or
- *     `.txt`; PDFs and images route to the appropriate content processor
- *     in the daemon's dispatch pipeline (E2 hybrid model — a wave-3
- *     concern, the inbox source just labels the event).
- *
- *   - One event per file, even on directory drops. chokidar fires `add`
- *     per file as it walks the new directory; we don't have to do
- *     anything special.
+ *   - Text files (.md, .txt, .html, .json) emit inline UTF-8 content.
+ *   - Convertible documents (.docx, .xlsx, .pptx, .csv, .tsv, .svg) write a
+ *     private (0600), exclusive (O_CREAT | O_EXCL), immutable content-addressed
+ *     snapshot under `<inboxDir>/.snapshots/<sha256>` and emit an opaque
+ *     snapshot reference (`metadata.snapshot_sha256`) — NEVER raw paths.
+ *   - Unrecognized extensions are refused in place (leaving the file untouched;
+ *     optional `.rejected/<filename>.reason.txt` sidecar when configured).
+ *   - A recoverable `.pending/` record is written before dispatch and the file
+ *     is archived to `.archived/YYYY-MM-DD/<filename>` ONLY AFTER durable
+ *     dispatch acknowledgment (preserving `archiveAfterEmit: false`).
  */
 
 import { watch, type FSWatcher, type ChokidarOptions } from 'chokidar';
-import { mkdir, rename, readFile, stat, lstat } from 'node:fs/promises';
+import { mkdir, rename, lstat } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
-import { resolve, basename, join, dirname, extname } from 'node:path';
+import { resolve, basename, join, extname } from 'node:path';
+import {
+  MIME_CSV,
+  MIME_DOCX,
+  MIME_PPTX,
+  MIME_SVG,
+  MIME_TSV,
+  MIME_XLSX,
+} from '../../converters/types.ts';
+import {
+  DEFAULT_SNAPSHOT_MAX_BYTES,
+  ensurePrivateDir,
+  listPendingDropRecords,
+  readAnchoredRegularFile,
+  removePendingDropRecord,
+  writeImmutableSnapshot,
+  writePendingDropRecord,
+  writeRejectedReasonSidecar,
+} from '../snapshot-store.ts';
 import {
   computeContentHash,
   type IngestionContentType,
@@ -54,6 +51,15 @@ import {
 const DEFAULT_DEBOUNCE_MS = 500;
 const DEFAULT_STABILITY_MS = 1000;
 
+const CONVERTIBLE_SNAPSHOT_MIMES: ReadonlySet<IngestionContentType> = new Set([
+  MIME_DOCX,
+  MIME_XLSX,
+  MIME_PPTX,
+  MIME_CSV,
+  MIME_TSV,
+  MIME_SVG,
+]);
+
 export interface InboxFolderSourceOpts {
   /** Source instance id. Defaults to 'inbox-folder'. */
   id?: string;
@@ -61,6 +67,16 @@ export interface InboxFolderSourceOpts {
   inboxDir: string;
   /** Archive subdir name (relative to inbox). Default '.archived'. */
   archiveSubdir?: string;
+  /** Private content-addressed snapshot subdir (relative to inbox). Default '.snapshots'. */
+  snapshotSubdir?: string;
+  /** Private recoverable pending-drop subdir (relative to inbox). Default '.pending'. */
+  pendingSubdir?: string;
+  /** Optional rejected-reason sidecar subdir (relative to inbox). Default '.rejected'. */
+  rejectedSubdir?: string;
+  /** When true, writes `.rejected/<filename>.reason.txt` sidecars for refused drops. */
+  writeRejectedReason?: boolean;
+  /** Maximum readable bytes per drop. Default 32 MiB. */
+  maxInputBytes?: number;
   /** Set to false to skip the post-emit archive move (debugging only). */
   archiveAfterEmit?: boolean;
   /** chokidar awaitWriteFinish stability threshold. Default 1000. */
@@ -71,7 +87,7 @@ export interface InboxFolderSourceOpts {
   _watchFactory?: (paths: string, opts: ChokidarOptions) => FSWatcher;
 }
 
-/** Map extension → content_type. Unknown extensions become 'unknown' and
+/** Map extension -> content_type. Unknown extensions become 'unknown' and
  *  are refused in place by handleAdd so raw filesystem paths never land as notes. */
 function detectContentType(filename: string): IngestionContentType {
   const ext = extname(filename).toLowerCase();
@@ -86,6 +102,18 @@ function detectContentType(filename: string): IngestionContentType {
       return 'text/html';
     case '.json':
       return 'application/json';
+    case '.docx':
+      return MIME_DOCX;
+    case '.xlsx':
+      return MIME_XLSX;
+    case '.pptx':
+      return MIME_PPTX;
+    case '.csv':
+      return MIME_CSV;
+    case '.tsv':
+      return MIME_TSV;
+    case '.svg':
+      return MIME_SVG;
     case '.pdf':
       return 'application/pdf';
     case '.png':
@@ -134,8 +162,193 @@ function uniqueArchivePath(dir: string, filename: string): string {
     const next = join(dir, `${stem}-${i}${ext}`);
     if (!existsSync(next)) return next;
   }
-  // Last-resort: timestamp suffix.
   return join(dir, `${stem}-${Date.now()}${ext}`);
+}
+
+interface InboxDropContext {
+  readonly id: string;
+  readonly kind: string;
+  readonly inboxDirAbs: string;
+  readonly archiveDirAbs: string;
+  readonly snapshotDirAbs: string;
+  readonly pendingDirAbs: string;
+  readonly rejectedDirAbs: string;
+  readonly archiveAfterEmit: boolean;
+  readonly writeRejectedReason: boolean;
+  readonly maxInputBytes: number;
+  readonly isUnderInternalDir: (absPath: string) => boolean;
+}
+
+async function recordInboxRejection(
+  cfg: InboxDropContext,
+  ctx: IngestionSourceContext,
+  filename: string,
+  code: string,
+  reason: string,
+): Promise<void> {
+  ctx.logger.warn(`inbox-folder: ${reason}`);
+  if (cfg.writeRejectedReason) {
+    await writeRejectedReasonSidecar(cfg.rejectedDirAbs, filename, code, reason).catch(() => {});
+  }
+}
+
+async function handleInboxFileAdd(
+  cfg: InboxDropContext,
+  absPath: string,
+  ctx: IngestionSourceContext,
+): Promise<void> {
+  if (cfg.isUnderInternalDir(absPath)) return;
+
+  let info;
+  try {
+    info = await lstat(absPath);
+  } catch {
+    return;
+  }
+  if (info.isSymbolicLink()) {
+    ctx.logger.warn(`inbox-folder: rejected symlink ${absPath}`);
+    return;
+  }
+  if (!info.isFile()) {
+    return;
+  }
+
+  const filename = basename(absPath);
+  const contentType = detectContentType(filename);
+
+  if (contentType === 'unknown') {
+    await recordInboxRejection(
+      cfg,
+      ctx,
+      filename,
+      'document_unsupported',
+      `refused unsupported file ${filename} (unrecognized extension); leaving file in place`,
+    );
+    return;
+  }
+
+  const isText =
+    contentType === 'text/markdown' ||
+    contentType === 'text/plain' ||
+    contentType === 'text/html' ||
+    contentType === 'application/json';
+  const isConvertibleSnapshot = CONVERTIBLE_SNAPSHOT_MIMES.has(contentType);
+
+  let content: string;
+  let contentHash: string;
+  let sizeBytes = info.size;
+  let snapshotSha256: string | undefined;
+
+  if (isText) {
+    try {
+      const read = await readAnchoredRegularFile(cfg.inboxDirAbs, absPath, cfg.maxInputBytes);
+      sizeBytes = read.size;
+      content = read.bytes.toString('utf8');
+      contentHash = computeContentHash(content);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await recordInboxRejection(cfg, ctx, filename, 'document_unreadable', `failed to read ${absPath}: ${msg}`);
+      return;
+    }
+  } else if (isConvertibleSnapshot) {
+    try {
+      const read = await readAnchoredRegularFile(cfg.inboxDirAbs, absPath, cfg.maxInputBytes);
+      sizeBytes = read.size;
+      const snap = await writeImmutableSnapshot(cfg.snapshotDirAbs, read.bytes, read.sha256);
+      snapshotSha256 = snap.sha256;
+      content = `snapshot:sha256:${snap.sha256}`;
+      contentHash = computeContentHash(`${absPath}|${snap.sha256}`);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : 'document_unreadable';
+      const msg = err instanceof Error ? err.message : String(err);
+      await recordInboxRejection(cfg, ctx, filename, code, `refused document ${filename}: ${msg}`);
+      return;
+    }
+  } else {
+    try {
+      const check = await lstat(absPath);
+      if (check.isSymbolicLink() || !check.isFile()) return;
+    } catch {
+      return;
+    }
+    const statDigest = computeContentHash(`${absPath}|${info.size}|${info.mtimeMs}`);
+    content = `unsupported:${contentType}:${statDigest.slice(0, 16)}`;
+    contentHash = statDigest;
+  }
+
+  const ev: IngestionEvent = {
+    source_id: cfg.id,
+    source_kind: cfg.kind,
+    source_uri: absPath,
+    received_at: new Date().toISOString(),
+    content_type: contentType,
+    content,
+    content_hash: contentHash,
+    untrusted_payload: false,
+    metadata: {
+      original_filename: filename,
+      size_bytes: sizeBytes,
+      is_text: isText,
+      mime_hint: contentType,
+      ...(snapshotSha256 ? { snapshot_sha256: snapshotSha256 } : {}),
+    },
+  };
+
+  if (cfg.archiveAfterEmit) assertManagedFilesystemWrite(absPath);
+
+  const pendingKey = computeContentHash(`${absPath}|${contentHash}`).slice(0, 24);
+  await writePendingDropRecord(cfg.pendingDirAbs, {
+    key: pendingKey,
+    originalPath: absPath,
+    filename,
+    contentHash,
+    ...(snapshotSha256 ? { snapshotSha256 } : {}),
+    createdAt: ev.received_at,
+  }).catch((err) => {
+    ctx.logger.warn(
+      `inbox-folder: failed to record pending drop for ${filename}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  });
+
+  let accepted = true;
+  if (typeof ctx.emitWithAck === 'function') {
+    try {
+      const ack = await ctx.emitWithAck(ev);
+      accepted = ack?.accepted === true;
+    } catch (err) {
+      ctx.logger.error(
+        `inbox-folder: dispatch failed for ${filename}; leaving file in inbox for recovery: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return;
+    }
+  } else {
+    ctx.emit(ev);
+  }
+
+  if (!accepted) {
+    ctx.logger.warn(
+      `inbox-folder: dispatch not acknowledged for ${filename}; leaving file in inbox for recovery`,
+    );
+    return;
+  }
+
+  if (cfg.archiveAfterEmit) {
+    try {
+      const todayDir = join(cfg.archiveDirAbs, archiveDateFolder(new Date()));
+      await mkdir(todayDir, { recursive: true });
+      const dest = uniqueArchivePath(todayDir, filename);
+      await rename(absPath, dest);
+    } catch (err) {
+      ctx.logger.warn(
+        `inbox-folder: failed to archive ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  await removePendingDropRecord(cfg.pendingDirAbs, pendingKey);
 }
 
 export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionSource {
@@ -146,115 +359,48 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
   const kind = 'inbox-folder';
   const inboxDirAbs = resolve(opts.inboxDir);
   const archiveSubdir = opts.archiveSubdir ?? '.archived';
+  const snapshotSubdir = opts.snapshotSubdir ?? '.snapshots';
+  const pendingSubdir = opts.pendingSubdir ?? '.pending';
+  const rejectedSubdir = opts.rejectedSubdir ?? '.rejected';
   const archiveDirAbs = join(inboxDirAbs, archiveSubdir);
+  const snapshotDirAbs = join(inboxDirAbs, snapshotSubdir);
+  const pendingDirAbs = join(inboxDirAbs, pendingSubdir);
+  const rejectedDirAbs = join(inboxDirAbs, rejectedSubdir);
   const archiveAfterEmit = opts.archiveAfterEmit ?? true;
+  const writeRejectedReason = opts.writeRejectedReason ?? false;
+  const maxInputBytes = opts.maxInputBytes ?? DEFAULT_SNAPSHOT_MAX_BYTES;
   const awaitStabilityMs = opts.awaitStabilityMs ?? DEFAULT_STABILITY_MS;
   const debounceMs = opts.debounceMs ?? DEFAULT_DEBOUNCE_MS;
 
   let watcher: FSWatcher | null = null;
-  /** Per-path debounce timers. Coalesces rapid create+rename events from
-   *  Finder copy operations. */
   const pending: Map<string, NodeJS.Timeout> = new Map();
 
-  function isUnderArchive(absPath: string): boolean {
-    return absPath.startsWith(archiveDirAbs + '/') || absPath === archiveDirAbs;
+  const internalDirs = [archiveDirAbs, snapshotDirAbs, pendingDirAbs, rejectedDirAbs];
+
+  function isUnderInternalDir(absPath: string): boolean {
+    const resolved = resolve(absPath);
+    for (const d of internalDirs) {
+      if (resolved === d || resolved.startsWith(d + '/')) return true;
+    }
+    return false;
   }
 
+  const dropCtx: InboxDropContext = {
+    id,
+    kind,
+    inboxDirAbs,
+    archiveDirAbs,
+    snapshotDirAbs,
+    pendingDirAbs,
+    rejectedDirAbs,
+    archiveAfterEmit,
+    writeRejectedReason,
+    maxInputBytes,
+    isUnderInternalDir,
+  };
+
   async function handleAdd(absPath: string, ctx: IngestionSourceContext): Promise<void> {
-    // Layered defense against the file becoming a symlink between
-    // chokidar discovery and our read. chokidar's followSymlinks=false
-    // already filters at the dir level.
-    let info;
-    try {
-      info = await lstat(absPath);
-    } catch (err) {
-      ctx.logger.warn(
-        `inbox-folder: failed to lstat ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return;
-    }
-    if (info.isSymbolicLink()) {
-      ctx.logger.warn(`inbox-folder: rejected symlink ${absPath} (security)`);
-      return;
-    }
-    if (!info.isFile()) {
-      // Directories and other types are ignored — we only ingest files.
-      return;
-    }
-
-    const filename = basename(absPath);
-    const contentType = detectContentType(filename);
-    if (contentType === 'unknown') {
-      ctx.logger.warn(
-        `inbox-folder: refused unsupported file ${filename} (unrecognized extension); leaving file in place`,
-      );
-      return;
-    }
-
-    // For text-typed content we read and emit the bytes inline. For known binary
-    // types (image/audio/video/pdf) we emit the absolute path as the content
-    // and let the daemon's processor pipeline handle extraction. Path-only
-    // emit for binary keeps the daemon's hot path lean — a 200MB video
-    // shouldn't be read into memory just to compute content_hash.
-    const isText = contentType === 'text/markdown' || contentType === 'text/plain' ||
-                   contentType === 'text/html' || contentType === 'application/json';
-
-    let content: string;
-    let contentHashSource: string;
-    if (isText) {
-      try {
-        content = await readFile(absPath, 'utf8');
-      } catch (err) {
-        ctx.logger.warn(
-          `inbox-folder: failed to read ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return;
-      }
-      contentHashSource = content;
-    } else {
-      // For binary, content_hash is over the absolute path + size + mtime
-      // so repeat-drops of the SAME file dedup but different files with
-      // matching name (rare) get different hashes. Reading the bytes to
-      // hash them would be O(file size); the path+stat shortcut is O(1).
-      content = absPath;
-      contentHashSource = `${absPath}|${info.size}|${info.mtimeMs}`;
-    }
-
-    const ev: IngestionEvent = {
-      source_id: id,
-      source_kind: kind,
-      source_uri: absPath,
-      received_at: new Date().toISOString(),
-      content_type: contentType,
-      content,
-      content_hash: computeContentHash(contentHashSource),
-      metadata: {
-        original_filename: filename,
-        size_bytes: info.size,
-        is_text: isText,
-      },
-    };
-
-    if (archiveAfterEmit) assertManagedFilesystemWrite(absPath);
-    ctx.emit(ev);
-
-    // Move to .archived/YYYY-MM-DD/<filename> so the user has a visible
-    // record of what was captured AND the inbox stays uncluttered. Failure
-    // is non-fatal — log and leave the file in place. Better to risk a
-    // re-emit (caught by the daemon's 24h dedup) than to silently lose
-    // the user's capture by failing the move and crashing.
-    if (archiveAfterEmit) {
-      try {
-        const todayDir = join(archiveDirAbs, archiveDateFolder(new Date()));
-        await mkdir(todayDir, { recursive: true });
-        const dest = uniqueArchivePath(todayDir, filename);
-        await rename(absPath, dest);
-      } catch (err) {
-        ctx.logger.warn(
-          `inbox-folder: failed to archive ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
+    return handleInboxFileAdd(dropCtx, absPath, ctx);
   }
 
   function scheduleHandle(absPath: string, ctx: IngestionSourceContext): void {
@@ -262,7 +408,11 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
       pending.delete(absPath);
-      void handleAdd(absPath, ctx);
+      void handleAdd(absPath, ctx).catch((err) => {
+        ctx.logger.error(
+          `inbox-folder: unexpected error handling ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
     }, debounceMs);
     if (typeof (timer as { unref?: () => void }).unref === 'function') {
       (timer as { unref?: () => void }).unref!();
@@ -274,11 +424,20 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
     id,
     kind,
     async start(ctx: IngestionSourceContext): Promise<void> {
-      // Ensure the inbox dir exists. Create it if missing so the user can
-      // start dropping files immediately — this is a magical-moment
-      // affordance and we don't want to fail on a missing directory.
       await mkdir(inboxDirAbs, { recursive: true });
       await mkdir(archiveDirAbs, { recursive: true });
+      await ensurePrivateDir(snapshotDirAbs);
+      await ensurePrivateDir(pendingDirAbs);
+
+      // Reconcile any unacknowledged pending drops left over from a prior crash.
+      const unacked = await listPendingDropRecords(pendingDirAbs);
+      for (const rec of unacked) {
+        if (!existsSync(rec.originalPath)) {
+          await removePendingDropRecord(pendingDirAbs, rec.key);
+        } else {
+          scheduleHandle(rec.originalPath, ctx);
+        }
+      }
 
       // World-writable warning. mode & 0o002 = world-write bit set.
       try {
@@ -291,18 +450,15 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
           );
         }
       } catch (_err) {
-        // stat shouldn't fail (we just mkdir'd), but defensive.
+        // Defensive.
       }
 
       const factory = opts._watchFactory ?? watch;
       const chokidarOpts: ChokidarOptions = {
         persistent: true,
-        // ignoreInitial: false — we WANT to ingest files that were
-        // dropped while the daemon was offline. The 24h content-hash
-        // dedup catches repeat-startup of the same file.
         ignoreInitial: false,
         followSymlinks: false,
-        ignored: (p: string) => isUnderArchive(p),
+        ignored: (p: string) => isUnderInternalDir(p),
         awaitWriteFinish: {
           stabilityThreshold: awaitStabilityMs,
           pollInterval: 100,
@@ -318,7 +474,7 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
       });
 
       w.on('add', (path: string) => {
-        if (isUnderArchive(path)) return; // belt + suspenders
+        if (isUnderInternalDir(path)) return;
         scheduleHandle(path, ctx);
       });
 
