@@ -53,6 +53,7 @@ import { withAIInvocationPreflight } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
 import { cosineVerdict, dedupCapturedFacts, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
+import { readDedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { assertAmbientCaptureAdmissible, type FactsBackstopSource } from './capture-sources.ts';
 import { appendContextNote, type InferredVia } from './subject-infer.ts';
@@ -885,7 +886,7 @@ async function runPipelineBodyInner(
   if (managed) return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts, visibility, input.pageSlug, { withdrawn: 'skip' }) : null);
 
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
-  let wouldDedupSamePageCount = 0;
+  let wouldDedupSamePageCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const writer = await derivedFactWriter(ctx, input, derivation, counts);
   const { insertDerivedFact, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
@@ -932,13 +933,13 @@ async function runPipelineBodyInner(
       );
       let top: { row: typeof candidates[number]; score: number } | null = null;
       for (const c of candidates) {
-        if (!c.embedding) continue;
+        if (!c.embedding || c.expired_at || c.visibility !== visibility || (c.valid_until && new Date(c.valid_until).getTime() <= Date.now())) continue;
         const s = cosineSimilarity(f.embedding, c.embedding);
         if (!top || s > top.score) top = { row: c, score: s };
       }
-      if (top && cosineVerdict(ctx.source, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold) === 'duplicate') {
+      if (top && cosineVerdict(ctx.source, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold, { mode: 'drop_only', veto: { mode: dedupVetoMode } }) === 'duplicate') {
         matchedExistingId = top.row.id;
-      } else if (top && wouldDedupSamePage({ source: ctx.source, sessionId: ctx.sessionId, visibility }, top.row, top.score, f.fact)) {
+      } else if (top && wouldDedupSamePage({ source: ctx.source, sessionId: ctx.sessionId, visibility }, top.row, top.score, f.fact, { mode: dedupVetoMode })) {
         wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, top.row.id, top.score);
       }
     }
