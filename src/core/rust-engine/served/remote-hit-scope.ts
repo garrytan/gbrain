@@ -25,7 +25,7 @@ const safeInt = (v: unknown): v is number => typeof v === 'number' && Number.isS
 
 /** The scopes of this module, built over the helpers of remote-arg-scope.ts. */
 export function hitScopes(kit: ScopeKit): Record<'readHeldHitRows' | 'readSegmentRegions' | 'readLinkContextOriginPages', ArgScope> {
-  const { obj, strings, readableIds, run, empty } = kit;
+  const { obj, strings, readableIds, projectRemoteTextRows, run, empty } = kit;
 
   const readHeldHitRows: ArgScope = async (engine, grant, [query, ...rest]) => {
     const q = obj(query);
@@ -46,7 +46,9 @@ export function hitScopes(kit: ScopeKit): Record<'readHeldHitRows' | 'readSegmen
 
   const readLinkContextOriginPages: ArgScope = async (engine, grant, [ids]) => {
     const readable = await readableIds(engine, grant, ids);
-    return readable.size > 0 ? run([...readable]) : empty([]);
+    return readable.size > 0
+      ? { args: [[...readable]], mapAnswer: rows => projectRemoteTextRows(engine, rows) }
+      : empty([]);
   };
 
   return { readHeldHitRows, readSegmentRegions, readLinkContextOriginPages };

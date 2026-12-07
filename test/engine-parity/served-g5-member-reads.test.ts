@@ -18,18 +18,34 @@ import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { remoteMemberPolicy } from '../../src/core/rust-engine/served/remote-member-policy.ts';
 import { remoteArgScope } from '../../src/core/rust-engine/served/remote-arg-scope.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { renderFactsTable } from '../../src/core/facts-fence.ts';
+import { renderTakesFence } from '../../src/core/takes-fence.ts';
+import { sanitizeRemoteBody } from '../../src/core/remote-body.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createMember, createSource, parityArms } from './harness.ts';
 import { servedOwnerOf } from './rust-arm.ts';
 
 const coreWarningEvidence: Array<{ backend: string; warnings: string[] }> = [];
+const fenceProjectionEvidence: Array<{ backend: string; public: boolean; leaks: string[]; byteIdentical: boolean }> = [];
 afterAll(() => {
-  // Defer only the new positive assertion so a failing reference does not prevent other arms from executing.
+  // Defer positive assertions so every reference and Rust arm runs even when one arm leaks a raw response.
   expect(coreWarningEvidence).toEqual(coreWarningEvidence.map(row => ({ backend: row.backend, warnings: ['core/shared'] })));
+  expect(fenceProjectionEvidence).toEqual(fenceProjectionEvidence.map(row => ({ backend: row.backend, public: true, leaks: [], byteIdentical: true })));
 });
 
 const { parityTest } = parityArms(testBackends());
 const PAGE = (title: string, readableBy: string[]) => ({ type: 'note', title, compiled_truth: `${title}.`, timeline: '', frontmatter: { readable_by: readableBy } });
+const PRIVATE_FACT = 'served-card-private-fact-canary';
+const WITHDRAWN_FACT = 'served-card-withdrawn-fact-canary';
+const PRIVATE_TAKE = 'served-card-private-take-canary';
+const PUBLIC_TEXT = 'served-card-public-text';
+const PRIVATE_TEXT = `${PUBLIC_TEXT}\n\n${renderFactsTable([
+  { rowNum: 1, claim: 'Public card fact', kind: 'fact', confidence: 1, visibility: 'world', active: true },
+  { rowNum: 2, claim: PRIVATE_FACT, kind: 'fact', confidence: 1, visibility: 'private', active: true },
+  { rowNum: 3, claim: WITHDRAWN_FACT, kind: 'fact', confidence: 1, visibility: 'world', active: false, forgotten: true },
+] as never)}\n\n${renderTakesFence([
+  { rowNum: 1, claim: PRIVATE_TAKE, kind: 'take', holder: 'brain', weight: 0.5, active: true },
+] as never)}`;
 let aliceClientId = '';
 const caller = <T>(claim: ReturnType<typeof memberClaimOf> | null, fn: () => Promise<T>) =>
   withRemoteCaller(true, () => withCallerAccess({ identity: claim?.clientId === aliceClientId ? ['member:alice-example'] : [], audience: null, audienceIdentities: [], hidePrivate: true } as never,
@@ -49,7 +65,7 @@ const slugs = (rows: Array<{ slug: string }>) => rows.map(row => row.slug).sort(
 const token = (name: string, member: string) => ({ name, token_hash: `g5-${name}`, scopes: ['read', 'write'], permissions: {}, member_id: member,
   source_grant: 'default', source_id: null, federated_read: null, allowed_operations: null, takes_holders: null });
 
-type Fixture = { alice: ReturnType<typeof memberClaimOf>; none: null; aliceToken: string; bobToken: string; openId: number; hiddenId: number; teamId: number; spareId: number };
+type Fixture = { alice: ReturnType<typeof memberClaimOf>; none: null; aliceToken: string; bobToken: string; openId: number; hiddenId: number; teamId: number; spareId: number; textId: number };
 const setup = async (engine: BrainEngine, backend: string): Promise<Fixture> => {
   await createSource(engine, backend as never, 'team', { private_label: 'not-for-callers' });
   await createSource(engine, backend as never, 'spare', {});
@@ -59,13 +75,14 @@ const setup = async (engine: BrainEngine, backend: string): Promise<Fixture> => 
   await engine.putPage('notes/hidden', PAGE('Hidden widget', ['member:bob-example']), { sourceId: 'default' });
   await engine.putPage('notes/team', PAGE('Team widget', ['member:alice-example']), { sourceId: 'team' });
   await engine.putPage('notes/spare', PAGE('Spare widget', ['member:alice-example']), { sourceId: 'spare' });
+  await engine.putPage('notes/text', { ...PAGE('Text widget', ['member:alice-example']), compiled_truth: PRIVATE_TEXT,
+    timeline: PRIVATE_TEXT }, { sourceId: 'default' });
   const aliceToken = (await engine.insertAccessToken(token('alice', 'alice-example'))).id;
   const bobToken = (await engine.insertAccessToken(token('bob', 'bob-example'))).id;
   aliceClientId = aliceToken;
   const ref = async (sourceId: string, slug: string) => Number((await engine.getPage(slug, { sourceId }))!.id);
-  const [openId, hiddenId, teamId, spareId] = await Promise.all([ref('default', 'notes/open'), ref('default', 'notes/hidden'), ref('team', 'notes/team'), ref('spare', 'notes/spare')]);
-  return { alice: memberClaimOf({ auth: { clientId: aliceToken, principal: { kind: 'legacy_token', id: aliceToken }, allowedSources: ['default', 'team'] }, sourceId: 'default' }), none: null, aliceToken, bobToken, openId, hiddenId, teamId, spareId };
-};
+  const [openId, hiddenId, teamId, spareId, textId] = await Promise.all([ref('default', 'notes/open'), ref('default', 'notes/hidden'), ref('team', 'notes/team'), ref('spare', 'notes/spare'), ref('default', 'notes/text')]);
+  return { alice: memberClaimOf({ auth: { clientId: aliceToken, principal: { kind: 'legacy_token', id: aliceToken }, allowedSources: ['default', 'team'] }, sourceId: 'default' }), none: null, aliceToken, bobToken, openId, hiddenId, teamId, spareId, textId };};
 const nativeMember = (engine: BrainEngine) => (servedOwnerOf(engine) ?? engine) as BrainEngine;
 
 /** A native candidate seam is needed only where Rust has no writer. Served ordinary/held injection is covered by the
@@ -100,8 +117,28 @@ parityTest('g5 readEntityCardRows retains only caller-readable granted rows', { 
   const granted = await invoke<Array<{ slug: string }>>(engine, 'readEntityCardRows', ['default', { slugs: ['notes/open', 'notes/hidden'], titleLc: 'shared widget', slugLike: 'notes/%' }, { excludePrivate: false }], f.alice);
   const spare = await invoke<unknown[]>(engine, 'readEntityCardRows', ['spare', { slugs: ['notes/spare'] }, {}], f.alice);
   const out = { granted: slugs(granted), spare };
-  expect(out).toEqual({ granted: ['notes/open'], spare: [] });
+  expect(out).toEqual({ granted: ['notes/open', 'notes/text'], spare: [] });
   return out;
+});
+
+parityTest('g6 served card and link-origin text use the remote fence projection', { methods: ['readEntityCardRows', 'readLinkContextOriginPages'] }, async (engine, backend) => {
+  const f = await setup(engine, backend);
+  const card = await invoke<Array<{ slug: string; compiled_truth: string | null }>>(engine, 'readEntityCardRows', ['default', { slugs: ['notes/text'] }, {}], f.alice);
+  const origins = await invoke<Array<{ id: number; compiled_truth: string | null; timeline: string | null }>>(engine, 'readLinkContextOriginPages', [[f.textId]], f.alice);
+  const output = JSON.stringify({ card, origins });
+  const expected = sanitizeRemoteBody(PRIVATE_TEXT);
+  fenceProjectionEvidence.push({
+    backend,
+    public: output.includes(PUBLIC_TEXT),
+    leaks: [PRIVATE_FACT, WITHDRAWN_FACT, PRIVATE_TAKE].filter(canary => output.includes(canary)),
+    byteIdentical: card[0]?.compiled_truth === expected
+      && origins[0]?.compiled_truth === expected
+      && origins[0]?.timeline === expected,
+  });
+  return {
+    card: card.map(row => ({ slug: row.slug, compiled_truth: row.compiled_truth })),
+    origins: origins.map(row => ({ id: row.id, compiled_truth: row.compiled_truth, timeline: row.timeline })),
+  };
 });
 
 parityTest('g5 readSourceRow projects only a granted source safely', { methods: ['readSourceRow'] }, async (engine, backend) => {

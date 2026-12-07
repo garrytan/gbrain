@@ -99,6 +99,8 @@ import { isOwnerOnlySourceConfig, OWNER_ONLY_FLAG } from '../../access/owner-onl
 import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { remoteVisibleBeliefRows, type RemoteBeliefRowFields } from '../../belief/history.ts';
+import { heldRowsForCaller } from '../../eligibility/fence-overlay.ts';
+import { sanitizeRemoteBody } from '../../remote-body.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { hitScopes } from './remote-hit-scope.ts';
 import { identityScopes } from './remote-identity-scope.ts';
@@ -137,6 +139,8 @@ export interface ScopeKit {
   readableIds: (engine: BrainEngine, grant: Grant, given: unknown) => Promise<Set<number>>;
   /** The remote page privacy flag for a client's `excludePrivate` (hidePrivate). */
   hidePrivate: (given: unknown, floor: boolean) => boolean;
+  /** Remove fence content a remote caller cannot receive from raw member rows. */
+  projectRemoteTextRows: (engine: BrainEngine, rows: unknown) => Promise<unknown>;
   run: (...args: unknown[]) => Verdict;
   empty: (answer: unknown) => Verdict;
 }
@@ -183,6 +187,32 @@ const isPlainRecord = (given: unknown): given is Raw => {
 /** A copy of a plain record, else an empty one: a spread of anything else would enumerate it (a view over bytes: one property for each byte). */
 const obj = (given: unknown): Raw => (isPlainRecord(given) ? { ...given } : {});
 const strings = (given: unknown): string[] => (Array.isArray(given) ? given.filter((x): x is string => typeof x === 'string') : []);
+
+/**
+ * Typed store members return raw page columns for in-process composition. A served member boundary must use the same
+ * fence projection as a remote page read before those columns cross the process boundary.
+ */
+export async function projectRemoteTextRows(engine: BrainEngine, rows: unknown): Promise<unknown> {
+  if (!Array.isArray(rows)) return rows;
+  return Promise.all(rows.map(async row => {
+    if (!isPlainRecord(row) || typeof row.source_id !== 'string' || typeof row.slug !== 'string') return row;
+    const compiled = typeof row.compiled_truth === 'string' ? row.compiled_truth : undefined;
+    const timeline = typeof row.timeline === 'string' ? row.timeline : undefined;
+    if (compiled === undefined && timeline === undefined) return row;
+    const omitRows = await heldRowsForCaller(engine, true, {
+      sourceId: row.source_id,
+      slug: row.slug,
+      compiled_truth: compiled ?? '',
+      timeline,
+    });
+    return {
+      ...row,
+      ...(compiled === undefined ? {} : { compiled_truth: sanitizeRemoteBody(compiled, { omitRows }) }),
+      ...(timeline === undefined ? {} : { timeline: sanitizeRemoteBody(timeline, { omitRows }) }),
+    };
+  }));
+}
+
 const run = (...args: unknown[]): Verdict => ({ args });
 const empty = (answer: unknown): Verdict => ({ empty: answer });
 
@@ -718,11 +748,11 @@ const ownerOnlyMark = (answer: unknown): unknown =>
 /** The closed table: members whose privacy or sources come from arguments a remote client chose. */
 const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   // Slice g4: the folder access, member directory and write attribution reads (remote-identity-scope.ts).
-  ...identityScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
+  ...identityScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, projectRemoteTextRows, run, empty }),
   // Slice g4, group C: the held hit and segment region reads (remote-hit-scope.ts).
-  ...hitScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
+  ...hitScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, projectRemoteTextRows, run, empty }),
   // Slice g4, group E: the reads of the fact pool and the typed claim read (remote-pool-scope.ts).
-  ...poolScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
+  ...poolScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, projectRemoteTextRows, run, empty }),
   listPendingCoreEditNotices: async (engine, grant, [given]) => {
     const coreSources = coreGrant();
     const sources = narrowList(given, coreSources);
@@ -753,7 +783,9 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     } };
   },
   readEntityCardRows: (_e, grant, [sourceId, match, opts], { floor }) =>
-    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, match, privateOff(opts, floor)) : empty([]),
+    typeof sourceId === 'string' && grant.has(sourceId)
+      ? { args: [sourceId, match, privateOff(opts, floor)], mapAnswer: rows => projectRemoteTextRows(_e, rows) }
+      : empty([]),
   getPage: (_e, grant, [slug, opts, ...rest], { floor }) => {
     const narrowed = narrowSources(obj(opts), grant);
     if (!narrowed) return empty(null);

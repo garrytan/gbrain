@@ -47,6 +47,8 @@ import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
 import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
 import { GIT_HOLD_OP } from '../src/core/engine-sql/persistence-journal.ts';
 import { conversationBody } from './helpers/conversation-page.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
+import { renderTakesFence } from '../src/core/takes-fence.ts';
 import { CORRECTION_CUE } from '../src/core/search/saved-facts-match.ts';
 import { basisEmbedding } from './engine-parity/harness.ts';
 import { createRustMember, createRustSource, loadRustArmAddon, rustAccessBrain, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
@@ -60,6 +62,17 @@ const describeAddon = HAVE_ADDON ? describe : describe.skip;
 const saved = process.env.GBRAIN_RUST_MULTIUSER;
 const TOKEN = 'g4-rules-owner-token';
 const PAGE = (type: string, title: string, body: string, frontmatter: Record<string, unknown> = {}) => ({ type, title, compiled_truth: body, timeline: '', frontmatter }) as never;
+const FENCE_PRIVATE_FACT = 'g6-private-fact-canary';
+const FENCE_WITHDRAWN_FACT = 'g6-withdrawn-fact-canary';
+const FENCE_PRIVATE_TAKE = 'g6-private-take-canary';
+const FENCE_PUBLIC = 'g6-public-text';
+const FENCE_TEXT = `${FENCE_PUBLIC}\n\n${renderFactsTable([
+  { rowNum: 1, claim: 'Visible fact', kind: 'fact', confidence: 1, visibility: 'world', active: true },
+  { rowNum: 2, claim: FENCE_PRIVATE_FACT, kind: 'fact', confidence: 1, visibility: 'private', active: true },
+  { rowNum: 3, claim: FENCE_WITHDRAWN_FACT, kind: 'fact', confidence: 1, visibility: 'world', active: false, forgotten: true },
+] as never)}\n\n${renderTakesFence([
+  { rowNum: 1, claim: FENCE_PRIVATE_TAKE, kind: 'take', holder: 'brain', weight: 0.5, active: true },
+] as never)}`;
 let dir = '';
 let owner: RustEngine;
 let listener: ServedListener;
@@ -178,6 +191,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     await put('notes/household-hush', PAGE('note', 'Household hush', 'Read by carol and dana.', { readable_by: [`member:${CAROL}`, `member:${DANA}`] }), 'default');
     await put('notes/team-open', PAGE('note', 'Team open', 'Read by bob and dana.', { readable_by: [`member:${BOB}`, `member:${DANA}`] }), 'team');
     await put('notes/spare-carol', PAGE('note', 'Spare carol', 'Read by carol in the spare source.', { readable_by: [`member:${CAROL}`] }), 'spare');
+    await put('notes/fence-text', { type: 'note', title: 'Fence text', compiled_truth: FENCE_TEXT, timeline: FENCE_TEXT,
+      frontmatter: { readable_by: [`member:${ALICE}`] } } as never, 'default');
     // Folder rules: alice's own and her group's in `default`, bob's in `team`, carol's and dana's in `spare`; pending prefixes in two sources.
     const brain = rustAccessBrain(owner) as unknown as Record<string, (row: Record<string, unknown>) => Promise<unknown>> & { putAccessPolicyState(sourceId: string): Promise<unknown> };
     for (const sourceId of ALL) await brain.putAccessPolicyState(sourceId);
@@ -239,6 +254,19 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('readLinkContextOriginPages', [[ids[1]]], alice, same)).toEqual(twice([]));
     expect(await both('readLinkContextOriginPages', [[2147483647]], alice, same)).toEqual(twice([]));
     expect(await both('readLinkContextOriginPages', [ids], dana, slugs)).toEqual(twice(['notes/household-hush', 'notes/team-open']));
+  });
+
+  test('g6 raw text members project private, withdrawn and take fences on both served routes', async () => {
+    const text = await owner.getPage('notes/fence-text', { sourceId: 'default' });
+    const fenced = await both('readLinkContextOriginPages', [[text!.id]], alice, same);
+    const card = await both('readEntityCardRows', ['default', { slugs: ['notes/fence-text'] }, {}], alice, same);
+    for (const output of [fenced, card]) {
+      const shown = JSON.stringify(output);
+      expect(shown).toContain(FENCE_PUBLIC);
+      expect(shown).not.toContain(FENCE_PRIVATE_FACT);
+      expect(shown).not.toContain(FENCE_WITHDRAWN_FACT);
+      expect(shown).not.toContain(FENCE_PRIVATE_TAKE);
+    }
   });
 
   test('g5 readEntityCardRows takes privacy and source from the member grant', async () => {

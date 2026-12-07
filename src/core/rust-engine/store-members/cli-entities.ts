@@ -6,7 +6,7 @@
  * refuses for a caller whose members, grants or lineage change it. `readRetirementHop` applies the hop's page policy
  * the same way (retirementHopPolicy).
  */
-import type { CoverageCountOpts, EntityAnchoredPages, TextMentionPageRow, EntityCardMatch, EntityCardRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueCountAt, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TrigramCandidateQuery, TrigramCandidateRow, FuzzyEntityCandidateRow, NameVariantCardCandidateRow, VariantPageRow } from '../../engine-sql/entity-reads.ts';
+import { normalizedEntityCardMatch, type CoverageCountOpts, type EntityAnchoredPages, type TextMentionPageRow, type EntityCardMatch, type EntityCardRow, type IgnoredLabelPageRow, type InboundLinkerCountRow, type LivePageTypeRow, type MentionDueCountAt, type MentionDueQuery, type MentionIndexRecount, type MentionIndexStatusRow, type NameVariantCandidateQuery, type NameVariantCandidateRow, type PrefixCandidateQuery, type PrefixCandidateRow, type PrefixTitleRow, type ResolverPrivacy, type RetirementHopRow, type RetirementPrivacy, type SiblingCandidateQuery, type SiblingCandidateRow, type SlugPatternPageRow, type TrigramCandidateQuery, type TrigramCandidateRow, type FuzzyEntityCandidateRow, type NameVariantCardCandidateRow, type VariantPageRow } from '../../engine-sql/entity-reads.ts';
 import { ignoredPrivacyLabels, SCAN_CAP } from '../../search/ignored-privacy-labels.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
@@ -147,7 +147,10 @@ export const readEntityCardRows: StoreMember<[sourceId: string, match: EntityCar
   (brain, sourceId, match, opts) => {
     const taken = takeOptions('readEntityCardRows', opts, ['excludePrivate']);
     const policy = storePagePolicy('readEntityCardRows', taken.excludePrivate, { callerReaders: true });
-    const wire = 'titleLc' in match ? { titleLc: match.titleLc, slugs: [...match.slugs], slugLike: match.slugLike } : { slugs: [...match.slugs] };
+    const normalized = normalizedEntityCardMatch(match);
+    const wire = 'titleLc' in normalized
+      ? { titleLc: normalized.titleLc, slugs: normalized.slugs, slugLike: normalized.slugLike }
+      : { slugs: normalized.slugs };
     return storeCall({ member: 'readEntityCardRows', sourceId }, () => brain.readEntityCardRows(sourceId, wire, policy ?? null)) as Promise<EntityCardRow[]>;
   };
 
