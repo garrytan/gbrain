@@ -820,7 +820,7 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
     let remainingEdges = 0;
     for (const count of remainingMap.values()) remainingEdges += count;
     const invalidatedBaselines = stats
-      ? [...new Set([...stats.invalidated_runs].map(key => key.split(' ')[0]!))].sort()
+      ? [...new Set([...stats.invalidated_runs].map(key => key.split('\0')[0]!))].sort()
       : [];
     return {
       details: {
