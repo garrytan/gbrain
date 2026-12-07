@@ -805,6 +805,13 @@ describe('the commit position reads and the HTTP front with no store', () => {
     ]);
     expect([...new Set(collect(gate, ts.isCallExpression).map(c => code(c.expression)))].sort())
       .toEqual(['Promise.reject', 'denied', 'fn', 'import', 'readOwnerMemberId']);
+    // The owner lookup must be the throwing read: a config fault rejects this request rather than treating it as no owner.
+    const ownerRead = functionNamed(parse(join(ROOT, 'src/core/access/owner.ts')), 'readOwnerMemberId');
+    expect(statements(ownerRead)).toEqual([
+      'const raw = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim();',
+      'return raw && ACCESS_ID_RE.test(raw) ? raw : null;',
+    ]);
+    expect(collect(gate, ts.CallExpression).filter(c => code(c.expression) === 'readOwnerMemberId').map(code)).toEqual(['readOwnerMemberId(engine)']);
     // Where the front is told to use it: only when there is no store of this process and the brain is multi-user.
     const withSession = statements(functionNamed(served('served/http-session.ts'), 'withHttpPrincipalSession'));
     expect(withSession.filter(s => s.includes('ownerOnlyGate('))).toEqual([
@@ -946,5 +953,12 @@ describe('every access to a store or an engine member, per file', () => {
     expect(probe('thing.getPage(1); thing.getPage(2);')).toEqual(['thing.getPage x2']);
     expect(probe("thing['getPage'](1); store['x'](); other['y']();")).toEqual(['store.x', 'thing.getPage']);
     expect(probe('s.listAll(); replica.listAll();')).toEqual([]); // a store behind a name the list does not know, and not an engine method: a known limit
+  });
+
+  test('the reach finder keeps unknown aliases unclassified instead of widening a receiver-name regex', () => {
+    const probe = (source: string): string[] => reach(ts.createSourceFile('probe.ts', source, ts.ScriptTarget.Latest, true), new Set());
+    // A future lexical-propagation helper must resolve declaration identities, respect this inner shadow, handle destructuring and stop on the cycle.
+    // Until then these are deliberately unclassified: guessing from variable spellings would turn a static inventory into a false proof.
+    expect(probe('const storeAlias = engine; storeAlias.readAll(); { const storeAlias = other; storeAlias.readAll(); } const { brain: nested } = storeAlias; nested.readAll(); let a = b; let b = a; a.readAll();')).toEqual([]);
   });
 });
