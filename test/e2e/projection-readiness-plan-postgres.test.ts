@@ -13,7 +13,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { probeProjectionReadiness, type ProjectionReadinessScope } from '../../src/core/search/projection-readiness.ts';
-import { countPendingProjections, type CoverageRelevance } from '../../src/core/search/retrieval-coverage.ts';
+import type { EngineRawRead } from '../../src/core/engine-sql/cli-reads-ops.ts';
+import { countPendingProjectionPages } from '../../src/core/engine-sql/retrieval-coverage.ts';
+import type { CoverageRelevance } from '../../src/core/search/retrieval-coverage.ts';
 import { ACTIVATION_SERVED_REVISION } from '../../src/core/search/safe-chunks.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -147,19 +149,23 @@ describePostgres('projection readiness probe plan on Postgres (GBRA-156)', () =>
   ] as Array<[string, ProjectionReadinessScope]>) {
     test(`countPendingProjections walks idx_pages_projection_waiting without scanning sealed pages (${name})`, async () => {
       const captured: Array<{ sql: string; params?: unknown[]; opts?: Parameters<BrainEngine['executeRaw']>[2] }> = [];
-      const recording = { executeRaw: (sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) => {
+      const recording = ((sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) => {
         captured.push({ sql, params, opts });
         return engine.executeRaw(sql, params, opts);
-      } } as unknown as BrainEngine;
+      }) as unknown as EngineRawRead;
       const relevance: CoverageRelevance = { all: false, types: ['concept'], patterns: ['filler'], pageIds: [], exactTopPageId: null, imageArm: false };
-      const count = await countPendingProjections(recording, scope, relevance);
+      const count = await countPendingProjectionPages(recording, scope, relevance);
       expect(count).toMatchObject({ total: 0, could_affect: 0, capped: false });
-      expect(captured).toHaveLength(1);
-      const text = (await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE, COSTS OFF) ${captured[0]!.sql}`, captured[0]!.params, captured[0]!.opts))
-        .map(row => Object.values(row)[0]).join('\n');
-      expect(text).toMatch(/Index Scan using idx_pages_projection_waiting on pages p\b/);
-      expect(text.split('\n').filter(line => line.includes('Seq Scan on pages') && !line.includes('never executed'))).toEqual([]);
-      expect(text.split('\n').filter(line => line.includes('idx_pages_source_id on pages p') && !line.includes('never executed'))).toEqual([]);
+      // The trunk counts the total, the could-affect pages and the images in a bounded scan each (master's one windowed
+      // statement is the same count); every statement it runs must walk the partial index.
+      expect(captured.length).toBeGreaterThan(0);
+      for (const call of captured) {
+        const text = (await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE, COSTS OFF) ${call.sql}`, call.params, call.opts))
+          .map(row => Object.values(row)[0]).join('\n');
+        expect(text).toMatch(/Index Scan using idx_pages_projection_waiting on pages p\b/);
+        expect(text.split('\n').filter(line => line.includes('Seq Scan on pages') && !line.includes('never executed'))).toEqual([]);
+        expect(text.split('\n').filter(line => line.includes('idx_pages_source_id on pages p') && !line.includes('never executed'))).toEqual([]);
+      }
     });
   }
 });
