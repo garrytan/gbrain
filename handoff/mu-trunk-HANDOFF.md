@@ -76,3 +76,11 @@ Set CARGO_TARGET_DIR outside /code. After each rust:build, prune rust/target/{re
 - served-remote-jobs now uses the owner-bound admin. A non-owner member admin reading the whole queue is lost coverage, not a pass. The M11 fence test remains due from the S5 lane.
 - Full gate on 50ebbf86ce accepted as no new merge-caused failure, not green. Carried reds: 28 unit failures in 18 files, all red on 7e54714500; rust-served-federated-claims; receipt-capacity golden 202451 versus 202491 bytes; optional pooler skip. Inherited doc-history, engine-sql-dynamic and rust-generation-managed remain named.
 - cargo-deny v0.22.3 is installed. Actual baseline check fails RUSTSEC-2026-0649 and RUSTSEC-2026-0650; bans, licenses and sources pass. T3 stays due December 7 at 9 AM PST, including pin-project-lite and a clean real check.
+
+## T3 dependency and TSV correction
+
+- Both RUSTSEC-2026-0649 and RUSTSEC-2026-0650 name serde_json 1.0.154. Minimal fixed release: 1.0.157. The lock-only bump changes serde_json and its checksum, no other package.
+- pin-project-lite is already 0.2.19 after the Rust-main merge. The earlier 0.2.17 carried note is stale. No further pin-project-lite bump is needed.
+- Real cargo-deny output after the serde_json bump: `advisories ok`; full check: `advisories ok, bans ok, licenses ok, sources ok`.
+- Current master 04f7bbadbb still locks serde_json 1.0.154 and pin-project-lite 0.2.19. Carry serde_json 1.0.157 as a parts/master sync item; the fix is not exclusive to multi-user code.
+- Correction: rust-served-set.tsv is a review-owned membership inventory, not an output of a checked-in membership generator. The file and runner are absent on master. Its reader permits an omitted empty reason column. A canonical formatter now removes trailing whitespace without changing membership; a fail-first test enforces that format. Do not describe the old tabs as a verified master generator behavior.
