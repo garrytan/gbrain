@@ -312,6 +312,36 @@ describeAddon('a member key on the protocol v3 wire', () => {
     }
   });
 
+  // T-C1: the grant-held recheck compared only the grant revision, so a rebind to another member kept serving the
+  // stale record at once and inside an open transaction (Scope::revalidate, rust scope.rs:208-219).
+  test('a rebind or revoke takes effect at once, also inside an open transaction', async () => {
+    wireOpen = true;
+    const e = owner as unknown as BrainEngine;
+    const minted = await mintLegacyToken(e, { name: 'tc1-owner-key', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
+    await bindCredential(e, { kind: 'token', id: minted.id }, { member: OWNER });
+    const c = await connect(minted.token);
+    expect(textOf(await c.request('call', 'getPage', ['notes/alice-only', {}]))).toBe('Alice.');
+    const peer = await rawPeer(minted.token, ['txn']);
+    const begin = await peer.send({ t: 'txn', op: 'begin' });
+    const ref = typeof (begin as { value?: unknown }).value === 'string' ? (begin as { value: string }).value : null;
+    expect(ref).not.toBeNull();
+    const heldRead = () => peer.call('getPage', ['notes/alice-only', {}], { txn: ref });
+    expect(textOf((await heldRead()).value)).toBe('Alice.');
+    await bindCredential(e, { kind: 'token', id: minted.id }, { member: MEMBER });
+    const after = await failure(c.request('call', 'getPage', ['notes/alice-only', {}]));
+    const held = await heldRead();
+    expect({ after: after?.code, heldOk: held.ok, heldCode: held.ok ? null : held.code, body: await bodyOf('notes/alice-only') })
+      .toEqual({ after: 'permission_denied', heldOk: false, heldCode: 'permission_denied', body: 'Alice.' });
+    const second = await mintLegacyToken(e, { name: 'tc1-revoke-key', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
+    await bindCredential(e, { kind: 'token', id: second.id }, { member: OWNER });
+    const rc = await connect(second.token);
+    expect(textOf(await rc.request('call', 'getPage', ['notes/alice-only', {}]))).toBe('Alice.');
+    await owner.revokeAccessToken(second.id);
+    const revoked = await failure(rc.request('call', 'getPage', ['notes/alice-only', {}]));
+    expect(revoked?.code).toBe('permission_denied');
+    peer.close();
+  }, 30_000);
+
   test('a member\'s CLI on a served client sends its write whole, and it lands under the stored grant', async () => {
     wireOpen = true;
     const client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: url(), token: keys.bob } });
@@ -368,7 +398,7 @@ describeAddon('a member key on the protocol v3 wire', () => {
     await engine.insertOauthClient({ client_id: 'owner-client', client_name: 'owner-client', grant_types: ['client_credentials'], member_id: OWNER, scope: 'read write' });
     const minted = await mintLegacyToken(engine, { name: 'owner-client', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
     await bindCredential(engine, { kind: 'token', id: minted.id }, { member: MEMBER });
-    const peer = await rawPeer(minted.token);
+    const peer = await rawPeer(minted.token, ['txn']);
     try {
       expect(peer.hello.t).toBe('hello');
       const rows = await peer.call('readAccessMembers', [{ id: OWNER }]);

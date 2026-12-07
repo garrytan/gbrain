@@ -376,6 +376,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       let claim: MemberClaim | null;
       try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; }
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
+      // T-C1: a member key's call inside an open transaction revalidates its grant at arrival too, not only the
+      // ordinary route's grant-held run (the transaction outlives the frame that opened it).
+      if (principal!.kind === 'member_token' && await grantMoved(side.engine, token!, prepared, opts.verify, member)) {
+        replyDirect(id, member, servedAuthRefused('grant_moved', member)); return;
+      }
       void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
         { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token' });
       return;
@@ -529,11 +534,23 @@ function runUnlessGrantMoved<T>(engine: BrainEngine, token: string, prepared: Au
   return grantHeld(engine, token, prepared, verify, member, abandon, run);
 }
 async function grantHeld<T>(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string, abandon: () => void, run: () => T): Promise<Awaited<T>> {
-  const revision = (p: AuthenticatedPrincipal) => (p.grant as { grantRevision?: unknown } | undefined)?.grantRevision;
-  let moved = true;
-  try { moved = revision(await recheckToken(engine, token, prepared, verify)) !== revision(prepared); } catch { /* a failed recheck is a moved grant */ }
-  if (moved) { abandon(); throw servedAuthRefused('grant_moved', member); }
+  if (await grantMoved(engine, token, prepared, verify, member)) { abandon(); throw servedAuthRefused('grant_moved', member); }
   return run() as Awaited<T>;
+}
+
+/**
+ * T-C1 (Scope::revalidate, rust scope.rs:208-219): a member key's grant held only its revision before, so a rebind,
+ * group or label change, folder-rule narrowing or an owner change kept serving the stale record. The rechecked
+ * principal is rebuilt from the store, so comparing its record, claim, grant and owner member against the prepared
+ * one catches every move at once; a failed recheck is a moved grant.
+ */
+async function grantMoved(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string): Promise<boolean> {
+  const revision = (p: AuthenticatedPrincipal) => (p.grant as { grantRevision?: unknown } | undefined)?.grantRevision;
+  const shape = (p: AuthenticatedPrincipal) => JSON.stringify([p.record ?? null, p.claim ?? null, p.grant ?? null, p.ownerMember ?? null]);
+  try {
+    const now = await recheckToken(engine, token, prepared, verify);
+    return revision(now) !== revision(prepared) || shape(now) !== shape(prepared);
+  } catch { /* a failed recheck is a moved grant */ return true; }
 }
 
 /**
