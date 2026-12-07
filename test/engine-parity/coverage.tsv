@@ -130,7 +130,7 @@ disconnect	lifecycle	yes	3	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	434	no	yes	yes	serves
+transaction	lifecycle	yes	435	no	yes	yes	serves
 transactionDirect	lifecycle	yes	27	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -686,7 +686,7 @@ hasActiveFactText	facts	yes	2	no	yes	yes	serves
 readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
-insertFact	facts	yes	208	yes	yes	yes	serves
+insertFact	facts	yes	209	yes	yes	yes	serves
 insertFacts	facts	yes	357	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	104	no	yes	yes	serves
@@ -826,7 +826,7 @@ readLocalWriterRow	import_guards	yes	17	no	yes	yes	serves
 listLocalWriters	import_guards	yes	5	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	18	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	17	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	125	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	126	no	yes	yes	serves
 beginSnapshotRead	import_guards	yes	4	no	yes	yes	serves
 readCurrentWriteTrust	import_guards	yes	1	no	yes	yes	serves
 setWriteContext	import_guards	yes	4	no	yes	yes	serves
@@ -1810,7 +1810,7 @@ readEntityNewestFacts	facts_trust	yes	4	no	yes	yes	serves
 readClaimWithdrawal	facts_trust	yes	4	no	yes	yes	serves
 matchHeadStems	facts_trust	yes	3	no	yes	yes	serves
 readFactForOwnerAction	facts_trust	yes	2	no	yes	yes	serves
-listStandingPreferences	facts_trust	yes	2	no	yes	yes	serves
+listStandingPreferences	facts_trust	yes	3	no	yes	yes	serves
 listLexicalContestCandidates	facts_trust	yes	2	no	yes	yes	serves
 listFactsFromQuotedPages	facts_trust	yes	4	no	yes	yes	serves
 listFactQuotedPageMatches	facts_trust	yes	3	no	yes	yes	serves
@@ -2036,13 +2036,13 @@ readPageRevisions	trust	yes	2	no	yes	yes	serves
 appendFactForgetReason	trust	yes	2	no	yes	yes	serves
 readFactWithdrawnRow	trust	yes	1	no	yes	yes	serves
 readFactWithdrawnBacking	trust	yes	1	no	yes	yes	serves
-upsertWriteGateReceipt	trust	yes	36	no	yes	yes	serves
+upsertWriteGateReceipt	trust	yes	37	no	yes	yes	serves
 upsertPageWriteGateReceipt	trust	yes	20	no	yes	yes	serves
 deleteStalePageWriteGateReceipts	trust	yes	1	no	yes	yes	serves
 listWriteGateReceiptsFor	trust	yes	12	no	yes	yes	serves
 deleteStaleWriteGateReceipts	trust	yes	1	no	yes	yes	serves
-upsertWriteGateHold	trust	yes	17	no	yes	yes	serves
-listWriteGateHoldRows	trust	yes	9	no	yes	yes	serves
+upsertWriteGateHold	trust	yes	18	no	yes	yes	serves
+listWriteGateHoldRows	trust	yes	10	no	yes	yes	serves
 listTrustAllowRuleRows	trust	yes	3	no	yes	yes	serves
 addTrustAllowRule	trust	yes	2	no	yes	yes	serves
 removeTrustAllowRule	trust	yes	2	no	yes	yes	serves

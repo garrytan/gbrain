@@ -50,6 +50,8 @@ export const ENGINE_CAPABILITIES = [
   'timeline',
   'graph',
   'facts',
+  /** The write gate's receipts and holds (`write_gate_receipts`, `write_gate_holds`): record, list and decide them. */
+  'write_gate',
   'takes',
   'files',
   'code_edges',

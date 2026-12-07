@@ -24,9 +24,11 @@ export function reportsCapability(engine: object, capability: Capability): boole
 }
 
 /**
- * The family capability that owns each table a `to_regclass` / `information_schema.tables` probe asks about. A table
- * whose family has no capability yet (the write gate tables of the proposed `trust` family) maps to null: the probe
- * answers "absent" until that family lands and reports one.
+ * The family capability that owns each table a `to_regclass` / `information_schema.tables` probe asks about. The write
+ * gate's hold and receipt tables follow `write_gate`, the capability of the members that record, list and decide them
+ * (upsertWriteGateHold, upsertWriteGateReceipt, listWriteGateHoldRows and the rest of that set), which the Rust engine
+ * serves. They cannot follow `facts`: that capability stays withheld while its two FTS index members refuse. A table
+ * whose family has no capability yet maps to null: the probe answers "absent" until that family lands and reports one.
  */
 export const TABLE_CAPABILITY: Readonly<Record<string, Capability | null>> = {
   link_relationships: 'links',
@@ -35,8 +37,8 @@ export const TABLE_CAPABILITY: Readonly<Record<string, Capability | null>> = {
   fact_relink_attempts: 'facts',
   persistence_requests: 'persistence_journal',
   persistence_worktrees: 'persistence_journal',
-  write_gate_holds: null,
-  write_gate_receipts: null,
+  write_gate_holds: 'write_gate',
+  write_gate_receipts: 'write_gate',
   mcp_request_log_rollup: null,
 };
 

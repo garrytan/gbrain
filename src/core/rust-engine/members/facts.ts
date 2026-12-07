@@ -513,20 +513,22 @@ export const FACTS_MEMBERS = {
   appendFactForgetReason: 'facts',
   readFactWithdrawnRow: 'facts',
   readFactWithdrawnBacking: 'facts',
-  // trust: the write gate's receipts and holds (engine-sql/trust-write-gate.ts)
-  upsertWriteGateReceipt: 'facts',
-  upsertPageWriteGateReceipt: 'facts',
-  deleteStalePageWriteGateReceipts: 'facts',
-  listWriteGateReceiptsFor: 'facts',
-  deleteStaleWriteGateReceipts: 'facts',
-  upsertWriteGateHold: 'facts',
-  listWriteGateHoldRows: 'facts',
+  // trust: the write gate's receipts and holds (engine-sql/trust-write-gate.ts). Their own capability, because `facts` is
+  // withheld (its two FTS index members stay refused) while the gate's tables are served, and the catalog probe for
+  // write_gate_holds and write_gate_receipts asks this one (store-members/catalog.ts).
+  upsertWriteGateReceipt: 'write_gate',
+  upsertPageWriteGateReceipt: 'write_gate',
+  deleteStalePageWriteGateReceipts: 'write_gate',
+  listWriteGateReceiptsFor: 'write_gate',
+  deleteStaleWriteGateReceipts: 'write_gate',
+  upsertWriteGateHold: 'write_gate',
+  listWriteGateHoldRows: 'write_gate',
   listTrustAllowRuleRows: 'facts',
   addTrustAllowRule: 'facts',
   removeTrustAllowRule: 'facts',
   readTrustAllowRule: 'facts',
-  getWriteGateHoldRow: 'facts',
-  decideWriteGateHold: 'facts',
+  getWriteGateHoldRow: 'write_gate',
+  decideWriteGateHold: 'write_gate',
   // trust: the trust decision queue (engine-sql/trust-proposals.ts)
   insertTrustProposal: 'facts',
   getTrustProposal: 'facts',
