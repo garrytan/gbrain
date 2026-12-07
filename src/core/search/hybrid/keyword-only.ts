@@ -10,6 +10,7 @@ import { type PostFusionOpts, PRE_FUSION_POOL_FLOOR, RRF_K, rrfFusionWeighted, r
 import { type RelationalEvidenceSlotDecision, ensureRelationalEvidenceSlot } from '../relational-recall.ts';
 import type { SearchResult } from '../../types.ts';
 import type { FusionListEntry } from '../fusion-lists.ts';
+import { subqueryMaxRrfFusion } from '../subquery-rrf.ts';
 import { applyAliasHop } from '../alias-hop.ts';
 import { applyExactLookupTier } from '../exact-lookup.ts';
 import { dedupResults, segmentRegions } from '../dedup.ts';
@@ -293,7 +294,7 @@ export async function searchWithoutEmbeddings(
 /** Every vector arm came back empty or failed: keyword fallback. */
 export async function searchVectorFallback(
   req: HybridRequest,
-  { earlyModality, keywordResults, titleResults, exactLookupOpts }: LexicalArms,
+  { earlyModality, keywordResults, titleResults, subqueryKeywordArms, exactLookupOpts }: LexicalArms,
   relationalList: SearchResult[],
   postFusionOpts: PostFusionOpts,
 ): Promise<SearchResult[]> {
@@ -307,7 +308,8 @@ export async function searchVectorFallback(
   // here too (same rationale as the no-embedding-provider path — D1).
   // issue #160: stamp unverified stubs BEFORE fusion (see the
   // no-embedding-provider path for rationale).
-  await stampUnverifiedExtractions(engine, [...keywordResults, ...titleResults, ...relationalList], opts);
+  const subqueryLexRows = subqueryKeywordArms?.flatMap((a) => a.list) ?? [];
+  await stampUnverifiedExtractions(engine, [...keywordResults, ...subqueryLexRows, ...titleResults, ...relationalList], opts);
   let fallbackResults = keywordResults;
   const trace = opts?.explainTarget;
   if (trace) {
@@ -315,7 +317,24 @@ export async function searchVectorFallback(
     trace.observe('arm:title', titleResults);
     trace.observe('arm:relational', relationalList);
   }
-  if (relationalList.length > 0 || titleResults.length > 0) {
+  if (resolvedMode.subquery_fusion === 'max_rrf' && subqueryKeywordArms && subqueryKeywordArms.length > 0) {
+    const fk = opts?.rrfK ?? RRF_K;
+    fallbackResults = subqueryMaxRrfFusion({
+      arms: [],
+      keywordFusionList: keywordResults,
+      titleFusionList: titleResults,
+      relationalList,
+      subqueryKeywordArms,
+      includeRelational: relationalList.length > 0,
+      ks: { vectorK: fk, textRrfK: fk, imageRrfK: fk, keywordK: fk, baseRrfK: fk },
+      knobs: {
+        expansionVariantBudget: resolvedMode.expansion_variant_budget,
+        keywordArmConfidenceFloor: resolvedMode.keyword_arm_confidence_floor,
+      },
+      applyBoost: ctBoost,
+      attribute: opts?.explain === true || trace !== undefined,
+    }).results;
+  } else if (relationalList.length > 0 || titleResults.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const fallbackLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
     if (titleResults.length > 0) fallbackLists.push({ list: titleResults, k: fk, arm: 'title' });
@@ -359,7 +378,7 @@ export async function searchVectorFallback(
   // WP2/T3 — the embed/vector failure that emptied vectorArms already
   // pushed its stage above; add the keyword-arm outcome (skipped-by-
   // modality is not a keyword miss, hence the image gate).
-  if (keywordResults.length === 0 && earlyModality !== 'image') {
+  if (keywordResults.length === 0 && subqueryLexRows.length === 0 && earlyModality !== 'image') {
     pushDegraded(degraded, 'keyword_zero');
   }
   stampBudgetStage(degraded, kwBudgetMeta);

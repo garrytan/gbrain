@@ -8,6 +8,7 @@ import { type AdaptiveReturnDecision, adaptiveReturnFromConfig, applyAdaptiveRet
 import { type AutocutDecision, applyAutocut } from '../autocut.ts';
 import { type ExactLookupOpts, applyExactLookupHits } from '../exact-lookup.ts';
 import { type FusionListEntry, type VectorArm, composeFusionLists } from '../fusion-lists.ts';
+import { ensureSubqueryCoveragePool, subqueryMaxRrfFusion, type SubqueryLexicalArm } from '../subquery-rrf.ts';
 import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './request.ts';
 import type { KeywordArmConfidenceDecision } from '../arm-confidence.ts';
 import { type MetadataBoostGateDecision, decideMetadataBoosts, lexicalArmsVoted } from '../metadata-boost-gate.ts';
@@ -38,8 +39,9 @@ import { stampEvidence } from '../evidence.ts';
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
 export async function fuseArms(
   req: HybridRequest,
-  { vectorArms, keywordResults, titleResults, relationalList, effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts }: {
-    vectorArms: VectorArm[]; keywordResults: SearchResult[]; titleResults: SearchResult[]; relationalList: SearchResult[];
+  { vectorArms, keywordResults, titleResults, subqueryKeywordArms, relationalList, effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts }: {
+    vectorArms: VectorArm[]; keywordResults: SearchResult[]; titleResults: SearchResult[];
+    subqueryKeywordArms?: SubqueryLexicalArm[]; relationalList: SearchResult[];
     effectiveModality: ModalityMode; queryEmbedding: Float32Array | null; imageQueryEmbedding: Float32Array | null;
     unifiedDone: boolean; postFusionOpts: PostFusionOpts;
   },
@@ -97,62 +99,75 @@ export async function fuseArms(
   // zero strict lexical matches); carried relaxed rows on a vector-ENABLED
   // run get a degraded stage so the cache write takes the short TTL instead
   // of pinning transitional noise for the full TTL.
+  const subqueryKeywordFusionArms = subqueryKeywordArms?.map((arm) => ({
+    ...arm,
+    list: vectorArmNonEmpty ? arm.list.filter((r) => !r.keyword_relaxed) : arm.list,
+  }));
+  const variantRelaxedDropped = subqueryKeywordArms
+    ? subqueryKeywordArms
+        .filter((arm) => arm.role === 'variant')
+        .reduce((sum, arm, idx) => {
+          const filtered = subqueryKeywordFusionArms!.filter((a) => a.role === 'variant')[idx]!;
+          return sum + (arm.list.length - filtered.list.length);
+        }, 0)
+    : 0;
   const relaxedDropped =
     (keywordResults.length - keywordFusionList.length) +
-    (titleResults.length - titleFusionList.length);
+    (titleResults.length - titleFusionList.length) +
+    variantRelaxedDropped;
   if (
     !vectorArmNonEmpty &&
-    (keywordFusionList.some((r) => r.keyword_relaxed) || titleFusionList.some((r) => r.keyword_relaxed))
+    (keywordFusionList.some((r) => r.keyword_relaxed) ||
+      titleFusionList.some((r) => r.keyword_relaxed) ||
+      (subqueryKeywordFusionArms?.some((a) => a.list.some((r) => r.keyword_relaxed)) ?? false))
   ) {
     pushDegraded(degraded, 'keyword_relaxed_carried');
   }
 
-  // ONE composition point (fusion-lists.ts): role-tagged vector arms → k +
-  // weight, then keyword (keywordK), title (keywordK, only if non-empty — the
-  // D1 title arm is the same lexical-evidence class, no new tunable; its
-  // fetch was gated on earlyModality), then the v0.43 relational arm (neutral
-  // baseRrfK, text/both only; built above so it also serves the keyword-only
-  // fallback path). Expansion variant/clause arms share the resolved
-  // `expansion_variant_budget` (per-call → config → bundle) as total RRF
-  // weight (`weight / (k + rank)`); null = legacy weight 1 on every list.
-  // Phase E2 (Cat 13): the keyword + title lists fuse at half weight when
-  // the keyword arm is weak (arm-confidence.ts) — non-relational queries
-  // with a voting text vector arm only; the decision is stamped on meta
-  // (`keyword_arm_confidence`) even with the floor off, for calibration.
   let keywordArmConfidence: KeywordArmConfidenceDecision | undefined;
-  const allLists: FusionListEntry[] = composeFusionLists({
+  const trace = opts?.explainTarget;
+  const useMaxRrf = resolvedMode.subquery_fusion === 'max_rrf';
+  const ks = { vectorK, textRrfK, imageRrfK, keywordK, baseRrfK };
+  const knobs = {
+    expansionVariantBudget: resolvedMode.expansion_variant_budget,
+    keywordArmConfidenceFloor: resolvedMode.keyword_arm_confidence_floor,
+  };
+  const relationalQuery = isRelationalQuery(query, resolvedMode.relational_planner);
+
+  const allLists: FusionListEntry[] = useMaxRrf ? [] : composeFusionLists({
     arms: vectorArms,
     keywordFusionList,
     titleFusionList,
     relationalList,
     includeRelational: effectiveModality !== 'image',
-    relationalQuery: isRelationalQuery(query, resolvedMode.relational_planner),
+    relationalQuery,
     onKeywordArmConfidence: (d) => { keywordArmConfidence = d; },
-    ks: { vectorK, textRrfK, imageRrfK, keywordK, baseRrfK },
-    knobs: {
-      expansionVariantBudget: resolvedMode.expansion_variant_budget,
-      keywordArmConfidenceFloor: resolvedMode.keyword_arm_confidence_floor,
-    },
+    ks,
+    knobs,
   });
 
-  // explain_target: per-arm presence (keyword before and after relaxed-row demotion).
-  const trace = opts?.explainTarget;
   if (trace) {
     trace.observe('arm:keyword_raw', keywordResults);
     trace.observe('arm:title_raw', titleResults);
-    for (const entry of allLists) trace.observe(`arm:${entry.arm ?? 'list'}`, entry.list);
+    if (useMaxRrf) {
+      for (const a of vectorArms) trace.observe(`arm:vector:${a.subqueryId ?? a.role}`, a.list);
+      for (const a of subqueryKeywordFusionArms ?? []) trace.observe(`arm:keyword:${a.subqueryId}`, a.list);
+      if (titleFusionList.length > 0) trace.observe('arm:title', titleFusionList);
+      if (effectiveModality !== 'image' && relationalList.length > 0) trace.observe('arm:relational', relationalList);
+    } else {
+      for (const entry of allLists) trace.observe(`arm:${entry.arm ?? 'list'}`, entry.list);
+    }
   }
 
-  // issue #160: stamp unverified auto-extracted stubs across ALL candidate
-  // arms BEFORE fusion so the compiled-truth authority boost skips them.
-  const candidates = allLists.flatMap((l) => l.list);
-  // Cosine re-scoring before dedup so semantically better chunks survive.
-  // v0.36 (D9): hydrate from the active embedding column so rescore happens
-  // in the same vector space the HNSW just ranked in. Pre-v0.36 this
-  // always pulled from `embedding` and silently corrupted alt-column ranks.
-  // Unified routing embedded the query with the multimodal model, so the
-  // rescore must hydrate the multimodal column, not the text column.
-  // GBRA-156: its reads start here, beside the stub stamp below.
+  const candidates = useMaxRrf
+    ? [
+        ...vectorArms.flatMap((a) => a.list),
+        ...(subqueryKeywordFusionArms ? subqueryKeywordFusionArms.flatMap((a) => a.list) : keywordFusionList),
+        ...titleFusionList,
+        ...(effectiveModality !== 'image' ? relationalList : []),
+      ]
+    : allLists.flatMap((l) => l.list);
+
   const rescore = queryEmbedding ? startCosineReScore(
     engine, candidates, queryEmbedding, unifiedDone ? 'embedding_multimodal' : resolvedCol.name,
     imageQueryEmbedding && !unifiedDone ? { queryEmbedding: imageQueryEmbedding, column: 'embedding_image' } : undefined,
@@ -161,15 +176,34 @@ export async function fuseArms(
   await stampUnverifiedExtractions(engine, candidates, opts);
 
   const attribute = opts?.explain === true || trace !== undefined;
-  let fused = rrfFusionWeighted(allLists, ctBoost, attribute);
+  let subqueryCandidates: Map<string, string[]> | undefined;
+  let fused: SearchResult[];
+  if (useMaxRrf) {
+    const out = subqueryMaxRrfFusion({
+      arms: vectorArms,
+      keywordFusionList,
+      titleFusionList,
+      relationalList,
+      subqueryKeywordArms: subqueryKeywordFusionArms,
+      includeRelational: effectiveModality !== 'image',
+      relationalQuery,
+      onKeywordArmConfidence: (d) => { keywordArmConfidence = d; },
+      ks,
+      knobs,
+      applyBoost: ctBoost,
+      attribute,
+    });
+    fused = out.results;
+    subqueryCandidates = out.subqueryCandidates;
+  } else {
+    fused = rrfFusionWeighted(allLists, ctBoost, attribute);
+  }
   if (rescore) fused = await rescore(fused, attribute);
 
-  // Phase E3 (Cat 13): metadata boost gate — decided from the SAME lexical
-  // lists composeFusionLists just fused (post relaxed-row demotion); image
-  // modality never skips (no lexical arm ran); stamped on meta even under `always`.
+  const anySubqueryLexicalVoted = useMaxRrf && (subqueryKeywordFusionArms?.some((a) => a.list.length > 0) ?? false);
   const metadataBoostGate = decideMetadataBoosts({
     gate: resolvedMode.metadata_boost_gate, modality: effectiveModality,
-    lexicalVoted: lexicalArmsVoted({
+    lexicalVoted: anySubqueryLexicalVoted || lexicalArmsVoted({
       keywordFusionList, titleFusionList, relationalList, includeRelational: effectiveModality !== 'image',
     }),
   });
@@ -190,7 +224,7 @@ export async function fuseArms(
     fused.sort((a, b) => b.score - a.score);
   });
   trace?.observe('fused', fused);
-  return { fused, relaxedDropped, keywordArmConfidence, metadataBoostGate };
+  return { fused, relaxedDropped, keywordArmConfidence, metadataBoostGate, subqueryCandidates };
 }
 
 /** A2 two-pass structural expansion (default off); grows `fused` in place and returns the dedup options. */
@@ -288,7 +322,7 @@ export async function rerankAndPin(
   deduped: SearchResult[],
   relationalList: SearchResult[],
   effectiveModality: ModalityMode,
-  { exactLookupOpts, multimodal }: { exactLookupOpts: ExactLookupOpts; multimodal: boolean },
+  { exactLookupOpts, multimodal, subqueryCandidates }: { exactLookupOpts: ExactLookupOpts; multimodal: boolean; subqueryCandidates?: Map<string, string[]> },
 ) {
   const { engine, query, opts, resolvedMode, degraded } = req;
   // v0.35.0.0+: cross-encoder reranker. Slots between dedup and slice so the
@@ -309,6 +343,9 @@ export async function rerankAndPin(
   // Session-diverse pool (diverse-pool.ts): the reranker reads at least N rows.
   const rerankerOpts = resolvedMode.diverse_pool_depth > baseRerankerOpts.topNIn
     ? { ...baseRerankerOpts, topNIn: resolvedMode.diverse_pool_depth } : baseRerankerOpts;
+  if (resolvedMode.subquery_fusion === 'max_rrf' && subqueryCandidates && subqueryCandidates.size > 1) {
+    deduped = ensureSubqueryCoveragePool(deduped, subqueryCandidates, rerankerOpts.enabled ? rerankerOpts.topNIn : req.limit);
+  }
 
   // is stamped `reranker_skipped` (ranking-only — never shortens the cache TTL
   // or turns an empty result into a degraded miss), and a success-shaped

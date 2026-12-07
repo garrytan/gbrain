@@ -9,6 +9,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { whatIfEvidence } from '../../core/ai/decide/evidence.ts';
 import { marginFor } from '../../core/ai/decide/policy.ts';
 import { SLOT_SPECS } from '../../core/ai/decide/slots.ts';
+import { formatDeciderReliabilityText, readDeciderReliability } from '../../core/ai/decide/reliability.ts';
 import { receiptStats, replayReceipts } from '../../core/ai/decide/store.ts';
 import { DECIDE_SLOTS, type DecideSlot } from '../../core/ai/decide/types.ts';
 import { flagValue, loadDecideState } from '../decide.ts';
@@ -35,6 +36,12 @@ export async function runReceiptsCommand(engine: BrainEngine, args: string[]): P
   if (slotRaw && !(DECIDE_SLOTS as readonly string[]).includes(slotRaw)) { console.error(`unknown slot ${slotRaw}`); return 1; }
   const slot = slotRaw as DecideSlot | undefined;
   const hours = sinceHours(flagValue(args, '--since'));
+  if (args.includes('--reliability')) {
+    const report = await readDeciderReliability(engine, { slot, sinceHours: hours });
+    if (json) console.log(JSON.stringify(report, null, 2));
+    else console.log(formatDeciderReliabilityText(report));
+    return 0;
+  }
   const whatIf = flagValue(args, '--what-if-threshold');
   if (whatIf !== undefined) {
     const t = Number(whatIf);
