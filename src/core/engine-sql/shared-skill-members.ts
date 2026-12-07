@@ -133,11 +133,20 @@ export async function writeSharedSkillPolicy(exec: SqlExecutor, w: SharedSkillPo
   [w.sourceId, w.incarnation, w.principalKind, w.principalId, w.previousEpoch, w.epoch, JSON.stringify(w.policy)]);
 }
 
+/** The refusal text of a revision whose `private` flag is not a boolean; the Rust store words it the same. */
+const SHARED_SKILL_PRIVATE_MESSAGE = 'shared skill metadata private must be a boolean';
+
 /**
  * Inserts the revision, then upserts its head. The publication guard trigger refuses both outside a coordinated
  * write of the source on an activated brain (code 42501); a revision that exists already is the primary key's 23505.
+ * A `private` flag that is present must be a boolean (23514): the readers disagree about any other value (the string
+ * "false" is private to a truthiness test, public to the boolean cast), so none is stored.
  */
 export async function writeSharedSkillRevision(exec: SqlExecutor, w: SharedSkillRevisionWrite): Promise<void> {
+  const flag = typeof w.metadata === 'object' && w.metadata !== null && 'private' in w.metadata ? (w.metadata as { private: unknown }).private : true;
+  if (typeof flag !== 'boolean') {
+    throw Object.assign(new Error(SHARED_SKILL_PRIVATE_MESSAGE), { code: '23514', constraint_name: 'shared_skill_metadata_private' });
+  }
   await exec.executeRaw(`INSERT INTO shared_skill_revisions(source_id,source_incarnation,pack_id,name,revision,metadata,files,deleted,policy_epoch,request_id)
           VALUES($1,$2::uuid,$3,$4,$5::uuid,$6::text::jsonb,$7::text::jsonb,$8,$9,$10::uuid)`,
   [w.sourceId, w.incarnation, w.packId, w.name, w.revision, JSON.stringify(w.metadata), JSON.stringify(w.files), w.deleted, w.policyEpoch, w.requestId]);

@@ -31,7 +31,7 @@ import { readSharedSkillServingEpoch } from './access-grants.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { readPersistenceBrainId } from './persistence-identity.ts';
 
-const PG_CODE: ReadonlyArray<[RegExp, string]> = [[/_(pkey|key)$/, '23505'], [/_fkey$/, '23503'], [/^shared_skill_delivery_lease$/, '23503']];
+const PG_CODE: ReadonlyArray<[RegExp, string]> = [[/_(pkey|key)$/, '23505'], [/_fkey$/, '23503'], [/^shared_skill_delivery_lease$/, '23503'], [/^shared_skill_metadata_private$/, '23514']];
 
 /** A store refusal as the Postgres error the SQL engines throw; any other error unchanged. */
 function asPostgresError(error: unknown): unknown {
