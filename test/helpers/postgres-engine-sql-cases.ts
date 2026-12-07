@@ -268,6 +268,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'insertFactWithdrawal': OOS.trustWithdrawals,
   'isFactWithdrawn': OOS.trustWithdrawals,
   'isFactPurged': OOS.trustWithdrawals,
+  'isPagePurged': OOS.trustWithdrawals,
   'listFactWithdrawalDates': OOS.trustWithdrawals,
   'listFactWithdrawalKeys': OOS.trustWithdrawals,
   'readFactCacheWatermark': OOS.trustWithdrawals,
