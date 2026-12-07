@@ -1053,3 +1053,127 @@ fn counter_calls_in_a_transaction_match_the_calls_one_after_the_other() {
         }
     }
 }
+
+fn retry_page(slug: &str) -> SingleFlightKey {
+    SingleFlightKey {
+        source_id: "default".into(),
+        slug: slug.into(),
+    }
+}
+
+/// A rerun that names the page key an earlier run was refused on (wait-die) queues for it when it
+/// begins, waits for the older holder instead of being refused again at once, then holds it: a
+/// later writer of that page waits for the rerun.
+#[test]
+fn a_rerun_queues_for_the_page_key_it_lost_and_holds_it() {
+    let s = mu_store();
+    let holder = s.begin_bound(optimistic()).unwrap();
+    holder.hold_page_keys(&[page("p")], false).unwrap();
+    std::thread::scope(|sc| {
+        let start = Instant::now();
+        let rerun = sc.spawn(|| {
+            s.begin_bound(TxnOptions {
+                retry_page_keys: vec![retry_page("p")],
+                deadline: Some(Instant::now() + Duration::from_secs(10)),
+                ..optimistic()
+            })
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!rerun.is_finished(), "the rerun waits for the holder");
+        holder.write(|w| w.put(b"yp", b"from the holder")).unwrap();
+        holder.commit_transaction().unwrap();
+        let rerun = rerun.join().unwrap().unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        // Begun after the holder's commit, the rerun reads it.
+        assert_eq!(
+            rerun.read().unwrap().get(b"yp").unwrap(),
+            Some(b"from the holder".to_vec())
+        );
+        // The rerun holds p: a younger writer that already holds another key is refused at p.
+        let other = s.begin_bound(optimistic()).unwrap();
+        other.hold_page_keys(&[page("a")], false).unwrap();
+        let err = other.hold_page_keys(&[page("p")], false).unwrap_err();
+        assert_eq!(err.code, WRITE_CONFLICT);
+        other.rollback_transaction().unwrap();
+        rerun.commit_transaction().unwrap();
+    });
+    let after = s.begin_bound(optimistic()).unwrap();
+    assert_eq!(
+        after.hold_page_keys(&[page("p")], false).unwrap(),
+        vec![held("p")]
+    );
+    after.rollback_transaction().unwrap();
+}
+
+/// The queue for a lost page key ends at the transaction's deadline (`timeout`, `key_wait`).
+#[test]
+fn a_rerun_page_key_wait_ends_at_the_transaction_deadline() {
+    let s = mu_store();
+    let holder = s.begin_bound(optimistic()).unwrap();
+    holder.hold_page_keys(&[page("p")], false).unwrap();
+    let start = Instant::now();
+    let err = s
+        .begin_bound(TxnOptions {
+            retry_page_keys: vec![retry_page("p")],
+            deadline: Some(Instant::now() + Duration::from_millis(150)),
+            ..optimistic()
+        })
+        .err()
+        .expect("the wait ends at the deadline");
+    assert_eq!(err.code, TIMEOUT);
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    holder.rollback_transaction().unwrap();
+}
+
+/// With no deadline the queue still has a bound ([`RETRY_PAGE_KEY_WAIT`], shortened here): past it
+/// the rerun begins holding none of the keys, as before, and never waits without a limit.
+#[test]
+fn a_rerun_page_key_wait_with_no_deadline_ends_at_its_own_bound() {
+    let s = mu_store();
+    let holder = s.begin_bound(optimistic()).unwrap();
+    holder.hold_page_keys(&[page("p")], false).unwrap();
+    RETRY_PAGE_KEY_WAIT_FOR_TEST.with(|w| w.set(Some(Duration::from_millis(150))));
+    let start = Instant::now();
+    let rerun = s.begin_bound(TxnOptions {
+        retry_page_keys: vec![retry_page("p")],
+        ..optimistic()
+    });
+    RETRY_PAGE_KEY_WAIT_FOR_TEST.with(|w| w.set(None));
+    let rerun = rerun.unwrap();
+    let waited = start.elapsed();
+    assert!(waited >= Duration::from_millis(150), "{waited:?}");
+    assert!(waited < Duration::from_secs(3), "{waited:?}");
+    // It holds no page key: p is still the holder's, and the rerun's line at p is gone.
+    assert_eq!(s.flights.waiting(&held("p")), 0);
+    rerun.rollback_transaction().unwrap();
+    holder.rollback_transaction().unwrap();
+}
+
+/// A refusal of a later key (wait-die: the rerun took the first key, an older transaction holds the
+/// second) gives back the first and begins holding none of them.
+#[test]
+fn a_rerun_refused_at_a_later_page_key_gives_back_the_first_and_begins() {
+    let s = mu_store();
+    let older = s.begin_bound(optimistic()).unwrap();
+    older.hold_page_keys(&[page("q")], false).unwrap();
+    let rerun = s
+        .begin_bound(TxnOptions {
+            retry_page_keys: vec![retry_page("q"), retry_page("p")],
+            deadline: Some(Instant::now() + Duration::from_secs(10)),
+            ..optimistic()
+        })
+        .unwrap();
+    // p was given back: another transaction takes it at once.
+    let other = s.begin_bound(optimistic()).unwrap();
+    assert_eq!(
+        other.hold_page_keys(&[page("p")], false).unwrap(),
+        vec![held("p")]
+    );
+    other.rollback_transaction().unwrap();
+    rerun.rollback_transaction().unwrap();
+    older.rollback_transaction().unwrap();
+}

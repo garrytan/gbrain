@@ -156,6 +156,15 @@ pub struct TxnOptions {
     /// bounded by `deadline`) and holds them until it ends, as a retried `Store::write` does, so many
     /// writers of one hot page wait in line instead of all running again together.
     pub retry_keys: Vec<Vec<u8>>,
+    /// Optimistic mode: page keys an earlier run of the same callback was refused on in the
+    /// single-flight table (wait-die: an older transaction held one while this one already held
+    /// another key). The transaction queues for them in the single-flight table when it begins,
+    /// before it holds any page key, so it may wait whatever its age, and holds them until it ends:
+    /// a rerun waits for the holder instead of being refused again at once. The wait ends at
+    /// `deadline` (or the call's deadline, the earlier); with neither it ends after
+    /// [`RETRY_PAGE_KEY_WAIT`], and the transaction then begins without them, as before. A
+    /// wait-die refusal of a later key gives back the ones taken and begins without them too.
+    pub retry_page_keys: Vec<SingleFlightKey>,
     /// Optimistic mode: the single-flight age of an earlier run of the same callback
     /// ([`Store::transaction_age`]), so a rerun keeps its place: an older transaction waits for a key a
     /// younger one holds, a younger one that already holds a key is refused instead (wait-die). `None`
@@ -206,6 +215,25 @@ impl Transaction {
     pub fn assert_lease(&self, token: &crate::leases::LeaseToken) -> Result<()> {
         self.store.assert_lease(token)
     }
+}
+
+/// How long a rerun with no deadline queues for the page keys an earlier run was refused on
+/// ([`TxnOptions::retry_page_keys`]) before it begins without them: the brain server's default
+/// transaction time limit, so the wait is never without a bound.
+pub const RETRY_PAGE_KEY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: a shorter [`RETRY_PAGE_KEY_WAIT`] for transactions begun on this thread.
+    static RETRY_PAGE_KEY_WAIT_FOR_TEST: Cell<Option<std::time::Duration>> = const { Cell::new(None) };
+}
+
+fn retry_page_key_wait() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(wait) = RETRY_PAGE_KEY_WAIT_FOR_TEST.with(Cell::get) {
+        return wait;
+    }
+    RETRY_PAGE_KEY_WAIT
 }
 
 /// The error a single-flight refusal returns.
@@ -683,8 +711,9 @@ fn aborted() -> StoreError {
     )
 }
 
-/// The transaction's exclusive lock for one statement, savepoint change, commit or page-key
-/// change ([`Transaction::exclusive`]). A panic that unwinds out of that step drops the running
+/// The transaction's exclusive lock for one statement, savepoint change, commit, rollback,
+/// read-only switch or page-key change (`hold_page_keys`, `single_flight`)
+/// ([`Transaction::exclusive`]). A panic that unwinds out of that step drops the running
 /// statement's layer and leaves the transaction rollback-only, before the lock is released. That
 /// only touches memory: a store call that failed or panicked during the unwind could leave a
 /// half-made change or abort the process. The id counters the statement raised stay in
@@ -775,6 +804,30 @@ fn after_savepoint_merge() {
     if let Some(hook) = AFTER_SAVEPOINT_MERGE.with(|h| h.borrow_mut().take()) {
         hook();
     }
+}
+
+/// The hook a test sets in `EXCLUSIVE_STEP`.
+#[cfg(test)]
+type ExclusiveStepHook = Box<dyn FnMut(&str)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: runs in `single_flight`, `set_transaction_read_only` and the rollback right after
+    /// each takes the transaction's exclusive lock, given the step's name; a test panics from it to
+    /// stand for a step that panics while it holds the lock.
+    static EXCLUSIVE_STEP: std::cell::RefCell<Option<ExclusiveStepHook>> =
+        std::cell::RefCell::new(None);
+}
+
+fn exclusive_step(step: &str) {
+    #[cfg(test)]
+    EXCLUSIVE_STEP.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(step);
+        }
+    });
+    #[cfg(not(test))]
+    let _ = step;
 }
 
 /// Where a rollback has released the store's writer: the test seam runs here.
@@ -1858,6 +1911,9 @@ impl Store {
             statement_thread: AtomicU64::new(0),
         });
         let bound = self.bound_to(tx);
+        if optimistic && !options.retry_page_keys.is_empty() {
+            bound.queue_retry_page_keys(&options.retry_page_keys)?;
+        }
         if let Some(scope) = &options.scope {
             // Read through the transaction, so an optimistic one keeps the reads for its commit. A refusal drops the
             // bound store, which rolls the transaction back (nothing was written).
@@ -1892,7 +1948,8 @@ impl Store {
     /// already made stay; it commits nothing more. `store_closed` once the transaction ended.
     pub fn set_transaction_read_only(&self) -> Result<()> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
+        exclusive_step("set_transaction_read_only");
         lock(&tx.state).base()?;
         tx.read_only.store(true, Ordering::SeqCst);
         Ok(())
@@ -2249,7 +2306,8 @@ impl Store {
     pub(crate) fn rollback_owned(&self) -> Result<()> {
         let tx = self.transaction()?;
         let _registered = tx.registration.release_at_exit();
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
+        exclusive_step("rollback");
         let ended = {
             let mut state = lock(&tx.state);
             let open = state.base.is_some();
@@ -2357,6 +2415,48 @@ impl Store {
             .acquire(tx.owner, tx.age, &new, !already.is_empty(), deadline)
     }
 
+    /// The begin of an optimistic rerun: takes the page keys an earlier run was refused on
+    /// ([`TxnOptions::retry_page_keys`]) in the single-flight table and holds them until the
+    /// transaction ends. It holds no page key yet, so it waits for the first holder whatever its
+    /// age. A refusal of a later key (wait-die: it now holds the first one and the holder is older)
+    /// gives back the keys it took and the transaction goes on holding none of them, as before. The
+    /// wait ends at the transaction's deadline or the call's (`timeout`, reason `key_wait`); with
+    /// neither, after [`RETRY_PAGE_KEY_WAIT`], and the transaction then goes on holding none of them.
+    fn queue_retry_page_keys(&self, keys: &[SingleFlightKey]) -> Result<()> {
+        let tx = self.transaction()?;
+        let wanted: Vec<HeldKey> = keys
+            .iter()
+            .map(|k| (k.source_id.clone(), k.slug.clone()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let deadline = crate::call_context::deadline().map_or(tx.deadline, |call| {
+            Some(tx.deadline.map_or(call, |own| own.min(call)))
+        });
+        let (until, bounded_here) = match deadline {
+            Some(at) => (at, false),
+            None => (Instant::now() + retry_page_key_wait(), true),
+        };
+        let grant = match tx
+            .flights
+            .acquire(tx.owner, tx.age, &wanted, false, Some(until))
+        {
+            Ok(grant) => grant,
+            Err(e) if bounded_here && e.code == crate::error::TIMEOUT => return Ok(()),
+            Err(e) if e.code == crate::error::WRITE_CONFLICT => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let mut state = lock(&tx.state);
+        state.base()?;
+        if grant.waited && state.pristine() {
+            // Nothing was read yet: read on from after the holder's commit (as `hold_page_keys`).
+            state.base.as_mut().ok_or_else(closed)?.refresh_snapshot()?;
+        }
+        state.root_locks.extend(wanted);
+        grant.keep();
+        Ok(())
+    }
+
     /// `single_flight(keys)` (interface I-1): holds exact page keys until `txn` commits or rolls
     /// back, with no source check (`lockPageKeys` adds its checks through [`Store::hold_page_keys`]).
     /// Keys are taken in sorted order; a transaction that already holds a key never waits. On a
@@ -2365,7 +2465,7 @@ impl Store {
         let _ = self;
         let store = txn.store();
         let tx = store.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let wanted: Vec<HeldKey> = keys
             .iter()
             .map(|k| (k.source_id.clone(), k.slug.clone()))
@@ -2377,6 +2477,7 @@ impl Store {
         } else {
             None
         };
+        exclusive_step("single_flight");
         let mut state = lock(&tx.state);
         state.base()?;
         if let Some(grant) = &grant
@@ -2445,6 +2546,9 @@ mod harness_review_tests;
 
 #[cfg(test)]
 mod scope_tests;
+
+#[cfg(test)]
+mod exclusive_panic_tests;
 
 #[cfg(test)]
 mod tests {

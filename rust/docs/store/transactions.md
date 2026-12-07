@@ -168,8 +168,9 @@ into the innermost savepoint, or into the base when there is none.
 Some failures cannot be undone in place, so they leave the transaction rollback-only, as Postgres
 leaves a transaction after an error ("current transaction is aborted", SQLSTATE 25P02):
 
-- a statement, savepoint change, commit or page-key change that panics (in JavaScript the call
-  rejects with `internal_error`);
+- a statement, savepoint change, commit, read-only switch (`setTransactionReadOnly`), page-key
+  change (`holdPageKeys`, `single_flight`) or a rollback that panics before it ends the transaction
+  (in JavaScript the call rejects with `internal_error`);
 - a store member that panics after its statements returned, including while the binding encodes its
   result for JavaScript (the binding's panic boundary calls `Store::abort_after_panic`, since a
   statement it ran has already merged);
@@ -222,7 +223,12 @@ drop, and its bound store's `commit_transaction` / `rollback_transaction` refuse
   and its commit is validated in the ordered pipeline. Other writers do not wait for it. A refused commit
   (`write_conflict`) keeps nothing; the engine runs the callback again (at most 8 more times, then `revision_conflict`
   with reason `transaction_contention`). A rerun first queues for the keys earlier runs lost on (`retryKeys`), as a
-  retried single write does.
+  retried single write does. A rerun whose earlier run was refused a page key by wait-die (`write conflict on
+  single-flight key <source>/<slug>`) queues for that page key when it begins (`retryPageKeys`,
+  `TxnOptions::retry_page_keys`) and then holds it, so writers of one hot page wait in line instead of being refused
+  over and over. The wait ends at the call or transaction deadline (`timeout`, `key_wait: ...`); with neither, it ends
+  after `RETRY_PAGE_KEY_WAIT` (30 s, the brain server's default transaction time limit) and the rerun begins without
+  the key. A wait-die refusal of a later key gives back the keys it took, and the rerun begins without them.
 - A principal session's write transaction re-checks the session inside itself (`TxnOptions::scope`, the binding's
   `beginTransaction` option `scopeHandle`, set by `principal-session.ts` for every session call). Begin runs
   `Scope::revalidate` through the transaction, so the reads of the token record, its member and the brain owner are
