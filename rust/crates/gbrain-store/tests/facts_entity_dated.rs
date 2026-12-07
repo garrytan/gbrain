@@ -332,3 +332,73 @@ fn a_bad_mention_query_is_refused() {
         );
     }
 }
+
+/// The `gbrain_fact_fingerprint` hash of `claim` on a Postgres brain on glibc `en_US.utf8`, where U+1680 is whitespace
+/// (the store's own fold keeps it): the sha256 of the claim, lower-cased, with each whitespace run as one space. Only
+/// the claims of these tests, which hold no punctuation, go through here.
+fn en_us_fingerprint(claim: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let folded: Vec<&str> = claim
+        .split(|c: char| c.is_whitespace() || c == '\u{1680}')
+        .filter(|w| !w.is_empty())
+        .collect();
+    Sha256::digest(folded.join(" ").to_lowercase().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A fresh brain whose ledger holds a world-wide withdrawal of `claim` under its `en_US.utf8` hash, as a shadow seed
+/// copies it from a Postgres primary.
+fn brain_withdrawn_on_en_us(name: &str, claim: &str) -> Brain {
+    let b = brain(name);
+    let row: gbrain_store::seed::SeedRow = [
+        ("source_id", "default"),
+        ("visibility", "world"),
+        ("subject", "*"),
+        ("fact_hash", en_us_fingerprint(claim).as_str()),
+        ("withdrawn_at", "2026-07-01 00:00:00+00"),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned())))
+    .collect();
+    let imported = b
+        .import_relation("seed-1", "fact_withdrawals", vec![row])
+        .unwrap();
+    assert_eq!(imported.imported, 1);
+    b
+}
+
+#[test]
+#[ignore = "waits for the shared fingerprint helper on master"]
+fn an_ended_fact_withdrawn_under_its_en_us_fingerprint_stays_out_of_the_dated_read() {
+    let claim = "Alpha\u{1680}Beta";
+    let b = brain_withdrawn_on_en_us("facts-entity-dated-en-us", claim);
+    page(&b, "notes/open");
+    insert(
+        &b,
+        vec![
+            json!({ "fact": claim, "valid_from": "2016-01-01T00:00:00.000Z", "valid_until": "2016-12-31T00:00:00.000Z" }),
+            json!({ "fact": "ended and kept", "valid_from": "2018-01-01T00:00:00.000Z", "valid_until": "2019-01-01T00:00:00.000Z" }),
+        ],
+    );
+    let got = read(&b, json!({}));
+    assert_eq!(names(&got["ended"]), ["ended and kept"]);
+}
+
+#[test]
+#[ignore = "waits for the shared fingerprint helper on master"]
+fn an_ended_mention_withdrawn_under_its_en_us_fingerprint_stays_out_of_the_mention_read() {
+    let claim = "Project\u{1680}Alpha shipped";
+    let b = brain_withdrawn_on_en_us("facts-mentioned-dated-en-us", claim);
+    page(&b, "notes/open");
+    insert(
+        &b,
+        vec![
+            json!({ "fact": claim, "valid_from": "2016-01-01T00:00:00.000Z", "valid_until": "2016-12-31T00:00:00.000Z" }),
+            json!({ "fact": "Project Alpha ended and kept", "valid_from": "2018-01-01T00:00:00.000Z", "valid_until": "2019-01-01T00:00:00.000Z" }),
+        ],
+    );
+    let got = mentioned(&b, json!({}));
+    assert_eq!(names(&got["ended"]), ["Project Alpha ended and kept"]);
+}
