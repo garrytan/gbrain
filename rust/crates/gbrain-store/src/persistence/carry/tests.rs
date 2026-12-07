@@ -1278,3 +1278,117 @@ fn carry_writes_are_refused_under_a_fenced_swap_marker_and_work_again_after_rele
     put_one(&s, "git_canonical_brain", row, "g");
     finish(&s);
 }
+
+fn worktree_row(s: &Store, id: &str) -> SeedRow {
+    full(
+        s,
+        "persistence_worktrees",
+        &[
+            ("id", id),
+            ("owner_epoch", "1"),
+            ("topology_generation", "1"),
+            ("state", "active"),
+            ("created_at", TS),
+        ],
+    )
+}
+
+fn tamper(s: &Store, mut f: impl FnMut(&mut dyn KvWrite) -> Result<()>) {
+    s.write_as(seed_trust(), |tx| f(tx)).unwrap();
+}
+
+#[test]
+fn finish_refuses_an_entry_whose_native_record_is_gone() {
+    let s = store();
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1), "w1");
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U2, U3, "1", "queued"),
+        "r1",
+    );
+    // The records are there: finish agrees.
+    finish(&s);
+    tamper(&s, |tx| tx.delete(&keys::request(U2)));
+    let e = code(s.carry_managed_finish(SEED, RUN));
+    assert!(
+        e.starts_with("invalid_state: carry_native_mismatch: persistence_requests: 1 digest entries, 0 native records")
+            && e.contains(&format!("the entry with sort {} has no native record", to_hex(b"r1"))),
+        "{e}"
+    );
+    // The other relation is untouched and its records still read.
+    assert!(s.read_worktree_owner(U1).unwrap().is_some());
+}
+
+#[test]
+fn finish_refuses_a_native_record_no_digest_entry_names() {
+    let s = store();
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1), "w1");
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U2), "w2");
+    finish(&s);
+    // The entry of one row goes (a delete that took the entry and not the record): the record is a stray.
+    tamper(&s, |tx| {
+        tx.delete(&entry_key("persistence_worktrees", b"w2"))
+    });
+    let e = code(s.carry_managed_finish(SEED, RUN));
+    assert!(
+        e.starts_with("invalid_state: carry_native_mismatch: persistence_worktrees: 1 digest entries, 2 native records")
+            && e.contains("has no digest entry"),
+        "{e}"
+    );
+    // A carried delete takes the record and the entry of w1; w2's stray record stays and still refuses.
+    s.carry_managed_delete(SEED, RUN, "persistence_worktrees", &[to_hex(b"w1")])
+        .unwrap();
+    assert!(code(s.carry_managed_finish(SEED, RUN)).contains("0 digest entries, 1 native records"));
+    // Once the stray record is gone the relation is whole again.
+    tamper(&s, |tx| {
+        tx.delete(&super::super::worktrees::worktree_key(
+            &U2.to_ascii_lowercase(),
+        ))
+    });
+    finish(&s);
+}
+
+#[test]
+fn finish_checks_the_brain_mode_record_and_the_counts_of_a_relation_with_no_rows() {
+    let s = store();
+    let brain = || {
+        full(
+            &s,
+            "persistence_brain",
+            &[
+                ("singleton", "1"),
+                ("brain_id", U5),
+                ("enabled", "t"),
+                ("writer_protocol_floor", "1"),
+                ("skill_bundles_enabled", "f"),
+                ("writer_version_cutoff", "2025-03-04 05:06:07+00"),
+                ("mode_epoch", "2"),
+            ],
+        )
+    };
+    put_one(&s, "persistence_brain", brain(), "b");
+    tamper(&s, |tx| {
+        tx.delete(&super::super::worktrees::brain_mode_key())
+    });
+    let e = code(s.carry_managed_finish(SEED, RUN));
+    assert!(
+        e.starts_with("invalid_state: carry_native_mismatch: persistence_brain: 1 digest entries, 0 native records"),
+        "{e}"
+    );
+    // A native record of a relation the primary has no row for refuses too.
+    let s = store();
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1), "w1");
+    tamper(&s, |tx| {
+        put_json(
+            tx,
+            &super::super::worktrees::source_binding_key("s"),
+            &json!({"source_id": "s"}),
+        )
+    });
+    let e = code(s.carry_managed_finish(SEED, RUN));
+    assert!(
+        e.starts_with("invalid_state: carry_native_mismatch: persistence_source_bindings: 0 digest entries, 1 native records"),
+        "{e}"
+    );
+}

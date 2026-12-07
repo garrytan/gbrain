@@ -65,6 +65,96 @@ pub(super) fn specs() -> &'static [Spec] {
     SPECS
 }
 
+/// Where a `rows` relation's records sit in the store, so finish can compare them with the digest entries.
+pub(super) struct Native {
+    /// The key `put` wrote for the row an entry names (from its identity columns).
+    pub key: fn(&SeedRow) -> Result<Vec<u8>>,
+    /// Every record of the relation is under this prefix, and nothing else is.
+    pub prefix: fn() -> Result<Vec<u8>>,
+}
+
+/// The native records of a `rows` relation; `None` for a derived one (it has none).
+pub(super) fn native(relation: &str) -> Option<Native> {
+    fn lower<'a>(id: &'a SeedRow, col: &str) -> Result<String> {
+        Ok(part(id, col)?.to_ascii_lowercase())
+    }
+    fn head(key: Vec<u8>, n: usize) -> Result<Vec<u8>> {
+        Ok(key[..n].to_vec())
+    }
+    Some(match relation {
+        "op_checkpoints" => Native {
+            key: |id| turn_key(part(id, "op")?, part(id, "fingerprint")?),
+            prefix: || head(turn_key("", "")?, 2),
+        },
+        "op_checkpoint_paths" => Native {
+            key: |id| path_key(part(id, "op")?, part(id, "fingerprint")?, part(id, "path")?),
+            prefix: || Ok(vec![keys::PERSISTENCE, CHECKPOINT_PATH]),
+        },
+        "persistence_brain" => Native {
+            key: |_| Ok(super::super::worktrees::brain_mode_key()),
+            prefix: || Ok(super::super::worktrees::brain_mode_key()),
+        },
+        "persistence_host_bindings" => Native {
+            key: |id| {
+                Ok(host_binding_key(
+                    &lower(id, "worktree_id")?,
+                    &lower(id, "host_id")?,
+                ))
+            },
+            prefix: || head(host_binding_key("", ""), 3),
+        },
+        "persistence_counters" => Native {
+            key: |id| Ok(counter_key_of(part(id, "key")?)),
+            prefix: || Ok(counter_key_of("")),
+        },
+        "persistence_effects" => Native {
+            key: |id| Ok(effect_key(part(id, "request_id")?, part(id, "kind")?)),
+            prefix: || head(effect_key("", ""), 2),
+        },
+        "persistence_local_writers" => Native {
+            key: |id| Ok(keys::writer(&lower(id, "id")?)),
+            prefix: || head(keys::writer(""), 1),
+        },
+        "persistence_requests" => Native {
+            key: |id| Ok(keys::request(&lower(id, "id")?)),
+            prefix: || head(keys::request(""), 1),
+        },
+        "persistence_source_bindings" => Native {
+            key: |id| Ok(source_binding_key(part(id, "source_id")?)),
+            prefix: || Ok(source_binding_key("")),
+        },
+        "persistence_topology_changes" => Native {
+            key: |id| {
+                Ok(change_key(
+                    &lower(id, "principal_id")?,
+                    &lower(id, "request_id")?,
+                ))
+            },
+            prefix: || head(change_key("", ""), 2),
+        },
+        "persistence_worktree_refreshes" => Native {
+            key: |id| Ok(refresh_key(&lower(id, "id")?)),
+            prefix: || Ok(refresh_key("")),
+        },
+        "persistence_worktrees" => Native {
+            key: |id| Ok(worktree_key(&lower(id, "id")?)),
+            prefix: || Ok(worktree_key("")),
+        },
+        "sync_wanted_markers" => Native {
+            key: |id| {
+                marker_key(part(id, "source_id")?, part(id, "intent")?)
+                    .ok_or_else(|| null_identity("source_id"))
+            },
+            prefix: || {
+                marker_key("", "")
+                    .map(|k| k[..3].to_vec())
+                    .ok_or_else(|| null_identity("source_id"))
+            },
+        },
+        _ => return None,
+    })
+}
+
 // ---- typed reads ---------------------------------------------------------------------------
 
 fn null(row: &Row, col: &str) -> StoreError {

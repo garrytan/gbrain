@@ -31,7 +31,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
-use self::rows::{Kind, Spec, spec, specs};
+use self::rows::{Kind, Spec, native, spec, specs};
 use crate::error::{
     CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, STORE_CORRUPT, StoreError,
 };
@@ -486,6 +486,7 @@ impl Store {
             let (effects, max_effect_id) = super::effects::rebuild_order_index(tx)?;
             check_unique_credentials(&*tx)?;
             check_effects_name_requests(&*tx)?;
+            check_native_records(&*tx)?;
             check_git_canonical(&*tx)?;
             check_writer_protocols(&*tx)?;
             let adopted = adopt_identity(tx)?;
@@ -555,6 +556,56 @@ fn check_unique_credentials(read: &dyn KvRead) -> Result<()> {
         }
     })?;
     failure.map_or(Ok(()), Err)
+}
+
+/// Every digest entry of a `rows` relation has its native record, and the relation holds no other native record: the
+/// keys the entries name are exactly the keys under the relation's prefix, so the counts are equal. A mismatch is
+/// `invalid_state` with the `carry_native_mismatch` message prefix, naming the relation and a sort key or key.
+fn check_native_records(read: &dyn KvRead) -> Result<()> {
+    for s in specs().iter().filter(|s| s.kind == Kind::Rows) {
+        let Some(n) = native(s.relation) else {
+            continue;
+        };
+        let mut wanted: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        for_each_entry(read, s.relation, &mut |sort, entry| {
+            wanted.push(((n.key)(&entry.row)?, sort.to_vec()));
+            Ok(())
+        })?;
+        let prefix = (n.prefix)()?;
+        let mut held: BTreeSet<Vec<u8>> = BTreeSet::new();
+        crate::kv::scan_prefix(read, &prefix, false, &mut |k, _| {
+            held.insert(k.to_vec());
+            true
+        })?;
+        let named: BTreeSet<&Vec<u8>> = wanted.iter().map(|(k, _)| k).collect();
+        let mismatch = |what: String| {
+            StoreError::new(
+                INVALID_STATE,
+                format!(
+                    "carry_native_mismatch: {}: {} digest entries, {} native records: {what}",
+                    s.relation,
+                    wanted.len(),
+                    held.len()
+                ),
+            )
+        };
+        if let Some((_, sort)) = wanted.iter().find(|(k, _)| !held.contains(k)) {
+            return Err(mismatch(format!(
+                "the entry with sort {} has no native record",
+                to_hex(sort)
+            )));
+        }
+        if let Some(k) = held.iter().find(|k| !named.contains(k)) {
+            return Err(mismatch(format!(
+                "the native record under key {} has no digest entry",
+                to_hex(k)
+            )));
+        }
+        if named.len() != wanted.len() {
+            return Err(mismatch("two entries name one native record".into()));
+        }
+    }
+    Ok(())
 }
 
 /// `persistence_effects_request_id_fkey`: every effect names a carried request.
