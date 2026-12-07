@@ -266,6 +266,7 @@ describe('(a, b) the served call path: the remote refusal runs before the dispat
       'if (refusedReusedId(id, member)) return;',
       'const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);', // a probe token: one member only
       'if (stale) { replyDirect(id, member, stale); return; }',
+      "if (frame.min_position !== undefined && !caps.has('positions')) { replyDirect(id, member, servedPositionRefused(member, 'unsupported')); return; }", // refuse before admission: an unsupported client cannot turn min_position into a wait
       'let remote: boolean;',
       // Local versus remote (served/auth.ts effectiveRemote): the frame's mark, or the credential's floor.
       'try { remote = effectiveRemote(principal!, frame.remote, member); } catch (error) { replyDirect(id, member, error); return; }',
@@ -374,49 +375,82 @@ describe('(c) the follower capability', () => {
     expect([...used].sort()).toEqual(['store.brain.attachReplica', 'store.brain.detachReplica', 'store.brain.reportReplicaAck', 'store.commitLog', 'store.multiuser']);
   });
 
-  /** The functions declared at the top of the follower modules, by name. */
-  const followerFunctions = (): Map<string, ts.FunctionLikeDeclaration> => {
-    const decl = new Map<string, ts.FunctionLikeDeclaration>();
+  type FollowerDeclaration = { id: string; name: string; file: string; fn: ts.FunctionLikeDeclaration };
+  type ImportedHelper = { file: string; name?: string; namespace?: string };
+
+  /** Top-level follower helpers keyed by declaration identity, never just their spelling. */
+  const followerFunctions = (): { declarations: Map<string, FollowerDeclaration>; imports: Map<string, Map<string, ImportedHelper>> } => {
+    const declarations = new Map<string, FollowerDeclaration>();
+    const imports = new Map<string, Map<string, ImportedHelper>>();
     for (const file of ['follower-serve.ts', 'follower-apply.ts', 'follower-frames.ts']) {
-      for (const st of served(`served/${file}`).statements) if (ts.isFunctionDeclaration(st) && st.name && st.body) decl.set(st.name.text, st);
-    }
-    return decl;
-  };
-  /** primaryFollowerSession and every follower-module function it reaches by a call of a plain name, to any depth. */
-  function reachedFromPrimary(): { names: string[]; other: string[] } {
-    const decl = followerFunctions();
-    const seen = new Set<string>(['primaryFollowerSession']);
-    const queue = ['primaryFollowerSession'];
-    const other = new Set<string>();
-    while (queue.length) {
-      for (const c of collect(decl.get(queue.pop()!)!, ts.isCallExpression)) {
-        const callee = c.expression;
-        if (ts.isIdentifier(callee)) {
-          if (decl.has(callee.text) && !seen.has(callee.text)) { seen.add(callee.text); queue.push(callee.text); }
-        } else if (!ts.isPropertyAccessExpression(callee)) other.add(ts.isParenthesizedExpression(callee) && ts.isArrowFunction(callee.expression) ? '(async arrow, called at once)' : code(callee));
+      const source = served(`served/${file}`);
+      const imported = new Map<string, ImportedHelper>();
+      imports.set(file, imported);
+      for (const st of source.statements) {
+        if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier) && st.importClause) {
+          const target = st.moduleSpecifier.text.replace(/^\.\//, '').replace(/\.ts$/, '.ts');
+          if (st.importClause.name) imported.set(st.importClause.name.text, { file: target, name: 'default' });
+          const bindings = st.importClause.namedBindings;
+          if (bindings && ts.isNamespaceImport(bindings)) imported.set(bindings.name.text, { file: target, namespace: bindings.name.text });
+          if (bindings && ts.isNamedImports(bindings)) for (const spec of bindings.elements) imported.set(spec.name.text, { file: target, name: (spec.propertyName ?? spec.name).text });
+        }
+        if (ts.isFunctionDeclaration(st) && st.name && st.body) declarations.set(`${file}:${st.pos}`, { id: `${file}:${st.pos}`, name: st.name.text, file, fn: st });
       }
     }
-    return { names: [...seen].sort(), other: [...other].sort() };
+    return { declarations, imports };
+  };
+  /** primaryFollowerSession and every lexically resolved follower helper it reaches, to any depth. Unknown calls stay unclassified. */
+  function reachedFromPrimary(): { names: string[]; unresolved: string[] } {
+    const { declarations, imports } = followerFunctions();
+    const byFileAndName = new Map<string, FollowerDeclaration>();
+    for (const item of declarations.values()) byFileAndName.set(`${item.file}:${item.name}`, item);
+    const root = [...declarations.values()].find(item => item.name === 'primaryFollowerSession')!;
+    const seen = new Map<string, FollowerDeclaration>([[root.id, root]]);
+    const queue = [root];
+    const unresolved = new Set<string>();
+    const localShadows = (fn: ts.FunctionLikeDeclaration, name: string): boolean =>
+      fn.parameters.some(parameter => parameter.name.getText() === name) || collect(fn.body!, ts.isVariableDeclaration).some(declaration => declaration.name.getText() === name);
+    while (queue.length) {
+      const current = queue.pop()!;
+      for (const c of collect(current.fn, ts.isCallExpression)) {
+        const callee = c.expression;
+        let target: FollowerDeclaration | undefined;
+        if (ts.isIdentifier(callee) && !localShadows(current.fn, callee.text)) {
+          target = byFileAndName.get(`${current.file}:${callee.text}`);
+          const imported = imports.get(current.file)?.get(callee.text);
+          if (!target && imported?.name) target = byFileAndName.get(`${imported.file}:${imported.name}`);
+        } else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+          const imported = imports.get(current.file)?.get(callee.expression.text);
+          if (imported?.namespace) target = byFileAndName.get(`${imported.file}:${callee.name.text}`);
+        }
+        if (target) { if (!seen.has(target.id)) { seen.set(target.id, target); queue.push(target); } continue; }
+        // An identifier matching a helper but hidden by a local declaration is an unresolved handoff, never a name-based edge.
+        if (ts.isIdentifier(callee) && [...declarations.values()].some(item => item.name === callee.text)) unresolved.add(`${current.name} | ${callee.text}`);
+      }
+    }
+    return { names: [...seen.values()].map(item => item.name).sort(), unresolved: [...unresolved].sort() };
   }
 
   test('the functions the primary follower session reaches are these, and it calls nothing else that cannot be named', () => {
     // Reason: the walk follows each call of a plain name to a function declared in follower-serve.ts, follower-apply.ts or follower-frames.ts, to any
     // depth. A new function that gets reached, or a callee that is a map entry or a computed value (not a name, not a member, not a callback called at
     // once), fails here, so its store access is read before it is allowed. The frame codecs and `wireError` touch no store.
-    const { names, other } = reachedFromPrimary();
+    const { names, unresolved } = reachedFromPrimary();
     expect(names).toEqual([
       'decodeReplDetach', 'decodeReplFollow', 'encodeReplMark', 'encodeReplRecords', 'encodeSnapshotBegin', 'encodeSnapshotChunk', 'encodeSnapshotEnd',
       'hashFile', 'lineageOf', 'position', 'positionOf', 'primaryFollowerSession', 'primaryRecordsFrame', 'primarySnapshotStream', 'wireError',
     ]);
-    expect(other).toEqual(['(async arrow, called at once)']);
+    // Imported and member calls are deliberately not reclassified as a follower helper. A changed local helper name is an unresolved handoff,
+    // and must be classified here before it can disappear from the follower inventory.
+    expect(unresolved).toEqual([]);
   });
 
   test('the store is reached from the functions the primary follower session reaches through exactly these members, and handed on to exactly these', () => {
-    const decl = followerFunctions();
+    const { declarations } = followerFunctions();
     const reach: Record<string, string[]> = {};
     const handedOn: string[] = [];
     for (const name of reachedFromPrimary().names) {
-      const fn = decl.get(name)!;
+      const fn = [...declarations.values()].find(item => item.name === name)!.fn;
       const used = new Set<string>();
       for (const access of [...collect(fn, ts.isPropertyAccessExpression), ...collect(fn, ts.isElementAccessExpression)]) {
         const text = flat(access);
@@ -542,6 +576,27 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
     }
     // Local: the owner (on this host or by token) and the probe's one read. Remote by credential: a member key.
     expect(kinds.sort()).toEqual(["'local_owner' floorRemote=false", "'member_token' floorRemote=true", "'owner_token' floorRemote=false", "'probe_token' floorRemote=false"]);
+  });
+
+  test('the served client applies the same closed admission check before it serializes or sends a call', () => {
+    const request = functionNamed(served('served/client.ts'), 'request');
+    const body = statements(request);
+    const refusal = body.findIndex(statement => statement.startsWith('if (remote && !remoteWholeOperationCall('));
+    const encode = body.findIndex(statement => statement.startsWith('try { wireArgs = encodeCallArgs('));
+    expect(refusal).toBeGreaterThanOrEqual(0);
+    expect(encode).toBeGreaterThan(refusal);
+    expect(body[refusal]).toBe("if (remote && !remoteWholeOperationCall(kind, member, args) && !(kind === 'call' && OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) && (kind === 'fn' || !OWNER_IPC_REMOTE_READS.has(member)) && !ropts.txn) { return Promise.reject(ownerIpcRefusal(member, kind === 'fn' ? 'a remote caller\\'s whole operation is not sent to the brain owner' : 'a remote caller\\'s write is not sent to the brain owner')); }");
+    // The engine proxy's request callsites bind literal protocol kinds and synthetic members; client*.ts stays out of REACH,
+    // but these declarations prevent a same-spelled local `request` helper from quietly becoming a forwarding path.
+    expect(collect(served('served/engine.ts'), ts.isCallExpression).filter(call => code(call.expression) === 'connection.request').map(code).sort()).toEqual([
+      "connection.request('call', `${member}.${prop}`, args, { txn: ref })",
+      "connection.request('call', `brain.${prop}`, args, { txn: ref })",
+      "connection.request('call', member, args, { txn: ref })",
+      "connection.request('call', member, args, { txn: ref })",
+      "connection.request('fn', SERVED_BRAIN_CALL, [prop, args])",
+      "connection.request('fn', SERVED_STORE_CALL, [member, prop, args])",
+      "connection.request('fn', SERVED_STORE_KEYS, [member])",
+    ]);
   });
 
   test('the functions that decide a caller\'s admission are these, wherever they are called from', () => {
@@ -714,7 +769,7 @@ describe('the transaction frame: its ops, its calls and the position a commit an
       "if (!open?.end || !settled) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'it is not open on this connection')); return; }",
       "if (stale) { open.end.rollback(stale); void settled.then(() => undefined, () => undefined).finally(() => replyDirect(id, 'transaction', stale)); return; }",
       "if (op === 'commit') open.end.commit(); else open.end.rollback(Object.assign(new Error('rolled back by the client'), { rolledBackByClient: true }));",
-      "void settled.then( async () => { if (op !== 'commit') { writeFrame({ t: 'result', id, ok: true, value: null }); return; } const position = await committedPosition(open.engine); const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position)) : null; writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(position) }); }, (error: unknown) => writeFrame(op === 'rollback' && (error as { rolledBackByClient?: boolean })?.rolledBackByClient ? { t: 'result', id, ok: true, value: null } : { t: 'result', id, ok: false, error: encodeErr(error) }), );",
+      "void settled.then( async () => { if (op !== 'commit') { writeFrame({ t: 'result', id, ok: true, value: null }); return; } const position = await committedPosition(open.engine); const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position)) : null; writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(ctx.caps().has('positions') ? position : null) }); }, (error: unknown) => writeFrame(op === 'rollback' && (error as { rolledBackByClient?: boolean })?.rolledBackByClient ? { t: 'result', id, ok: true, value: null } : { t: 'result', id, ok: false, error: encodeErr(error) }), );",
     ]);
   });
 
@@ -723,7 +778,7 @@ describe('the transaction frame: its ops, its calls and the position a commit an
     // door of the begin, `parent.transaction`. The commit reads one position, through committedPosition (next test).
     expect([...new Set(collect(onTxn(), ts.isCallExpression).map(c => code(c.expression)))].sort()).toEqual([
       'Date.now', 'Number', 'Object.assign', 'String', 'caps.has', 'clearTimeout', 'committedPosition', 'ctx.afterCommit', 'ctx.callOpen', 'ctx.callQueued',
-      'ctx.closed', 'ctx.staleCredential', 'encodeErr', 'encodeValue', 'ended.catch', 'newTransactionRerun', 'open.end.commit', 'open.end.rollback',
+      'ctx.caps', 'ctx.caps().has', 'ctx.closed', 'ctx.staleCredential', 'encodeErr', 'encodeValue', 'ended.catch', 'newTransactionRerun', 'open.end.commit', 'open.end.rollback',
       'ownerIpcRefusal', 'parent.transaction', 'positionWire', 'randomUUID', 'refusedReusedId', 'replyDirect', 'reruns.delete', 'reruns.get', 'reruns.keys',
       'reruns.keys().next', 'reruns.set', 'reusedId', 'rollback', 'servedTransactionConflict', 'servedTransactionDeadline', 'setTimeout', 'settled.catch',
       'settled.then', 'settled.then(() => undefined, () => undefined).finally', 'timer.unref', 'txnSettled.delete', 'txnSettled.get', 'txnSettled.set',
@@ -777,9 +832,11 @@ describe('the commit position reads and the HTTP front with no store', () => {
     const block = stmts.findIndex(s => s.includes('waitForPosition('));
     expect(refusal).toBeGreaterThan(0);
     expect(block).toBeGreaterThan(refusal);
-    expect(stmts.filter(s => /\bmin_position\b/.test(s))).toHaveLength(1);
+    expect(stmts.filter(s => /\bmin_position\b/.test(s))).toHaveLength(2);
+    // Unsupported position waits refuse before remote admission; a supported wait remains after it. Either path is a capability gate,
+    // never a member admission or a store read.
     expect(collect(functionNamed(served('served/session.ts'), 'prepareCall'), ts.isIfStatement).map(i => code(i.expression)).filter(t => /position/.test(t)))
-      .toEqual(["frame.min_position !== undefined && caps.has('positions')"]);
+      .toEqual(["frame.min_position !== undefined && !caps.has('positions')", "frame.min_position !== undefined && caps.has('positions')"]);
     // The reader is the store's published position and nothing else: these are every member of the open store it touches.
     const reader = functionNamed(served('served/positions.ts'), 'storePositionReader');
     expect([...new Set(collect(reader, ts.isPropertyAccessExpression).map(flat).filter(t => /^(store|open)\./.test(t)))].sort())
@@ -813,7 +870,7 @@ describe('the commit position reads and the HTTP front with no store', () => {
       'return raw && ACCESS_ID_RE.test(raw) ? raw : null;',
     ]);
     // Keep this separate from the source-body pin: the HTTP gate must bind its call to this declaration identity, not a same-named helper.
-    expect(collect(gate, ts.CallExpression).filter(c => code(c.expression) === 'readOwnerMemberId').map(code)).toEqual(['readOwnerMemberId(engine)']);
+    expect(collect(gate, ts.isCallExpression).filter(c => code(c.expression) === 'readOwnerMemberId').map(code)).toEqual(['readOwnerMemberId(engine)']);
     expect(ownerBody.join(' ')).toContain('await engine.getConfig(OWNER_MEMBER_KEY)');
     // Where the front is told to use it: only when there is no store of this process and the brain is multi-user.
     const withSession = statements(functionNamed(served('served/http-session.ts'), 'withHttpPrincipalSession'));
@@ -887,8 +944,8 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
     reach: ['engine.openStoreIfOpen', 'open.brain.commitPosition', 'open.brain.lastCommitPosition x2', 'store.brain', 'store.commitLog', 'store.readBrain'],
   },
   "served/remote-arg-scope.ts": {
-    reason: "guard reads that decide what a remote caller may see (page refs, name variants, belief history, writer rows); they run after remoteCallRefusal, under the caller's scope",
-    reach: ['engine.filterPageIdsByFrontmatter', 'engine.listPageRefsByIds x3', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow'],
+    reason: "guard reads that decide what a remote caller may see (page refs, core-edit notices, name variants, belief history, writer rows); they run after remoteCallRefusal, under the caller's scope",
+    reach: ['engine.filterPageIdsByFrontmatter', 'engine.listPageRefsByIds x3', 'engine.listPendingCoreEditNotices', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow'],
   },
   "served/remote-claim.ts": {
     reason: "guard reads of the stored write grant of a token or an OAuth client, to build the caller's claim after remoteCallRefusal",
