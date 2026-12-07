@@ -88,17 +88,28 @@ Differences from the SQL engines:
   and its write is one store call.
 - A cursor's writer principal is live when the store's local writers list it.
 - `clearSyncSlice` still runs through `executeRaw`, so a retire that clears a sync slice refuses
-  `raw_sql` on a Rust brain and its transaction rolls back. A Rust brain is never managed, so it has
-  no managed-sync rows to retire.
+  `raw_sql` on a Rust brain and its transaction rolls back.
 
 ## Owned content
 
 `listOwnedContentRows` (`shared-skills/content-freshness.ts`), `readContentReceiptBinding` and
 `readConfigForUpdate` (`repair/content-receipt-root.ts`) read which sources a writer binding owns,
-the binding behind a content receipt and a config value under `FOR UPDATE`. A Rust brain keeps no
-writer bindings, so it owns no content: `listOwnedContentRows` answers `[]` and
-`readContentReceiptBinding` answers `null`. `readConfigForUpdate` is `getConfig`, as the store
-serializes writes.
+the binding behind a content receipt and a config value under `FOR UPDATE`. A Rust brain can be
+managed and holds writer bindings (worktrees, host bindings, source bindings, the brain mode), so
+both reads evaluate the statement's joins over the store's records (`store-members/owned-content.ts`):
+
+- `listOwnedContentRows` lists each active source with a local path, a `shared_skills.content.v1`
+  receipt at its live incarnation, and a source binding at that incarnation whose worktree is
+  `active`, owned, and has a host binding for its owner. It lists nothing while the brain mode is
+  not enabled, unless the caller inherits persistence. `pending` and `recovering` come from
+  `sourceWorkCounts(sourceId, incarnation)` (`persistence::sync_orphan_reads`): requests queued or
+  running with no recovery plus `withdrawal-mirror` effects queued or running with no recovery, and
+  requests recovering or holding a recovery plus effects holding one.
+- `readContentReceiptBinding` answers the same joins for one source in any worktree state, archived
+  sources included, or `null`.
+- The store keeps no `source_ingestion_receipts`, so the statement's company-brain exclusion never
+  removes a row.
+- `readConfigForUpdate` is `getConfig`, as the store serializes writes.
 
 ## Source reads
 

@@ -21,6 +21,18 @@ impl Brain {
         self.run(env, move |s| s.list_source_request_rows(&source_id))
     }
 
+    /// `sourceWorkCounts(sourceId, incarnation)`: `{ pending, recovering }`, the open requests and
+    /// effects of the source's incarnation that `listOwnedContentRows` counts.
+    #[napi]
+    pub fn source_work_counts<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        incarnation: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.source_work_counts(&source_id, &incarnation))
+    }
+
     /// `listFreshnessTargets(worktreeId, incarnation, windowHours, limit)`: the commit targets of
     /// the worktree's freshness samples, newest first.
     #[napi]
