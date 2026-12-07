@@ -135,7 +135,9 @@ describe('#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=
     const r = runAggregate({ TIER2: 'skipped', GBRAIN_PAID_LANES: '0' });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("paid lanes disabled by the repository variable GBRAIN_PAID_LANES='0'");
-    expect(r.stdout).toContain('✓ all required e2e jobs succeeded');
+    expect(r.stdout).toContain('tier2=skipped');
+    expect(r.stdout).not.toContain('all required e2e jobs succeeded');
+    expect(aggregate!.run).not.toContain('TIER2="success"');
     expect(r.summary).toContain('not green coverage of Tier 2');
   });
 

@@ -1127,8 +1127,10 @@ export function baselineFor(file: BaselineFile | undefined, sample: Record<strin
 }
 
 /** A new baseline keeps the engines this run did not measure, when the old one has the same sample. */
-export function nextBaseline(old: BaselineFile | undefined, recorded: Record<string, unknown>, sample: Record<string, unknown>, measured: BaselineFile['engines']): BaselineFile {
-  return { schema: 'engine-pregate-baseline/1', recorded, sample, engines: { ...(old && sameSample(old.sample, sample) ? old.engines : {}), ...measured } };
+export function nextBaseline(old: BaselineFile | undefined, recorded: Record<string, unknown>, sample: Record<string, unknown>, measured: BaselineFile['engines'], evalsCommit?: string): BaselineFile {
+  if (evalsCommit !== undefined && !/^[0-9a-f]{40}$/.test(evalsCommit)) throw new Error('Cannot write a baseline without a verified gbrain-evals commit');
+  const provenance = evalsCommit === undefined ? recorded : { ...recorded, gbrain_evals_commit: evalsCommit };
+  return { schema: 'engine-pregate-baseline/1', recorded: provenance, sample, engines: { ...(old && sameSample(old.sample, sample) ? old.engines : {}), ...measured } };
 }
 
 type Completeness = { questions: number; answered: number; errors: number; stopped_early?: string; degraded?: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>> };
@@ -1485,7 +1487,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
     const baseline = nextBaseline(baselineFile,
       { at: report.started_at, gbrain_version: report.gbrain.version, gbrain_commit: report.gbrain.commit },
       report.sample,
-      Object.fromEntries(complete.map(e => [e.engine, e.lme!.arms])));
+      Object.fromEntries(complete.map(e => [e.engine, e.lme!.arms])), report.gbrain_evals.commit);
     writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n');
   }
   log(`report: ${join(o.out, 'report.md')} (${(report.ms / 60000).toFixed(1)} min)`);

@@ -1591,6 +1591,7 @@ jobs:
         run: |
           echo "event=$EVENT"
           echo "jsonb-parity=$JSONB  tier1=$TIER1  tier1-graduation=$GRADUATION  tier1-backend-matrix=$BACKEND_MATRIX  postgres15-compat=$POSTGRES15  tier2=$TIER2  prepare-e2e=$PREPARE  selected-e2e=$SELECTED"
+          tier2_optional=false
           if [ "$TIER2" = "skipped" ] && [ "$GBRAIN_PAID_LANES" = "0" ]; then
             echo "tier2 skipped: paid lanes disabled by the repository variable GBRAIN_PAID_LANES='0' (not green coverage of Tier 2)"
             echo "::notice::Tier 2 (LLM Skills) skipped: paid lanes disabled by GBRAIN_PAID_LANES='0'"
@@ -1598,7 +1599,7 @@ jobs:
               echo "## Tier 2 (LLM Skills): skipped, paid lanes disabled"
               echo "The repository variable \`GBRAIN_PAID_LANES\` is \`0\`, so no paid lane ran. This is not green coverage of Tier 2; unset the variable (or set it to \`1\`) to run it."
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-            TIER2="success"
+            tier2_optional=true
           fi
           if [ "$TIER2" = "skipped" ] && [ "$FULL_CORPUS" != "true" ]; then
             echo "tier2 not run: provider keys are withheld outside the nightly E2E schedule (not green coverage of Tier 2)"
@@ -1607,14 +1608,18 @@ jobs:
               echo "## Tier 2 (LLM Skills): not run, keys withheld"
               echo "Tier 2 runs keyed on the nightly E2E schedule and on a \`full_corpus\` dispatch only. This is not green coverage of Tier 2."
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-            TIER2="success"
+            tier2_optional=true
           fi
-          for r in "$JSONB" "$TIER1" "$GRADUATION" "$BACKEND_MATRIX" "$POSTGRES15" "$TIER2" "$PREPARE" "$SELECTED"; do
+          for r in "$JSONB" "$TIER1" "$GRADUATION" "$BACKEND_MATRIX" "$POSTGRES15" "$PREPARE" "$SELECTED"; do
             if [ "$r" != "success" ]; then
               echo "✗ gated e2e job did not succeed (got $r) — E2E fail"
               exit 1
             fi
           done
+          if [ "$TIER2" != "success" ] && [ "$tier2_optional" != "true" ]; then
+            echo "gated e2e job did not succeed (got $TIER2) — E2E fail"
+            exit 1
+          fi
           if [ "$FULL_CORPUS" = "true" ]; then
             echo "full-unit=$FULL_UNIT full-serial=$FULL_SERIAL full-slow=$FULL_SLOW full-e2e=$FULL_E2E openclaw-skill-resolver=$OPENCLAW_SKILL_RESOLVER"
             for r in "$FULL_UNIT" "$FULL_SERIAL" "$FULL_SLOW" "$FULL_E2E" "$OPENCLAW_SKILL_RESOLVER"; do
@@ -1624,7 +1629,11 @@ jobs:
               fi
             done
           fi
-          echo "✓ all required e2e jobs succeeded"
+          if [ "$TIER2" = "skipped" ]; then
+            echo "Required non-paid E2E jobs succeeded; tier2=skipped (no paid coverage)"
+          else
+            echo "✓ all required e2e jobs succeeded"
+          fi
       - id: checkout
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

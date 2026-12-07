@@ -397,6 +397,13 @@ describe('timeouts and the Rust build check', () => {
 });
 
 describe('baseline sample and report endpoint', () => {
+  test('a written baseline records the exact gbrain-evals source commit', () => {
+    const sha = 'a'.repeat(40);
+    const baseline = nextBaseline(undefined, { gbrain_commit: 'b'.repeat(40) }, {}, {}, sha);
+    expect(baseline.recorded.gbrain_evals_commit).toBe(sha);
+    expect(() => nextBaseline(undefined, {}, {}, {}, 'unknown')).toThrow('verified gbrain-evals commit');
+  });
+
   const sample = { dataset_sha256: 'abc', per_type: 8, seed: 42, questions: 48, embedding: 'ollama:all-minilm', embedding_digest: `sha256:${'1'.repeat(64)}`, embedding_dimensions: 384, top_k: 5, page_names: PAGE_NAMES };
   const m = { p_at_5: 0.3, r_at_5: 0.9, mrr: 0.8, ndcg_at_5: 0.8 };
   const file: BaselineFile = { schema: 'engine-pregate-baseline/1', recorded: {}, sample, engines: { pglite: { keyword: m }, postgres: { keyword: m } } };
