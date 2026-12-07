@@ -11,12 +11,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { FileVaultBackend, type GrantVault } from '../src/core/creds/vault.ts';
+import { FileVaultBackend, type CredentialVault, type GrantVault } from '../src/core/creds/vault.ts';
 import { executeCreds, type CredsRuntimeDeps } from '../src/commands/creds.ts';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
@@ -154,16 +154,20 @@ describe('gbrain creds set — fail-closed input rules', () => {
     expect(body.error.doc_url).toContain('docs/guides/credential-vault.md#creds_stdin_tty');
   });
 
-  it('rejects unset --from-env with exit 2, creds_env_missing, nothing stored, exact Fix, and per-code doc_url', async () => {
-    const res = await runInProcess(['set', 'exa', '--from-env', 'UNSET_DEMO_VAR']);
+  it('rejects unset --from-env with exit 2, creds_env_missing, nothing stored, exact Fix, per-code doc_url, and zero echo of the supplied argument', async () => {
+    const expandedKeyLike = ['ExpandedAlpha', 'Secret', '999'].join('_');
+    const res = await runInProcess(['set', 'exa', '--from-env', expandedKeyLike]);
     expect(res.exitCode).toBe(2);
     expect(res.stderr.toLowerCase()).toContain('nothing stored');
-    expect(res.stderr).toContain('UNSET_DEMO_VAR');
+    expect(res.stderr).not.toContain(expandedKeyLike);
+    expect(res.stdout).not.toContain(expandedKeyLike);
     expect(res.stderr).toContain('fix:');
     expect(res.stderr).toContain('docs/guides/credential-vault.md#creds_env_missing');
 
-    const jsonRes = await runInProcess(['set', 'exa', '--from-env', 'UNSET_DEMO_VAR', '--json']);
+    const jsonRes = await runInProcess(['set', 'exa', '--from-env', expandedKeyLike, '--json']);
     expect(jsonRes.exitCode).toBe(2);
+    expect(jsonRes.stdout).not.toContain(expandedKeyLike);
+    expect(jsonRes.stderr).not.toContain(expandedKeyLike);
     const body = JSON.parse(jsonRes.stdout);
     expect(body.ok).toBe(false);
     expect(body.code).toBe('creds_env_missing');
@@ -512,6 +516,12 @@ describe('gbrain creds status — secret-free authoritative readiness snapshot',
       },
       expectedGeneration: null,
     });
+    await vault.putClient({
+      provider: 'google',
+      client_id: 'demo-client.apps.googleusercontent.com',
+      client_secret: ['demo', 'client', 'secret', '001'].join('-'),
+      created_at: '2026-12-01T00:00:00.000Z',
+    });
     await vault.commitGrant({
       entry: {
         id: 'google:alice@example.com',
@@ -733,6 +743,212 @@ describe('gbrain creds CLI subprocess end-to-end', () => {
     expect(degradedBody.trace_path).toBeUndefined();
     expect(degraded.stdout).not.toContain(faultVal);
     expect(degraded.stderr).not.toContain(faultVal);
+  });
+
+  it('refuses unsupported flags on export/list/remove/import before touching the vault (blocks full-vault export via --account)', async () => {
+    const vault = new FileVaultBackend(vaultPath);
+    await vault.commitGrant({
+      entry: {
+        id: 'exa:staging',
+        provider: 'exa',
+        kind: 'api_key',
+        client_ref: 'byo',
+        secret: { token: synthVal('export-guard-staging') },
+        meta: { account: 'staging', connected_at: '2026-12-01T00:00:00.000Z' },
+      },
+      expectedGeneration: null,
+    });
+    const outFile = join(home, 'should-not-exist.bundle.json');
+
+    const badExport = await runInProcess(['export', '--out', outFile, '--account', 'staging', '--json']);
+    expect(badExport.exitCode).toBe(2);
+    expect(JSON.parse(badExport.stdout).code).toBe('creds_input_invalid');
+    expect(existsSync(outFile)).toBe(false);
+
+    // End-to-end through src/cli.ts (where CLI_FLAG_REGISTRY allows --account on creds)
+    const proc = Bun.spawnSync({
+      cmd: [process.execPath, join(REPO, 'src/cli.ts'), 'creds', 'export', '--out', outFile, '--account', 'staging', '--json'],
+      env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: join(home, '.gbrain') },
+    });
+    expect(proc.exitCode).toBe(2);
+    expect(existsSync(outFile)).toBe(false);
+
+    for (const badArgs of [
+      ['list', '--account', 'staging', '--json'],
+      ['remove', 'exa:staging', '--account', 'staging', '--json'],
+      ['import', outFile, '--replace', '--json'],
+    ]) {
+      const r = await runInProcess(badArgs);
+      expect(r.exitCode).toBe(2);
+      expect(JSON.parse(r.stdout).code).toBe('creds_input_invalid');
+    }
+  });
+
+  it('never leaks unquoted tokens from a corrupt credentials.json in stderr, JSON, or trace files', async () => {
+    const otherSecret = ['OTHER', 'VAULT', 'TOKEN', '999'].join('');
+    mkdirSync(join(home, '.gbrain'), { recursive: true, mode: 0o700 });
+    writeFileSync(vaultPath, `{ "version": 1, "credentials": { "other:default": ${otherSecret} } }`, { mode: 0o600 });
+
+    const statusRes = await runInProcess(['status', '--json']);
+    expect(statusRes.exitCode).toBe(1);
+    expect(statusRes.stdout).not.toContain(otherSecret);
+    expect(statusRes.stderr).not.toContain(otherSecret);
+    const statusBody = JSON.parse(statusRes.stdout);
+    expect(statusBody.code).toBe('creds_internal');
+    if (statusBody.trace_path) {
+      expect(readFileSync(statusBody.trace_path, 'utf-8')).not.toContain(otherSecret);
+    }
+
+    const setRes = await runInProcess(['set', 'exa', '--from-env', 'V', '--json'], {
+      env: { V: synthVal('corrupt-vault-set') },
+    });
+    expect(setRes.exitCode).toBe(1);
+    expect(setRes.stdout).not.toContain(otherSecret);
+    expect(setRes.stderr).not.toContain(otherSecret);
+    const setBody = JSON.parse(setRes.stdout);
+    expect(setBody.code).toBe('creds_internal');
+    if (setBody.trace_path) {
+      expect(readFileSync(setBody.trace_path, 'utf-8')).not.toContain(otherSecret);
+    }
+  });
+
+  it('rejects embedded horizontal tabs, invalid UTF-8 stdin bytes, and commas/colons in --account while preserving existing credentials', async () => {
+    const orig = synthVal('keep-original');
+    const seed = await runInProcess(['set', 'exa', '--from-env', 'V', '--json'], { env: { V: orig } });
+    expect(seed.exitCode).toBe(0);
+
+    const withTab = ['part1', 'part2'].join('	');
+    const tabEnv = await runInProcess(['set', 'exa', '--replace', '--from-env', 'V', '--json'], { env: { V: withTab } });
+    expect(tabEnv.exitCode).toBe(2);
+    expect(JSON.parse(tabEnv.stdout).code).toBe('creds_secret_empty');
+
+    const tabStdin = await runInProcess(['set', 'exa', '--replace', '--stdin', '--json'], {
+      stdinIsTTY: false,
+      readStdin: async () => ({ ok: true, text: withTab, raw: Buffer.from(withTab) }),
+    });
+    expect(tabStdin.exitCode).toBe(2);
+    expect(JSON.parse(tabStdin.stdout).code).toBe('creds_secret_empty');
+
+    const badUtf8 = Buffer.from([0x61, 0xff, 0xfe, 0x62]);
+    const utf8Stdin = await runInProcess(['set', 'exa', '--replace', '--stdin', '--json'], {
+      stdinIsTTY: false,
+      readStdin: async () => ({ ok: true, text: badUtf8.toString('utf8'), raw: badUtf8 }),
+    });
+    expect(utf8Stdin.exitCode).toBe(2);
+    expect(JSON.parse(utf8Stdin.stdout).code).toBe('creds_input_invalid');
+
+    const vault = new FileVaultBackend(vaultPath);
+    expect((await vault.get('exa:default'))?.secret.token).toBe(orig);
+
+    for (const badAcct of ['a,b', 'a:b']) {
+      const r = await runInProcess(['set', 'exa', '--account', badAcct, '--from-env', 'V', '--json'], {
+        env: { V: synthVal('acct-check') },
+      });
+      expect(r.exitCode).toBe(2);
+      expect(JSON.parse(r.stdout).code).toBe('creds_input_invalid');
+    }
+  });
+
+  it('requires atomic GrantVault CAS writes (refuses non-GrantVault without calling put) and accepts prototype-named providers like constructor', async () => {
+    let putCalled = false;
+    const nonCasVault: CredentialVault = {
+      async get() { return null; },
+      async put() { putCalled = true; },
+      async list() { return []; },
+      async delete() { return false; },
+      async getClient() { return null; },
+      async putClient() {},
+      async deleteClient() { return false; },
+    };
+    const refused = await runInProcess(['set', 'exa', '--from-env', 'V', '--json'], {
+      vault: nonCasVault,
+      env: { V: synthVal('non-cas') },
+    });
+    expect(refused.exitCode).toBe(1);
+    expect(JSON.parse(refused.stdout).code).toBe('creds_internal');
+    expect(putCalled).toBe(false);
+
+    const proto = await runInProcess(['set', 'constructor', '--from-env', 'V', '--json'], {
+      env: { V: synthVal('proto-provider') },
+    });
+    expect(proto.exitCode).toBe(0);
+    expect(JSON.parse(proto.stdout).credential.id).toBe('constructor:default');
+  });
+
+  it('fails closed on malformed expiry, missing BYO OAuth client record, and normalizes --ids account case', async () => {
+    const vault = new FileVaultBackend(vaultPath);
+    await vault.commitGrant({
+      entry: {
+        id: 'acme:bad-expiry',
+        provider: 'acme',
+        kind: 'bearer',
+        client_ref: 'byo',
+        secret: { token: synthVal('bad-exp'), expiry: 'not-a-date' },
+        meta: { account: 'bad-expiry', connected_at: '2026-12-01T00:00:00.000Z' },
+      },
+      expectedGeneration: null,
+    });
+    await vault.commitGrant({
+      entry: {
+        id: 'acme:blank-expiry',
+        provider: 'acme',
+        kind: 'bearer',
+        client_ref: 'byo',
+        secret: { token: synthVal('blank-exp'), expiry: '' },
+        meta: { account: 'blank-expiry', connected_at: '2026-12-01T00:00:00.000Z' },
+      },
+      expectedGeneration: null,
+    });
+    await vault.commitGrant({
+      entry: {
+        id: 'exa:work',
+        provider: 'exa',
+        kind: 'api_key',
+        client_ref: 'byo',
+        secret: { token: synthVal('work-case') },
+        meta: { account: 'work', connected_at: '2026-12-01T00:00:00.000Z' },
+      },
+      expectedGeneration: null,
+    });
+    await vault.putClient({
+      provider: 'google',
+      client_id: 'byo-client.apps.googleusercontent.com',
+      client_secret: ['demo', 'byo', 'secret', '002'].join('-'),
+      created_at: '2026-12-01T00:00:00.000Z',
+    });
+    await vault.commitGrant({
+      entry: {
+        id: 'google:byo@example.com',
+        provider: 'google',
+        kind: 'oauth2',
+        client_ref: 'byo',
+        secret: {
+          access_token: ['ya29', 'exp', 'byo'].join('.'),
+          refresh_token: ['1//', 'ref', 'byo'].join(''),
+          expiry: '2026-12-07T18:00:00.000Z',
+        },
+        meta: {
+          account: 'byo@example.com',
+          client_id: 'byo-client.apps.googleusercontent.com',
+          connected_at: '2026-12-01T00:00:00.000Z',
+        },
+      },
+      expectedGeneration: null,
+    });
+
+    const beforeRemove = await runInProcess(['status', '--ids', 'acme:bad-expiry,acme:blank-expiry,exa:Work,google:BYO@EXAMPLE.COM', '--json']);
+    expect(beforeRemove.exitCode).toBe(0);
+    const body1 = JSON.parse(beforeRemove.stdout);
+    expect(body1.credentials['acme:bad-expiry'].readiness).toBe('expired');
+    expect(body1.credentials['acme:blank-expiry'].readiness).toBe('expired');
+    expect(body1.credentials['exa:work'].readiness).toBe('ready');
+    expect(body1.credentials['google:byo@example.com'].readiness).toBe('ready');
+
+    // Removing the BYO client record makes the expired OAuth grant non-refreshable -> expired
+    await vault.deleteClient('google');
+    const afterRemove = await runInProcess(['status', '--ids', 'google:byo@example.com', '--json']);
+    expect(afterRemove.exitCode).toBe(0);
+    expect(JSON.parse(afterRemove.stdout).credentials['google:byo@example.com'].readiness).toBe('expired');
   });
 
   it('every new creds_* CredentialError resolves its per-code doc_url anchor in docs/guides/credential-vault.md', () => {

@@ -148,6 +148,23 @@ export function credentialId(provider: string, account: string): string {
   return `${provider}:${account.trim().toLowerCase()}`;
 }
 
+function hasRefreshClient(e: CredentialEntry, clients: readonly ProviderClientRecord[]): boolean {
+  if (e.kind !== 'oauth2') return false;
+  if (e.client_ref === 'hosted-relay') return true;
+  const acct = (e.meta.account ?? '').toLowerCase();
+  if (e.meta.client_id) {
+    const matches = clients.filter((c) => c.provider === e.provider && c.client_id === e.meta.client_id);
+    const chosen =
+      (acct ? matches.find((c) => c.account === acct) : undefined) ??
+      matches.find((c) => !c.account) ??
+      matches[0];
+    if (!chosen) return false;
+    if (chosen.account && chosen.account !== acct) return false;
+    return true;
+  }
+  return clients.some((c) => c.provider === e.provider && !c.account);
+}
+
 export function redactEntry(e: CredentialEntry): CredentialMeta {
   const refreshable =
     e.kind === 'oauth2' &&
@@ -249,8 +266,14 @@ function emptyVault(): VaultFileShape {
  */
 export function parseVaultFile(raw: string): VaultFileShape {
   const parsed = JSON.parse(raw) as Partial<VaultFileShape>;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid credentials.json root object');
+  }
   if (parsed.version !== 1 && parsed.version !== 2) {
-    throw new Error(`Unsupported credentials.json version: ${String(parsed.version)}`);
+    const verLabel = typeof parsed.version === 'number' && Number.isFinite(parsed.version)
+      ? `: ${parsed.version}`
+      : '';
+    throw new Error(`Unsupported credentials.json version${verLabel}`);
   }
   const generations = parsed.grant_generations && typeof parsed.grant_generations === 'object' ? parsed.grant_generations : undefined;
   return {
@@ -436,8 +459,16 @@ export class FileVaultBackend implements GrantVault {
     try {
       return parseVaultFile(raw);
     } catch (e) {
+      // Never echo raw JSON.parse error messages: Bun quotes unquoted tokens from
+      // the corrupt file, which would leak stored secrets into stderr or traces.
+      const reason =
+        e instanceof SyntaxError
+          ? 'invalid JSON'
+          : e instanceof Error && e.message.startsWith('Unsupported credentials.json version')
+            ? e.message
+            : 'invalid vault format';
       throw new Error(
-        `Credential vault at ${this.path} is unreadable (${e instanceof Error ? e.message : String(e)}). ` +
+        `Credential vault at ${this.path} is unreadable (${reason}). ` +
           `Refusing to overwrite it — inspect or move the file, then retry.`,
       );
     }
@@ -475,7 +506,14 @@ export class FileVaultBackend implements GrantVault {
     const shape = this.read();
     return Object.values(shape.credentials)
       .filter((e) => !filter?.provider || e.provider === filter.provider)
-      .map(redactEntry)
+      .map((e) => {
+        const meta = redactEntry(e);
+        if (meta.refreshable && !hasRefreshClient(e, shape.clients)) {
+          const { refreshable: _dropped, ...rest } = meta;
+          return rest;
+        }
+        return meta;
+      })
       .sort((a, b) => a.id.localeCompare(b.id));
   }
 

@@ -22,7 +22,7 @@ export const OAUTH_MANAGED_PROVIDERS: Readonly<Record<string, string>> = {
 /** POSIX environment variable name for --from-env <VAR> (blocks raw secrets passed as var names). */
 export const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 const SECRET_SHAPES: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{8,}\b/g,
@@ -146,13 +146,15 @@ export function splitCredentialId(id: string): { provider: string; account: stri
 /**
  * Derive authoritative local readiness for one vault entry:
  * - No expiry or future expiry -> 'ready'
+ * - Non-parseable/blank explicit expiry -> 'expired' (fail closed)
  * - Past expiry on a refreshable OAuth2 grant -> 'ready' (access token refreshes on demand)
  * - Past expiry on api_key, bearer, or non-refreshable OAuth2 -> 'expired'
  */
 export function computeCredentialReadiness(meta: CredentialMeta, nowMs: number): 'ready' | 'expired' {
-  if (meta.expiry !== undefined && meta.expiry.length > 0) {
+  if (meta.expiry !== undefined) {
     const expMs = Date.parse(meta.expiry);
-    if (Number.isFinite(expMs) && expMs <= nowMs) {
+    if (!Number.isFinite(expMs)) return 'expired';
+    if (expMs <= nowMs) {
       if (meta.kind === 'oauth2' && meta.refreshable === true) return 'ready';
       return 'expired';
     }

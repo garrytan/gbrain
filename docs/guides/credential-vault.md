@@ -37,7 +37,7 @@ gbrain creds set exa --account work --replace --from-env EXA_WORK_API_KEY --json
 ### Flags
 
 - `<provider>` — lowercase slug matching `/^[a-z][a-z0-9_-]{0,47}$/` (allows single-character slugs such as `x`). Reserved OAuth-managed providers (such as `google`) are rejected with `creds_input_invalid`; use their connect command (`gbrain google connect`) instead.
-- `--account <acct>` — account identifier (default `default`; lowercased and trimmed to form `<provider>:<account>`).
+- `--account <acct>` — account identifier (default `default`; lowercased and trimmed to form `<provider>:<account>`; whitespace, commas, colons, and control characters are rejected).
 - `--kind api_key|bearer` — credential kind (default `api_key`; OAuth grants use their provider connect flow).
 - `--scopes <csv>` — optional comma-separated capability scopes.
 - `--label <text>` — optional single-line display label.
@@ -51,8 +51,8 @@ gbrain creds set exa --account work --replace --from-env EXA_WORK_API_KEY --json
 
 1. **No secrets on the command line:** positional secret arguments and unknown flags are rejected immediately with exit code `2` and `nothing stored`, without echoing the rejected value.
 2. **No interactive TTY hangs:** `--stdin` on an interactive TTY is refused before reading stdin (exit `2`, `creds_stdin_tty`).
-3. **No blank or multi-line values:** unset `--from-env` variables exit `2` with `creds_env_missing`; empty, whitespace-only, control-character, or multi-line values exit `2` with `creds_secret_empty`. Nothing is written.
-4. **Compare-and-swap (CAS) generation writes:** writes commit through `commitGrant()` on `GrantVault` backends, surfacing `vault_generation_changed` if a concurrent writer raced the same id.
+3. **No blank, control-character, invalid-UTF-8, or multi-line values:** unset `--from-env` variables exit `2` with `creds_env_missing` (without echoing the supplied name, preventing accidental secret echo); empty, whitespace-only, tab/control-character, or multi-line values exit `2` with `creds_secret_empty`; invalid UTF-8 bytes on `--stdin` exit `2` with `creds_input_invalid`. Nothing is written.
+4. **Compare-and-swap (CAS) generation writes:** `creds set` requires an atomic `GrantVault` backend (`commitGrant()`), refusing non-CAS backends and surfacing `vault_generation_changed` if a concurrent writer raced the same id.
 5. **Redacted metadata with zero migrations:** `mutating`, `offline_capable`, `label`, and `grant_generation` live inside the existing `meta` JSON object on both `FileVaultBackend` and hosted `EngineVaultBackend` and are exposed through `redactEntry()` without ever serializing secret fields.
 6. **Scrubbed internal traces:** unexpected internal failures are wrapped as `creds_internal`, scrubbed against sensitive runtime values and common token shapes, and written best-effort to a `0600` trace file under `~/.gbrain/creds/logs/`.
 

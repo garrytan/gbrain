@@ -36,6 +36,7 @@ import {
   buildCredentialStatusRecord,
   formatRedactedErrorTrace,
   redactCredentialText,
+  splitCredentialId,
   validateSecretValue,
 } from '../core/creds/redact.ts';
 import {
@@ -296,7 +297,9 @@ function parseSetArgs(args: string[]): ParsedSetArgs {
     );
   }
 
-  const managedConnect = OAUTH_MANAGED_PROVIDERS[provider];
+  const managedConnect = Object.hasOwn(OAUTH_MANAGED_PROVIDERS, provider)
+    ? OAUTH_MANAGED_PROVIDERS[provider]
+    : undefined;
   if (managedConnect) {
     throw new CredentialError(
       'creds_input_invalid',
@@ -321,8 +324,11 @@ function parseSetArgs(args: string[]): ParsedSetArgs {
   }
 
   const account = (accountRaw ?? 'default').trim().toLowerCase();
-  if (!account || account.length > 128 || /[\s\x00-\x1f\x7f]/.test(account)) {
-    throw new CredentialError('creds_input_invalid', ' (invalid --account value)');
+  if (!account || account.length > 128 || /[\s,:\x00-\x1f\x7f]/.test(account)) {
+    throw new CredentialError(
+      'creds_input_invalid',
+      ' (invalid --account value: must be 1..128 chars with no whitespace, commas, colons, or control characters)',
+    );
   }
 
   const kind = (kindRaw ?? 'api_key') as string;
@@ -394,10 +400,11 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
     if (parsed.fromEnv !== undefined) {
       const raw = rt.env[parsed.fromEnv];
       if (raw === undefined) {
-        throw new CredentialError('creds_env_missing', ` (${parsed.fromEnv})`);
+        // Never echo parsed.fromEnv: an accidentally expanded alphanumeric secret passes ENV_VAR_NAME_RE.
+        throw new CredentialError('creds_env_missing', '');
       }
       sensitiveValues.push(raw);
-      secretValue = validateSecretValue(raw, 'env', `env var ${parsed.fromEnv}`);
+      secretValue = validateSecretValue(raw, 'env', 'env var');
       sensitiveValues.push(secretValue);
     } else {
       if (rt.stdinIsTTY) {
@@ -407,9 +414,22 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       if (!payload.ok) {
         throw new CredentialError('creds_input_invalid', ` (${payload.message})`);
       }
-      sensitiveValues.push(payload.text);
-      secretValue = validateSecretValue(payload.text, 'stdin', 'stdin');
+      let decodedStdin: string;
+      try {
+        decodedStdin = new TextDecoder('utf-8', { fatal: true }).decode(payload.raw);
+      } catch {
+        throw new CredentialError('creds_input_invalid', ' (stdin contains invalid UTF-8 bytes)');
+      }
+      sensitiveValues.push(decodedStdin);
+      secretValue = validateSecretValue(decodedStdin, 'stdin', 'stdin');
       sensitiveValues.push(secretValue);
+    }
+
+    if (!isGrantVault(rt.vault)) {
+      throw new CredentialError(
+        'creds_internal',
+        ' (vault backend does not support atomic compare-and-swap commitGrant writes)',
+      );
     }
 
     const id = credentialId(parsed.provider, parsed.account);
@@ -443,14 +463,7 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       },
     };
 
-    let saved: CredentialEntry;
-    if (isGrantVault(rt.vault)) {
-      saved = await rt.vault.commitGrant({ entry: draft, expectedGeneration });
-    } else {
-      const nextGen = (existing?.meta.grant_generation ?? 0) + 1;
-      saved = { ...draft, meta: { ...draft.meta, grant_generation: nextGen } };
-      await rt.vault.put(saved);
-    }
+    const saved = await rt.vault.commitGrant({ entry: draft, expectedGeneration });
 
     const meta = redactEntry(saved);
     if (parsed.json) {
@@ -464,7 +477,9 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
       rt.stdout(JSON.stringify(out, null, 2) + '\n');
     } else {
       const verb = replaced ? 'Replaced' : 'Stored';
-      const consequence = replaced ? ' Existing synced device copies will be revoked on next sync.' : '';
+      const consequence = replaced
+        ? ' Bumped grant_generation so synced device copies are revoked on next sync.'
+        : '';
       const line =
         `${verb} ${meta.id} (kind=${meta.kind}, generation=${meta.grant_generation ?? 0}, ` +
         `mutating=${meta.mutating === true}, offline_capable=${meta.offline_capable === true}).${consequence}\n`;
@@ -540,7 +555,18 @@ function parseStatusArgs(args: string[]): ParsedStatusArgs {
   }
   let ids: string[] | undefined;
   if (idsRaw !== undefined) {
-    const parsed = [...new Set(idsRaw.split(',').map((s) => s.trim()).filter(Boolean))];
+    const parsed = [
+      ...new Set(
+        idsRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((rawId) => {
+            const { provider: p, account: a } = splitCredentialId(rawId);
+            return a ? credentialId(p, a) : rawId;
+          }),
+      ),
+    ];
     if (parsed.length === 0) {
       throw new CredentialError('creds_input_invalid', ' (--ids must name at least one credential id)');
     }
@@ -825,6 +851,46 @@ const HELP = `gbrain creds — the credential vault (provider-agnostic)
 Secrets live in ~/.gbrain/credentials.json (0600). Provider connect flows:
   gbrain google connect`;
 
+const SUBCOMMAND_FLAGS: Record<string, { booleans: readonly string[]; valued: readonly string[] }> = {
+  list: { booleans: ['--json', '--help', '-h'], valued: ['--provider'] },
+  remove: { booleans: ['--json', '--help', '-h'], valued: [] },
+  export: { booleans: ['--json', '--help', '-h'], valued: ['--out', '--ids', '--passphrase-env'] },
+  import: { booleans: ['--json', '--help', '-h'], valued: ['--passphrase-env'] },
+};
+
+function checkSubcommandFlags(
+  args: string[],
+  spec: { booleans: readonly string[]; valued: readonly string[] },
+): { error: string | null; help: boolean; json: boolean } {
+  const end = args.indexOf('--');
+  const flagSlice = end === -1 ? args : args.slice(0, end);
+  const json = flagSlice.includes('--json');
+  let help = false;
+  for (let i = 0; i < flagSlice.length; i++) {
+    const token = flagSlice[i]!;
+    if (!token.startsWith('-') || token === '-') continue;
+    const eq = token.indexOf('=');
+    const name = eq === -1 ? token : token.slice(0, eq);
+    const inline = eq === -1 ? undefined : token.slice(eq + 1);
+    if (spec.booleans.includes(name)) {
+      if (inline !== undefined) return { error: `flag ${name} takes no value`, help, json };
+      if (name === '--help' || name === '-h') help = true;
+      continue;
+    }
+    if (spec.valued.includes(name)) {
+      if (inline === undefined) {
+        if (i + 1 >= flagSlice.length || flagSlice[i + 1]!.startsWith('--')) {
+          return { error: `missing value for ${name}`, help, json };
+        }
+        i++;
+      }
+      continue;
+    }
+    return { error: `unknown flag ${name}`, help, json };
+  }
+  return { error: null, help, json };
+}
+
 export async function executeCreds(args: string[], deps?: CredsRuntimeDeps): Promise<number> {
   const [sub, ...rest] = args;
   const rt = resolveRuntime(deps);
@@ -832,20 +898,33 @@ export async function executeCreds(args: string[], deps?: CredsRuntimeDeps): Pro
     rt.stdout(HELP + '\n');
     return 0;
   }
-  if (sub === 'list') return runList(rest, rt);
   if (sub === 'set') return runSet(rest, rt);
   if (sub === 'status') return runStatus(rest, rt);
-  if (sub === 'remove') {
-    await runRemove(rest);
-    return 0;
-  }
-  if (sub === 'export') {
-    await runExport(rest);
-    return 0;
-  }
-  if (sub === 'import') {
-    await runImport(rest);
-    return 0;
+  if (Object.hasOwn(SUBCOMMAND_FLAGS, sub)) {
+    const checked = checkSubcommandFlags(rest, SUBCOMMAND_FLAGS[sub]!);
+    if (checked.error !== null) {
+      return emitCredsError(
+        new CredentialError('creds_input_invalid', ` (${checked.error} for creds ${sub})`),
+        { json: checked.json, secrets: [], rt },
+      );
+    }
+    if (checked.help) {
+      rt.stdout(HELP + '\n');
+      return 0;
+    }
+    if (sub === 'list') return runList(rest, rt);
+    if (sub === 'remove') {
+      await runRemove(rest);
+      return 0;
+    }
+    if (sub === 'export') {
+      await runExport(rest);
+      return 0;
+    }
+    if (sub === 'import') {
+      await runImport(rest);
+      return 0;
+    }
   }
   rt.stderr(`Unknown subcommand: ${sub}\n`);
   rt.stdout(HELP + '\n');
