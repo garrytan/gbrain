@@ -25,10 +25,13 @@ const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted', 'excludePrivate',
  * refuse every other caller by name; a store that holds its brain serves them from its own folder rules.
  */
 function pageScope(member: string, opts: object | undefined, allowed: readonly string[], ignored: readonly string[] = [],
-  policyOpts: PagePolicyOpts = { callerReaders: true }): Record<string, unknown> {
+  policyOpts: PagePolicyOpts = { callerReaders: true }, inWriteTransaction = false): Record<string, unknown> {
   const scope = takeOptions(member, opts, allowed, ignored);
-  // A non-owner member's session reads under the caller's page policy even when the call leaves `excludePrivate` out or sends false.
-  if (inNonOwnerMemberSession()) scope.excludePrivate = true;
+  // A non-owner member's session reads under the caller's page policy even when the call leaves `excludePrivate` out or
+  // sends false — outside the caller's write transaction. A read inside that transaction answers the raw row, as the
+  // SQL engines' readPageSnapshot in a transaction does: the write's own read-back (the row it just saved) must see the
+  // row even when the caller's read policy hides it, and the transaction's own checks decide what it keeps.
+  if (!inWriteTransaction && inNonOwnerMemberSession()) scope.excludePrivate = true;
   if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy(member, scope.excludePrivate, policyOpts) ?? null;
   return scope;
 }
@@ -53,9 +56,11 @@ async function capitalRead(brain: StoreBrain, member: string, slug: string, scop
   return null;
 }
 
-export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async (brain, slug, opts) => {
+export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async function readPageSnapshot(this: RustEngine, brain, slug, opts) {
   // The exact-slug read judges its page by the page policy of `page_hidden`, which reads an audience of several identities.
-  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE, [], { callerReaders: true, audience: true });
+  // Inside the caller's write transaction the read answers the raw row (pageScope above), so the write's own read-back
+  // sees the row it saved whatever the caller's read policy says about it.
+  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE, [], { callerReaders: true, audience: true }, this._txScope != null);
   if (hasCapitals(slug)) return capitalRead(brain, 'readPageSnapshot', slug, scope);
   const snapshot: StoreSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
   return snapshot === null ? null : overlayStoreSnapshot(storeNormalizer(brain), { ...snapshot, page: toGetPage(snapshot.page) });

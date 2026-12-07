@@ -62,6 +62,15 @@
  *  - Regression (F3): the owner-only write check read the owner key without a lock, so the write passed against the
  *    former owner. An owner-absent brain (no owner, or one naming no member) refuses such a write with no lock to
  *    wait on, and an owner change that names the owner again never refuses the owner's page.
+ *  - Contract (F8): a member a folder rule over the stub prefix does not name still creates its stub, with the rule
+ *    deciding the stub's readers (a creator need not be one of its readers), on every arm.
+ *  - Regression (F8): the Rust store's page read inside the caller's write transaction applied the caller's read
+ *    policy, so the stub write could not read back the row it had just saved and the call failed with internal_error
+ *    storing nothing, while the SQL engines read the row back unscoped-in-transaction and stored the stub.
+ *  - Why existing coverage misses it: the folder-rule stub test (test/extract-entities-member-stubs.test.ts) names the
+ *    member in the rule, so the read-back that hid the row never hid it there.
+ *  - Seam: none for F8. A member's token through mintLegacyToken and bindCredential, the real bearer check and
+ *    dispatchToolCall; the rule installs through the typed proposeRevision.
  *  - Seam: none for F2 (the original). A member's token through mintLegacyToken and bindCredential, the real bearer
  *    check and dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine
  *    reads the preparation makes (changesDuring) only to time a real source config or owner write between preparation
@@ -100,6 +109,8 @@ import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
+import { proposeRevision } from '../../src/core/access/policy.ts';
+import type { FolderRule } from '../../src/core/access/folder-rules.ts';
 import { writeEntityStub } from '../../src/core/enrichment-stub-write.ts';
 import { deriveTrust } from '../../src/core/trust/taint.ts';
 import { runSources } from '../../src/commands/sources.ts';
@@ -1616,5 +1627,42 @@ describe('engine parity: gbrain config names or clears the brain owner only as g
       }
       expect(waits).toEqual({ set: { waited: true, outcome: 'ok', owner: 'alice-example' }, unset: { waited: true, outcome: 'ok', owner: null } });
     }
+  }, 120_000);
+});
+
+describe('engine parity: F8, a member a folder rule does not name still writes its stub', () => {
+  /** The entity result extract_entities' reply gives for `slug`. */
+  const entityResult = (reply: string, slug: string): Record<string, unknown> | null => {
+    try {
+      const body = JSON.parse(reply) as { results?: Record<string, unknown>[]; entities?: Record<string, unknown>[] };
+      return (body.results ?? body.entities ?? []).find(r => r.slug === slug) ?? null;
+    } catch { return null; }
+  };
+
+  // The stub write reads its own saved row back inside its write transaction (or nothing is stored), which the SQL
+  // engines answer unscoped-in-transaction. On the Rust store the page read inside the caller's write transaction
+  // applied the caller's read policy, so a member the stub's folder rule does not name could not read back the row it
+  // had just saved and the call failed with internal_error instead of storing the stub.
+  test('a member excluded by a folder rule over the stub prefix creates its stub, with the rule deciding its readers, on every arm', async () => {
+    const rule = (id: string, prefix: string, readers: string[]): FolderRule => ({ id, prefix, readable_by: readers.map(r => `member:${r}`).sort() });
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      // A folder rule over every person stub that names alice and not bob: the rule decides the stub's readers, and
+      // put_page lets a member it does not name create the page (a creator need not be one of its readers).
+      await proposeRevision(arm.engine, SRC, [rule('people', 'people/', ['alice-example'])], { origin: 'cli', store: 'database' });
+      const reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.');
+      const page = await arm.engine.getPage(STUB, { sourceId: SRC } as never);
+      const kim = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, outcome: reply.outcome,
+        entity: kim && { action: kim.action, timelineAdded: kim.timelineAdded, backlinkCreated: kim.backlinkCreated },
+        stored: page && { title: page.title, readers: (page.frontmatter as Record<string, unknown> | undefined)?.readable_by ?? null,
+          context: String(page.compiled_truth).includes('Lunch with Kim Example went well.') } })
+        .toEqual({ backend: arm.backend, outcome: 'written',
+          entity: { action: 'created', timelineAdded: true, backlinkCreated: true },
+          stored: { title: 'Kim Example', readers: null, context: true } });
+    }
+    expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
