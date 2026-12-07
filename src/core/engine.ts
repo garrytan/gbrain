@@ -51,6 +51,7 @@ import type { DrainLeaseHolderRecord } from './engine-sql/cycle-locks.ts';
 import type { DrainHolderProgressRow } from './engine-sql/persistence-journal.ts';
 import type { WriteRequest } from './persistence/model.ts';
 import type { CanonicalTimelineRow, TimelineDetailRefresh, TimelineRowRemoval } from './engine-sql/timeline.ts';
+import type { TakeFenceRow } from './engine-sql/takes.ts';
 import type { CodeTraversalCacheClear, CodeTraversalCacheKey, CodeTraversalCacheRow } from './engine-sql/code-traversal-cache.ts';
 import type { FactPreimage, FenceProjectionTarget } from './engine-sql/facts.ts';
 import type { FenceFactRow, FenceRowsTarget, GuardedTakeRow, GuardedTakeRowsQuery, HeldRowsQuery, PageTrustRestore } from './engine-sql/trust-fence.ts';
@@ -142,7 +143,6 @@ import type { SourceDeleteImpact, SourceDeleteResult, SourceSyncStampOptions, So
 import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
 import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } from './engine-sql/sync-pass-pages.ts';
-import type { TakeFenceRow } from './engine-sql/takes.ts';
 import type { FieldUsageQuery, FieldUsageTypeSample } from './engine-sql/field-usage.ts';
 import type * as ContradictionsCycleSql from './engine-sql/contradictions-cycle.ts';
 
@@ -1563,6 +1563,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   lockSourceForUpdate(sourceId: string): Promise<void>;
   /** Whether a writer binding claims the source's current incarnation; false for an unknown source (engine-sql/sources.ts). */
   isSourceClaimed(sourceId: string): Promise<boolean>;
+  /** The source's stamped chunker version, or null (engine-sql/sources.ts). */
+  readSourceChunkerVersion(sourceId: string): Promise<string | null>;
+  /** Stamps the source's chunker version; an unknown source changes nothing (engine-sql/sources.ts). */
+  setSourceChunkerVersion(sourceId: string, version: string): Promise<void>;
+  /** Advances the sync anchor: last_commit, last_sync_at and, when given, newest_content_at (null clears it); an unknown source changes nothing (engine-sql/sources.ts). */
+  advanceSourceCommit(sourceId: string, commit: string, newestContentAt?: string | null): Promise<void>;
   /** The sync's upstream observation of the source's checkout (engine-sql/sources.ts); an unknown source changes nothing. */
   writeSourceUpstreamObservation(sourceId: string, observed: SourceUpstreamObservation): Promise<void>;
   /** The frontmatter `id` and title of live page `pageId`; null for a missing or soft-deleted page. */

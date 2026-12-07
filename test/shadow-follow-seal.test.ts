@@ -14,23 +14,25 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FollowChild, lostWriteRecorder, noteLostWrite, type FollowStore } from '../src/shadow/follow-child.ts';
-import * as followChild from '../src/shadow/follow-child.ts';
-import * as followStatus from '../src/shadow/follow-status.ts';
-import { appendPass, buildFollowStatus, lagP99, readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
 import type { ReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import { confirmSeal as sealConfirm, quietSince as sealQuietSince, readBasis, sealMark as sealMarkWith } from '../src/shadow/seal.ts';
-import { heldConfig, STORE_OPENED_CONFIG } from '../src/shadow/config-held.ts';
 import { intervalDigest, rowDigest, sortKey } from '../src/shadow/follow-digest.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore, type RustStore } from '../src/core/rust-engine/store.ts';
 import { mapStoreError } from '../src/core/rust-engine/store-errors.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
-import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
+import { FollowChild, lostWriteRecorder, noteLostWrite } from '../src/shadow/follow-child.ts';
+import type { FollowStore } from '../src/shadow/follow-child.ts';
+import * as followChild from '../src/shadow/follow-child.ts';
+import * as followStatus from '../src/shadow/follow-status.ts';
+import { appendPass, buildFollowStatus, lagP99, readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
+import { heldConfig, STORE_OPENED_CONFIG } from '../src/shadow/config-held.ts';
+import { SHADOW_STATE_VERSION, writeShadowState } from '../src/shadow/state.ts';
+import type { ShadowState } from '../src/shadow/state.ts';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -527,7 +529,7 @@ type Rows = Record<string, unknown>;
 interface FakeOptions { config?: Array<[key: string, value: string]>; facts?: Rows | null; act?: Rows | null; rels?: Rows[]; uncovered?: number; tables?: string[]; hooked?: string[]; fail?: boolean; failFrom?: number; hang?: boolean; named?: number[] }
 /**
  * A fake Postgres read source: answers the seal's queries by what they ask (server facts, activity, relations), the
- * writer evidence read (five parameters) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
+ * writer evidence read (the statement that names uncovered_roles) with `uncovered` roles, and the hook catalog with `hooked` of `tables`.
  * `failFrom` makes every read from that many reads on fail. Each check is two reads (the check, then its own settings
  * read, opened after the activity read), so 2 is the second check of a confirmation.
  */
@@ -1405,14 +1407,17 @@ describe('the settings check compares the settings the store holds', () => {
       return st;
     }
 
+    // The trunk's open names the strategy the SQL schema seeds (`chunk_strategy`, store.ts SEED_CHUNK_STRATEGY), so a new
+    // store holds it at once and a database that lacks it refuses; every real database holds it, so the rows below do too.
+    const SEEDED: Setting[] = [['chunk_strategy', 'semantic']];
     withAddon('a new store holds only its version and the rows the check excuses when the database lacks them', async () => {
       const st = await realStore([]);
-      expect(await st.brain.listConfigKeys('')).toEqual(['trust.backfill_completed_at', 'version', 'write_gate.scan_baseline']);
-      expect(await check(DB, await realStore(DB))).toEqual({ seal: { token: mark }, since: { ok: true } });
+      expect(await st.brain.listConfigKeys('')).toEqual(['chunk_strategy', 'trust.backfill_completed_at', 'version', 'write_gate.scan_baseline']);
+      expect(await check([...DB, ...SEEDED], await realStore([...DB, ...SEEDED]))).toEqual({ seal: { token: mark }, since: { ok: true } });
     });
 
     withAddon('a setting named __proto__ that the store and the database both hold seals', async () => {
-      const db: Setting[] = [['__proto__', 'both'], ['access.owner_member', 'alice']];
+      const db: Setting[] = [['__proto__', 'both'], ['access.owner_member', 'alice'], ...SEEDED];
       expect(await check(db, await realStore(db))).toEqual({ seal: { token: mark }, since: { ok: true } });
     });
 

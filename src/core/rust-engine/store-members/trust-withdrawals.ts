@@ -43,3 +43,6 @@ export const readFactCacheWatermark: Member<'readFactCacheWatermark'> = (brain, 
 
 export const readTrustGeneration: Member<'readTrustGeneration'> = (brain) =>
   storeCall({ member: 'readTrustGeneration' }, () => brain.readTrustGeneration());
+
+export const readSourcePurgeFlags: Member<'readSourcePurgeFlags'> = (brain, sourceId) =>
+  storeCall({ member: 'readSourcePurgeFlags', sourceId }, () => brain.readSourcePurgeFlags(sourceId));

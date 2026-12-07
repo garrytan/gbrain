@@ -87,6 +87,9 @@ export const CONTENT_MEMBERS = {
   // chunks
   deleteChunksExcept: 'chunks',
   setChunkerVersion: 'chunks',
+  // The source record's chunker stamp (sync preflight's version gate).
+  readSourceChunkerVersion: 'chunks',
+  setSourceChunkerVersion: 'chunks',
   writeTextProjectionSeal: 'chunks',
   moveChunkIndexes: 'chunks',
   getChunkReuseRows: 'chunks',

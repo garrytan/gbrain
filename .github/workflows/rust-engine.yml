@@ -177,7 +177,8 @@ jobs:
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
             fi
           fi
-          linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest"}'
+          # part is this cell's share of the engine test lanes, k/n (scripts/rust-engine-pool-split.ts); Linux runs all of them in one cell.
+          linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest","part":"1/1"}'
           # Unverified before the first CI run: the dylib name (libgbrain_napi.dylib) and Bun
           # loading an unsigned .node with process.dlopen.
           darwin='{"target":"darwin-arm64","runner":"macos-26"}'

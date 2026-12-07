@@ -253,8 +253,12 @@ describe('persistence-journal bookkeeping', () => {
     for (let p: object | null = PostgresEngine.prototype; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const key of Object.getOwnPropertyNames(p)) candidates.add(key);
     for (let p: object | null = PGLiteEngine.prototype; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const key of Object.getOwnPropertyNames(p)) candidates.add(key);
     expect([...candidates].filter((name) => journalItems(name) !== null).sort()).toEqual([...LISTED].sort());
-    // The write sampler's bookkeeping rule (write-capture.ts `bookkeepingMember`, follower.ts `movesComparedRows`) names the same members as the follower's exemption.
-    expect([...candidates].filter((name) => bookkeepingMember(name)).sort()).toEqual([...LISTED].sort());
+    // The write sampler's bookkeeping rule (write-capture.ts `bookkeepingMember`, follower.ts `movesComparedRows`) names every member of the follower's exemption, and
+    // also the typed journal members whose statements it judges read-only or bookkeeping-only (noComparedWrites): the follower publishes those as relation items of the
+    // write map or, for the four the map does not cover, as unmapped writes that `movesComparedRows` then exempts. Changing this list is a decision too.
+    const SAMPLER_ONLY = ['advanceSyncCheckpoint', 'deleteStalePageWriteGateReceipts', 'deleteTakeRows', 'lockWriteRequest', 'publicationJournalStore', 'removeTimelineRows', 'replaceWantedLinkRows', 'updateTimelineDetails',
+      'writeOpCheckpointRecords', 'writeSyncPassRow'];
+    expect([...candidates].filter((name) => bookkeepingMember(name)).sort()).toEqual([...LISTED, ...SAMPLER_ONLY].sort());
     for (const name of UNMAPPED_WRITE_MEMBERS) {
       const items = await call(name);
       if (LISTED.includes(name)) expect(items.filter((i) => i.kind === 'invalid')).toEqual([]);
@@ -522,7 +526,7 @@ describe('write map coverage', () => {
   test('every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped', () => {
     const tx = new Set<string>(SHADOW_TRANSACTION_MEMBERS);
     const unclassified = protoMembers().filter((name) => !isShadowReadMember(name) && !tx.has(name) && memberKind(name) === 'unmapped');
-    // Typed writes the map does not cover are listed by name (UNMAPPED_WRITE_MEMBERS): the list is exact.
+    // The trunk's typed writes the map does not cover are listed by name (UNMAPPED_WRITE_MEMBERS, loss row 46): the list is exact.
     expect(unclassified).toEqual([...UNMAPPED_WRITE_MEMBERS].sort());
   });
 

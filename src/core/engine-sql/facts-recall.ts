@@ -13,18 +13,15 @@
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { SCOPED_SLOT_BASES, type SlotRow } from '../facts/slots.ts';
-import { escapeLikePattern } from '../cjk.ts';
-import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
-import { addDays } from '../temporal-grammar.ts';
 import type { FactCandidate } from '../search/fact-relevance.ts';
 import type { HnswIterativeScanMode } from '../search/hnsw-iterative-scan.ts';
 import { RETRACTION } from '../search/saved-facts-match.ts';
 import { VECTOR_EXTENSION_VERSION_SQL } from '../search/vector-statement.ts';
 import { withVectorSettings } from '../search/vector-settings.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
-import { renderFragment, sqlFragment, trustedSql, joinFragments, type SqlFragment } from './fragment.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import {
-  FACT_POOL_COLUMNS, FACT_POOL_COLUMNS_WITH_VALUE, endedFactSql, poolWhere, relevanceSimilarity,
+  FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity,
   type EngineRawRead, type EngineRawTransaction, type FactPoolFilters, type FactPoolScope, type RelevanceVector,
 } from './facts-trust.ts';
 import type { FactRowSqlShape } from './facts.ts';
@@ -173,120 +170,6 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
      ORDER BY f.valid_from, f.id`);
   const rows = await raw<SlotFactRow>(text, params);
   return rows.map(r => ({ ...r, id: Number(r.id) }));
-}
-
-/** One day window of a point-in-time question, `YYYY-MM-DD` to `YYYY-MM-DD` inclusive. */
-export interface DatedFactWindow { start: string; end: string }
-
-/** A dated-fact read's row: the pool columns and the slot `value`. The caller adds `entity` and `is_ended`. */
-export type DatedFactRow = Omit<FactCandidate, 'entity' | 'is_ended'>;
-
-/** The two branches of a dated-fact read: the pool's active rows, and its ended rows (superseded, or closed by a past valid_until). */
-export interface DatedFactRows { active: DatedFactRow[]; ended: DatedFactRow[] }
-
-/**
- * What `listEntityDatedFacts` reads: the readable dated facts of one source's entity keys. `dimensions` (non-empty) keeps the
- * unslotted rows and the slotted rows of those dimensions or their `base:scope` children; `windows` (non-empty) bring the facts
- * of each window into the `limit` ahead of the rest. Each branch is cut at `limit`.
- */
-export interface EntityDatedFactsQuery {
-  scope: FactPoolScope; sourceId: string; slugs: readonly string[];
-  dimensions?: readonly string[]; windows?: ReadonlyArray<DatedFactWindow>; limit: number;
-}
-
-/**
- * What `listMentionedEntityDatedFacts` reads: the readable dated facts of one source stored under none of `excludeSlugs` (or no
- * entity) whose text mentions one of `phrases` (already trimmed, at least two characters, at most four). `windows` and `limit` as above.
- */
-export interface MentionedEntityDatedFactsQuery {
-  scope: FactPoolScope; sourceId: string; excludeSlugs: readonly string[]; phrases: readonly string[];
-  windows?: ReadonlyArray<DatedFactWindow>; limit: number;
-}
-
-/** The window bounds as timestamptz text: each window's first instant, and the first instant after its last day. */
-export function datedFactWindowBounds(windows: ReadonlyArray<DatedFactWindow>): { starts: string[]; ends: string[] } {
-  return { starts: windows.map(w => `${w.start}T00:00:00Z`), ends: windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`) };
-}
-
-/** The ILIKE pattern of a mention phrase: its words, in order, with anything between them (`Project Alpha` matches `%Project%Alpha%`). */
-export function mentionLikePattern(phrase: string): string {
-  return `%${phrase.split(/[\s_-]+/).filter(Boolean).map(escapeLikePattern).join('%')}%`;
-}
-
-/**
- * The two branches both dated-fact reads run (GST-4534, GST-5166), under exactly the pool's read policy and an active dim_status
- * (quarantined ontology rows excluded): the active rows, and the ended rows under `endedFactSql` that are not retired conversation
- * slot rows. `own(fts)` is the read's own clause (its entity keys, or its mention phrases, which the active branch also matches by
- * full text). Each branch is the newest `limit` rows by valid_from, id; with windows, the rows of each window come first, one
- * window at a time (a row inside a window, then a row still open at its start).
- */
-async function datedFactBranches(raw: EngineRawRead, scope: FactPoolScope, windows: ReadonlyArray<DatedFactWindow> | undefined, limit: number,
-  own: (fts: boolean) => SqlFragment): Promise<DatedFactRows> {
-  const bounds = windows?.length ? datedFactWindowBounds(windows) : null;
-  const columns = trustedSql(FACT_POOL_COLUMNS_WITH_VALUE);
-  const build = (pool: SqlFragment, extra: SqlFragment, fts: boolean): SqlFragment => {
-    const baseWhere = sqlFragment`${pool}${extra} AND COALESCE(f.dim_status, 'active') = 'active' AND ${own(fts)}`;
-    if (!bounds) return sqlFragment`SELECT ${columns} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT ${limit}`;
-    return sqlFragment`WITH w(idx, s, e) AS (
-         SELECT idx, s, e FROM unnest(${bounds.starts}::timestamptz[], ${bounds.ends}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)
-       ), matched AS (
-         SELECT ${columns},
-           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,
-           COALESCE(
-             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),
-             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s)),
-             0
-           ) AS _widx
-         FROM facts f
-         WHERE ${baseWhere}
-       ), ranked AS (
-         SELECT f.*,
-           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank
-         FROM matched f
-       )
-       SELECT ${columns} FROM ranked f
-       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,
-         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,
-         f._wtier DESC, f.valid_from DESC, f.id DESC
-       LIMIT ${limit}`;
-  };
-  const active = build(poolWhere(scope, undefined), sqlFragment``, true);
-  const ended = build(poolWhere(scope, { includeExpired: true }),
-    sqlFragment` AND ${endedFactSql()} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);
-  const run = (fragment: SqlFragment) => { const { text, params } = renderFragment(fragment); return raw<DatedFactRow>(text, params); };
-  const [activeRows, endedRows] = await Promise.all([run(active), run(ended)]);
-  return { active: activeRows.map(r => ({ ...r, id: Number(r.id) })), ended: endedRows.map(r => ({ ...r, id: Number(r.id) })) };
-}
-
-/**
- * GST-4534: readable dated facts (`valid_from IS NOT NULL`) of one entity across its keys, in the two branches of
- * `datedFactBranches`. The caller merges them. (search/fact-relevance.ts readEntityDatedFacts)
- */
-export function listEntityDatedFacts(raw: EngineRawRead, q: EntityDatedFactsQuery): Promise<DatedFactRows> {
-  const dims = q.dimensions?.length ? [...q.dimensions] : null;
-  return datedFactBranches(raw, q.scope, q.windows, q.limit, () => {
-    const dimSql = dims
-      ? sqlFragment` AND (f.dimension IS NULL OR f.dimension = ANY(${dims}::text[]) OR split_part(f.dimension, ':', 1) = ANY(${dims}::text[]))`
-      : sqlFragment``;
-    return sqlFragment`f.source_id = ${q.sourceId} AND f.entity_slug = ANY(${[...q.slugs]}::text[]) AND f.valid_from IS NOT NULL${dimSql}`;
-  });
-}
-
-/**
- * GST-5166: readable dated facts stored under OTHER entity keys (or none) whose text mentions a phrase (a person-key fact "Alice
- * Example became the lead on Project Alpha" when the question names Project Alpha), in the two branches of `datedFactBranches`. A
- * phrase matches when its words appear in order (ILIKE); the active branch also needs the phrase's full-text match (a phrase that
- * stems to nothing passes it). The caller still checks the exact word-boundary mention. (search/fact-relevance.ts readMentionedEntityDatedFacts)
- */
-export function listMentionedEntityDatedFacts(raw: EngineRawRead, q: MentionedEntityDatedFactsQuery): Promise<DatedFactRows> {
-  const doc = trustedSql(factsFtsDocument('f'));
-  const lang = trustedSql(getFtsLanguage());
-  return datedFactBranches(raw, q.scope, q.windows, q.limit, fts => {
-    const phrases = q.phrases.map(phrase => fts
-      ? sqlFragment`((NULLIF(plainto_tsquery('${lang}'::regconfig, ${phrase})::text, '') IS NULL OR ${doc} @@ plainto_tsquery('${lang}'::regconfig, ${phrase})) AND f.fact ILIKE ${mentionLikePattern(phrase)} ESCAPE '\\')`
-      : sqlFragment`f.fact ILIKE ${mentionLikePattern(phrase)} ESCAPE '\\'`);
-    return sqlFragment`f.source_id = ${q.sourceId} AND (f.entity_slug IS NULL OR NOT (f.entity_slug = ANY(${[...q.excludeSlugs]}::text[]))) AND f.valid_from IS NOT NULL AND (${joinFragments(phrases, ' OR ')})`;
-  });
 }
 
 /**

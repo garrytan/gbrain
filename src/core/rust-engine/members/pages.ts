@@ -189,6 +189,7 @@ export const PAGES_MEMBERS = {
   insertSource: 'sources',
   deleteSourceRecord: 'sources',
   readSourceDeleteImpact: 'sources',
+  advanceSourceCommit: 'sources',
   listQuarantinedSlugs: 'sources',
   readPageSizeRows: 'sources',
   holdPageEmbedding: 'sources',

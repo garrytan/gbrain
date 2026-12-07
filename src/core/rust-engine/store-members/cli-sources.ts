@@ -107,6 +107,11 @@ export const readLiveIdentityHolders: StoreMember<[sourceId: string, ids: readon
 export const readPageIdentity: StoreMember<[pageId: number], PageIdentityRow | null> = (brain, pageId) =>
   storeCall({ member: 'readPageIdentity' }, () => brain.readPageIdentity(pageId));
 
+/** last_sync_at is the store's clock, not a database `now()` (rust/docs/store/sources.md). */
+export const advanceSourceCommit: StoreMember<[sourceId: string, commit: string, newestContentAt?: string | null], void> = async (brain, sourceId, commit, newestContentAt) => {
+  await storeCall({ member: 'advanceSourceCommit', sourceId }, () => brain.advanceSourceCommit(sourceId, commit, newestContentAt !== undefined, newestContentAt ?? null));
+};
+
 export const writeSourceUpstreamObservation: StoreMember<[sourceId: string, observed: SourceUpstreamObservation], void> = async (brain, sourceId, observed) => {
   await storeCall({ member: 'writeSourceUpstreamObservation', sourceId }, () =>
     brain.writeSourceUpstreamObservation(sourceId, observed.checkedAt, observed.commit, observed.behind));

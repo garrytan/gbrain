@@ -17,14 +17,14 @@ import { existsSync } from 'node:fs';
 import { withEnv } from './helpers/with-env.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import { PILOT_WRITES, writeFamily } from '../src/shadow/write-compare.ts';
+import { sampledStatements } from '../src/shadow/write-capture.ts';
+import { WRITE_MAP } from '../src/shadow/write-map.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { runEngineSwap, serviceDefinitions } from '../src/commands/engine-swap.ts';
 import type { EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
 import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/refusals.ts';
 import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS } from '../src/core/engine-swap/readiness.ts';
 import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
-import { sampledStatements } from '../src/shadow/write-capture.ts';
-import { WRITE_MAP } from '../src/shadow/write-map.ts';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 
 let engine: PGLiteEngine;

@@ -3,7 +3,7 @@
  * (rust/crates/gbrain-store/src/facts/recall.rs). A member not exported here refuses with `engine_capability_missing`.
  *
  * Served: `readFactsEmbeddingColumn`, `listNearestFacts`, `listTypedClaimFactsAtPages`, `listSlotRows`, `listPoolUnbackedKeys`, `listCallOffCueFacts`,
- * `listPoolEntityPairs`, `listEntityDatedFacts` and `listMentionedEntityDatedFacts` (the two dated history reads, facts/entity_dated.rs) and `listPooledFactRows` (recall's second read of its ranked ids, #10225), `readFactWrittenDates` (memory_recall's date column, a
+ * `listPoolEntityPairs` and `listPooledFactRows` (recall's second read of its ranked ids, #10225), `readFactWrittenDates` (memory_recall's date column, a
  * plain read by fact id) and `readOwnMemberFactIds` (its `own_page` flag, judged under the caller's member-page policy). Each of the pool reads reads under
  * the pool's read policy, which `poolArgs` (fact-pool.ts) resolves as it does for
  * `listFactsForRelevance`: the store answers it exactly when the visibility and privacy policies are ones it serves;
@@ -13,14 +13,13 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
-import { refuseMember, storeCall, storeFtsConfig, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { poolArgs } from './fact-pool.ts';
 import { callerMember, memberFactAdmitSql } from '../../access/member-facts.ts';
 import { currentCallerAccess } from '../../search/private-visibility.ts';
 import { SCOPED_SLOT_BASES } from '../../facts/slots.ts';
 import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
-import { datedFactWindowBounds, mentionLikePattern, type DatedFactRows, type DatedFactWindow } from '../../engine-sql/facts-recall.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
@@ -116,35 +115,6 @@ export const listSlotRows: Member<'listSlotRows'> = async (brain, scope, slots, 
     ...(includeScoped ? { scopedBases: [...SCOPED_SLOT_BASES] } : {}),
   }));
   return rows(found);
-};
-
-/** The windows as the instants the SQL binds (datedFactWindowBounds), so every engine reads the same day bounds. */
-function windowArgs(windows: ReadonlyArray<DatedFactWindow> | undefined): { windows?: Array<{ start: string; end: string }> } {
-  if (!windows?.length) return {};
-  const bounds = datedFactWindowBounds(windows);
-  return { windows: bounds.starts.map((start, i) => ({ start, end: bounds.ends[i]! })) };
-}
-
-const datedRows = (found: { active: Row[]; ended: Row[] }): DatedFactRows => ({ active: rows(found.active), ended: rows(found.ended) });
-
-/** The dated history read of one entity (BrainEngine listEntityDatedFacts): the pool's active and ended rows of the named source, from the store's facts (facts/entity_dated.rs). */
-export const listEntityDatedFacts: Member<'listEntityDatedFacts'> = async (brain, q) => {
-  const member = 'listEntityDatedFacts';
-  const pool = poolArgs(member, q.scope, undefined);
-  return datedRows(await storeCall({ member, sourceId: q.sourceId }, () => brain.listEntityDatedFacts({
-    pool, sourceId: q.sourceId, slugs: [...q.slugs],
-    ...(q.dimensions?.length ? { dimensions: [...q.dimensions] } : {}), ...windowArgs(q.windows), limit: q.limit,
-  })) as { active: Row[]; ended: Row[] });
-};
-
-/** The mention read (BrainEngine listMentionedEntityDatedFacts): the same branches over the facts of other entities that name a phrase; the active branch also matches by full text, in the brain's configuration. */
-export const listMentionedEntityDatedFacts: Member<'listMentionedEntityDatedFacts'> = async (brain, q) => {
-  const member = 'listMentionedEntityDatedFacts';
-  const pool = poolArgs(member, q.scope, undefined);
-  const ftsConfig = storeFtsConfig(member, 'FTS language');
-  return datedRows(await storeCall({ member, sourceId: q.sourceId }, () => brain.listMentionedEntityDatedFacts({
-    pool, sourceId: q.sourceId, excludeSlugs: [...q.excludeSlugs], phrases: q.phrases.map(text => ({ text, pattern: mentionLikePattern(text) })), ftsConfig, ...windowArgs(q.windows), limit: q.limit,
-  })) as { active: Row[]; ended: Row[] });
 };
 
 export const listPoolUnbackedKeys: Member<'listPoolUnbackedKeys'> = async (brain, scope, keys, limit) => {

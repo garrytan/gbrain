@@ -68,8 +68,6 @@ function oversizedScanCapSql(): string { return String(OVERSIZED_SCAN_CAP); }
 
 /** The columns every pool arm returns, in this order. */
 export const FACT_POOL_COLUMNS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash';
-/** `FACT_POOL_COLUMNS` with the slot value ahead of its hash: what the dated-history reads select. */
-export const FACT_POOL_COLUMNS_WITH_VALUE = FACT_POOL_COLUMNS.replace('f.value_hash', 'f.value, f.value_hash');
 
 /**
  * The pool's WHERE clause as one fragment: the caller's read policy plus the filters. `search/fact-relevance.ts`
@@ -107,7 +105,7 @@ export function poolWhere(scope: FactPoolScope, filters: FactPoolFilters | undef
  * (gone-page-facts.ts), so a superseded fact filed on or extracted from that page would otherwise come back. Only an
  * ontology observation's page is provenance; a conversation fact's slot (GBRA-574 B2) is filed on its page.
  */
-export function endedFactSql(): SqlFragment {
+function endedFactSql(): SqlFragment {
   return sqlFragment`(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
   AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
     AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${trustedSql(withdrawalCoversFactSql('w', 'f'))})

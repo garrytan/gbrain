@@ -50,6 +50,9 @@ export const readGuestSourceRow: StoreMember<[sourceId: string], GuestSourceLook
 export const hasGuestSourceRow: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasGuestSourceRow', sourceId }, () => brain.hasGuestSourceRow(sourceId));
 
+export const listGuestSourceIds: StoreMember<[sourceIds: readonly string[]], string[]> = async (brain, sourceIds) =>
+  sourceIds.length === 0 ? [] : storeCall({ member: 'listGuestSourceIds' }, () => brain.listGuestSourceIds([...sourceIds]));
+
 export const hasGuestSource: StoreMember<[], boolean> = (brain) =>
   storeCall({ member: 'hasGuestSource' }, () => brain.hasGuestSource());
 
