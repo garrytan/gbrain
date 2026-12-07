@@ -16,8 +16,9 @@
  *    revision_conflict and stores nothing, as a folder rule removed meanwhile does, so the page never lands with no
  *    reader limit on a source every credential without a grant now reads. A source made owner-only while the write runs
  *    refuses the member's write with page_not_found and stores nothing. On a federated source whose owner is the
- *    writer, an owner changed while the write runs refuses it with revision_conflict, since the owner's unstamped page
- *    would otherwise land shared under a writer who is no longer the owner. An owner change takes every source row lock,
+ *    writer, an owner changed while the write runs is caught by the trunk's in-write binding read (0d354f91c2), which
+ *    the write's reader decision follows: the page is planned under the writer's member identity and lands stamped to
+ *    the writer alone, never with no reader limit under a no-longer-owner writer. An owner change takes every source row lock,
  *    so on Postgres it waits for a page write whose commit check already read the owner (two connections). A
  *    labelled-only grant takes the same locks, so it and an owner change for the same member never both succeed.
  *  - Regression (B2): the readers were decided only at preparation, and the stub write's commit check read the grant,
@@ -319,20 +320,25 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
       expect(arms().length).toBeGreaterThan(0);
     }, 120_000);
   }
-  test('the brain owner changed while the owner\'s put_page runs on a federated source refuses it with revision_conflict and stores nothing, on every arm', async () => {
+  test('the brain owner changed while the owner\'s put_page runs on a federated source lands the page stamped to the writer alone, on every arm', async () => {
     for (const arm of arms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
       await setSourceFlag(arm.engine, SRC, 'federated');
       await addMember(arm.engine, 'alice-example');
       await arm.engine.setConfig('access.owner_member', 'bob-example');
-      // The owner check (defaultSourceWriterIsOwner) reads the owner key, then the owner's member row.
+      // The owner check (defaultSourceWriterIsOwner) reads the owner key, then the owner's member row. The trunk's
+      // disabled-member check (0d354f91c2) reads the credential's binding and its member inside authorizeWrite too —
+      // at submission, before the page's readers are decided — so the owner change the race lands there is caught
+      // before the write is planned: the page is planned under the writer's member identity and takes the writer's
+      // reader stamp. The page never lands with no reader limit under a no-longer-owner writer (the invariant B2
+      // holds), which is what this case pins since the multi-user trunk merge (542986f6ad).
       const race = changesDuring(arm.engine, () => arm.engine.setConfig('access.owner_member', 'alice-example'), 'readCredentialMemberId', ['readLiveMember']);
       let outcome: string;
       try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob'); } finally { race.restore(); }
       const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
       expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
-        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'written', page: ['member:bob-example'] });
       // Without the change the owner's page lands with no reader limit, and another member's page is stamped.
       expect({ backend: arm.backend, owner: await write(arm.engine, 'alice-example', 'put_page', 'notes/by-alice') })
         .toEqual({ backend: arm.backend, owner: 'written' });
