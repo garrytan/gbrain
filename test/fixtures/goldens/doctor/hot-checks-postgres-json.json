@@ -4429,6 +4429,32 @@
             "status": "ok"
           },
           {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "confirmed": [],
+              "docs": "docs/guides/checkpoint-compaction.md"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No tracked compiled summaries.",
+            "name": "compiled_context_withdrawal_stale",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "docs": "docs/guides/checkpoint-compaction.md",
+              "issues": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No compiled summary hygiene issues.",
+            "name": "compiled_context_withdrawal_hygiene",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "details": {
               "consumers": [],
@@ -10519,6 +10545,32 @@
             "elapsed_ms": "<volatile>",
             "message": "Core memory is off (opt-in). If the user wants a profile loaded in every session: gbrain config set memory.core.enabled true, then gbrain core init.",
             "name": "core_memory",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "confirmed": [],
+              "docs": "docs/guides/checkpoint-compaction.md"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No tracked compiled summaries.",
+            "name": "compiled_context_withdrawal_stale",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "docs": "docs/guides/checkpoint-compaction.md",
+              "issues": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No compiled summary hygiene issues.",
+            "name": "compiled_context_withdrawal_hygiene",
             "priority": "hygiene",
             "status": "ok"
           },

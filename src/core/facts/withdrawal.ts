@@ -16,6 +16,8 @@ import { dropWithdrawnLabels } from '../people/purge.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
+  subject?: string;
+  visibility?: string;
   pages: Array<{ sourceId: string; slug: string; revision: string }>;
 }
 
@@ -38,6 +40,12 @@ export type WithdrawalInvalidation = (tx: BrainEngine, w: { sourceId: string; fa
 const withdrawalInvalidations: WithdrawalInvalidation[] = [];
 export function registerWithdrawalInvalidation(fn: WithdrawalInvalidation): void {
   if (!withdrawalInvalidations.includes(fn)) withdrawalInvalidations.push(fn);
+}
+
+/** Remove a previously registered withdrawal invalidation callback (primarily for tests and teardown). */
+export function unregisterWithdrawalInvalidation(fn: WithdrawalInvalidation): void {
+  const idx = withdrawalInvalidations.indexOf(fn);
+  if (idx >= 0) withdrawalInvalidations.splice(idx, 1);
 }
 
 /** The DB-plane switch for overnight semantic withdrawal review (decide review lane). */
@@ -175,7 +183,7 @@ export async function recordFactWithdrawal(
       }
       const committed = pages.map(page => ({ sourceId, slug: page.slug, revision: page.knowledge_revision }));
       for (const invalidate of withdrawalInvalidations) await invalidate(tx, { sourceId, factId: id, subject: row.subject, pages: committed });
-      return { withdrawn: true, pages: committed };
+      return { withdrawn: true, subject: row.subject, visibility: row.visibility, pages: committed };
     });
   });
 }

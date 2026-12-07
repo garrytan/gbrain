@@ -16,9 +16,9 @@ import {
 } from '../../../core/core-memory.ts';
 import { PRESSURE_CONFIG_KEYS, validatePressureConfigValue } from '../../../core/context/pressure.ts';
 import { readHeartbeatTail } from '../../../core/context/hook-heartbeat.ts';
-import { compiledCoreRevision, readCompiledCoreRecords } from '../../../core/context/compiled-core.ts';
+import { readBrainRef } from '../../../core/brain-ref.ts';
+import { compiledCoreRevision, readCompiledCoreRecords, readCompiledFileFromDisk } from '../../../core/context/compiled-core.ts';
 import { PAGE_MAX_BYTES } from '../../../core/page-size-policy.ts';
-import { existsSync, readFileSync } from 'node:fs';
 
 const DELIVERY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -39,9 +39,13 @@ export async function coreMemoryCheck(engine: BrainEngine): Promise<Omit<Check, 
   }
   // Compiled files carrying core (compile-context --include-core, codex-global): stale or leftover copies.
   const compiled: string[] = [];
-  for (const rec of readCompiledCoreRecords()) {
-    if (!existsSync(rec.path)) continue;
-    const onDisk = compiledCoreRevision(readFileSync(rec.path, 'utf8'));
+  const coreRecords = readCompiledCoreRecords();
+  const currentBrainRef = coreRecords.length > 0 ? await readBrainRef(engine) : null;
+  for (const rec of coreRecords) {
+    if (rec.brain_ref != null && currentBrainRef != null && rec.brain_ref !== currentBrainRef) continue;
+    const disk = readCompiledFileFromDisk(rec.path, rec.target);
+    if (disk.status !== 'ok') continue;
+    const onDisk = compiledCoreRevision(disk.block, { isSplice: false });
     if (!onDisk) continue;
     const current = (await loadCoreBlock(engine, { sessionSourceId: rec.source_id, excludePrivate: true, notices: [], settings })).revision;
     if (!settings.enabled || usage.pages.length === 0) compiled.push(`${rec.path} still carries core memory that is now ${settings.enabled ? 'empty' : 'disabled'}; remove it with ${rec.command} --remove-core`);
