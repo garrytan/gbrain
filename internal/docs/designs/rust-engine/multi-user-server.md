@@ -280,6 +280,10 @@ an owner token and stops at the earlier of its own expiry and the listed one. A 
 
 ### Request ids, positions and busy owners
 
+Member-token reads bypass RequestTable outcomes on every call, including retries and reused request ids.
+The server reauthenticates each read and reapplies current visibility and revocation state.
+The table below applies to other calls; write-journal idempotency is unchanged.
+
 | Case | Server answer |
 |---|---|
 | fresh `req` | runs |
