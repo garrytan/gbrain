@@ -119,7 +119,7 @@ export function stripRust(src, literals = []) {
 function tokenize(stripped) {
   const tokens = [];
   // `r#facts` is the identifier `facts`: drop the raw prefix so paths resolve like the plain spelling.
-  const re = /(?:r#)?[\p{ID_Start}_][\p{ID_Continue}]*|::|[{}();#\[\]$*,]|\S/gu;
+  const re = /(?:r#)?[\p{ID_Start}_][\p{ID_Continue}]*|::|\.\.=|\.\.|[{}();#\[\]$*,]|\S/gu;
   let m;
   while ((m = re.exec(stripped)) !== null) tokens.push({ t: m[0].replace(/^r#/, ''), pos: m.index });
   return tokens;
@@ -143,6 +143,7 @@ function parseUseTree(toks, start) {
   // never resolves to a local module of the same name.
   if (toks[i]?.t === '::') { prefix.push('::'); i++; }
   for (;;) {
+    if (toks[i]?.t === '$' && toks[i + 1]?.t === 'crate') i++;
     const tok = toks[i]?.t;
     if (tok === '{') {
       i++;
@@ -207,6 +208,7 @@ export function analyzeCrate(crateDir) {
   const cache = new Map();
   const scopes = [];
   const references = [];
+  const crateAliases = new Set();
   const activeFiles = new Set();
   let work = 0;
   const MAX_WORK = 2_000_000;
@@ -257,6 +259,12 @@ export function analyzeCrate(crateDir) {
     activeFiles.add(physical);
     files.add(file);
     const { src, toks } = tokensFor(file);
+    for (let i = 0; i < toks.length; i++) {
+      if ((toks[i].t === '::' && toks[i + 1]?.t === '$') ||
+          (['concat_idents', 'paste'].includes(toks[i].t) && toks[i + 1]?.t === '!')) {
+        diagnostic(file, toks[i].pos, 'computed_macro_path', 'macro-computed path cannot be resolved safely');
+      }
+    }
     const matching = (start, open, close) => {
       let depth = 0;
       for (let j = start; j < toks.length; j++) {
@@ -268,6 +276,7 @@ export function analyzeCrate(crateDir) {
     const walk = (start, stop, current, dir, testContext) => {
       let pendingTest = false;
       let pathAttrs = [];
+      let conditionalPath = false;
       const test = () => testContext || pendingTest;
       for (let i = start; i < stop; i++) {
         const tok = toks[i].t;
@@ -278,18 +287,20 @@ export function analyzeCrate(crateDir) {
           const attr = toks.slice(open + 1, end);
           const compact = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
           if (compact === 'test' || isTestCfg(/^cfg\((.*)\)$/.exec(compact)?.[1])) pendingTest = true;
+          const attrName = attr[0]?.t;
           for (let k = 0; k < attr.length; k++) {
             const value = attr[k];
             if (value.t !== 'STRING') continue;
             const key = attr[k - 2]?.t;
-            if (attr[k - 1]?.t === '=' && key === 'path') {
+            if (attr[k - 1]?.t === '=' && key === 'path' && ['path', 'cfg_attr'].includes(attrName)) {
+              conditionalPath ||= attrName === 'cfg_attr';
               pathAttrs.push(value.value);
               continue;
             }
-            if (attr[k - 1]?.t === '=' && key === 'doc') continue;
+            if (attrName === 'doc' || (attr[k - 1]?.t === '=' && ['doc', 'note', 'reason', 'expected', 'message'].includes(key))) continue;
             // Only literal contents in a real attribute are examined. Comments and raw
             // documentation strings cannot mask an adjacent serde attribute.
-            const parts = tokenize(value.value);
+            const parts = tokenize(stripRust(value.value));
             for (let n = 0; n < parts.length; n++) {
               if (!isIdent(parts[n].t) || parts[n + 1]?.t !== '::' || parts[n - 1]?.t === '::') continue;
               const segs = [parts[n].t];
@@ -314,16 +325,19 @@ export function analyzeCrate(crateDir) {
           bind(current, name, { kind: 'module', value: child, test: test() });
           if (form === '{') {
             const end = matching(i + 2, '{', '}');
-            walk(i + 3, end, child, join(dir, name), test());
+            const inlineDirs = pathAttrs.length ? pathAttrs.map(p => resolve(dir, p)) : [join(dir, name)];
+            if (conditionalPath) inlineDirs.push(join(dir, name));
+            for (const inlineDir of new Set(inlineDirs)) walk(i + 3, end, child, inlineDir, test());
             i = end;
           } else {
-            const targets = pathAttrs.length ? pathAttrs.map(p => resolve(current.module === scope.module ? dirname(file) : dir, p))
+            let targets = pathAttrs.length ? pathAttrs.map(p => resolve(current.module === scope.module ? dirname(file) : dir, p))
               : [join(dir, name + '.rs'), join(dir, name, 'mod.rs')].filter(existsSync);
+            if (conditionalPath) targets.push(...[join(dir, name + '.rs'), join(dir, name, 'mod.rs')].filter(existsSync));
             if (!targets.length) targets.push(join(dir, name + '.rs'));
             for (const target of new Set(targets)) {
               // External #[path] follows its physical containing directory. Ordinary
               // foo.rs children live below foo/, and mod.rs children beside mod.rs.
-              const childDir = pathAttrs.length ? dirname(target)
+              const childDir = pathAttrs.some(p => resolve(current.module === scope.module ? dirname(file) : dir, p) === target) ? dirname(target)
                 : target.endsWith('/mod.rs') ? dirname(target) : target.replace(/\.rs$/, '');
               load(target, child, childDir, test());
             }
@@ -331,10 +345,12 @@ export function analyzeCrate(crateDir) {
           }
           pendingTest = false;
           pathAttrs = [];
+          conditionalPath = false;
           continue;
         }
-        if (tok === 'include' && toks[i + 1]?.t === '!' && toks[i + 2]?.t === '(') {
-          const end = matching(i + 2, '(', ')');
+        if (tok === 'include' && toks[i + 1]?.t === '!' && ['(', '[', '{'].includes(toks[i + 2]?.t)) {
+          const open = toks[i + 2].t;
+          const end = matching(i + 2, open, { '(': ')', '[': ']', '{': '}' }[open]);
           const arg = toks.slice(i + 3, end).filter(t => t.t !== ',');
           if (arg.length === 1 && arg[0].t === 'STRING') load(resolve(dirname(file), arg[0].value), current, dir, test());
           else diagnostic(file, toks[i].pos, 'computed_include', 'include! requires a literal path for boundary analysis');
@@ -342,6 +358,7 @@ export function analyzeCrate(crateDir) {
           continue;
         }
         if (tok === 'extern' && toks[i + 1]?.t === 'crate' && toks[i + 2]?.t === 'self' && toks[i + 3]?.t === 'as') {
+          if (current === root) crateAliases.add(toks[i + 4]?.t);
           bind(current, toks[i + 4]?.t, { kind: 'module', value: root, test: test() });
           i += 4;
           continue;
@@ -361,15 +378,20 @@ export function analyzeCrate(crateDir) {
           continue;
         }
         if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'union'].includes(tok) && isIdent(toks[i + 1]?.t)) {
-          bind(current, toks[i + 1].t, { kind: 'item', owner: current.owner, test: test() });
+          bind(current, toks[i + 1].t, { kind: 'item', owner: current.owner, valueOnly: ['fn', 'const', 'static'].includes(tok), test: test() });
         }
-        if (isIdent(tok) && toks[i + 1]?.t === '::' && prev !== '::' && prev !== '.' && !(prev === 'in' && toks[i - 2]?.t === '(')) {
-          const segs = [tok];
+        if (isIdent(tok) && toks[i + 1]?.t === '::' && (prev !== '::' || !isIdent(toks[i - 2]?.t)) && prev !== '.' && !(prev === 'in' && toks[i - 2]?.t === '(' && toks[i - 3]?.t === 'pub')) {
+          const segs = prev === '::' ? ['::', tok] : [tok];
           let j = i + 1;
           while (toks[j]?.t === '::' && isIdent(toks[j + 1]?.t)) { segs.push(toks[j + 1].t); j += 2; }
+          if (toks[j]?.t === '!' && segs.at(-1) === 'include') { i = j - 2; continue; }
           addRef(current, segs, file, toks[i].pos, test());
           i = j - 1;
           continue;
+        }
+        if (isIdent(tok) && prev !== '.' && prev !== '::' && toks[i + 1]?.t !== ':' &&
+            !['mod', 'fn', 'struct', 'enum', 'type', 'trait', 'const', 'static', 'union', 'let', 'as', 'extern', 'crate'].includes(prev)) {
+          addRef(current, [tok], file, toks[i].pos, test(), { bare: true });
         }
         if (tok === '{') {
           const end = matching(i, '{', '}');
@@ -378,9 +400,11 @@ export function analyzeCrate(crateDir) {
           i = end;
           pendingTest = false;
           pathAttrs = [];
+          conditionalPath = false;
         } else if (tok === ';') {
           pendingTest = false;
           pathAttrs = [];
+          conditionalPath = false;
         }
       }
     };
@@ -392,71 +416,89 @@ export function analyzeCrate(crateDir) {
   const unique = values => [...new Map(values.map(v => [v.kind === 'module' ? 'm' + v.value.id : 'i' + v.owner, v])).values()];
   const terminal = owner => ({ kind: 'item', owner });
   const seenResolution = new Set();
-  const lookup = (scope, name, test, trail, lexical = true) => {
-    const key = `${scope.id}:${name}:${test}:${lexical}`;
+  const lookup = (scope, name, test, trail, lexical = true, namespace = 'any') => {
+    const key = `${scope.id}:${name}:${test}:${lexical}:${namespace}`;
     if (trail.has(key)) return [];
     if (++work > MAX_WORK) throw new Error('resolution_limit: boundary resolver work limit exceeded');
     const next = new Set(trail).add(key);
-    const entries = (scope.bindings.get(name) ?? []).filter(e => !e.test || test);
+    const entries = (scope.bindings.get(name) ?? []).filter(e => (!e.test || test) && (namespace !== 'type' || !e.valueOnly));
     // A test-only binding does not replace a production binding during production analysis.
     if (entries.length) return unique(entries.flatMap(entry => {
-      if (entry.kind === 'import') return resolvePath(entry.ref.segs, entry.ref.scope, test, next);
+      if (entry.kind === 'import') return resolvePath(entry.ref.segs, entry.ref.scope, test, next, namespace);
       return [entry];
     }));
     const found = [];
     for (const glob of scope.globs) {
       if (glob.test && !test) continue;
       for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test, next)) {
-        if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false));
+        if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false, namespace));
       }
     }
     if (found.length) return unique(found);
-    return lexical && scope.parent ? lookup(scope.parent, name, test, next, true) : [];
+    return lexical && scope.parent ? lookup(scope.parent, name, test, next, true, namespace) : [];
   };
-  const resolvePath = (segments, scope, test, trail = new Set()) => {
+  const resolvePath = (segments, scope, test, trail = new Set(), namespace = 'any') => {
     let segs = segments.slice();
-    if (segs[0] === '::') return [];
+    if (segs[0] === '::') {
+      segs.shift();
+      if (!crateAliases.has(segs[0])) return [];
+    }
+    const crateAlias = crateAliases.has(segs[0]);
     let candidates;
-    if (segs[0] === 'crate') { candidates = [{ kind: 'module', value: root }]; segs.shift(); }
+    if (segs[0] === 'crate' || crateAlias) { candidates = [{ kind: 'module', value: root }]; segs.shift(); }
     else if (segs[0] === 'self' || segs[0] === 'super') candidates = [{ kind: 'module', value: scope.module }];
     else {
-      candidates = lookup(scope, segs.shift(), test, trail);
+      candidates = lookup(scope, segs.shift(), test, trail, true, segs.length > 0 ? 'type' : namespace);
       // Unresolved bare names are external crates or type parameters, not root aliases.
     }
-    for (const name of segs) {
+    for (let index = 0; index < segs.length; index++) {
+      const name = segs[index];
       if (name === '*') break;
       candidates = unique(candidates.flatMap(candidate => {
         if (candidate.kind !== 'module') return [candidate]; // associated item keeps the defining owner
         const module = candidate.value;
         if (name === 'self') return [candidate];
         if (name === 'super') return module.moduleParent ? [{ kind: 'module', value: module.moduleParent }] : [];
-        const found = lookup(module, name, test, trail, false);
+        const found = lookup(module, name, test, trail, false, index < segs.length - 1 ? 'type' : namespace);
         // Unknown items in an explicit local module still belong to that module.
         return found.length ? found : [terminal(module.owner)];
       }));
     }
     return candidates;
   };
+  const expandGlob = (module, test, visited = new Set()) => {
+    if (visited.has(module.id)) return [];
+    const next = new Set(visited).add(module.id);
+    const all = module === root ? [] : [{ kind: 'module', value: module }];
+    for (const name of module.bindings.keys()) {
+      if (module === root && !(module.bindings.get(name) ?? []).some(e => e.kind === 'import')) continue;
+      all.push(...lookup(module, name, test, new Set(), false));
+    }
+    for (const glob of module.globs) {
+      if (glob.test && !test) continue;
+      for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test)) {
+        if (target.kind === 'module') all.push(...expandGlob(target.value, test, next));
+        else all.push(target);
+      }
+    }
+    return unique(all);
+  };
   for (const ref of references) {
     const key = `${ref.scope.id}:${ref.segs.join('::')}:${ref.test}:${ref.file}:${ref.pos}`;
     if (seenResolution.has(key)) continue;
     seenResolution.add(key);
     let targets = resolvePath(ref.segs, ref.scope, ref.test);
+    if (ref.bare) targets = targets.filter(target => target.kind !== 'module');
     if (ref.segs.at(-1) === '*') {
-      // Importing the root namespace does not import every item eagerly. Its names
-      // resolve at each consumer. A domain glob also exposes re-exported owners.
-      targets = targets.flatMap(target => {
-        if (target.kind !== 'module' || target.value === root) return [];
-        const all = [target];
-        for (const name of target.value.bindings.keys()) all.push(...lookup(target.value, name, ref.test, new Set(), false));
-        return all;
-      });
+      // Root globs expose re-exported items, not every top-level module eagerly.
+      // Expand chained glob bindings once per visited module and also check bare consumers.
+      targets = targets.flatMap(target => target.kind === 'module' ? expandGlob(target.value, ref.test) : []);
     }
     for (const target of unique(targets)) {
       const to = target.kind === 'module' ? target.value.owner : target.owner;
       if (to === ref.scope.owner) continue;
       edges.push({ from: ref.scope.owner, to, file: relative(crateDir, ref.file).split(/[\\/]/).join('/'),
-        line: lineAt(cache.get(ref.file).src, ref.pos), test: ref.test, item: ref.segs.join('::') });
+        line: lineAt(cache.get(ref.file).src, ref.pos), test: ref.test, item: ref.segs[0] === '::' ? '::' + ref.segs.slice(1).join('::') : ref.segs.join('::') });
     }
   }
   return { topModules, edges, diagnostics, files: [...files].map(f => relative(crateDir, f).split(/[\\/]/).join('/')) };
@@ -479,6 +521,7 @@ export function loadData(root) {
   const dataDir = join(root, DATA_REL);
   const domainRows = readTsv(join(dataDir, 'domains.tsv'));
   const allowRows = readTsv(join(dataDir, 'allowlist.tsv'));
+  const baselineRows = readTsv(join(dataDir, 'baseline.tsv'));
   if (!domainRows || !allowRows) return null;
   // A short row (a missing tab) would map a module to `undefined` and silently drop its edges.
   for (const [file, rows] of [['domains.tsv', domainRows], ['allowlist.tsv', allowRows]]) {
@@ -488,7 +531,27 @@ export function loadData(root) {
   const domainOf = new Map([[ROOT_MODULE, CORE]]);
   for (const [module, domain] of domainRows) domainOf.set(module, domain);
   const allowed = new Set(allowRows.map(([from, to]) => `${from}\t${to}`));
-  return { domainOf, allowed };
+  const policy = [];
+  if (allowed.size !== allowRows.length) policy.push('duplicate_allowance: allowlist.tsv contains duplicate rows');
+  if (allowRows.length > 685) policy.push('allowance_cap: allowlist.tsv exceeds the frozen 685-row ceiling');
+  if (!baselineRows) policy.push('missing_baseline: baseline.tsv is required');
+  else {
+    const baseline = new Set(baselineRows.map(([from, to]) => `${from}\t${to}`));
+    if (baselineRows.some(row => row.length !== 2 || row.some(cell => !cell.trim())) || baseline.size !== baselineRows.length || baselineRows.length > 685) {
+      policy.push('invalid_baseline: baseline.tsv must contain unique two-field rows within the frozen ceiling');
+    }
+    for (const pair of allowed) if (!baseline.has(pair)) policy.push(`outside_baseline: ${pair.replace('\t', ' -> ')}`);
+  }
+  const appendix = join(root, 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md');
+  if (existsSync(appendix)) {
+    const text = readFileSync(appendix, 'utf8').split(/## Appendix A[^\n]*\n/)[1] ?? '';
+    const pairs = [...text.matchAll(/^\| `([^`]+)` \| `([^`]+)` \|/gm)].map(m => `${m[1]}\t${m[2]}`);
+    const docs = new Set(pairs);
+    if (docs.size !== pairs.length) policy.push('duplicate_appendix: Appendix A contains duplicate owner pairs');
+    if (docs.size !== allowed.size || [...docs].some(pair => !allowed.has(pair))) policy.push('appendix_mismatch: Appendix A must equal allowlist.tsv');
+  }
+  return { domainOf, allowed, policy };
+
 }
 
 export function crossDomainEdges(analysis, domainOf) {
@@ -512,6 +575,8 @@ export function check(root) {
   catch (error) { return { setupError: `source_analysis_failed: ${error.message}` }; }
   const unmapped = [...analysis.topModules].filter((m) => !data.domainOf.has(m)).sort();
   const violations = crossDomainEdges(analysis, data.domainOf).filter((e) => !data.allowed.has(`${e.from}\t${e.to}`));
+  const used = new Set(crossDomainEdges(analysis, data.domainOf).map(e => `${e.from}\t${e.to}`));
+  for (const pair of data.allowed) if (!used.has(pair)) data.policy.push(`unused_allowance: ${pair.replace('\t', ' -> ')}`);
   return { analysis, data, unmapped, violations };
 }
 
@@ -535,8 +600,7 @@ function parseArgs(argv) {
   return args;
 }
 
-function selfTest() {
-  const fixtures = join(dirname(SCRIPT), 'store-boundaries', 'fixtures');
+export function selfTest(fixtures = join(dirname(SCRIPT), 'store-boundaries', 'fixtures')) {
   let failed = 0;
   const run = (name) =>
     spawnSync(process.execPath, [SCRIPT, '--root', join(fixtures, name)], { encoding: 'utf8', env: { ...process.env, GBRAIN_GUARD_ROOT: '' } });
@@ -545,7 +609,12 @@ function selfTest() {
     failed++;
     process.stdout.write(`FAIL  good fixture should pass (exit ${good.status})\n${good.stdout}${good.stderr}`);
   } else process.stdout.write('ok    good fixture passes\n');
-  for (const name of readdirSync(fixtures).filter((n) => n.startsWith('bad')).sort()) {
+  const badNames = readdirSync(fixtures).filter((n) => n.startsWith('bad')).sort();
+  if (!badNames.length) {
+    process.stdout.write('FAIL  self-test needs at least one bad fixture\n');
+    failed++;
+  }
+  for (const name of badNames) {
     const bad = run(name);
     // Every line of EXPECTED must appear in the output, and nothing else may fail.
     // Strip a trailing \r like readTsv does, so a CRLF checkout compares the same lines.
@@ -559,7 +628,7 @@ function selfTest() {
       .filter((l) => l.startsWith('FAIL'));
     const missing = want.filter((w) => !fails.some((l) => l.includes(w)));
     const extra = fails.filter((l) => !want.some((w) => l.includes(w)));
-    if (bad.status !== 1 || missing.length || extra.length) {
+    if (!want.length || bad.status !== 1 || missing.length || extra.length) {
       failed++;
       process.stdout.write(`FAIL  ${name} fixture: exit ${bad.status}, missing ${JSON.stringify(missing)}, unexpected ${JSON.stringify(extra)}\n${bad.stdout}${bad.stderr}`);
     } else process.stdout.write(`ok    ${name} fixture fails with ${want.length} expected finding(s)\n`);
@@ -573,7 +642,8 @@ function main() {
     process.stdout.write(readFileSync(SCRIPT, 'utf8').split('\n').filter((l) => l.startsWith('//')).slice(0, 25).join('\n') + '\n');
     return args.mode === 'help' ? 0 : 2;
   }
-  if (args.mode === 'self-test') return selfTest();
+  if (args.mode === 'self-test') return process.argv.includes('--root')
+    ? selfTest(join(args.root, DATA_REL, 'fixtures')) : selfTest();
   const result = check(args.root);
   if (result.setupError) {
     process.stderr.write(`check-store-boundaries: ${result.setupError}\n`);
@@ -606,6 +676,10 @@ function main() {
     return 0;
   }
   let status = 0;
+  for (const message of data.policy) {
+    status = 1;
+    process.stdout.write(`FAIL  policy: ${message}\n`);
+  }
   for (const d of analysis.diagnostics ?? []) {
     status = 1;
     process.stdout.write(`FAIL  ${CRATE_REL}/${d.file}:${d.line} [${d.code}] ${d.message}\n`);
@@ -625,17 +699,14 @@ function main() {
     }
     process.stdout.write(
       `\nThe store crate splits into domain crates along these boundaries (docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).\n` +
-        `Move the code into the domain that owns it, take it from core, or, if the plan agrees, add the module pair\n` +
-        `to ${DATA_REL}/allowlist.tsv and say in the design doc which crate the import lands in after the split.\n`,
+        `Move the code into the domain that owns it or take its shared contract from core.\n` +
+        `The allowance set may only shrink within ${DATA_REL}/baseline.tsv; update Appendix A when removing a pair.\n`,
     );
   }
   if (status === 0) {
     const edges = crossDomainEdges(analysis, data.domainOf);
-    const used = new Set(edges.map((e) => `${e.from}\t${e.to}`));
-    const unused = [...data.allowed].filter((k) => !used.has(k)).length;
     process.stdout.write(`ok: ${analysis.files.length} files, ${edges.length} cross-domain imports, all on the allowlist\n`);
-    // Not a failure: a branch that removes an import passes, and a later cleanup drops the row.
-    if (unused) process.stdout.write(`note: ${unused} allowlist row(s) match no import in this tree\n`);
+
   }
   return status;
 }

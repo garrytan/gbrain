@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, setDefaultTimeout } from 'bun:test';
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 // @ts-expect-error -- plain ESM script with no type declarations
 import { analyzeCrate, crossDomainEdges, loadData, stripRust } from '../rust/scripts/check-store-boundaries.mjs';
@@ -49,6 +51,7 @@ function addDomain(root: string, module: string, domain: string) {
 
 function allow(root: string, from: string, to: string) {
   appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), `${from}\t${to}\n`);
+  appendFileSync(join(root, 'rust/scripts/store-boundaries/baseline.tsv'), `${from}\t${to}\n`);
 }
 
 function removeAllowed(root: string, from: string, to: string) {
@@ -89,7 +92,7 @@ describe('check-store-boundaries.mjs', () => {
       'FAIL  rust/crates/gbrain-store/src/pages.rs:18 imports `crate::facts::FactRecord`: pages (pages) -> facts (facts) crosses a domain boundary',
     );
 
-    appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), 'pages\tfacts\n');
+    allow(root, 'pages', 'facts');
     const allowed = run('--root', root);
     expect(allowed.stdout).toContain('all on the allowlist');
     expect(allowed.code).toBe(0);
@@ -98,6 +101,7 @@ describe('check-store-boundaries.mjs', () => {
   const bypassCases: Array<{
     name: string;
     setup: (root: string) => void;
+    review?: number;
     owner?: string;
     ownerDomain?: string;
     target?: string;
@@ -128,8 +132,12 @@ describe('check-store-boundaries.mjs', () => {
       setup: (root) => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate as c;\nfn aliased() { let _: c::facts::FactRecord; }\n'),
     },
     {
-      name: 'resolves a super alias',
-      setup: (root) => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse super as s;\nfn aliased() { let _: s::facts::FactRecord; }\n'),
+      name: 'resolves a bare root item through a super glob',
+      setup: (root) => {
+        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub use facts::FactRecord as RootFact;\n');
+        allow(root, '(root)', 'facts');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse super::*;\nfn aliased(_: RootFact) {}\n');
+      },
     },
     {
       name: 'resolves self super interleaving',
@@ -137,13 +145,14 @@ describe('check-store-boundaries.mjs', () => {
     },
     {
       name: 'resolves a chained glob re-export to its real owner',
+      review: 1,
       setup: (root) => {
         appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub mod exports { pub use crate::facts::*; }\npub mod again { pub use crate::exports::*; }\n');
         addDomain(root, 'exports', 'core');
         addDomain(root, 'again', 'core');
         allow(root, 'exports', 'facts');
         allow(root, 'again', 'facts');
-        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::again::FactRecord;\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::again::*;\nfn chained(_: FactRecord) {}\n');
       },
     },
     {
@@ -171,6 +180,7 @@ describe('check-store-boundaries.mjs', () => {
     },
     {
       name: 'resolves a root pub use facts glob to its real owner',
+      review: 1,
       setup: (root) => {
         appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub use facts::*;\n');
         allow(root, '(root)', 'facts');
@@ -188,6 +198,7 @@ describe('check-store-boundaries.mjs', () => {
     },
     {
       name: 'does not let comments mask a sibling serde dependency',
+      review: 9,
       setup: (root) => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(deserialize_with = /* doc = " */ "crate::facts::de_fact")]\nstruct CommentedSerde;\n'),
     },
     {
@@ -290,8 +301,8 @@ describe('check-store-boundaries.mjs', () => {
     },
   ];
 
-  for (const { name, setup, owner = 'pages', ownerDomain = domainOfFixtureModule(owner), target = 'facts', targetDomain = 'facts' } of bypassCases) {
-    it(`fails on the real owner when it ${name}`, () => {
+  for (const { name, setup, review, owner = 'pages', ownerDomain = domainOfFixtureModule(owner), target = 'facts', targetDomain = 'facts' } of bypassCases) {
+    it(`${review ? `review ${review}: ` : ''}fails on the real owner when it ${name}`, () => {
       const root = copyOfGood();
       setup(root);
       const bad = run('--root', root);
@@ -338,7 +349,9 @@ describe('check-store-boundaries.mjs', () => {
   });
 
   it('keeps the allowlist at 685 used rows and exactly synchronized with Appendix A', () => {
-    const allowlist = new Set(tsvRows(join(DATA, 'allowlist.tsv')).map(([from, to]) => `${from}\t${to}`));
+    const rows = tsvRows(join(DATA, 'allowlist.tsv'));
+    const allowlist = new Set(rows.map(([from, to]) => `${from}\t${to}`));
+    expect(allowlist.size).toBe(rows.length);
     expect(allowlist.size).toBeLessThanOrEqual(685);
     const data = loadData(REPO_ROOT);
     expect(data).not.toBeNull();
@@ -350,6 +363,33 @@ describe('check-store-boundaries.mjs', () => {
     const appendix = readFileSync(join(REPO_ROOT, 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'), 'utf8').split('## Appendix A:')[1];
     const appendixRows = new Set([...appendix.matchAll(/^\| `([^`]+)` \| `([^`]+)` \|/gm)].map(([, from, to]) => `${from}\t${to}`));
     expect(appendixRows).toEqual(allowlist);
+  });
+
+  it('review 10: freezes the production 685-pair baseline at the reviewed allowance digest', () => {
+    const normalized = tsvRows(join(DATA, 'baseline.tsv')).map((row) => row.join('\t')).sort().join('\n') + '\n';
+    expect(createHash('sha256').update(normalized).digest('hex')).toBe('4847e5100d04710e8cfb9f6a5000df9f893b0b660bfe5ca6090b97739ba1120c');
+  });
+
+  it('review 10: rejects duplicate, cap-breaking, and baseline-unbacked allowance rows', () => {
+    const root = copyOfGood();
+    const path = join(root, 'rust/scripts/store-boundaries/allowlist.tsv');
+    appendFileSync(path, 'facts\tpages\nfacts\tpages\npages\tkv\n');
+    appendFileSync(path, 'pages\tkv\n'.repeat(683));
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('FAIL  policy: duplicate_allowance:');
+    expect(bad.stdout).toContain('FAIL  policy: outside_baseline: pages -> kv');
+    expect(bad.stdout).toContain('FAIL  policy: allowance_cap:');
+  });
+
+  it('review 10: rejects duplicate Appendix A pairs in the standalone checker', () => {
+    const root = copyOfGood();
+    const docs = join(root, 'docs/designs');
+    mkdirSync(docs, { recursive: true });
+    writeFileSync(join(docs, 'RUST_STORE_CRATE_BOUNDARIES.md'), '## Appendix A: fixture pairs\n| `pages` | `kv` |\n| `pages` | `kv` |\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('duplicate_appendix');
   });
 
   const STORE_SRC = 'rust/crates/gbrain-store/src';
@@ -370,7 +410,7 @@ describe('check-store-boundaries.mjs', () => {
   it('follows a renamed root re-export to the domain it came from', () => {
     const root = copyOfGood();
     appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub use facts::FactRecord as SharedFact;\n');
-    appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+    allow(root, '(root)', 'facts');
     expect(run('--root', root).code).toBe(0);
 
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::SharedFact;\n');
@@ -386,7 +426,7 @@ describe('check-store-boundaries.mjs', () => {
     ]) {
       const root = copyOfGood();
       appendFileSync(join(root, STORE_SRC, 'lib.rs'), lines);
-      appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+      allow(root, '(root)', 'facts');
       expect(run('--root', root).code).toBe(0);
 
       appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::OtherFact;\n');
@@ -473,7 +513,7 @@ describe('check-store-boundaries.mjs', () => {
   it('follows a self-qualified root re-export to the domain it came from', () => {
     const root = copyOfGood();
     appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub use self::facts::FactRecord as SharedFact;\n');
-    appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+    allow(root, '(root)', 'facts');
     expect(run('--root', root).code).toBe(0);
 
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::SharedFact;\n');
@@ -484,13 +524,13 @@ describe('check-store-boundaries.mjs', () => {
 
   it('ignores a function-local use when it resolves root names, and a test-only alias in production code', () => {
     const root = copyOfGood();
-    appendFileSync(join(root, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+    allow(root, '(root)', 'facts');
     appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nfn local() {\n    use crate::facts::FactRecord as Store;\n}\n');
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::Store;\n');
     expect(run('--root', root).code).toBe(0);
 
     const root2 = copyOfGood();
-    appendFileSync(join(root2, 'rust/scripts/store-boundaries/allowlist.tsv'), '(root)\tfacts\n');
+    allow(root2, '(root)', 'facts');
     appendFileSync(
       join(root2, STORE_SRC, 'lib.rs'),
       '\npub use facts::FactRecord as Shared;\n#[cfg(test)]\npub use kv::Kv as Shared;\n',
@@ -501,16 +541,28 @@ describe('check-store-boundaries.mjs', () => {
     expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
   });
 
-  it('prefers an explicit local binding over a glob and keeps sibling block bindings separate', () => {
+  it('review 11: pins the nonvacuous explicit-alias assertion and exact failure line', () => {
+    const source = readFileSync(join(REPO_ROOT, 'test/rust-engine-store-boundaries.test.ts'), 'utf8');
+    expect(source).toContain("expect(bad.stdout).not.toContain('facts::Kv')");
+    expect(source).toContain("pages.rs:21 imports `crate::facts::FactRecord`");
+    expect(source).not.toContain("expect(bad.stdout).not.toContain(" + "'explicit_wins')");
+  });
+
+  it('review 11: does not mistake facts::Kv for a facts-domain edge when an explicit alias wins', () => {
     const root = copyOfGood();
     appendFileSync(
       join(root, STORE_SRC, 'pages.rs'),
-      '\nuse crate::*;\nuse crate::kv as facts;\nfn explicit_wins() { let _: facts::Kv; }\nfn first() { use crate::facts; let _: facts::FactRecord; }\nfn second() { use crate::kv as facts; let _: facts::Kv; }\n',
+      '\nuse crate::*;\nuse crate::kv as facts;\nfn explicit_wins() { let _: facts::Kv; }\n',
     );
+    const clean = run('--root', root);
+    expect(clean.code).toBe(0);
+    expect(clean.stdout).not.toContain('facts::Kv');
+
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), 'fn real_edge() { let _: crate::facts::FactRecord; }\n');
     const bad = run('--root', root);
     expect(bad.code).toBe(1);
-    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
-    expect(bad.stdout).not.toContain('explicit_wins');
+    expect(bad.stdout).toContain('pages.rs:21 imports `crate::facts::FactRecord`: pages (pages) -> facts (facts) crosses a domain boundary');
+    expect(bad.stdout).not.toContain('facts::Kv');
   });
 
   it('excludes raw doc strings, comments, and harmless strings from dependencies', () => {
@@ -542,6 +594,190 @@ describe('check-store-boundaries.mjs', () => {
     const r = run('--root', root);
     expect(r.stdout).toContain('all on the allowlist');
     expect(r.code).toBe(0);
+  });
+
+  it('review 9: strips comments inside a serde path string', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(deserialize_with = "crate::/* */facts::de_fact")] struct SerdeComment;\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts)');
+  });
+
+  it('review 2: keeps a value-namespace fn named facts from shadowing the facts module path', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::*;\nfn facts() {}\nfn reads_module() { let _: facts::FactRecord; }\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('review 3: resolves $crate imports and aliases inside macro_rules bodies', () => {
+    for (const source of [
+      'macro_rules! m { () => { use $crate::{facts::FactRecord}; }; }',
+      'macro_rules! m { () => { use $crate::*; let _: facts::FactRecord; }; }',
+      'macro_rules! m { () => { use $crate as c; let _: c::facts::FactRecord; }; }',
+    ]) {
+      const root = copyOfGood();
+      appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${source}\n`);
+      const bad = run('--root', root);
+      expect(bad.code).toBe(1);
+      expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+    }
+  });
+
+  it('review 4: fails closed with computed_macro_path diagnostics for computed macro paths', () => {
+    for (const source of ['macro_rules! m { ($m:ident) => { crate::$m::FactRecord }; }', 'macro_rules! m { ($m:ident, $t:ident) => { $crate::$m::$t }; }', 'concat_idents!(crate, facts);', 'paste::paste! { [<crate facts>]::FactRecord; }']) {
+      const root = copyOfGood();
+      appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${source}\n`);
+      const bad = run('--root', root);
+      expect(bad.code).toBe(1);
+      expect(bad.stdout).toContain('[computed_macro_path]');
+    }
+  });
+
+  it('review 5: follows parenthesized, bracketed, braced, std-, core-, and leading-qualified include! forms', () => {
+    for (const [name, invocation] of [['a.inc', 'include!("a.inc")'], ['b.inc', 'std::include!["b.inc"]'], ['c.inc', '::core::include!{"c.inc"}'], ['d.inc', 'include!["d.inc"]'], ['e.inc', 'include!{"e.inc"}'], ['f.inc', 'core::include!("f.inc")']] as const) {
+      const root = copyOfGood();
+      writeFileSync(join(root, STORE_SRC, name), 'let _: crate::facts::FactRecord;\n');
+      appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${invocation};\n`);
+      const bad = run('--root', root);
+      expect(bad.code).toBe(1);
+      expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+    }
+  });
+
+  it('review 6: resolves extern crate self aliases crate-wide, including leading :: paths', () => {
+    for (const source of ['use store_root::facts::FactRecord;', 'use ::store_root::facts::FactRecord;', 'let _: ::store_root::facts::FactRecord;', 'use store_root::*; fn glob(_: facts::FactRecord) {}', 'fn direct(_: store_root::facts::FactRecord) {}']) {
+      const root = copyOfGood();
+      appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nextern crate self as store_root;\n');
+      appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${source}\n`);
+      const bad = run('--root', root);
+      expect(bad.code).toBe(1);
+      expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+    }
+  });
+
+  it('review 7: follows an inline #[path] directory rather than its harmless default file', () => {
+    const root = copyOfGood();
+    mkdirSync(join(root, STORE_SRC, 'alt'), { recursive: true });
+    writeFileSync(join(root, STORE_SRC, 'alt/child.rs'), 'pub fn edge() { let _: crate::facts::FactRecord; }\n');
+    writeFileSync(join(root, STORE_SRC, 'differently_named.rs'), 'pub fn harmless() {}\n');
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[path = "alt"]\nmod differently_named { mod child; }\n');
+    addDomain(root, 'differently_named', 'pages');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('differently_named (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('review 7: follows a cfg_attr path union with its default module alternative', () => {
+    const root = copyOfGood();
+    writeFileSync(join(root, STORE_SRC, 'configured.rs'), 'pub fn edge() { let _: crate::facts::FactRecord; }\n');
+    writeFileSync(join(root, STORE_SRC, 'decoy.rs'), 'pub fn harmless() {}\n');
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[cfg_attr(any(), path = "decoy.rs")]\nmod configured;\n');
+    addDomain(root, 'configured', 'pages');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('configured (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('review 8: resolves range bounds and macro in-paths without treating pub(in) as a dependency', () => {
+    for (const source of [
+      'pub(in crate::pages) struct Scoped; fn ranges() { let _ = 0..crate::facts::MAX; }',
+      'pub(in crate::pages) struct Scoped; fn ranges() { let _ = 0..=crate::facts::MAX; }',
+      'pub(in crate::pages) struct Scoped; Foo { ..crate::facts::default() };',
+      'pub(in crate::pages) struct Scoped; m!(in crate::facts::FactRecord);',
+    ]) {
+      const root = copyOfGood();
+      appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${source}\n`);
+      const bad = run('--root', root);
+      expect(bad.code).toBe(1);
+      expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+      expect(bad.stdout).not.toContain('crate::pages');
+    }
+  });
+
+  it('review 12: resolves a root-glob name through a distinct nested re-export bypass', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\npub mod public_api { pub use crate::facts::FactRecord; }\npub use public_api::*;\n');
+    addDomain(root, 'public_api', 'core');
+    allow(root, 'public_api', 'facts');
+    allow(root, '(root)', 'facts');
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::*;\nfn bypass() { let _: FactRecord; }\n');
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+  });
+
+  it('review 15: selfTest accepts an explicit fixture directory independent of the script location', () => {
+    const fixtures = mkdtempSync(join(tmpdir(), 'gbrain-store-boundaries-fixtures-'));
+    tempDirs.push(fixtures);
+    cpSync(FIXTURES, fixtures, { recursive: true });
+    const runner = `import { selfTest } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}; process.exitCode = selfTest(${JSON.stringify(fixtures)});`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '--eval', runner], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('ok    good fixture passes');
+  });
+
+  it('review 15: selfTest rejects an explicit fixture directory without bad cases or with an empty EXPECTED', () => {
+    const fixtures = mkdtempSync(join(tmpdir(), 'gbrain-store-boundaries-invalid-fixtures-'));
+    tempDirs.push(fixtures);
+    cpSync(join(FIXTURES, 'good'), join(fixtures, 'good'), { recursive: true });
+    const invoke = () => spawnSync(
+      process.execPath,
+      ['--input-type=module', '--eval', `import { selfTest } from ${JSON.stringify(pathToFileURL(SCRIPT).href)}; process.exitCode = selfTest(${JSON.stringify(fixtures)});`],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000 },
+    );
+    const noBad = invoke();
+    expect(noBad.status).toBe(1);
+    expect(noBad.stdout).toContain('at least one bad fixture');
+    cpSync(join(FIXTURES, 'bad-new-use'), join(fixtures, 'bad-empty'), { recursive: true });
+    writeFileSync(join(fixtures, 'bad-empty', 'EXPECTED'), '');
+    const emptyExpected = invoke();
+    expect(emptyExpected.status).toBe(1);
+    expect(emptyExpected.stdout).toContain('bad-empty fixture');
+  });
+
+  it('review 16: ignores doc/deprecated/prose attribute paths while still enforcing serde paths', () => {
+    const root = copyOfGood();
+    appendFileSync(
+      join(root, STORE_SRC, 'pages.rs'),
+      '\n#[doc(alias = "crate::facts::FactRecord")]\n#[deprecated(note = "crate::facts::FactRecord")]\n#[reason = "crate::facts::FactRecord"]\n#[serde(deserialize_with = "crate::facts::de_fact")]\nstruct AttributePaths;\n',
+    );
+    const bad = run('--root', root);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout.match(/pages \(pages\) -> facts \(facts\) crosses a domain boundary/g)?.length).toBe(1);
+  });
+
+  it('review 13: keeps both Rust-workflow path filters and the boundary design document', () => {
+    const workflow = readFileSync(join(REPO_ROOT, '.github/workflows/rust-engine.yml'), 'utf8');
+    const doc = 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md';
+    expect(workflow.match(new RegExp(`- '${doc.replace(/\./g, '\\.')}'`, 'g'))?.length).toBe(2);
+  });
+
+  it('review 17: bounds the Rust workflow Bun install and store-boundary regression test', () => {
+    const workflow = readFileSync(join(REPO_ROOT, '.github/workflows/rust-engine.yml'), 'utf8');
+    const install = workflow.split('- name: Install boundary test dependencies')[1].split('- name:')[0];
+    expect(install).toContain('bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts');
+    expect(install).toContain('timeout-minutes: 8');
+    const testStep = workflow.split('- name: Store boundary bypass regression tests')[1].split('- name:')[0];
+    expect(testStep).toContain('timeout-minutes: 3');
+    expect(workflow).toMatch(/timeout-minutes:\s*8[\s\S]{0,220}bun scripts\/ci-bun-install\.ts --frozen-lockfile --ignore-scripts/);
+    expect(workflow).toMatch(/bun test --timeout=60000 test\/rust-engine-store-boundaries\.test\.ts/);
+  });
+
+  it('review 14: derives design totals from --edges and keeps exactly three section-four headings', () => {
+    const doc = readFileSync(join(REPO_ROOT, 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'), 'utf8');
+    const edges = run('--edges').stdout.trim().split('\n').slice(1).map((line) => line.split('\t'));
+    const pairs = edges.length;
+    const sites = edges.reduce((sum, row) => sum + Number(row[4]), 0);
+    expect(doc).toContain(`**${pairs} module pairs** with\n**${sites.toLocaleString('en-US')} resolved import sites**`);
+    const kindRows = doc.split('Appendix A lists every pair')[0].split('\n').filter(line => /^\| (Allowed direction|Against the order)/.test(line));
+    const numeric = kindRows.map(line => line.split('|').slice(2, 4).map(cell => Number(cell.trim().replaceAll(',', ''))));
+    expect(numeric.reduce((sum, row) => sum + row[0], 0)).toBe(pairs);
+    expect(numeric.reduce((sum, row) => sum + row[1], 0)).toBe(sites);
+    const sectionFour = doc.slice(doc.indexOf('## 4. '), doc.indexOf('## 5. '));
+    expect(sectionFour.match(/^#{2,3} /gm)?.length).toBe(3);
   });
 
   it('exits 2 on a data row with a missing field instead of dropping the module', () => {

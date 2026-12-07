@@ -105,6 +105,7 @@ on:
       - 'test/e2e/shadow-write*.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
+      - 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'
       - '.github/workflows/rust-engine.yml'
   push:
     branches: [master]
@@ -129,6 +130,7 @@ on:
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
+      - 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
   schedule:
@@ -217,8 +219,10 @@ jobs:
         with:
           bun-version: 1.4.4
       - name: Install boundary test dependencies
-        run: bun install --frozen-lockfile
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       - name: Store boundary bypass regression tests
+        timeout-minutes: 3
         run: bun test --timeout=60000 test/rust-engine-store-boundaries.test.ts
       # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
       # uses ships rustup; a runner without it fails here rather than piping an installer into sh.

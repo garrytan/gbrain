@@ -1,1 +1,2 @@
 src/pages.rs:18 imports `crate::facts::FactRecord`: pages (pages) -> facts (facts) crosses a domain boundary
+src/pages.rs:19 imports `FactRecord`: pages (pages) -> facts (facts) crosses a domain boundary
