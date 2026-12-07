@@ -26,11 +26,16 @@
  *  - Regression (p2#20): the local check counted a deleted page as linkable, and the link insert takes deleted pages,
  *    so the backlink was saved to the deleted page and the reply said true.
  *  - Why existing coverage misses it: the deleted-source tests (extract-entities-managed.test.ts) call as a member key.
- *  - Seam: none for p2#14. A member's token through mintLegacyToken and bindCredential, the real bearer check and
- *    dispatchToolCall; the receipt is read through the typed listWriteGateReceiptsFor. p2#17 wraps the engine's
- *    readLiveMember, only after the call locks the entity page's key, to throw the SQLSTATE error a failed statement
- *    gives; every other read keeps its real answer. The p2#17 test runs on PGLite and Postgres only (reason at the test).
- *    p2#7 wraps the engine's resolveSlugWithAlias to answer the purged page's slug, standing in for the purge race.
+ *  - Contract (F7): the owner's extract_entities naming an existing page of its owner-only source updates that page
+ *    with its timeline entry and backlink, on every arm.
+ *  - Regression (F7): the Rust store member's write-visibility probe sent the empty-identity page policy with the
+ *    owner-only test on, so on an owner-only source the store judged the owner's own page hidden and the write skipped
+ *    it as page_not_found, while the SQL engines' probe ran unscoped and wrote the mention.
+ *  - Why existing coverage misses it: the owner-only write tests stop at new stubs and refusals; the existing-page
+ *    mention tests run as a member key on an open source.
+ *  - Seam: none for F7. p2#17 wraps the engine's readLiveMember, only after the call locks the entity page's key, to
+ *    throw the SQLSTATE error a failed statement gives; every other read keeps its real answer. p2#7 wraps the
+ *    engine's resolveSlugWithAlias to answer the purged page's slug, standing in for the purge race.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -129,12 +134,8 @@ async function mentionWrites(engine: BrainEngine, slug: string): Promise<{ timel
 const KIM_PAGE = { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example works on the harbor.', timeline: '', frontmatter: {} };
 
 describe('engine parity: p2#17, a failed member lookup at the write-time check fails the call', () => {
-  // PGLite and Postgres only. On the Rust arm the call never reaches this check: the owner's extract_entities on its
-  // owner-only source already skips the existing page with page_not_found before the write transaction (seen while
-  // writing this test, with no failure injected), and the Rust write transaction does not read the member through the
-  // engine method this test wraps.
-  test('a member lookup that fails with a database error while the timeline entry\'s write rechecks the grant fails the call with access_identity_unavailable, never page_not_found, on PGLite and Postgres', async () => {
-    for (const arm of arms().filter(a => a.backend !== 'rust')) {
+  test('a member lookup that fails with a database error while the timeline entry\'s write rechecks the grant fails the call with access_identity_unavailable, never page_not_found, on every arm', async () => {
+    for (const arm of arms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
       await arm.engine.putPage(STUB, KIM_PAGE as never, { sourceId: SRC });
@@ -157,6 +158,27 @@ describe('engine parity: p2#17, a failed member lookup at the write-time check f
       try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { for (const restore of restores) restore(); }
       expect({ backend: arm.backend, failed: failed > 0, outcome: reply.outcome, reason: entityResult(reply.reply, STUB)?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
         .toEqual({ backend: arm.backend, failed: true, outcome: 'access_identity_unavailable', reason: null, timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: F7, the owner\'s extract_entities on an existing page of its owner-only source writes the mention', () => {
+  test('the owner\'s extract_entities naming an existing page in an owner-only source updates it with its timeline entry and backlink, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, KIM_PAGE as never, { sourceId: SRC });
+      // An owner-only source the caller owns: the write-time check's probe must read the page as the owner reads it.
+      await setOwner(arm.engine, 'bob-example');
+      await setSourceFlag(arm.engine, SRC, 'owner_only');
+      const reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.');
+      const kim = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, outcome: reply.outcome,
+        entity: kim && { action: kim.action, timelineAdded: kim.timelineAdded, backlinkCreated: kim.backlinkCreated },
+        ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, outcome: 'written',
+          entity: { action: 'updated', timelineAdded: true, backlinkCreated: true }, timeline: 1, links: 1 });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

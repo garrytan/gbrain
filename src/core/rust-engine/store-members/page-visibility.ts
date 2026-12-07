@@ -109,12 +109,16 @@ export const readPrivateOnlySlugs: StoreMember<[slugs: readonly string[], scope?
  * caller is. It is rendered in the current record with the identity and grant emptied, and served when it equals the
  * no-caller rendering or a fresh record's rendering for the empty identity (storePageTextPolicy with callerReaders).
  * On a brain whose config holds no member-access restriction it is judged under the restricted rendering, for the
- * reason callerPolicy gives.
+ * reason callerPolicy gives. The owner's probe is served with the owner-only test off, as readPageWorldVisible sends
+ * its policy: an owner read renders no owner-only test, so on an owner-only source the probe must find the owner's own
+ * page instead of judging it hidden.
  */
 export const readWriteVisibilityProbe: StoreMember<[sourceId: string, slug: string], WriteVisibilityProbe | undefined> =
   async (brain, sourceId, slug) => {
-    const policy = withCallerAccess({ restricted: true, identity: [], privateReadableSources: [] }, () =>
+    const owner = currentCallerAccess().owner;
+    const rendered = withCallerAccess({ restricted: true, identity: [], privateReadableSources: [] }, () =>
       storePageTextPolicy('readWriteVisibilityProbe', () => readPolicyFragment('p', [], true), { callerReaders: true, fragment: 'plain' }));
+    const policy: StorePrivacyPolicy = owner ? { ...rendered, ownerOnly: 'off' } : rendered;
     return await storeCall({ member: 'readWriteVisibilityProbe', slug, sourceId }, () =>
       brain.readWriteVisibilityProbe(sourceId, slug, policy)) as WriteVisibilityProbe;
   };
