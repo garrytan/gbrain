@@ -133,6 +133,18 @@ for (const backend of testBackends()) {
       const off = await runPhaseConsolidate(engine, {});
       expect(off.details.facts_consolidated).toBe(2);
       expect(off.details.takes_written).toBe(1);
+
+      // Signed numbers (-5 vs 5) obey facts.dedup_veto: shadow clusters + counts symbol veto; off clusters silently.
+      await engine.executeRaw(`DELETE FROM facts`);
+      await engine.executeRaw(`DELETE FROM takes`);
+      await engine.setConfig('facts.dedup_veto', 'shadow');
+      await seedFact(engine, 'acme-example', 'Temp dropped to -5 C', vecAt(1), 40);
+      await seedFact(engine, 'acme-example', 'Temp reached 5 C', vecAt(0.96), 39);
+      await seedFact(engine, 'acme-example', 'acme was founded in a garage', vecAt(0), 38);
+      const signedShadow = await runPhaseConsolidate(engine, {});
+      expect(signedShadow.details.facts_consolidated).toBe(2);
+      expect(signedShadow.details.dedup_vetoed).toBe(1);
+      expect(signedShadow.details.dedup_veto_reasons).toMatchObject({ symbol: 1 });
     });
 
     test('untyped facts ignore a lowered cluster_threshold; typed facts at 0.90 still cluster when compatible', async () => {

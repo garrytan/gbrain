@@ -197,6 +197,8 @@ export type FactsBackstopResult =
       fence_refused?: number;
       /** #6333 shadow (never a drop): facts the same-page rewording rule would have treated as duplicates. */
       would_dedup_same_page?: number;
+      /** sb2-02 (GST-5459): near-duplicate cosine drops vetoed (under 'on') or observed (under 'shadow') by the dedup safety guard. */
+      dedup_vetoed?: number;
       /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
       withdrawn_skipped?: number;
       /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
@@ -218,7 +220,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[] }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[] }
 
 interface ParsedPageInput {
   slug: string;
@@ -579,6 +581,8 @@ export async function runFactsPipeline(
   fence_refused?: number;
   /** #6333 shadow (never a drop): facts the same-page rewording rule would have treated as duplicates. */
   would_dedup_same_page?: number;
+  /** sb2-02 (GST-5459): near-duplicate cosine drops vetoed (under 'on') or observed (under 'shadow') by the dedup safety guard. */
+  dedup_vetoed?: number;
   /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
   withdrawn_skipped?: number;
   /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
@@ -646,7 +650,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
     fact_ids: [...a.fact_ids, ...b.fact_ids], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
-    fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page),
+    fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
     withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
 }
@@ -886,7 +890,7 @@ async function runPipelineBodyInner(
   if (managed) return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts, visibility, input.pageSlug, { withdrawn: 'skip' }) : null);
 
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
-  let wouldDedupSamePageCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
+  let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const writer = await derivedFactWriter(ctx, input, derivation, counts);
   const { insertDerivedFact, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
@@ -937,7 +941,7 @@ async function runPipelineBodyInner(
         const s = cosineSimilarity(f.embedding, c.embedding);
         if (!top || s > top.score) top = { row: c, score: s };
       }
-      if (top && cosineVerdict(ctx.source, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold, { mode: 'drop_only', veto: { mode: dedupVetoMode } }) === 'duplicate') {
+      if (top && cosineVerdict(ctx.source, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold, { mode: 'drop_only', veto: { mode: dedupVetoMode, onVeto: () => { dedupVetoedCount++; } } }) === 'duplicate') {
         matchedExistingId = top.row.id;
       } else if (top && wouldDedupSamePage({ source: ctx.source, sessionId: ctx.sessionId, visibility }, top.row, top.score, f.fact, { mode: dedupVetoMode })) {
         wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, top.row.id, top.score);
@@ -953,7 +957,7 @@ async function runPipelineBodyInner(
     survived.push({ f, resolvedSlug, resolutionSource });
   }
 
-  const shadow = wouldDedupSamePageCount ? { would_dedup_same_page: wouldDedupSamePageCount } : {};
+  const shadow = { ...(wouldDedupSamePageCount ? { would_dedup_same_page: wouldDedupSamePageCount } : {}), ...(dedupVetoedCount ? { dedup_vetoed: dedupVetoedCount } : {}) };
   if (survived.length === 0) {
     return { ...counts, entity_slugs: [], write_gate, ...shadow };
   }

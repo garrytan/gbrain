@@ -67,16 +67,16 @@ export function canonicalConversationKey(sessionId: string | null | undefined): 
 
 const NEGATION_TOKENS = /\b(?:no longer|not|no|never|stopped|isn't|doesn't|won't|isnt|doesnt|wont)\b/g;
 const DATE_WORDS = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|today|tomorrow|yesterday)\b/g;
-const NUMBER_TOKENS = /(?:(?<![\p{L}\p{N}])[+-])?[$€£¥]?\d[\d,.:/-]*\s?(?:k|m|bn|b|%|percent)?\b/gu;
+const NUMBER_TOKENS = /[$€£¥]?\d[\d,.:/-]*\s?(?:k|m|bn|b|%|percent)?\b/g;
 const NUMBER_WORDS = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|thousand|million|billion|dozen|half|twice|first|second|third|last)\b/g;
 
 function guardTokens(text: string): string {
-  const t = text.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").replace(/\u2212/g, '-');
+  const t = text.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'");
   const pick = (re: RegExp) => (t.match(re) ?? []).map(s => s.replace(/\s+/g, '').replace(/[.,]+$/, ''));
   return JSON.stringify([pick(NEGATION_TOKENS).sort(), [...pick(NUMBER_TOKENS), ...pick(NUMBER_WORDS), ...pick(DATE_WORDS).map(d => d.replace(/days$/, 'day'))].sort()]);
 }
 
-/** V1 guard: true when two claims differ in a negation, signed number, date or amount token. */
+/** V1 guard: true when two claims differ in a negation, number, date or amount token. */
 export function claimsDiverge(a: string, b: string): boolean {
   return guardTokens(a) !== guardTokens(b);
 }
@@ -129,10 +129,14 @@ export function cosineVerdict(
     if (opts?.mode === 'drop_only') {
       const vetoMode = opts.veto?.mode ?? 'on';
       if (vetoMode !== 'off') {
-        const diverged = claimsDiverge(claim, existing);
-        const veto = diverged ? null : evaluateDedupVeto(claim, existing, { dfLookup: opts.veto?.dfLookup });
-        if (veto?.vetoed) opts.veto?.onVeto?.(veto);
-        if (vetoMode === 'on' && (diverged || veto?.vetoed)) return 'distinct';
+        const veto = evaluateDedupVeto(claim, existing, { dfLookup: opts.veto?.dfLookup });
+        if (veto.vetoed) {
+          opts.veto?.onVeto?.(veto);
+          if (vetoMode === 'on') return 'distinct';
+        } else if (claimsDiverge(claim, existing)) {
+          opts.veto?.onVeto?.({ vetoed: true, reason: 'symbol', tokens: [] });
+          if (vetoMode === 'on') return 'distinct';
+        }
       }
     }
     return 'duplicate';

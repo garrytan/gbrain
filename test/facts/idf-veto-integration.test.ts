@@ -122,6 +122,7 @@ for (const backend of testBackends()) {
     test('unmanaged backstop preserves diverging identifiers, versions, signed numbers, operators, and proper nouns at cosine 0.96 while still deduplicating genuine paraphrases', async () => {
       const pairs: Array<[string, string, string]> = [
         ['identifier', 'Service calls acme-api', 'Service calls acme-plugin'],
+        ['case-path', 'Build reads src/App/Config.ts at boot', 'Build loads src/app/config.ts at boot'],
         ['version', 'Runtime uses v7.1', 'Runtime uses v6.1'],
         ['signed-number', 'Temp dropped to -5 C', 'Temp reached 5 C'],
         // Differently worded so it enters cosine similarity (identical wording differing only in >/< is C1 post-Part-9).
@@ -134,23 +135,30 @@ for (const backend of testBackends()) {
         const r1 = await extract(`meetings/${name}-1`, first, unitVec(1, base, base + 1));
         const r2 = await extract(`meetings/${name}-2`, second, unitVec(0.96, base, base + 1));
         base += 2;
-        expect({ name, r1: [r1.inserted, r1.duplicate], r2: [r2.inserted, r2.duplicate] })
-          .toEqual({ name, r1: [1, 0], r2: [1, 0] });
+        expect({ name, r1: [r1.inserted, r1.duplicate, r1.dedup_vetoed ?? 0], r2: [r2.inserted, r2.duplicate, r2.dedup_vetoed ?? 0] })
+          .toEqual({ name, r1: [1, 0, 0], r2: [1, 0, 1] });
       }
 
-      // Genuine paraphrase still deduplicates cleanly at cosine 0.96.
+      // Genuine paraphrase still deduplicates cleanly at cosine 0.96 with zero vetoes.
       await engine.executeRaw('DELETE FROM facts');
       const p1 = await extract('meetings/para-1', 'acme ships weekly', unitVec(1, 20, 21));
       const p2 = await extract('meetings/para-2', 'acme releases every week', unitVec(0.96, 20, 21));
-      expect([p1.inserted, p1.duplicate]).toEqual([1, 0]);
-      expect([p2.inserted, p2.duplicate]).toEqual([0, 1]);
+      expect([p1.inserted, p1.duplicate, p1.dedup_vetoed ?? 0]).toEqual([1, 0, 0]);
+      expect([p2.inserted, p2.duplicate, p2.dedup_vetoed ?? 0]).toEqual([0, 1, 0]);
 
-      // Setting facts.dedup_veto=off restores pre-Step-1 drop behavior.
+      // Setting facts.dedup_veto=shadow drops like legacy while reporting dedup_vetoed=1.
+      await engine.executeRaw('DELETE FROM facts');
+      await engine.setConfig('facts.dedup_veto', 'shadow');
+      await extract('meetings/shadow-1', 'Temp dropped to -5 C', unitVec(1, 22, 23));
+      const shadow2 = await extract('meetings/shadow-2', 'Temp reached 5 C', unitVec(0.96, 22, 23));
+      expect([shadow2.inserted, shadow2.duplicate, shadow2.dedup_vetoed]).toEqual([0, 1, 1]);
+
+      // Setting facts.dedup_veto=off restores pre-Step-1 drop behavior with zero veto count.
       await engine.executeRaw('DELETE FROM facts');
       await engine.setConfig('facts.dedup_veto', 'off');
-      await extract('meetings/off-1', 'Service calls acme-api', unitVec(1, 22, 23));
-      const off2 = await extract('meetings/off-2', 'Service calls acme-plugin', unitVec(0.96, 22, 23));
-      expect([off2.inserted, off2.duplicate]).toEqual([0, 1]);
+      await extract('meetings/off-1', 'Service calls acme-api', unitVec(1, 24, 25));
+      const off2 = await extract('meetings/off-2', 'Service calls acme-plugin', unitVec(0.96, 24, 25));
+      expect([off2.inserted, off2.duplicate, off2.dedup_vetoed]).toEqual([0, 1, undefined]);
     });
 
     test('unmanaged backstop defensive visibility filter: private candidate never drops a world fact', async () => {
@@ -410,18 +418,36 @@ describe('sb2-02 Step 1 managed extraction (facts-prepare + OCC validate)', () =
               turn_text: `Synthetic meeting note. ${fact}`,
               visibility: 'world',
               session_id: `sync:${sourceId}`,
-            }) as Promise<{ inserted: number; duplicate: number }>;
+            }) as Promise<{ inserted: number; duplicate: number; dedup_vetoed?: number }>;
           };
 
           const first = await runExtract('Service calls acme-api', unitVec(1, 0, 1));
           const second = await runExtract('Service calls acme-plugin', unitVec(0.96, 0, 1));
           expect(first).toMatchObject({ inserted: 1, duplicate: 0 });
-          expect(second).toMatchObject({ inserted: 1, duplicate: 0 });
+          expect(first.dedup_vetoed).toBeUndefined();
+          // Counted once during prepare, never double-counted by OCC validate(tx).
+          expect(second).toMatchObject({ inserted: 1, duplicate: 0, dedup_vetoed: 1 });
 
           const p1 = await runExtract('acme ships weekly', unitVec(1, 10, 11));
           const p2 = await runExtract('acme releases every week', unitVec(0.96, 10, 11));
           expect(p1).toMatchObject({ inserted: 1, duplicate: 0 });
           expect(p2).toMatchObject({ inserted: 0, duplicate: 1 });
+          expect(p2.dedup_vetoed).toBeUndefined();
+
+          // Shadow mode on managed extraction drops like legacy while emitting dedup_vetoed: 1 (not 2 from validate(tx)).
+          await engine.setConfig('facts.dedup_veto', 'shadow');
+          const s1 = await runExtract('Temp dropped to -5 C', unitVec(1, 20, 21));
+          const s2 = await runExtract('Temp reached 5 C', unitVec(0.96, 20, 21));
+          expect(s1).toMatchObject({ inserted: 1, duplicate: 0 });
+          expect(s2).toMatchObject({ inserted: 0, duplicate: 1, dedup_vetoed: 1 });
+
+          // Off mode restores legacy drop with no dedup_vetoed key.
+          await engine.setConfig('facts.dedup_veto', 'off');
+          const o1 = await runExtract('Runtime uses v7.1', unitVec(1, 30, 31));
+          const o2 = await runExtract('Runtime uses v6.1', unitVec(0.96, 30, 31));
+          expect(o1).toMatchObject({ inserted: 1, duplicate: 0 });
+          expect(o2).toMatchObject({ inserted: 0, duplicate: 1 });
+          expect(o2.dedup_vetoed).toBeUndefined();
         });
       } finally {
         await disposePersistenceConsumer(engine);

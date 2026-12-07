@@ -15,22 +15,38 @@ import {
   structuralDiscriminatorDiverges, tokenizeForVeto, type CorpusDfLookup,
 } from '../../src/core/facts/idf-veto.ts';
 
-describe('signed numbers in claimsDiverge (non-exact cosine pairs)', () => {
-  test('separates negative from positive numbers on differently worded claims', () => {
-    expect(claimsDiverge('Temp dropped to -5 C', 'Temp reached 5 C')).toBe(true);
-    expect(claimsDiverge('Margin dropped to -10%', 'Margin climbed to +10%')).toBe(true);
-    expect(claimsDiverge('Delta fell to -10%', 'Delta reached 10%')).toBe(true);
-    expect(claimsDiverge('Balance hit -$50', 'Balance reached $50')).toBe(true);
-    expect(claimsDiverge('Temp dropped to −5 C', 'Temp reached 5 C')).toBe(true);
+describe('Tier A signed numbers (mode-gated under symbol; legacy claimsDiverge stays unsigned)', () => {
+  test.each([
+    ['-5 vs 5', 'Temp dropped to -5 C', 'Temp reached 5 C'],
+    ['-10% vs +10%', 'Margin dropped to -10%', 'Margin climbed to +10%'],
+    ['-10% vs 10%', 'Delta fell to -10%', 'Delta reached 10%'],
+    ['-$50 vs $50', 'Balance hit -$50', 'Balance reached $50'],
+    ['unicode minus −5 vs 5', 'Temp dropped to −5 C', 'Temp reached 5 C'],
+  ])('vetoes %s under on, observes under shadow, and skips under off', (_label, a, b) => {
+    expect(claimsDiverge(a, b)).toBe(false);
+    const res = evaluateStructuralDiscriminator(a, b);
+    expect(res.vetoed).toBe(true);
+    expect(res.reason).toBe('symbol');
+
+    const observed: string[] = [];
+    expect(claimsDivergeWithVeto(a, b, { mode: 'on', onVeto: v => observed.push(v.reason ?? '') })).toBe(true);
+    expect(claimsDivergeWithVeto(a, b, { mode: 'shadow', onVeto: v => observed.push(v.reason ?? '') })).toBe(false);
+    expect(claimsDivergeWithVeto(a, b, { mode: 'off', onVeto: v => observed.push(v.reason ?? '') })).toBe(false);
+    expect(observed).toEqual(['symbol', 'symbol']);
   });
 
-  test('matching signed numbers do not falsely diverge', () => {
-    expect(claimsDiverge('Temp dropped to -5 C', 'Temperature fell to -5 C')).toBe(false);
-    expect(claimsDiverge('Temp dropped to −5 C', 'Temperature fell to -5 C')).toBe(false);
+  test('matching signed numbers, +5 vs 5, -0 vs 0, and unsigned differences do not falsely trigger signed-number veto', () => {
+    expect(structuralDiscriminatorDiverges('Temp dropped to -5 C', 'Temperature fell to -5 C')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Temp dropped to −5 C', 'Temperature fell to -5 C')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Margin climbed +5%', 'Margin grew 5%')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Delta hit -0%', 'Delta reached 0%')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Budget is $100', 'Budget is $200')).toBe(false);
+    expect(claimsDiverge('Budget is $100', 'Budget is $200')).toBe(true);
   });
 
   test('hyphen inside an identifier is not misparsed as a unary minus sign', () => {
     expect(claimsDiverge('Deploy uses acme-api-2', 'Deploy uses acme-plugin-2')).toBe(false);
+    expect(evaluateStructuralDiscriminator('Deploy uses acme-api-2', 'Deploy uses acme-plugin-2').reason).toBe('structural');
   });
 });
 
@@ -105,8 +121,25 @@ describe('Tier A narrow technical identifiers (structural)', () => {
     ['n/a slash prose', 'Field is n/a', 'Field is unavailable'],
     ['genuine paraphrase', 'acme ships weekly', 'acme releases every week'],
     ['ALL CAPS paraphrase', 'ACME SHIPS WEEKLY', 'ACME RELEASES EVERY WEEK'],
+    ['ALL CAPS vs normal case paraphrase', 'ALICE LIVES IN LISBON', 'Alice lives in Lisbon'],
+    ['email case-insensitive paraphrase', 'Send alerts to alice@Example.com', 'Route alerts to alice@example.com'],
+    ['C++ case-insensitive paraphrase', 'Service is written in C++', 'Service is built in c++'],
   ])('does NOT falsely veto plain prose: %s', (_label, a, b) => {
     expect(structuralDiscriminatorDiverges(a, b)).toBe(false);
+  });
+
+  test.each([
+    ['case-only directory path', 'Build reads src/App/Config.ts at startup', 'Build loads src/app/config.ts at startup'],
+    ['case-only absolute path', 'Cache lives under /var/Data/Index', 'Cache is stored under /var/data/index'],
+    ['case-only code filename', 'Edit Config.ts before deploy', 'Update config.ts before deploy'],
+    ['case-only env/snake identifier', 'Worker reads MAX_RETRIES on boot', 'Worker reads max_retries on boot'],
+    ['case-only Rust/C++ namespace', 'Handler calls App::User on request', 'Handler invokes app::user on request'],
+    ['case-only camelCase vs PascalCase', 'Router invokes getUser first', 'Router calls GetUser first'],
+    ['case-only camelCase vs lowercase', 'Payload includes userID field', 'Payload contains userid field'],
+  ])('preserves case in match keys for case-sensitive paths and code identifiers: %s', (_label, a, b) => {
+    const res = evaluateStructuralDiscriminator(a, b);
+    expect(res.vetoed).toBe(true);
+    expect(res.reason).toBe('structural');
   });
 });
 

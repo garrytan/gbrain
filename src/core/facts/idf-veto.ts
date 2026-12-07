@@ -122,6 +122,8 @@ export const IDF_STOPWORDS: ReadonlySet<string> = new Set([
 
 const OPERATOR_RE = /(?<![!<>=])(?:<=|>=|===|!==|==|!=|<(?!-(?!\d))|(?<!-)>)(?![=<>])/g;
 const OPERAND_STOP_RE = /[\s;,()[\]{}!<>=]/;
+const SIGNED_NUMBER_TOKEN_RE = /(?:(?<![\p{L}\p{N}])[+-])?[$€£¥]?\d[\d,.:/-]*\s?(?:k|m|bn|b|%|percent)?\b/gu;
+const NEGATIVE_ZERO_RE = /^-[$€£¥]?0+(?:\.0+)?(?:k|m|bn|b|%|percent)?$/i;
 
 /** Parse `facts.dedup_veto`: `on` (default) | `shadow` | `off`; unknown values fail safe to `on`. */
 export function parseDedupVetoMode(raw: string | null | undefined): DedupVetoMode {
@@ -178,8 +180,16 @@ function stripCapitalizedPossessive(raw: string): string {
   return raw;
 }
 
-function tokenMatchKey(tok: VetoToken): string {
-  if (UPPER_ACRONYM_RE.test(tok.raw) && !IGNORED_UPPER_ACRONYMS.has(tok.raw)) {
+function isCaseSensitiveTechToken(raw: string, lower: string, allCapsClaim: boolean): boolean {
+  if (/[\\/_]|::/.test(raw) && isPathOrSymbolIdentifier(raw, lower)) return true;
+  if (isTechnicalDotted(raw)) return true;
+  if (INTERNAL_CAMEL_RE.test(raw)) return true;
+  if (!allCapsClaim && UPPER_ACRONYM_RE.test(raw) && !IGNORED_UPPER_ACRONYMS.has(raw)) return true;
+  return false;
+}
+
+function tokenMatchKey(tok: VetoToken, allCapsClaim: boolean): string {
+  if (isCaseSensitiveTechToken(tok.raw, tok.lower, allCapsClaim)) {
     return tok.raw;
   }
   return stripCapitalizedPossessive(tok.raw).toLowerCase();
@@ -283,6 +293,20 @@ export function extractOperatorTriples(text: string): Set<string> {
   return triples;
 }
 
+function normalizeSignedNumber(raw: string): string {
+  const compact = raw.replace(/\s+/g, '').replace(/[.,]+$/, '');
+  const noPlus = compact.startsWith('+') ? compact.slice(1) : compact;
+  if (noPlus.startsWith('-') && NEGATIVE_ZERO_RE.test(noPlus)) return noPlus.slice(1);
+  return noPlus;
+}
+
+/** Extract signed numeric tokens preserving leading `-` (normalizing `+` and `-0` away). */
+export function extractSignedNumbers(text: string): Set<string> {
+  const norm = text.normalize('NFKC').toLowerCase().replace(/\u2212/g, '-');
+  const matches = norm.match(SIGNED_NUMBER_TOKEN_RE) ?? [];
+  return new Set(matches.map(normalizeSignedNumber));
+}
+
 function setSymmetricDifference(a: ReadonlySet<string>, b: ReadonlySet<string>): string[] {
   const diff: string[] = [];
   for (const x of a) if (!b.has(x)) diff.push(x);
@@ -371,15 +395,19 @@ export function evaluateStructuralDiscriminator(a: string, b: string): DedupVeto
     return { vetoed: true, reason: 'symbol', tokens: opDiff };
   }
 
+  const signedDiff = setSymmetricDifference(extractSignedNumbers(a), extractSignedNumbers(b));
+  if (signedDiff.some(t => t.startsWith('-'))) {
+    return { vetoed: true, reason: 'symbol', tokens: signedDiff };
+  }
+
   const tokensA = tokenizeForVeto(a);
   const tokensB = tokenizeForVeto(b);
-  const keysA = new Set(tokensA.map(tokenMatchKey));
-  const keysB = new Set(tokensB.map(tokenMatchKey));
-  const diffA = tokensA.filter(t => !keysB.has(tokenMatchKey(t)));
-  const diffB = tokensB.filter(t => !keysA.has(tokenMatchKey(t)));
-
   const allCapsA = isAllCapsClaim(tokensA);
   const allCapsB = isAllCapsClaim(tokensB);
+  const keysA = new Set(tokensA.map(t => tokenMatchKey(t, allCapsA)));
+  const keysB = new Set(tokensB.map(t => tokenMatchKey(t, allCapsB)));
+  const diffA = tokensA.filter(t => !keysB.has(tokenMatchKey(t, allCapsA)));
+  const diffB = tokensB.filter(t => !keysA.has(tokenMatchKey(t, allCapsB)));
   const techTokens = [
     ...diffA.filter(t => isTechnicalIdentifier(t, allCapsA)).map(t => t.raw),
     ...diffB.filter(t => isTechnicalIdentifier(t, allCapsB)).map(t => t.raw),
