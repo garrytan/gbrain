@@ -186,10 +186,10 @@ async function recordInboxRejection(
   code: string,
   reason: string,
 ): Promise<void> {
-  ctx.logger.warn(`inbox-folder: ${reason}`);
   if (cfg.writeRejectedReason) {
     await writeRejectedReasonSidecar(cfg.rejectedDirAbs, filename, code, reason).catch(() => {});
   }
+  ctx.logger.warn(`inbox-folder: ${reason}`);
 }
 
 async function handleInboxFileAdd(
