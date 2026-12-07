@@ -150,6 +150,7 @@ describe('gbrain creds set — fail-closed input rules', () => {
     const body = JSON.parse(res.stdout);
     expect(body.code).toBe('creds_stdin_tty');
     expect(body.error.problem.toLowerCase()).toContain('nothing stored');
+    expect(body.error.fix).toContain("printf '%s'");
     expect(body.error.doc_url).toContain('docs/guides/credential-vault.md#creds_stdin_tty');
   });
 
@@ -213,6 +214,83 @@ describe('gbrain creds set — fail-closed input rules', () => {
     const singleChar = await runInProcess(['set', 'x', '--from-env', 'V', '--json'], { env: { V: val } });
     expect(singleChar.exitCode).toBe(0);
     expect(JSON.parse(singleChar.stdout).credential.id).toBe('x:default');
+  });
+
+  it('refuses reserved OAuth-managed provider google without touching the vault', async () => {
+    const val = synthVal('google-refused');
+    const res = await runInProcess(
+      ['set', 'google', '--account', 'alice@example.com', '--from-env', 'V', '--json'],
+      { env: { V: val } },
+    );
+    expect(res.exitCode).toBe(2);
+    const body = JSON.parse(res.stdout);
+    expect(body.code).toBe('creds_input_invalid');
+    expect(body.error.problem).toContain('gbrain google connect');
+    expect(res.stdout).not.toContain(val);
+    expect(existsSync(vaultPath)).toBe(false);
+  });
+
+  it('refuses overwriting an existing oauth2 grant even with --replace and preserves refresh_token and client_ref', async () => {
+    const vault = new FileVaultBackend(vaultPath);
+    const oauthRefresh = ['1//', 'synthetic', 'keep', 'refresh', '001'].join('');
+    const oauthAccess = ['ya29', 'synthetic', 'keep', 'access', '001'].join('.');
+    await vault.commitGrant({
+      entry: {
+        id: 'acme-oauth:default',
+        provider: 'acme-oauth',
+        kind: 'oauth2',
+        client_ref: 'hosted-relay',
+        secret: { access_token: oauthAccess, refresh_token: oauthRefresh, expiry: '2026-12-09T00:00:00.000Z' },
+        meta: { account: 'default', scopes: ['read'], connected_at: '2026-12-01T00:00:00.000Z' },
+      },
+      expectedGeneration: null,
+    });
+
+    const val = synthVal('attempted-overwrite');
+    for (const flags of [['--from-env', 'V', '--json'], ['--replace', '--from-env', 'V', '--json']]) {
+      const res = await runInProcess(['set', 'acme-oauth', ...flags], { env: { V: val } });
+      expect(res.exitCode).toBe(2);
+      const body = JSON.parse(res.stdout);
+      expect(body.code).toBe('creds_input_invalid');
+      expect(body.error.problem).toContain('oauth2');
+      expect(res.stdout).not.toContain(val);
+    }
+
+    const preserved = await vault.get('acme-oauth:default');
+    expect(preserved?.kind).toBe('oauth2');
+    expect(preserved?.client_ref).toBe('hosted-relay');
+    expect(preserved?.secret.refresh_token).toBe(oauthRefresh);
+    expect(preserved?.meta.grant_generation).toBe(1);
+  });
+
+  it('emits valid JSON and intact human output when storing short or JSON-token secrets', async () => {
+    for (const [idx, shortVal] of ['1', 'true', 'ok'].entries()) {
+      const provider = `short${idx}`;
+      const resJson = await runInProcess(['set', provider, '--from-env', 'V', '--json'], {
+        env: { V: shortVal },
+      });
+      expect(resJson.exitCode).toBe(0);
+      const body = JSON.parse(resJson.stdout);
+      expect(body.ok).toBe(true);
+      expect(body.credential.id).toBe(`${provider}:default`);
+      expect(body.credential.grant_generation).toBe(1);
+
+      // Re-running without --replace hits creds_already_exists and still emits valid JSON.
+      const dupJson = await runInProcess(['set', provider, '--from-env', 'V', '--json'], {
+        env: { V: shortVal },
+      });
+      expect(dupJson.exitCode).toBe(2);
+      const dupBody = JSON.parse(dupJson.stdout);
+      expect(dupBody.ok).toBe(false);
+      expect(dupBody.code).toBe('creds_already_exists');
+
+      // Human replace output also keeps generation=2 intact.
+      const repHuman = await runInProcess(['set', provider, '--replace', '--from-env', 'V'], {
+        env: { V: shortVal },
+      });
+      expect(repHuman.exitCode).toBe(0);
+      expect(repHuman.stdout).toContain('generation=2');
+    }
   });
 });
 

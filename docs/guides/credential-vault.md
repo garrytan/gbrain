@@ -36,14 +36,14 @@ gbrain creds set exa --account work --replace --from-env EXA_WORK_API_KEY --json
 
 ### Flags
 
-- `<provider>` — lowercase slug matching `/^[a-z][a-z0-9_-]{0,47}$/` (allows single-character slugs such as `x`).
+- `<provider>` — lowercase slug matching `/^[a-z][a-z0-9_-]{0,47}$/` (allows single-character slugs such as `x`). Reserved OAuth-managed providers (such as `google`) are rejected with `creds_input_invalid`; use their connect command (`gbrain google connect`) instead.
 - `--account <acct>` — account identifier (default `default`; lowercased and trimmed to form `<provider>:<account>`).
 - `--kind api_key|bearer` — credential kind (default `api_key`; OAuth grants use their provider connect flow).
 - `--scopes <csv>` — optional comma-separated capability scopes.
 - `--label <text>` — optional single-line display label.
 - `--offline-capable` — explicit opt-in metadata flag (`meta.offline_capable = true`; default `false`).
 - `--mutating` — marks the credential's upstream API capability as external-state mutating (`meta.mutating = true`; default `false`).
-- `--replace` — required to overwrite an existing `<provider>:<account>` entry. Overwriting bumps `grant_generation`, prints the next-sync device revocation notice in text output, and returns `replaced: true` and `revokes_device_copies: true` in `--json`.
+- `--replace` — required to overwrite an existing `api_key` or `bearer` `<provider>:<account>` entry (existing `oauth2` grants are never overwritten and exit `2` with `creds_input_invalid`). Overwriting bumps `grant_generation`, prints the next-sync device revocation notice in text output, and returns `replaced: true` and `revokes_device_copies: true` in `--json`.
 - `--from-env <VAR>` / `--stdin` — exact XOR: pass one or the other, never both and never neither.
 - `--json` — structured redacted JSON output.
 

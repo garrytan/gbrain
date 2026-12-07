@@ -14,6 +14,11 @@ import type { CredentialKind, CredentialMeta } from './vault.ts';
 /** Provider slug: 1..48 chars, starts with lowercase ASCII letter (allows single-char 'x'). */
 export const PROVIDER_SLUG_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 
+/** Providers whose vault namespace is owned by a dedicated OAuth connect command, not `creds set`. */
+export const OAUTH_MANAGED_PROVIDERS: Readonly<Record<string, string>> = {
+  google: 'gbrain google connect',
+};
+
 /** POSIX environment variable name for --from-env <VAR> (blocks raw secrets passed as var names). */
 export const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 

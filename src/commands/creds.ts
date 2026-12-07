@@ -31,6 +31,7 @@ import { CredentialError, isCredentialError } from '../core/creds/errors.ts';
 import { exportBundle, importBundle, type EncryptedBundle } from '../core/creds/export.ts';
 import {
   ENV_VAR_NAME_RE,
+  OAUTH_MANAGED_PROVIDERS,
   PROVIDER_SLUG_RE,
   buildCredentialStatusRecord,
   formatRedactedErrorTrace,
@@ -135,13 +136,13 @@ function emitCredsError(
       error: safeErr,
       ...(opts.tracePath ? { trace_path: opts.tracePath } : {}),
     };
-    opts.rt.stdout(redactCredentialText(JSON.stringify(payload, null, 2), opts.secrets) + '\n');
+    opts.rt.stdout(JSON.stringify(payload, null, 2) + '\n');
   } else {
     const human =
       `${safeErr.problem}\n  fix: ${safeErr.fix}\n  why: ${safeErr.cause}\n  docs: ${safeErr.doc_url}` +
       (opts.tracePath ? `\n  trace: ${opts.tracePath}` : '') +
       '\n';
-    opts.rt.stderr(redactCredentialText(human, opts.secrets));
+    opts.rt.stderr(human);
   }
   return code;
 }
@@ -295,6 +296,14 @@ function parseSetArgs(args: string[]): ParsedSetArgs {
     );
   }
 
+  const managedConnect = OAUTH_MANAGED_PROVIDERS[provider];
+  if (managedConnect) {
+    throw new CredentialError(
+      'creds_input_invalid',
+      ` (provider "${provider}" is managed by ${managedConnect}; creds set stores api_key/bearer credentials only)`,
+    );
+  }
+
   if ((fromEnv !== undefined) === stdin) {
     throw new CredentialError(
       'creds_input_invalid',
@@ -405,6 +414,12 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
 
     const id = credentialId(parsed.provider, parsed.account);
     const existing = await rt.vault.get(id);
+    if (existing !== null && existing.kind !== 'api_key' && existing.kind !== 'bearer') {
+      throw new CredentialError(
+        'creds_input_invalid',
+        ` (${id} is an ${existing.kind} grant; creds set cannot overwrite OAuth grants — use its provider connect or creds remove flow)`,
+      );
+    }
     if (existing !== null && !parsed.replace) {
       throw new CredentialError('creds_already_exists', ` (${id})`);
     }
@@ -446,14 +461,14 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
         revokes_device_copies: replaced,
         credential: meta,
       };
-      rt.stdout(redactCredentialText(JSON.stringify(out, null, 2), sensitiveValues) + '\n');
+      rt.stdout(JSON.stringify(out, null, 2) + '\n');
     } else {
       const verb = replaced ? 'Replaced' : 'Stored';
       const consequence = replaced ? ' Existing synced device copies will be revoked on next sync.' : '';
       const line =
         `${verb} ${meta.id} (kind=${meta.kind}, generation=${meta.grant_generation ?? 0}, ` +
         `mutating=${meta.mutating === true}, offline_capable=${meta.offline_capable === true}).${consequence}\n`;
-      rt.stdout(redactCredentialText(line, sensitiveValues));
+      rt.stdout(line);
     }
     return 0;
   } catch (err) {

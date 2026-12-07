@@ -86,6 +86,8 @@ interface CatalogEntry {
   problem: string;
   cause: string;
   fix: string;
+  /** True only when fix contains a %s placeholder that should receive detail (e.g. api_not_enabled). */
+  interpolateFix?: boolean;
   /** Optional per-code documentation URL overriding the default Google connect anchor. */
   doc_url?: string;
 }
@@ -234,6 +236,7 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     problem: 'The Google API for this service is not enabled in your project.',
     cause: 'Each API (Gmail, Calendar, People) must be enabled once per Google Cloud project.',
     fix: 'Enable it, then retry: %s',
+    interpolateFix: true,
   },
   rate_limited: {
     problem: 'Google rate-limited the request.',
@@ -373,7 +376,10 @@ export class CredentialError extends Error {
     const problem = entry.problem.includes('%s')
       ? entry.problem.replace('%s', detail ?? '')
       : entry.problem;
-    const fix = entry.fix.includes('%s') ? entry.fix.replace('%s', detail ?? '') : entry.fix;
+    const fix =
+      entry.interpolateFix && entry.fix.includes('%s')
+        ? entry.fix.replace('%s', detail ?? '')
+        : entry.fix;
     super(`${problem} ${fix}`);
     this.name = 'CredentialError';
     this.code = code;
