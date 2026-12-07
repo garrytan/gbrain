@@ -161,6 +161,47 @@ fn extraction_queue_reads_unverified_auto_extracted_pages_as_text() {
 }
 
 #[test]
+fn extraction_pending_leaves_out_the_pages_the_callers_policy_hides() {
+    let dir = TempDir::new("cli-reads-ops-pending-private");
+    let store = open(&dir);
+    let pending = |extra: Value| {
+        let mut fm = json!({ "provenance": "auto-extracted", "status": "unverified" });
+        fm.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        fm
+    };
+    page(
+        &store,
+        "default",
+        "people/open",
+        "person",
+        pending(json!({})),
+    );
+    page(
+        &store,
+        "default",
+        "people/secret",
+        "person",
+        pending(json!({"visibility": "private"})),
+    );
+    let slugs = |policy: Option<PrivacyPolicy>| {
+        store
+            .list_extraction_pending_pages(&ExtractionPendingInput {
+                exclude_private: policy,
+                limit: 10,
+                ..ExtractionPendingInput::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|r| r.slug)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slugs(Some(hide_labels())), vec!["people/open"]);
+    assert_eq!(slugs(None), vec!["people/secret", "people/open"]);
+}
+
+#[test]
 fn identity_finds_a_live_page_by_its_alias_rows_in_the_named_sources_and_refuses_nul() {
     let dir = TempDir::new("cli-reads-ops-alias");
     let store = open(&dir);
