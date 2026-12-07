@@ -664,14 +664,35 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       const journal = await tx.publicationJournalStore();
       const liveBinding = await guardOwnership(tx, journal, row, hostId);
       // F2: a remote member's page takes the readers source default's sharing gives it, decided at this transaction's
-      // commit check (folderReadersStillHold through noGrantFloorReads). Lock default and this source FOR SHARE before
+      // commit check (folderReadersStillHold through noGrantFloorReads). Lock default and this source before
       // the locked membership read below and the page keys: a change to default's federation that started before this
       // write (runFederate holds every source row its scan found, missing a source registered after) then commits
       // first and the fresh sharing check refuses the page unstamped, while a change that starts later waits for this
-      // write. Share locks only, taken first, so neither side waits on a lock the other takes after: no new cycle.
-      if (row.authority.remote) await tx.lockRegisteredSourceIds([...new Set(['default', row.source_id])]);
-      if (prepared.sourceExclusive && !prepared.exclusiveSources?.length) await tx.lockSourceForUpdate(row.source_id);
-      if (prepared.exclusiveSources?.length) await lockCoreSources(tx, prepared.sourceExclusive ? [row.source_id, ...prepared.exclusiveSources] : prepared.exclusiveSources);
+      // write. MF6: each source row is locked once, in plain id order, at the strongest mode the write needs. A FOR
+      // SHARE here with a FOR UPDATE on the same rows later (the sourceExclusive and core locks below) is an
+      // in-transaction upgrade: two writers both holding the SHARE deadlock (40P01) each waiting for the other's
+      // SHARE before it can take the UPDATE, and the upgrade also jumped the plain id order lockCoreSources keeps.
+      // FOR UPDATE carries the same guarantee (the federation change commits first, or waits), so rows an exclusive
+      // lock names take the UPDATE directly and only the remaining share rows take the SHARE, in the same id order.
+      const updateSourceIds = prepared.sourceExclusive || prepared.exclusiveSources?.length
+        ? [...new Set([...(prepared.sourceExclusive ? [row.source_id] : []), ...(prepared.exclusiveSources ?? [])])]
+        : null;
+      const shareSourceIds = row.authority.remote ? [...new Set(['default', row.source_id])] : [];
+      const shareOnlyIds = updateSourceIds ? shareSourceIds.filter(id => !updateSourceIds.includes(id)) : shareSourceIds;
+      if (!updateSourceIds) {
+        if (shareSourceIds.length) await tx.lockRegisteredSourceIds(shareSourceIds);
+      } else if (!shareOnlyIds.length) {
+        if (prepared.sourceExclusive && !prepared.exclusiveSources?.length) await tx.lockSourceForUpdate(row.source_id);
+        if (prepared.exclusiveSources?.length) await lockCoreSources(tx, prepared.sourceExclusive ? [row.source_id, ...prepared.exclusiveSources] : prepared.exclusiveSources);
+      } else {
+        // Both modes: one pass in plain id order, each row at its own mode, so no row is locked twice and no
+        // transaction waits on a row that is out of order with the rows it already holds.
+        const locked: string[] = [...updateSourceIds, ...shareOnlyIds].sort();
+        for (const id of locked) {
+          if (updateSourceIds.includes(id)) await tx.lockSourceForUpdate(id);
+          else await tx.lockRegisteredSourceIds([id]);
+        }
+      }
       if (binding && String(liveBinding?.owner_epoch) !== String(binding.owner_epoch)) throw opError('owner_unavailable', 'Owner epoch changed before publication.',
         `Source ${row.source_id}'s canonical owner changed (a transfer or re-claim) after request ${row.request_id} was prepared, so this host published nothing for it. Inspect the owner and the request before resubmitting; do not claim or transfer the source to push this write through.`,
         { fix: ownerStatusFix(row.source_id) });
