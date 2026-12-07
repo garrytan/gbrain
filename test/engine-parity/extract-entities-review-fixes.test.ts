@@ -379,3 +379,34 @@ describe('engine parity: ship#1, a source slug no page key accepts does not abor
     }, 120_000);
   }
 });
+describe('engine parity: ship#2, a fault in the source visibility check fails the call instead of dropping the backlink', () => {
+  // sourceUnreadableForWriter answered a plain Error from the write-time visibility check as "the writer may not read
+  // the page", so a transient storage or IPC fault silently committed the timeline entry with no backlink and reported
+  // success. An untyped fault is now rethrown, so the transaction rolls back and the call fails, as onWrittenStub's
+  // classification of the same fault does.
+  test('a plain error from the write-time source visibility check fails the call and stores nothing, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      // The owner's call on a source page that names only the owner as its reader: the write-time visibility check
+      // then reads the page's policy rows (readLinkTargetPages), which is the read that fails below. A page the empty
+      // identity may open is answered by the probe's shortcut before that read, so it cannot carry this fault.
+      await setOwner(arm.engine, 'bob-example');
+      await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: { readable_by: ['member:bob-example'] } } as never, { sourceId: SRC });
+      await arm.engine.putPage(STUB, KIM_PAGE as never, { sourceId: SRC });
+      let locked = false;
+      const restores = [overrideMethod(arm.engine, 'lockPageKeys', original => async function (this: unknown, ...args: unknown[]) {
+        if ((args[0] as Array<{ slug: string }>).some(k => k.slug === 'notes/lunch')) locked = true;
+        return original.apply(this, args);
+      }), overrideMethod(arm.engine, 'readLinkTargetPages', original => async function (this: unknown, ...args: unknown[]) {
+        if (locked && (args[1] as string[])[0] === 'notes/lunch') throw new Error('readLinkTargetPages: connection closed');
+        return original.apply(this, args);
+      })];
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { for (const restore of restores) restore(); }
+      expect({ backend: arm.backend, outcome: reply.outcome, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, outcome: 'internal_error', timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});

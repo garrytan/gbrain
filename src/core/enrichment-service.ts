@@ -541,14 +541,18 @@ async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | und
  * With the writer's write authority (MF2), the page is judged as put_page's publication judges a write target
  * (authorizePageVisibility), which re-resolves the member the authority is bound to and that member's access from the
  * rows; without one, the caller-access record the request started under decides, as before. A check that could not run
- * (CHECK_FAILURES) is rethrown, so it fails the call instead of answering as a missing page.
+ * (CHECK_FAILURES) or any other fault is rethrown, so it fails the call instead of answering as a missing page; only a
+ * typed visibility refusal answers as unreadable.
  */
 async function sourceUnreadableForWriter(tx: BrainEngine, authority: WriteAuthority | undefined, remote: boolean | undefined,
   sourceId: string, slug: string): Promise<boolean> {
   if (!authority) return await remoteTargetUnreadable(tx, remote, sourceId, slug);
   if (!await tx.readPageSnapshot(slug, { sourceId })) return true; // a live page only
   try { await authorizePageVisibility(tx, authority, slug); return false; } catch (error) {
-    if (error instanceof OperationError && CHECK_FAILURES.has(error.code)) throw error;
+    // Only a typed visibility refusal answers as unreadable. A storage or runtime fault — an untyped error, or one of
+    // the CHECK_FAILURES codes (F6) — is rethrown, so it fails the call instead of silently dropping the backlink, as
+    // onWrittenStub's classification of the same fault does.
+    if (!(error instanceof OperationError) || CHECK_FAILURES.has(error.code)) throw error;
     return true; // the writer may not read the page: no link, the reply a missing source page gets
   }
 }
