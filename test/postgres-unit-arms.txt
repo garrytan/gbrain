@@ -302,6 +302,7 @@ test/engine-parity/embedding-install.test.ts
 test/engine-parity/enclosed-plain-root.test.ts
 test/engine-parity/enforced-member-reads.test.ts
 test/engine-parity/entity-anchor-reads.test.ts
+test/engine-parity/extract-entities-review-fixes.test.ts
 test/engine-parity/entity-basename.test.ts
 test/engine-parity/entity-card-option-reads.test.ts
 test/engine-parity/entity-card-references.test.ts
@@ -462,6 +463,7 @@ test/engine-parity/meetings-connector-sync-end-to-end.test.ts
 test/engine-parity/meetings-sync.test.ts
 test/engine-parity/member-writes-hidden-entities.test.ts
 test/engine-parity/member-writes-on-hidden-pages.test.ts
+test/engine-parity/member-write-rechecks.test.ts
 test/engine-parity/memory-mutation-reads.test.ts
 test/engine-parity/memory-proposal-reads.test.ts
 test/engine-parity/memory-recall-dates.test.ts
