@@ -815,7 +815,7 @@ export function settlePending(root: string): void {
  * commit, or null when the paths had no change. A named path git left out fails
  * `commit_paths_skipped` after the rest is committed (GST-2116).
  */
-export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number }): string | null {
+export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
   assertNoOperationInProgress(root);
@@ -827,7 +827,7 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     if (PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   }
-  try {
+  try { opts.beforeCommit?.();
     const pending = withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
     const scope = { roots, lockPath: lock.lockPath, markHeld: false };
     let commit: ReturnType<typeof commitPaths>;

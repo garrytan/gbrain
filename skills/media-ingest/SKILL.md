@@ -38,6 +38,7 @@ writes_to:
 Ingest video, audio, PDF, book, screenshot, and GitHub repo content into the brain.
 
 > **Filing rule:** Read `skills/_brain-filing-rules.md` before creating any new page.
+> **First-party catalog:** If the user wants to catalog their OWN published YouTube channel, playlists, podcast RSS, talks, or archive continuously (keyless, deterministic, zero-AI), use `gbrain sources add <id> --kind published-works` and `gbrain works` instead of manual single-item scraping — see `docs/guides/published-works.md`.
 
 ## Input
 

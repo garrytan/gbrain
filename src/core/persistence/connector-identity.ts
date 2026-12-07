@@ -33,12 +33,14 @@ import { parseIMessageSourceConfig } from '../imessage/source-config.ts';
 import type { IMessageSourceConfig } from '../imessage/types.ts';
 import { parseAppleContactsSourceConfig } from '../apple-contacts/source-config.ts';
 import type { AppleContactsSourceConfig } from '../apple-contacts/types.ts';
+import { parsePublishedWorksSourceConfig } from '../published-works/source-config.ts';
+import type { PublishedWorksSourceConfig } from '../published-works/types.ts';
 import { assertNever } from '../types.ts';
 
 import type { ConnectorKind } from './connector-kinds.ts';
 
 export { CONNECTOR_KINDS_SQL, CONNECTOR_SOURCE_KINDS, isConnectorSourceKind, type ConnectorKind } from './connector-kinds.ts';
-export type ConnectorConfig = GoogleSourceConfig | GitHubSourceConfig | MeetingsSourceConfig | SlackSourceConfig | IMessageSourceConfig | AppleContactsSourceConfig;
+export type ConnectorConfig = GoogleSourceConfig | GitHubSourceConfig | MeetingsSourceConfig | SlackSourceConfig | IMessageSourceConfig | AppleContactsSourceConfig | PublishedWorksSourceConfig;
 type LeafClass = 'identity' | 'excluded';
 /** An identity leaf left out of the digest while it holds the default it was introduced with (#6561). */
 interface ElidedLeaf { elideWhen: unknown }
@@ -52,7 +54,7 @@ const underAuto = (config: GitHubSourceConfig): LeafClass => config.scope === 'a
  * identity at runtime, never the exclusion list.
  */
 export const CONNECTOR_LEAF_RULES: { google: Record<string, LeafClass | ElidedLeaf>; github: Record<string, Rule>; meetings: Record<string, LeafClass>; slack: Record<string, LeafClass>;
-  imessage: Record<string, LeafClass>; 'apple-contacts': Record<string, LeafClass> } = {
+  imessage: Record<string, LeafClass>; 'apple-contacts': Record<string, LeafClass>; 'published-works': Record<string, LeafClass> } = {
   google: {
     account: 'identity', services: 'identity', historyDays: 'identity', futureDays: 'identity', calendarId: 'identity', dir: 'identity',
     contactsDir: { elideWhen: DEFAULT_CONTACTS_DIR },
@@ -87,6 +89,12 @@ export const CONNECTOR_LEAF_RULES: { google: Record<string, LeafClass | ElidedLe
     // How the box reaches the helper (address, port, proxy), where the token file lives and the schedule never change
     // which Contacts store a sweep reads.
     helperHost: 'excluded', helperPort: 'excluded', proxy: 'excluded', tokenFile: 'excluded', syncIntervalMin: 'excluded',
+  },
+  'published-works': {
+    record: 'identity', dir: 'identity',
+    // Adding/removing feeds, updating owner slug/link sources, API key env var, or sync cadence must not re-key the
+    // catalog cursor or orphan pinned slugs, suppressions, or held items.
+    ownerSlug: 'excluded', tokenEnv: 'excluded', linkSources: 'excluded', syncIntervalMin: 'excluded', feeds: 'excluded',
   },
 };
 
@@ -139,6 +147,7 @@ export function parseConnectorConfig(kind: ConnectorKind, raw: Record<string, un
     case 'slack': return parseSlackSourceConfig(raw, localPath ?? '');
     case 'imessage': return parseIMessageSourceConfig(raw);
     case 'apple-contacts': return parseAppleContactsSourceConfig(raw);
+    case 'published-works': return parsePublishedWorksSourceConfig(raw, localPath ?? '');
     default: return assertNever(kind);
   }
 }
