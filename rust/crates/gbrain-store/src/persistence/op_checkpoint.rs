@@ -50,7 +50,7 @@ pub(super) fn parent_key(op: &str, fingerprint: &str) -> Result<Vec<u8>> {
 }
 
 /// `d 0x07 <op> 0x00 <fingerprint> 0x00`: the prefix of one checkpoint's paths.
-fn paths_prefix(op: &str, fingerprint: &str) -> Result<Vec<u8>> {
+pub(super) fn paths_prefix(op: &str, fingerprint: &str) -> Result<Vec<u8>> {
     let mut key = vec![keys::PERSISTENCE, super::CHECKPOINT_PATH];
     key.extend_from_slice(text(op, "op")?.as_bytes());
     key.push(0);

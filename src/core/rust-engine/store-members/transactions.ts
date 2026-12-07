@@ -262,6 +262,10 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
     restoreCensus: refuseSeed('restoreCensus'), restoreQuarantine: refuseSeed('restoreQuarantine'),
     // The engine swap fences the store from the shadow child's own handle, never inside a transaction.
     swapFence: refuseSeed('swapFence'),
+    // The managed carry runs on the engine's own store from the shadow child, never inside a transaction.
+    managedCarryPlan: refuseSeed('managedCarryPlan'), carryManagedRows: refuseSeed('carryManagedRows'), carryManagedDelete: refuseSeed('carryManagedDelete'),
+    carryManagedClear: refuseSeed('carryManagedClear'), carryManagedEntries: refuseSeed('carryManagedEntries'), carryManagedDigest: refuseSeed('carryManagedDigest'),
+    carryManagedFinish: refuseSeed('carryManagedFinish'),
   };
   return Object.create(parent, {
     _txScope: { value: scope, writable: false, enumerable: false },

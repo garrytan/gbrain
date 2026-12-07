@@ -1,7 +1,7 @@
 /**
  * The engine swap's store fence (docs/guides/engine-swap.md#write-fence) as a whole operation (owner-ipc/whole-op.ts).
  * `gbrain engine swap` reaches the Rust store through the process that owns it (a `gbrain serve`, a shadow child), or
- * opens the store itself when no process does. Either way one store call reads, installs or accepts the fence marker,
+ * opens the store itself when no process does. Either way one store call reads, installs, accepts or releases the fence marker,
  * so a long-lived owner never blocks the fence, and no second process opens the store beside its owner.
  *
  * The call writes one meta record straight through the store, not through the persistence journal, so it is sent to an
@@ -12,9 +12,9 @@ import { callerIsRemote } from './owner-ipc/client.ts';
 import { ownerIpcRefusal } from './owner-ipc/routes.ts';
 import type { RustStore, SwapFenceMarker } from './store.ts';
 
-export type SwapFenceOp = 'read' | 'install' | 'accept';
+export type SwapFenceOp = 'read' | 'install' | 'accept' | 'release';
 
-const OPS: ReadonlySet<string> = new Set<SwapFenceOp>(['read', 'install', 'accept']);
+const OPS: ReadonlySet<string> = new Set<SwapFenceOp>(['read', 'install', 'accept', 'release']);
 
 /** Runs one fence call on the store `engine` owns. `engine` is the owner's engine: a `RustEngine` that holds the store. */
 export async function engineSwapFence(engine: object, op: SwapFenceOp, runId: string): Promise<SwapFenceMarker | null> {

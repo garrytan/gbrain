@@ -46,12 +46,12 @@ use serde_json::{Value, json};
 mod release;
 pub(crate) use release::add_persistence_counters_in;
 pub use release::{CounterDelta, ReleaseRead};
-pub(crate) use release::{brain_managed_in, is_brain_mode_key};
+pub(crate) use release::{brain_managed_in, brain_mode_key, is_brain_mode_key};
 
 /// `persistence_worktrees.state` CHECK.
-const WORKTREE_STATES: &[&str] = &["active", "draining", "recovering", "retired"];
+pub(super) const WORKTREE_STATES: &[&str] = &["active", "draining", "recovering", "retired"];
 /// `persistence_host_bindings.git_durability` CHECK (null is allowed).
-const GIT_DURABILITY: &[&str] = &["enabled", "disabled"];
+pub(super) const GIT_DURABILITY: &[&str] = &["enabled", "disabled"];
 
 pub(super) const WORKTREE: u8 = 0x01;
 pub(super) const HOST_BINDING: u8 = 0x02;

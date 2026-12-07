@@ -974,3 +974,51 @@ Pinned by `test/engine-parity/receipt-compaction-step.test.ts`, `test/engine-par
 | `renewConsumerRow(renewal, opts?)`, `deleteConsumerRow(key, opts?)` | no file under `src/` or `crates/` names them | The store keeps no consumer heartbeat rows. `stampWorktreeHeartbeats` is a native method (`crates/gbrain-napi/src/families/worktrees.rs:215`); no TypeScript member calls it. |
 | `lockEffectGuard(worktreeId)` | served (`store-members/effect-worker.ts`): `null` with no worktree; otherwise `brain.readWorktreeOwner(worktreeId)` as `{ owner_host_id, state }`, or `null` when no worktree has the id; a non-uuid id refuses as `::uuid` does | The store runs one write at a time, so the SQL guard's share locks have nothing to wait for. |
 | `requireSynchronousCommit()` | refuses: classified `transactions` (`members/foundation.ts:8`) | A store commit makes every write durable before it returns (`kv.rs` `commit`), so the store has no asynchronous commit to turn off. |
+
+## Managed carry
+
+A managed brain (one with persistence state) moves to the Rust store with its persistence relations as native records,
+not as a replay: the engine swap run sends rows in the seed's Postgres-text row format and the store writes the records
+the native readers return (`crates/gbrain-store/src/persistence/carry.rs`, `carry/rows.rs`). It is not part of the seed
+plan: `seed.rs` `GROUPS`, `plan()` and `not_copied` are unchanged, and the carry has its own plan. Every write is a
+seed-trust write for one run, so it is refused with `engine_swap_write_fenced` while another run's fence is installed
+and runs after `release`.
+
+| Member | What it does |
+| --- | --- |
+| `managedCarryPlan()` | `{ version: 1, relations: [{ relation, key, columns, carry }] }`. `carry` is `rows` (stored as records) or `derived` (validated and digested, nothing stored per row). Read only; needs no seed. |
+| `carryManagedRows({ seedId, runId, relation, rows, digests })` | `{ stored }`. Upserts by key and stores one digest entry per row under the carry's own prefix. `invalid_argument` for an unknown relation or column, a missing column, or digests that do not align or are not hex. A run id that differs from the one the carry holds refuses with `invalid_state`. |
+| `carryManagedDelete({ seedId, runId, relation, sorts })` | `{ deleted }`. Removes the records and digest entries for the hex sort keys. An effect record is removed only when its stored id matches the entry, so a delete then insert that reorders keys cannot remove the new row. |
+| `carryManagedClear({ seedId, runId, relation })` | `{ cleared }`. Removes every carried record of the relation and all its digest entries in one write, so a run can restart the relation's pre-copy. A derived relation clears its entries only. `persistence_brain` resets the mode record and the shared-skill flag; it does not undo the identity adoption below. |
+| `carryManagedEntries({ seedId, relation, sorts })` | `[{ sort, digest \| null }]`. |
+| `carryManagedDigest({ seedId, relation })` | `{ rows, digest }` over the digest entries, with the `relationDigest` algebra (`u32be(len sort) \|\| sort \|\| digest32`, in sort order). |
+| `carryManagedFinish({ seedId, runId })` | `{ relations: [{ relation, rows, digest }], floors }`. Idempotent. |
+
+Which relations are `rows` and which are `derived`:
+
+- `rows`: `op_checkpoints`, `op_checkpoint_paths` (the `created_at` column has no native home: it is validated and not
+  stored), `persistence_brain`, `persistence_host_bindings`, `persistence_counters`, `persistence_effects`,
+  `persistence_local_writers`, `persistence_requests`, `persistence_source_bindings`, `persistence_topology_changes`,
+  `persistence_worktree_refreshes`, `persistence_worktrees`, `sync_wanted_markers`.
+- `persistence_brain`: `enabled`, `mode_epoch` and `activated_at` go to the brain mode record;
+  `skill_bundles_enabled` and `writer_protocol_floor` go to the shared-skill flag record (the defaults `false, 1`
+  delete it). `brain_id` and `writer_version_cutoff` are adopted by finish into the store's format record: a different
+  id sets `rotated_from`, `created_at_us` becomes the cutoff, and `FORMAT` on disk follows.
+- `derived`: `persistence_writer_protocols` (each row is validated and its worktree checked at finish; the per-row
+  `protocol_version` and `registered_at` have no native record, and keeping them would need a new record kind),
+  `git_canonical_brain` (`strict_sources` must equal the number of sources whose `config.canonical` is `git`; an absent
+  row is accepted), `persistence_consumers` (any row refuses with `invalid_state`: the store keeps no consumer rows).
+
+`carryManagedFinish` rebuilds what derives from the carried records and refuses what it cannot rebuild:
+
+- the request-id index (`j`), the `journal_outstanding` counters (brain and per principal, non-terminal requests only)
+  and `next_sequence`, which it raises above the largest carried sequence; duplicate sequences or request keys refuse;
+- the effect order index (`d 0x06`); duplicate effect ids refuse, and each effect's `request_id` must be a stored
+  request. Effect id gaps are not kept: the next id is the largest plus 1;
+- local writers must have unique `credential_hash` values;
+- `floors` is `{ next_sequence, max_sequence, requests, outstanding, effects, max_effect_id, brain_id }`.
+
+The `rows` and `digest` it returns per relation are computed from the digest entries the caller sent, not from the native
+records re-encoded as Postgres text. Several relations are lossy natively, so a re-encode could not match the
+primary's digest; the run compares these with the primary's own digests. Foreign keys other than the ones named above
+(request to worktree, binding to worktree) are not checked.
