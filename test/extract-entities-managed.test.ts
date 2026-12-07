@@ -271,6 +271,46 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
+  // D2: the reply judges the link and the caller's read of its page on the same row, so a private linked page replaced
+  // at its name by a readable one right after the link read is still never reported.
+  test('a member key\'s reply never says a backlink was made to a private source page replaced at its name while the reply is built', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const putPage = operations.find(o => o.name === 'put_page')!.handler;
+      const deletePage = operations.find(o => o.name === 'delete_page')!.handler;
+      await putPage(ctx, { slug: 'people/cedar-example', content: '---\ntype: person\ntitle: Cedar Example\n---\n\nSee [Private](meetings/private).\n' });
+      await memberKey(engine);
+      const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const raw = target.executeRaw!;
+      let fired = false, checking = false;
+      target.executeRaw = async function (this: unknown, ...args: unknown[]) {
+        const result = await raw.apply(this, args);
+        const params = args[1] as unknown[] | undefined;
+        if (fired || checking || !String(args[0]).includes('FROM links l') || params?.[2] !== 'meetings/private') return result;
+        checking = true;
+        try { if (!(await engine.getTimeline('people/cedar-example')).length) return result; } finally { checking = false; }
+        fired = true;
+        // Through the page door, as the owner: the private page and its link are purged, and a new page every member
+        // reads takes its name.
+        await deletePage(ctx, { slug: 'meetings/private', purge: true, request_id: crypto.randomUUID(),
+          expected_revision: (await engine.readPageSnapshot('meetings/private'))!.revision });
+        await putPage(ctx, { slug: 'meetings/private', content: '---\ntype: meeting\ntitle: Open\n---\n\nOpen notes.\n' });
+        return result;
+      };
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/private' });
+        const linked = await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
+          WHERE f.slug='people/cedar-example' AND t.slug='meetings/private'`);
+        expect({ fired, newPageLinked: linked.length > 0, entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action, e.backlinkCreated]) })
+          .toEqual({ fired: true, newPageLinked: false, entities: [['people/cedar-example', 'updated', false]] });
+      } finally { target.executeRaw = raw; await live.close(); }
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await seed(engine);
+      await engine.putPage('meetings/private', { type: 'meeting', title: 'Private', compiled_truth: 'Private notes.', timeline: '',
+        frontmatter: { readable_by: ['member:alice-example'] } });
+    } });
+  }, 180_000);
+
   // Already green before the unmanaged stub fix: the managed stub is a create-only put_page, so a page written at its
   // slug after the call looked is kept. Known limit: the race stops the whole batch with the refusal.
   test('a page written at a new entity\'s slug while the call runs is kept, and the batch stops with the refusal', async () => {

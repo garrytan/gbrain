@@ -35,7 +35,7 @@ import { confirmedCoMembers } from './entity-identity.ts';
 import type { SearchResult } from './types.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
-import { remoteTargetHidden, remoteTargetUnreadable } from './persistence/page-visibility.ts';
+import { remoteReadPolicySql, remoteTargetHidden, remoteTargetUnreadable } from './persistence/page-visibility.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
 import { deriveTrust, lowerDerivedPageIn, lowerToDerivedTier } from './trust/taint.ts';
@@ -554,13 +554,12 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
         await lowerToDerivedTier(tx, 'timeline_entries', rows.map(row => Number(row.id)), step.derivation.trust);
       }, step.derivation.trust);
       // D2: a source page the caller cannot read, or one with no live row, answers as a missing one, so the reply never
-      // says a link to it exists. The link is read first, between live rows only, and the source page checked after: a
-      // page made hidden or removed after the link read is caught by the check, and a page or link made after it is
-      // never read.
+      // says a link to it exists. One read checks the link, both live rows and the caller's read policy on the linked
+      // row, so a page renamed, replaced or made private around the read is judged as the row the link names.
+      const readable = ctx.remote === false ? 'TRUE' : await remoteReadPolicySql(engine, 't');
       const backlinkCreated = (await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
-        WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL LIMIT 1`,
-        [step.sourceId, slug, step.sourceSlug])).length > 0
-        && !await remoteTargetUnreadable(engine, ctx.remote, step.sourceId, step.sourceSlug);
+        WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL AND (${readable}) LIMIT 1`,
+        [step.sourceId, slug, step.sourceSlug])).length > 0;
       return { ...step.result, timelineAdded: step.entry !== null, backlinkCreated };
     } catch (error) { return { error }; }
   }));
