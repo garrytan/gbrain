@@ -2348,6 +2348,7 @@
     "context.hot_memory.ranking",
     "context.hot_memory.session_only",
     "context.proactive_brief",
+    "context.prompt_cache_mode",
     "conversation_parser.llm_fallback_enabled",
     "cross_project_learnings",
     "cycle.calibration_profile.budget_usd",

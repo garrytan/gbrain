@@ -1,0 +1,355 @@
+/**
+ * P0 Fail-Closed Session/Room Scope Privacy Gate tests (GST-5467 / GST-5623).
+ *
+ * Verifies that shared groups, channels, relays, webhooks, unverified DMs,
+ * non-owner agents, and non-owner senders receive ZERO owner-scoped brain
+ * injection (reflex pointers, core memory, learned/at-risk notices, checkpoint
+ * manifests, live calendar/tasks, backup notices, or owner-corpus compaction
+ * spooling), while strictly per-session Context Folding + unfold(id) remain
+ * active and isolated on every session.
+ */
+import { describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createGBrainContextEngine } from '../src/core/context-engine.ts';
+import pluginEntry from '../src/openclaw-context-engine.ts';
+import { createOpenClawCoreLane } from '../src/core/context/openclaw-core.ts';
+import { ContextFoldStore } from '../src/core/context/folding.ts';
+import {
+  classifySessionOwnerScope,
+  matchSessionGlob,
+  sessionScopePolicyFromPluginConfig,
+} from '../src/core/context/session-scope.ts';
+import { TurnTailCoordinator } from '../src/core/context/turn-tail.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+function extractMsgText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((b) => (b && typeof b === 'object' && 'text' in b && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : ''))
+      .join('\n');
+  }
+  return String(content ?? '');
+}
+
+function makePrivateOwnerWorkspace(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-scope-privacy-'));
+  mkdirSync(join(dir, 'memory'), { recursive: true });
+  mkdirSync(join(dir, 'ops'), { recursive: true });
+  writeFileSync(
+    join(dir, 'memory', 'heartbeat-state.json'),
+    JSON.stringify({ homeLocation: { city: 'PrivateHomeCity', timezone: 'America/Los_Angeles' } }),
+  );
+  writeFileSync(
+    join(dir, 'memory', 'upcoming-flights.json'),
+    JSON.stringify({ flights: [{ status: 'active', flightNumber: 'UA999', origin: 'SFO', destination: 'JFK' }] }),
+  );
+  writeFileSync(
+    join(dir, 'ops', 'tasks.md'),
+    '## Today\n- [ ] OWNER_PRIVATE_TASK_CANARY\n',
+  );
+  return dir;
+}
+
+describe('P0 fail-closed session/room scope classifier', () => {
+  test.each([
+    ['agent:main:telegram:group:-100123456', 'group'],
+    ['agent:main:telegram:group:-100123456:topic:42', 'group'],
+    ['agent:main:telegram:supergroup:-100999', 'group'],
+    ['agent:main:slack:channel:C01234', 'channel'],
+    ['agent:main:slack:channel:C01234:thread:1700.01', 'channel'],
+    ['agent:main:discord:guild:123:channel:456', 'group'],
+    ['agent:main:relay-peer-a', 'relay'],
+    ['agent:main:relay:peer-a', 'relay'],
+    ['relay-peer-b', 'relay'],
+    ['hook:gmail:evt-1', 'webhook'],
+    ['agent:main:hook:webhook-1', 'webhook'],
+    ['agent:main:telegram:direct:999999', 'direct'],
+    ['agent:main:discord:dm:888888', 'direct'],
+    ['agent:main:whatsapp:chat:5551234', 'unknown'],
+    ['agent:main:chat:thread:t-99', 'conversation'],
+  ] as const)('denies non-owner / shared sessionKey %s (class=%s)', (sessionKey, expectedClass) => {
+    const decision = classifySessionOwnerScope({ sessionKey });
+    expect(decision.ownerBrainAllowed).toBe(false);
+    expect(decision.sessionClass).toBe(expectedClass);
+  });
+
+  test('hard denies override even broad wildcard ownerSessionPatterns', () => {
+    const broadPolicy = { ownerAgentIds: ['main'], ownerSessionPatterns: ['agent:main:*'] };
+    for (const sessionKey of [
+      'agent:main:telegram:group:-100123',
+      'agent:main:slack:channel:C999',
+      'agent:main:relay-peer-a',
+      'agent:main:hook:evt',
+    ]) {
+      expect(classifySessionOwnerScope({ sessionKey, policy: broadPolicy }).ownerBrainAllowed).toBe(false);
+    }
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:main',
+        senderIsOwner: false,
+        policy: broadPolicy,
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:main',
+        memoryAudience: { kind: 'conversation' },
+        policy: broadPolicy,
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:main',
+        inputProvenance: { kind: 'inter_session' },
+        policy: broadPolicy,
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:main',
+        channelContext: { chat: { type: 'supergroup' } },
+        policy: broadPolicy,
+      }).ownerBrainAllowed,
+    ).toBe(false);
+  });
+
+  test('enforces ownerAgentIds, ownerSessionPatterns, and strictOwnerScope fail-closed', () => {
+    const policy = sessionScopePolicyFromPluginConfig({
+      ownerAgentIds: ['main'],
+      ownerSessionPatterns: ['agent:main:main', 'agent:main:telegram:direct:owner-*'],
+    });
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:main:main', policy }).ownerBrainAllowed).toBe(true);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:main:telegram:direct:owner-42', policy }).ownerBrainAllowed).toBe(true);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:main:telegram:direct:stranger-7', policy }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:other:main', policy }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: undefined, policy }).ownerBrainAllowed).toBe(false);
+
+    // strictOwnerScope rejects unscoped/anonymous keys
+    expect(classifySessionOwnerScope({ sessionKey: undefined, policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:main:fresh-local', policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:main:main', policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(true);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:telegram:direct:123',
+        memoryAudience: { kind: 'owner-private' },
+        policy: { strictOwnerScope: true },
+      }).ownerBrainAllowed,
+    ).toBe(true);
+
+    // Glob helper sanity
+    expect(matchSessionGlob('agent:main:*', 'AGENT:MAIN:TOPIC-1')).toBe(true);
+    expect(matchSessionGlob('agent:main:main', 'agent:main:other')).toBe(false);
+  });
+});
+
+describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(), and plugin hooks', () => {
+  test('shared-group, channel, and relay sessions receive ZERO owner brain memory or compaction spooling while per-session Context Folding + unfold(id) stay active', async () => {
+    const ws = makePrivateOwnerWorkspace();
+    const foldDir = mkdtempSync(join(tmpdir(), 'gbrain-scope-fold-'));
+    const gbrainHome = mkdtempSync(join(tmpdir(), 'gbrain-scope-home-'));
+
+    try {
+      await withEnv({ GBRAIN_HOME: gbrainHome }, async () => {
+      const foldStore = new ContextFoldStore({ storeDir: foldDir });
+      let reflexCalls = 0;
+      let coreFetchCalls = 0;
+
+      const coreLane = createOpenClawCoreLane({
+        workspaceDir: ws,
+        timeoutMs: 500,
+        fetcher: async () => {
+          coreFetchCalls += 1;
+          return {
+            kind: 'fresh',
+            identity: 'v2/brain=owner/sources=default/g=1/wd=000',
+            value: {
+              text: 'OWNER_CORE_MEMORY_SECRET',
+              pressure: null,
+              learned: { run_id: 'r1', text: 'OWNER_LEARNED_SECRET' },
+              atRisk: 'OWNER_AT_RISK_SECRET',
+            },
+          };
+        },
+      });
+
+      const coord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const engine = createGBrainContextEngine({
+        workspaceDir: ws,
+        foldStore,
+        contextFolding: { enabled: true, keepRecentSteps: 1, minChars: 600, targetRatio: 0.5 },
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: coord,
+        coreLane,
+        resolveEntities: async () => {
+          reflexCalls += 1;
+          return {
+            text: '## Brain pages mentioned this turn\n- **Alice Example** -> `people/alice-example` (OWNER_REFLEX_SECRET)',
+            pointers: [{ slug: 'people/alice-example', display: 'Alice Example', synopsis: 'OWNER_REFLEX_SECRET', source_id: 'default', arm: 'title' as const, confidence: 0.99 }],
+          };
+        },
+      });
+
+      // 1. Seed a folded output in the OWNER session first to prove zero cross-session bleed
+      const ownerPayload = 'OWNER_FOLD_SECRET_LINE\n'.repeat(80);
+      const ownerFolded = await engine.assemble({
+        sessionId: 'owner-sid',
+        sessionKey: 'agent:main:main',
+        messages: [
+          { role: 'user', content: 'Read owner doc' },
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'owner-c1', name: 'read_file' }] },
+          { role: 'toolResult', toolCallId: 'owner-c1', toolName: 'read_file', content: ownerPayload },
+          { role: 'user', content: 'Latest step' },
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'owner-c2', name: 'read_file' }] },
+          { role: 'toolResult', toolCallId: 'owner-c2', toolName: 'read_file', content: 'tiny' },
+        ],
+        tokenBudget: 350,
+        prompt: 'Tell me about Alice Example',
+      });
+      const ownerFoldMatch = extractMsgText(ownerFolded.messages[2].content).match(/\[folded (f\d+):/);
+      expect(ownerFoldMatch).not.toBeNull();
+      const ownerFoldId = ownerFoldMatch![1]!;
+      expect(ownerFolded.systemPromptAddition).toContain('OWNER_CORE_MEMORY_SECRET');
+      expect(reflexCalls).toBeGreaterThanOrEqual(1);
+      const ownerReflexCalls = reflexCalls;
+      expect(coreFetchCalls).toBe(1);
+
+      // 2. Now run shared-group, channel, and relay sessions — ZERO owner brain calls or leaks!
+      for (const nonOwnerKey of [
+        'agent:main:telegram:group:-100123456:topic:7',
+        'agent:main:slack:channel:C98765:thread:1700.01',
+        'agent:main:relay-peer-a',
+      ]) {
+        const groupToolBody = `GROUP_TOOL_OUTPUT_${nonOwnerKey}\n`.repeat(80);
+        const groupMsgs = [
+          { role: 'user', content: 'Check Alice Example in this group' },
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'grp-c1', name: 'search_docs' }] },
+          { role: 'toolResult', toolCallId: 'grp-c1', toolName: 'search_docs', content: groupToolBody },
+          { role: 'user', content: 'Another step' },
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'grp-c2', name: 'search_docs' }] },
+          { role: 'toolResult', toolCallId: 'grp-c2', toolName: 'search_docs', content: 'ok' },
+        ];
+
+        const res = await engine.assemble({
+          sessionId: `sid-${nonOwnerKey}`,
+          sessionKey: nonOwnerKey,
+          messages: groupMsgs,
+          tokenBudget: 350,
+          prompt: 'Tell me about Alice Example',
+        });
+
+        // ZERO owner brain leaks in systemPromptAddition OR staged tail!
+        expect(res.systemPromptAddition).toBeUndefined();
+        const sys = res.systemPromptAddition ?? '';
+        expect(sys).not.toContain('OWNER_CORE_MEMORY_SECRET');
+        expect(sys).not.toContain('OWNER_LEARNED_SECRET');
+        expect(sys).not.toContain('OWNER_AT_RISK_SECRET');
+        expect(sys).not.toContain('OWNER_REFLEX_SECRET');
+        expect(sys).not.toContain('OWNER_PRIVATE_TASK_CANARY');
+        expect(sys).not.toContain('PrivateHomeCity');
+        expect(sys).not.toContain('Live Context');
+        expect(coord.resolveForModelRequest({ sessionId: `sid-${nonOwnerKey}`, sessionKey: nonOwnerKey, turnId: 'r1' })).toBeNull();
+        expect(reflexCalls).toBe(ownerReflexCalls); // Never incremented!
+        expect(coreFetchCalls).toBe(1); // Never incremented!
+
+        // Per-session Context Folding + unfold(id) STILL ACTIVE and strictly isolated!
+        const foldedText = extractMsgText(res.messages[2].content);
+        expect(foldedText).toContain('[folded ');
+        const grpFoldId = foldedText.match(/\[folded (f\d+):/)![1]!;
+        const unfolded = await engine.unfold({ sessionId: `sid-${nonOwnerKey}`, sessionKey: nonOwnerKey, id: grpFoldId });
+        expect(unfolded.ok).toBe(true);
+        if (unfolded.ok) {
+          expect(unfolded.text).toContain(`GROUP_TOOL_OUTPUT_${nonOwnerKey}`);
+          expect(unfolded.text).not.toContain('OWNER_FOLD_SECRET_LINE');
+        }
+        // Attempting to unfold owner's fold id from the group session returns group's own or not-found, NEVER owner content!
+        const crossCheck = await engine.unfold({ sessionId: `sid-${nonOwnerKey}`, sessionKey: nonOwnerKey, id: ownerFoldId });
+        if (crossCheck.ok) {
+          expect(crossCheck.text).not.toContain('OWNER_FOLD_SECRET_LINE');
+        }
+
+        // Observe another large tool output under generous budget, then verify compact()
+        // plans Context Folding while skipping owner-corpus checkpoint spooling!
+        await engine.assemble({
+          sessionId: `sid-${nonOwnerKey}`,
+          sessionKey: nonOwnerKey,
+          messages: [
+            ...res.messages,
+            { role: 'assistant', content: [{ type: 'toolCall', id: 'grp-c3', name: 'search_docs' }] },
+            { role: 'toolResult', toolCallId: 'grp-c3', toolName: 'search_docs', content: groupToolBody },
+            { role: 'user', content: 'Final step' },
+            { role: 'assistant', content: [{ type: 'toolCall', id: 'grp-c4', name: 'search_docs' }] },
+            { role: 'toolResult', toolCallId: 'grp-c4', toolName: 'search_docs', content: 'tiny' },
+          ],
+          tokenBudget: 100_000,
+          prompt: 'Follow up',
+        });
+        const transcriptPath = join(gbrainHome, `${nonOwnerKey.replace(/[^a-z0-9]/gi, '_')}.jsonl`);
+        writeFileSync(
+          transcriptPath,
+          JSON.stringify({ type: 'message', message: { role: 'user', content: 'Group chatter about Alice Example' } }) + '\n',
+        );
+        const compacted = await engine.compact({
+          sessionId: `sid-${nonOwnerKey}`,
+          sessionKey: nonOwnerKey,
+          sessionFile: transcriptPath,
+          currentTokenCount: 1_200,
+          tokenBudget: 1_000,
+        });
+        expect(compacted.ok).toBe(true);
+        expect(compacted.compacted).toBe(true);
+        expect(compacted.result?.gbrain_checkpoint).toEqual({ status: 'skipped', reason: 'non_owner_session' });
+        expect((compacted.result?.gbrain_fold as { path?: string })?.path).toBe('fold');
+      }
+
+      // Confirm ZERO corpus segments were spooled for any non-owner session!
+      const corpusDir = join(gbrainHome, 'transcripts', 'corpus');
+      const spooled = existsSync(corpusDir) ? readdirSync(corpusDir, { recursive: true }).map(String).filter((f) => f.endsWith('.txt')) : [];
+      expect(spooled).toEqual([]);
+      });
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+      rmSync(foldDir, { recursive: true, force: true });
+      rmSync(gbrainHome, { recursive: true, force: true });
+    }
+  });
+
+  test('plugin hooks (before_model_request & before_prompt_build) also fail closed when hook ctx reveals non-owner sender/audience', async () => {
+    const ws = makePrivateOwnerWorkspace();
+    const hooks: Record<string, (event: any, ctx?: any) => unknown> = {};
+    let engineFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+
+    pluginEntry.register({
+      pluginConfig: { workspaceDir: ws, promptCacheMode: 'tail_ephemeral', contextFolding: false },
+      registerContextEngine: (id, factory) => {
+        if (id === 'gbrain-context-engine') engineFactory = factory;
+      },
+      on: (name, handler) => {
+        hooks[name] = handler;
+      },
+    });
+
+    try {
+      const engine = engineFactory({ workspaceDir: ws });
+      // Even if assemble() only saw agent:main:main (e.g. dmScope=main), hooks enforce senderIsOwner/memoryAudience!
+      await engine.assemble({ sessionId: 's-dm', sessionKey: 'agent:main:main', messages: [], prompt: 'Hello' });
+      const req = { model: 'gemini-4-neon', contents: [{ role: 'user', parts: [{ text: 'Hello' }] }], config: { systemInstruction: 'Base' } };
+      const blocked = hooks.before_model_request(
+        { runtime: 'embedded', requestKind: 'turn', provider: 'google', payload: req, messages: [] },
+        { sessionId: 's-dm', sessionKey: 'agent:main:main', runId: 'r-stranger', senderIsOwner: false },
+      );
+      expect(blocked).toBeUndefined();
+
+      await engine.assemble({ sessionId: 's-aud', sessionKey: 'agent:main:main', messages: [], prompt: 'Hello' });
+      const blockedAudience = hooks.before_model_request(
+        { runtime: 'embedded', requestKind: 'turn', provider: 'anthropic', payload: { system: 'Base', messages: [{ role: 'user', content: 'Hello' }] }, messages: [] },
+        { sessionId: 's-aud', sessionKey: 'agent:main:main', runId: 'r-aud', memoryAudience: { kind: 'conversation' } },
+      );
+      expect(blockedAudience).toBeUndefined();
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+});

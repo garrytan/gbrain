@@ -24,18 +24,10 @@ import { isAbsolute } from 'node:path';
 import { createGBrainContextEngine, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, type ContextEngine } from './core/context-engine.ts';
 import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, resolveContextFoldingConfig, type PluginFoldingConfigInput, type UnfoldToolDefinition } from './core/context/folding.ts';
 import type { ResolveEntitiesFn } from './core/context/reflex.ts';
+import { injectDynamicTailIntoModelRequest } from './core/context/model-request-tail.ts';
+import { classifySessionOwnerScope, sessionScopePolicyFromPluginConfig, type PluginSessionScopeConfigInput, type SessionScopePolicy } from './core/context/session-scope.ts';
+import { extractExplicitTurnId, resolvePromptCacheMode, TurnTailCoordinator, type EphemeralDeliveryMode, type PromptCacheMode } from './core/context/turn-tail.ts';
 
-/**
- * Plugin-entry shape consumed by the OpenClaw host. The host's plugin loader
- * reads `id`, `name`, `description`, and `register` directly off the default
- * export — pre-v0.32.5 we wrapped this in `definePluginEntry` from the
- * OpenClaw plugin SDK, but that created an unnecessary build-time import of
- * a runtime-only package. The wrapper was a type-tag (no behavior), so the
- * bare object is equivalent at the host's consumption point. Codex outside-
- * voice F1 flagged the SDK import as the gate keeping the e2e test brittle;
- * removing it unblocks `mock.module()`-based plugin-shape testing AND removes
- * a class of module-load failures in non-Node-resolving runtimes.
- */
 interface PluginEntry {
   id: string;
   name: string;
@@ -52,14 +44,71 @@ interface PluginToolCtx {
   [key: string]: unknown;
 }
 
+interface PluginHooksPolicy {
+  allowModelRequest?: boolean;
+  allowConversationAccess?: boolean;
+  allowPromptModification?: boolean;
+}
+
+interface PluginEntryConfig {
+  enabled?: boolean;
+  hooks?: PluginHooksPolicy;
+  config?: Record<string, unknown>;
+}
+
+interface PluginHookAgentContext {
+  runId?: string;
+  agentId?: string;
+  sessionKey?: string;
+  sessionId?: string;
+  workspaceDir?: string;
+  memoryAudience?: { kind?: unknown } | null;
+  inputProvenance?: { kind?: unknown } | null;
+  channelContext?: { chat?: { type?: unknown } | null } | null;
+  senderIsOwner?: boolean;
+  trigger?: string;
+  [key: string]: unknown;
+}
+
+interface BeforePromptBuildEvent {
+  prompt?: string;
+  currentUserMessage?: string;
+  currentUserMessageId?: string;
+  messages?: unknown[];
+  sessionKey?: string;
+  sessionId?: string;
+  [key: string]: unknown;
+}
+
+interface BeforeModelRequestEvent {
+  runtime?: 'embedded' | 'cli' | string;
+  requestKind?: 'turn' | 'compaction' | 'side_question' | string;
+  payload: unknown;
+  provider?: string;
+  model?: string;
+  messages?: readonly unknown[];
+  [key: string]: unknown;
+}
+
 interface PluginApi {
   registerContextEngine(id: string, factory: (ctx?: PluginCtx) => PluginContextEngine): void;
   registerTool?(
     tool: UnfoldToolDefinition | ((ctx?: PluginToolCtx) => UnfoldToolDefinition | null | undefined),
     opts?: { name?: string; names?: string[]; optional?: boolean },
   ): void;
-  pluginConfig?: { workspaceDir?: string } & PluginFoldingConfigInput;
-  config?: { agents?: { defaults?: { workspace?: string }; list?: unknown[]; entries?: Record<string, unknown> } };
+  on?(
+    hookName: string,
+    handler: (event: any, ctx?: PluginHookAgentContext) => unknown,
+    opts?: { priority?: number },
+  ): void;
+  pluginConfig?: {
+    workspaceDir?: string;
+    promptCacheMode?: PromptCacheMode;
+  } & PluginFoldingConfigInput & PluginSessionScopeConfigInput;
+  config?: {
+    agents?: { defaults?: { workspace?: string }; list?: unknown[]; entries?: Record<string, unknown> };
+    plugins?: { entries?: Record<string, PluginEntryConfig | undefined> };
+  };
   logger?: { warn(message: string): void };
 }
 
@@ -75,20 +124,144 @@ type PluginContextEngine = ContextEngine & {
 
 interface PluginCtx {
   workspaceDir?: string;
-  /**
-   * Retrieval Reflex (#1981, D1=A): OPTIONAL host-provided resolve capability.
-   * When the OpenClaw host supplies it (backed by the gbrain connection the
-   * gateway already holds), the deterministic pointer layer resolves through it
-   * — works on every engine, including PGLite where a second connection is
-   * impossible. Narrow by contract: candidates in, a pointer block out (no raw
-   * SQL crosses the boundary). Absent → the engine falls to the serve-IPC /
-   * Postgres-direct ladder. Additive + guarded, so older hosts (which don't
-   * provide it) keep working unchanged — no pluginApi floor bump needed.
-   */
   resolveEntities?: ResolveEntitiesFn;
-  /** Back-compat alias some hosts may use for the same capability. */
   brainQuery?: ResolveEntitiesFn;
   [key: string]: unknown;
+}
+
+function readHookCapabilities(api: PluginApi): {
+  canModelRequest: boolean;
+  canPromptBuild: boolean;
+  initialMode: EphemeralDeliveryMode;
+} {
+  if (typeof api.on !== 'function') {
+    return { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' };
+  }
+  const entries = api.config?.plugins?.entries;
+  if (!entries || typeof entries !== 'object') {
+    return { canModelRequest: true, canPromptBuild: true, initialMode: 'model_request' };
+  }
+  const entry = entries['gbrain-context-engine'] ?? entries[ENGINE_ID];
+  const hooks = entry?.hooks;
+  const promptModAllowed = hooks?.allowPromptModification !== false;
+  const convNotBlocked = hooks?.allowConversationAccess !== false;
+  const canModelRequest = hooks?.allowModelRequest === true && promptModAllowed && convNotBlocked;
+  const canPromptBuild = promptModAllowed && (hooks?.allowConversationAccess === true || canModelRequest);
+  const initialMode: EphemeralDeliveryMode = canModelRequest ? 'model_request' : canPromptBuild ? 'prompt_build' : 'legacy';
+  return { canModelRequest, canPromptBuild, initialMode };
+}
+
+function hookScopeAllowed(
+  event: Record<string, unknown> | undefined,
+  ctx: PluginHookAgentContext | undefined,
+  policy: SessionScopePolicy,
+): { allowed: boolean; sessionId?: string; sessionKey?: string } {
+  const sessionKey =
+    (typeof ctx?.sessionKey === 'string' && ctx.sessionKey.trim()) ||
+    (typeof event?.sessionKey === 'string' && event.sessionKey.trim()) ||
+    undefined;
+  const sessionId =
+    (typeof ctx?.sessionId === 'string' && ctx.sessionId.trim()) ||
+    (typeof event?.sessionId === 'string' && event.sessionId.trim()) ||
+    undefined;
+  const pickObj = <T>(k: string): T | undefined => {
+    const v = ctx?.[k] !== undefined ? ctx[k] : event?.[k];
+    return v && typeof v === 'object' ? (v as T) : undefined;
+  };
+  const decision = classifySessionOwnerScope({
+    sessionKey,
+    sessionId,
+    agentId: typeof ctx?.agentId === 'string' ? ctx.agentId : typeof event?.agentId === 'string' ? event.agentId : undefined,
+    memoryAudience: pickObj<{ kind?: unknown }>('memoryAudience'),
+    inputProvenance: pickObj<{ kind?: unknown }>('inputProvenance'),
+    channelContext: pickObj<{ chat?: { type?: unknown } | null }>('channelContext'),
+    senderIsOwner: typeof ctx?.senderIsOwner === 'boolean' ? ctx.senderIsOwner : typeof event?.senderIsOwner === 'boolean' ? event.senderIsOwner : undefined,
+    trigger: typeof ctx?.trigger === 'string' ? ctx.trigger : typeof event?.trigger === 'string' ? event.trigger : undefined,
+    policy,
+  });
+  return { allowed: decision.ownerBrainAllowed, sessionId, sessionKey };
+}
+
+function registerTailEphemeralHooks(
+  api: PluginApi,
+  coordinator: TurnTailCoordinator,
+  caps: { canModelRequest: boolean; canPromptBuild: boolean },
+  sessionScopePolicy: SessionScopePolicy,
+): void {
+  if (typeof api.on !== 'function') return;
+  let warnedUnrecognizedShape = false;
+
+  if (caps.canPromptBuild) {
+    api.on('before_prompt_build', (event?: BeforePromptBuildEvent, hookCtx?: PluginHookAgentContext) => {
+      try {
+        const scope = hookScopeAllowed(event, hookCtx, sessionScopePolicy);
+        if (!scope.allowed) {
+          coordinator.clearSession({ sessionId: scope.sessionId, sessionKey: scope.sessionKey });
+          return undefined;
+        }
+        const turnId = extractExplicitTurnId({
+          runId: hookCtx?.runId,
+          currentUserMessageId: event?.currentUserMessageId,
+        });
+        return coordinator.handleBeforePromptBuild({
+          sessionId: scope.sessionId,
+          sessionKey: scope.sessionKey,
+          turnId,
+        });
+      } catch { // silent-read-ok: before_prompt_build hook error must never abort an OpenClaw turn
+        return undefined;
+      }
+    });
+  }
+
+  if (caps.canModelRequest) {
+    api.on('before_model_request', (event?: BeforeModelRequestEvent, hookCtx?: PluginHookAgentContext) => {
+      try {
+        if (!event || typeof event !== 'object') return undefined;
+        if (event.requestKind && event.requestKind !== 'turn') return undefined;
+        const scope = hookScopeAllowed(event as Record<string, unknown>, hookCtx, sessionScopePolicy);
+        if (!scope.allowed) {
+          coordinator.clearSession({ sessionId: scope.sessionId, sessionKey: scope.sessionKey });
+          return undefined;
+        }
+        const turnId = extractExplicitTurnId({ runId: hookCtx?.runId });
+        const dynamicTail = coordinator.resolveForModelRequest({
+          sessionId: scope.sessionId,
+          sessionKey: scope.sessionKey,
+          turnId,
+        });
+        if (!dynamicTail) return undefined;
+        const injected = injectDynamicTailIntoModelRequest({
+          runtime: event.runtime,
+          provider: event.provider,
+          model: event.model,
+          payload: event.payload,
+          dynamicTail,
+        });
+        if (!injected.applied) {
+          const nextMode = coordinator.markModelRequestFallback({
+            sessionId: scope.sessionId,
+            sessionKey: scope.sessionKey,
+          });
+          if (!warnedUnrecognizedShape) {
+            warnedUnrecognizedShape = true;
+            api.logger?.warn(
+              `GBrain tail_ephemeral before_model_request skipped unrecognized payload (${injected.reason ?? 'unknown'}) for provider=${event.provider ?? 'unknown'}; falling back to ${nextMode}`,
+            );
+          }
+          return undefined;
+        }
+        coordinator.markModelRequestDelivered({
+          sessionId: scope.sessionId,
+          sessionKey: scope.sessionKey,
+        });
+        return { payload: injected.payload };
+      } catch { // silent-read-ok: before_model_request is fail-closed in OpenClaw; degrade session and let turn proceed
+        coordinator.markModelRequestFallback({ sessionId: hookCtx?.sessionId, sessionKey: hookCtx?.sessionKey });
+        return undefined;
+      }
+    });
+  }
 }
 
 export function register(api: PluginApi) {
@@ -100,6 +273,19 @@ export function register(api: PluginApi) {
     api.logger?.warn(`GBrain context folding disabled: ${foldingCfg.disabledReason}`);
   }
   const foldStore = getSharedFoldStore(foldingCfg) ?? undefined;
+  const sessionScopePolicy = sessionScopePolicyFromPluginConfig(api.pluginConfig);
+  const promptCacheMode = resolvePromptCacheMode({ pluginMode: api.pluginConfig?.promptCacheMode });
+  const hookCaps = promptCacheMode === 'tail_ephemeral'
+    ? readHookCapabilities(api)
+    : { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' as EphemeralDeliveryMode };
+  const tailCoordinator = promptCacheMode === 'tail_ephemeral'
+    ? new TurnTailCoordinator({ initialMode: hookCaps.initialMode, hasPromptBuildHook: hookCaps.canPromptBuild })
+    : undefined;
+
+  if (tailCoordinator && hookCaps.initialMode !== 'legacy') {
+    registerTailEphemeralHooks(api, tailCoordinator, hookCaps, sessionScopePolicy);
+  }
+
   const factory = (ctx: PluginCtx = {}): ContextEngine => {
     const configuredWorkspace = api.pluginConfig?.workspaceDir
       ?? ((api.config?.agents?.list?.length ?? 0) === 0 && Object.keys(api.config?.agents?.entries ?? {}).length === 0
@@ -141,6 +327,9 @@ export function register(api: PluginApi) {
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,
       foldStore,
+      promptCacheMode,
+      sessionScopePolicy,
+      tailCoordinator,
     });
   };
   for (const id of [ENGINE_ID, 'gbrain-context-engine']) {

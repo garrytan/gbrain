@@ -51,6 +51,32 @@
       "contextFoldingDir": {
         "type": "string",
         "description": "Optional absolute directory path for persisted folded tool outputs (default ~/.gbrain/context-folds)"
+      },
+      "promptCacheMode": {
+        "type": "string",
+        "enum": [
+          "legacy",
+          "tail_ephemeral"
+        ],
+        "description": "Prompt-cache layout for OpenClaw turns: legacy (default, all context in systemPromptAddition) or tail_ephemeral (byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail via before_model_request with automatic before_prompt_build/legacy fallback)"
+      },
+      "ownerAgentIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Optional allowlist of owner agent IDs eligible for owner-scoped brain injection and compaction checkpoint spooling (fail-closed when set)"
+      },
+      "ownerSessionPatterns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Optional allowlist of owner sessionKey glob patterns eligible for owner-scoped brain injection (shared group, channel, and relay sessions always stay excluded)"
+      },
+      "strictOwnerScope": {
+        "type": "boolean",
+        "description": "Require an explicit owner session signal (owner-private audience, main session key, or ownerSessionPatterns match) before injecting owner brain memory (default false)"
       }
     }
   },
