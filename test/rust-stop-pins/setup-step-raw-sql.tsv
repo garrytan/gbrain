@@ -1,0 +1,4 @@
+# Parity cases that stop on a fixture step the Rust engine refuses although the members the case declares are served (the step runs raw SQL).
+# Columns, tab separated: file, case name, member, owner, due (YYYY-MM-DD), reason. A row is a promise to fix the gap: it fails once past its due date,
+# and once the case stops no longer (or stops on another member), so remove the row when the step runs on the Rust store.
+test/engine-parity/import-path.test.ts	readLedgerSource probes a source: an unknown id is null, a plain source has no coverage, and the batch probe reads the managed mode	executeRaw	rust-engine-parity	2027-01-31	the enableBeliefCoverage step runs enableBeliefLedger, which reads and writes the belief ledger with raw SQL (executeRaw); the Rust store has no raw_sql, so the case stops before it checks the covered probe

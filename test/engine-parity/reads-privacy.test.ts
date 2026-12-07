@@ -525,10 +525,9 @@ describe('the Rust arm serves each member and returns exactly the pages PGLite l
     for (const r of READERS) {
       const served = await inBrainScope('rust', () => r.run(engine, seeded, { excludePrivate: true }))
         .catch((e: unknown) => ({ refused: namedRefusalOf(e) ?? (e as Error).message }));
-      // This brain holds an owner-only source, so the lineage form of getTimeline needs the timeline-row lineage the store
-      // does not keep: the member refuses under its own name rather than serve a row the SQL would hide.
-      const expected = r.member === 'getTimeline' ? { refused: 'owner_only_lineage' } : visibleView(r);
-      expect({ member: r.member, served }).toEqual({ member: r.member, served: expected });
+      // This brain holds an owner-only source and the store holds it as the primary, so it keeps the timeline-row lineage and
+      // getTimeline answers like every other member (only a seeded copy refuses, with `owner_only_lineage`).
+      expect({ member: r.member, served }).toEqual({ member: r.member, served: visibleView(r) });
       const closed = await r.run(engine, seeded, { excludePrivate: true });
       expect({ member: r.member, closed }).toEqual({ member: r.member, closed: [] });
     }

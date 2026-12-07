@@ -13,9 +13,24 @@ const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted'] as const;
 /** readPolicyOpts keys the page SQL never reads (page-state/snapshot.ts, engine-sql/pages.ts listPages). */
 const UNREAD_POLICY_KEYS = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
 
+/**
+ * The page read behind `get`, `fetch` and the sync identity checks. The store serves the scope's alias and identity
+ * options (a slug with no readable page follows the slug aliases of each source in scope; an exact page outranks an alias;
+ * `requireUnambiguous` throws `PageSnapshotAmbiguousError`) and `excludePrivate`, as the page policy of
+ * `privatePagesFilterForCaller('p')`: a hidden page reads as missing, and its alias target never stands in for it. The
+ * policy reads a caller's reader identity, a private-readable grant and an audience of several identities
+ * (`PrivacyPolicy.audience`); a caller whose policy is wider refuses (private-provenance.ts). Like `getPage`, a read under
+ * `excludePrivate` refuses when the snapshot names withdrawals or purges, which the store does not overlay.
+ */
+const SNAPSHOT_SCOPE = [...READ_SCOPE, 'excludePrivate', 'resolveAlias', 'requireUnambiguous', 'requireLiveSource', 'preserveExactIdentity'] as const;
+
 export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async (brain, slug, opts) => {
-  const scope = takeOptions('readPageSnapshot', opts, READ_SCOPE);
+  const scope = takeOptions('readPageSnapshot', opts, SNAPSHOT_SCOPE);
+  if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy('readPageSnapshot', scope.excludePrivate, { callerReaders: true, audience: true }) ?? null;
   const snapshot: PageSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
+  if (scope.excludePrivate && snapshot !== null && (snapshot.withdrawals.length > 0 || (snapshot.globalPurges?.count ?? 0) > 0)) {
+    refuseMember('readPageSnapshot', 'excludePrivate on a page with withdrawals or purges: the store does not overlay them', 'withdrawal_overlay');
+  }
   return snapshot === null ? null : { ...snapshot, page: toGetPage(snapshot.page) };
 };
 

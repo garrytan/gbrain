@@ -32,7 +32,7 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
-import { archiveRustSource, createRustSource, newRustBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal } from './rust-arm.ts';
+import { archiveRustSource, createRustSource, newRustBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustAccessBrain, rustArmRequested, rustMemberCapability, rustRefusal } from './rust-arm.ts';
 import type { DivergenceRow } from './rust-arm.ts';
 import { isEngineMember, readStopPins, refusalFacts, rustServes, rustServesCapability, setupRefusalStep, setupStep, today, type StopPin } from './rust-refusals.ts';
 import { checkRustTally } from './rust-tally.ts';
@@ -252,8 +252,14 @@ export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend,
  */
 async function restrictFolderImpl(engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string, kind: 'rule' | 'pending'): Promise<void> {
   switch (backend) {
-    case 'rust':
-      throw new Error('restrictFolder: the Rust store has no folder access rules; a case reaching this fixture on the Rust arm must stop on a typed refusal first');
+    case 'rust': {
+      // The Rust store keeps the same state (access_rules.rs); the fixture writes it through the store's own writers.
+      const brain = rustAccessBrain(engine);
+      await brain.putAccessPolicyState(sourceId);
+      if (kind === 'rule') await brain.putAccessRule({ source_id: sourceId, rule_id: 'parity-rule', prefix, readable_by: ['member:parity'], revision: 1 });
+      else await brain.putAccessPendingCoverage({ source_id: sourceId, prefix, reason: 'pending' });
+      return;
+    }
     case 'pglite':
     case 'postgres':
       await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);

@@ -97,6 +97,11 @@ export async function refreshRustPageOrigin(engine: unknown, slug: string, refre
   await (engine as RustEngine).openStore('refreshPageOrigin').brain.refreshPageOrigin(slug, refresh);
 }
 
+/** Fixture: the Rust brain's access-rule store (the policy writes have no typed BrainEngine member). */
+export function rustAccessBrain(engine: unknown) {
+  return (engine as RustEngine).openStore('accessRules').brain;
+}
+
 export interface DivergenceRow { file: string; name: string; normalizer: string; reason: string }
 
 /**
