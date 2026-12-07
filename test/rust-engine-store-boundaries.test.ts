@@ -59,6 +59,11 @@ function removeAllowed(root: string, from: string, to: string) {
   writeFileSync(path, readFileSync(path, 'utf8').replace(new RegExp(`^${from}\\t${to}\\r?\\n`, 'm'), ''));
 }
 
+function exposeFactsThroughRootGlob(root: string) {
+  appendFileSync(join(root, 'rust/crates/gbrain-store/src', 'lib.rs'), '\npub use facts::*;\n');
+  allow(root, '(root)', 'facts');
+}
+
 function domainOfFixtureModule(module: string) {
   if (module === '(root)') return 'core';
   if (module === 'chunk_queries') return 'search';
@@ -780,6 +785,214 @@ describe('check-store-boundaries.mjs', () => {
     expect(bad.code).toBe(1);
     expect(bad.stdout.match(/pages \(pages\) -> facts \(facts\) crosses a domain boundary/g)?.length).toBe(1);
   });
+
+  const decidingCases: Array<{ label: string; setup: (root: string) => void; expected: string }> = [
+    {
+      label: 'deciding 1a nonmodule glob direct facts::FactKind::*',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\n');
+      },
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 1b nonmodule glob reexport kv::FactKind::*',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
+        appendFileSync(join(root, STORE_SRC, 'kv.rs'), '\npub use crate::facts::FactKind;\n');
+        allow(root, 'kv', 'facts');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::kv::FactKind::*;\n');
+      },
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 2a value final shadow keeps a glob type owner',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\nfn One() {}\nfn reads(_: One) {}\n');
+      },
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 2b type final shadow keeps a glob value owner',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\ntype One = crate::kv::Kv;\nfn reads() { One; }\n');
+      },
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 3 value use alias facts shadows a root glob failclosed',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\nuse crate::kv::Kv as One;\nfn reads(_: One) {}\n');
+      },
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 3 root extern alias shadows a type failclosed',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
+        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nextern crate self as facts;\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\nuse crate::kv::Kv as One;\nfn reads(_: One) {}\n');
+      },
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 4a dead cfg struct facts cannot shadow a module',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::*;\n#[cfg(any())]\nstruct facts;\nfn reads(_: facts::FactRecord) {}\n');
+      },
+      expected: '[conditional_binding_shadow]',
+    },
+    {
+      label: 'deciding 4b dead cfg use kv as facts cannot shadow a module',
+      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::*;\n#[cfg(any())]\nuse crate::kv as facts;\nfn reads(_: facts::FactRecord) {}\n'),
+      expected: '[conditional_binding_shadow]',
+    },
+    {
+      label: 'deciding 4c parenthesized macro_rules shadow does not bind a fake item',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\nmacro_rules! One ( () => { () } );\nfn reads(_: One) {}\n');
+      },
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 5 inline path child resolves from physical file dirname',
+      setup: root => {
+        mkdirSync(join(root, STORE_SRC, 'physical'), { recursive: true });
+        writeFileSync(join(root, STORE_SRC, 'physical/child.rs'), 'fn edge() { let _: crate::facts::FactRecord; }\n');
+        mkdirSync(join(root, STORE_SRC, 'pages/physical'), { recursive: true });
+        writeFileSync(join(root, STORE_SRC, 'pages/physical/child.rs'), 'fn harmless() {}\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[path = "physical"] mod inline_path { mod child; }\n');
+      },
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 6 core include import alias is rejected',
+      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse core::include as load;\n'),
+      expected: '[aliased_include]',
+    },
+    {
+      label: 'deciding 6 std include import alias is rejected',
+      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse std::include as load;\n'),
+      expected: '[aliased_include]',
+    },
+    {
+      label: 'deciding 7a escaped module path is rejected before its decoded decoy',
+      setup: root => {
+        writeFileSync(join(root, STORE_SRC, 'subpath.rs'), 'pub fn edge() { let _: crate::facts::FactRecord; }\n');
+        writeFileSync(join(root, STORE_SRC, 'sub\\path.rs'), 'pub fn decoy() {}\n');
+        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[path = "sub\\\\path.rs"]\nmod escaped_path;\n');
+        addDomain(root, 'escaped_path', 'pages');
+      },
+      expected: '[escaped_path_string]',
+    },
+    {
+      label: 'deciding 7a escaped include path is rejected before its decoded decoy',
+      setup: root => {
+        writeFileSync(join(root, STORE_SRC, 'subpath.inc'), 'let _: crate::facts::FactRecord;\n');
+        writeFileSync(join(root, STORE_SRC, 'sub\\path.inc'), 'let _ = 0;\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nfn reads() { include!("sub\\\\path.inc"); }\n');
+      },
+      expected: '[escaped_path_string]',
+    },
+    {
+      label: 'deciding 7a escaped serde path is rejected',
+      setup: root => {
+        allow(root, 'pages', 'facts');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(with = "crate::facts\\\\x")] struct EscapedSerde;\n');
+      },
+      expected: '[escaped_path_string]',
+    },
+    {
+      label: 'deciding 7b leading absolute serde path is rejected',
+      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(with = "::facts")] struct AbsoluteSerde;\n'),
+      expected: '[absolute_attribute_path]',
+    },
+    {
+      label: 'deciding 7c bare serde module resolves through a crate glob',
+      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::*;\n#[serde(with = "facts")] struct BareSerde;\n'),
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 8 macro arguments inspect crate paths but not pub(in)',
+      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nm!(pub(in crate::facts));\n'),
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 8 dot-prefixed macro argument retains its crate path',
+      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nm!(.crate::facts::FactRecord);\n'),
+      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+    },
+    {
+      label: 'deciding 9 imported exported macro crosses domains',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\n#[macro_export]\nmacro_rules! make_fact { () => { () } }\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::make_fact;\nmake_fact!();\n');
+      },
+      expected: '[macro_export_cross_domain]',
+    },
+    {
+      label: 'deciding 9 qualified exported macro call crosses domains',
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\n#[macro_export]\nmacro_rules! make_fact { () => { () } }\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\ncrate::make_fact!();\n');
+      },
+      expected: '[macro_export_cross_domain]',
+    },
+    {
+      label: 'deciding 9 macro_use bare call crosses domains',
+      setup: root => {
+        writeFileSync(join(root, STORE_SRC, 'macros.rs'), '#[macro_export]\nmacro_rules! make_fact { () => { () } }\n');
+        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[macro_use]\nmod macros;\n');
+        addDomain(root, 'macros', 'facts');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nmake_fact!();\n');
+      },
+      expected: '[macro_export_cross_domain]',
+    },
+    {
+      label: 'deciding 10 realpath source outside rust is rejected',
+      setup: root => {
+        writeFileSync(join(root, 'outside.rs'), 'pub fn harmless() {}\n');
+        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[path = "../../../../outside.rs"]\nmod outside;\n');
+        addDomain(root, 'outside', 'pages');
+      },
+      expected: '[source_outside_rust]',
+    },
+  ];
+
+  for (const { label, setup, expected } of decidingCases) {
+    it(`${label}: was clean on the archived checker and now fails closed`, () => {
+      const root = copyOfGood();
+      setup(root);
+      const rejected = run('--root', root);
+      expect(rejected.code).toBe(1);
+      expect(rejected.stdout).toContain(expected);
+    });
+  }
+
+  it('deciding 7c: local bare deserializer and entity_identities float8 shape remain supported', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nfn decode() {}\nmod float8 { pub fn deserialize() {} }\n#[serde(deserialize_with = "decode")] struct LocalSerde;\n#[serde(with = "float8")] struct FloatSerde;\n');
+    expect(run('--root', root).code).toBe(0);
+    const identities = readFileSync(join(REPO_ROOT, STORE_SRC, 'entity_identities.rs'), 'utf8');
+    expect(identities).toContain('mod float8 {');
+    expect(identities).toContain('#[serde(with = "float8")]');
+  });
+
+  for (const [key, source] of [
+    ['should_panic', '#[should_panic(expected = "crate::facts::FactRecord")]'],
+    ['rename', '#[serde(rename = "crate::facts::FactRecord")]'],
+    ['alias', '#[serde(alias = "crate::facts::FactRecord")]'],
+  ]) {
+    it(`deciding prose: ${key} never becomes a dependency`, () => {
+      const root = copyOfGood();
+      appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${source}\nfn prose_only() {}\n`);
+      expect(run('--root', root).code).toBe(0);
+    });
+  }
 
   it('review 13: keeps both Rust-workflow path filters and the boundary design document', () => {
     const workflow = readFileSync(join(REPO_ROOT, '.github/workflows/rust-engine.yml'), 'utf8');

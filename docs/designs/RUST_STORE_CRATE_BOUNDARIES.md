@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **685 module pairs** with
-**8,589 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,591 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,145 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,147 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 106 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -212,6 +212,15 @@ the runner's Node and no Rust toolchain. It:
 4. fails on new cross-domain pairs absent from `allowlist.tsv`, on an unmapped top-level module,
    and on missing or recursive literal source loads or computed `include!` paths. Explicit imports
    take precedence over globs. Lexical sibling blocks do not share their private bindings.
+
+The Node checker is a bounded lexical resolver, not a compiler. Unsupported escaped module,
+include, or path-bearing attribute strings fail with `escaped_path_string`; use a plain literal
+path instead. Leading-`::` attribute strings fail with `absolute_attribute_path`; use a plain
+`crate::` path. Bare attribute names resolve in the item's lexical value namespace for
+`deserialize_with`, `serialize_with`, and `default`, and module namespace for `with`. Unresolved
+bare names fail with `bare_attribute_path`. Aliased include imports, conditional bindings that
+shadow an available glob name, cross-domain exported macro use, and source loading outside
+`rust/` receive named failures instead of being ignored.
 
 The Node checker is a bounded lexical resolver, not a compiler. It does not expand macros,
 resolve type-directed method calls, or prove arbitrary configuration predicates. Its limits are
@@ -652,7 +661,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `link_slug_reads` | `aliases` | 2 | `aliases::read_slug_alias` | dep links → pages |
 | `link_slug_reads` | `pages` | 5 | `pages::PageRecord`, `pages::read_page` | dep links → pages |
 | `links` | `generations` | 4 | `generations::needs_rederive::page_marked` | dep links → pages |
-| `links` | `pages` | 24 | `pages::PageRecord`, `pages::clean`, `pages::double_option`, `pages::next_id`, +2 | dep links → pages |
+| `links` | `pages` | 26 | `*`, `PageRecord`, `clean`, `double_option`, `next_id`, `pages::PageRecord`, `+7 more` | dep links → pages |
 | `links` | `sources` | 9 | `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep links → pages |
 | `mention_state` | `aliases` | 5 | `aliases::delete_page_derived_aliases`, `aliases::delete_source_derived_aliases`, `aliases::insert_derived_alias_row`, `aliases::source_derived_alias_rows` | dep links → pages |
 | `mention_state` | `page_body` | 1 | `page_body::purge_scan::page_is_segmented` | dep links → pages |
