@@ -2152,3 +2152,11 @@ Dated losses retained, 2026-12-07:
 - Pending core notices: the existing fifty-row candidate limit precedes per-page privacy, so hidden notices can displace readable notices; no hidden notice row crosses the guard.
 
 The admit-path test is a structural, non-exhaustive proof; the sweep at 0 unlisted remote reads is the gate. A guard-table lookup is not proof that its result enforces policy. Hostile-argument behavior tests and mutants remain necessary. G13 also requires explicit accounting for unresolved receivers, client dispatch, imported/property follower helpers, sensitive callee bodies, callsite identity and unresolved re-exports/default imports; syntax coverage alone is not a whole-program authorization proof.
+
+Dated structural inventory limits retained, 2026-12-07:
+- Unknown receiver alias: the broad inventory still misses computed calls through aliases not in its receiver-name list; the regression records this loss, not alias resolution.
+- Follower helper walk: named and namespace imports between the three follower modules resolve by declaration identity, but arbitrary property helpers and unresolved external handoffs can still escape that bounded graph.
+- G13 enforcement: a table lookup is not a proof that its result enforces the guard; hostile-argument tests cover the eight g5 readers, not arbitrary program rewrites.
+- G13 client inventory: broad `client*.ts` scanning stays excluded; only the served client admission function and `served/engine.ts` forwarding callsites are pinned.
+- G13 relocation: the broad receiver inventory counts accesses per file and cannot detect same-count relocation into another function.
+- G13 meaning changes: the HTTP owner-member helper and its config key are now pinned, but other unpinned callee bodies can change under an unchanged callsite.
