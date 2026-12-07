@@ -56,6 +56,7 @@ export interface PreserveDbOnlyBodyResult {
   readonly preserved: boolean;
   readonly matchedOutsideFences: boolean;
   readonly preservedKinds: ManagedFenceKind[];
+  readonly unbalancedKinds: ManagedFenceKind[];
 }
 
 export function hasManagedFenceMarker(text: string, spec: ManagedFenceSpec, code?: MarkdownCodeMap): boolean {
@@ -143,15 +144,17 @@ function stripCollectedSpans(text: string, spans: readonly ExtractedFenceSpan[])
 export function extractAndStripManagedFences(
   text: string,
   specs: readonly ManagedFenceSpec[] = MANAGED_FENCES,
-): { stripped: string; spans: ExtractedFenceSpan[] } {
-  if (!text) return { stripped: text, spans: [] };
+): { stripped: string; spans: ExtractedFenceSpan[]; unbalancedKinds: ManagedFenceKind[] } {
+  if (!text) return { stripped: text, spans: [], unbalancedKinds: [] };
   const code = scanMarkdownCode(text);
   const collected: ExtractedFenceSpan[] = [];
+  const unbalancedKinds: ManagedFenceKind[] = [];
   for (const spec of specs) {
     const spans = collectBalancedSpansForSpec(text, spec, code);
-    if (spans && spans.length > 0) collected.push(...spans);
+    if (spans === null) unbalancedKinds.push(spec.kind);
+    else if (spans.length > 0) collected.push(...spans);
   }
-  if (collected.length === 0) return { stripped: text, spans: [] };
+  if (collected.length === 0) return { stripped: text, spans: [], unbalancedKinds };
   collected.sort((a, b) => a.sectionStart - b.sectionStart);
 
   // Drop overlapping spans defensively (e.g., nested different fence kinds) rather than corrupting slices.
@@ -159,11 +162,11 @@ export function extractAndStripManagedFences(
   for (const span of collected) {
     const prev = disjoint[disjoint.length - 1];
     if (prev && span.sectionStart < prev.fenceEnd) {
-      return { stripped: text, spans: [] };
+      return { stripped: text, spans: [], unbalancedKinds: [...new Set([...unbalancedKinds, ...collected.map(s => s.spec.kind)])] };
     }
     disjoint.push(span);
   }
-  return { stripped: stripCollectedSpans(text, disjoint), spans: disjoint };
+  return { stripped: stripCollectedSpans(text, disjoint), spans: disjoint, unbalancedKinds };
 }
 
 function normalizeForOutsideFenceComparison(text: string): string {
@@ -204,15 +207,16 @@ export function preserveDbOnlyBodyFences(
     spec => !hasManagedFenceMarker(inBody, spec, inBodyCode) && !hasManagedFenceMarker(inTail, spec, inTailCode),
   );
   if (omitted.length === 0) {
-    return { body: inBody, tail: inTail, preserved: false, matchedOutsideFences: false, preservedKinds: [] };
+    return { body: inBody, tail: inTail, preserved: false, matchedOutsideFences: false, preservedKinds: [], unbalancedKinds: [] };
   }
 
   const storedBody = stored.body ?? '';
   const storedTail = stored.tail ?? '';
   const bodyExtracted = extractAndStripManagedFences(storedBody, omitted);
   const tailExtracted = extractAndStripManagedFences(storedTail, omitted);
+  const unbalancedKinds = [...new Set([...bodyExtracted.unbalancedKinds, ...tailExtracted.unbalancedKinds])];
   if (bodyExtracted.spans.length === 0 && tailExtracted.spans.length === 0) {
-    return { body: inBody, tail: inTail, preserved: false, matchedOutsideFences: false, preservedKinds: [] };
+    return { body: inBody, tail: inTail, preserved: false, matchedOutsideFences: false, preservedKinds: [], unbalancedKinds };
   }
 
   const bodyMatches = normalizeForOutsideFenceComparison(inBody) === normalizeForOutsideFenceComparison(bodyExtracted.stripped);
@@ -232,5 +236,6 @@ export function preserveDbOnlyBodyFences(
     preserved: true,
     matchedOutsideFences: bodyMatches && tailMatches,
     preservedKinds,
+    unbalancedKinds,
   };
 }

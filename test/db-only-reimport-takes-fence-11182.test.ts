@@ -39,7 +39,7 @@ import { importManagedFile } from '../src/core/persistence/import-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { acceptProposal } from '../src/core/take-proposals.ts';
 import { emptyFenceBlock, listFenceHolds } from '../src/core/generations/fence.ts';
-import { FACTS_FENCE_BEGIN, parseFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, renderFactsTable } from '../src/core/facts-fence.ts';
 import { TAKES_FENCE_BEGIN, parseTakesFence, upsertTakeRow } from '../src/core/takes-fence.ts';
 import { LINKS_FENCE_BEGIN, parseLinksFence } from '../src/core/links-fence.ts';
 import { countOutsideCode } from '../src/core/fence-scan.ts';
@@ -373,6 +373,29 @@ for (const backend of testBackends()) describe(`[${backend}] #11182 db_only re-i
           expect(await engine.getTags(DOC_SLUG, { sourceId: 'default' })).toContain('quarterly-example');
           expect(parseTakesFence(afterTag.compiled_truth).takes.map(t => t.claim)).toEqual([claim]);
           expect(parseFactsFence(afterTag.compiled_truth).facts.map(f => f.claim)).toEqual([factClaim]);
+
+          // Remote-authority db_only re-import over mixed world + private facts fence skips unchanged and keeps both rows.
+          const privateFact = 'Acme Example internal runway is 24 months';
+          const mixedBody = [
+            afterTag.compiled_truth.slice(0, afterTag.compiled_truth.indexOf(FACTS_FENCE_BEGIN)),
+            FACTS_FENCE_BEGIN,
+            '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+            '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+            `| 1 | ${factClaim} | fact | 1.0 | world | medium | 2021-01-01 |  | test |  |`,
+            `| 2 | ${privateFact} | fact | 1.0 | private | medium | 2026-01-01 |  | test |  |`,
+            FACTS_FENCE_END,
+          ].join('\n');
+          const seededMixed = await importFromContent(engine, DOC_SLUG, `---\ntype: note\ntitle: Acme Example Source Note\ntags: [quarterly-example]\n---\n\n${mixedBody}\n`, { noEmbed: true });
+          expect(seededMixed.status).toBe('imported');
+          const remoteSkip = await importFromContent(engine, DOC_SLUG, withTag, { noEmbed: true, remote: true, preserveDbOnlyFences: true });
+          expect(remoteSkip).toMatchObject({ slug: DOC_SLUG, status: 'skipped' });
+          const afterRemoteSkip = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+          expect(parseFactsFence(afterRemoteSkip.compiled_truth).facts.map(f => f.claim)).toEqual([factClaim, privateFact]);
+          const remoteEdit = await importFromContent(engine, DOC_SLUG, withTag.replace('A second paragraph', 'A third paragraph'), { noEmbed: true, remote: true, preserveDbOnlyFences: true });
+          expect(remoteEdit).toMatchObject({ slug: DOC_SLUG, status: 'imported' });
+          const afterRemoteEdit = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+          expect(afterRemoteEdit.compiled_truth).toContain('A third paragraph');
+          expect(parseFactsFence(afterRemoteEdit.compiled_truth).facts.map(f => f.claim)).toEqual([factClaim, privateFact]);
         } finally {
           await close();
         }
