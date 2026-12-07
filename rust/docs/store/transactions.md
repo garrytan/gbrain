@@ -112,8 +112,9 @@ read-only transaction`. A transaction becomes read-only two ways:
   `opts.readOnly`; this one is a deliberate divergence from it. Reads inside see a stable snapshot,
   and the commit writes nothing.
 - Native `txBrain.setTransactionReadOnly()` inside the transaction, Postgres's `SET TRANSACTION READ
-  ONLY`. Writes made before it stay and commit; every write after it refuses. The BrainEngine member
-  `beginSnapshotRead({ readOnly: true })` still refuses on Rust; Postgres and PGLite serve it
+  ONLY`. Writes made before it stay and commit; every write after it refuses. The BrainEngine members
+  `markTransactionReadOnly()` and `beginSnapshotRead({ readOnly: true })` use it (`beginSnapshotRead` through
+  `txBrain.beginSnapshotRead`, below), and a Rust brain refuses a later write as Postgres and PGLite do
   (`test/engine-parity/transaction-settings.test.ts`).
 
 ## How it works
@@ -124,7 +125,8 @@ read-only transaction`. A transaction becomes read-only two ways:
 | `txBrain.savepoint()` | the new savepoint depth (1, 2, ...) | `SAVEPOINT` |
 | `txBrain.releaseSavepoint(depth)` / `rollbackSavepoint(depth)` | `null`; only the innermost savepoint can end, any other depth is `invalid_state` | `RELEASE` / `ROLLBACK TO` |
 | `txBrain.setTransactionReadOnly()` | `null`; every later write rejects `read_only_transaction`. `store_closed` once the transaction ended | `SET TRANSACTION READ ONLY` |
-| `txBrain.checkTransaction()` | `null` while the transaction can run a statement; `invalid_state` ("the transaction is aborted: ...") once it is rollback-only, `store_closed` once it ended. Memory only. No TypeScript member calls it yet; the write trust members make the same check first. The addon loader refuses an addon without it (`rust_engine_addon_mismatch`, `engine_abi`) | an aborted transaction's refusal (25P02) |
+| `txBrain.beginSnapshotRead(readOnly)` | `null`; `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ [READ ONLY]`. A store transaction has one state to read, so it sets no level; `readOnly` does what `setTransactionReadOnly()` does. As on Postgres it must come before any statement: `active_sql_transaction` ("SET TRANSACTION ISOLATION LEVEL must be called before any query") once the transaction has read or written, or "must not be called in a subtransaction" with a savepoint open; `invalid_state` once it is rollback-only, `store_closed` once it ended. The TypeScript member maps the first to SQLSTATE `25001` and the aborted one to `25P02` | `SET TRANSACTION ISOLATION LEVEL ...` |
+| `txBrain.checkTransaction()` | `null` while the transaction can run a statement; `invalid_state` ("the transaction is aborted: ...") once it is rollback-only, `store_closed` once it ended. Memory only. The write trust members make the same check first, and so does `beginSnapshotRead`. The addon loader refuses an addon without it (`rust_engine_addon_mismatch`, `engine_abi`) | an aborted transaction's refusal (25P02) |
 | `txBrain.commitTransaction()` | the new commit version; releases the remaining savepoints | `COMMIT` |
 | `txBrain.rollbackTransaction()` | `null`; a no-op once the transaction ended | `ROLLBACK` |
 | `txBrain.holdPageKeys(keys, hinted)` | every held `[sourceId, slug]`, sorted | `pg_advisory_xact_lock` per key |

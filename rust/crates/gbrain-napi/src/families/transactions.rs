@@ -70,6 +70,18 @@ impl Brain {
         self.run(env, |s| s.set_transaction_read_only())
     }
 
+    /// `beginSnapshotRead(readOnly)`: `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ [READ ONLY]`. Resolves
+    /// `null`. Rejects `active_sql_transaction` after a query or inside a savepoint, `invalid_state` once the
+    /// transaction is rollback-only and `store_closed` once it ended.
+    #[napi]
+    pub fn begin_snapshot_read<'env>(
+        &self,
+        env: &'env Env,
+        read_only: Option<bool>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.begin_snapshot_read(read_only.unwrap_or(false)))
+    }
+
     /// `checkTransaction()`: resolves `null` while the bound transaction can run a statement.
     /// Rejects `store_closed` once it has ended and `invalid_state` ("the transaction is aborted:
     /// ...") once it is rollback-only. The transaction settings call it first, since they read and

@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::env::Env;
 use crate::error::{
-    INVALID_STATE, READ_ONLY_TRANSACTION, Result, SOURCE_CHANGED, SOURCE_NOT_FOUND, STORE_CLOSED,
+    ACTIVE_SQL_TRANSACTION, INVALID_STATE, READ_ONLY_TRANSACTION, Result, SOURCE_CHANGED, SOURCE_NOT_FOUND, STORE_CLOSED,
     StoreError,
 };
 use crate::kv::{Kv, KvRead, KvWrite};
@@ -151,6 +151,9 @@ pub struct Transaction {
     read_only: AtomicBool,
     /// Opened read-only, so it never wrote and its commit writes nothing.
     opened_read_only: bool,
+    /// Set by the first read, statement or settings call (a query, to Postgres: its first snapshot is taken); never
+    /// cleared. `begin_snapshot_read` refuses from then on, as `SET TRANSACTION ISOLATION LEVEL` does (25001).
+    queried: AtomicBool,
     /// The tag (`thread_tag`) of the thread running a statement, 0 when none runs: a read that
     /// waits for statements to end (`Store::statement_turn`) does not wait for its own.
     statement_thread: AtomicU64,
@@ -641,6 +644,7 @@ impl KvWrite for StatementWriter<'_> {
 
 impl Transaction {
     pub(crate) fn reader(self: &Arc<Self>) -> Box<dyn KvRead> {
+        self.queried.store(true, Ordering::SeqCst);
         Box::new(TxReader(self.clone()))
     }
 
@@ -657,6 +661,7 @@ impl Transaction {
 
     /// Runs `f` as one statement of the transaction (see the module docs).
     pub(crate) fn statement<T>(&self, f: impl FnOnce(&mut dyn KvWrite) -> Result<T>) -> Result<T> {
+        self.queried.store(true, Ordering::SeqCst);
         let _exclusive = self.exclusive();
         struct Running<'a>(&'a AtomicU64);
         impl Drop for Running<'_> {
@@ -758,6 +763,7 @@ impl Store {
             kv: self.kv.clone(),
             read_only: AtomicBool::new(read_only),
             opened_read_only: read_only,
+            queried: AtomicBool::new(false),
             statement_thread: AtomicU64::new(0),
         });
         Ok(self.bound_to(tx))
@@ -777,11 +783,41 @@ impl Store {
     /// Checks the bound transaction for a call that reads or writes no record (the transaction
     /// settings): `store_closed` once it has ended, and the aborted error (`invalid_state`) once it
     /// is rollback-only, as a read or write gets. Ok on a store with no transaction. Memory only.
+    /// The call counts as a query of the transaction (the settings it guards are `SELECT`s on Postgres).
     pub fn check_transaction(&self) -> Result<()> {
         let Some(tx) = self.bound.as_ref() else {
             return Ok(());
         };
+        tx.queried.store(true, Ordering::SeqCst);
         lock(&tx.state).base().map(|_| ())
+    }
+
+    /// `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ [READ ONLY]`. The transaction already reads one state, so
+    /// this sets no isolation; it makes Postgres's refusals: `store_closed` once the transaction ended, `invalid_state`
+    /// (the aborted error, 25P02) once it is rollback-only, `active_sql_transaction` (25001) after a read, statement or
+    /// settings call ran in it or inside a savepoint (nothing changes then, `read_only` included). Otherwise
+    /// `read_only` makes every later write refuse, as `set_transaction_read_only` does.
+    pub fn begin_snapshot_read(&self, read_only: bool) -> Result<()> {
+        let tx = self.transaction()?;
+        let _exclusive = lock(&tx.exclusive);
+        let state = lock(&tx.state);
+        state.base()?;
+        if tx.queried.load(Ordering::SeqCst) {
+            return Err(StoreError::new(
+                ACTIVE_SQL_TRANSACTION,
+                "SET TRANSACTION ISOLATION LEVEL must be called before any query",
+            ));
+        }
+        if !state.savepoints.is_empty() {
+            return Err(StoreError::new(
+                ACTIVE_SQL_TRANSACTION,
+                "SET TRANSACTION ISOLATION LEVEL must not be called in a subtransaction",
+            ));
+        }
+        if read_only {
+            tx.read_only.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     /// Makes the bound transaction rollback-only after a member panicked outside its statements
@@ -1447,6 +1483,55 @@ mod tests {
             s.set_transaction_read_only().unwrap_err().code,
             INVALID_STATE
         );
+    }
+
+    #[test]
+    fn begin_snapshot_read_is_first_only_and_refuses_as_postgres_does() {
+        // First in the transaction: accepted, with or without READ ONLY; READ ONLY then refuses writes.
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.begin_snapshot_read(false).unwrap();
+        t.begin_snapshot_read(true).unwrap();
+        assert_eq!(
+            t.write(|tx| tx.put(b"xd", b"v")).unwrap_err().code,
+            READ_ONLY_TRANSACTION
+        );
+        t.rollback_transaction().unwrap();
+        // After a read, a statement or a settings call: 25001, and READ ONLY is not applied.
+        for query in 0..3 {
+            let t = s.begin_transaction(false).unwrap();
+            match query {
+                0 => drop(t.read().unwrap().get(b"xd").unwrap()),
+                1 => t.write(|tx| tx.put(b"xd", b"v")).unwrap(),
+                _ => t.check_transaction().unwrap(),
+            }
+            assert_eq!(
+                t.begin_snapshot_read(true).unwrap_err().code,
+                ACTIVE_SQL_TRANSACTION,
+                "query {query}"
+            );
+            assert_eq!(
+                t.begin_snapshot_read(false).unwrap_err().code,
+                ACTIVE_SQL_TRANSACTION
+            );
+            t.write(|tx| tx.put(b"xe", b"v")).unwrap();
+            t.rollback_transaction().unwrap();
+        }
+        // Inside a savepoint: 25001.
+        let t = s.begin_transaction(false).unwrap();
+        t.savepoint().unwrap();
+        assert_eq!(
+            t.begin_snapshot_read(false).unwrap_err().code,
+            ACTIVE_SQL_TRANSACTION
+        );
+        t.rollback_transaction().unwrap();
+        // Rollback-only (aborted): the aborted error. Ended: closed. No transaction: invalid_state.
+        let t = s.begin_transaction(false).unwrap();
+        t.abort_after_panic();
+        assert_eq!(t.begin_snapshot_read(true).unwrap_err().code, INVALID_STATE);
+        t.rollback_transaction().unwrap();
+        assert_eq!(t.begin_snapshot_read(false).unwrap_err().code, STORE_CLOSED);
+        assert_eq!(s.begin_snapshot_read(false).unwrap_err().code, INVALID_STATE);
     }
 
     #[test]
