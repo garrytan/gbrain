@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 347/775
+# covered: 349/775
 # lifecycle: 9/9
 # pages: 39/53
 # search: 7/7
@@ -63,7 +63,7 @@
 # open_loops: 5/7
 # cli_reads_import: 1/8
 # wanted_links: 2/2
-# write_misc: 0/46
+# write_misc: 2/46
 # repair_bookkeeping: 0/1
 # field_usage: 1/1
 # alias_fanout_reads: 4/5
@@ -89,7 +89,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	2	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	21	no	yes	yes	serves
+transaction	lifecycle	yes	22	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -367,7 +367,7 @@ applyTransactionSettings	import_guards	yes	2	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
 readCurrentWriteTrust	import_guards	no	0	no	-	-	-
 setWriteContext	import_guards	no	0	no	-	-	-
-readLedgerSource	import_guards	yes	3	no	yes	yes	serves
+readLedgerSource	import_guards	yes	4	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
@@ -734,7 +734,7 @@ worktreeClaimStore	write_misc	no	0	no	-	-	-
 readWriterAdminState	write_misc	no	0	no	-	-	-
 readWorktreeManifest	write_misc	no	0	no	-	-	-
 writerAdminStore	write_misc	no	0	no	-	-	-
-writerReleaseStore	write_misc	no	0	no	-	-	-
+writerReleaseStore	write_misc	yes	1	no	yes	yes	serves
 publicationJournalStore	write_misc	no	0	no	-	-	-
 hasExtractedEvents	write_misc	no	0	no	-	-	-
 listActiveAccessMembers	write_misc	no	0	no	-	-	-
@@ -762,7 +762,7 @@ attachSourcePath	write_misc	no	0	no	-	-	-
 addPersistenceCounters	write_misc	no	0	no	-	-	-
 persistenceUpkeepStore	write_misc	no	0	no	-	-	-
 gitDurabilityStore	write_misc	no	0	no	-	-	-
-topologyStore	write_misc	no	0	no	-	-	-
+topologyStore	write_misc	yes	1	no	yes	yes	serves
 groupPublishStore	write_misc	no	0	no	-	-	-
 runSyncStatement	write_misc	no	0	no	-	-	-
 readLiveMember	write_misc	no	0	no	-	-	-
