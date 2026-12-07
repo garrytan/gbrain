@@ -425,7 +425,8 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   if (opts?.beforeDate) filters.push(dateBound(opts.beforeDateInclusive ? '<=' : '<', opts.beforeDate));
   // v0.34.1 (#861): source isolation in the INNER CTE narrows the HNSW
   // candidate set before re-rank. Array form wins over scalar.
-  if (opts?.sourceIds && opts.sourceIds.length > 0) filters.push(`AND p.source_id = ANY(${bind(opts.sourceIds)}::text[])`);
+  if (opts?.sourceIds && opts.sourceIds.length === 0) filters.push('AND FALSE'); // an explicit empty list names no source
+  else if (opts?.sourceIds && opts.sourceIds.length > 0) filters.push(`AND p.source_id = ANY(${bind(opts.sourceIds)}::text[])`);
   else if (opts?.sourceId) filters.push(`AND p.source_id = ${bind(opts.sourceId)}`);
   // The index walk applies chunk-level filters while it orders the index and page-level ones after the key joins.
   const chunkFilters = filters.filter(sql => sql.startsWith('AND cc.'));

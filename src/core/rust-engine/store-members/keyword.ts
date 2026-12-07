@@ -108,7 +108,8 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   if (o.afterDate) out.afterDate = { micros: dateMicros(member, o.afterDate), inclusive: Boolean(o.afterDateInclusive) };
   if (o.beforeDate) out.beforeDate = { micros: dateMicros(member, o.beforeDate), inclusive: Boolean(o.beforeDateInclusive) };
   const sourceIds = o.sourceIds as string[] | undefined;
-  if (sourceIds && sourceIds.length > 0) out.sources = sourceIds.map(String);
+  // An explicit empty `sourceIds` names no source: the store reads `[]` as matching no page.
+  if (Array.isArray(sourceIds)) out.sources = sourceIds.map(String);
   else if (o.sourceId) out.sources = [String(o.sourceId)];
   out.hardExcludes = resolveHardExcludes(o.exclude_slug_prefixes as string[] | undefined, o.include_slug_prefixes as string[] | undefined);
   out.boosts = boostPairs((o.source_boosts as Record<string, number> | undefined) ?? resolveBoostMap(), o.detail);

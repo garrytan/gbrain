@@ -297,7 +297,9 @@ export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = 
     // #2200-class: takes have no source_id of their own; scope via the page's
     // source_id (already JOINed). Array wins over scalar, matching sourceScopeOpts.
     const sourceFilter =
-      opts.sourceIds && opts.sourceIds.length > 0
+      opts.sourceIds && opts.sourceIds.length === 0
+        ? sqlFragment`AND FALSE` // an explicit empty list names no source
+        : opts.sourceIds && opts.sourceIds.length > 0
         ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
         : opts.sourceId
           ? sqlFragment`AND p.source_id = ${opts.sourceId}`

@@ -81,7 +81,7 @@ pub struct TakeProposalInput {
     pub status: Option<String>,
 }
 
-/// `listProposeTakesCandidatePages` scope: `sourceIds` (when not empty) beats `sourceId`; `types`
+/// `listProposeTakesCandidatePages` scope: `sourceIds` beats `sourceId`, and an empty `sourceIds` matches no page; `types`
 /// null is every type, and an empty list matches no type (`type = ANY('{}')`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -629,7 +629,8 @@ impl Store {
         }
         let read = self.read()?;
         let sources: Option<Vec<&str>> = match (&scope.source_ids, &scope.source_id) {
-            (Some(ids), _) if !ids.is_empty() => Some(ids.iter().map(String::as_str).collect()),
+            // An explicit empty list names no source: no page is in scope.
+            (Some(ids), _) => Some(ids.iter().map(String::as_str).collect()),
             (_, Some(id)) if !id.is_empty() => Some(vec![id.as_str()]),
             _ => None,
         };
@@ -975,6 +976,17 @@ mod tests {
         assert!(
             store
                 .list_propose_takes_candidate_pages(&scope(Some(vec![]), 10))
+                .unwrap()
+                .is_empty()
+        );
+        // An explicit empty `sourceIds` names no source, even beside a `sourceId`.
+        let none = ProposeTakesCandidateScope {
+            source_ids: Some(vec![]),
+            ..scope(None, 10)
+        };
+        assert!(
+            store
+                .list_propose_takes_candidate_pages(&none)
                 .unwrap()
                 .is_empty()
         );

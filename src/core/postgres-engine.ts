@@ -3343,14 +3343,16 @@ export class PostgresEngine implements BrainEngine {
     // ranking sees a narrowed candidate set rather than re-ranking a
     // cross-source pool.
     let sourceClause = '';
-    if (opts?.sourceIds && opts.sourceIds.length > 0) {
+    if (opts?.sourceIds && opts.sourceIds.length === 0) {
+      sourceClause = 'AND FALSE'; // an explicit empty list names no source
+    } else if (opts?.sourceIds && opts.sourceIds.length > 0) {
       params.push(opts.sourceIds);
       sourceClause = `AND p.source_id = ANY($${params.length}::text[])`;
     } else if (opts?.sourceId) {
       params.push(opts.sourceId);
       sourceClause = `AND p.source_id = $${params.length}`;
     }
-    const scope = sourceClause ? { idx: params.length, many: !!opts?.sourceIds?.length } : null;
+    const scope = sourceClause && sourceClause !== 'AND FALSE' ? { idx: params.length, many: !!opts?.sourceIds?.length } : null;
     params.push(innerLimit);
     const innerLimitParam = `$${params.length}`;
     params.push(limit);
@@ -3552,7 +3554,9 @@ export class PostgresEngine implements BrainEngine {
     // for two-pass retrieval, so cross-source anchors would let the walk
     // discover foreign-source neighbors. Filter at chunk-rank time.
     let sourceClause = '';
-    if (opts?.sourceIds && opts.sourceIds.length > 0) {
+    if (opts?.sourceIds && opts.sourceIds.length === 0) {
+      sourceClause = 'AND FALSE'; // an explicit empty list names no source
+    } else if (opts?.sourceIds && opts.sourceIds.length > 0) {
       params.push(opts.sourceIds);
       sourceClause = `AND p.source_id = ANY($${params.length}::text[])`;
     } else if (opts?.sourceId) {
