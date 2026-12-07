@@ -71,30 +71,41 @@ export function parseAndValidateQueryOperators(
   return parsed;
 }
 
-/** Wave 1 refusal: CJK match: "keyword" (or CJK exclusions under match: "keyword") requires engine-level CJK negation pushdown (PR 3). */
+/** Wave 1 refusal: CJK match: "keyword" (or CJK exclusions / CJK aliases under match: "keyword") requires engine-level CJK negation pushdown (Part 2). */
 export function refuseCjkKeywordExclusions(
   _ctx: Pick<OperationContext, 'remote'>,
   p: Record<string, unknown>,
   ops: ParsedQueryOperators,
+  hasCjkAlias = false,
 ): void {
   if (!ops.hasExclusions) return;
-  if (!hasCJK(ops.cleanQuery) && !ops.hasCjkExclusions) return;
+  if (!hasCjkAlias && !hasCJK(ops.cleanQuery) && !ops.hasCjkExclusions) return;
   const retryArgs: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(p)) {
     if (k === 'match' || k === 'cursor' || k.startsWith('_') || v === undefined) continue;
     retryArgs[k] = v;
   }
   const argv = ['gbrain', 'search', String(p.query ?? '')];
+  if (typeof p.source_id === 'string' && p.source_id.length > 0 && p.source_id !== '__all__') argv.push('--source-id', p.source_id);
+  if (typeof p.type === 'string' && p.type.length > 0) argv.push('--type', p.type);
+  if (Array.isArray(p.types) && p.types.length > 0) argv.push('--types', JSON.stringify(p.types));
+  if (typeof p.limit === 'number' && Number.isFinite(p.limit)) argv.push('--limit', String(p.limit));
   throw opError(
     'invalid_params',
-    'search: inline exclusions (-term / -"phrase") are not yet supported with match: "keyword" on CJK queries or CJK exclusions.',
-    'Run the same search without match: "keyword" (hybrid mode enforces CJK exclusions across every arm).',
+    'search: inline exclusions (-term / -"phrase") are not yet supported with match: "keyword" on CJK queries, CJK aliases, or CJK exclusions.',
+    'Confirm rerunning without match: "keyword" (hybrid mode enforces CJK exclusions across every arm and may call the configured embedding provider).',
     {
       reason: 'cjk_keyword_exclusions_unsupported',
-      fix: readFix('Run the same search in hybrid mode, which enforces CJK exclusions across every arm.', {
+      fix: {
+        ask_user: true,
         argv,
         mcp: { tool: 'search', arguments: retryArgs },
-      }),
+        consent: ['egress'],
+        actor: 'agent',
+        why: 'Hybrid search enforces CJK exclusions across every arm and may send the positive query to the configured embedding provider.',
+        user_message: 'Inline exclusions with CJK require hybrid search instead of keyword-only mode, which may call the configured embedding provider. Confirm before rerunning.',
+        requires_exclusive: false,
+      },
     },
   );
 }

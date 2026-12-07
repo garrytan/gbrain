@@ -21,6 +21,7 @@ import { resolveSearchDateBounds } from '../search/date-bounds.ts';
 import { loadSearchModeConfig, parseBoolKnob, resolveSearchMode, SOURCE_BOOSTS_KEY } from '../search/mode.ts';
 import { looksConceptShaped, classifyQueryShape } from '../search/query-intent.ts';
 import { gradeRetrievalConfidence, shouldEscalateRetrieval, confidenceRank, type CragMetaBlock } from '../search/crag.ts';
+import { hasCJK } from '../cjk.ts';
 import { compileAliasOrWebsearchQuery, filterExcludedRows, type ParsedQueryOperators } from '../search/query-operators.ts';
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeywordExclusions, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { expandQuery } from '../search/expansion.ts';
@@ -215,13 +216,15 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
  * failed fetch drops them instead of falling back to cached text.
  */
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
-  scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators, keepEnumerated = false): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
+  scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
   const deliveryScope = { ...scope, requireSafeChunks: ctx.remote !== false };
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
   if (!applied) return { rows: results };
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
   const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}) });
-  const rows = !keepEnumerated && operators?.hasExclusions ? filterExcludedRows(d.results, operators) : d.results;
+  // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes
+  // keepEnumeratedRows() to preserve the enumerated hit with chunk_text='' and evidence_omitted:true.
+  const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators) : d.results;
   return { rows, evidence: { delivery: d.delivery, explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars) } };
 }
 
@@ -232,7 +235,7 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const pageTrust = loadPageTrust(ctx.engine, results.filter(r => typeof r.fact_row?.id !== 'number'));
     pageTrust.catch(() => {});
     const own = loadOperatorMeetings(ctx.engine, results);
-    const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta, operators, keepEnumerated));
+    const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta, operators));
     const rows = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
     return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
@@ -786,6 +789,7 @@ const search: Operation = {
       const names = paging.match !== 'keyword' ? null
         : paging.cursor ? paging.cursor.names ?? null
         : await setup(() => wholeQueryEntityNames(ctx.engine, ops.cleanQuery, { ...scope, excludePrivate }));
+      if (paging.match === 'keyword' && names && ops.hasExclusions && names.some(hasCJK)) refuseCjkKeywordExclusions(ctx, p, ops, true);
       const pageParams = names && !paging.cursor ? { ...p, query: compileAliasOrWebsearchQuery(names, ops) } : (!paging.cursor ? { ...p, query: ops.compiledWebsearchQuery } : p);
       const page = paging.match === 'keyword' ? await timings.stage('lexical', () => readKeywordPage(ctx.engine, pageParams, keywordOpts, paging, Math.min(limit, searchLimitCap()), names)) : null;
       if (page && names) {
@@ -1201,7 +1205,7 @@ const query: Operation = {
         // only when the operator opted in AND the caller is trusted-local
         // (spend + privacy: think synthesizes with the configured LLM).
         crag.escalate_to_think = true;
-        if (thinkCfg === 'true' && ctx.remote === false) {
+        if (thinkCfg === 'true' && ctx.remote === false && !ops.hasOperators) {
           try {
             const { runThink } = await import('../think/index.ts');
             const { embedQueryWithPrefix } = await import('../search/query-prefix.ts');

@@ -39,11 +39,14 @@ import {
   MAX_PATH_GLOB_CHARS,
   MAX_WILDCARDS_PER_GLOB,
   buildOperatorsMeta,
+  compileAliasOrWebsearchQuery,
   matchesNegativeFilter,
   parseQueryOperators,
   rowMatchesNegativeFilter,
   withLiteralQueryOperators,
 } from '../../src/core/search/query-operators.ts';
+import { resetFtsLanguageCache } from '../../src/core/fts-language.ts';
+import { withEnv } from '../helpers/with-env.ts';
 
 function makeCtx(
   engine: PGLiteEngine,
@@ -865,6 +868,119 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
     expect(extractQueryContentTerms('auth -oauth -"legacy pricing"').map(t => t.term)).toEqual(['auth']);
     expect(extractQueryContentTerms('auth -5').map(t => t.term)).toEqual(['auth', '5']);
     expect(computeTermEvidence('auth -oauth', [{ title: 'Auth', chunk_text: 'Auth overview.' }]).meta).toBeUndefined();
+  });
+
+  test('R51 waiver hardening: bounds-before-compile DoS, zero secret echo in notice why, non-English FTS guard, stray quotes, CJK alias/egress consent, keyword evidence_omitted, and crag_think skip', async () => {
+    // #1: Bounds validated BEFORE compiling + compiled output size bounded.
+    const manyOrs = Array.from({ length: 120 }, (_, i) => `term${i}`).join(' OR ');
+    const tooManyNegs = Array.from({ length: 20 }, (_, i) => `-neg${i}`).join(' ');
+    const refusedOversized = parseQueryOperators(`${manyOrs} ${tooManyNegs}`);
+    expect(refusedOversized.refusal?.kind).toBe('too_many_negatives');
+    expect(refusedOversized.compiledWebsearchQuery).toBe('');
+    expect(refusedOversized.compiledOrFallbackQuery).toBeNull();
+
+    const longValidNegs = Array.from({ length: 16 }, (_, i) => `-${'x'.repeat(100)}${i}`).join(' ');
+    const validWideOr = parseQueryOperators(`${manyOrs} ${longValidNegs}`);
+    expect(validWideOr.refusal).toBeUndefined();
+    expect(validWideOr.compiledWebsearchQuery.length).toBeLessThanOrEqual(4096);
+
+    // #2 (multi-voice): query_operators_normalized notice.why MUST NOT echo query text / credentials.
+    const fakeSecret = 'ghp_' + 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2';
+    const degNoticeOps = parseQueryOperators(`auth ${fakeSecret} OR -draft`);
+    expect(degNoticeOps.notices.some(n => n.code === 'query_operators_normalized')).toBe(true);
+    for (const n of degNoticeOps.notices) {
+      expect(n.why ?? '').not.toContain(fakeSecret);
+      expect(n.why ?? '').not.toContain('draft');
+    }
+
+    // #8 (Opus adversarial-native#2): stray '"' in unquoted positive token MUST NOT swallow -x into a required phrase.
+    const strayQuote = parseQueryOperators('foo"bar -x');
+    expect(strayQuote.compiledWebsearchQuery).not.toContain('"');
+    const strayRows = await engine.executeRaw<{ tsq: string }>(
+      "SELECT websearch_to_tsquery('english', $1)::text AS tsq",
+      [strayQuote.compiledWebsearchQuery],
+    );
+    expect(strayRows[0]!.tsq).toContain("!'x'");
+
+    // #5: Non-English GBRAIN_FTS_LANGUAGE keeps compiledWebsearchQuery positive-only (no bare !'term' on foreign stopwords).
+    try {
+      await withEnv({ GBRAIN_FTS_LANGUAGE: 'french' }, () => {
+        resetFtsLanguageCache();
+        const fr = parseQueryOperators('le OR projet -brouillon');
+        expect(fr.compiledWebsearchQuery).toBe('le OR projet');
+        expect(fr.compiledWebsearchQuery).not.toContain('-brouillon');
+        expect(matchesNegativeFilter('projet brouillon', fr)).toBe(true);
+      });
+    } finally {
+      resetFtsLanguageCache();
+    }
+
+    // #4: CJK alias on ASCII entity MUST NOT silently drop exclusions in compileAliasOrWebsearchQuery or match:"keyword".
+    const aliasCompiled = compileAliasOrWebsearchQuery(['Acme Corp', 'アクメ'], parseQueryOperators('acme -draft'));
+    expect(aliasCompiled).toContain('-draft');
+    await engine.transaction(async (tx) => {
+      await importFromContent(
+        tx,
+        'companies/cjk-alias-example',
+        '---\ntitle: Nova Example\ntype: company\naliases: ["ノヴァ例"]\n---\n# Nova Example\n\nNova Example release notes.\n',
+        { sourceId: 'default', noEmbed: true, forceRechunk: true },
+      );
+      await importFromContent(
+        tx,
+        'docs/kw-neighbor-draft',
+        '---\ntitle: Keyword Neighbor Test\ntype: note\n---\n# Section One\n\n'
+          + 'auth token rotation specification '.repeat(40)
+          + '\n\n# Section Two\n\n'
+          + 'legacy draft notes should never leak on expanded delivery '.repeat(40)
+          + '\n',
+        { sourceId: 'default', noEmbed: true, forceRechunk: true },
+      );
+    });
+    const { ctx } = makeCtx(engine);
+    let cjkAliasErr: unknown;
+    try {
+      await operationsByName.search.handler(ctx, { query: 'Nova Example -draft', match: 'keyword', source_id: 'default', type: 'note', limit: 7 });
+    } catch (e) {
+      cjkAliasErr = e;
+    }
+    expect(cjkAliasErr).toBeInstanceOf(OperationError);
+    const cae = cjkAliasErr as OperationError;
+    expect(cae.code).toBe('invalid_params');
+
+    // #6: CJK match:"keyword" refusal fix MUST ask_user (egress consent) and preserve scope flags/args.
+    expect(cae.fix?.ask_user).toBe(true);
+    expect(cae.fix?.consent).toContain('egress');
+    expect(cae.fix?.argv).toContain('--source-id');
+    expect(cae.fix?.argv).toContain('default');
+    expect(cae.fix?.argv).toContain('--type');
+    expect(cae.fix?.argv).toContain('note');
+    expect(cae.fix?.argv).toContain('--limit');
+    expect(cae.fix?.argv).toContain('7');
+    expect(cae.fix?.mcp?.arguments).toMatchObject({ source_id: 'default', type: 'note', limit: 7 });
+
+    // #3: match:"keyword" expanded deliverEvidence hides excluded neighboring chunks via evidence_omitted:true while preserving enumerated row.
+    const kwExpanded = await operationsByName.search.handler(ctx, {
+      query: 'auth -draft',
+      match: 'keyword',
+      return_unit: 'page',
+      limit: 20,
+    }) as SearchResult[];
+    const neighborRow = kwExpanded.find(r => r.slug === 'docs/kw-neighbor-draft');
+    expect(neighborRow).toBeDefined();
+    expect(neighborRow?.evidence_omitted).toBe(true);
+    expect(neighborRow?.chunk_text ?? '').not.toMatch(/draft/i);
+
+    // #7: search.crag_think auto-escalation is skipped when query operators are active.
+    await engine.setConfig('search.crag_think', 'true');
+    const { ctx: thinkCtx, metas: thinkMetas } = makeCtx(engine, { remote: false });
+    try {
+      await operationsByName.query.handler(thinkCtx, { query: 'zzznonexistenttoken999 -oauth', limit: 5 });
+      const retMeta = thinkMetas.find(m => m.key === 'retrieval')?.value as Record<string, unknown> | undefined;
+      const cragMeta = retMeta?.crag as Record<string, unknown> | undefined;
+      expect(cragMeta?.think).toBeUndefined();
+    } finally {
+      await engine.setConfig('search.crag_think', 'false');
+    }
   });
 
 });

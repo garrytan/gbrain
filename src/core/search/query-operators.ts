@@ -24,6 +24,7 @@ import { getFtsLanguage } from '../fts-language.ts';
 import type { SearchResult } from '../types.ts';
 
 export const MAX_PATH_GLOBS = 8;
+export const MAX_COMPILED_WEBSEARCH_CHARS = 4096;
 export const MAX_NEGATIVE_FILTERS = 16;
 export const MAX_PATH_GLOB_CHARS = 256;
 export const MAX_NEGATIVE_CHARS = 128;
@@ -230,11 +231,10 @@ function renderPositiveNodeForClean(node: QueryPositiveNode): string {
 function renderPositiveNodeForWebsearch(node: QueryPositiveNode): string | null {
   if (node.kind === 'phrase') return `"${node.text}"`;
   if (node.pureDashRun) return null;
-  if (node.needsQuoteInWebsearch) {
-    const safe = node.text.replace(/"/g, ' ').trim();
-    return safe ? `"${safe}"` : null;
-  }
-  return node.text;
+  const safe = node.text.replace(/"/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!safe) return null;
+  if (node.needsQuoteInWebsearch) return `"${safe}"`;
+  return safe;
 }
 
 function formatExclusionTokenForWebsearch(term: string): string {
@@ -287,23 +287,38 @@ function buildCompiledWebsearch(
     return renderedBranches.map(b => b.join(' ')).join(' OR ');
   }
 
+  const positiveOnly = renderedBranches.map(b => b.join(' ')).join(' OR ');
+  // Non-English FTS configs lack a TS stopword table: pushing -term into PG
+  // websearch_to_tsquery could turn a foreign-stopword branch (e.g. "le OR projet -brouillon")
+  // into bare !'brouillon' matching the full corpus. Keep FTS positive-only and let
+  // O(N) matchesNegativeFilter enforce every exclusion post-FTS.
+  if (!isEnglishFts()) return positiveOnly;
+
   const exclTokens = websearchExclusionTokens(excludeTerms, excludePhrases);
-  if (exclTokens.length === 0) {
-    return renderedBranches.map(b => b.join(' ')).join(' OR ');
-  }
+  if (exclTokens.length === 0) return positiveOnly;
 
   const exclSuffix = exclTokens.join(' ');
   const nonStopBranches: string[] = [];
+  let projectedChars = 0;
   for (let i = 0; i < alternatives.length; i++) {
     const branch = alternatives[i]!;
     if (!branchHasNonStopword(branch)) continue;
     const parts = branch.map(renderPositiveNodeForWebsearch).filter((s): s is string => s !== null && s.length > 0);
-    if (parts.length > 0) nonStopBranches.push(`${parts.join(' ')} ${exclSuffix}`);
+    if (parts.length === 0) continue;
+    const branchText = parts.join(' ');
+    const addedLen = branchText.length + 1 + exclSuffix.length + (nonStopBranches.length > 0 ? 4 : 0);
+    if (projectedChars + addedLen > MAX_COMPILED_WEBSEARCH_CHARS) {
+      return positiveOnly.length <= MAX_COMPILED_WEBSEARCH_CHARS
+        ? positiveOnly
+        : positiveOnly.slice(0, MAX_COMPILED_WEBSEARCH_CHARS);
+    }
+    projectedChars += addedLen;
+    nonStopBranches.push(`${branchText} ${exclSuffix}`);
   }
   if (nonStopBranches.length === 0) {
     // Every positive branch is stopword-only (e.g. "the -oauth"): omit exclusions
     // from websearch_to_tsquery so PG returns empty tsquery instead of !'oauth'.
-    return renderedBranches.map(b => b.join(' ')).join(' OR ');
+    return positiveOnly;
   }
   return nonStopBranches.join(' OR ');
 }
@@ -321,11 +336,11 @@ function buildCompiledOrFallback(
   const branch = alternatives[0]!;
   if (branch.some(n => n.kind === 'phrase')) return null;
 
-  const exclTokens = websearchExclusionTokens(excludeTerms, excludePhrases);
+  const english = isEnglishFts();
+  const exclTokens = english ? websearchExclusionTokens(excludeTerms, excludePhrases) : [];
   const exclSuffix = exclTokens.join(' ');
   const seen = new Set<string>();
   const positiveTokens: string[] = [];
-  const english = isEnglishFts();
 
   for (const node of branch) {
     if (node.kind !== 'term' || node.pureDashRun) continue;
@@ -345,6 +360,11 @@ function buildCompiledOrFallback(
     }
   }
   if (positiveTokens.length < 2) return null;
+  const projected = positiveTokens.reduce(
+    (acc, t, idx) => acc + t.length + (exclSuffix ? 1 + exclSuffix.length : 0) + (idx > 0 ? 4 : 0),
+    0,
+  );
+  if (projected > MAX_COMPILED_WEBSEARCH_CHARS) return null;
   return exclSuffix
     ? positiveTokens.map(t => `${t} ${exclSuffix}`).join(' OR ')
     : positiveTokens.join(' OR ');
@@ -546,26 +566,8 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
     ? raw.trim()
     : alternatives.map(b => b.map(renderPositiveNodeForClean).join(' ')).join(' OR ').trim();
 
-  const compiledWebsearchQuery = buildCompiledWebsearch(
-    alternatives,
-    cleanQuery,
-    raw,
-    hasOperators,
-    hadLeadingDashLiteral,
-    excludeTerms,
-    excludePhrases,
-  );
-  const compiledOrFallbackQuery = buildCompiledOrFallback(alternatives, cleanQuery, excludeTerms, excludePhrases);
-
-  const notices: QueryOperatorNotice[] = [];
-  if (hasExclusions && hadDegenerateOrBranch && cleanQuery.length > 0) {
-    notices.push({
-      code: 'query_operators_normalized',
-      kind: 'info',
-      why: `Normalized degenerate OR branch with exclusion to '${compiledWebsearchQuery}'.`,
-    });
-  }
-
+  // Validate bounds and Wave-1 refusals BEFORE compiling so oversized operator
+  // payloads never allocate quadratic OR x exclusion expansions before refusal.
   let refusal = validateOperatorBounds(excludeTerms, excludePhrases, includePaths, excludePaths, rawPathGlobs, hadEmptyPathGlob);
 
   if (!refusal && hasPaths && !allowPathGlobs) {
@@ -589,6 +591,31 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
         : 'Add at least one positive search term before exclusions (e.g. "auth -oauth").',
       ...(includePaths[0] ? { firstPathPattern: includePaths[0] } : {}),
     };
+  }
+
+  const compiledWebsearchQuery = refusal
+    ? ''
+    : buildCompiledWebsearch(
+        alternatives,
+        cleanQuery,
+        raw,
+        hasOperators,
+        hadLeadingDashLiteral,
+        excludeTerms,
+        excludePhrases,
+      );
+  const compiledOrFallbackQuery = refusal
+    ? null
+    : buildCompiledOrFallback(alternatives, cleanQuery, excludeTerms, excludePhrases);
+
+  const notices: QueryOperatorNotice[] = [];
+  if (!refusal && hasExclusions && hadDegenerateOrBranch && cleanQuery.length > 0) {
+    // Keep notice static with zero raw query text so credentials never echo via notices.
+    notices.push({
+      code: 'query_operators_normalized',
+      kind: 'info',
+      why: 'Normalized degenerate OR branch with exclusion so exclusions apply to positive terms.',
+    });
   }
 
   return {
@@ -645,7 +672,7 @@ export function parseQueryOperatorsSafe(raw: string): ParsedQueryOperators {
 
 /** Compile an expanded query variant (from expandQuery) with the original request's non-CJK exclusions. */
 export function compileVariantWebsearchQuery(variant: string, ops: ParsedQueryOperators): string {
-  if (!ops.hasExclusions) return variant;
+  if (!ops.hasExclusions || !isEnglishFts()) return variant;
   const trimmed = variant.trim();
   if (!trimmed || hasCJK(trimmed)) return trimmed;
   const exclTokens = websearchExclusionTokens(ops.excludeTerms, ops.excludePhrases);
@@ -654,21 +681,26 @@ export function compileVariantWebsearchQuery(variant: string, ops: ParsedQueryOp
   const nonStop = parsed.alternatives.filter(branchHasNonStopword);
   if (nonStop.length === 0) return trimmed;
   const exclSuffix = exclTokens.join(' ');
-  return nonStop
+  const compiled = nonStop
     .map(b => b.map(renderPositiveNodeForWebsearch).filter((s): s is string => s !== null && s.length > 0).join(' '))
     .filter(Boolean)
     .map(b => `${b} ${exclSuffix}`)
     .join(' OR ');
+  return compiled.length <= MAX_COMPILED_WEBSEARCH_CHARS ? compiled : trimmed;
 }
 
 /** Compile a whole-query entity alias OR query (match: "keyword") preserving exclusions on every branch. */
 export function compileAliasOrWebsearchQuery(aliases: readonly string[], ops: ParsedQueryOperators): string {
-  const phrased = aliases.map(n => `"${n.replace(/"/g, ' ').trim()}"`).filter(s => s !== '""');
-  if (!ops.hasExclusions || phrased.some(hasCJK)) return phrased.join(' OR ');
+  const activeAliases = ops.hasExclusions ? aliases.filter(n => !hasCJK(n)) : aliases;
+  const phrased = activeAliases.map(n => `"${n.replace(/"/g, ' ').trim()}"`).filter(s => s !== '""');
+  if (!ops.hasExclusions) return phrased.join(' OR ');
+  if (phrased.length === 0) return ops.compiledWebsearchQuery;
+  if (!isEnglishFts()) return phrased.join(' OR ');
   const exclTokens = websearchExclusionTokens(ops.excludeTerms, ops.excludePhrases);
   if (exclTokens.length === 0) return phrased.join(' OR ');
   const exclSuffix = exclTokens.join(' ');
-  return phrased.map(p => `${p} ${exclSuffix}`).join(' OR ');
+  const compiled = phrased.map(p => `${p} ${exclSuffix}`).join(' OR ');
+  return compiled.length <= MAX_COMPILED_WEBSEARCH_CHARS ? compiled : phrased.join(' OR ');
 }
 
 function isWordCharAt(str: string, idx: number): boolean {
