@@ -227,14 +227,18 @@ describe('two or more client processes on one owner', () => {
     } finally { close(); }
   });
 
-  // Value: protects=the two store getters hand a caller an object whose calls must run inside the owner's transaction, so a client refuses them at once and nothing runs; fails_when=worktreeClaimStore or writerAdminStore is forwarded (the owner would return a store the client cannot send) or refuses with another code; why_new=the two getters came with the port's typed members; seam=none; no_claim=what the owner's transaction does with them
-  test('worktreeClaimStore() and writerAdminStore() refuse at once with engine_capability_missing, as transaction() does', async () => {
+  // Value: protects=every store getter hands a caller an object of functions (calls that run inside the owner's transaction), so a client refuses each at once with the typed error and nothing runs; fails_when=a store getter is missing from the REFUSE table (the owner would try to send an object of functions and the client would end with an untyped encode error) or refuses with another code; why_new=writerReleaseStore, publicationJournalStore, persistenceUpkeepStore and chronicleStore were forwarded by default; seam=none; no_claim=what the owner's transaction does with them
+  test('every store getter refuses at once with engine_capability_missing, as transaction() does', async () => {
+    // A store getter is a member named `<x>Store` that answers a store object rather than data; pingStore is the one that answers nothing.
+    const getters = Object.keys(OWNER_IPC_ROUTES).filter(member => /Store$/.test(member) && member !== 'pingStore').sort();
+    // The floor keeps the name filter honest: a rename that dropped a getter out of the filter fails here instead of passing vacuously.
+    expect(getters).toEqual(expect.arrayContaining(['worktreeClaimStore', 'writerAdminStore', 'writerReleaseStore', 'publicationJournalStore',
+      'persistenceUpkeepStore', 'chronicleStore', 'gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'manualLinkStore', 'refreshStore', 'groupPublishStore']));
+    expect(getters.filter(member => OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES] !== 'refuse')).toEqual([]);
     const { engine, close } = await clientOf(ownerSocketPath(db));
     try {
-      expect(OWNER_IPC_ROUTES.worktreeClaimStore).toBe('refuse');
-      expect(OWNER_IPC_ROUTES.writerAdminStore).toBe('refuse');
-      for (const member of ['worktreeClaimStore', 'writerAdminStore'] as const) {
-        const error = await engine[member]().then(() => null, e => e);
+      for (const member of getters) {
+        const error = await (engine as unknown as Record<string, () => Promise<unknown>>)[member]().then(() => null, e => e);
         expect(error).toBeInstanceOf(OperationError);
         expect((error as OperationError).code).toBe('engine_capability_missing');
         expect((error as OperationError).detail).toContain(`member=${member}`);
