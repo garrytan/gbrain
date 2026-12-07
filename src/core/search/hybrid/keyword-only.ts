@@ -19,7 +19,7 @@ import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { markKeywordHits, stampEvidence } from '../evidence.ts';
 import { applyEvidenceGate, gateFillRows } from '../decide-stage.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
-import { collapsePool, isPostCollapseDemotedStub, prioritize, prioritizePostCollapse } from './rank.ts';
+import { aliasHopOptsWithHygiene, collapsePool, postCollapseStubPrior, prioritize, prioritizePostCollapse } from './rank.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
 import { warnOncePerProcess } from '../../utils.ts';
 import { hasCJK } from '../../cjk.ts';
@@ -129,24 +129,39 @@ async function keylessRowStages(
   const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => blockAt(a) - blockAt(b)) : rows;
   const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled) })))));
   trace?.observe('deduped', noEmbedDeduped);
-  const noEmbedPreExact = await applyAliasHop(engine, noEmbedDeduped, query, aliasHopOpts);
+  const noEmbedPreExact = await applyAliasHop(engine, noEmbedDeduped, query, aliasHopOptsWithHygiene(req));
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
   const noEmbedExact = own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts));
   const noEmbedCollapsed = own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact));
   let noEmbedHopped: SearchResult[];
   if (pageBlock) {
-    // GST-4141: keep block-stable pagination intact. Non-stub identity rows stay in block -1;
-    // demoted stubs stay in their organic block (default 0) and demote only within that block.
+    // GST-4141: keep block-stable pagination intact across shallow and deep offsets.
+    // Non-stub identity rows lead in block -1; demoted identity stubs live in a dedicated
+    // offset-invariant block (0.5: after block 0 organic rows, before block 1 organic rows,
+    // ordered deterministically by source+slug) so a deeper offset fetching their organic
+    // block never moves them across blocks or repeats/skips neighboring rows.
     const byBlock = new Map<number, SearchResult[]>();
+    const demotedIdentity: SearchResult[] = [];
     for (const r of inBlocks(noEmbedCollapsed)) {
-      const lead = (r.exact_lookup || r.alias_hit || r.qualified_alias_hit) && !isPostCollapseDemotedStub(req, r);
-      const b = lead ? -1 : (pageBlock.get(pagesOf(r)[0]!) ?? 0);
+      const isIdentity = !!(r.exact_lookup || r.alias_hit || r.qualified_alias_hit);
+      const stubPrior = isIdentity ? postCollapseStubPrior(req, r) : 1;
+      if (isIdentity && stubPrior < 1) {
+        const effectivePrior = r.rank_prior != null ? Math.min(r.rank_prior, stubPrior) : stubPrior;
+        demotedIdentity.push({ ...r, rank_prior: effectivePrior, score: r.score * effectivePrior });
+        continue;
+      }
+      const b = isIdentity ? -1 : (pageBlock.get(pagesOf(r)[0]!) ?? 0);
       const list = byBlock.get(b);
       if (list) list.push(r); else byBlock.set(b, [r]);
     }
+    if (demotedIdentity.length > 0) {
+      demotedIdentity.sort((a, b) =>
+        (a.source_id ?? 'default').localeCompare(b.source_id ?? 'default') || a.slug.localeCompare(b.slug));
+      byBlock.set(0.5, demotedIdentity);
+    }
     noEmbedHopped = [...byBlock.keys()]
       .sort((a, b) => a - b)
-      .flatMap(b => (b < 0 ? byBlock.get(b)! : prioritizePostCollapse(req, byBlock.get(b)!)));
+      .flatMap(b => (b < 0 || b === 0.5 ? byBlock.get(b)! : prioritizePostCollapse(req, byBlock.get(b)!)));
   } else {
     noEmbedHopped = prioritizePostCollapse(req, noEmbedCollapsed);
   }
@@ -368,7 +383,7 @@ export async function searchVectorFallback(
   trace?.observe('fused', fallbackResults);
   const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults) })));
   trace?.observe('deduped', kwDeduped);
-  const kwPreExact = await applyAliasHop(engine, kwDeduped, query, aliasHopOpts);
+  const kwPreExact = await applyAliasHop(engine, kwDeduped, query, aliasHopOptsWithHygiene(req));
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
   const kwHopped = prioritizePostCollapse(req, await collapsePool(req, await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts)));
   stampEvidence(kwHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });

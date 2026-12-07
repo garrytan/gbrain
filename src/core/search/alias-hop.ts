@@ -17,6 +17,7 @@ import { contentTokenCount } from './title-match.ts';
 import {
   THIN_CONTACT_MAX_BODY_CHARS,
   isPersonOnlyTypeFilter,
+  isThinContactStubRow,
   isThinContactStubText,
   isTopicalQueryForPersonRow,
 } from './stub-hygiene.ts';
@@ -73,6 +74,8 @@ export interface IdentityTierOpts {
   /** The caller's shape filters (#4480, #9923): `type` and `types` AND-applied, both empty = no gate. */
   type?: string;
   types?: string[];
+  /** Internal callback (GST-5496): records a person page_id verified as non-stub via body_bytes/segmented/chunks so post-collapse priors do not re-demote its short lead. */
+  onVerifiedNonStub?: (pageId: number) => void;
 }
 
 /** True when an identity injection may add a page of `type` under the caller's type filters. */
@@ -246,7 +249,9 @@ async function applyQualifiedAliasHop(
   if (idx >= 0) {
     const out = [...results];
     const [hit] = out.splice(idx, 1);
-    return [{ ...hit, score, qualified_alias_hit: true }, ...out];
+    const verified = await verifyPresentNonStub(engine, hit, ref, opts);
+    const cleaned = verified ? clearStubPrior(hit) : hit;
+    return [{ ...cleaned, score, qualified_alias_hit: true }, ...out];
   }
   const page = await fetchAliasCanonical(engine, ref, opts);
   if (!page) return null;
@@ -288,8 +293,10 @@ async function applyAliasTokenHop(
     if (idx >= 0) {
       const hit = out[idx];
       if (!isIdentityEntity(hit.slug, hit.type)) continue;
+      const verified = await verifyPresentNonStub(engine, hit, ref, opts);
+      const cleaned = verified ? clearStubPrior(hit) : hit;
       out.splice(idx, 1);
-      out.unshift({ ...hit, score: injectScore, alias_hit: true });
+      out.unshift({ ...cleaned, score: injectScore, alias_hit: true });
       hopped.add(key);
       continue;
     }
@@ -329,6 +336,41 @@ async function fetchAliasCanonical(
   return page;
 }
 
+function clearStubPrior(hit: SearchResult): SearchResult {
+  if (hit.rank_prior == null && hit.rank_score == null) return hit;
+  const { rank_prior: _rp, rank_score: _rs, ...rest } = hit;
+  return rest;
+}
+
+/**
+ * When a present person row carries a thin contact header excerpt, check whether
+ * the underlying page has safe timeline or substantive chunks so post-collapse
+ * priors do not mistakenly re-demote a timeline-rich person page.
+ */
+async function verifyPresentNonStub(
+  engine: import('../engine.ts').BrainEngine,
+  hit: SearchResult,
+  ref: { source_id: string },
+  opts: IdentityTierOpts,
+): Promise<boolean> {
+  if (!opts.onVerifiedNonStub || hit.type !== 'person' || !isThinContactStubRow(hit)) return false;
+  if (typeof engine.getChunks !== 'function') return false;
+  try {
+    const chunks = await engine.getChunks(hit.slug, {
+      sourceId: hit.source_id ?? ref.source_id,
+      excludePrivate: opts.excludePrivate,
+      requireSafeChunks: opts.requireSafeChunks,
+    });
+    if (chunks.some(c => c.chunk_source === 'timeline' || (c.chunk_text.trim().length > 0 && !isThinContactStubText(c.chunk_text, hit.title, hit.slug, hit.source_id)))) {
+      opts.onVerifiedNonStub(hit.page_id);
+      return true;
+    }
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+  }
+  return false;
+}
+
 /** Skip injecting an ultra-thin contact stub on a non-contact topical query when real results exist; segmented-page safe. */
 async function isSkippedThinContactHop(
   engine: import('../engine.ts').BrainEngine,
@@ -347,6 +389,7 @@ async function isSkippedThinContactHop(
     return { skip: false };
   }
   if (isSegmentedPage(page) || (typeof page.body_bytes === 'number' && page.body_bytes > THIN_CONTACT_MAX_BODY_CHARS)) {
+    opts.onVerifiedNonStub?.(page.id);
     return { skip: false };
   }
   const lead = await pageLeadSource(engine, page);
@@ -356,8 +399,13 @@ async function isSkippedThinContactHop(
   // A contact-seeded person page with timeline chunks or additional substantive chunks is not a thin stub.
   if (typeof engine.getChunks === 'function') {
     try {
-      const chunks = await engine.getChunks(page.slug, { sourceId: page.source_id, excludePrivate: opts.excludePrivate });
+      const chunks = await engine.getChunks(page.slug, {
+        sourceId: page.source_id,
+        excludePrivate: opts.excludePrivate,
+        requireSafeChunks: opts.requireSafeChunks,
+      });
       if (chunks.some(c => c.chunk_source === 'timeline' || (c.chunk_text.trim().length > 0 && !isThinContactStubText(c.chunk_text, page.title, page.slug, page.source_id)))) {
+        opts.onVerifiedNonStub?.(page.id);
         return { skip: false, lead };
       }
     } catch (err) {

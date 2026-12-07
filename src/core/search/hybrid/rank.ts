@@ -311,8 +311,27 @@ export async function collapsePool(req: HybridRequest, rows: SearchResult[]): Pr
   });
 }
 
+const verifiedNonStubByReq = new WeakMap<HybridRequest, Set<number>>();
+
+/** Record a person page_id verified as substantive during alias hop so post-collapse priors preserve it. */
+export function aliasHopOptsWithHygiene(req: HybridRequest) {
+  return {
+    ...req.aliasHopOpts,
+    onVerifiedNonStub: (pageId: number) => {
+      let set = verifiedNonStubByReq.get(req);
+      if (!set) { set = new Set(); verifiedNonStubByReq.set(req, set); }
+      set.add(pageId);
+    },
+  };
+}
+
 function rankPriorsCtx(req: HybridRequest) {
-  return { facts: req.collapseFacts, type: req.opts?.type, types: req.opts?.types };
+  return {
+    facts: req.collapseFacts,
+    verifiedNonStubPageIds: verifiedNonStubByReq.get(req),
+    type: req.opts?.type,
+    types: req.opts?.types,
+  };
 }
 
 /** Rank priors (search.rank_priors, rank-priors.ts) on the reranked (or fused) order. */
@@ -325,9 +344,9 @@ export function prioritizePostCollapse(req: HybridRequest, rows: SearchResult[])
   return req.resolvedMode.rank_priors ? applyPostCollapseStubPriors(rows, req.query, rankPriorsCtx(req)) : rows;
 }
 
-/** True when a row qualifies for post-collapse stub demotion (used to keep block-stable pagination intact). */
-export function isPostCollapseDemotedStub(req: HybridRequest, row: SearchResult): boolean {
-  return req.resolvedMode.rank_priors && postCollapseStubPriorForRow(row, req.query, rankPriorsCtx(req)) < 1;
+/** Post-collapse stub prior (<1 when the row qualifies for stub demotion; 1 otherwise). */
+export function postCollapseStubPrior(req: HybridRequest, row: SearchResult): number {
+  return req.resolvedMode.rank_priors ? postCollapseStubPriorForRow(row, req.query, rankPriorsCtx(req)) : 1;
 }
 
 /** Cross-encoder rerank (fail-open), then the relational-row pin; the W3 rerank gate grades the same candidates. */
@@ -435,7 +454,7 @@ export async function sizeReturnPool(
   // T3 — free-text alias hop. Applied AFTER rerank so a query that is a page's
   // declared chosen name reliably surfaces that page regardless of how the
   // reranker scored body chunks. Fail-open on pre-v110 brains.
-  const preExact = await applyAliasHopLookup(engine, rerankPinned, identityLookups.alias, aliasHopOpts);
+  const preExact = await applyAliasHopLookup(engine, rerankPinned, identityLookups.alias, aliasHopOptsWithHygiene(req));
 
   // #1663 — structural exact-lookup tier: a query that IS a page identity
   // (slug / exact normalized title) gets that page at rank-1 regardless of

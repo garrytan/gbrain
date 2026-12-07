@@ -576,6 +576,43 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
       { tokenHop: true },
     );
     expect(hopped[0]?.slug).toBe('people/erin-timeline-example');
+
+    // Full hybridSearch with aliasTokenHop: Erin is injected via alias hop (only her short contact lead
+    // is emitted on the injected row), and prioritizePostCollapse MUST NOT re-demote her via 0.2 stub penalty.
+    const hybridHopped = await hybridSearch(engine, 'erin-timeline solar manufacturing', {
+      limit: 5,
+      aliasTokenHop: true,
+      queryEmbedFn: hashEmbed,
+    });
+    const erinHopped = hybridHopped.find(r => r.slug === 'people/erin-timeline-example');
+    expect(erinHopped).toBeDefined();
+    expect(erinHopped?.alias_hit).toBe(true);
+    expect(erinHopped?.rank_prior).toBeUndefined();
+
+    // requireSafeChunks forwarding: getChunks receives requireSafeChunks from IdentityTierOpts so
+    // unsafe/unsealed timeline chunks cannot influence remote alias-hop visibility.
+    let seenRequireSafeChunks: boolean | undefined;
+    const thinContactPage = await engine.getPage('people/erin-timeline-example', { sourceId: 'default' });
+    const safeStubEngine = {
+      resolveAliases: async () => new Map([['erin-safe', [{ slug: 'people/erin-timeline-example', source_id: 'default' }]]]),
+      getPage: async () => thinContactPage,
+      getChunks: async (_slug: string, opts?: { requireSafeChunks?: boolean }) => {
+        seenRequireSafeChunks = opts?.requireSafeChunks;
+        return opts?.requireSafeChunks ? [] : [{ chunk_source: 'timeline', chunk_text: 'Hidden unsealed timeline chunk.' }];
+      },
+      getPageSnapshot: async () => null,
+      readPageSnapshotsBatch: async () => ({ snapshots: new Map() }),
+      executeRaw: async () => [],
+    } as unknown as PGLiteEngine;
+
+    const remoteHop = await applyAliasHop(
+      safeStubEngine,
+      [row('media/alice-solar-interview', 'media', { title: 'Solar Interview', chunk_text: 'Solar discussion.', score: 0.5 })],
+      'erin-safe solar manufacturing',
+      { tokenHop: true, excludePrivate: false, requireSafeChunks: true },
+    );
+    expect(seenRequireSafeChunks).toBe(true);
+    expect(remoteHop.map(r => r.slug)).toEqual(['media/alice-solar-interview']);
   });
 
   test('qualified alias hop skips absent thin contact stub on topical query and handles segmented person page safely', async () => {
@@ -783,6 +820,15 @@ describe('Keyless CJK block-stable pagination preserves block boundaries with pr
     for (let i = 0; i < 15; i++) {
       await add(`notes/cjk-partial-${i}`, 'note', `太阳能专题${i}`, `太阳能制造工艺与光伏组件测试记录第${i}份。`);
     }
+    // Block-1 organic merged stub that ALSO matches alias '储能': injected outside shallow block-0 pool at offset=0,
+    // organically fetched in block 1 at deeper offsets — must keep one stable offset-invariant slot (block 0.5).
+    await add(
+      'concepts/cjk-block1-alias-stub',
+      'concept',
+      '太阳能旧词条',
+      '# 太阳能旧词条\n\nThis page has been merged.',
+      ['储能'],
+    );
   }, 120_000);
 
   afterAll(async () => {
@@ -809,6 +855,7 @@ describe('Keyless CJK block-stable pagination preserves block boundaries with pr
       }
     }
     expect(duplicates).toEqual([]);
+    expect(seen.has('concepts/cjk-block1-alias-stub')).toBe(true);
     for (let i = 0; i < 15; i++) {
       expect(seen.has(`notes/cjk-partial-${i}`)).toBe(true);
     }
