@@ -113,11 +113,11 @@ export async function refuseIfRollbackOnly(host: TransactionHost, brain: StoreBr
  * transaction it still refuses what a statement refuses: its arguments first (`validate` throws), then a
  * rollback-only transaction.
  */
-export function transactionStatement<Args extends unknown[], R>(member: string, result: R, validate?: (...args: Args) => void): StoreMember<Args, R> {
+export function transactionStatement<Args extends unknown[], R>(member: string, result: R | ((...args: Args) => R), validate?: (...args: Args) => void): StoreMember<Args, R> {
   return async function (this: TransactionHost, brain: StoreBrain, ...args: Args): Promise<R> {
     validate?.(...args);
     await refuseIfRollbackOnly(this, brain, member);
-    return result;
+    return typeof result === 'function' ? (result as (...args: Args) => R)(...args) : result;
   } as StoreMember<Args, R>;
 }
 

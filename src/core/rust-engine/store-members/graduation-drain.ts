@@ -9,7 +9,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { DanglingOAuthClient, ForeignHostBinding, GraduationEffectRecovery, GraduationPendingRequest, GraduationTopologyRecovery } from '../../engine-sql/graduation-drain.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -25,7 +25,7 @@ export const listGraduationEffectRecoveries: Member<'listGraduationEffectRecover
 export const listForeignHostBindings: Member<'listForeignHostBindings'> = async (brain, hostId) =>
   storeCall({ member: 'listForeignHostBindings' }, () => brain.listForeignHostBindings(hostId)) as Promise<ForeignHostBinding[]>;
 
-export const hasOAuthBoundSourceColumn: Member<'hasOAuthBoundSourceColumn'> = async () => true;
+export const hasOAuthBoundSourceColumn: Member<'hasOAuthBoundSourceColumn'> = transactionStatement('hasOAuthBoundSourceColumn', true);
 
 export const listDanglingOAuthClients: Member<'listDanglingOAuthClients'> = async (brain) =>
   storeCall({ member: 'listDanglingOAuthClients' }, () => brain.listDanglingOauthClients()) as Promise<DanglingOAuthClient[]>;

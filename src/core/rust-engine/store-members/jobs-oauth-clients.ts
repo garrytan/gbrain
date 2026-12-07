@@ -41,7 +41,7 @@ export const oauthClientLive: StoreMember<[clientId: string], boolean> = (brain,
   storeCall({ member: 'oauthClientLive' }, () => brain.oauthClientLive(clientId)) as Promise<boolean>;
 
 /** The store keeps every `oauth_clients` column, so each probe names all of its columns. */
-export const readOauthClientColumns: StoreMember<[probe: OauthClientProbe], string[]> = async (_brain, probe) => [...OAUTH_CLIENT_PROBE_COLUMNS[probe]];
+export const readOauthClientColumns: StoreMember<[probe: OauthClientProbe], string[]> = transactionStatement('readOauthClientColumns', (probe) => [...OAUTH_CLIENT_PROBE_COLUMNS[probe]]);
 
 export const setOauthClientTokenTtl: StoreMember<[clientId: string, ttlSeconds: number], boolean> = (brain, clientId, ttlSeconds) =>
   refusing('setOauthClientTokenTtl', () => brain.setOauthClientTokenTtl(clientId, ttlSeconds)) as Promise<boolean>;
@@ -54,7 +54,7 @@ export const insertOauthClientGrant: StoreMember<[row: OauthClientGrantInsert], 
 };
 
 /** The upgrade migrations that clamp a lifetime do not run on a Rust brain, so no client was clamped. */
-export const readTokenLifetimeClampedClients: StoreMember<[], string[]> = transactionStatement('readTokenLifetimeClampedClients', []);
+export const readTokenLifetimeClampedClients: StoreMember<[], string[]> = transactionStatement('readTokenLifetimeClampedClients', () => []);
 
 /** The inspection columns the admin clients list reads (harness/client-setup.ts CLIENT_INSPECTION_COLUMNS). */
 const ADMIN_CLIENT_COLUMNS = ['client_id', 'client_name', 'redirect_uris', 'grant_types', 'token_endpoint_auth_method', 'client_id_issued_at',

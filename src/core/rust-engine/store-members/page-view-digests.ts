@@ -13,7 +13,7 @@ import { transactionStatement, type StoreMember } from './common.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
 /** The store keeps no digest cache, so no view is ever cached. */
-export const readPageViewDigest: Member<'readPageViewDigest'> = transactionStatement('readPageViewDigest', null);
+export const readPageViewDigest: Member<'readPageViewDigest'> = transactionStatement('readPageViewDigest', () => null);
 
 /** The store keeps no digest cache, so there is nothing to store and no older revision to drop. */
 export const writePageViewDigest: Member<'writePageViewDigest'> = transactionStatement('writePageViewDigest', undefined);

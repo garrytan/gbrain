@@ -132,4 +132,4 @@ export const lockPageById: Member<'lockPageById'> = transactionStatement('lockPa
 });
 
 /** The store keeps the `fact_relink_attempts` table on every brain (rust/crates/gbrain-store/src/facts/relink.rs). */
-export const factRelinkAttemptsTableExists: Member<'factRelinkAttemptsTableExists'> = async () => true;
+export const factRelinkAttemptsTableExists: Member<'factRelinkAttemptsTableExists'> = transactionStatement('factRelinkAttemptsTableExists', true);
