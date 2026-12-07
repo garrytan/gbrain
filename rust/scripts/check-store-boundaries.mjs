@@ -296,7 +296,8 @@ export function analyzeCrate(crateDir) {
           if (attr.some(t => t.t === 'macro_export')) diagnostic(file, toks[i].pos, 'banned_macro_export', 'macro_export attributes are not supported');
           if (['cfg', 'cfg_attr'].includes(attr[0]?.t) && /\b(?:any|all)\(\)/.test(text)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
         }
-        if (extra.macroBody && toks[i].t === 'mod' && isIdent(toks[i + 1]?.t) && toks[i + 2]?.t === ';') diagnostic(file, toks[i].pos, 'banned_macro_file_module', 'file module declarations inside macros are not supported');
+        // Macro definitions and macro arguments can both emit an out-of-line module.
+        if (toks[i].t === 'mod' && isIdent(toks[i + 1]?.t) && toks[i + 2]?.t === ';') diagnostic(file, toks[i].pos, 'banned_macro_file_module', 'file module declarations inside macros are not supported');
         if (toks[i].t === 'include' && toks[i + 1]?.t === '!') diagnostic(file, toks[i].pos, 'banned_include', 'include! source loading is not supported');
         if (toks[i].t === 'use') {
           const tree = parseUseTree(toks, i + 1);
@@ -358,9 +359,11 @@ export function analyzeCrate(crateDir) {
               if (attr[at].t === '(') parents.push(attr[at - 1]?.t);
               else if (attr[at].t === ')') parents.pop();
             }
-            if (attr[0]?.t === 'cfg_attr' && attrName === 'serde' && !parents.includes('serde')) continue;
+            // A cfg_attr that also carries serde metadata still names a module path outside serde(...).
+            const cfgOuter = attr[0]?.t === 'cfg_attr' && !parents.includes('serde');
+            if (cfgOuter && attrName === 'serde' && key !== 'path') continue;
             if (parents.some(p => ['rename', 'rename_all', 'rename_all_fields'].includes(p))) continue;
-            if (attr[k - 1]?.t === '=' && key === 'path' && ['path', 'cfg_attr'].includes(attrName)) {
+            if (attr[k - 1]?.t === '=' && key === 'path' && (['path', 'cfg_attr'].includes(attrName) || cfgOuter)) {
               if (value.escaped) { diagnostic(file, value.pos, 'escaped_path_string', 'escaped module paths are not supported'); continue; }
               if (value.raw || !/^[A-Za-z0-9_-]+\.rs$/.test(value.value) || attrName !== 'path') {
                 diagnostic(file, value.pos, 'banned_module_path', 'module paths must name a plain relative file in the same directory');
@@ -370,7 +373,7 @@ export function analyzeCrate(crateDir) {
               pathAttrs.push(value.value);
               continue;
             }
-            if (['doc', 'should_panic'].includes(attrName) || (attr[k - 1]?.t === '=' && ['doc', 'note', 'reason', 'expected', 'message', 'should_panic', 'rename', 'rename_all', 'rename_all_fields', 'alias', 'tag', 'content', 'expecting'].includes(key))) continue;
+            if (['doc', 'should_panic'].includes(attrName) || (attr[k - 1]?.t === '=' && ['doc', 'note', 'reason', 'expected', 'message', 'should_panic', 'rename', 'rename_all', 'rename_all_fields', 'alias', 'tag', 'content', 'expecting', 'borrow'].includes(key))) continue;
             // Only literal contents in a real attribute are examined. Comments and raw
             // documentation strings cannot mask an adjacent serde attribute.
             const boundType = key === 'bound' || (attrName === 'serde' && attr.some(t => t.t === 'bound') && ['serialize', 'deserialize'].includes(key));
@@ -676,6 +679,8 @@ export function analyzeCrate(crateDir) {
       }
     }
   }
+  // A macro whose name is never invoked or mentioned cannot generate the item an import names.
+  const mentioned = new Set([...macroCalls.map(c => c.name), ...references.flatMap(r => r.segs)]);
   for (const ref of references.filter(r => r.isUse)) {
     const name = ref.segs.at(-1);
     const importTargets = resolvePath(ref.segs, ref.scope, ref.test);
@@ -683,7 +688,7 @@ export function analyzeCrate(crateDir) {
       diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'globs cannot import from a module with macro-generated items');
     }
     for (const def of macroDefinitions) {
-      if (importTargets.some(t => t.unknown && t.owner === def.owner) && (def.generated.includes(name) || def.generated.includes('*'))) diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'items defined by macro_rules cannot be imported or aliased');
+      if (mentioned.has(def.name) && importTargets.some(t => t.unknown && t.owner === def.owner) && (def.generated.includes(name) || def.generated.includes('*'))) diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'items defined by macro_rules cannot be imported or aliased');
     }
     const macroTarget = resolvePath(ref.segs, ref.scope, ref.test).some(t => t.macroOnly);
     if (ref.publicUse && macroTarget) {

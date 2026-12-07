@@ -9,3 +9,5 @@
 The store dependency guard now rejects unsupported source-loading and macro forms instead of approximating Rust expansion. Strict serde paths and macro-argument scanning close the additional bypasses. Rust CI also runs when install dependencies change.
 
 Macro policy checks now compare domains, preserve ordinary names beside generated names, and validate nested conditional serde paths.
+
+File modules passed through macro arguments are now refused, mixed `cfg_attr` module paths are checked, serde `borrow` lifetimes no longer cause false rejections, and a macro that is never used no longer blocks an unrelated import.
