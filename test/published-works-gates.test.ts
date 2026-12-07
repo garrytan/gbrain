@@ -1942,6 +1942,28 @@ for (const backend of testBackends()) {
         expect(updatedPage!.title).toBe('Essay v2');
         expect(updatedPage!.frontmatter?.related).toEqual(['[[default:articles/refresh-alias]]']);
 
+        // Adopting a page whose stored URL has tracking params / trailing slash must still keep its alias on refresh,
+        // and drop the alias once the adopted target becomes private.
+        const rawUtmUrl = 'https://acme-example.com/essays/adopt-utm/?utm_source=feed';
+        await engine.putPage('articles/adopt-utm', { type: 'media', title: 'UTM Essay', compiled_truth: 'Notes.', frontmatter: { url: rawUtmUrl } }, { sourceId: 'default' });
+        const adopted = await worksAdopt(engine, 'r5-works', 'default:articles/adopt-utm');
+        expect(adopted.slug).toBeTruthy();
+        version = 3;
+        const refreshedAdopted = await worksRefresh(engine, 'r5-works', adopted.slug!, { http });
+        expect(refreshedAdopted.status).toBe('modified');
+        const adoptedAfter = await engine.getPage(adopted.slug!, { sourceId: 'r5-works' });
+        expect(adoptedAfter!.title).toBe('Essay v3');
+        expect(adoptedAfter!.frontmatter?.related).toEqual(['[[default:articles/adopt-utm]]']);
+
+        // Making the adopted target private clears related and cursor alias_of on next refresh.
+        await engine.putPage('articles/adopt-utm', { type: 'media', title: 'UTM Essay', compiled_truth: 'Private.', frontmatter: { url: rawUtmUrl, visibility: 'private' } }, { sourceId: 'default' });
+        version = 4;
+        await worksRefresh(engine, 'r5-works', adopted.slug!, { http });
+        const adoptedPrivateAfter = await engine.getPage(adopted.slug!, { sourceId: 'r5-works' });
+        expect(adoptedPrivateAfter!.frontmatter?.related).toBeUndefined();
+        const listedAdopted = (await worksList(engine, { sourceId: 'r5-works' })).sources[0]!.works.find((w) => w.slug === adopted.slug)!;
+        expect(listedAdopted.alias_of).toBeUndefined();
+
         // Archive import emits shared progress events (start, tick, finish).
         const file = join(tmpDir, 'urls.txt');
         writeFileSync(file, 'https://acme-example.com/essays/p1\nhttps://acme-example.com/essays/p2\n');

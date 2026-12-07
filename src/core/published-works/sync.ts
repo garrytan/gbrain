@@ -34,7 +34,8 @@ import {
   fetchYouTubePublicCaptions,
   resolveYouTubeApiKey,
 } from './youtube-api.ts';
-import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { folderRestrictedSql, isDerivationPrivate, privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { parseQualifiedFrontmatterTarget } from '../qualified-link-target.ts';
 import {
   buildEntityMatcherIndex,
   linkPublishedWork,
@@ -231,23 +232,42 @@ export async function findExistingUrlCollision(
   sourceId: string,
   displayUrl: string,
   pinnedSlug: string | null,
+  existingAlias?: { sourceId: string; slug: string } | null,
+  matchUrl = true,
 ): Promise<{ source_id: string; slug: string } | null> {
+  if (!matchUrl && !existingAlias) return null;
   const allowedSources = await publicLinkableSources(engine, null);
   allowedSources.add(sourceId);
-  const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
-    `SELECT p.source_id, p.slug
+  const matchClause = existingAlias
+    ? (matchUrl ? "(p.frontmatter->>'url' = $1 OR (p.source_id = $3 AND p.slug = $4))" : '(p.source_id = $3 AND p.slug = $4)')
+    : "p.frontmatter->>'url' = $1";
+  const orderSql = existingAlias
+    ? 'CASE WHEN p.source_id = $3 AND p.slug = $4 THEN 0 WHEN p.source_id = $2 THEN 1 ELSE 2 END'
+    : 'CASE WHEN p.source_id = $2 THEN 0 ELSE 1 END';
+  const params = existingAlias
+    ? [displayUrl, sourceId, existingAlias.sourceId, existingAlias.slug]
+    : [displayUrl, sourceId];
+  const rows = await engine.executeRaw<{
+    source_id: string;
+    slug: string;
+    type: string;
+    frontmatter: Record<string, unknown> | null;
+    folder_restricted: boolean;
+  }>(
+    `SELECT p.source_id, p.slug, p.type, p.frontmatter, ${folderRestrictedSql('p')} AS folder_restricted
        FROM pages p
       WHERE p.deleted_at IS NULL
-        AND p.frontmatter->>'url' = $1
+        AND ${matchClause}
         AND ${privatePagesFilterFragment('p')}
-      ORDER BY CASE WHEN p.source_id = $2 THEN 0 ELSE 1 END, p.source_id, p.slug
+      ORDER BY ${orderSql}, p.source_id, p.slug
       LIMIT 10`,
-    [displayUrl, sourceId],
+    params,
   );
   for (const row of rows) {
     if (!allowedSources.has(row.source_id)) continue;
     if (row.source_id === sourceId && pinnedSlug && row.slug === pinnedSlug) continue;
-    return row;
+    if (isDerivationPrivate({ type: row.type, frontmatter: row.frontmatter ?? {}, folder_restricted: Boolean(row.folder_restricted) })) continue;
+    return { source_id: row.source_id, slug: row.slug };
   }
   return null;
 }
@@ -366,10 +386,20 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
   const pinnedSlug = existingRecord?.slug ?? recoveredPage?.slug ?? null;
   // An explicit, already validated adoption target is the alias: URL collision discovery never replaces it or skips the work.
   const explicitAliasOf = opts.explicitAliasOf ?? null;
-  const collision = explicitAliasOf || item.has_explicit_url === false
-    ? null
-    : await findExistingUrlCollision(ctx.engine, ctx.sourceId, item.display_url, pinnedSlug);
   const existingAliasOf = existingRecord?.alias_of ?? null;
+  const parsedExistingAlias = existingAliasOf
+    ? parseQualifiedFrontmatterTarget(existingAliasOf.replace(/^\[\[/, '').replace(/\]\]$/, ''))
+    : null;
+  const collision = explicitAliasOf
+    ? null
+    : await findExistingUrlCollision(
+        ctx.engine,
+        ctx.sourceId,
+        item.display_url,
+        pinnedSlug,
+        parsedExistingAlias,
+        item.has_explicit_url !== false,
+      );
   const collisionTarget = collision ? `[[${collision.source_id}:${collision.slug}]]` : null;
   let aliasOf: string | null = explicitAliasOf;
   if (collision && collisionTarget) {
