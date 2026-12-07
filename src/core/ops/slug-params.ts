@@ -30,6 +30,7 @@ import { opError, type Operation } from './contract.ts';
 import { federatedSearchScope, parseSourceIdParam, sourceScopeOpts } from './context.ts';
 import { readFix } from './op-fix.ts';
 import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { inspectSlugLineAnchor } from '../line-anchors.ts';
 
 export const SLUG_PARAMS: Readonly<Record<string, readonly string[]>> = {
   // page reads
@@ -220,7 +221,7 @@ async function storedSpellings(ctx: Ctx, normalized: string, scope: { sourceId?:
  * offered along with the chosen one; a spelling that is another page's never is. Only the op's own source scope and privacy
  * gate are probed, so a page the caller cannot read never decides a spelling or shows up in an ambiguity message.
  */
-async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string, normalized: string): Promise<{ slug: string; slugs: string[] }> {
+async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string, normalized: string, allowLineAnchor = true): Promise<{ slug: string; slugs: string[] }> {
   const lowered = raw.toLowerCase();
   const order = distinct([raw, lowered, normalized]);
   try {
@@ -262,6 +263,14 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     }
     if (liveOthers.length > 1) throw ambiguousSpelling(op, raw, liveOthers[0]!, liveOthers[1]!);
     if (liveOthers.length === 1) return { slug: liveOthers[0]!, slugs: [liveOthers[0]!] };
+    if (allowLineAnchor && op === 'get_page' && params.as_of === undefined && params.known_as_of === undefined) {
+      const parsed = inspectSlugLineAnchor(raw);
+      if (parsed.kind === 'anchor') {
+        const suffix = raw.slice(parsed.anchor.baseSlug.length);
+        const basePick = await chooseSpelling(ctx, op, params, parsed.anchor.baseSlug, normalizeSlug(parsed.anchor.baseSlug), false);
+        return { slug: basePick.slug + suffix, slugs: basePick.slugs.map(s => s + suffix) };
+      }
+    }
     const deleted = order.find(visible);
     if (deleted !== undefined) return { slug: deleted, slugs: offered(deleted) };
   } catch (err) {
