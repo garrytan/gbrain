@@ -109,13 +109,50 @@ export interface ParseQueryOperatorsOpts {
   allowPathGlobs?: boolean;
 }
 
-/** Normalize full-width NFKC operators and smart double quotes while keeping en/em dashes literal. */
+const OP_QUOTE_CHARS = new Set(['"', '\u201C', '\u201D', '\uFF02']);
+const OP_DASH_CHARS = new Set(['-', '\uFF0D']);
+const OP_COLON_CHARS = new Set([':', '\uFF1A']);
+const LITERAL_QUERY_SYM = Symbol.for('gbrain.search.literalQueryOperators');
+
+function isOpQuote(ch: string | undefined): boolean {
+  return ch !== undefined && OP_QUOTE_CHARS.has(ch);
+}
+
+function isOpDash(ch: string | undefined): boolean {
+  return ch !== undefined && OP_DASH_CHARS.has(ch);
+}
+
+function isOpColon(ch: string | undefined): boolean {
+  return ch !== undefined && OP_COLON_CHARS.has(ch);
+}
+
+/**
+ * Normalize ONLY operator punctuation (full-width minus/quotes/colon and smart
+ * double quotes) without running global NFKC over positive letters, ligatures,
+ * subscripts, or half-width katakana — stored page text is raw, so mutating
+ * positive characters would break exact/FTS/LIKE matching. En/em dashes stay literal.
+ */
 export function normalizeOperatorQuery(raw: string): string {
-  return raw.normalize('NFKC').replace(/[\u201C\u201D]/g, '"');
+  return raw
+    .replace(/\uFF0D/g, '-')
+    .replace(/[\u201C\u201D\uFF02]/g, '"')
+    .replace(/\uFF1A/g, ':');
+}
+
+/** Mark an options bag so internal free-text hybridSearch callers skip operator parsing. */
+export function withLiteralQueryOperators<T extends object>(opts: T): T {
+  const tagged = { ...opts };
+  Object.defineProperty(tagged, LITERAL_QUERY_SYM, { value: true, enumerable: false });
+  return tagged;
+}
+
+/** Return true when opts was tagged by withLiteralQueryOperators. */
+export function isLiteralQueryOperators(opts: unknown): boolean {
+  return typeof opts === 'object' && opts !== null && (opts as Record<symbol, unknown>)[LITERAL_QUERY_SYM] === true;
 }
 
 function normalizePathGlob(rawGlob: string): string {
-  const trimmed = rawGlob.trim();
+  const trimmed = rawGlob.normalize('NFKC').trim();
   if (!trimmed) return '';
   if (/[*?]/.test(trimmed)) return trimmed;
   return trimmed.endsWith('/') ? `${trimmed}*` : `${trimmed}/*`;
@@ -130,40 +167,42 @@ function countWildcards(glob: string): number {
   return count;
 }
 
-function readQuoted(norm: string, startQuoteIdx: number): { text: string; nextIdx: number } {
-  const close = norm.indexOf('"', startQuoteIdx + 1);
-  if (close === -1) {
-    return { text: norm.slice(startQuoteIdx + 1), nextIdx: norm.length };
+function readQuoted(src: string, startQuoteIdx: number): { text: string; nextIdx: number } {
+  let i = startQuoteIdx + 1;
+  while (i < src.length && !isOpQuote(src[i])) i++;
+  if (i >= src.length) {
+    return { text: src.slice(startQuoteIdx + 1), nextIdx: src.length };
   }
-  return { text: norm.slice(startQuoteIdx + 1, close), nextIdx: close + 1 };
+  return { text: src.slice(startQuoteIdx + 1, i), nextIdx: i + 1 };
 }
 
-function readContiguous(norm: string, start: number): { text: string; nextIdx: number } {
+function readContiguous(src: string, start: number): { text: string; nextIdx: number } {
   let i = start;
-  while (i < norm.length && !/\s/.test(norm[i]!)) i++;
-  return { text: norm.slice(start, i), nextIdx: i };
+  while (i < src.length && !/\s/.test(src[i]!)) i++;
+  return { text: src.slice(start, i), nextIdx: i };
 }
 
-function tryReadPathOperator(norm: string, start: number): {
+function tryReadPathOperator(src: string, start: number): {
   negated: boolean;
   rawGlob: string;
   nextIdx: number;
 } | null {
   let idx = start;
   let negated = false;
-  if (norm[idx] === '-') {
+  if (isOpDash(src[idx])) {
     negated = true;
     idx++;
   }
-  const prefix = norm.slice(idx, idx + 5).toLowerCase();
-  if (prefix !== 'path:') return null;
+  if (idx + 5 > src.length) return null;
+  if (!isOpColon(src[idx + 4])) return null;
+  if (src.slice(idx, idx + 4).normalize('NFKC').toLowerCase() !== 'path') return null;
   const afterColon = idx + 5;
-  if (afterColon >= norm.length || /\s/.test(norm[afterColon]!)) return null;
-  if (norm[afterColon] === '"') {
-    const { text, nextIdx } = readQuoted(norm, afterColon);
+  if (afterColon >= src.length || /\s/.test(src[afterColon]!)) return null;
+  if (isOpQuote(src[afterColon])) {
+    const { text, nextIdx } = readQuoted(src, afterColon);
     return { negated, rawGlob: text, nextIdx };
   }
-  const { text, nextIdx } = readContiguous(norm, afterColon);
+  const { text, nextIdx } = readContiguous(src, afterColon);
   return { negated, rawGlob: text, nextIdx };
 }
 
@@ -229,14 +268,14 @@ function websearchExclusionTokens(excludeTerms: readonly string[], excludePhrase
 function buildCompiledWebsearch(
   alternatives: readonly QueryPositiveNode[][],
   cleanQuery: string,
-  normalized: string,
+  raw: string,
   hasOperators: boolean,
   hadLeadingDashLiteral: boolean,
   excludeTerms: readonly string[],
   excludePhrases: readonly string[],
 ): string {
   if (!cleanQuery) return '';
-  if (!hasOperators && !hadLeadingDashLiteral) return normalized.trim();
+  if (!hasOperators && !hadLeadingDashLiteral) return raw.trim();
   const renderedBranches = alternatives
     .map(b => b.map(renderPositiveNodeForWebsearch).filter((s): s is string => s !== null && s.length > 0))
     .filter(b => b.length > 0);
@@ -399,24 +438,24 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
   const seenExcPaths = new Set<string>();
 
   let i = 0;
-  const n = normalized.length;
+  const n = raw.length;
   while (i < n) {
-    while (i < n && /\s/.test(normalized[i]!)) i++;
+    while (i < n && /\s/.test(raw[i]!)) i++;
     if (i >= n) break;
 
-    // Case A: quoted positive phrase "..."
-    if (normalized[i] === '"') {
-      const { text, nextIdx } = readQuoted(normalized, i);
+    // Case A: quoted positive phrase "..." (keeps raw inner characters untouched)
+    if (isOpQuote(raw[i])) {
+      const { text, nextIdx } = readQuoted(raw, i);
       i = nextIdx;
       if (text.trim().length > 0) current.push({ kind: 'phrase', text });
       continue;
     }
 
-    // Case B: negative quoted phrase -"..."
-    if (normalized[i] === '-' && normalized[i + 1] === '"') {
-      const { text, nextIdx } = readQuoted(normalized, i + 1);
+    // Case B: negative quoted phrase -"..." / －“...” / －＂...＂
+    if (isOpDash(raw[i]) && isOpQuote(raw[i + 1])) {
+      const { text, nextIdx } = readQuoted(raw, i + 1);
       i = nextIdx;
-      const cleaned = text.replace(/\s+/g, ' ').trim();
+      const cleaned = text.normalize('NFKC').replace(/\s+/g, ' ').trim();
       if (cleaned.length > 0) {
         branchHadOperator = true;
         const key = cleaned.toLowerCase();
@@ -429,7 +468,7 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
     }
 
     // Case C: path:<glob> / -path:<glob>
-    const pathHit = tryReadPathOperator(normalized, i);
+    const pathHit = tryReadPathOperator(raw, i);
     if (pathHit) {
       i = pathHit.nextIdx;
       branchHadOperator = true;
@@ -448,8 +487,8 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
       continue;
     }
 
-    // Contiguous unquoted token
-    const { text: tok, nextIdx } = readContiguous(normalized, i);
+    // Contiguous unquoted token (raw text preserved for positive tokens)
+    const { text: tok, nextIdx } = readContiguous(raw, i);
     i = nextIdx;
 
     // Case D: boolean OR separator (outside quotes)
@@ -462,12 +501,13 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
       continue;
     }
 
-    // Case E: -<term> exclusion iff <term> starts with Unicode letter or '_'
-    if (tok.startsWith('-')) {
+    // Case E: -<term> / －<term> exclusion iff <term> starts with Unicode letter or '_'
+    if (isOpDash(tok[0])) {
       const rawRest = tok.slice(1);
-      if (NEG_TERM_START_RE.test(rawRest)) {
-        const stripped = rawRest.replace(TRAILING_PUNCT_RE, '');
-        const term = stripped.length > 0 ? stripped : rawRest;
+      const normRest = rawRest.normalize('NFKC');
+      if (NEG_TERM_START_RE.test(normRest)) {
+        const stripped = normRest.replace(TRAILING_PUNCT_RE, '');
+        const term = stripped.length > 0 ? stripped : normRest;
         branchHadOperator = true;
         const key = term.toLowerCase();
         if (!seenNegTerms.has(key)) {
@@ -477,17 +517,18 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
         continue;
       }
       // Explicitly literal leading-dash token (-5, --flag, -#tag, -@handle, lone -, ---, -(beta))
-      hadLeadingDashLiteral = true;
+      const asciiLeadingDash = tok.startsWith('-');
+      if (asciiLeadingDash) hadLeadingDashLiteral = true;
       current.push({
         kind: 'term',
         text: tok,
-        needsQuoteInWebsearch: true,
-        pureDashRun: PURE_DASH_RE.test(tok),
+        needsQuoteInWebsearch: asciiLeadingDash,
+        pureDashRun: asciiLeadingDash && PURE_DASH_RE.test(tok),
       });
       continue;
     }
 
-    // Case F: positive literal term
+    // Case F: positive literal term (raw text preserved byte-for-byte)
     current.push({ kind: 'term', text: tok, needsQuoteInWebsearch: false, pureDashRun: false });
   }
 
@@ -502,13 +543,13 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
 
   const alternatives = branches.filter(b => b.length > 0);
   const cleanQuery = !hasOperators
-    ? normalized.trim()
+    ? raw.trim()
     : alternatives.map(b => b.map(renderPositiveNodeForClean).join(' ')).join(' OR ').trim();
 
   const compiledWebsearchQuery = buildCompiledWebsearch(
     alternatives,
     cleanQuery,
-    normalized,
+    raw,
     hasOperators,
     hadLeadingDashLiteral,
     excludeTerms,
@@ -567,6 +608,39 @@ export function parseQueryOperators(raw: string, opts?: ParseQueryOperatorsOpts)
     notices,
     ...(refusal ? { refusal } : {}),
   };
+}
+
+/** Return a zero-operator literal AST for free-text internal callers (never throws, never mutates raw text). */
+export function literalQueryOperators(raw: string): ParsedQueryOperators {
+  const trimmed = raw.trim();
+  const node: QueryPositiveNode[] = trimmed ? [{ kind: 'term', text: trimmed, needsQuoteInWebsearch: false, pureDashRun: false }] : [];
+  return {
+    raw,
+    normalized: raw,
+    alternatives: node.length > 0 ? [node] : [],
+    cleanQuery: trimmed,
+    compiledWebsearchQuery: trimmed,
+    compiledOrFallbackQuery: null,
+    excludeTerms: [],
+    excludePhrases: [],
+    includePaths: [],
+    excludePaths: [],
+    hasOperators: false,
+    hasExclusions: false,
+    hasCjkExclusions: false,
+    notices: [],
+  };
+}
+
+/**
+ * Non-throwing operator parse for low-level search entrypoints (hybridSearch / hybridSearchCached):
+ * honors valid inline exclusions, and falls back to literalQueryOperators(raw) on any refusal so
+ * internal free-text callers (chat prompts, diffs, page titles) never throw invalid_params.
+ * Op boundaries (search, query, recall) validate with parseAndValidateQueryOperators before calling.
+ */
+export function parseQueryOperatorsSafe(raw: string): ParsedQueryOperators {
+  const parsed = parseQueryOperators(raw, { allowPathGlobs: false });
+  return parsed.refusal ? literalQueryOperators(raw) : parsed;
 }
 
 /** Compile an expanded query variant (from expandQuery) with the original request's non-CJK exclusions. */

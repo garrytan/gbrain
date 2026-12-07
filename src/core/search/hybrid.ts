@@ -35,7 +35,7 @@ import { dedupResults, segmentRegions } from './dedup.ts';
 import { accumulateRrf, type RrfEntry } from './rrf-page-fusion.ts';
 import type { RrfAttribution } from '../types.ts';
 import { isAmbiguousModalityQuery } from './query-intent.ts';
-import { parseAndValidateQueryOperators } from './operator-errors.ts';
+import { isLiteralQueryOperators, literalQueryOperators, parseQueryOperatorsSafe, type ParsedQueryOperators } from './query-operators.ts';
 import { isTitlePhraseMatch, titleNameVariants } from './title-match.ts';
 import { applyGraphSignals, graphSignalPageIds } from './graph-signals.ts';
 import { applyAliasResolvedBoost, readAliasCanonicals } from './hybrid/alias-resolved.ts';
@@ -1084,9 +1084,12 @@ export async function hybridSearch(
   query: string,
   opts?: HybridSearchOpts,
 ): Promise<SearchResult[]> {
+  return runHybridSearch(engine, query, opts, isLiteralQueryOperators(opts) ? literalQueryOperators(query) : parseQueryOperatorsSafe(query));
+}
+async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridSearchOpts | undefined, parsedOps: ParsedQueryOperators): Promise<SearchResult[]> {
   opts = normalizePaging(opts);
   if (opts?.types?.length === 0) return [];
-  if (needsEngineScope(engine)) return withEngineScope(engine, () => hybridSearch(engine, query, opts));
+  if (needsEngineScope(engine)) return withEngineScope(engine, () => runHybridSearch(engine, query, opts, parsedOps));
   const timer = opts?._timings ?? UNTIMED;
   if (opts?.type || opts?.types?.length) {
     const { expandEngineTypeFilters } = await import('../schema-pack/query-types.ts');
@@ -1102,7 +1105,7 @@ export async function hybridSearch(
   // -> fusion + post-fusion boosts -> structural expansion -> dedup -> rerank
   // + pin -> identity tiers + return sizing -> main return. The vector side
   // runs alongside the lexical arms; joinVectorSide merges it in sequential order.
-  const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts));
+  const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts, parsedOps));
   const { resolvedMode, resolvedCol, cfgForColumn } = req;
   const earlyModality = await timer.stage('setup', () => resolveEarlyModality(req));
 
@@ -1171,7 +1174,7 @@ export async function hybridSearch(
   // call's onMeta fires with the escalated detail_resolved; do NOT also
   // fire here (would double-emit and capture stale meta).
   if (deduped.length === 0 && opts?.detail === 'low') {
-    return hybridSearch(engine, query, { ...opts, detail: 'high' });
+    return runHybridSearch(engine, query, { ...opts, detail: 'high' }, parsedOps);
   }
 
   const { rerankPinned, relationalRerankPin, rerankGate, identityLookups } = await timer.stage('rerank', () => rerankAndPin(req, deduped, relationalList, effectiveModality, {
@@ -1215,16 +1218,16 @@ export async function hybridSearchCached(
   query: string,
   opts?: HybridSearchOpts,
 ): Promise<SearchResult[]> {
+  if (needsEngineScope(engine)) return withEngineScope(engine, () => hybridSearchCached(engine, query, opts));
+  const parsedOps = isLiteralQueryOperators(opts) ? literalQueryOperators(query) : parseQueryOperatorsSafe(query);
   opts = normalizePaging(opts);
   if (opts?.types?.length === 0) return [];
-  if (needsEngineScope(engine)) return withEngineScope(engine, () => hybridSearchCached(engine, query, opts));
   const timer = opts?._timings ?? UNTIMED;
   const { modeInputForCache, resolvedForCache, knobsHash } = await timer.stage('setup', () => resolveCacheSearchMode(engine, opts));
   const queryPrefix = opts?._queryPrefix ?? await timer.stage('setup', () => loadEmbeddingQueryPrefix(engine));
   const embeddingOptedOut = opts?._embeddingOptedOut ?? await timer.stage('setup', () => factEmbeddingDisabled(engine));
   // Result caching is off (semanticResultCacheAvailable() === false): skip the
   // key/config setup entirely so the wrapper costs no round-trips of its own.
-  const parsedOps = parseAndValidateQueryOperators(query, 'search', { sourceId: opts?.sourceId });
   const semanticCache = semanticResultCacheAvailable() && !parsedOps.hasOperators
     ? await prepareSemanticCache(engine, parsedOps.cleanQuery, opts, resolvedForCache, knobsHash, queryPrefix)
     : null;
@@ -1281,7 +1284,7 @@ export async function hybridSearchCached(
   // we use a single-element box to keep the type stable.
   const innerMetaBox: { current: HybridSearchMeta | null } = { current: null };
   const userOnMeta = opts?.onMeta;
-  const results = await hybridSearch(engine, query, {
+  const results = await runHybridSearch(engine, query, {
     ...opts,
     // v0.42.20.0 (Fix 3) — share the query-embed deadline so the inner embed
     // doesn't start a fresh 6s budget after the cache-lookup already spent it.
@@ -1299,7 +1302,7 @@ export async function hybridSearchCached(
       // Do NOT call userOnMeta here — we'll emit a merged meta below
       // that also carries cache + budget info.
     },
-  });
+  }, parsedOps);
   const innerMeta = innerMetaBox.current;
 
   // Token budget pass (no-op when not set).

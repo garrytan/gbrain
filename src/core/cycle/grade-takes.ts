@@ -39,6 +39,7 @@
 import { createHash } from 'node:crypto';
 import { BaseCyclePhase, effectivePhaseDeadlineMs, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
 import { hybridSearch } from '../search/hybrid.ts';
+import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import type { SearchResult } from '../types.ts';
 import { chat as gatewayChat, getChatModel, thinkingOffOutputCap } from '../ai/gateway.ts';
@@ -534,7 +535,7 @@ export async function defaultEvidenceRetriever(
   scope: ScopedReadOpts,
 ): Promise<string> {
   try {
-    const hits = await hybridSearch(engine, take.claim, {
+    const hits = await hybridSearch(engine, take.claim, withLiteralQueryOperators({
       ...INTERNAL_BREADTH_SEARCH_OPTS,
       limit: EVIDENCE_SEARCH_LIMIT,
       expansion: false,
@@ -544,7 +545,7 @@ export async function defaultEvidenceRetriever(
           ? { sourceId: scope.sourceId }
           : {}),
       ...(take.page_slug ? { exclude_slugs: [take.page_slug] } : {}),
-    });
+    }));
     // Belt-and-suspenders on top of exclude_slugs.
     const filtered = hits.filter((h) => h.slug !== take.page_slug);
     return formatEvidenceBlock(take, await servableEvidenceHits(engine, filtered));

@@ -33,8 +33,8 @@ import { applySearchIntent } from '../decide-retrieval.ts';
 import { liftModeCut } from '../page-rank-cut.ts';
 import { type StageTimer, UNTIMED } from '../stage-timings.ts';
 import { searchLimitCap } from '../eval-pool-depth.ts';
-import type { ParsedQueryOperators } from '../query-operators.ts';
-import { parseAndValidateQueryOperators, safeOperatorsMeta } from '../operator-errors.ts';
+import { isLiteralQueryOperators, literalQueryOperators, parseQueryOperatorsSafe, type ParsedQueryOperators } from '../query-operators.ts';
+import { safeOperatorsMeta } from '../operator-errors.ts';
 
 /**
  * searchVector's bounded-escalation exhaustion signal: stamped on `degraded`,
@@ -135,8 +135,9 @@ export async function resolveHybridRequest(
   engine: BrainEngine,
   rawQuery: string,
   opts: HybridSearchOpts | undefined,
+  preParsedOperators?: ParsedQueryOperators,
 ): Promise<HybridRequest> {
-  const operators = parseAndValidateQueryOperators(rawQuery, 'search', { sourceId: opts?.sourceId });
+  const operators = preParsedOperators ?? (isLiteralQueryOperators(opts) ? literalQueryOperators(rawQuery) : parseQueryOperatorsSafe(rawQuery));
   const query = operators.cleanQuery;
   const lexicalQuery = operators.compiledWebsearchQuery;
   // v0.32.3 search-lite mode: resolve the active mode + per-key overrides

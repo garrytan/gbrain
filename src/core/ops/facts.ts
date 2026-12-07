@@ -429,11 +429,11 @@ const recall: Operation = {
     const explicitQuestion = parseQuestionParam(p);
     const opOpts = { sourceId: typeof p.source_id === 'string' ? p.source_id : undefined, protocolVersion: MEMORY_VERBS_VERSION };
     const queryOps = queryText ? parseAndValidateQueryOperators(queryText, 'recall', opOpts) : undefined;
-    const questionOps = explicitQuestion ? parseAndValidateQueryOperators(explicitQuestion, 'recall', opOpts) : undefined;
-    if (queryOps) emitQueryOperatorNotices(ctx, queryOps); if (questionOps) emitQueryOperatorNotices(ctx, questionOps);
-    const activeFactOps = questionOps ?? queryOps;
+    if (queryOps) emitQueryOperatorNotices(ctx, queryOps);
+    const activeFactOps = queryOps;
     // #10225: a query with no fact selector ranks facts by the query instead of returning the newest ones (cleanQuery for ranking).
-    const question = questionOps ? questionOps.cleanQuery : (queryOps && !entityParam && !sessionParam && !since && p.supersessions !== true && !lacksRawSql(ctx.engine)
+    // Explicit question is natural-language prose (up to QUESTION_MAX_CHARS), never search-operator syntax.
+    const question = explicitQuestion ?? (queryOps && !entityParam && !sessionParam && !since && p.supersessions !== true && !lacksRawSql(ctx.engine)
       ? queryOps.cleanQuery.slice(0, QUESTION_MAX_CHARS) : null);
     let ranking: QuestionRecall | null = null;
     // Shared per-source opts for the fact-list arms (visibility, grep and the

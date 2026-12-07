@@ -42,6 +42,7 @@ import {
   matchesNegativeFilter,
   parseQueryOperators,
   rowMatchesNegativeFilter,
+  withLiteralQueryOperators,
 } from '../../src/core/search/query-operators.ts';
 
 function makeCtx(
@@ -703,7 +704,6 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
       ['query', { query: 'auth path:docs' }],
       ['query', { query: 'auth -path:archive/*' }],
       ['recall', { query: 'auth path:docs/*' }],
-      ['recall', { question: 'auth path:docs/*' }],
     ] as const) {
       let caught: unknown;
       try {
@@ -750,7 +750,7 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
     expect((cjkRec.results ?? []).some(r => r.slug === 'docs/cjk-draft')).toBe(false);
     expect((cjkRec.results ?? []).some(r => r.slug === 'docs/cjk-release')).toBe(true);
 
-    // recall({ question: 'auth -oauth' }) embeds cleanQuery ('auth') and drops OAuth facts.
+    // recall({ query: 'auth -oauth' }) with embeddings enabled embeds cleanQuery ('auth') and drops OAuth facts + pages.
     const embedded: string[] = [];
     const availSpy = spyOn(gateway, 'isAvailable').mockImplementation((cap: string) => cap === 'embedding');
     const embedSpy = spyOn(gateway, 'embedQuery').mockImplementation(async (text: string) => {
@@ -759,15 +759,78 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
     });
     try {
       const { ctx: embCtx } = makeCtx(engine, { config: { engine: 'pglite', embedding_disabled: false } });
-      const qRec = await operationsByName.recall.handler(embCtx, { question: 'auth -oauth', limit: 10 }) as {
+      const qRec = await operationsByName.recall.handler(embCtx, { query: 'auth -oauth', limit: 10 }) as {
         facts: Array<{ fact: string }>;
+        results?: Array<{ slug: string }>;
       };
+      expect(embedded.length).toBeGreaterThan(0);
       expect(embedded.every(t => t === 'auth')).toBe(true);
       expect(qRec.facts.some(f => /oauth/i.test(f.fact))).toBe(false);
+      expect((qRec.results ?? []).some(r => r.slug === 'docs/auth-oauth')).toBe(false);
     } finally {
       availSpy.mockRestore();
       embedSpy.mockRestore();
     }
+
+    // Pass 1 finding (red-team#3): recall({ question }) is natural-language prose up to 2000 chars —
+    // path:/usr/local, -based, and >16 bullet lines MUST NOT throw invalid_params.
+    const longQuestion = 'Why did path:/usr/local fail on -based rules?\n' + Array.from({ length: 18 }, (_, idx) => `-item${idx}`).join('\n');
+    const nlRec = await operationsByName.recall.handler(ctx, { question: longQuestion, limit: 5 }) as { facts: unknown[] };
+    expect(Array.isArray(nlRec.facts)).toBe(true);
+  });
+
+  test('preserves raw non-NFKC characters (full-width, ligatures, subscripts, half-width katakana) on PGLite FTS & CJK LIKE', async () => {
+    // Pass 1 finding (red-team#1): plain queries MUST NOT NFKC-mutate letters/ligatures/katakana,
+    // and operator-bearing queries MUST keep positive tokens raw while normalizing operator punctuation.
+    const plain = parseQueryOperators('ＡＩ strategy H₂O ﬁnance');
+    expect(plain.cleanQuery).toBe('ＡＩ strategy H₂O ﬁnance');
+    expect(plain.compiledWebsearchQuery).toBe('ＡＩ strategy H₂O ﬁnance');
+
+    const cjkRaw = parseQueryOperators('ＡＩ戦略 ﾃｽﾄ');
+    expect(cjkRaw.cleanQuery).toBe('ＡＩ戦略 ﾃｽﾄ');
+    expect(cjkRaw.compiledWebsearchQuery).toBe('ＡＩ戦略 ﾃｽﾄ');
+
+    const withOp = parseQueryOperators('ＡＩ戦略 －oauth');
+    expect(withOp.cleanQuery).toBe('ＡＩ戦略');
+    expect(withOp.excludeTerms).toEqual(['oauth']);
+
+    await engine.transaction(async (tx) => {
+      await importFromContent(tx, 'docs/nfkc-raw-page', '---\ntitle: ＡＩ戦略 ﾃｽﾄ ﬁnance\ntype: note\n---\n# ＡＩ戦略 ﾃｽﾄ\n\nＡＩ strategy H₂O ﬁnance and ＡＩ戦略の資料 clean release.\n', { sourceId: 'default', noEmbed: true, forceRechunk: true });
+      await importFromContent(tx, 'docs/nfkc-raw-oauth', '---\ntitle: ＡＩ戦略 oauth\ntype: note\n---\n# ＡＩ戦略 oauth\n\nＡＩ戦略の資料 legacy oauth notes.\n', { sourceId: 'default', noEmbed: true, forceRechunk: true });
+    });
+
+    const { ctx } = makeCtx(engine);
+    const plainFin = await operationsByName.search.handler(ctx, { query: 'ﬁnance', limit: 10 }) as Array<{ slug: string }>;
+    expect(plainFin.some(r => r.slug === 'docs/nfkc-raw-page')).toBe(true);
+
+    const plainCjk = await operationsByName.search.handler(ctx, { query: 'ＡＩ戦略', limit: 10 }) as Array<{ slug: string }>;
+    expect(plainCjk.some(r => r.slug === 'docs/nfkc-raw-page')).toBe(true);
+
+    const exclCjk = await operationsByName.search.handler(ctx, { query: 'ＡＩ戦略 －oauth', limit: 10 }) as Array<{ slug: string }>;
+    expect(exclCjk.some(r => r.slug === 'docs/nfkc-raw-page')).toBe(true);
+    expect(exclCjk.some(r => r.slug === 'docs/nfkc-raw-oauth')).toBe(false);
+  });
+
+  test('internal hybridSearch and hybridSearchCached free-text inputs never throw invalid_params', async () => {
+    // Pass 1 findings (specialist-batched#1 + red-team#2): internal callers passing free text
+    // with path:/usr/local/bin, >16 -line diff rows, or -ism MUST NOT throw invalid_params.
+    const diff = 'fix this\n' + Array.from({ length: 17 }, (_, idx) => `-line${idx}`).join('\n');
+    await expect(hybridSearch(engine, 'set path:/usr/local/bin in config', { limit: 5 })).resolves.toBeInstanceOf(Array);
+    await expect(hybridSearch(engine, diff, { limit: 5 })).resolves.toBeInstanceOf(Array);
+    await expect(hybridSearch(engine, '-ism', { limit: 5 })).resolves.toBeInstanceOf(Array);
+    await expect(hybridSearchCached(engine, 'set path:/usr/local/bin in config', { limit: 5 })).resolves.toBeInstanceOf(Array);
+    await expect(hybridSearchCached(engine, diff, { limit: 5 })).resolves.toBeInstanceOf(Array);
+
+    // Internal prose callers tagged with withLiteralQueryOperators do not drop vector hits on "-oauth".
+    const literalHits = await hybridSearch(
+      engine,
+      'auth -oauth',
+      withLiteralQueryOperators({
+        limit: 10,
+        queryEmbedFn: async () => unitVec(1, 0, 0),
+      }),
+    );
+    expect(literalHits.some(r => r.slug === 'docs/auth-oauth')).toBe(true);
   });
 
   test('bypasses SemanticQueryCache when hasOperators is true and keeps lean _meta.retrieval.operators', () => {
