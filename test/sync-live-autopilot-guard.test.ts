@@ -1319,17 +1319,32 @@ describe('bare gbrain sync under live autopilot', () => {
       }));
       expect(hitRoot.value).toBe(true);
 
-      // 5. Subdirectory inside git checkout A (same git toplevel) -> covered, returns fast!
-      const hitSub = await captureRun(() => maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+      // 5. Plain subdirectory inside checkout A (could be a nested registered source via #4342 without .gbrain-source) -> MUST fail open!
+      expect(await maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
         probeLocal: liveWithRepoA,
         inspectPgliteHolder: lockHeldByAutopilot,
         brainId: 'host',
         cwd: subInA,
         env: {},
-      }));
-      expect(hitSub.value).toBe(true);
+      })).toBe(false);
 
-      // 6. Legacy daemon without heartbeat repo_path, proven via --repo in cmdline -> covered for A, fails open for B!
+      // 6. Legacy daemon without heartbeat repo_path, proven via --repo or --repo= in cmdline -> covered for A, fails open for B!
+      const hitLegacyEq = await captureRun(() => maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+        probeLocal: () => ({
+          live: true as const,
+          pid: 71717,
+          heartbeat_age_seconds: 4,
+          stale_after_seconds: 900,
+          phase: 'sleep' as const,
+          next_tick_at: null,
+        }),
+        inspectPgliteHolder: lockHeldByAutopilot,
+        lockProbeDeps: { readProcessCommand: () => `gbrain autopilot --repo=${repoDir}` },
+        brainId: 'host',
+        cwd: repoDir,
+        env: {},
+      }));
+      expect(hitLegacyEq.value).toBe(true);
       const hitLegacyCmd = await captureRun(() => maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
         probeLocal: () => ({
           live: true as const,

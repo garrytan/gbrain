@@ -11,7 +11,7 @@
  * overrides keep their existing synchronous behavior unchanged.
  */
 import { existsSync } from 'node:fs';
-import { isAbsolute, sep } from 'node:path';
+import { isAbsolute } from 'node:path';
 import type { BrainEngine, SourceDetailRow } from '../../core/engine.ts';
 import type { Capability } from '../../core/engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
@@ -138,7 +138,6 @@ export interface PreconnectGuardDeps {
   probeLocal?: () => LiveAutopilotStatus;
   inspectPgliteHolder?: (databasePath: string) => LockHolderInfo;
   lockProbeDeps?: AutopilotLockProbeDeps;
-  resolveGitToplevel?: (dir: string) => Promise<string | null>;
   brainId?: string;
   explicitBrain?: string | null;
   cwd?: string;
@@ -422,8 +421,9 @@ function extractAutopilotRepoFromCommand(command: string | null): string | null 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i]!;
     let candidate: string | null = null;
-    if (tok.startsWith('--repo=')) {
-      candidate = tok.slice('--repo='.length);
+    const repoEqMatch = /^--repo=(.+)$/.exec(tok);
+    if (repoEqMatch) {
+      candidate = repoEqMatch[1]!;
     } else if (tok === '--repo' && i + 1 < tokens.length && !tokens[i + 1]!.startsWith('-')) {
       candidate = tokens[i + 1]!;
     }
@@ -435,26 +435,12 @@ function extractAutopilotRepoFromCommand(command: string | null): string | null 
   return null;
 }
 
-async function cwdCoveredByAutopilotRepo(
-  cwd: string,
-  repoPath: string,
-  resolveGitToplevel?: (dir: string) => Promise<string | null>,
-): Promise<boolean> {
-  let canonicalCwd: string;
-  let canonicalRepo: string;
+function cwdMatchesAutopilotRepoRoot(cwd: string, repoPath: string): boolean {
   try {
-    canonicalCwd = canonicalFilesystemPath(msysToNativePath(cwd));
-    canonicalRepo = canonicalFilesystemPath(msysToNativePath(repoPath));
+    return canonicalFilesystemPath(msysToNativePath(cwd)) === canonicalFilesystemPath(msysToNativePath(repoPath));
   } catch { // silent-read-ok: fail closed to false when path cannot be canonicalized
     return false;
   }
-  if (canonicalCwd === canonicalRepo) return true;
-  const prefix = canonicalRepo.endsWith(sep) ? canonicalRepo : canonicalRepo + sep;
-  if (!canonicalCwd.startsWith(prefix)) return false;
-  const toplevel = resolveGitToplevel
-    ? await resolveGitToplevel(canonicalCwd)
-    : await boundedGitProbe(canonicalCwd, (p) => git(p, ['rev-parse', '--show-toplevel']));
-  return typeof toplevel === 'string' && toplevel.trim().length > 0 && sameLocalPath(toplevel.trim(), canonicalRepo);
 }
 
 export async function maybeHandlePreconnectLiveAutopilotBareSync(
@@ -483,13 +469,14 @@ export async function maybeHandlePreconnectLiveAutopilotBareSync(
   const holder = (deps.inspectPgliteHolder ?? inspectLockHolder)(hostConfig.database_path);
   if (!holder.held || holder.pid !== local.pid) return false;
 
-  // Confirm cwd belongs to the repo checkout this PGLite autopilot actually syncs.
-  // Without coverage proof (e.g. a second registered checkout B when GBRAIN_NOTIFIER=0,
-  // or a legacy daemon with no recorded repo_path/--repo), fail open instead of exiting 0.
+  // Confirm cwd is the exact repo root this PGLite autopilot syncs.
+  // Subdirectories could be separately registered scoped sources (#4342) without a
+  // .gbrain-source file, and separate checkouts/unknown daemon repos cannot be verified
+  // without opening the DB; fail open on all of them instead of exiting 0.
   const autopilotRepoPath = local.repo_path
     ?? extractAutopilotRepoFromCommand((deps.lockProbeDeps?.readProcessCommand ?? readProcessCommand)(local.pid));
   if (!autopilotRepoPath) return false;
-  if (!(await cwdCoveredByAutopilotRepo(cwd, autopilotRepoPath, deps.resolveGitToplevel))) return false;
+  if (!cwdMatchesAutopilotRepoRoot(cwd, autopilotRepoPath)) return false;
 
   const jsonOut = args.includes('--json');
   const autopilotDesc = `PID ${local.pid}, heartbeat ${local.heartbeat_age_seconds}s ago`;
