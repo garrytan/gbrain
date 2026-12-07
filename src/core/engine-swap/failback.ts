@@ -86,6 +86,8 @@ export interface FailbackDeps {
   rustFence?: (op: 'read' | 'install' | 'accept', runId: string) => Promise<SwapFenceMarker | null>;
   /** Test-only: runs after the last read of both engines, before the switch is recorded. */
   afterLastRead?: () => Promise<void>;
+  /** Test-only: runs after the switch is recorded, before the old primary's write fence is dropped. */
+  afterSwitch?: () => Promise<void>;
   /** Runs before the route probe: the CLI closes both engines here, so a fresh process can open the old one. */
   beforeProbe?: () => Promise<void>;
 }
@@ -283,6 +285,12 @@ async function switchBack(deps: FailbackDeps, record: SwapRecord, configWent: bo
   save(record, deps, 'switched');
 }
 
+function changedPlan(now: string, expect: string, target: string): OperationError {
+  return opError('preview_changed', `The failback plan changed: its hash is ${now}, not ${expect}. Nothing was written.`,
+    'Read the failback plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#failback',
+      fix: { argv: ['gbrain', 'engine', 'swap', '--to', target, '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current failback plan and its hash.' } });
+}
+
 /** Runs failback for the plan whose hash is `expect`; returns the record at `succeeded`. Resumes a run stopped after the switch, or after the config went back. */
 export async function runFailback(deps: FailbackDeps, expect: string): Promise<SwapRecord> {
   const record = await checkedRecord(deps);
@@ -295,16 +303,17 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     const route = deps.routeCheck?.();
     if (route) throw route;
     const plan = planOf(record, await readDiff(deps), await failbackLosses(deps.primary));
-    if (plan.plan_hash !== expect) {
-      throw opError('preview_changed', `The failback plan changed: its hash is ${plan.plan_hash}, not ${expect}. Nothing was written.`,
-        'Read the failback plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#failback',
-          fix: { argv: ['gbrain', 'engine', 'swap', '--to', previous.engine, '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current failback plan and its hash.' } });
-    }
+    if (plan.plan_hash !== expect) throw changedPlan(plan.plan_hash, expect, previous.engine);
+    // The copy writes what the approved plan named and nothing else: a write on Rust since that read changes the hash, so it is
+    // refused here, before any write, not copied under an approval that never saw it.
+    const diff = await readDiff(deps);
+    const again = hashOf([record.run_id, previous.engine, diff.hash]).slice(0, 16);
+    if (again !== expect) throw changedPlan(again, expect, previous.engine);
     const at = (deps.now?.() ?? new Date()).toISOString();
     record.failback = { state: 'planned', plan_hash: plan.plan_hash, target: previous.engine, started_at: at, updated_at: at, error: null };
     save(record, deps, 'planned');
     await fenceRust(deps, record, 'release');
-    const copy = await copyBack(deps.primary, record.run_id, await readDiff(deps), deps.progress);
+    const copy = await copyBack(deps.primary, record.run_id, diff, deps.progress);
     record.failback.copy = { ...copy, at: (deps.now?.() ?? new Date()).toISOString() };
     save(record, deps, 'copied');
     await deps.beforeVerify?.();
@@ -326,6 +335,7 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     if (late) { fail(record, deps, 'brain_in_use', 'brain_in_use'); throw late; }
   }
   if (!resumed) await switchBack(deps, record, configWent);
+  await deps.afterSwitch?.();
   await withGraduationRun(deps.primary, record.run_id, async tx => {
     await dropGraduationFence(tx);
     await setSourceState(tx, record.run_id, 'rolled_back');

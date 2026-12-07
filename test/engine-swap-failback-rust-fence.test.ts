@@ -119,6 +119,24 @@ const inHome = <T>(w: World, fn: () => Promise<T>): Promise<T> => withEnv({ GBRA
     expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
   }, 180_000);
 
+  test('a write between the switch and the drop of the old primary\'s fence is refused too', async () => {
+    const w = await openWorld();
+    const plan = await inHome(w, () => planFailback(w.deps));
+    let refused: string | undefined = 'hook did not run';
+    let stillFenced = null as boolean | null;
+    w.deps.afterSwitch = async () => {
+      // The config names the old engine and the old primary's fence is still up: the window before the graduation row closes.
+      stillFenced = await primaryFenced(w.primary, RUN);
+      refused = await codeOf(w.client.putPage('notes/in-the-gap', page('In the gap', 'Sent after the switch was recorded.')));
+    };
+    const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+    expect(done.failback!.state).toBe('succeeded');
+    expect(stillFenced).toBe(true);
+    expect(refused).toBe('engine_swap_write_fenced');
+    expect(await w.owner.getPage('notes/in-the-gap')).toBeNull();
+    expect(await w.primary.getPage('notes/in-the-gap')).toBeNull();
+  }, 180_000);
+
   test('a write that reaches the Rust store before the fence undoes the switch and leaves the store writable', async () => {
     const w = await openWorld();
     const plan = await inHome(w, () => planFailback(w.deps));
