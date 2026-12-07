@@ -394,7 +394,6 @@ async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedO
     await query(DIGEST_SESSION_SETTINGS);
     if (a.schema) await confirmSchema(query, a.schema);
     const fingerprintContext = await probeSeedFingerprintContext(query);
-    await target.configureSeedFingerprintContext(seedId, fingerprintContext);
     const inSnapshot = await checkMarksInSnapshot(query, marks);
     await checkTablesInSnapshot(query, found);
     // A marks table this login cannot read: refused, with no lock taken and no function consulted.
@@ -405,6 +404,7 @@ async function seedAttempt(primary: BrainEngine, target: SeedTarget, opts: SeedO
     // while it copies is seen too. The marks are checked by `refuseUnreadableMarks`, under their own code.
     await refuseLimitedReads(query, found, a.touched() ? 'partial' : 'none');
     await refuseUnreadableMarks(query);
+    await target.configureSeedFingerprintContext(seedId, fingerprintContext);
     // The check above is a statement of its own, and role membership is checked against the live catalog: every batch
     // and count below carries the same test in its own statement, so a membership revoked after it never reads as fewer rows.
     const complete = readsCompleteExpr(found);
