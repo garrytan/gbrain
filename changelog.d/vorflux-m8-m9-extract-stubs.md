@@ -20,17 +20,17 @@
 - If name extraction cannot read back the new page in the same save, it now saves nothing and reports the error. Before, it kept the page and still reported the error.
 - If a key's grant is revoked, or its source is archived or replaced, after name extraction saves a new page, the call no longer adds the timeline entry or the backlink to that page. Before, those later steps still ran.
 - Name extraction by a remote caller now runs the same secret check on its text that put_page runs (`secrets.on_write`). Under `block` the call is refused with `secret_in_write` and saves nothing. Under `redact` the new page and the timeline entry keep the `<REDACTED:pattern>` token instead of the value. The whole text is checked, so under `block` a secret anywhere in it refuses the call. Before, a credential near a name was stored on the page and could be sent to the embedding provider. (Needs owner review before the multi-user main branch change.)
+- If a source is federated, or the brain owner changes, while put_page or name extraction saves a member's new page, the save is now refused with `revision_conflict` and saves nothing. Before, the page could be saved with no reader limit on a source that every key without a grant can now read. Run the call again: the page then takes the readers the source gives it now. (Needs owner review before the multi-user main branch change.)
+- If a source is made owner-only while name extraction saves a member's new page, the save is now refused with `page_not_found` and saves nothing, as put_page already was. Before, the stub page was still saved on the owner-only source.
 
 ### Known limit
 - On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.
 - On a brain with managed persistence, name extraction still lowers the trust level of its new page by name in a second save. A page saved over it between the two saves can take that lower level.
 - Still open, and fixed before this work reaches the main branch, in one change due Tue Dec 15:
-  - If a source is federated while put_page or name extraction saves a member's new page, the page can stay with no reader limit, because both decide its readers only before the save.
-  - If a source is made owner-only while put_page or name extraction saves a member's new page, the save is not checked again for that change.
   - When name extraction finds a page that already exists at the name, it adds the timeline entry and the backlink by name, without checking again that the page and the caller's grant are still the ones it checked.
   - The backlink step checks only one end of the link, and its result can tell the caller that a page it cannot read exists.
 - A member who saves a new page under a folder rule that does not list the member gets the page saved but cannot read it back. Name extraction reports `created`, and put_page reports a normal save. The rule still decides who reads the page.
-- A large upload that goes through the streamed path does not check again, at the save, the folder rule that decides its readers.
+- A large upload that goes through the streamed path does not check again, at the save, the folder rule or the source sharing that decides its readers.
 - If the normal save of a new page from name extraction fails, the plain save does not add a `page.published` row to the belief history.
 - If the normal save of a new page from name extraction fails its read-back check, the plain save still runs and can report the page as created.
 - If a deleted page at the name is purged while the plain save of name extraction runs, the whole call can stop with an internal error instead of skipping that name.

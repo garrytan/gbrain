@@ -34,7 +34,7 @@ import { isAvailable } from './ai/gateway.ts';
 import { authorizeWrite, submissionAuthority } from './persistence/authority.ts';
 import type { WriteAuthority } from './persistence/model.ts';
 import { defaultSourceMemberWriter, folderReadersStillHold, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
-  remoteLabelsChecked } from './persistence/page-visibility.ts';
+  ownerOnlyWriteStillAllowed, remoteLabelsChecked } from './persistence/page-visibility.ts';
 import { deriveTrust, lowerToDerivedTier, recordTaintEdges } from './trust/taint.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { derivedGateInput } from './trust/derived-gate.ts';
@@ -278,10 +278,13 @@ interface StubWriter { authority: WriteAuthority; folderWriter: string | null; s
  */
 async function authorityStillHolds(tx: BrainEngine, writer: StubWriter, slug: string): Promise<void> {
   await grantStillHolds(tx, writer.authority, slug);
-  await folderReadersStillHold(tx, writer.authority, slug, writer.stored, writer.frontmatter, writer.folderWriter, 'extract_entities');
+  await folderReadersStillHold(tx, writer.authority, slug, writer.stored, writer.frontmatter, writer.folderWriter, 'extract_entities', true);
 }
 
-/** The source is still the one the caller was granted and the caller's grant still allows this write, read under lock. */
+/**
+ * The source is still the one the caller was granted, the caller's grant still allows this write, and an owner-only
+ * source still takes it (ownerOnlyWriteStillAllowed, as put_page's publish checks page visibility), read under lock.
+ */
 async function grantStillHolds(tx: BrainEngine, authority: WriteAuthority, slug: string): Promise<void> {
   const source = await tx.readSourceMembership(authority.sourceId, { lock: true });
   if (!source || source.archived || source.incarnation !== authority.sourceIncarnation) {
@@ -289,4 +292,5 @@ async function grantStillHolds(tx: BrainEngine, authority: WriteAuthority, slug:
       'Write to an active source (sources_list shows them), then run extract_entities again.');
   }
   await authorizeWrite(tx, authority, 'extract_entities', slug, true);
+  await ownerOnlyWriteStillAllowed(tx, authority);
 }

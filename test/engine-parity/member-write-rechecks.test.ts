@@ -10,8 +10,19 @@
  *    so a credential in the excerpt reached the page (and, with embeddings on, the embedding provider).
  *  - Why existing coverage misses it: test/secrets-on-write.test.ts covers put_page and the page tools; the managed
  *    extract_entities path screens through submitPageMutations, so only the repo-less path skipped the screen.
- *  - Seam: none. A member's token through mintLegacyToken and bindCredential, the real bearer check and
- *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds.
+ *  - Contract (B2): a member's new page (put_page, or the stub extract_entities creates) takes the readers the source's
+ *    sharing gives it when it is saved. A source federated while the write runs refuses the write with
+ *    revision_conflict and stores nothing, as a folder rule removed meanwhile does, so the page never lands with no
+ *    reader limit on a source every credential without a grant now reads. A source made owner-only while the write runs
+ *    refuses the member's write with page_not_found and stores nothing. On a federated source whose owner is the
+ *    writer, an owner changed while the write runs refuses it with revision_conflict, since the owner's unstamped page
+ *    would otherwise land shared under a writer who is no longer the owner.
+ *  - Regression (B2): the readers were decided only at preparation, and the stub write's commit check read the grant,
+ *    the incarnation and the archive flag, none of which federation or owner_only changes.
+ *  - Seam: none for F2. A member's token through mintLegacyToken and bindCredential, the real bearer check and
+ *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
+ *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
+ *    commit; the wrapped reads return their real answers.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -27,6 +38,7 @@ import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
+import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
 
 const { arms } = parityArms(testBackends());
 const SRC = 'work';
@@ -50,6 +62,55 @@ async function seed(engine: BrainEngine, backend: ParityBackend): Promise<void> 
   await createSource(engine, backend, SRC);
   await addMember(engine, 'bob-example');
   await engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+}
+
+/** Sets `key` in `sourceId`'s config the way `gbrain sources federate` writes it: the source row locked, the config replaced. */
+async function setSourceFlag(engine: BrainEngine, sourceId: string, key: 'federated' | 'owner_only'): Promise<void> {
+  await engine.transaction(async tx => {
+    const row = await tx.lockSourceRow(sourceId);
+    const config = typeof row?.config === 'string' ? JSON.parse(row.config) : { ...((row?.config ?? {}) as Record<string, unknown>) };
+    config[key] = true;
+    await tx.replaceSourceConfig(sourceId, normalizeSourceConfig(config));
+  });
+}
+
+/**
+ * Runs `change` right after `after` (an engine read the write's preparation makes) first answers once `arm`, an earlier
+ * preparation read, has answered: the write is then prepared before the change and committed after it.
+ */
+function changesDuring(engine: BrainEngine, change: () => Promise<void>, arm: string, after: string[]): { fired: () => boolean; restore: () => void } {
+  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const originals = new Map([arm, ...after].map(name => [name, target[name]!]));
+  let armed = false, fired = false;
+  target[arm] = async function (this: unknown, ...args: unknown[]) {
+    const result = await originals.get(arm)!.apply(this, args);
+    armed = true;
+    return result;
+  };
+  for (const name of after) {
+    target[name] = async function (this: unknown, ...args: unknown[]) {
+      const result = await originals.get(name)!.apply(this, args);
+      if (armed && !fired) { fired = true; await change(); }
+      return result;
+    };
+  }
+  return { fired: () => fired, restore: () => { for (const [name, fn] of originals) target[name] = fn; } };
+}
+
+/** Sets `key` on SRC during the write (changesDuring). */
+function sourceChangesDuring(engine: BrainEngine, key: 'federated' | 'owner_only', arm: string, after: string[]): { fired: () => boolean; restore: () => void } {
+  return changesDuring(engine, () => setSourceFlag(engine, SRC, key), arm, after);
+}
+
+/** The tool call by `member`'s bound token: 'written', or the error code it was refused with. */
+async function write(engine: BrainEngine, member: string, tool: 'put_page' | 'extract_entities', slug: string): Promise<string> {
+  if (tool === 'extract_entities') return (await extract(engine, member, 'Lunch with Kim Example went well.', slug)).outcome;
+  const minted = await mintLegacyToken(engine, { name: `k-${member}-put-${Math.random().toString(36).slice(2)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [SRC] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+  const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+  return dispatchToolCall(engine, 'put_page', { slug, content: '---\ntitle: Note\n---\nHarbor notes.' }, { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] })
+    .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written',
+      (e: { code?: string }) => String(e.code));
 }
 
 /** extract_entities by `member`'s bound token: 'written' with the reply text, or the error code it was refused with. */
@@ -105,6 +166,63 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       const stored = await storedText(arm.engine, STUB);
       expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN), redacted: (stored ?? '').includes('<REDACTED:') })
         .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, redacted: true });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: B2, a member\'s new page takes the source\'s sharing as it is when the page is saved', () => {
+  // The member-writer read (readCredentialMemberId) is followed by the federated-set read (listActiveSourceConfigs).
+  const FEDERATE: [string, string[]] = ['readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows']];
+  for (const [tool, slug] of [['put_page', 'notes/by-bob'], ['extract_entities', STUB]] as const) {
+    test(`a member's ${tool} on a source federated while the write runs is refused with revision_conflict and stores nothing, on every arm`, async () => {
+      for (const arm of arms()) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        const race = sourceChangesDuring(arm.engine, 'federated', ...FEDERATE);
+        let outcome: string;
+        try { outcome = await write(arm.engine, 'bob-example', tool, tool === 'put_page' ? slug : 'notes/lunch'); } finally { race.restore(); }
+        const page = await arm.engine.getPage(slug, { sourceId: SRC });
+        expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+          .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+      }
+      expect(arms().length).toBeGreaterThan(0);
+    }, 120_000);
+
+    test(`a member's ${tool} on a source made owner-only while the write runs is refused with page_not_found and stores nothing, on every arm`, async () => {
+      for (const arm of arms()) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        // The same two preparation reads: the source is made owner-only after the readers were decided.
+        const race = sourceChangesDuring(arm.engine, 'owner_only', ...FEDERATE);
+        let outcome: string;
+        try { outcome = await write(arm.engine, 'bob-example', tool, tool === 'put_page' ? slug : 'notes/lunch'); } finally { race.restore(); }
+        const page = await arm.engine.getPage(slug, { sourceId: SRC });
+        expect({ backend: arm.backend, fired: race.fired(), outcome, page: page?.slug ?? null })
+          .toEqual({ backend: arm.backend, fired: true, outcome: 'page_not_found', page: null });
+      }
+      expect(arms().length).toBeGreaterThan(0);
+    }, 120_000);
+  }
+  test('the brain owner changed while the owner\'s put_page runs on a federated source refuses it with revision_conflict and stores nothing, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await setSourceFlag(arm.engine, SRC, 'federated');
+      await addMember(arm.engine, 'alice-example');
+      await arm.engine.setConfig('access.owner_member', 'bob-example');
+      // The owner check (defaultSourceWriterIsOwner) reads the owner key, then the owner's member row.
+      const race = changesDuring(arm.engine, () => arm.engine.setConfig('access.owner_member', 'alice-example'), 'readCredentialMemberId', ['readLiveMember']);
+      let outcome: string;
+      try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob'); } finally { race.restore(); }
+      const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
+      expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+      // Without the change the owner's page lands with no reader limit, and another member's page is stamped.
+      expect({ backend: arm.backend, owner: await write(arm.engine, 'alice-example', 'put_page', 'notes/by-alice') })
+        .toEqual({ backend: arm.backend, owner: 'written' });
+      expect({ backend: arm.backend, readers: (await arm.engine.getPage('notes/by-alice', { sourceId: SRC }))?.frontmatter?.readable_by ?? 'no reader limit' })
+        .toEqual({ backend: arm.backend, readers: 'no reader limit' });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

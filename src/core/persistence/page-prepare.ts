@@ -1241,6 +1241,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   // GST-2518: a lower-tier local write keeps the page's privacy labels it would widen (GST-2521: and the owner as a reader); its proposal carries the request.
   const labelGuard = await privacyLabelGuard(engine, row, trust, snapshot?.page ?? null, storedTier, incoming);
   let heldLabels: HeldPrivacyLabels | null = null;
+  // Whether the default-source writer's reader rule applies to this write; folderReadersStillHold reads it again at the write.
+  const memberStampRule = row.operation !== 'restore_page' && row.operation !== 'revert_version' && !isTeamRuleSlug(row.slug);
   const defaultSourceWriter = row.operation === 'restore_page' || row.operation === 'revert_version' ? null : await defaultSourceMemberWriter(engine, row.authority), defaultSourceIsOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter), folderWriter = !defaultSourceIsOwner && !isTeamRuleSlug(row.slug) && await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter) ? defaultSourceWriter : null, defaultSourceOwner = defaultSourceIsOwner || folderWriter !== null, ownerRewrite = ['put_page', 'edit_page', 'append_page'].includes(row.operation) ? await ownerRewriteOf(engine, row.authority, row.source_id, row.slug, row.operation === 'put_page') : null;
   // The apply diet: the publisher's locked read of row.slug is the import base, and one read after the
   // last page write serves the read-back check, the seal, the core notice and the receipt (as sync does).
@@ -1346,7 +1348,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const publication: PreparedMutation = { observedRevision, noop, additionalPageKeys:links?.pageKeys, file, ...databaseOnly,
     ...(core ? { exclusiveSources: core.exclusiveSources } : {}), ...(trust ? { trust } : {}), ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
     validate: async tx => { await ready.validate(tx); await core?.validate(tx); await assertLabelGuardUnchanged(tx, row, trust, snapshot?.page ?? null, storedTier, incoming, labelGuard); await assertRebuildMembersUnchanged(tx, row, p);
-      await folderReadersStillHold(tx, row.authority, row.slug, snapshot?.page, ready.parsedPage.frontmatter, folderWriter, row.operation); },
+      await folderReadersStillHold(tx, row.authority, row.slug, snapshot?.page, ready.parsedPage.frontmatter, folderWriter, row.operation, memberStampRule); },
     apply: async (tx, preimage) => {
     let autoLinks: Awaited<ReturnType<NonNullable<typeof links>['apply']>> | undefined;
     let removedTimeline: TimelineRowsRemoved | null = null;

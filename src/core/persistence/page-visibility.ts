@@ -225,14 +225,37 @@ export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter:
  * named by its readers or by covering rules that list it (assertLabelledOnlyCreate, with its own refusal). The caller
  * holds the source lock a folder-rule change takes (access/policy.ts lockSource), so a rule removed while the call ran
  * refuses here and never leaves the page with no reader limit. `what` names the write in the refusal.
+ *
+ * `writerStamp`: preparation gave the write the default-source writer's reader rule (defaultSourceWriterReaders). An
+ * unstamped new page is then left so only while that rule still leaves it unstamped, read again live: no member writer
+ * (defaultSourceMemberWriter: an unbound credential, or a source that is neither default nor federated), the writer the
+ * folder rules list, or the owner. The caller holds the source row lock `sources federate` and a binding's source take,
+ * so a source federated, or an owner changed, while the call ran refuses here instead of publishing the page shared.
  */
 export async function folderReadersStillHold(tx: BrainEngine, authority: WriteAuthority, slug: string,
-  stored: { deleted_at?: unknown } | null | undefined, frontmatter: unknown, folderWriter: string | null, what: string): Promise<void> {
-  if (folderWriter && !(stored && stored.deleted_at == null) && !hasReaders(frontmatter) && !await defaultSourceWriterFolderShared(tx, authority, authority.sourceId, slug, folderWriter)) {
+  stored: { deleted_at?: unknown } | null | undefined, frontmatter: unknown, folderWriter: string | null, what: string, writerStamp: boolean): Promise<void> {
+  const unstampedCreate = !(stored && stored.deleted_at == null) && !hasReaders(frontmatter);
+  if (folderWriter && unstampedCreate && !await defaultSourceWriterFolderShared(tx, authority, authority.sourceId, slug, folderWriter)) {
     throw opError('revision_conflict', `The folder rules that decide who reads ${slug} changed while ${what} ran, so it wrote nothing there.`,
       `Run ${what} again: the page then takes the readers the folder rules give it now.`);
   }
+  if (writerStamp && unstampedCreate) {
+    const writer = await withLiveConfigRead(() => defaultSourceMemberWriter(tx, authority));
+    if (writer && writer !== folderWriter && !await defaultSourceWriterIsOwner(tx, writer)) {
+      throw opError('revision_conflict', `The sharing of source ${authority.sourceId} changed while ${what} ran (it was federated, or its owner changed), so it wrote nothing at ${slug}.`,
+        `Run ${what} again: the page then takes the readers the source's sharing gives it now.`);
+    }
+  }
   await assertLabelledOnlyCreate(tx, authority, slug, stored, frontmatter);
+}
+
+/**
+ * Inside the write transaction, under the source lock: an owner-only source takes a remote write only from the owner
+ * speaking for itself (authorizePageVisibility's rule), read again so a source made owner-only while the write ran
+ * refuses it, with the refusal a page the caller may not see gets.
+ */
+export async function ownerOnlyWriteStillAllowed(tx: BrainEngine, authority: WriteAuthority): Promise<void> {
+  if (authority.remote && await sourceIsOwnerOnly(tx, authority.sourceId) && !await storedOwnerSpeaksForItself(tx, authority)) throw pageNotVisibleError();
 }
 
 /**
