@@ -629,6 +629,49 @@ fn row_identity(row: &LinkBatchInput) -> Identity {
     )
 }
 
+/// Exact parity with `isAttendanceOriginPage` in `src/core/attendance-extraction.ts`.
+fn is_attendance_origin_page(
+    page_type: &str,
+    slug: &str,
+    frontmatter: &serde_json::Map<String, Value>,
+) -> bool {
+    let pt = page_type.trim().to_ascii_lowercase();
+    if matches!(
+        pt.as_str(),
+        "meeting" | "transcript" | "conversation" | "call"
+    ) {
+        return true;
+    }
+    let is_meeting_or_transcript = |s: &str| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "meeting" | "transcript" | "call"
+        )
+    };
+    let fm_str = |key: &str| frontmatter.get(key).and_then(Value::as_str);
+    if pt == "source" {
+        if fm_str("subtype").is_some_and(is_meeting_or_transcript)
+            || fm_str("legacy_type").is_some_and(is_meeting_or_transcript)
+        {
+            return true;
+        }
+        let lower_slug = slug.to_ascii_lowercase();
+        if [
+            "meetings/",
+            "meeting/",
+            "transcripts/",
+            "transcript/",
+            "calls/",
+        ]
+        .iter()
+        .any(|prefix| lower_slug.starts_with(prefix))
+        {
+            return true;
+        }
+    }
+    pt == "note" && fm_str("legacy_type").is_some_and(is_meeting_or_transcript)
+}
+
 /// `publishDerivedLinks` for one origin, inside the caller's write transaction.
 fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> Result<Value> {
     let origin = &item.origin;
@@ -727,7 +770,7 @@ fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> 
                     e.slug == opt(&row.from_slug) && e.source_id == opt(&row.from_source_id)
                 })
         });
-        if page.page_type != "meeting" || unbound {
+        if !is_attendance_origin_page(&page.page_type, &page.slug, &page.frontmatter) || unbound {
             return Err(invalid_state(
                 "attendance_origin",
                 "Canonical attendance requires a meeting origin and revision-bound person endpoints",
