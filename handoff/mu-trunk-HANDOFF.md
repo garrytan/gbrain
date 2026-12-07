@@ -25,6 +25,8 @@ The successor owns `rust-engine/multiuser`. Ember is the user. Reports to Ember 
 | vorflux/mu-mainsync5 | 4f0855b1af2b754396041cf56a986ff0a073436f | origin | main-sync: merge 08f4f0b68d + regen 0477771131 + weights 4f0855b1af; on the trunk |
 | vorflux/mu-disabled-member-ms5 | 0d354f91c2b6be70d0f4b3fdab78658a241678ab | origin | disabled-member fix on the main-synced head; on the trunk |
 | vorflux/m8-m9-extract-stubs (L4 lane) | 4ff8cc2cc1 | origin | accepted L4 lane, not merged into the trunk |
+| vorflux/mu-guard-config | 97075a9c6c | origin (pushed at handoff; was local-only) | old superseded work (shadow follower / share-locked config read); not on the trunk as these commits; review before reuse |
+| vorflux/mu-sync4 | 0ad4744542 | origin (pushed at handoff; was local-only) | old superseded main-sync attempt (merge of rust-engine/main 7a0a6590c9); keep for history only |
 | rust-engine/mu-a1-guards-g4 | 6ea35190a184d52bd054d2ef6e023044b7ccc4cf | origin | g4 intake, queued (section 4) |
 
 Main-sync merge commit 08f4f0b68dc0cf22e543f1b0b24233674c804b70 has parents 7b24fb40ad890e556d39db60d9b9f0510d4d469a (trunk) and c75cce9076c3f7904c038c7b87e30f9d8023a921 (rust-engine/main). The merge body lists every conflict decision.
