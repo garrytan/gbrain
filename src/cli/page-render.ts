@@ -166,9 +166,15 @@ export function remoteErrorCode(e: unknown): string | undefined {
   return err?.canonical ?? (typeof err?.code === 'string' ? err.code : undefined);
 }
 
-/** True when a get_page call named no body mode, selector, line anchor, round-trip flag or as_of date: the caller wants the page as it is now. */
-export function wantsWholePage(params: Record<string, unknown>): boolean {
-  if (typeof params.slug === 'string' && parseSlugLineAnchor(params.slug) !== null) return false;
+function refusedLiteralSlug(error: unknown): string | undefined {
+  const err = error as { detail?: { fix?: { mcp?: { arguments?: Record<string, unknown> } } }; fix?: { mcp?: { arguments?: Record<string, unknown> } } } | null;
+  const slug = err?.detail?.fix?.mcp?.arguments?.slug ?? err?.fix?.mcp?.arguments?.slug;
+  return typeof slug === 'string' ? slug : undefined;
+}
+
+/** True when a get_page call named no body mode, selector, line anchor, round-trip flag or as_of date: the caller wants the page as it is now. A whole-page refusal naming the exact literal slug overrides anchor stripping. */
+export function wantsWholePage(params: Record<string, unknown>, refusalError?: unknown): boolean {
+  if (typeof params.slug === 'string' && parseSlugLineAnchor(params.slug) !== null && refusedLiteralSlug(refusalError) !== params.slug) return false;
   return ['body', 'lines', 'bytes', 'around_chunk_id', 'cursor', 'include_content', 'content_only', 'section', 'grep', 'as_of'].every(k => params[k] === undefined);
 }
 
@@ -306,7 +312,7 @@ export const SEGMENTED_STREAMED = Symbol('segmented page streamed');
  */
 export async function streamSegmentedGet(engine: BrainEngine, params: Record<string, unknown>, error: unknown, write: (text: string) => Promise<void>): Promise<boolean> {
   const ref = (error as { fix?: { mcp?: { arguments?: Record<string, unknown> } } } | null)?.fix?.mcp?.arguments;
-  if (remoteErrorCode(error) !== 'page_body_segmented' || !wantsWholePage(params) || typeof ref?.slug !== 'string' || typeof ref.source_id !== 'string') return false;
+  if (remoteErrorCode(error) !== 'page_body_segmented' || !wantsWholePage(params, error) || typeof ref?.slug !== 'string' || typeof ref.source_id !== 'string') return false;
   const snapshot = await engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id, includeDeleted: params.include_deleted === true });
   if (!snapshot || !isSegmentedPage(snapshot.page)) return false;
   const { page, tags } = snapshot;

@@ -19,7 +19,7 @@ import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/typ
 import { serializePageToMarkdown } from '../markdown.ts';
 import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
 import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
-import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
+import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { MIN_TRUST_PARAM } from '../eligibility/policy.ts';
@@ -127,8 +127,8 @@ const get_page: Operation = {
   handler: async (ctx, p) => {
     const rawSlug = p.slug as string;
     const anchorInfo = typeof rawSlug === 'string' ? inspectSlugLineAnchor(rawSlug) : { kind: 'none' as const };
-    if (anchorInfo.kind === 'none' && p.as_of !== undefined) return getPageAsOf(ctx, p);
-    if (anchorInfo.kind === 'none' && p.known_as_of !== undefined) return getPageKnownAsOf(ctx, p);
+    if (p.as_of !== undefined) return anchorInfo.kind === 'none' ? getPageAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, anchorInfo, getPageAsOf);
+    if (p.known_as_of !== undefined) return anchorInfo.kind === 'none' ? getPageKnownAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, anchorInfo, getPageKnownAsOf);
     const fuzzy = (p.fuzzy as boolean) || false;
     const includeDeleted = (p.include_deleted as boolean) === true;
     const contentOnly = p.content_only === true, includeContent = p.include_content === true, includeTimelineEntries = (p.include_timeline_entries as boolean) === true;
@@ -140,7 +140,6 @@ const get_page: Operation = {
     const fuzzyScope = sourceOpts;
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const resolved = anchorInfo.kind === 'none' ? null : await resolveSlugLineAnchor(ctx, p, rawSlug, anchorInfo, { includeDeleted, excludePrivate, sourceIdParam, sourceOpts });
-    if (resolved?.historyPassthrough) return p.as_of !== undefined ? getPageAsOf(ctx, p) : getPageKnownAsOf(ctx, p);
     const slug = resolved ? resolved.slug : rawSlug;
     const req = (resolved?.bodyRequest ?? plainReq)!;
     let snapshot: PageSnapshot | null = resolved?.snapshot ?? null;

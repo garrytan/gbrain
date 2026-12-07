@@ -152,11 +152,40 @@ export interface EvidenceLineBlockInput {
  *   - Disjoint multi-run or gapped blocks report the primary verified hit's
  *     exact 1-based lines — never a min..max span bridging unread lines.
  */
+export interface DeliveredLineRangeMeta {
+  readonly kind: 'contiguous' | 'primary_only';
+  readonly primaryChunkId: number;
+  readonly remapped?: boolean;
+}
+
+export interface DeliveredLineRangeResult {
+  readonly line_start: number;
+  readonly line_end: number;
+  readonly meta: DeliveredLineRangeMeta;
+}
+
+const deliveredLineMeta = new WeakMap<object, DeliveredLineRangeMeta>();
+
+export function attachDeliveredLineMeta(
+  delivered: object,
+  range: DeliveredLineRangeResult,
+): { line_start: number; line_end: number } {
+  deliveredLineMeta.set(delivered, range.meta);
+  return { line_start: range.line_start, line_end: range.line_end };
+}
+
+export function markDeliveredLineRangeRemapped(prevDelivered: object | undefined, nextDelivered?: object): void {
+  const prev = prevDelivered ? deliveredLineMeta.get(prevDelivered) : undefined;
+  const target = nextDelivered ?? prevDelivered;
+  if (!target) return;
+  deliveredLineMeta.set(target, prev ? { ...prev, remapped: true } : { kind: 'primary_only', primaryChunkId: -1, remapped: true });
+}
+
 export function deliveredBlockLineRange(
   block: EvidenceLineBlockInput,
   order: readonly number[],
   trailingTrimmed: number,
-): { line_start: number; line_end: number } | undefined {
+): DeliveredLineRangeResult | undefined {
   if (block.unit === 'chunk' || !block.doc.runs || order.length === 0) return undefined;
 
   let primary: { anchor: EvidenceLineBlockInput['anchors'][number]; sel: number[] } | undefined;
@@ -186,7 +215,10 @@ export function deliveredBlockLineRange(
     const run = block.doc.runs[first.run];
     if (!run || run.lineStart === undefined) return undefined;
     const end = Math.max(first.start, last.end - trailingTrimmed);
-    return spanLineRange(block.doc.text, run.baseOffset, run.lineStart, first.start, end) ?? undefined;
+    const whole = spanLineRange(block.doc.text, run.baseOffset, run.lineStart, first.start, end);
+    if (whole && whole.line_end - whole.line_start + 1 <= MAX_LINE_ANCHOR_SPAN) {
+      return { ...whole, meta: { kind: 'contiguous', primaryChunkId: primary.anchor.chunk_id } };
+    }
   }
 
   const { anchor, sel } = primary;
@@ -204,28 +236,53 @@ export function deliveredBlockLineRange(
   if (!run || run.lineStart === undefined) return undefined;
   const start = Math.max(segFirst.start, anchor.start);
   const end = Math.min(segLast.end, anchor.end);
-  return spanLineRange(block.doc.text, run.baseOffset, run.lineStart, start, end) ?? undefined;
+  const hitRange = spanLineRange(block.doc.text, run.baseOffset, run.lineStart, start, end);
+  if (!hitRange) return undefined;
+  const clampedEnd = Math.min(hitRange.line_end, hitRange.line_start + MAX_LINE_ANCHOR_SPAN - 1);
+  return {
+    line_start: hitRange.line_start,
+    line_end: clampedEnd,
+    meta: { kind: 'primary_only', primaryChunkId: anchor.chunk_id },
+  };
 }
 
 /**
  * Reconcile `line_start` / `line_end` after end-truncation (`capEvidenceToBudget`
- * or `capDeliveredSnippets`): drops coordinates when no verified match survives,
- * keeps the primary hit range on disjoint blocks while the primary hit survives,
- * and tightens `line_end` on truncated contiguous blocks.
+ * or `capDeliveredSnippets`): drops coordinates when text was line-remapped
+ * (neutralized transcript) or when no verified match survives; on gapped or
+ * primary-only ranges, preserves coordinates only when the primary match span
+ * survived completely unclipped; tightens `line_end` on contiguous blocks.
  */
 export function adjustClippedLineRange(
-  row: { line_start?: number; line_end?: number; delivered?: { match_spans: ReadonlyArray<{ chunk_id: number }> } },
+  row: {
+    chunk_id?: number;
+    chunk_text?: string;
+    line_start?: number;
+    line_end?: number;
+    delivered?: { match_spans: ReadonlyArray<{ chunk_id: number; start: number; end: number }> };
+  },
   keptBody: string,
-  keptSpans: ReadonlyArray<{ chunk_id: number }>,
+  keptSpans: ReadonlyArray<{ chunk_id: number; start: number; end: number }>,
   hasDateHeader: boolean,
   omissionMarker: string,
+  nextDelivered?: object,
 ): { line_start?: number; line_end?: number } {
   if (row.line_start === undefined || row.line_end === undefined) return {};
   if (keptSpans.length === 0) return { line_start: undefined, line_end: undefined };
 
-  if (keptBody.includes(omissionMarker)) {
-    const primaryChunkId = row.delivered?.match_spans[0]?.chunk_id;
-    if (primaryChunkId !== undefined && keptSpans.some(s => s.chunk_id === primaryChunkId)) {
+  const meta = row.delivered ? deliveredLineMeta.get(row.delivered) : undefined;
+  if (meta?.remapped) return { line_start: undefined, line_end: undefined };
+
+  const isPrimaryOnly = meta
+    ? meta.kind === 'primary_only'
+    : (typeof row.chunk_text === 'string' && row.chunk_text.includes(omissionMarker)) || keptBody.includes(omissionMarker);
+
+  if (isPrimaryOnly) {
+    const primaryId = meta?.primaryChunkId ?? row.chunk_id;
+    const origPrimary = primaryId !== undefined ? row.delivered?.match_spans.find(s => s.chunk_id === primaryId) : undefined;
+    const keptPrimary = primaryId !== undefined ? keptSpans.find(s => s.chunk_id === primaryId) : undefined;
+    if (origPrimary && keptPrimary && keptPrimary.start === origPrimary.start && keptPrimary.end === origPrimary.end) {
+      if (meta && nextDelivered) deliveredLineMeta.set(nextDelivered, meta);
       return { line_start: row.line_start, line_end: row.line_end };
     }
     return { line_start: undefined, line_end: undefined };
@@ -240,5 +297,6 @@ export function adjustClippedLineRange(
   const trimmed = pageBody.replace(/\s+$/, '');
   if (!trimmed) return { line_start: undefined, line_end: undefined };
   const clippedEnd = Math.min(row.line_end, row.line_start + countLfInString(trimmed, 0, trimmed.length - 1));
+  if (meta && nextDelivered) deliveredLineMeta.set(nextDelivered, meta);
   return { line_start: row.line_start, line_end: Math.max(row.line_start, clippedEnd) };
 }

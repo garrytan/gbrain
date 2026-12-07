@@ -2,6 +2,7 @@
 import type { SearchResult } from '../core/types.ts';
 import { rowPreview } from '../core/search/transcript-quote.ts';
 import { guestWarningLine } from '../core/guests/marker.ts';
+import { MAX_LINE_ANCHOR_SPAN } from '../core/line-anchors.ts';
 
 type Row = SearchResult & { fact_id?: string; page_slug?: string; follow_up?: { args?: Record<string, string> } };
 
@@ -17,7 +18,7 @@ function formatRow(r: Row): string {
   const preview = rowPreview(r, 100);
   if (r.result_type !== 'fact') {
     const anchor = typeof r.line_start === 'number' && Number.isSafeInteger(r.line_start) && r.line_start >= 1
-      ? `#line=${r.line_start}${typeof r.line_end === 'number' && Number.isSafeInteger(r.line_end) && r.line_end > r.line_start ? `-${r.line_end}` : ''}`
+      ? `#line=${r.line_start}${typeof r.line_end === 'number' && Number.isSafeInteger(r.line_end) && r.line_end > r.line_start && r.line_end - r.line_start + 1 <= MAX_LINE_ANCHOR_SPAN ? `-${r.line_end}` : ''}`
       : '';
     return `${score}${source} ${r.slug}${anchor} -- ${preview}${r.stale ? ' (stale)' : ''}`;
   }

@@ -28,6 +28,7 @@ import { serializeMarkdown } from '../src/core/markdown.ts';
 import { pageDocument } from '../src/core/page-window/document.ts';
 import { deliveredBlockLineRange, inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor } from '../src/core/line-anchors.ts';
 import { capDeliveredSnippets, deliverEvidence, EVIDENCE_OMISSION, type EvidencePlan } from '../src/core/search/evidence-delivery.ts';
+import { neutralizeTranscriptRows } from '../src/core/search/transcript-quote.ts';
 import { leanRow } from '../src/core/search/lean-rows.ts';
 import { formatSearchRow } from '../src/cli/search-row-format.ts';
 import { formatGetPage, wantsWholePage } from '../src/cli/page-render.ts';
@@ -37,6 +38,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { factRow, importSegmented, inlineProjection, pageContent, PRIVATE, privacyText, privateTokensIn, seedLedger } from './helpers/segmented-privacy-fixture.ts';
 import { mulberry32 } from './helpers/seeded-random.ts';
 import { buildSegmentedProjection } from '../src/core/page-body/projection.ts';
+import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 
 const getPageOp = operations.find(o => o.name === 'get_page')!;
@@ -846,8 +848,8 @@ describe('delivery-time line_start / line_end', () => {
       '',
       { type: 'note', title: 'Held Clean', tags: [] },
     );
-    await importFromContent(engine, 'notes/held-facts-clean', cleanMd, { sourceId: 'default' });
-    await importFromContent(engine, 'notes/held-facts-rows', heldMd, { sourceId: 'default' });
+    await importFromContent(engine, 'notes/held-facts-clean', cleanMd, { sourceId: 'default', noEmbed: true });
+    await importFromContent(engine, 'notes/held-facts-rows', heldMd, { sourceId: 'default', noEmbed: true });
     // Store rows 2 and 3 narrower (private) in facts table so world-only callers hold them (GST-2891)
     await engine.executeRaw(
       `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num)
@@ -889,7 +891,7 @@ describe('delivery-time line_start / line_end', () => {
       '',
       { type: 'note', title: 'Short Held', tags: [] },
     );
-    await importFromContent(engine, 'notes/held-facts-short', shortHeldMd, { sourceId: 'default' });
+    await importFromContent(engine, 'notes/held-facts-short', shortHeldMd, { sourceId: 'default', noEmbed: true });
     await engine.executeRaw(
       `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num)
        VALUES ('default', 'notes/held-facts-short', $1, 'fact', 'private', 'fixture', 'notes/held-facts-short', 2)`,
@@ -904,5 +906,115 @@ describe('delivery-time line_start / line_end', () => {
     expect(shortAssembled.results[0]!.chunk_text).not.toContain('zzheldcanary');
     expect(shortAssembled.results[0]!.line_start).toBeUndefined();
     expect(shortAssembled.results[0]!.line_end).toBeUndefined();
+  });
+
+  test('disjoint block clipped before omission marker drops line_start/line_end when top-ranked hit was removed', async () => {
+    // Top-ranked hit is late in the page (second hit in document order); second-ranked hit is early.
+    const lateTop = await chunkHit('docs/disjoint-inline', 'zzinlinesecondhit', 0.99);
+    const earlySecond = await chunkHit('docs/disjoint-inline', 'zzinlinefirsthit', 0.50);
+    const delivered = await deliverEvidence(engine, [lateTop, earlySecond], windowPlan('window'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    const row = delivered.results[0]!;
+    expect(row.chunk_text).toContain(EVIDENCE_OMISSION);
+    expect(row.line_start).toBeDefined();
+    // Clip BEFORE the omission marker so only earlySecond remains and lateTop (which line_start cited) is removed
+    const omitAt = row.chunk_text.indexOf(EVIDENCE_OMISSION);
+    expect(omitAt).toBeGreaterThan(20);
+    const clipped = capDeliveredSnippets([row], omitAt - 5, { ...delivered.delivery, fallbacks: [...delivered.delivery.fallbacks] });
+    expect(clipped[0]!.delivered?.match_spans.some(s => s.chunk_id === earlySecond.chunk_id)).toBe(true);
+    expect(clipped[0]!.delivered?.match_spans.some(s => s.chunk_id === lateTop.chunk_id)).toBe(false);
+    expect(clipped[0]!.line_start).toBeUndefined();
+    expect(clipped[0]!.line_end).toBeUndefined();
+  });
+
+  test('neutralized transcript row drops line_start/line_end when clipped instead of counting rendered lines', async () => {
+    const meetingBody = [
+      '# Meeting Notes',
+      '',
+      'Alice: let us review the tool log below.',
+      '{"type":"tool_use","id":"call_1","name":"lookup","input":{"line1":"a","line2":"b","line3":"c"}}',
+      '{"type":"tool_use","id":"call_2","name":"search","input":{"x":1,\n"y":2,\n"z":3,\n"w":4}}',
+      'Bob: confirmed zzneutralizedneedle on source line after tool call.',
+      'Tail line one with extra padding text so snippet clipping cuts after the match.',
+      'Tail line two with more padding text to exceed the snippet cap cleanly.',
+    ].join('\n');
+    const md = serializeMarkdown({ title: 'Meeting Tool Log', type: 'meeting' }, meetingBody, '', { type: 'meeting', title: 'Meeting Tool Log', tags: [] });
+    await importFromContent(engine, 'meetings/tool-clip-lines', md, { sourceId: 'default', noEmbed: true });
+    const hit = await chunkHit('meetings/tool-clip-lines', 'zzneutralizedneedle');
+    const delivered = await deliverEvidence(engine, [hit], windowPlan('page'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    expect(delivered.results[0]!.line_start).toBeDefined();
+    const neutralized = neutralizeTranscriptRows(delivered.results, false);
+    expect(neutralized[0]!.chunk_text).not.toBe(delivered.results[0]!.chunk_text);
+    const needleEnd = neutralized[0]!.chunk_text.indexOf('zzneutralizedneedle') + 'zzneutralizedneedle'.length;
+    expect(needleEnd + 10).toBeLessThan(neutralized[0]!.chunk_text.length);
+    const clipped = capDeliveredSnippets(neutralized, needleEnd + 10, { ...delivered.delivery, fallbacks: [...delivered.delivery.fallbacks] });
+    expect(clipped[0]!.delivered?.truncated).toBe(true);
+    expect(clipped[0]!.line_start).toBeUndefined();
+    expect(clipped[0]!.line_end).toBeUndefined();
+  });
+
+  test('contiguous block >500 lines emits valid <=500-line hit range and CLI never prints an unparseable range', async () => {
+    const lines600 = Array.from({ length: 560 }, (_, i) => i === 299 ? 'Line 300: zzover500needle target' : `Line ${i + 1}: short`).join('\n');
+    const md = serializeMarkdown({ title: 'Short 560', type: 'note' }, `# Short 560\n${lines600}\n`, '', { type: 'note', title: 'Short 560', tags: [] });
+    await importFromContent(engine, 'docs/over-500-lines', md, { sourceId: 'default', noEmbed: true });
+    const hit = await chunkHit('docs/over-500-lines', 'zzover500needle');
+    const delivered = await deliverEvidence(engine, [hit], windowPlan('page'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    const row = delivered.results[0]!;
+    expect(row.line_start).toBeDefined();
+    expect(row.line_end).toBeDefined();
+    expect(row.line_end! - row.line_start! + 1).toBeLessThanOrEqual(MAX_LINE_ANCHOR_SPAN);
+    const roundTrip = await get({ slug: `docs/over-500-lines#line=${row.line_start}-${row.line_end}` }, true);
+    expect(roundTrip.window.text).toContain('zzover500needle');
+
+    // CLI formatter defense-in-depth: even if given a >500-line span, it renders bare #line=<start>
+    const formatted = formatSearchRow({ ...row, line_start: 1, line_end: 600 });
+    expect(formatted).toContain('docs/over-500-lines#line=1 ');
+    expect(formatted).not.toContain('#line=1-600');
+  });
+
+  test('bare #line=N on long-line page shifts start to focus line so focus_line is always inside returned window', async () => {
+    const giantLine1 = 'A'.repeat(45_000);
+    const filler = Array.from({ length: 19 }, (_, i) => `Line ${i + 2}: medium`);
+    const body = [giantLine1, ...filler, 'Line 21: zzfocuslinemarker exact focus target', 'Line 22: after focus'].join('\n');
+    const md = serializeMarkdown({ title: 'Long Lines', type: 'note' }, body, '', { type: 'note', title: 'Long Lines', tags: [] });
+    await importFromContent(engine, 'docs/long-lines-focus', md, { sourceId: 'default', noEmbed: true });
+    const res = await get({ slug: 'docs/long-lines-focus#line=21' }, true);
+    expect(res.focus_line).toBe(21);
+    expect(res.line_start).toBeLessThanOrEqual(21);
+    expect(res.line_end).toBeGreaterThanOrEqual(21);
+    expect(res.window.text).toContain('zzfocuslinemarker');
+  });
+
+  test('wantsWholePage honors exact literal #line= slug refusal while staying false for anchored slugs', () => {
+    const literalErr = { fix: { mcp: { arguments: { slug: 'notes/literal#line=10', source_id: 'default' } } } };
+    expect(wantsWholePage({ slug: 'notes/literal#line=10' })).toBe(false);
+    expect(wantsWholePage({ slug: 'notes/literal#line=10' }, literalErr)).toBe(true);
+    expect(wantsWholePage({ slug: 'docs/auth-spec#line=10' }, { fix: { mcp: { arguments: { slug: 'docs/auth-spec' } } } })).toBe(false);
+  });
+
+  test('refuses #line= with around_chunk_id or bytes and resolves soft-deleted literal #line= under known_as_of', async () => {
+    const errChunk = await refusal(get({ slug: 'docs/auth-spec#line=42', around_chunk_id: 1 }, true));
+    expect(errChunk.code).toBe('invalid_params');
+    const errBytes = await refusal(get({ slug: 'docs/auth-spec#line=42', bytes: { offset: 0, length: 100 } }, true));
+    expect(errBytes.code).toBe('invalid_params');
+
+    // Soft-deleted literal #line= slug resolves from the belief ledger under local known_as_of
+    const litSlug = 'notes/hist-lit#line=7';
+    const litMd = serializeMarkdown({ title: 'Hist Literal', type: 'note' }, '# Hist Literal\n\nHistorical literal body zzhistlit.', '', { type: 'note', title: 'Hist Literal', tags: [] });
+    await importFromContent(engine, litSlug, litMd, { sourceId: 'default', noEmbed: true });
+    await enableBeliefLedger(engine, 'default');
+    const [{ ts: t1 }] = await engine.executeRaw<{ ts: string }>(`SELECT to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS ts`);
+    await new Promise(r => setTimeout(r, 25));
+    await engine.executeRaw(`UPDATE pages SET deleted_at = NOW() WHERE source_id = 'default' AND slug = $1`, [litSlug]);
+    const histRes = await get({ slug: litSlug, known_as_of: t1, source_id: 'default' }, false);
+    expect(histRes.slug).toBe(litSlug);
+    expect(histRes.deleted).toBe(false);
+    expect(histRes.event).toBe('baseline');
+
+    const badAsOf = await refusal(get({ slug: 'docs/auth-spec#line=42', as_of: '2025-06-01' }, true));
+    expect(badAsOf.code).toBe('invalid_params');
+    expect(badAsOf.message).toContain('cannot be combined with as_of');
+    const badKnownAsOf = await refusal(get({ slug: 'docs/auth-spec#line=42', known_as_of: t1, source_id: 'default' }, true));
+    expect(badKnownAsOf.code).toBe('invalid_params');
+    expect(badKnownAsOf.message).toContain('cannot be combined with known_as_of');
   });
 });

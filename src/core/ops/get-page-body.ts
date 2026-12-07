@@ -65,7 +65,7 @@ import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-q
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
 import { chunkGenerationProbe, chunkManifestReads } from '../search/safe-chunks.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
-import { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
+import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
 export { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor };
 
 export const BODY_MODES = ['auto', 'full', 'none', 'outline', 'window'] as const;
@@ -152,6 +152,8 @@ export function parseBodyRequest(ctx: Pick<OperationContext, 'remote' | 'transpo
     if (p.section !== undefined) throw bad('section', 'get_page: slug#line= anchor cannot be combined with section.', anchorExample);
     if (p.grep !== undefined) throw bad('grep', 'get_page: slug#line= anchor cannot be combined with grep.', anchorExample);
     if (p.lines !== undefined) throw bad('lines', 'get_page: slug#line= anchor cannot be combined with explicit lines.', anchorExample);
+    if (p.bytes !== undefined) throw bad('bytes', 'get_page: slug#line= anchor cannot be combined with explicit bytes.', anchorExample);
+    if (p.around_chunk_id !== undefined) throw bad('around_chunk_id', 'get_page: slug#line= anchor cannot be combined with around_chunk_id.', anchorExample);
     if (p.view !== undefined && p.view !== 'read') throw bad('view', "get_page: slug#line= anchor reads view 'read' only (frontmatter in view: 'markdown' shifts line numbers).", anchorExample);
     if (body !== undefined && body !== 'auto' && body !== 'window') throw bad('body', `get_page: slug#line= anchor returns a line window; it cannot be combined with body: '${body}'.`, anchorExample);
     if (p.include_content === true) throw bad('include_content', 'get_page: slug#line= anchor returns a line window; it cannot be combined with include_content.', anchorExample);
@@ -232,10 +234,37 @@ export function parseBodyRequest(ctx: Pick<OperationContext, 'remote' | 'transpo
 export interface LineAnchorResolution {
   slug: string;
   bodyRequest?: BodyRequest;
-  historyPassthrough?: true;
   snapshot?: PageSnapshot;
   page?: Page;
   readable?: NonNullable<Awaited<ReturnType<typeof pageTrustForRead>>>;
+}
+
+/**
+ * Historical `as_of` / `known_as_of` read when the slug carries `#line=`: resolve
+ * any authorized historical literal slug first under the historical read policy
+ * (handling renamed or soft-deleted literals without leaking hidden ones), and
+ * refuse as an anchor/history conflict only when no literal exists at that time.
+ */
+export async function readHistoricalWithLineAnchor(
+  ctx: OperationContext,
+  p: Record<string, unknown>,
+  anchorInfo: Exclude<SlugLineAnchorResult, { kind: 'none' }>,
+  reader: (ctx: OperationContext, p: Record<string, unknown>) => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  if (p.as_of === undefined) {
+    try {
+      return await reader(ctx, p);
+    } catch (err) {
+      const code = err instanceof OperationError ? (err.canonical ?? err.code) : undefined;
+      if (code !== 'not_found' && code !== 'page_not_found' && code !== 'coverage_from') throw err;
+    }
+  }
+  if (anchorInfo.kind === 'invalid') {
+    throw invalidParam(ctx, 'get_page', 'slug', anchorInfo.reason, { example: 'docs/auth-spec#line=42' });
+  }
+  const param = p.as_of !== undefined ? 'as_of' : 'known_as_of';
+  const exampleVal = p.as_of !== undefined ? '2026-01-01' : '2026-01-01T00:00:00Z';
+  throw invalidParam(ctx, 'get_page', param, `get_page: slug#line= anchors read the current page's read projection and cannot be combined with ${param}.`, { example: { slug: anchorInfo.anchor.baseSlug, [param]: exampleVal } });
 }
 
 /** Resolve `slug#line=N[-M]`: exact authorized literal slug wins before anchor stripping and conflict checks. */
@@ -255,20 +284,12 @@ export async function resolveSlugLineAnchor(
   if (litPage && opts.excludePrivate && isPrivatePageForCaller(litPage)) litPage = null;
   const litReadable = litPage ? await pageTrustForRead(ctx, litPage, p.min_trust) : null;
   if (litPage && litReadable) {
-    if (p.as_of !== undefined || p.known_as_of !== undefined) return { slug: rawSlug, historyPassthrough: true };
     return { slug: rawSlug, bodyRequest: parseBodyRequest(ctx, p), snapshot: litSnap!, page: litPage, readable: litReadable };
   }
   if (anchorInfo.kind === 'invalid') {
     throw invalidParam(ctx, 'get_page', 'slug', anchorInfo.reason, { example: 'docs/auth-spec#line=42' });
   }
-  const slug = anchorInfo.anchor.baseSlug;
-  if (p.as_of !== undefined) {
-    throw invalidParam(ctx, 'get_page', 'as_of', "get_page: slug#line= anchors read the current page's read projection and cannot be combined with as_of.", { example: { slug, as_of: '2026-01-01' } });
-  }
-  if (p.known_as_of !== undefined) {
-    throw invalidParam(ctx, 'get_page', 'known_as_of', "get_page: slug#line= anchors read the current page's read projection and cannot be combined with known_as_of.", { example: { slug, known_as_of: '2026-01-01T00:00:00Z' } });
-  }
-  return { slug, bodyRequest: parseBodyRequest(ctx, p, anchorInfo.anchor) };
+  return { slug: anchorInfo.anchor.baseSlug, bodyRequest: parseBodyRequest(ctx, p, anchorInfo.anchor) };
 }
 
 export async function inlineBodyBytes(ctx: Pick<OperationContext, 'engine' | 'config'>): Promise<number> {
@@ -823,8 +844,17 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
     return confirmed(out);
   };
   for (let attempt = 0; ; attempt++) {
-    const win = await select(maxBytes);
+    let win = await select(maxBytes);
     if (!win) return confirmed({ ...out, truncated: true });
+    if (
+      req.lineAnchor?.focusLine !== undefined
+      && sel?.kind === 'lines'
+      && typeof size.total_lines === 'number'
+      && req.lineAnchor.focusLine <= size.total_lines
+      && win.line_end < req.lineAnchor.focusLine
+    ) {
+      win = await doc.lines(req.lineAnchor.focusLine, LINE_ANCHOR_CONTEXT + 1, maxBytes);
+    }
     out.window = { ...win, text: wrap(win.text) };
     if (req.lineAnchor && sel?.kind === 'lines') {
       out.line_start = win.line_start;

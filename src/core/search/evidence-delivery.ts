@@ -37,7 +37,7 @@ import { safeSplitIndex } from '../text-safe.ts';
 import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { readSegmentedWindows } from './segmented-evidence.ts';
-import { adjustClippedLineRange, deliveredBlockLineRange } from '../line-anchors.ts';
+import { adjustClippedLineRange, attachDeliveredLineMeta, deliveredBlockLineRange, type DeliveredLineRangeResult } from '../line-anchors.ts';
 import { stripChunkHeader } from '../chunkers/code.ts';
 import { OperationError } from '../ops/contract.ts';
 import { blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled } from './evidence-date.ts';
@@ -1131,7 +1131,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
   return { kept, chunks: keptChunks };
 }
 
-function emit(b: Block, tokenizer: 'cl100k' | 'heuristic'): { text: string; spans: MatchSpan[]; unmapped: number[]; tokens: number; lines?: { line_start: number; line_end: number } } {
+function emit(b: Block, tokenizer: 'cl100k' | 'heuristic'): { text: string; spans: MatchSpan[]; unmapped: number[]; tokens: number; lines?: DeliveredLineRangeResult } {
   const order = [...b.selected].sort((x, y) => x - y);
   const emitStart = new Map<number, number>();
   let text = '';
@@ -1380,7 +1380,7 @@ export async function deliverEvidence(
       ...(b.fallbackReason && (b.unit === 'chunk' || b.fallbackReason === PAGE_OVER_INLINE_BYTES) ? { fallback_reason: b.fallbackReason } : {}),
       ...(b.reason ? { reason: b.reason } : {}),
     };
-    return { ...b.hit, title: b.title, chunk_text: text, ...(out.lines ?? {}), delivered };
+    return { ...b.hit, title: b.title, chunk_text: text, ...(out.lines ? attachDeliveredLineMeta(delivered, out.lines) : {}), delivered };
   });
 
   // Under the cap the kept chunks join before redaction, so every evidence
@@ -1530,7 +1530,7 @@ export function capEvidenceToBudget<T extends SearchResult & { delivered?: Deliv
       const spans = r.delivered.match_spans.filter(s => s.start < body.length).map(s => ({ ...s, end: Math.min(s.end, body.length) }));
       const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...r.delivered.match_spans.map(s => s.chunk_id).filter(id => !spans.some(s => s.chunk_id === id))])];
       row.delivered = { ...r.delivered, match_spans: spans, tokens: count(asDelivered(text)), truncated: true, ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}) };
-      const adj = adjustClippedLineRange(r, body, spans, delivery.date_header === true, EVIDENCE_OMISSION);
+      const adj = adjustClippedLineRange(r, body, spans, delivery.date_header === true, EVIDENCE_OMISSION, row.delivered);
       if (adj.line_start !== undefined && adj.line_end !== undefined) { row.line_start = adj.line_start; row.line_end = adj.line_end; } else { delete row.line_start; delete row.line_end; }
     }
     out.push(row);
@@ -1584,19 +1584,14 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
     const spans = r.delivered.match_spans.filter(s => s.start < keep).map(s => ({ ...s, end: Math.min(s.end, keep) }));
     const lost = r.delivered.match_spans.filter(s => s.start >= keep).map(s => s.chunk_id);
     const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...lost.filter(id => !spans.some(s => s.chunk_id === id))])];
-    const adj = adjustClippedLineRange(r, r.chunk_text.slice(0, keep), spans, delivery.date_header === true, EVIDENCE_OMISSION);
+    const nextDelivered = { ...r.delivered, match_spans: spans, tokens: countEvidenceTokens(text, tokenizer), truncated: true, ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}) };
+    const adj = adjustClippedLineRange(r, r.chunk_text.slice(0, keep), spans, delivery.date_header === true, EVIDENCE_OMISSION, nextDelivered);
     const { line_start: _ls, line_end: _le, ...baseRow } = r;
     return {
       ...baseRow,
       ...(adj.line_start !== undefined && adj.line_end !== undefined ? { line_start: adj.line_start, line_end: adj.line_end } : {}),
       chunk_text: text,
-      delivered: {
-        ...r.delivered,
-        match_spans: spans,
-        tokens: countEvidenceTokens(text, tokenizer),
-        truncated: true,
-        ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}),
-      },
+      delivered: nextDelivered,
     } as T;
   });
   if (!any) return results;
