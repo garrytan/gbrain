@@ -39,7 +39,7 @@ import { readConfiguredShadowStatus } from '../shadow/status-document.ts';
 import { freshGapEvidence, type GapEvidenceReader } from '../core/engine-swap/seed-gap-recheck.ts';
 import type { ShadowStatus } from '../core/engine-swap/readiness.ts';
 import { shadowBrainKey, shadowDirFor } from '../shadow/state.ts';
-import { ENGINE_SELECTING_ENV, MANAGED_SWAP_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
+import { ENGINE_SELECTING_ENV, managedApproved, managedLossesDigest, MANAGED_SWAP_ENV, planEngineSwap, type ServiceDefinition, type SwapPlan, type SwapPlanInputs } from '../core/engine-swap/plan.ts';
 import {
   managedReapprovalError, managedResumeError, mountedBrainError, nothingToResumeError, swapRefusal, SWAP_RECOVERY, type ResumeFence,
 } from '../core/engine-swap/refusals.ts';
@@ -332,6 +332,7 @@ function renderStatus(r: SwapRecord | null): string {
   const lines = [
     `Engine swap run ${r.run_id}: ${r.state} (${r.brain.engine} -> rust), plan ${r.plan_hash}, policy ${r.policy_hash}`,
     `  started ${r.started_at}; updated ${r.updated_at}`,
+    r.managed_approval ? `  approved for the managed plan ${r.managed_approval.plan_hash} at ${r.managed_approval.at}` : '',
     r.checkpoint ? `  checkpoint ${r.checkpoint.path} (${r.checkpoint.bytes} bytes, sha256 ${r.checkpoint.sha256.slice(0, 16)})` : '',
     r.fence ? `  write fence on ${r.fence.tables} table(s) since ${r.fence.at}; ${r.fence.drained} request(s) drained` : '',
     r.verify ? `  verified ${r.verify.digests.length} relation digest(s), ${r.verify.allocators.length} allocator(s), probe ${r.verify.probe}` : '',
@@ -377,21 +378,27 @@ async function preRunChecks(c: PreRunChecks, checkpoint: boolean): Promise<void>
 
 /**
  * The record `--resume` continues. A run whose write fence is not fully up (`planned`, `checkpointed`; down or partial)
- * passes the pre-run refusals again (preRunChecks). A run approved without managed mode (`managed` false, or missing on an older record) on a
- * brain that is managed now continues only when the user approves the current managed plan with `--expect <hash>`; the
- * record then says `managed` and every managed check of the run still applies.
+ * passes the pre-run refusals again (preRunChecks). On a brain that is managed now, a run not approved for the current
+ * managed plan (approved without managed mode, or for a plan that named other losses: plan.ts managedApproved) continues
+ * only when the user approves the current managed plan with `--expect <hash>`. The approval is written after those checks
+ * pass; the record then says `managed` with the approved hash, and every managed check of the run still applies.
  */
 async function resumeRecord(existing: SwapRecord, expect: string | undefined, c: PreRunChecks): Promise<SwapRecord> {
   const fence = await primaryFenceState(c.engine, existing.run_id);
   if (expect !== undefined && expect !== c.plan.plan_hash) throw previewChanged(c.plan.plan_hash, expect);
-  if (c.plan.managed_known_losses !== undefined && existing.managed !== true) {
-    if (expect === undefined) throw managedReapprovalError(existing, c.plan.plan_hash, fence);
-    existing.managed = true;
-    existing.updated_at = (c.runDeps.now?.() ?? new Date()).toISOString();
-    writeSwapRecord(c.runDeps.recordPath, existing, c.runDeps.fs ?? REAL_FS);
-  }
+  const losses = c.plan.managed_known_losses;
+  const approve = losses !== undefined && !managedApproved(existing, c.plan.plan_hash, losses);
+  if (approve && expect === undefined) throw managedReapprovalError(existing, c.plan.plan_hash, fence);
   // A partial fence leaves tables writable, so a blocker (an OAuth client, a token) can appear there since the stop too.
   if (fence.state !== 'up' && (existing.state === 'planned' || existing.state === 'checkpointed')) await preRunChecks(c, existing.state === 'planned');
+  // The approval is written only after the checks above pass, so a refused resume leaves the record as it was.
+  if (approve) {
+    const at = (c.runDeps.now?.() ?? new Date()).toISOString();
+    existing.managed = true;
+    existing.managed_approval = { plan_hash: c.plan.plan_hash, losses_digest: managedLossesDigest(losses), at };
+    existing.updated_at = at;
+    writeSwapRecord(c.runDeps.recordPath, existing, c.runDeps.fs ?? REAL_FS);
+  }
   return existing;
 }
 
@@ -548,7 +555,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       // then routes and the addon.
       if (parsed.expect !== plan.plan_hash) throw previewChanged(plan.plan_hash, parsed.expect);
       await preRunChecks({ plan, runDeps, brainKey, engine, postgresSource: !!postgresSource, deps }, true);
-      record = startRecord(runDeps, plan.plan_hash, plan.policy.hash, plan.managed_known_losses !== undefined, plan.seed.gaps.plan_digest);
+      record = startRecord(runDeps, plan.plan_hash, plan.policy.hash, plan.managed_known_losses !== undefined, plan.seed.gaps.plan_digest, plan.managed_known_losses);
     }
     const done = await runSwapStates(record, runDeps);
     out(parsed.json ? JSON.stringify({ schema_version: 1, run: done }, null, 2) : `${renderStatus(done)}\nThe brain now runs on the Rust engine; the old engine stays fenced as the way back.`);

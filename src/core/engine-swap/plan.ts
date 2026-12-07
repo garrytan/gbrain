@@ -228,6 +228,19 @@ export const MANAGED_MODE_RELATIONS: readonly string[] = [
   'persistence_worktree_refreshes', 'persistence_worktrees', 'persistence_writer_protocols',
 ];
 
+/** The digest a managed approval binds: the losses the approved plan named, in order (SwapRecord.managed_approval). */
+export function managedLossesDigest(losses: readonly string[]): string {
+  return createHash('sha256').update(JSON.stringify(losses)).digest('hex').slice(0, 16);
+}
+
+/** Whether `run` is approved for the managed plan `planHash` naming `losses`: a run with a managed approval is approved
+ * while the losses are the ones it read; a managed record without one (an older build) only for a plan with its own hash. */
+export function managedApproved(run: { managed?: boolean; plan_hash: string; managed_approval?: { losses_digest: string } }, planHash: string, losses: readonly string[]): boolean {
+  if (run.managed !== true) return false;
+  if (run.managed_approval) return run.managed_approval.losses_digest === managedLossesDigest(losses);
+  return run.plan_hash === planHash;
+}
+
 /** Whether the Rust store's seed plan copies every managed-mode table (MANAGED_MODE_RELATIONS). */
 export async function rustCarriesManagedMode(rpc: Rpc): Promise<boolean> {
   const plan = await rpc<SeedPlan>('seedPlan', {}, 30_000);

@@ -46,7 +46,7 @@ import { HELD_FOR_CALLERS } from '../src/core/rust-engine/store-capabilities.ts'
 import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { noSeedGaps, readinessReadyFor } from './helpers/swap-ready-status.ts';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { swapRecordPath, SWAP_RECORD_VERSION } from '../src/core/engine-swap/record.ts';
@@ -296,7 +296,7 @@ async function unclaimSource(engine: BrainEngine): Promise<void> {
   await engine.executeRaw(`DELETE FROM sources WHERE id='${CLAIMED}'`);
 }
 
-interface Resumed { code: number; doc: Record<string, any> | null; stdout: string; started: boolean }
+interface Resumed { code: number; doc: Record<string, any> | null; stdout: string; started: boolean; after: Record<string, any> | null }
 
 /**
  * `gbrain engine swap --to rust --resume` (plus `extra`) on `engine`, with a run record in `state` under a fresh GBRAIN_HOME.
@@ -310,9 +310,10 @@ async function resumeRecorded(engine: BrainEngine, record: Record<string, unknow
   let error = '';
   let stdout = '';
   let started = false;
+  let recordPath = '';
   try {
     const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => {
-      const recordPath = swapRecordPath(shadowBrainKey(toEngineConfig(config as never))!);
+      recordPath = swapRecordPath(shadowBrainKey(toEngineConfig(config as never))!);
       mkdirSync(dirname(recordPath), { recursive: true });
       writeFileSync(recordPath, JSON.stringify({ version: SWAP_RECORD_VERSION, plan_hash: 'abcd1234abcd1234', policy_hash: 'p', brain: { key: 'k', engine: 'pglite', database_path: config.database_path }, rust_store: '', shadow_dir: '', started_at: '2026-11-22T00:00:00Z', updated_at: '2026-11-22T00:00:00Z', error: null, ...record }));
       return runEngineSwap(['--to', 'rust', '--resume', ...extra, '--json'], {
@@ -323,7 +324,8 @@ async function resumeRecorded(engine: BrainEngine, record: Record<string, unknow
         writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
       });
     });
-    return { code, doc: error ? JSON.parse(error) : null, stdout, started };
+    const after = existsSync(recordPath) ? JSON.parse(readFileSync(recordPath, 'utf8')) as Record<string, any> : null;
+    return { code, doc: error ? JSON.parse(error) : null, stdout, started, after };
   } finally {
     rmSync(gh, { recursive: true, force: true });
   }
@@ -614,8 +616,9 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
       expect(r.doc!.code).toBe('engine_swap_refused');
       expect(r.doc!.reason).toBe('remote_access_unserved');
     } finally {
-      await engine.executeRaw(`DELETE FROM oauth_clients WHERE client_id = 'app-example'`).catch(() => undefined);
+      // The fence first: with it up the delete is refused, and the client would stay for every later test.
       await dropGraduationFence(engine);
+      await engine.executeRaw(`DELETE FROM oauth_clients WHERE client_id = 'app-example'`);
       await engine.executeRaw('DELETE FROM persistence_graduation');
     }
   });
@@ -640,6 +643,42 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
       await dropGraduationFence(engine);
       await engine.executeRaw('DELETE FROM persistence_graduation');
     }
+  });
+
+  // A refused approval changes nothing: the record says managed only once the checks that apply to the resume pass.
+  test('a --resume --expect <managed plan> that a plan check refuses leaves the record unapproved: managed stays false and no managed approval is written', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const hash = JSON.parse((await swapPlan(engine, true, ON)).stdout).plan_hash as string;
+    const r = await resumeRecorded(engine, { run_id: '00000000-0000-4000-8000-00000000e5b1', state: 'planned', managed: false }, ['--expect', hash], ON);
+    expect(r.started).toBe(false);
+    expect(r.code).toBe(3);
+    expect(r.doc!.reason).toBe('no_shadow');
+    expect(r.after!.managed).toBe(false);
+    expect(r.after!.managed_approval).toBeUndefined();
+    expect(r.after!.updated_at).toBe('2026-11-22T00:00:00Z');
+  });
+
+  // An approval binds the managed plan it read. A run approved for another managed plan (other losses) asks again, so a
+  // bare --resume never carries an old approval over to losses the user has not read.
+  test('a bare --resume of a run approved for another managed plan asks to approve the current one, and the record does not move', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const hash = JSON.parse((await swapPlan(engine, true, ON)).stdout).plan_hash as string;
+    const old = [
+      { managed: true, plan_hash: 'abcd1234abcd1234' },
+      { managed: true, plan_hash: hash, managed_approval: { plan_hash: 'abcd1234abcd1234', losses_digest: '0000000000000000', at: '2026-11-21T00:00:00Z' } },
+    ];
+    for (const record of old) {
+      const r = await resumeRecorded(engine, { run_id: '00000000-0000-4000-8000-00000000e5b2', state: 'planned', ...record }, [], ON);
+      expect(r.started).toBe(false);
+      expect(r.code).toBe(3);
+      expect(r.doc!.reason).toBe('managed_storage');
+      expect(r.doc!.fix.argv).toEqual(['gbrain', 'engine', 'swap', '--to', 'rust', '--resume', '--expect', hash, '--json']);
+      expect(String(r.doc!.why)).toContain('abcd1234abcd1234');
+      expect(r.after!.managed_approval).toEqual((record as { managed_approval?: unknown }).managed_approval);
+    }
+    // A run started on the current managed plan is not asked again: the resume reads the plan and its checks decide.
+    const current = await resumeRecorded(engine, { run_id: '00000000-0000-4000-8000-00000000e5b3', state: 'planned', managed: true, plan_hash: hash }, [], ON);
+    expect(current.doc!.reason).toBe('no_shadow');
   });
 
   test('--resume of a run that already succeeded is refused with nothing to resume, on an unmanaged brain and on a managed one', async () => {

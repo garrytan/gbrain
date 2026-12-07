@@ -543,6 +543,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(done.code).toBe(0);
     expect(done.doc.run.state).toBe('succeeded');
     expect(done.doc.run.managed).toBe(true);
+    expect(done.doc.run.managed_approval.plan_hash).toBe(hash);
     expect(configEngine(w)).toBe('rust');
   }, 180_000);
 });
