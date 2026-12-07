@@ -37,6 +37,7 @@ import { engineRerankerModel } from '../ai/engine-gateway.ts';
 // resolve through DEFAULT_RERANKER_MODEL (voyage:rerank-3-lite, gbrain-evals #148).
 import { DEFAULT_RERANKER_MODEL } from '../ai/defaults.ts';
 import { normalizeExpansionVariantBudget } from './fusion-lists.ts';
+import { DEFAULT_SUBQUERY_FUSION, normalizeSubqueryFusion, type SubqueryFusionMode } from './subquery-rrf.ts';
 import { DEFAULT_RELATIONAL_RERANK_PIN, normalizeRelationalRerankPin } from './relational-rerank-pin.ts';
 import { normalizeKeywordArmConfidenceFloor } from './arm-confidence.ts';
 import { normalizeDiversePoolDepth } from './diverse-pool.ts';
@@ -143,6 +144,8 @@ export interface ModeBundle {
    * Override: per-call → `search.expansion_variant_budget` config → bundle.
    */
   expansion_variant_budget: number | null;
+  /** Sub-query fusion strategy ('legacy_sum' default | 'max_rrf' opt-in). Override: per-call → search.subquery_fusion → bundle. */
+  subquery_fusion: SubqueryFusionMode;
   /**
    * Default `limit` for the operation layer (`src/core/operations.ts:1087`).
    * Mode bundle becomes the default ONLY when the caller omits the field —
@@ -495,6 +498,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     tokenBudget: 4000,
     expansion: false,
     expansion_variant_budget: null,
+    subquery_fusion: DEFAULT_SUBQUERY_FUSION,
     searchLimit: 10,
     // v0.35.0.0+: reranker off — conservative is cost-sensitive; reranker
     // spend doesn't fit the tier's value prop.
@@ -562,6 +566,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     tokenBudget: 12000,
     expansion: false,
     expansion_variant_budget: null,
+    subquery_fusion: DEFAULT_SUBQUERY_FUSION,
     searchLimit: 25,
     reranker_enabled: true,
     reranker_model: DEFAULT_RERANKER_MODEL,
@@ -636,6 +641,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     tokenBudget: undefined,
     expansion: false, // GBRA-94 (2026-10-14): strict recall@10 298 vs 299 with the reranker, `query` p50 2,022 -> 227 ms
     expansion_variant_budget: null,
+    subquery_fusion: DEFAULT_SUBQUERY_FUSION,
     searchLimit: 50,
     // tokenmax is the high-cost-tolerant tier that already pays for
     // 50-result payloads. Reranker is the natural capstone:
@@ -723,6 +729,7 @@ export interface SearchKeyOverrides {
   tokenBudget?: number;
   expansion?: boolean;
   expansion_variant_budget?: number | null;
+  subquery_fusion?: SubqueryFusionMode;
   searchLimit?: number;
   // v0.35.0.0+ reranker overrides
   reranker_enabled?: boolean;
@@ -795,6 +802,7 @@ export interface SearchPerCallOpts {
   tokenBudget?: number;
   expansion?: boolean;
   expansion_variant_budget?: number | null;
+  subquery_fusion?: SubqueryFusionMode;
   searchLimit?: number;
   // v0.35.0.0+ reranker per-call overrides (same shape as SearchKeyOverrides).
   reranker_enabled?: boolean;
@@ -919,6 +927,7 @@ export function resolveSearchMode(input: ResolveSearchModeInput): ResolvedSearch
     tokenBudget: pick('tokenBudget'),
     expansion: pick('expansion'),
     expansion_variant_budget: pick('expansion_variant_budget'),
+    subquery_fusion: pick('subquery_fusion'),
     searchLimit: pick('searchLimit'),
     reranker_enabled: pick('reranker_enabled'),
     reranker_model: resolvedRerankerModel,
@@ -1325,6 +1334,7 @@ export function knobsHash(
     ...(knobs.keyword_phrase === true ? ['kph=1'] : []),
     ...(knobs.qualified_aliases === true ? ['qa=1'] : []),
     ...(knobs.title_qualified === true ? ['tq=1'] : []),
+    ...(knobs.subquery_fusion === 'max_rrf' ? ['sqf=max_rrf', `sqvw=${knobs.expansion_variant_budget == null ? '1.000' : knobs.expansion_variant_budget.toFixed(3)}`] : []),
   ];
   // #5691 (append-only, no version bump): only a non-empty query prefix adds
   // a part, so every row written without one keeps its key.
@@ -1404,6 +1414,8 @@ export function loadOverridesFromConfig(
     const n = normalizeExpansionVariantBudget(evb);
     if (n !== undefined) out.expansion_variant_budget = n;
   }
+  const sqf = normalizeSubqueryFusion(get('search.subquery_fusion'));
+  if (sqf !== undefined) out.subquery_fusion = sqf;
   const sl = get('search.searchLimit');
   if (sl !== undefined) {
     const n = parseInt(sl, 10);
@@ -1632,6 +1644,7 @@ export const KNOB_CONFIG_KEY: Readonly<Record<keyof ModeBundle, string>> = Objec
   tokenBudget: 'search.tokenBudget',
   expansion: 'search.expansion',
   expansion_variant_budget: 'search.expansion_variant_budget',
+  subquery_fusion: 'search.subquery_fusion',
   searchLimit: 'search.searchLimit',
   reranker_enabled: 'search.reranker.enabled',
   reranker_model: 'search.reranker.model',

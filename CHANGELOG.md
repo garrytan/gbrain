@@ -10,6 +10,59 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.815.0] - 2026-12-07
+
+**Search and query now report query words absent from returned results.**
+
+**Poll JavaScriptCore's JIT worklist before retrying WeakRef garbage-collection checks so shard 54 passes reliably.**
+
+**Stop unrecognized inbox-folder files from saving raw local filesystem paths as page bodies.**
+
+### Added
+- `search` and `query` attach `_meta.retrieval.term_evidence` with `missing_from_results` whenever non-stopword query terms or identifiers do not appear in any returned result row, computed strictly over caller-visible returned rows with zero extra database or LLM calls.
+- Clean hits omit `term_evidence` completely to keep token usage unchanged, while `explain: true` adds per-row `missing_terms` and full query-term breakdowns on MCP and CLI output.
+- CLI `search` and `query` print a concise `Missing from results` line on stderr when query terms are absent from returned rows and expose `term_evidence` on `--json --timings`.
+
+### Fixed
+- Extract a shared `collected()` test helper in `test/helpers/gc-collect.ts` that triggers a fresh JavaScriptCore tier-up poll on retry passes so ready background DFG/FTL plans finalize before `Bun.gc(true)`, fixing deterministic CI shard 54 failures in `test/hardened-git-held-chunk-gbra133.test.ts` and preventing the same flake in `test/sync-tree-reuse-gbra133.test.ts` without weakening any leak assertion (GST-5538).
+
+- Refuse unrecognized file extensions in place inside `InboxFolderSource` so `.docx`, `.xlsx`, `.pptx`, `.csv`, `.svg`, `.yaml`, `.xml`, and hidden or extensionless drops no longer emit raw local filesystem paths as page bodies while `.md`, `.txt`, `.html`, and `.json` files keep working identically.
+- Reject `metadata.is_text` false payloads, `inbox-folder` or raw-path `unknown` pointers, and NUL-containing bodies inside `ingest_capture` so legacy queued path-pointer jobs never land as junk notes while preserving inline text `unknown` emitters under `gbrain-ingestion-source-v1`.
+- Tighten `detectBinarySignature` to require the 16-byte `SQLite format 3` NUL terminator, non-printable RIFF size headers alongside `RIFF` plus `WEBP`/`WAVE`/`AVI `, and big-endian box-size prefixes on `ftyp` so ordinary English notes are never misclassified as binary containers.
+
+## [0.60.814.0] - 2026-12-07
+
+**Clarify GBrain's open-source contribution model across contributor docs, templates, and the outside-PR welcome comment.**
+
+<!-- behavior-change: edit_page_section_and_expect_matches -->
+**Added heading-scoped section edits and an exact match-count guard to edit_page, and exposed get_page section reads on the starter MCP surface.**
+
+**Add opt-in raw per-sub-query MAX-RRF fusion, pure TypeScript decider reliability rollups, an S9-only embedding-model cosine band seam, an internal evidence-card synthesis seam, and pre-commit / bulk-purge safety guards.**
+
+**Keep doctor terminal-failure checks fast on large failure backlogs and prevent writable fence repair re-runs from tripping idempotency conflicts.**
+
+### Changed
+- Update `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/config.yml`, `docs/RELEASING.md`, and the automated `scripts/fix-wave-gate.ts` welcome comment to state clearly that responsiveness is open while the code supply chain is closed.
+- Explain that issues, minimal reproductions, failing tests, and production bug reports are the highest-leverage contributions, and that external pull requests are warmly welcomed as reference implementations, repros, and design proposals whose accepted code fixes are re-implemented and verified internally with full contributor attribution.
+- Remove the retired 48-hour small-fix merge target and cherry-pick language while preserving the `#welcome-prs` and `#how-an-outside-pull-request-is-handled` links and limiting rare direct external merges to narrowly scoped, mechanically verified typo or human-readable documentation fixes or trusted maintainers.
+
+- Removed unused `classifyAgainstCandidates` dead code from `src/core/facts/classify.ts` while preserving `cosineSimilarity` for all existing callers.
+
+### Added
+- Heading-scoped `section` edits on `edit_page` (`replace`, `append`, `prepend`, 1-based `occurrence` for duplicate headings, and `create_if_missing` before the timeline) working on both inline and streaming segmented pages, refusing `protected_fence_in_section` when a target section holds a takes or facts fence.
+- Optional `expect_matches` count guard (1 to 100) on `edit_page` `edits` items (callable on starter via the reviewed nested-parameter allowance) that replaces non-overlapping matches atomically, stops scanning at `expect_matches + 1`, and enforces explicit scan-work and byte-growth ceilings.
+- Starter-visible `get_page` `section` reads over the shared streaming UTF-8 heading scanner, returning `edit_target` and `duplicate_headings_count` for read/write symmetry.
+
+- Opt-in `search.subquery_fusion` mode (`legacy_sum` default, `max_rrf` opt-in) implementing raw unnormalized per-sub-query MAX-RRF with stable sub-query IDs across lexical and vector arms, bounded salvage concurrency, core-first coverage pooling, and `knobsHash` cache isolation while keeping Voyage `rerank-3-lite` as default.
+- Pure TypeScript `decider_reliability` rollup (`gbrain decide receipts --reliability`) over existing `receiptStats`, `slotUsage`, and `recentResolvedModels` aggregates with verbatim bucket quantiles, separate denominators, and zero new engine SQL.
+- S9-only per-embedding-model cosine band seam (`decide.slots.conflict.cosine_bands`, defaulting to minimum 0.80 with no upper cap) enforcing `min <= similarity < max` in SQL before `LIMIT 5` without changing `CONFLICT_MIN_COSINE` or post-forget `similar-active` lookups.
+- Internal `composeFromEvidenceCards` helper (with deterministic `temperature` and `seed` forwarding through the AI gateway) for fixed-card synthesis evaluation without altering the frozen MCP verbs surface.
+- Deterministic pre-commit schema, frontmatter, and provenance validation in dream synthesis postprocessing, plus a `>50%` store-deletion circuit breaker (`bulk_purge_aborted`) with explicit `--allow-bulk-purge` override across bulk purge and prune commands.
+
+### Fixed
+- Replace the per-row correlated supersession lookup in `persistence_terminal_failures` (`readTerminalFailureSummary`) with a set-based window-function CTE aggregate (`OFFSET 0`-fenced slug index sweeps, zero CTE-to-CTE joins) and matching linear-time Rust store index so Postgres brains with thousands of failed write receipts or sudden unanalyzed failure bursts answer well under the 5-second statement limit instead of timing out as `unknown` (#11104, reported by @onchito-walks).
+- Advance `repairRequestId` past already-committed receipts when writable (`managed` and database-only) fence repairs opt in with `advanceOnCommitted` while probing attempt states in lightweight batches, so re-running `gbrain repair fences --apply` after a prior committed repair starts a fresh attempt instead of failing with `idempotency_conflict` while preserving default committed-receipt replay for other repair kinds and file-backed read-only mirrors (#11105, reported by @onchito-walks).
+
 ## [0.60.813.0] - 2026-12-06
 
 **Added a prominent Where gbrain wins section and Where gbrain still loses block to README.md and expanded docs/proof.md across all ten verified benchmarks.**

@@ -138,6 +138,98 @@ describe('ingest_capture handler — validation + routing', () => {
     );
   });
 
+  test('rejects legacy inbox-folder unknown path-pointer events and raw-path unknown pointers without saving a page', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const rawPath = '/Users/alice-example/.gbrain/inbox/report.docx';
+    const legacyInboxEv = makeEvent({
+      source_id: 'inbox-folder',
+      source_kind: 'inbox-folder',
+      source_uri: rawPath,
+      content_type: 'unknown',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+      metadata: { original_filename: 'report.docx', size_bytes: 2048, is_text: false },
+    });
+    await expect(handler(makeJob({ event: legacyInboxEv, slug: 'inbox/legacy-docx' }))).rejects.toThrow(
+      /refusing non-text payload/,
+    );
+
+    const inboxUnknownNoMeta = makeEvent({
+      source_id: 'inbox-folder',
+      source_kind: 'inbox-folder',
+      source_uri: rawPath,
+      content_type: 'unknown',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+    });
+    await expect(handler(makeJob({ event: inboxUnknownNoMeta, slug: 'inbox/legacy-docx-nometa' }))).rejects.toThrow(
+      /refusing unrecognized path-pointer payload/,
+    );
+
+    const rawPathPointerEv = makeEvent({
+      source_kind: 'custom-watcher',
+      source_uri: rawPath,
+      content_type: 'unknown',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+    });
+    await expect(handler(makeJob({ event: rawPathPointerEv, slug: 'inbox/raw-path-pointer' }))).rejects.toThrow(
+      /refusing unrecognized path-pointer payload/,
+    );
+
+    const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages');
+    expect(rows).toHaveLength(0);
+  });
+
+  test('preserves gbrain-ingestion-source-v1 inline text emitters using unknown content_type', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const ev = makeEvent({
+      source_id: 'skillpack-example',
+      source_kind: 'skillpack-example',
+      source_uri: 'skillpack-example:item-42',
+      content_type: 'unknown',
+      content: '# Inline note from v1 skillpack',
+    });
+    const result = await handler(makeJob({ event: ev, slug: 'inbox/v1-unknown-inline' }));
+    expect(result.status).toBe('imported');
+  });
+
+  test('rejects text-labeled event with metadata.is_text === false or NUL bytes without saving a page', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const rawPath = '/Users/alice-example/.gbrain/inbox/deck.pptx';
+    await expect(
+      handler(makeJob({
+        event: makeEvent({ content_type: 'text/plain', content: rawPath, metadata: { is_text: false } }),
+        slug: 'inbox/non-text-flag',
+      })),
+    ).rejects.toThrow(/refusing non-text payload/);
+
+    await expect(
+      handler(makeJob({
+        event: makeEvent({ content_type: 'text/markdown', content: 'header\0binary-body' }),
+        slug: 'inbox/bin-nul',
+      })),
+    ).rejects.toThrow(/refusing binary payload/);
+
+    const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages');
+    expect(rows).toHaveLength(0);
+  });
+
+  test('accepts ordinary text notes mentioning AVI, WAVE, WEBP, RIFF, or SQLite format 3', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const notes = [
+      ['inbox/note-avi', 'Convert AVI files to mp4'],
+      ['inbox/note-wave', 'Release WAVE 3 notes'],
+      ['inbox/note-webp', 'Project WEBP export'],
+      ['inbox/note-riff', 'RIFF vs WAVE differences'],
+      ['inbox/note-sqlite', 'SQLite format 3 uses B-trees.'],
+    ] as const;
+    for (const [slug, content] of notes) {
+      const r = await handler(makeJob({ event: makeEvent({ content_type: 'text/markdown', content, untrusted_payload: false }), slug }));
+      expect(r.status).toBe('imported');
+    }
+  });
+
   test('untrusted_payload flag round-trips to the result', async () => {
     const handler = makeIngestCaptureHandler(engine);
     const ev = makeEvent({ content: 'untrusted', untrusted_payload: true });
