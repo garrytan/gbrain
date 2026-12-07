@@ -1469,21 +1469,19 @@ async function dispatchResolvedCall(
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) notices.push(...await mcpOnboardingNotices({ engine, op: name, result, meta: responseMeta, config: ctx.config, render: dispatchRenderContext(opts) }));
     if (opts.transport === 'stdio' && opts.remote !== false && !batchError) { const drain = takeFactsDrainNotice(); if (drain) notices.push(drain); } // Lane D facts drain
     if (!batchError) notices.push(...await sessionSafetyNotices(engine, opts, ctx.config), ...await grantBlockedNotices(engine, opts, false));
-    const budgeted = name === 'recall' ? budgetMcpRecallResult(result, safeParams, { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, canGetPage: dispatchRenderContext(opts).isCallable('get_page') }) : result;
+    const recallBudgetOpts = name === 'recall' ? { remote: ctx.remote, thinClient: opts.thinClient, resultRows: opts.resultRows, surface: opts.surface, canGetPage: dispatchRenderContext(opts).isCallable('get_page') } : undefined;
+    const budgeted = recallBudgetOpts ? budgetMcpRecallResult(result, safeParams, recallBudgetOpts) : result;
     let { hookOut, room } = opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, budgeted, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>
       assembleToolResult({ name, result: budgeted, batchError, evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
     if (opts.transport === 'stdio') maybeRefreshBackupStatusInProcess(engine);
-    // v0.31 (eD3 + eE4): best-effort _meta.brain_hot_memory injection.
-    // The hook is wrapped in its own try/catch — any DB blip / cache miss /
-    // helper crash degrades to no hook keys rather than flipping the whole
-    // tool call to error.
+    // v0.31 (eD3 + eE4): best-effort _meta.brain_hot_memory injection (absorbs errors).
     if (metaHook && !hookOut) hookOut = await (earlyMeta ?? runMetaHook(metaHook, name, ctx));
     if (hookOut?.failure !== undefined) ctx.logger.warn(`[mcp] _meta hook failed for ${name}: ${hookOut.failure}; degrading to no hook keys`);
     const cap = (built: ToolResult) => op.mutating ? Promise.resolve(null) : frameOverCap(built, { remote: ctx.remote, transport: ctx.transport, engine, config: ctx.config });
     const out = room
-      ? assemble(room.result, admitted, [...notices, ...room.stamped], { ...responseMeta, ...(room.retrieval ? { retrieval: room.retrieval } : {}), room: room.meta }, (room.hotMemory ?? hookOut?.meta) as Record<string, unknown> | undefined)
+      ? assemble(recallBudgetOpts ? budgetMcpRecallResult(room.result, safeParams, recallBudgetOpts) : room.result, admitted, [...notices, ...room.stamped], { ...responseMeta, ...(room.retrieval ? { retrieval: room.retrieval } : {}), room: room.meta }, (room.hotMemory ?? hookOut?.meta) as Record<string, unknown> | undefined)
       : assemble(budgeted, admitted, notices, responseMeta, hookOut?.meta);
     // Large pages: the egress backstop measures the final frame; a read over the connection's cap is refused whole, never cut.
     const over = await cap(out);

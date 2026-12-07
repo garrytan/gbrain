@@ -4,15 +4,18 @@
  * 1. Protects: a remote MCP `recall` call (especially Claude Code's starter
  *    mode, where `limit` and `max_chars` are omitted by default) stays
  *    comfortably inside Claude Code's inline tool-result threshold (<= 23 KB
- *    JSON body / <= 25 KB total model-visible text) instead of returning 50
- *    full chunks (~130-163 KB) that spill to disk and force extra Bash turns.
- *    Explicit caller sizing (`limit`, `budget_tokens`, `max_chars`,
- *    `return_unit`), local CLI (`remote: false`), thin CLI (`thinClient`), and
- *    `mcp.result_rows: full` keep their full uncompacted response, and small
- *    responses already under the budget stay byte-identical.
+ *    JSON body / <= 25 KB total model-visible text, including when room access
+ *    marks attach) instead of returning 50 full chunks (~130-163 KB) that
+ *    spill to disk and force extra Bash turns. Explicit caller sizing (`limit`,
+ *    `budget_tokens`, `max_chars`, `return_unit`), local CLI (`remote: false`),
+ *    thin CLI (`thinClient`), and `mcp.result_rows: full` keep their full
+ *    uncompacted response, and small responses already under the budget stay
+ *    byte-identical.
  * 2. Fails when: starter-mode `recall` exceeds the inline byte budget, drops
  *    the top-ranked hits, starves one arm when both facts and results exist,
- *    breaks quote fences / UTF-16 surrogates / redaction markers, violates
+ *    breaks quote fences / UTF-16 surrogates / redaction markers, leaves stale
+ *    `answer_id`/`feedback` or `delivery` counts on row-dropped replies, omits
+ *    `source_id` or misplaces `#line=` anchors in `get_page` hints, violates
  *    `RESPONSE_SCHEMAS.recall`, or overrides explicit caller controls.
  * 3. Real seams: `dispatchToolCall` on in-memory PGLite with 50 realistic
  *    multi-paragraph pages and world facts, plus unit tests on
@@ -102,7 +105,7 @@ const visibleBytes = (res: Awaited<ReturnType<typeof dispatchToolCall>>) =>
   Buffer.byteLength(res.content.map(c => c.text).join('\n'), 'utf8');
 
 describe('MCP recall inline payload budget (GST-5567)', () => {
-  test('starter-mode recall on a 50-hit realistic corpus stays <= 23 KB JSON (<= 25 KB visible) with top hits & continuation hints', async () => {
+  test('starter-mode recall on a 50-hit realistic corpus stays <= 23 KB JSON (<= 25 KB visible) with top hits & surface-safe continuation', async () => {
     const fullExplicit = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
       dispatchToolCall(engine, 'recall', { query: QUERY, limit: 50 }, STARTER_OPTS));
     expect(fullExplicit.isError).toBeFalsy();
@@ -136,6 +139,13 @@ describe('MCP recall inline payload budget (GST-5567)', () => {
     });
     expect(body.inline_budget.excerpts_compacted).toBeGreaterThan(0);
     expect(body.inline_budget.continuation).toContain('get_page');
+    expect(body.inline_budget.continuation).toContain('budget_tokens');
+    // Starter schema hides around_chunk_id and limit; continuation names only advertised params.
+    expect(body.inline_budget.continuation).not.toContain('around_chunk_id');
+    expect(body.inline_budget.continuation).not.toContain('limit');
+    // Dropped rows suppress answer_id / feedback so rate_answer never rates unseen pages.
+    expect(body.answer_id).toBeUndefined();
+    expect(body.feedback).toBeUndefined();
 
     // Top-ranked order is preserved verbatim, with richer excerpts on top-5 hits than tail hits.
     expect(body.results.length).toBeGreaterThanOrEqual(10);
@@ -144,10 +154,11 @@ describe('MCP recall inline payload budget (GST-5567)', () => {
     );
     expect(body.results[0].chunk.length).toBeGreaterThan(body.results[5].chunk.length);
 
-    // Compacted chunks carry get_page drill-down guidance and well-formed UTF-16.
+    // Compacted chunks carry get_page drill-down guidance with source_id and well-formed UTF-16.
     const compactedHit = body.results.find((r: { chunk?: string }) => typeof r.chunk === 'string' && r.chunk.includes('truncated '));
     expect(compactedHit).toBeDefined();
-    expect(compactedHit.chunk).toContain(`get_page("${compactedHit.slug}")`);
+    expect(compactedHit.chunk).toContain(`get_page("${compactedHit.slug}", source_id="default")`);
+    expect(compactedHit.chunk).not.toContain('around_chunk_id');
     for (const r of body.results) {
       if (typeof r.chunk === 'string') expect(r.chunk.isWellFormed()).toBe(true);
     }
@@ -202,7 +213,7 @@ describe('MCP recall inline payload budget (GST-5567)', () => {
     expect(body.inline_budget).toBeUndefined();
   });
 
-  test('verbs surface never suggests uncallable get_page in inline_budget hint or chunk markers', async () => {
+  test('verbs surface never suggests uncallable get_page and names budget_tokens or limit', async () => {
     const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
       dispatchToolCall(engine, 'recall', { query: QUERY }, VERBS_OPTS));
     expect(res.isError).toBeFalsy();
@@ -210,7 +221,7 @@ describe('MCP recall inline payload budget (GST-5567)', () => {
     const body = JSON.parse(res.content[0]!.text);
     expect(body.truncated).toBe(true);
     expect(body.inline_budget.continuation).not.toContain('get_page');
-    expect(body.inline_budget.continuation).toContain('limit');
+    expect(body.inline_budget.continuation).toContain('budget_tokens or limit');
     for (const r of body.results) {
       if (typeof r.chunk === 'string' && r.chunk.includes('truncated ')) {
         expect(r.chunk).not.toContain('get_page');
@@ -351,58 +362,227 @@ describe('budgetMcpRecallResult unit edge cases', () => {
     provenance: 'test',
   });
 
-  test('preserves a single giant conversation hit instead of dropping results to empty, with #line= and clipped match_spans', () => {
+  test('places #line= inside slug with source_id and reconciles match_spans, unmapped_chunk_ids, tokens, and delivery', () => {
     const giantBody = 'conversation turn '.repeat(2500);
     const raw = {
       protocol_version: 1,
       facts: [],
       total: 0,
+      answer_id: 'ans_keep_same_pages',
+      feedback: { rate_tool: 'rate_answer' },
+      delivery: {
+        requested_unit: 'auto',
+        applied_unit: 'auto',
+        return_window: 1,
+        budget_tokens: 24000,
+        budget_used: 9500,
+        tokens_delivered: 9490,
+        tokenizer: 'heuristic',
+        coordinates: 'utf16',
+        blocks: 1,
+        dropped: 0,
+        dropped_reasons: {},
+        fallbacks: [],
+      },
       results: [{
         slug: 'chat/giant-session',
         title: 'Giant Session',
         chunk: fenceTranscriptText(giantBody, 'chat/giant-session'),
-        evidence: 'direct_hit',
+        evidence: 'keyword_exact',
         create_safety: 'exists',
         provenance: 'chat/giant-session',
-        source_id: 'default',
+        source_id: 'peer',
         quoted: 'transcript',
         delivered: {
           unit: 'page',
-          chunk_ids: [77],
+          chunk_ids: [77, 78],
           line_start: 12,
           line_end: 240,
-          match_spans: [{ chunk_id: 77, start: 20, end: 80 }, { chunk_id: 77, start: 5000, end: 5100 }],
+          tokens: 9490,
+          match_spans: [
+            { chunk_id: 77, start: 20, end: 80 },
+            { chunk_id: 78, start: 5000, end: 5100 },
+          ],
           truncated: false,
         },
       }],
     };
-    const out = budgetMcpRecallResult(raw, { query: 'turn' }, { remote: true, canGetPage: true }) as any;
+    const out = budgetMcpRecallResult(raw, { query: 'turn' }, { remote: true, surface: 'starter', canGetPage: true }) as any;
     expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
     expect(out.results.length).toBe(1);
     expect(out.truncated).toBe(true);
     expect(out.inline_budget).toMatchObject({ results_kept: 1, results_dropped: 0, excerpts_compacted: 1 });
-    expect(out.results[0].chunk).toContain('get_page("chat/giant-session") #line=12-240');
+    // Anchor sits INSIDE the slug string and carries source_id.
+    expect(out.results[0].chunk).toContain('get_page("chat/giant-session#line=12-240", source_id="peer")');
+    // Delivered metadata reconciles spans, unmapped_chunk_ids, and tokens.
     expect(out.results[0].delivered.truncated).toBe(true);
     expect(out.results[0].delivered.match_spans).toEqual([{ chunk_id: 77, start: 20, end: 80 }]);
+    expect(out.results[0].delivered.unmapped_chunk_ids).toEqual([78]);
+    expect(out.results[0].delivered.tokens).toBeLessThan(1000);
+    expect(out.delivery.blocks).toBe(1);
+    expect(out.delivery.tokens_delivered).toBe(out.results[0].delivered.tokens);
+    expect(out.delivery.budget_used).toBeGreaterThanOrEqual(out.delivery.tokens_delivered);
+    // Same page set (results_dropped === 0) keeps answer_id intact.
+    expect(out.answer_id).toBe('ans_keep_same_pages');
   });
 
-  test('uses around_chunk_id hint when line range is absent', () => {
+  test('suppresses answer_id & feedback and updates delivery.dropped when results are dropped', () => {
     const raw = {
       protocol_version: 1,
       facts: [],
       total: 0,
-      results: [{
-        slug: 'docs/architecture',
-        title: 'Architecture',
-        chunk: 'architecture detail '.repeat(1500),
-        evidence: 'direct_hit',
+      answer_id: 'ans_dropped_pages',
+      feedback: { rate_tool: 'rate_answer' },
+      delivery: {
+        tokenizer: 'heuristic',
+        blocks: 30,
+        dropped: 0,
+        dropped_reasons: {},
+        tokens_delivered: 25000,
+        budget_used: 25100,
+      },
+      results: Array.from({ length: 30 }, (_, i) => ({
+        slug: `docs/page-${i}`,
+        title: `Page ${i}`,
+        chunk: `page ${i} detail `.repeat(200),
+        evidence: 'keyword_exact',
         create_safety: 'exists',
-        provenance: 'docs/architecture',
-        delivered: { unit: 'chunk', chunk_ids: [404], truncated: false },
+        provenance: `docs/page-${i}`,
+        source_id: 'peer',
+        delivered: { unit: 'chunk', chunk_ids: [400 + i], tokens: 800, truncated: false },
+      })),
+    };
+    const fullOut = budgetMcpRecallResult(raw, { query: 'page' }, { remote: true, surface: 'full', canGetPage: true }) as any;
+    expect(fullOut.results.length).toBeLessThan(30);
+    expect(fullOut.answer_id).toBeUndefined();
+    expect(fullOut.feedback).toBeUndefined();
+    expect(fullOut.delivery.blocks).toBe(fullOut.results.length);
+    expect(fullOut.delivery.dropped).toBe(30 - fullOut.results.length);
+    expect(fullOut.delivery.dropped_reasons.inline_budget).toBe(30 - fullOut.results.length);
+    // Full surface advertises around_chunk_id + source_id.
+    expect(fullOut.results[0].chunk).toContain('get_page("docs/page-0", source_id="peer", around_chunk_id=400)');
+
+    // Starter surface omits fullSurfaceOnly around_chunk_id while keeping source_id.
+    const starterOut = budgetMcpRecallResult(raw, { query: 'page' }, { remote: true, surface: 'starter', canGetPage: true }) as any;
+    expect(starterOut.results[0].chunk).toContain('get_page("docs/page-0", source_id="peer") for full text');
+    expect(starterOut.results[0].chunk).not.toContain('around_chunk_id');
+  });
+
+  test('strictly meets maxBytes even with a 24 KB title, 24 KB fact context, or huge non-array metadata', () => {
+    const giantTitle = {
+      protocol_version: 1,
+      facts: [],
+      total: 0,
+      results: [{
+        slug: 'notes/huge-title',
+        title: 'T'.repeat(24_000),
+        chunk: 'abc',
+        evidence: 'keyword_exact',
+        create_safety: 'exists',
+        provenance: 'notes/huge-title',
       }],
     };
-    const out = budgetMcpRecallResult(raw, { query: 'architecture' }, { remote: true, canGetPage: true }) as any;
-    expect(out.results[0].chunk).toContain('get_page("docs/architecture", around_chunk_id=404)');
+    const outTitle = budgetMcpRecallResult(giantTitle, { query: 'abc' }, { remote: true, surface: 'starter' }) as any;
+    expect(Buffer.byteLength(JSON.stringify(outTitle), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
+    expect(validateAgainstSchema(outTitle, RESPONSE_SCHEMAS.recall)).toEqual([]);
+    expect(outTitle.results.length).toBe(1);
+    expect(outTitle.results[0].title.length).toBeLessThanOrEqual(300);
+
+    const giantContext = {
+      protocol_version: 1,
+      facts: [{ ...makeFact(1, 'short fact'), context: 'C'.repeat(24_000) }],
+      total: 1,
+    };
+    const outContext = budgetMcpRecallResult(giantContext, {}, { remote: true, surface: 'starter' }) as any;
+    expect(Buffer.byteLength(JSON.stringify(outContext), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
+    expect(validateAgainstSchema(outContext, RESPONSE_SCHEMAS.recall)).toEqual([]);
+    expect(outContext.facts.length).toBe(1);
+    expect(outContext.facts[0].context.length).toBeLessThanOrEqual(300);
+
+    const giantEnvelope = {
+      protocol_version: 1,
+      facts: [makeFact(1, 'short fact')],
+      total: 1,
+      facts_order: 'newest',
+      ambiguous_entity: { suggestion: 'X'.repeat(30_000), candidates: [] },
+    };
+    const outEnvelope = budgetMcpRecallResult(giantEnvelope, {}, { remote: true, surface: 'starter' }) as any;
+    expect(Buffer.byteLength(JSON.stringify(outEnvelope), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
+    expect(validateAgainstSchema(outEnvelope, RESPONSE_SCHEMAS.recall)).toEqual([]);
+    expect(outEnvelope.truncated).toBe(true);
+    expect(outEnvelope.total_available).toEqual({ facts: 1 });
+  });
+
+  test('re-enforcing budget after room_access annotations preserves room labels, original totals, and avoids double markers', () => {
+    const raw = {
+      protocol_version: 1,
+      facts: [],
+      total: 0,
+      results: Array.from({ length: 50 }, (_, i) => ({
+        slug: `notes/room-${i}`,
+        title: `Room ${i}`,
+        chunk: `room content ${i} `.repeat(200),
+        evidence: 'keyword_exact',
+        create_safety: 'exists',
+        provenance: `notes/room-${i}`,
+        source_id: 'default',
+      })),
+    };
+    const pass1 = budgetMcpRecallResult(raw, { query: 'room' }, { remote: true, surface: 'starter', canGetPage: true }) as any;
+    expect(Buffer.byteLength(JSON.stringify(pass1), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
+    // Simulate markForRoom adding room_access labels that push the serialized body over 23 KB.
+    const withRoomMarks = {
+      ...pass1,
+      results: pass1.results.map((r: Record<string, unknown>) => ({
+        ...r,
+        room_access: { readable: true, shared_with: ['member-a', 'member-b', 'member-c'] },
+      })),
+    };
+    expect(Buffer.byteLength(JSON.stringify(withRoomMarks), 'utf8')).toBeGreaterThan(DEFAULT_RECALL_INLINE_BYTES);
+
+    const pass2 = budgetMcpRecallResult(withRoomMarks, { query: 'room' }, { remote: true, surface: 'starter', canGetPage: true }) as any;
+    expect(Buffer.byteLength(JSON.stringify(pass2), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
+    expect(pass2.total_available).toEqual({ facts: 0, results: 50 });
+    expect(pass2.results.length).toBeLessThan(pass1.results.length);
+    expect(pass2.inline_budget.results_kept).toBe(pass2.results.length);
+    expect(pass2.inline_budget.results_dropped).toBe(50 - pass2.results.length);
+    for (const r of pass2.results) {
+      expect(r.room_access).toEqual({ readable: true, shared_with: ['member-a', 'member-b', 'member-c'] });
+      // Never appends a second truncation marker on already-compacted excerpts.
+      expect((r.chunk as string).split('… [truncated ').length - 1).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test('fails closed on a quoted row whose fence does not parse (never slices untrusted text unfenced)', () => {
+    const unparsedQuoted = {
+      protocol_version: 1,
+      facts: [],
+      total: 0,
+      results: [
+        {
+          slug: 'chat/custom-fence',
+          title: 'Custom Fence',
+          chunk: '<<<custom-unrecognized-fence>>>\n' + 'untrusted '.repeat(3000) + '\n<<<end-custom>>>',
+          evidence: 'keyword_exact',
+          create_safety: 'exists',
+          provenance: 'chat/custom-fence',
+          quoted: 'transcript',
+        },
+        {
+          slug: 'notes/plain-ok',
+          title: 'Plain Ok',
+          chunk: 'safe plain note',
+          evidence: 'keyword_exact',
+          create_safety: 'exists',
+          provenance: 'notes/plain-ok',
+        },
+      ],
+    };
+    const out = budgetMcpRecallResult(unparsedQuoted, { query: 'test' }, { remote: true, surface: 'starter' }) as any;
+    expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
+    // The 30 KB unparseable quoted row must NOT be sliced open; it is omitted cleanly rather than unfenced.
+    expect(out.results.every((r: { slug: string; chunk: string }) =>
+      r.slug !== 'chat/custom-fence' || r.chunk.endsWith('<<<end-custom>>>'))).toBe(true);
   });
 
   test('never splits <REDACTED:...> markers or UTF-16 surrogate pairs at the excerpt cut boundary', () => {
@@ -414,14 +594,14 @@ describe('budgetMcpRecallResult unit edge cases', () => {
       facts: [],
       total: 0,
       results: [
-        { slug: 'notes/redacted', title: 'R', chunk: chunkWithRedaction, evidence: 'direct_hit', create_safety: 'exists', provenance: 'notes/redacted' },
-        { slug: 'notes/emoji', title: 'E', chunk: chunkWithEmoji, evidence: 'direct_hit', create_safety: 'exists', provenance: 'notes/emoji' },
+        { slug: 'notes/redacted', title: 'R', chunk: chunkWithRedaction, evidence: 'keyword_exact', create_safety: 'exists', provenance: 'notes/redacted' },
+        { slug: 'notes/emoji', title: 'E', chunk: chunkWithEmoji, evidence: 'keyword_exact', create_safety: 'exists', provenance: 'notes/emoji' },
       ],
     };
     const out = budgetMcpRecallResult(raw, { query: 'test' }, { remote: true, canGetPage: true }) as any;
     expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
     const r0: string = out.results[0].chunk;
-    expect(r0.includes('<REDACTED:')).toBe(false); // split atomically before the partial marker
+    expect(r0.includes('<REDACTED:')).toBe(false);
     const r1: string = out.results[1].chunk;
     expect(r1.isWellFormed()).toBe(true);
   });
@@ -449,13 +629,11 @@ describe('budgetMcpRecallResult unit edge cases', () => {
         ],
       },
     };
-    // Force a tight budget that keeps only fact 1 (compacted).
-    const out = budgetMcpRecallResult(raw, {}, { remote: true, maxBytes: 2_500 }) as any;
+    const out = budgetMcpRecallResult(raw, {}, { remote: true, surface: 'starter', maxBytes: 2_500 }) as any;
     expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(2_500);
     expect(out.facts.length).toBe(1);
     expect(out.total).toBe(1);
     expect(out.facts_groups).toEqual([{ source_id: 'default', entity_slug: 'people/alice-example', fact_ids: ['1'] }]);
-    // Fewer than 2 entity candidates remain, so entity_unspecified is dropped cleanly.
     expect(out.entity_unspecified).toBeUndefined();
     const f0: string = out.facts[0].fact;
     const markerIdx = f0.indexOf('\n… [truncated ');
@@ -473,10 +651,9 @@ describe('budgetMcpRecallResult unit edge cases', () => {
       total: 0,
       results: Array.from({ length: 20 }, (_, i) => ({
         slug: `notes/n-${i}`, title: `N${i}`, chunk: 'word '.repeat(500),
-        evidence: 'direct_hit', create_safety: 'exists', provenance: `notes/n-${i}`,
+        evidence: 'keyword_exact', create_safety: 'exists', provenance: `notes/n-${i}`,
       })),
     };
-    // Null/empty optional sizing params do NOT bypass budgeting.
     const out = budgetMcpRecallResult(big, { limit: null, budget_tokens: '' }, { remote: true }) as any;
     expect(out.truncated).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(DEFAULT_RECALL_INLINE_BYTES);
