@@ -83,18 +83,20 @@ const extract_entities: Operation = {
       );
     }
     if (ctx.dryRun) return { dry_run: true, action: 'extract_entities', trusted };
-    // The excerpt around each name is stored (a new stub's body, an existing page's timeline entry), so the text passes
-    // the remote write screen put_page applies (secrets.on_write): refused under block, redacted under redact. The whole
-    // text is screened, before any excerpt is cut, so an excerpt never keeps part of a value the screen would claim.
-    const screened = screenWriteSecrets(ctx, 'extract_entities', { text }).params.text as string;
+    // The excerpt around each name is stored (a new stub's body, an existing page's timeline entry), and so is the
+    // source slug (the stub's `source:` field, the timeline entry's source, the link context), so both pass the remote
+    // write screen put_page applies (secrets.on_write): refused under block, redacted under redact. The whole text is
+    // screened, before any excerpt is cut, so an excerpt never keeps part of a value the screen would claim.
+    const screened = screenWriteSecrets(ctx, 'extract_entities', { text, source_slug: p.source_slug }).params;
+    const sourceSlug = screened.source_slug as string;
     const { extractEntities, enrichEntities } = await import('../enrichment-service.ts');
-    const found = extractEntities(screened);
+    const found = extractEntities(screened.text as string);
     const capped = found.slice(0, MAX_EXTRACT_ENTITIES);
     // GBRA-431: a source page the remote caller cannot read is treated exactly as a missing one (no backlink to it).
-    const sourceHidden = await remoteTargetHidden(ctx.engine, ctx.remote, ctx.sourceId || 'default', p.source_slug as string);
+    const sourceHidden = await remoteTargetHidden(ctx.engine, ctx.remote, ctx.sourceId || 'default', sourceSlug);
     const results = await enrichEntities(
       ctx.engine,
-      capped.map((e) => ({ entityName: e.name, entityType: e.type, context: e.context, sourceSlug: p.source_slug as string })),
+      capped.map((e) => ({ entityName: e.name, entityType: e.type, context: e.context, sourceSlug })),
       {
         trusted,
         ...(ctx.sourceId ? { sourceId: ctx.sourceId } : {}),

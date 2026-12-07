@@ -5,7 +5,8 @@
  *  - Contract (F2): the text a remote extract_entities stores (the excerpt around each name, in a new stub's body and in
  *    the timeline entry an existing page takes) passes the brain's secrets.on_write screen as put_page's text does:
  *    under block the call is refused with secret_in_write and nothing is written; under redact the stored text holds
- *    the `<REDACTED:pattern>` token and never the value.
+ *    the `<REDACTED:pattern>` token and never the value. The source slug, which the stub's `source:` field, the
+ *    timeline entry's source and the link context store, is screened with the text.
  *  - Regression: on a repo-less brain the stub and the timeline entry were written straight from the caller's text,
  *    so a credential in the excerpt reached the page (and, with embeddings on, the embedding provider).
  *  - Why existing coverage misses it: test/secrets-on-write.test.ts covers put_page and the page tools; the managed
@@ -139,7 +140,7 @@ async function storedText(engine: BrainEngine, slug: string): Promise<string | n
   const page = await engine.getPage(slug, { sourceId: SRC });
   if (!page) return null;
   const rows = await engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never);
-  return [page.compiled_truth, page.timeline ?? '', ...rows.map(r => r.summary)].join('\n');
+  return [page.compiled_truth, page.timeline ?? '', JSON.stringify(page.frontmatter ?? {}), ...rows.map(r => `${r.summary} ${r.source ?? ''}`)].join('\n');
 }
 
 describe('engine parity: F2, the excerpt a member\'s extract_entities stores passes secrets.on_write', () => {
@@ -175,6 +176,21 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       const stored = await storedText(arm.engine, STUB);
       expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN), redacted: (stored ?? '').includes('<REDACTED:') })
         .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, redacted: true });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a credential in source_slug is screened as the text is: refused under block, never stored under redact, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      const blocked = await withOnWrite('block', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`));
+      expect({ backend: arm.backend, outcome: blocked.outcome, leaks: blocked.reply.includes(TOKEN), stub: await storedText(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, outcome: 'secret_in_write', leaks: false, stub: null });
+      const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', TEXT, `notes/${TOKEN}`));
+      const stored = await storedText(arm.engine, STUB);
+      expect({ backend: arm.backend, outcome, stored: stored !== null, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN) })
+        .toEqual({ backend: arm.backend, outcome: 'written', stored: true, leaks: false });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
