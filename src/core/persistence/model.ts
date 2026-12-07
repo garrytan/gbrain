@@ -10,6 +10,8 @@ export interface WriteAuthority {
   agentLabel?: string;
   version: 1;
   principal: Principal;
+  /** Admitted credential member; legacy receipts match only an unbound credential. */
+  boundMember?: string | null;
   remote: boolean;
   /** Original page-visibility ceiling; current policy can only narrow it. */
   excludePrivate?: boolean;
