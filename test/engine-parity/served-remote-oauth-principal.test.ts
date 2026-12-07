@@ -33,6 +33,8 @@ import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
+import { rawServedPeer } from './served-raw-peer.ts';
+import { recordServedCalls } from './rust-arm.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { OWNER_RUN_OPERATION } from '../../src/core/rust-engine/owner-ipc/forwarded-names.ts';
@@ -464,4 +466,30 @@ test('N2 disabled members cannot execute queued filesystem or agent jobs', async
     } finally { rmSync(root, { recursive: true, force: true }); }
   }); console.log(`N2 ${arm.backend}: PASS`); } catch (error) { console.error(`N2 ${arm.backend}: FAIL`, error); failures.push(error); }
   expect(failures).toEqual([]);
+}, 240_000);
+
+// T-C3: the raw member frame the served client refuses before sending (served/client.ts request) is refused by the
+// server itself too, and the owner member never runs (recordServedCalls): a client that skipped its own check gains nothing.
+test('T-C3 the server itself refuses the raw readCredentialMemberId and listSourceRoutingRows frame and the owner never runs it', async () => {
+  for (const arm of arms()) {
+    if (arm.backend !== 'rust' || !rustServedRequested()) continue;
+    const engine = arm.engine;
+    const peer = await rawServedPeer(engine);
+    expect(peer).toBeDefined();
+    const calls = new Set<string>();
+    const refusals: unknown[] = [];
+    recordServedCalls(engine, calls, refusals);
+    try {
+      const answers: string[] = [];
+      for (const [member, args] of [['readCredentialMemberId', [{ kind: 'token', id: 'token-dana-member' }]], ['listSourceRoutingRows', []]] as Array<[string, unknown[]]>) {
+        const answer = await peer!.call(member, args);
+        answers.push(answer.ok ? 'ok' : answer.code ?? 'error');
+      }
+      expect(answers.every(code => code === 'engine_capability_missing')).toBe(true);
+      expect(calls.size).toBe(0);
+    } finally {
+      peer!.close();
+      recordServedCalls(engine, new Set(), []);
+    }
+  }
 }, 240_000);

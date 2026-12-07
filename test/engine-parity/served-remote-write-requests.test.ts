@@ -44,6 +44,8 @@ import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { addMember, bindCredential, disableMember, enableMember, getMember, removeMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
+import { rawServedPeer } from './served-raw-peer.ts';
+import { recordServedCalls } from './rust-arm.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { OWNER_RUN_OPERATION } from '../../src/core/rust-engine/owner-ipc/forwarded-names.ts';
@@ -498,4 +500,30 @@ test('unbound-token receipt authority JSON retains the pre-binding shape', async
     expect(JSON.stringify(row.authority)).toBe(JSON.stringify(priorShape));
     expect(boundMember).toBeUndefined();
   });
+}, 240_000);
+
+// T-C3: the raw member frame the served client refuses before sending (served/client.ts request) is refused by the
+// server itself too, and the owner member never runs (recordServedCalls): a client that skipped its own check gains nothing.
+test('T-C3 the server itself refuses the raw readLiveMember frame and the owner never runs it', async () => {
+  for (const arm of arms()) {
+    if (arm.backend !== 'rust' || !rustServedRequested()) continue;
+    const engine = arm.engine;
+    const peer = await rawServedPeer(engine);
+    expect(peer).toBeDefined();
+    const calls = new Set<string>();
+    const refusals: unknown[] = [];
+    recordServedCalls(engine, calls, refusals);
+    try {
+      const answers: string[] = [];
+      for (const [member, args] of [['readLiveMember', ['token', 'token-dana-member']]] as Array<[string, unknown[]]>) {
+        const answer = await peer!.call(member, args);
+        answers.push(answer.ok ? 'ok' : answer.code ?? 'error');
+      }
+      expect(answers.every(code => code === 'engine_capability_missing')).toBe(true);
+      expect(calls.size).toBe(0);
+    } finally {
+      peer!.close();
+      recordServedCalls(engine, new Set(), []);
+    }
+  }
 }, 240_000);
