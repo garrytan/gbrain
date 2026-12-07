@@ -10,8 +10,7 @@ export const STORE_ABSENT_PROBE_TABLES: ReadonlySet<string> = new Set([
   'persistence_worktree_refreshes', 'session_context_state', 'shared_skill_revisions',
   'source_ingestion_receipts', 'sync_notifier_sources', 'take_grade_cache', 'think_ab_results',
   // The store keeps no raw upload parts and no retrieval event, feedback or weight record.
-  'page_body_staging_parts', 'retrieval_event_links', 'retrieval_event_pages', 'retrieval_feedback',
-  'retrieval_weights',
+  'page_body_staging_parts',
   // The store keeps no learning ledger (master's v334 learning_items; the nightly learning pass is TypeScript-only).
   'learning_items',
   // The store keeps no provider batch items and no people candidate labels or promotion receipts (master's v346 and v347
@@ -21,11 +20,10 @@ export const STORE_ABSENT_PROBE_TABLES: ReadonlySet<string> = new Set([
 
 /**
  * The slug-keyed stores of a page purge receipt the store keeps no rows of, so a probe of one finds nothing:
- * `core_edit_notices` (no edit notices), the retrieval event, link, feedback and weight stores (reserved keyspaces that
- * hold no record). The store keeps the gazetteer and the push-context log `context_volunteer_events`, so their probes run there.
+ * `core_edit_notices` (no edit notices). The store keeps retrieval records, the gazetteer and the push-context log `context_volunteer_events`, so their probes run there.
  * `query_cache` is the same:
  * the store keeps no query cache, as `clearQueryCache` answering 0 says.
  */
 export const RECEIPT_ABSENT_SLUG_STORES: ReadonlySet<string> = new Set([
-  'core_edit_notices', 'retrieval_event_pages', 'retrieval_event_links', 'retrieval_feedback', 'retrieval_weights',
+  'core_edit_notices',
 ]);
