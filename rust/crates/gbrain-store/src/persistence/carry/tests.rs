@@ -5,6 +5,8 @@
 use super::*;
 use crate::error::{ENGINE_SWAP_WRITE_FENCED, INVALID_ARGUMENT};
 use crate::journal::Principal;
+use crate::persistence::effects::{EffectRecord, effect_key};
+use crate::persistence::topology::change_key;
 use crate::seed::timestamp_us;
 use crate::test_support::store;
 use serde_json::{Value, json};
@@ -991,7 +993,12 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
         request(&s, U1, U2, "1", "queued"),
     );
     put_one(&s, "persistence_effects", effect(&s, "3", U1, "git"));
-    put_one(&s, "persistence_effects", effect(&s, "3", U1, "other"));
+    // The carry itself moves a row's record when its key changes, so a second record of id 3 is put in by hand.
+    tamper(&s, |tx| {
+        let mut second: EffectRecord = get_json(&*tx, &effect_key(U1, "git"))?.unwrap();
+        second.kind = "other".into();
+        put_json(tx, &effect_key(U1, "other"), &second)
+    });
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
         e.starts_with("constraint_violation") && e.contains("persistence_effects_pkey"),
@@ -1442,4 +1449,91 @@ fn two_rows_of_one_call_that_share_a_sort_key_and_hold_different_native_records_
             .rows,
         1
     );
+}
+
+fn change(s: &Store, principal: &str, request: &str) -> SeedRow {
+    full(
+        s,
+        "persistence_topology_changes",
+        &[
+            ("id", U1),
+            ("principal_id", principal),
+            ("request_id", request),
+            ("digest", "d"),
+            ("operation", "claim"),
+            ("source_id", "default"),
+            ("source_incarnation", U6),
+            ("worktree_ids", &format!("{{{U1}}}")),
+            ("state", "committed"),
+            ("recovery_bytes", "0"),
+            ("intent_bytes", "1"),
+            ("terminal_bytes", "2"),
+            ("created_at", TS),
+            ("updated_at", TS),
+        ],
+    )
+}
+
+fn native_count(s: &Store, relation: &str) -> usize {
+    let read = s.read().unwrap();
+    let mut n = 0;
+    crate::kv::scan_prefix(
+        &*read,
+        &(native(relation).unwrap().prefix)().unwrap(),
+        false,
+        &mut |_, _| {
+            n += 1;
+            true
+        },
+    )
+    .unwrap();
+    n
+}
+
+#[test]
+fn a_row_whose_native_key_changes_under_one_sql_key_takes_its_old_record_away() {
+    // Effect 12 moves from (request, git) to (request, notify): same SQL key, a new native key.
+    let s = store();
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U3, U4, "1", "committed"),
+    );
+    put_one(&s, "persistence_effects", effect(&s, "12", U3, "git"));
+    put_one(&s, "persistence_effects", effect(&s, "12", U3, "notify"));
+    assert_eq!(native_count(&s, "persistence_effects"), 1);
+    let read = s.read().unwrap();
+    assert!(
+        read.get(&effect_key(U3, "git")).unwrap().is_none(),
+        "the old record stayed"
+    );
+    assert!(read.get(&effect_key(U3, "notify")).unwrap().is_some());
+    drop(read);
+    // Finish agrees, and clear leaves no orphan.
+    finish(&s);
+    s.carry_managed_clear(SEED, RUN, "persistence_effects")
+        .unwrap();
+    assert_eq!(native_count(&s, "persistence_effects"), 0);
+    // A record that another effect took over in the meantime is spared (the id guard).
+    put_one(&s, "persistence_effects", effect(&s, "20", U3, "git"));
+    put_one(&s, "persistence_effects", effect(&s, "21", U3, "git"));
+    put_one(&s, "persistence_effects", effect(&s, "20", U3, "notify"));
+    let read = s.read().unwrap();
+    let kept: EffectRecord = get_json(&*read, &effect_key(U3, "git")).unwrap().unwrap();
+    assert_eq!(kept.id, 21, "effect 20's move removed effect 21's record");
+    drop(read);
+
+    // Topology change U1 moves from (p1, r1) to (p1, r2).
+    let s = store();
+    put_one(&s, "persistence_topology_changes", change(&s, U2, U3));
+    put_one(&s, "persistence_topology_changes", change(&s, U2, U4));
+    assert_eq!(native_count(&s, "persistence_topology_changes"), 1);
+    let read = s.read().unwrap();
+    assert!(read.get(&change_key(U2, U3)).unwrap().is_none());
+    assert!(read.get(&change_key(U2, U4)).unwrap().is_some());
+    drop(read);
+    finish(&s);
+    s.carry_managed_clear(SEED, RUN, "persistence_topology_changes")
+        .unwrap();
+    assert_eq!(native_count(&s, "persistence_topology_changes"), 0);
 }

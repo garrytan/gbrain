@@ -318,6 +318,23 @@ fn check_entries(spec: &Spec, rows: &[SeedRow], entries: &[(Vec<u8>, [u8; 32])])
     Ok(())
 }
 
+/// A relation whose native key is not its SQL key (`persistence_effects`: `(request_id, kind)`;
+/// `persistence_topology_changes`: `(principal_id, request_id)`) can change the native key of a row under one sort key.
+/// The entry the new row replaces is the only thing that names the old record, so the old record goes in the same
+/// write, by `remove`'s own guard (a record another row took over stays).
+fn drop_moved_record(tx: &mut dyn KvWrite, spec: &Spec, sort: &[u8], row: &SeedRow) -> Result<()> {
+    let Some(nat) = native(spec.relation) else {
+        return Ok(());
+    };
+    let Some(old) = read_entry(&*tx, spec.relation, sort)? else {
+        return Ok(());
+    };
+    if (nat.key)(&old.row)? != (nat.key)(&identity_of(spec, row))? {
+        (spec.remove)(tx, &old.row)?;
+    }
+    Ok(())
+}
+
 fn identity_of(spec: &Spec, row: &SeedRow) -> SeedRow {
     let columns: &[&str] = if spec.keep_row {
         spec.columns
@@ -398,6 +415,7 @@ impl Store {
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
             for (n, row) in rows.iter().enumerate() {
+                drop_moved_record(tx, spec, &parsed[n].0, row)?;
                 (spec.put)(tx, &Row { relation, row }).map_err(|e| {
                     StoreError::new(e.code, format!("{relation} row {n}: {}", e.message))
                 })?;
