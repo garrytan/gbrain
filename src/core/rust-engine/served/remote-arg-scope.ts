@@ -723,6 +723,14 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   ...hitScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
   // Slice g4, group E: the reads of the fact pool and the typed claim read (remote-pool-scope.ts).
   ...poolScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
+  readSourceRow: (_e, grant, [sourceId]) => {
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty(null);
+    return { args: [sourceId], mapAnswer: answer => {
+      if (!answer || typeof answer !== 'object') return null;
+      const row = answer as Raw;
+      return { id: row.id, local_path: null, archived: row.archived, config: isOwnerOnlySourceConfig(row.config) ? { [OWNER_ONLY_FLAG]: true } : {} };
+    } };
+  },
   readEntityCardRows: (_e, grant, [sourceId, match, opts], { floor }) =>
     typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, match, privateOff(opts, floor)) : empty([]),
   getPage: (_e, grant, [slug, opts, ...rest], { floor }) => {

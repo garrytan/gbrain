@@ -160,7 +160,6 @@ readRowTrustRows	Client picks table (facts, takes or timeline) and ids; returns 
 readSegmentDerivations	client picks occurrence ids
 readSegmentTexts	client picks content hashes; no page binding
 readSourceMembership	tells whether any client-named source exists, its incarnation and whether it is archived; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
-readSourceRow	Client picks sourceId; returns local_path and the full config of any source. The owner-only and membership guards (remote-arg-scope.ts:44 comment) do not cover this name; severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readSourcesNotReadable	the readable set and `excludePrivate` come from the client; the server guard (served/remote-arg-scope.ts) reads the grant as the readable set and sets excludePrivate, row kept by ruling EMBER-L3-g1-split:1727-PST
 readStoredSlugSpellings	Client picks scope and the after cursor; pages through stored slugs of any source (enumeration); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readTransactionSettings	operator settings; no remote need
