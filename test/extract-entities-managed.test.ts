@@ -18,12 +18,15 @@
  *    frontmatter edge (origin = its own row) still does.
  *  - Regression (F4): the no-origin arm matched any edge at all, so a purged private page's frontmatter edge leaked that
  *    the private page existed.
- *  - Contract (F5): a member's timeline bullet never carries `[source](source)` markup for a source page the caller
- *    cannot read, so the publication and link maintenance derive no edge to it.
- *  - Regression (F5): the managed path's sourceLinked ignored sourceHidden, so the bullet linked the hidden page.
+ *  - Contract (F5): a member's timeline bullet for a source page the caller cannot read names it in plain text, never
+ *    as `[source](source)` markup, so the stored bullet carries no link markup naming a page the caller cannot read.
+ *  - Regression (F5): the managed path's sourceLinked ignored sourceHidden, so the member's stored bullet carried the
+ *    hidden page's `[slug](slug)` link markup.
  *  - Why existing coverage misses it: the hidden-source tests assert only backlinkCreated, which the reply's readable
  *    check already answers false, never the stored markup or the derived edge.
- *  - Seam: the SQL arms only — these tests run the statements, never the Rust addon.
+ *  - Seam: the SQL arms only — these tests run the statements, never the Rust addon. Known limit, disclosed: the
+ *    plain-text source name still auto-links on the owner's own maintenance run (bare-slug prose references are an
+ *    established body behavior), so this fix removes the member-visible markup, not the owner-run edge.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -34,6 +37,7 @@ import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
+import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
 import { testWaitMs } from './helpers/wait-for.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
 import { memberKey, normalized, rawCall } from './engine-parity/member-hidden-fixture.ts';
@@ -700,6 +704,34 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
           .toEqual({ entities: [['people/cedar-example', false, true]] });
       } finally { gate.mockRestore(); await live.close(); }
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
+  // F5: a member's bullet for a source page the caller cannot read names the source in plain text, never as
+  // `[source](source)` markup, so the bullet carries no link the publication or a later link-maintenance run derives
+  // an edge from. (The plain-text slug itself still auto-links on the owner's own maintenance run — bare-slug prose
+  // references are an established body behavior — so the edge count is not asserted here; what this pins is that the
+  // member's stored bullet carries no link markup.)
+  test('a member key\'s call on a hidden source writes no link markup', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await seedCedar(ctx);
+      await memberKey(engine);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/private' });
+        expect({ ok: reply.ok, entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action, e.timelineAdded]) })
+          .toEqual({ ok: true, entities: [['people/cedar-example', 'updated', true]] });
+      } finally { await live.close(); }
+      // The maintenance run re-derives the page's automatic links from its stored body and canonical timeline; the
+      // stored summary it re-derives from stays markup-free.
+      await extractManagedStaleLinks(engine);
+      const rows = await engine.executeRaw<{ summary: string }>(
+        "SELECT t.summary FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.slug='people/cedar-example'");
+      expect(rows.some(r => r.summary.includes(']('))).toBe(false);
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await seed(engine);
+      await engine.putPage('meetings/private', { type: 'meeting', title: 'Private', compiled_truth: 'Private notes.', timeline: '',
+        frontmatter: { readable_by: ['member:alice-example'] } });
+    } });
   }, 180_000);
 
   // A redacted source slug names no page: the timeline entry names it as plain text, never as a `[slug](slug)` link, so

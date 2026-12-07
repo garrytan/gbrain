@@ -415,7 +415,7 @@ async function planEntityOnce(
     };
     if (managed) {
       // No direct-write fallback: a refusal or a pending write reaches the caller as its envelope.
-      return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: opts?.sourceRedacted === undefined, stub: { frontmatter, content, type, title }, entry: null, inline: false,
+      return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: !sourceUnlinkable(opts), stub: { frontmatter, content, type, title }, entry: null, inline: false,
         result: { slug, action: 'created', ...(!trusted ? { quarantined: true } : {}), tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
     }
@@ -427,7 +427,7 @@ async function planEntityOnce(
     } catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
-  if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: opts?.sourceRedacted === undefined, stub: null, entry: null, inline: false,
+  if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: !sourceUnlinkable(opts), stub: null, entry: null, inline: false,
     result: { slug, action, tier, backlinkCreated: false, timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
 
   // 4-5. An existing page takes its timeline entry and backlink in one transaction: on the row and revision the call
