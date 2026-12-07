@@ -45,7 +45,7 @@ import type { OperationContext } from '../core/ops/contract.ts';
 import { privateLabelsLedger } from './repair-private-labels.ts';
 import { openFactsLedger, openFactsUndoLedger, readFactIdsFile } from './repair-open-facts.ts';
 import { createdBeforeRequired, memberModeRefused } from '../core/repair/open-facts.ts';
-import { DEFAULT_PRUNE_BATCH_SIZE, MAX_PRUNE_BATCH_SIZE } from '../core/repair/prune-noisy-mentions.ts';
+import { DEFAULT_PRUNE_BATCH_SIZE, MAX_BELIEF_JOURNALED_BATCH_SIZE, MAX_PRUNE_BATCH_SIZE } from '../core/repair/prune-noisy-mentions.ts';
 import { isAbsolute } from 'node:path';
 import { readFileSync } from 'node:fs';
 
@@ -126,7 +126,7 @@ ${REPAIR_ORDER_HELP}
 ${REPAIR_CONTACTS_HELP}
        gbrain repair rename-identity --source <id> [--slug <new-slug> [--from <old-slug>] [--close]
                                      [--apply --expect <preview-hash> --yes]] [--json]
-       gbrain repair prune-noisy-mentions [--source <id>] [--batch-size <n>] [--limit <n>] [--apply] [--json]
+       gbrain repair prune-noisy-mentions [--source <id>] [--batch-size <n>] [--limit <n>] [--dry-run | --apply] [--json]
 ${REPAIR_CONTENT_HELP}
 ${REPAIR_BACKFILL_ATTENDED_HELP}
 
@@ -142,6 +142,7 @@ ${REPAIR_BACKFILL_ATTENDED_SUMMARY}
 
 Options:
   --apply        Write the repair (no prompt). Without it, only preview.
+  --dry-run      Explicit preview alias (the default when --apply is omitted); cannot be combined with --apply.
   --source <id>  Limit to one source (default: every active source).
   --limit <n>    Repair at most n items; rerun the same command to continue.
   --no-embed     safe-chunks, contextual-mode: no provider call; embed later with gbrain embed --stale.
@@ -237,7 +238,7 @@ Options:
   --yes          frontmatter, conversation-labels, stuck-recovery, ghost-pages, legacy-twins, rename-identity, slug-spelling, url-clone-fences, uncommitted-deletions, generations, fact-claim-dates, duplicate-facts --apply: the user agreed
                  to the previewed changes (destructive consent; without it a terminal asks, and a non-interactive run exits 3 with the consent payload).
   --batch-size <n>
-                 prune-noisy-mentions: plain auto-mention rows deleted per short batch transaction (default ${DEFAULT_PRUNE_BATCH_SIZE}, max ${MAX_PRUNE_BATCH_SIZE}).
+                 prune-noisy-mentions: plain auto-mention rows deleted per short batch transaction (default ${DEFAULT_PRUNE_BATCH_SIZE}, max ${MAX_PRUNE_BATCH_SIZE}; sources with a completed belief ledger baseline cap per-transaction journaled origin pages at ${MAX_BELIEF_JOURNALED_BATCH_SIZE}).
                  backfill-attended: candidate origin pages processed per short batch transaction (default 100, max 500).
   --json         Machine-readable output with a stable shape (frontmatter: every per-file diff).
 
@@ -256,7 +257,7 @@ A sources add --url clone whose pull stops at pull_blocked_local_changes: docs/g
 Proposed readers for the pages every member's key reads (visibility --propose): docs/guides/repair.md#propose-readers.
 Renames whose identity sync did not keep (rename-identity): docs/guides/live-sync.md#renaming-a-page.`;
 
-const BOOLEAN_FLAGS = new Set(['--apply', '--all', '--json', '--no-embed', '--include-ambiguous', '--include-cross-entity', '--diff', '--yes', '--no-llm', '--all-drifted', '--include-failures', '--force', '--close', '--held', '--allow-without-owner', '--propose', '--whole-class']);
+const BOOLEAN_FLAGS = new Set(['--apply', '--dry-run', '--all', '--json', '--no-embed', '--include-ambiguous', '--include-cross-entity', '--diff', '--yes', '--no-llm', '--all-drifted', '--include-failures', '--force', '--close', '--held', '--allow-without-owner', '--propose', '--whole-class']);
 const VALUE_FLAGS = new Set(['--readers', '--slugs-file', '--out', '--rules', '--source', '--limit', '--batch-size', '--expect', '--only', '--skip', '--slug', '--max-usd', '--prefer', '--request', '--class', '--since', '--keep', '--request-id', '--older-than', '--from', '--side', '--state', '--after', '--cursor', '--provenance', '--kind', '--mode', '--run', '--key', '--generation', '--day', '--cwd', '--session', '--principal', '--created-before', '--ids-file', '--undo']);
 /** Flags only some kinds accept, with the kinds that do. */
 const KIND_FLAGS: Record<string, readonly string[]> = {
@@ -281,7 +282,7 @@ const VALUE_EXAMPLES: Record<string, string> = { '--source': 'default', '--limit
 const invalid = (message: string, suggestion: string, preview: string[] = ['gbrain', 'repair', '--json']) => opError('invalid_params', message, suggestion,
   { fix: readFix('Previews the repair; without --apply it writes nothing.', { argv: preview }) });
 
-interface RepairArgs { kind?: string; apply: boolean; all: boolean; json: boolean; noEmbed: boolean; includeAmbiguous: boolean; includeCrossEntity: boolean; diff: boolean; yes: boolean;
+interface RepairArgs { kind?: string; apply: boolean; dryRun: boolean; all: boolean; json: boolean; noEmbed: boolean; includeAmbiguous: boolean; includeCrossEntity: boolean; diff: boolean; yes: boolean;
   noLlm: boolean; source?: string; limit?: string; batchSize?: number; expect?: string; maxUsd?: number; only: string[]; skip: string[]; slugs: string[];
   allDrifted: boolean; prefer?: 'file' | 'database'; requests: string[]; driftClass?: string; since?: string;
   held: boolean; side?: string; state?: string; provenance?: string; cursor?: string; wholeClass: boolean;
@@ -300,6 +301,27 @@ function maxUsdRefusal(flag: string, cap: string | undefined, kind: string | und
 }
 
 /**
+ * `--dry-run` and `--apply` conflict: preserve every original selector and limit flag
+ * in both the read-only preview `fix.argv` and the operator suggestion so neither
+ * suggested command ever widens repair scope.
+ */
+function dryRunApplyRefusal(args: string[]): OperationError {
+  const preview: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    const flag = token.split('=')[0]!;
+    if (flag === '--apply' || flag === '--json') continue;
+    preview.push(token);
+    if (VALUE_FLAGS.has(flag) && !token.includes('=') && i + 1 < args.length) preview.push(args[++i]!);
+  }
+  return invalid(
+    '`--dry-run` and `--apply` cannot be combined; `--dry-run` forces a preview.',
+    'Drop --apply to preview, or rerun the same command without --dry-run to apply.',
+    ['gbrain', 'repair', ...preview, '--json'],
+  );
+}
+
+/**
  * #6696 C7: `--keep` belongs to stuck-recovery; on file-drift the side that wins is `--prefer`. The fix is the same
  * command with `--keep <v>` replaced by `--prefer database` (an existing --prefer kept), as a read-only preview.
  */
@@ -308,7 +330,7 @@ function fileDriftKeepRefusal(args: string[], keep: string): OperationError {
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
     const flag = token.split('=')[0]!;
-    if (flag === '--apply' || flag === '--yes' || flag === '--json') continue;
+    if (flag === '--apply' || flag === '--dry-run' || flag === '--yes' || flag === '--json') continue;
     if (flag === '--keep' || flag === '--expect') { if (!token.includes('=')) i++; continue; }
     preview.push(token);
   }
@@ -332,7 +354,7 @@ function readSlugsFile(path: string): string[] {
 
 /** Strict parse: every flag is known, value flags carry a value, at most one kind. */
 export function parseRepairArgs(args: string[]): RepairArgs {
-  const parsed: RepairArgs = { apply: false, all: false, json: false, noEmbed: false, includeAmbiguous: false, includeCrossEntity: false, diff: false, yes: false, noLlm: false, only: [], skip: [], slugs: [],
+  const parsed: RepairArgs = { apply: false, dryRun: false, all: false, json: false, noEmbed: false, includeAmbiguous: false, includeCrossEntity: false, diff: false, yes: false, noLlm: false, only: [], skip: [], slugs: [],
     allDrifted: false, held: false, wholeClass: false, requests: [], includeFailures: false, force: false, close: false, cwdPrefixes: [], sessions: [], allowWithoutOwner: false, propose: false, classes: [] };
   const used = new Set<string>();
   const positional: string[] = [];
@@ -354,6 +376,7 @@ export function parseRepairArgs(args: string[]): RepairArgs {
     if (BOOLEAN_FLAGS.has(flag)) {
       if (equal >= 0) throw invalid(`${flag} does not accept a value.`, `Write ${flag} on its own, without =value; leave it out to keep it off.`);
       if (flag === '--apply') parsed.apply = true;
+      else if (flag === '--dry-run') parsed.dryRun = true;
       else if (flag === '--all') parsed.all = true;
       else if (flag === '--json') parsed.json = true;
       else if (flag === '--include-ambiguous') parsed.includeAmbiguous = true;
@@ -465,6 +488,7 @@ export function parseRepairArgs(args: string[]): RepairArgs {
   if (positional.length > 1) throw new OperationError('invalid_params', `Unexpected argument '${positional[1]}'; gbrain repair takes at most one kind.`,
     `Kinds: ${REPAIR_KINDS.join(', ')}.`);
   parsed.kind = positional[0];
+  if (parsed.dryRun && parsed.apply) throw dryRunApplyRefusal(args);
   if (keepText !== undefined && parsed.kind === 'file-drift') throw fileDriftKeepRefusal(args, keepText);
   if (parsed.readers === undefined && (parsed.slugsFile !== undefined || parsed.allowWithoutOwner)) {
     throw invalid(`${parsed.slugsFile !== undefined ? '--slugs-file' : '--allow-without-owner'} applies only with --readers.`,
@@ -472,8 +496,8 @@ export function parseRepairArgs(args: string[]): RepairArgs {
   }
   if (parsed.out !== undefined && !parsed.propose) throw invalid('--out applies only with --propose.', 'Preview proposed readers: gbrain repair visibility --propose --out <dir>.', ['gbrain', 'repair', 'visibility', '--propose', '--json']);
   if (parsed.propose) {
-    const extra = args.map(token => token.split('=')[0]!).find(flag => flag.startsWith('-') && !['--propose', '--source', '--out', '--json'].includes(flag));
-    if (extra) throw invalid(`${extra} does not apply with --propose: it only previews, so it takes --source, --out and --json.`,
+    const extra = args.map(token => token.split('=')[0]!).find(flag => flag.startsWith('-') && !['--propose', '--dry-run', '--source', '--out', '--json'].includes(flag));
+    if (extra) throw invalid(`${extra} does not apply with --propose: it only previews, so it takes --dry-run, --source, --out and --json.`,
       'Run gbrain repair visibility --propose, then preview and apply each printed --readers command on its own.', ['gbrain', 'repair', 'visibility', '--propose', ...(parsed.source ? ['--source', parsed.source] : []), '--json']);
   }
   if (parsed.slugsFile !== undefined && parsed.slugs.length) throw invalid('Pass --slug or --slugs-file, not both.', 'List every page in the slugs file, or name them with --slug.', ['gbrain', 'repair', 'visibility', '--json']);
