@@ -365,4 +365,43 @@ describe('engine parity: files commands and file operations statements', () => {
     ]);
     return out;
   });
+
+  parityTest('a sync upsert binds no page on insert and keeps the row\'s page id and slug on a repeat', {
+    methods: ['upsertSyncFileRow', 'upsertCliFileRow', 'readFileOwner', 'listFilesForPage', 'listFiles', 'readPageIdInSource'],
+  }, async (engine) => {
+    await engine.putPage('notes/plan', note('Plan'));
+    await engine.putPage('notes/other', note('Other'));
+    const here = await pageId(engine, 'notes/plan');
+    const owner = async (path: string) => {
+      const o = await engine.readFileOwner(path);
+      return o === null ? null : { source_id: o.source_id, page_id: o.page_id === null ? null : o.page_id === here ? 'here' : 'unknown' };
+    };
+    const slugOf = async (path: string) => (await engine.listFiles({ limit: 100 })).find(r => r.storage_path === path)?.page_slug;
+    // A sync row names a page slug but is never bound to the live page at that slug.
+    await engine.upsertSyncFileRow(row('notes/plan/sync.png', { page_slug: 'notes/plan' }), { storage: 's3' });
+    const out: Record<string, unknown> = {
+      insertedOwner: await owner('notes/plan/sync.png'),
+      insertedSlug: await slugOf('notes/plan/sync.png'),
+      pageFiles: (await engine.listFilesForPage(here)).map(r => r.storage_path),
+    };
+    // A repeat of a path a command upload bound to the page keeps that page id and slug, even when the sync row names another slug.
+    await engine.upsertCliFileRow(row('notes/plan/bound.png', { page_slug: 'notes/plan' }), { storage: 'local' });
+    out.boundBefore = await owner('notes/plan/bound.png');
+    await engine.upsertSyncFileRow(row('notes/plan/bound.png', { page_slug: 'notes/other', content_hash: 'hash-sync' }), { storage: 's3' });
+    out.boundAfter = await owner('notes/plan/bound.png');
+    out.boundSlug = await slugOf('notes/plan/bound.png');
+    out.boundHash = (await engine.readFileOwner('notes/plan/bound.png'))?.content_hash;
+    out.pageFilesAfter = (await engine.listFilesForPage(here)).map(r => r.storage_path);
+    // A repeat of a sync row that no page holds keeps its first slug and stays unbound, though a live page sits at the new slug.
+    await engine.upsertSyncFileRow(row('notes/plan/sync.png', { page_slug: 'notes/other' }), { storage: 's3' });
+    out.repeatOwner = await owner('notes/plan/sync.png');
+    out.repeatSlug = await slugOf('notes/plan/sync.png');
+    expect(out).toEqual({
+      insertedOwner: { source_id: 'default', page_id: null }, insertedSlug: 'notes/plan', pageFiles: [],
+      boundBefore: { source_id: 'default', page_id: 'here' }, boundAfter: { source_id: 'default', page_id: 'here' },
+      boundSlug: 'notes/plan', boundHash: 'hash-sync', pageFilesAfter: ['notes/plan/bound.png'],
+      repeatOwner: { source_id: 'default', page_id: null }, repeatSlug: 'notes/plan',
+    });
+    return out;
+  });
 });
