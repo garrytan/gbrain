@@ -84,4 +84,49 @@ describe('engine parity: write gate holds follow their page id', () => {
       return out;
     },
   );
+
+  parityTest(
+    'a hold waiting for its slug binds when the page is first created there, unless its page was renamed away',
+    { methods: ['putPage', 'getPage', 'updateSlug', 'upsertWriteGateHold', 'getWriteGateHoldRow'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'work');
+      // Written before any page has the slug: unbound.
+      const waiting = await engine.upsertWriteGateHold(hold('default', 'notes/late'));
+      // A hold of another source at the same slug is not this page's.
+      const otherSource = await engine.upsertWriteGateHold(hold('work', 'notes/late'));
+      const before = (await engine.getWriteGateHoldRow(waiting))!;
+      await engine.putPage('notes/late', note('Late'));
+      const page = (await engine.getPage('notes/late'))!;
+      const pageId = Number(page.id);
+      const bound = await shape(engine, waiting, pageId);
+      const foreign = (await engine.getWriteGateHoldRow(otherSource))!;
+      // The page is renamed; the same hold written under the new slug re-opens the bound row.
+      await engine.updateSlug('notes/late', 'notes/late-b');
+      const renamed = await engine.upsertWriteGateHold(hold('default', 'notes/late-b'));
+      const afterRename = await shape(engine, waiting, pageId);
+
+      // A page that moved away and a new page that reuses its old name: the hold written at the old name between the two stays
+      // unbound (its page was renamed, not created here).
+      await engine.putPage('notes/old', note('Old'));
+      await engine.updateSlug('notes/old', 'notes/new');
+      const reused = await engine.upsertWriteGateHold(hold('default', 'notes/old'));
+      await engine.putPage('notes/old', note('Reused'));
+      const reusedPage = (await engine.getPage('notes/old'))!;
+      const reusedRow = await shape(engine, reused, Number(reusedPage.id));
+
+      const out = {
+        before: { unbound: before.page_id === null, slug: before.slug },
+        bound, otherSource: { unbound: foreign.page_id === null },
+        renamed: { sameRow: renamed === waiting }, afterRename,
+        reused: reusedRow,
+      };
+      expect(out.before).toEqual({ unbound: true, slug: 'notes/late' });
+      expect(out.bound).toEqual({ slug: 'notes/late', bound: true, candidates: null, seen: 1, status: 'held' });
+      expect(out.otherSource.unbound).toBe(true);
+      expect(out.renamed.sameRow).toBe(true);
+      expect(out.afterRename).toEqual({ slug: 'notes/late-b', bound: true, candidates: null, seen: 2, status: 'held' });
+      expect(out.reused).toEqual({ slug: 'notes/old', bound: null, candidates: null, seen: 1, status: 'held' });
+      return out;
+    },
+  );
 });
