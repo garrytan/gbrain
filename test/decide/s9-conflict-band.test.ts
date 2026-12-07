@@ -63,10 +63,11 @@ describe('S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-543
       'openai:text-embedding-3-large@1536': { min: 0.65, max: null },
     });
 
-    // Voyage 4 @ 1024: canonical, case-insensitive, bare legacy label, and OpenRouter alias
+    // Voyage 4 @ 1024: canonical, slash-form, case-insensitive, bare legacy label, and OpenRouter alias
     const v4 = resolveS9ConflictBand('voyage:voyage-4', 1024);
     expect(v4).toEqual(expectedBand('voyage:voyage-4@1024', 0.7, null, 'calibrated'));
     expect(resolveS9ConflictBand('  VOYAGE:VOYAGE-4  ', 1024)).toEqual(v4);
+    expect(resolveS9ConflictBand('voyage/voyage-4', 1024)).toEqual(expectedBand('voyage/voyage-4@1024', 0.7, null, 'calibrated'));
     expect(resolveS9ConflictBand('voyage-4', 1024)).toEqual(expectedBand('voyage-4@1024', 0.7, null, 'calibrated'));
     expect(resolveS9ConflictBand('openrouter:voyageai/voyage-4', 1024)).toEqual(
       expectedBand('openrouter:voyageai/voyage-4@1024', 0.7, null, 'calibrated'),
@@ -79,9 +80,12 @@ describe('S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-543
     expect(inS9ConflictBand(0.699, v4)).toBe(false);
     expect(inS9ConflictBand(Number.NaN, v4)).toBe(false);
 
-    // OpenAI text-embedding-3-large @ 1536: canonical, bare legacy label, Azure, and OpenRouter aliases
+    // OpenAI text-embedding-3-large @ 1536: canonical, slash-form, bare legacy label, Azure, and OpenRouter aliases
     const oaiLarge = resolveS9ConflictBand('openai:text-embedding-3-large', 1536);
     expect(oaiLarge).toEqual(expectedBand('openai:text-embedding-3-large@1536', 0.65, null, 'calibrated'));
+    expect(resolveS9ConflictBand('openai/text-embedding-3-large', 1536)).toEqual(
+      expectedBand('openai/text-embedding-3-large@1536', 0.65, null, 'calibrated'),
+    );
     expect(resolveS9ConflictBand('text-embedding-3-large', 1536)).toEqual(
       expectedBand('text-embedding-3-large@1536', 0.65, null, 'calibrated'),
     );
@@ -90,6 +94,9 @@ describe('S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-543
     );
     expect(resolveS9ConflictBand('openrouter:openai/text-embedding-3-large', 1536)).toEqual(
       expectedBand('openrouter:openai/text-embedding-3-large@1536', 0.65, null, 'calibrated'),
+    );
+    expect(resolveS9ConflictBand('openrouter/openai/text-embedding-3-large', 1536)).toEqual(
+      expectedBand('openrouter/openai/text-embedding-3-large@1536', 0.65, null, 'calibrated'),
     );
     expect(inS9ConflictBand(0.65, oaiLarge)).toBe(true);
     expect(inS9ConflictBand(0.99, oaiLarge)).toBe(true);
@@ -200,6 +207,30 @@ describe('S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-543
     );
     expect(resolveS9ConflictBand('azure-openai:text-embedding-3-large', 1536, aliasOverrides)).toEqual(
       expectedBand('azure-openai:text-embedding-3-large@1536', 0.76, null, 'override'),
+    );
+    expect(resolveS9ConflictBand('openai/text-embedding-3-large', 1536, aliasOverrides)).toEqual(
+      expectedBand('openai/text-embedding-3-large@1536', 0.72, null, 'override'),
+    );
+    const slashExact = parseS9ConflictBandOverrides(JSON.stringify({
+      'openai:text-embedding-3-large@1536': { min: 0.72, max: null },
+      'openai/text-embedding-3-large@1536': { min: 0.79, max: null },
+    }));
+    expect(resolveS9ConflictBand('openai/text-embedding-3-large', 1536, slashExact)).toEqual(
+      expectedBand('openai/text-embedding-3-large@1536', 0.79, null, 'override'),
+    );
+
+    // Uncalibrated models stay exact-key-only: an openai override never leaks onto azure-openai or slash-form uncalibrated models
+    const uncalibratedOverrides = parseS9ConflictBandOverrides(JSON.stringify({
+      'openai:text-embedding-3-small@1536': { min: 0.9, max: null },
+    }));
+    expect(resolveS9ConflictBand('openai:text-embedding-3-small', 1536, uncalibratedOverrides)).toEqual(
+      expectedBand('openai:text-embedding-3-small@1536', 0.9, null, 'override'),
+    );
+    expect(resolveS9ConflictBand('azure-openai:text-embedding-3-small', 1536, uncalibratedOverrides)).toEqual(
+      expectedBand('azure-openai:text-embedding-3-small@1536', 0.8, null, 'default'),
+    );
+    expect(resolveS9ConflictBand('openai/text-embedding-3-small', 1536, uncalibratedOverrides)).toEqual(
+      expectedBand('openai/text-embedding-3-small@1536', 0.8, null, 'default'),
     );
   });
 

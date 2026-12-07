@@ -69,15 +69,20 @@ const S9_BARE_MODEL_PROVIDERS: Readonly<Record<string, string>> = {
 };
 
 function canonicalizeS9EmbeddingModel(normalizedModel: string): { canonical: string; bare: string | null } {
+  // Match gateway parseModelId separator rules: colon wins over slash, slash also separates provider/model.
   const colon = normalizedModel.indexOf(':');
-  if (colon === -1) {
+  const sepIdx = colon !== -1 ? colon : normalizedModel.indexOf('/');
+  if (sepIdx === -1) {
     const provider = S9_BARE_MODEL_PROVIDERS[normalizedModel];
     return provider
       ? { canonical: `${provider}:${normalizedModel}`, bare: normalizedModel }
       : { canonical: normalizedModel, bare: null };
   }
-  const provider = normalizedModel.slice(0, colon);
-  const rest = normalizedModel.slice(colon + 1);
+  const provider = normalizedModel.slice(0, sepIdx).trim();
+  const rest = normalizedModel.slice(sepIdx + 1).trim();
+  if (!provider || !rest) {
+    return { canonical: normalizedModel, bare: null };
+  }
   let resolvedProvider = S9_PROVIDER_ALIASES[provider] ?? provider;
   let resolvedModel = rest;
   if (S9_ROUTER_PROVIDERS.has(provider)) {
@@ -149,16 +154,20 @@ export function resolveS9ConflictBand(
   const key = `${normalizedModel}@${dims}`;
   const { canonical, bare } = canonicalizeS9EmbeddingModel(normalizedModel);
   const canonicalKey = `${canonical}@${dims}`;
-  const bareKey = bare ? `${bare}@${dims}` : null;
+  const isCalibrated = Object.hasOwn(CALIBRATED_S9_CONFLICT_BANDS, canonicalKey);
+  const bareKey = isCalibrated && bare ? `${bare}@${dims}` : null;
   if (overrides) {
-    for (const candidateKey of [key, canonicalKey, bareKey]) {
+    // Exact-key override always wins; canonical/bare alias fallback applies only to calibrated model@dims pairs
+    // so uncalibrated models preserve exact-key-only matching.
+    const candidates = isCalibrated ? [key, canonicalKey, bareKey] : [key];
+    for (const candidateKey of candidates) {
       if (candidateKey && Object.hasOwn(overrides, candidateKey)) {
         const ov = overrides[candidateKey]!;
         return { key, min: ov.min, max: ov.max ?? null, source: 'override' };
       }
     }
   }
-  if (Object.hasOwn(CALIBRATED_S9_CONFLICT_BANDS, canonicalKey)) {
+  if (isCalibrated) {
     const cal = CALIBRATED_S9_CONFLICT_BANDS[canonicalKey]!;
     return { key, min: cal.min, max: cal.max, source: 'calibrated' };
   }
