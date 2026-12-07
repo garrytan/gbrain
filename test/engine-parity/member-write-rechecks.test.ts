@@ -71,6 +71,20 @@
  *    member in the rule, so the read-back that hid the row never hid it there.
  *  - Seam: none for F8. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the rule installs through the typed proposeRevision.
+ *  - Contract (T2): the transaction that runs an existing page's later mention steps never writes the stub it runs on
+ *    inside the transaction: a transaction the store runs again (a multi-user Rust attempt an OCC conflict rolled back)
+ *    starts each attempt at the revision the call read, and the call reports what the attempt that committed did, on
+ *    every arm.
+ *  - Regression (T2): onWrittenStub wrote the stub's revision inside its transaction, so a rerun after a lost commit
+ *    faced the rolled-back attempt's revision, refused the row the call had read itself and reported the entity
+ *    skipped with nothing written, where every engine without such a rerun reports the mention.
+ *  - Why existing coverage misses it: the rerun test that stands in for the store's rerun (below) reruns a callback
+ *    whose steps never move the row the call read, so the stale revision never showed; the real conflict writes a row
+ *    the check only reads.
+ *  - Seam (T2): the store's own rerun stands in as an engine.transaction wrapper that loses the first attempt's commit
+ *    after its callback resolved, with the first attempt's own write moving the row the call read (a tag change bumps
+ *    the page's revision); the multi-user Rust case runs a real source row change that commits under the open
+ *    transaction (the read its write-time check rechecks is in the read set) and lets the store run the callback again.
  *  - Seam: none for F2 (the original). A member's token through mintLegacyToken and bindCredential, the real bearer
  *    check and dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine
  *    reads the preparation makes (changesDuring) only to time a real source config or owner write between preparation
@@ -1665,4 +1679,142 @@ describe('engine parity: F8, a member a folder rule does not name still writes i
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
+});
+
+describe('engine parity: T2, a transaction the store runs again reports the mention it committed', () => {
+  /** The entity result extract_entities' reply gives for `slug`. */
+  const entityResult = (reply: string, slug: string): Record<string, unknown> | null => {
+    try {
+      const body = JSON.parse(reply) as { results?: Record<string, unknown>[]; entities?: Record<string, unknown>[] };
+      return (body.results ?? body.entities ?? []).find(r => r.slug === slug) ?? null;
+    } catch { return null; }
+  };
+  /** The timeline entries and backlinks the call could have saved at `slug` for notes/lunch. */
+  async function mentionWrites(engine: BrainEngine, slug: string): Promise<{ timeline: number; links: number }> {
+    const rows = await engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never);
+    const links = await engine.getLinks(slug, { sourceId: SRC } as never);
+    return { timeline: rows.filter(r => r.source === 'notes/lunch').length, links: links.filter(l => l.to_slug === 'notes/lunch').length };
+  }
+
+  // The later steps' transaction must not write the shared stub it runs on: a multi-user Rust attempt an OCC conflict
+  // rolled back would leave its revision in the stub, and the run again would then refuse the row it saved itself and
+  // report the name skipped. The store's own rerun of a conflicted attempt is the real case; the first test stands in
+  // for it on every arm by losing the first attempt's commit after the callback resolved.
+  test('an existing page whose timeline step\'s transaction loses its first commit is updated once, never skipped, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const transaction = target.transaction!;
+      const timelineOriginal = target.addTimelineEntry!;
+      let depth = 0, stepped = 0, sabotaged = false, reran = false, injected = 0;
+      target.addTimelineEntry = async function (this: unknown, ...args: unknown[]) {
+        const result = await timelineOriginal.apply(this, args);
+        if ((args[0] as string) === STUB) {
+          stepped++;
+          // The first attempt's own write moves the row that attempt reads back (a tag change bumps the page's
+          // revision), so its read-back sees a revision its rollback undoes — the stale revision a run again must not
+          // be refused by.
+          if (stepped === 1) { injected++; await (this as BrainEngine).addTag(STUB, 't2-probe', { sourceId: SRC }); }
+        }
+        return result;
+      };
+      target.transaction = async function (this: unknown, ...args: unknown[]) {
+        const fn = args[0] as (tx: unknown) => Promise<unknown>;
+        if (depth > 0) return transaction.apply(this, args);
+        depth++;
+        try {
+          const wrapped = async (tx: unknown) => {
+            const value = await fn(tx);
+            // The commit the store refuses: the attempt ran whole, then its commit was rejected.
+            if (stepped > 0 && !sabotaged) { sabotaged = true; throw new Error('write conflict on key 00'); }
+            return value;
+          };
+          try { return await transaction.apply(this, [wrapped, ...args.slice(1)]); }
+          catch (error) {
+            if (!sabotaged) throw error;
+            reran = true;
+            return await transaction.apply(this, args);
+          }
+        } finally { depth--; }
+      };
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); }
+      finally { target.transaction = transaction; target.addTimelineEntry = timelineOriginal; }
+      const kim = entityResult(reply.reply, STUB);
+      const stored = await arm.engine.getPage(STUB, { sourceId: SRC } as never);
+      expect({ backend: arm.backend, reran, stepped: stepped > 1, injected: injected > 0, outcome: reply.outcome,
+        entity: kim && { action: kim.action, timelineAdded: kim.timelineAdded, backlinkCreated: kim.backlinkCreated },
+        tagged: (stored?.frontmatter as Record<string, unknown> | undefined)?.tags ?? null,
+        ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, reran: true, stepped: true, injected: true, outcome: 'written',
+          entity: { action: 'updated', timelineAdded: true, backlinkCreated: true }, tagged: null, timeline: 1, links: 1 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  // The real case on multi-user Rust: a source row change commits while the timeline step's transaction is open (the
+  // source membership its write-time check re-read is in its read set), the store refuses its commit, and the callback
+  // runs again against the committed change.
+  const muArms = () => arms().filter(arm => arm.backend === 'rust' && rustArmMultiuser() !== 'off');
+  const runsMuRust = process.env[RUST_ARM_FLAG] === '1' && rustArmMultiuser() !== 'off';
+  test.skipIf(!runsMuRust)('a source row change that commits under the timeline step\'s open transaction reruns it, and the call still reports the mention (multi-user Rust)', async () => {
+    for (const arm of muArms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      // A source's config column reads as a JSON string on the SQL engines and as an object on the Rust store.
+      const parseConfig = (raw: unknown): Record<string, unknown> =>
+        typeof raw === 'string' ? JSON.parse(raw) as Record<string, unknown> : ((raw ?? {}) as Record<string, unknown>);
+      const config = parseConfig((await arm.engine.lockSourceRow(SRC))?.config);
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const lockOriginal = target.lockPageKeys!, sourceOriginal = target.readSourceMembership!;
+      let locked = false, parked = false, reads = 0;
+      let release!: () => void, signalPark!: () => void;
+      const parkedSignal = new Promise<void>(r => { signalPark = r; });
+      const held = new Promise<void>(r => { release = r; });
+      target.lockPageKeys = async function (this: unknown, ...args: unknown[]) {
+        const result = await lockOriginal.apply(this, args);
+        if ((args[0] as Array<{ slug: string }>)[0]?.slug === STUB) locked = true;
+        return result;
+      };
+      target.readSourceMembership = async function (this: unknown, ...args: unknown[]) {
+        const result = await sourceOriginal.apply(this, args);
+        if (locked) {
+          reads++;
+          if (!parked) { parked = true; signalPark(); await held; }
+        }
+        return result;
+      };
+      let reply: { outcome: string; reply: string };
+      try {
+        const call = extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.');
+        const deadline = Date.now() + 10_000;
+        while (Date.now() < deadline) {
+          await Promise.race([parkedSignal, new Promise<void>(r => setTimeout(r, 20))]);
+          if (parked) break;
+        }
+        // A real write to the source row the open transaction read, committed under it: an inert config key changes.
+        // The change runs from this test's own context, never from inside the parked transaction.
+        await arm.engine.transaction(async tx => {
+          await tx.lockSourceRow(SRC);
+          await tx.replaceSourceConfig(SRC, normalizeSourceConfig({ ...config, rehearsal: 't2' }));
+        });
+        release();
+        reply = await call;
+      } finally {
+        release();
+        target.lockPageKeys = lockOriginal;
+        target.readSourceMembership = sourceOriginal;
+      }
+      const stored = parseConfig((await arm.engine.lockSourceRow(SRC))?.config);
+      const kim = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, parked, reran: reads > 1, outcome: reply.outcome,
+        entity: kim && { action: kim.action, timelineAdded: kim.timelineAdded, backlinkCreated: kim.backlinkCreated },
+        rehearsal: stored.rehearsal ?? null, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, parked: true, reran: true, outcome: 'written',
+          entity: { action: 'updated', timelineAdded: true, backlinkCreated: true }, rehearsal: 't2', timeline: 1, links: 1 });
+    }
+  }, 180_000);
 });

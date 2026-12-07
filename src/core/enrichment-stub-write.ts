@@ -260,8 +260,13 @@ const CHECK_FAILURES: ReadonlySet<string> = new Set(['internal_error', 'access_i
 export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, step: (tx: BrainEngine) => Promise<T>,
   trust?: Parameters<typeof maintenanceTransaction>[2], alsoLock: Parameters<BrainEngine['lockPageKeys']>[0] = []): Promise<{ value: T } | null> {
   let refused = false;
+  // The revision the attempt that commits leaves. The callback never writes the shared stub: a transaction its runner
+  // runs again (a multi-user Rust attempt an OCC conflict rolled back) must leave the stub at the revision it started
+  // from, or the next attempt's revision check below fails against the row's real revision and the call reports the
+  // entity skipped. The stub moves to the committed attempt's revision only after that commit succeeded.
+  let movedRevision: string | undefined;
   try {
-    return await maintenanceTransaction(engine, async tx => {
+    const value = await maintenanceTransaction(engine, async tx => {
       await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }, ...alsoLock]);
       if (!await writtenAt(tx, stub.sourceId, stub.slug, stub.id).then(now => now?.revision === stub.revision)) return null;
       if (stub.authority) {
@@ -277,9 +282,11 @@ export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, s
         }
       }
       const value = await step(tx);
-      stub.revision = (await writtenAt(tx, stub.sourceId, stub.slug, stub.id))?.revision ?? stub.revision;
+      movedRevision = (await writtenAt(tx, stub.sourceId, stub.slug, stub.id))?.revision;
       return { value };
     }, trust);
+    if (movedRevision !== undefined) stub.revision = movedRevision;
+    return value;
   } catch (error) {
     // A revoked grant or a changed source ends the call's later steps; the transaction it was thrown in rolled back.
     if (refused) return null;
