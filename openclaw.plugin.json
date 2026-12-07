@@ -51,6 +51,43 @@
       "contextFoldingDir": {
         "type": "string",
         "description": "Optional absolute directory path for persisted folded tool outputs (default ~/.gbrain/context-folds)"
+      },
+      "promptCacheMode": {
+        "type": "string",
+        "enum": [
+          "legacy",
+          "tail_ephemeral"
+        ],
+        "description": "Prompt-cache layout for OpenClaw turns: legacy (default, all context in systemPromptAddition) or tail_ephemeral (byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail via before_model_request with automatic before_prompt_build/legacy fallback)"
+      },
+      "excludedAgentIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "OpenClaw agent IDs completely opted out of gbrain-context-engine (returns a zero-IPC pass-through ContextEngine and skips registering unfold; a workspace .gbrain-context-disabled sentinel file triggers the same opt-out)"
+      },
+      "ownerAgentIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "main"
+        ],
+        "description": "Allowlist of OpenClaw agent IDs permitted to receive owner-scoped brain injection and compaction checkpoint spooling (defaults to [\"main\"])"
+      },
+      "ownerSessionPatterns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Optional explicit allowlist of owner sessionKey glob patterns eligible for owner-scoped brain injection; when non-empty, include agent:main:main if main sessions should remain eligible (shared groups, channels, relays, webhooks, non-owner senders, and non-owner spawn lineage remain excluded)"
+      },
+      "strictOwnerScope": {
+        "type": "boolean",
+        "default": false,
+        "description": "Also deny legacy calls without sessionKey, 3-segment local named sessions like agent:main:work, and subagent calls lacking verified owner parent lineage (non-owner agents, shared rooms, unverified DMs, bare custom keys, and multi-segment channel keys already fail closed by default)"
       }
     }
   },
