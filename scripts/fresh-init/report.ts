@@ -27,13 +27,27 @@ export function importCommitted(receipt: Record<string, any>, expected: number):
     Array.isArray(receipt.pages) && receipt.pages.length === expected && receipt.pages.every((p: { state: string }) => p.state === 'committed') &&
     !['queued', 'pending', 'running'].includes(receipt.links?.state);
 }
-const VOLATILE = new Set(['created_at', 'updated_at', 'recorded_at', 'request_id', 'write_request_id', 'elapsed_ms', 'duration_ms', 'latency_ms']);
-function normalise(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(normalise);
+const VOLATILE = new Set(['created_at', 'updated_at', 'recorded_at', 'elapsed_ms', 'duration_ms', 'latency_ms']);
+export function hasSavedFact(output: string): boolean {
+  try {
+    const root = JSON.parse(output);
+    const bodies = root.content ? root.content.filter((c: { type: string }) => c.type === 'text').map((c: { text: string }) => { try { return JSON.parse(c.text.split('\n')[0]); } catch { return {}; } }) : [root];
+    return bodies.some((body: { facts?: Array<Record<string, unknown>> }) => body.facts?.some(f => typeof f.fact === 'string' && f.fact.includes('Alice Example prefers green tea') && f.entity_slug === 'people/alice-example' && (f.source === 'fresh-init diagnostic' || f.provenance === 'fresh-init diagnostic')));
+  } catch { return false; }
+}
+function normalise(value: unknown, ids = new Map<string, string>()): unknown {
+  if (Array.isArray(value)) return value.map(v => normalise(v, ids));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
-    .map(([key, v]) => [key, VOLATILE.has(key) ? '<volatile>' : normalise(v)]));
+    .map(([key, v]) => {
+      if (VOLATILE.has(key) || key === 'duration_s') return [key, '<volatile>'];
+      if (['revision', 'request_id', 'write_request_id', 'batch_request_id', 'client_request_id'].includes(key) && typeof v === 'string') {
+        if (!ids.has(v)) ids.set(v, `<id:${ids.size}>`);
+        return [key, ids.get(v)];
+      }
+      return [key, normalise(v, ids)];
+    }));
   // MCP content can contain JSON as a text block. Keep all content blocks and structuredContent.
-  if (typeof value === 'string') { try { return normalise(JSON.parse(value)); } catch { return value; } }
+  if (typeof value === 'string') { try { return normalise(JSON.parse(value), ids); } catch { return value; } }
   return value;
 }
 export function compareRows(rows: ProbeRow[]): void {

@@ -4,7 +4,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PAGES, fixedVector } from './fixture.ts';
-import { classify, compareRows, renderReport, importCommitted, type ProbeRow } from './report.ts';
+import { classify, compareRows, renderReport, importCommitted, hasSavedFact, type ProbeRow } from './report.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const CLI = join(ROOT, 'src/cli.ts');
@@ -40,7 +40,7 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
     const outcome = classify(code, cleaned);
     // A successful transport is not a successful operation: check independent known answers.
     const answer = ({ search: 'notes/tides', query: 'notes/bicycle', get: 'Bicycle chain care', recall: 'green tea' } as Record<string, string>)[verb];
-    if (outcome.status === 'pass' && answer && !cleaned.toLowerCase().includes(answer.toLowerCase())) {
+    if (outcome.status === 'pass' && ((verb === 'recall' && !hasSavedFact(cleaned)) || (answer && !cleaned.toLowerCase().includes(answer.toLowerCase())))) {
       outcome.status = 'fail'; outcome.code = 'known_answer_missing';
     }
     rows.push({ arm, surface, verb, ...outcome, output: cleaned, ms });

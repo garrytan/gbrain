@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { YAML } from 'bun';
-import { classify, compareRows, renderReport, importCommitted, type ProbeRow } from '../../scripts/fresh-init/report.ts';
+import { classify, compareRows, renderReport, importCommitted, hasSavedFact, type ProbeRow } from '../../scripts/fresh-init/report.ts';
 
 const row = (arm: string, patch: Partial<ProbeRow> = {}): ProbeRow => ({
   arm, surface: 'cli', verb: 'get', status: 'pass', code: '0', output: 'Bicycle chain care', ms: 1, ...patch,
@@ -25,6 +25,17 @@ describe('fresh-init diagnostic report', () => {
     expect(classify(2, '{"code":"unknown_flag"}\nusage: init')).toEqual({ status: 'refused', code: 'unknown_flag' });
     expect(classify(1, 'ordinary crash')).toEqual({ status: 'fail', code: '1' });
     expect(classify(0, '{"isError":true,"code":"engine_unsupported"}')).toEqual({ status: 'refused', code: 'engine_unsupported' });
+  });
+  test('recall needs the saved fact rather than a page-search echo', () => {
+    expect(hasSavedFact(JSON.stringify({ facts: [], results: [{ chunk: 'Alice Example prefers green tea' }] }))).toBe(false);
+    expect(hasSavedFact(JSON.stringify({ facts: [{ fact: 'Alice Example prefers green tea', entity_slug: 'people/alice-example', source: 'fresh-init diagnostic' }] }))).toBe(true);
+  });
+  test('equivalent generated identifiers retain their internal relationships', () => {
+    const rows = [row('pglite', { output: '{"duration_s":1,"revision":"a","outcome":{"revision":"a"}}' }), row('rust', { output: '{"duration_s":2,"revision":"b","outcome":{"revision":"b"}}' })];
+    compareRows(rows); expect(rows[1].comparison).toBe('equal');
+    rows[1].output = '{"revision":"b","outcome":{"revision":"c"}}';
+    rows[0].output = '{"revision":"a","outcome":{"revision":"a"}}';
+    compareRows(rows); expect(rows[1].comparison).toBe('different');
   });
   test('identical failures on both engines remain failures', () => {
     const rows = [row('pglite', { status: 'fail' }), row('rust', { status: 'fail' })];
