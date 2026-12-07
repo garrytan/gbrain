@@ -149,7 +149,7 @@ export async function runSyncInner(engine: BrainEngine, args: string[], opts: { 
 }
 
 async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnType<typeof parseSyncFlags>, opts: { ownSignals?: boolean } = {}): Promise<void> {
-  if (await maybeHandleLiveAutopilotBareSync(engine, args)) return;
+  if (opts.ownSignals === true && await maybeHandleLiveAutopilotBareSync(engine, args)) return;
   const { repoPath, dryRun, skipFailed, syncAll, jsonOut, noExtract, noSchemaPack } = flags;
   let { noEmbed } = flags;
   const fanout = parseSyncFanoutFlags(args, syncAll);
@@ -949,7 +949,7 @@ async function runSingleSourceSync(
   // spends nothing), and watch. Non-TTY above floor AUTO-DEFERS — so adding
   // the gate can never wedge an existing cron; it converts silent ungated
   // inline spend into informed inline-or-deferred spend.
-  const autopilotContended = companyPolicy ? null : await maybeHandleAutopilotLeaseContention(engine, args, {
+  const autopilotContended = (!ownSignals || companyPolicy) ? null : await maybeHandleAutopilotLeaseContention(engine, args, {
     sourceId, dryRun, watch, foreground, timeoutSeconds, resumeCommand, jsonOut,
   });
 

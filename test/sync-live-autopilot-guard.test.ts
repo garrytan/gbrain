@@ -372,13 +372,13 @@ describe('bare gbrain sync under live autopilot', () => {
     expect(parsed.action).toBe('already_up_to_date');
   }));
 
-  test('end-to-end runSync([]) with a real DB autopilot notifier resident returns fast without importing synchronously', async () => withEnv({
+  test('end-to-end CLI runSync([], { ownSignals: true }) with a real DB autopilot notifier resident returns fast without importing synchronously', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
     const { hostIdFor } = await import('../src/core/persistence/identity.ts');
-    const sleeper = Bun.spawn(['sleep', '30'], { stdout: 'ignore', stderr: 'ignore' });
+    const fakeAutopilot = Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 30000)', '--', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
     try {
       const head = git(repoDir, 'rev-parse', 'HEAD');
       await writeSyncAnchor(engine, 'default', 'last_commit', head);
@@ -386,11 +386,11 @@ describe('bare gbrain sync under live autopilot', () => {
         `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
          VALUES ('default', $1, 'autopilot', $2, 'idle', $3, now(), now())
          ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state, observed_head = EXCLUDED.observed_head`,
-        [hostIdFor(engine), sleeper.pid, head],
+        [hostIdFor(engine), fakeAutopilot.pid, head],
       );
 
       const t0 = Date.now();
-      const { stdout, exitCode } = await captureRun(() => runSync(engine, ['--json']));
+      const { stdout, exitCode } = await captureRun(() => runSync(engine, ['--json'], { ownSignals: true }));
       expect(exitCode).toBeNull();
       expect(Date.now() - t0).toBeLessThan(3_000);
       const parsed = JSON.parse(stdout.trim());
@@ -398,11 +398,215 @@ describe('bare gbrain sync under live autopilot', () => {
         status: 'delegated_to_autopilot',
         action: 'already_up_to_date',
         source_id: 'default',
-        autopilot: { live: true, source: 'notifier_resident', pid: sleeper.pid },
+        autopilot: { live: true, source: 'notifier_resident', pid: fakeAutopilot.pid },
       });
     } finally {
-      sleeper.kill();
-      await sleeper.exited;
+      fakeAutopilot.kill();
+      await fakeAutopilot.exited;
+    }
+  }));
+
+  test('programmatic non-CLI runSync(engine, []) (e.g. sync-retry-failed) bypasses live-autopilot guard', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+    OPENAI_API_KEY: undefined,
+    ANTHROPIC_API_KEY: undefined,
+  }, async () => {
+    const { hostIdFor } = await import('../src/core/persistence/identity.ts');
+    const fakeAutopilot = Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 30000)', '--', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
+    try {
+      writeFileSync(join(repoDir, 'retry-doc.md'), '---\ntitle: Retry Doc\n---\nIndexed by programmatic runSync.\n');
+      git(repoDir, 'add', '.');
+      git(repoDir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'retry-doc');
+      const head = git(repoDir, 'rev-parse', 'HEAD');
+      await engine.executeRaw(
+        `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+         VALUES ('default', $1, 'autopilot', $2, 'idle', $3, now(), now())
+         ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state, observed_head = EXCLUDED.observed_head`,
+        [hostIdFor(engine), fakeAutopilot.pid, head],
+      );
+
+      // Without ownSignals: true, programmatic callers (sync-retry-failed, reinit-pglite) run sync synchronously.
+      const { stdout } = await captureRun(() => runSync(engine, []));
+      expect(stdout).not.toContain('Autopilot is already running');
+      const page = await engine.getPage('retry-doc');
+      expect(page).not.toBeNull();
+    } finally {
+      fakeAutopilot.kill();
+      await fakeAutopilot.exited;
+    }
+  }));
+
+  test('stale PGLite autopilot notifier row whose PID was recycled by a foreign process fails open', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+    OPENAI_API_KEY: undefined,
+    ANTHROPIC_API_KEY: undefined,
+  }, async () => {
+    const { hostIdFor } = await import('../src/core/persistence/identity.ts');
+    const foreignProc = Bun.spawn(['sleep', '30'], { stdout: 'ignore', stderr: 'ignore' });
+    try {
+      const head = git(repoDir, 'rev-parse', 'HEAD');
+      await writeSyncAnchor(engine, 'default', 'last_commit', head);
+      await engine.executeRaw(
+        `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+         VALUES ('default', $1, 'autopilot', $2, 'idle', $3, now(), now())
+         ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state, observed_head = EXCLUDED.observed_head`,
+        [hostIdFor(engine), foreignProc.pid, head],
+      );
+
+      const handled = await maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
+        probeLocal: () => ({ live: false, reason: 'not_running' }),
+      });
+      expect(handled).toBe(false);
+    } finally {
+      foreignProc.kill();
+      await foreignProc.exited;
+    }
+  }));
+
+  test('unmanaged git checkout with an origin remote queues background pull instead of claiming already_up_to_date', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+    OPENAI_API_KEY: undefined,
+    ANTHROPIC_API_KEY: undefined,
+  }, async () => {
+    const bareRemote = join(rootTmp, 'remote-origin.git');
+    mkdirSync(bareRemote, { recursive: true });
+    git(bareRemote, 'init', '--bare', '-q');
+    const clonedDir = join(rootTmp, 'cloned-with-remote');
+    git(rootTmp, 'clone', '-q', bareRemote, clonedDir);
+    writeFileSync(join(clonedDir, 'hello.md'), '---\ntitle: Hello\n---\nRemote repo note.\n');
+    git(clonedDir, 'add', '.');
+    git(clonedDir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'seed-remote');
+    git(clonedDir, 'push', '-q', 'origin', 'HEAD');
+    const clonedHead = git(clonedDir, 'rev-parse', 'HEAD');
+
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, config, last_commit) VALUES ('remote-src', 'Remote Src', $1, '{}'::jsonb, $2)
+       ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, last_commit = EXCLUDED.last_commit`,
+      [clonedDir, clonedHead],
+    );
+
+    const prevSource = process.env.GBRAIN_SOURCE;
+    process.env.GBRAIN_SOURCE = 'remote-src';
+    try {
+      const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
+      const { value, stdout } = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+        probeLocal: () => ({
+          live: true,
+          pid: 51515,
+          heartbeat_age_seconds: 5,
+          stale_after_seconds: 900,
+          phase: 'sleep',
+          next_tick_at: null,
+        }),
+        readNotifier: async () => null,
+      }));
+      expect(value).toBe(true);
+      const parsed = JSON.parse(stdout.trim());
+      expect(parsed.status).toBe('delegated_to_autopilot');
+      expect(parsed.action).toBe('queued');
+      expect(parsed.freshness.up_to_date).toBe(false);
+      expect(typeof parsed.job_id).toBe('number');
+      const queuedRows = await engine.executeRaw<{ data: { sourceId?: string; noPull?: boolean } }>(
+        `SELECT data FROM minion_jobs WHERE id = $1`,
+        [parsed.job_id],
+      );
+      expect(queuedRows[0]?.data.sourceId).toBe('remote-src');
+      expect(queuedRows[0]?.data.noPull).toBe(false);
+
+      // When managed mode is enabled on the same source, HEAD === last_commit IS already_up_to_date.
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      try {
+        const managedRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+          probeLocal: () => ({
+            live: true,
+            pid: 51515,
+            heartbeat_age_seconds: 5,
+            stale_after_seconds: 900,
+            phase: 'sleep',
+            next_tick_at: null,
+          }),
+          readNotifier: async () => null,
+        }));
+        expect(managedRun.value).toBe(true);
+        const managedParsed = JSON.parse(managedRun.stdout.trim());
+        expect(managedParsed.action).toBe('already_up_to_date');
+        expect(managedParsed.freshness.up_to_date).toBe(true);
+      } finally {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      }
+    } finally {
+      if (prevSource === undefined) delete process.env.GBRAIN_SOURCE;
+      else process.env.GBRAIN_SOURCE = prevSource;
+      await engine.executeRaw(`DELETE FROM sources WHERE id = 'remote-src'`);
+    }
+  }));
+
+  test('source with syncEnabled=false, non-default PGLite checkout, unrelated notifier row, and invalid GBRAIN_SOURCE all fail open', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+    OPENAI_API_KEY: undefined,
+    ANTHROPIC_API_KEY: undefined,
+  }, async () => {
+    const { hostIdFor } = await import('../src/core/persistence/identity.ts');
+    const secondDir = join(rootTmp, 'second-checkout');
+    mkdirSync(secondDir, { recursive: true });
+    git(secondDir, 'init', '-q');
+    writeFileSync(join(secondDir, 'two.md'), '---\ntitle: Two\n---\nSecond source.\n');
+    git(secondDir, 'add', '.');
+    git(secondDir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'seed-two');
+    const secondHead = git(secondDir, 'rev-parse', 'HEAD');
+
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, config, last_commit) VALUES
+        ('opt-out-src', 'Opt Out', $1, '{"syncEnabled":false}'::jsonb, $2),
+        ('second-src', 'Second Src', $1, '{}'::jsonb, $2)
+       ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, config = EXCLUDED.config, last_commit = EXCLUDED.last_commit`,
+      [secondDir, secondHead],
+    );
+
+    const liveLocal = () => ({
+      live: true as const,
+      pid: 61616,
+      heartbeat_age_seconds: 5,
+      stale_after_seconds: 900,
+      phase: 'sleep' as const,
+      next_tick_at: null,
+    });
+
+    const prevSource = process.env.GBRAIN_SOURCE;
+    try {
+      // 1. syncEnabled=false fails open even with live autopilot
+      process.env.GBRAIN_SOURCE = 'opt-out-src';
+      expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+
+      // 2. Non-default checkout on single-owner PGLite whose local_path != sync.repo_path fails open
+      process.env.GBRAIN_SOURCE = 'second-src';
+      expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+
+      // 3. Invalid GBRAIN_SOURCE fails open (so resolveCliSyncSource surfaces the canonical error)
+      process.env.GBRAIN_SOURCE = 'definitely-does-not-exist';
+      expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+
+      // 4. An autopilot notifier row for 'second-src' must NOT vouch for 'default'
+      delete process.env.GBRAIN_SOURCE;
+      const fakeAutopilot = Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 30000)', '--', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
+      try {
+        await engine.executeRaw(
+          `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+           VALUES ('second-src', $1, 'autopilot', $2, 'idle', $3, now(), now())
+           ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
+          [hostIdFor(engine), fakeAutopilot.pid, secondHead],
+        );
+        expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
+          probeLocal: () => ({ live: false, reason: 'not_running' }),
+        })).toBe(false);
+      } finally {
+        fakeAutopilot.kill();
+        await fakeAutopilot.exited;
+      }
+    } finally {
+      if (prevSource === undefined) delete process.env.GBRAIN_SOURCE;
+      else process.env.GBRAIN_SOURCE = prevSource;
+      await engine.executeRaw(`DELETE FROM sources WHERE id IN ('opt-out-src', 'second-src')`);
     }
   }));
 
@@ -497,9 +701,9 @@ describe('bare gbrain sync under live autopilot', () => {
       });
       expect(stderr).toContain('--foreground');
 
-      // Full end-to-end runSync(['--source', 'managed-a', '--json']) with real DB autopilot notifier row
+      // Full end-to-end CLI runSync(['--source', 'managed-a', '--json'], { ownSignals: true }) with real DB autopilot notifier row
       const { hostIdFor } = await import('../src/core/persistence/identity.ts');
-      const sleeper = Bun.spawn(['sleep', '30'], { stdout: 'ignore', stderr: 'ignore' });
+      const sleeper = Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 30000)', '--', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
       try {
         const managedHead = git(managedDir, 'rev-parse', 'HEAD');
         await engine.executeRaw(
@@ -509,7 +713,7 @@ describe('bare gbrain sync under live autopilot', () => {
           [hostIdFor(engine), sleeper.pid, managedHead],
         );
         const e2eStart = Date.now();
-        const e2e = await captureRun(() => runSync(engine, ['--source', 'managed-a', '--json']));
+        const e2e = await captureRun(() => runSync(engine, ['--source', 'managed-a', '--json'], { ownSignals: true }));
         expect(e2e.exitCode).toBeNull();
         expect(Date.now() - e2eStart).toBeLessThan(3_000);
         const envJson = JSON.parse(e2e.stdout.trim());
