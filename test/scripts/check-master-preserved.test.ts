@@ -342,3 +342,30 @@ test('transitive-only addon importer remains a named routing limit', () => {
   f.git('merge', '--ff-only', 'master'); f.commit('src/eval/example/indirect.ts', "import './direct.ts';");
   expect(f.run('--branch', 'fix/plain').stdout.toString()).toContain('not a Rust PR');
 });
+
+for (const operation of ['delete', 'rename', 'remove-import']) test(`base-side direct importer selects a plain branch after ${operation}`, () => {
+  const f = fixture(); const path = 'src/eval/example/direct.ts';
+  f.git('switch', '-q', 'master');
+  f.commit(path, "import '../../core/rust-engine/addon-loader.ts';");
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
+  if (operation === 'delete') f.git('rm', path);
+  else if (operation === 'rename') { f.git('mv', path, 'src/eval/example/moved.ts'); writeFileSync(join(f.root, 'src/eval/example/moved.ts'), '// removed import'); f.git('add', 'src/eval/example/moved.ts'); }
+  else { writeFileSync(join(f.root, path), '// removed import'); f.git('add', path); }
+  f.git('commit', '-qm', operation);
+  const r = f.run('--branch', 'fix/plain');
+  expect(r.stdout.toString()).not.toContain('not a Rust PR');
+  if (operation !== 'remove-import') expect(r.exitCode).toBe(1);
+});
+
+for (const [alias, specifier, target] of [
+  ['@/*', '@/core/rust-engine/addon-loader.ts', 'src/*'],
+  ['@loader', '@loader', 'src/core/rust-engine/addon-loader.ts'],
+  ['@engine/*/entry', '@engine/rust-engine/entry', 'src/core/*/addon-loader.ts'],
+]) test(`committed tsconfig alias ${alias} selects a direct importer`, () => {
+  const f = fixture(); f.git('switch', '-q', 'master');
+  f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { [alias]: [target] } } }));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
+  f.commit('src/eval/example/alias.ts', `import '${specifier}';`);
+  writeFileSync(join(f.root, 'tsconfig.json'), '{}');
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+});

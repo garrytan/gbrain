@@ -197,18 +197,34 @@ export function isRustPullRequest(root: string, headRef: string, branch: string)
   const base = uniqueMergeBase(root, master, head);
   const changed = git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').filter(Boolean);
   if (changed.some(path => ENGINE_WIRING.has(path) || /^(rust\/|src\/commands\/rust-|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path))) return true;
-  const candidate = tree(root, head);
-  // Inspect committed candidate blobs only; never load or execute candidate code.
+  // Scan both committed sides so deletion, rename and import removal still select.
+  // Resolve each side's own tsconfig paths; never load or execute candidate code.
+  return [head, master].some(ref => hasChangedAddonImporter(root, ref, changed));
+}
+
+function hasChangedAddonImporter(root: string, ref: string, changed: string[]): boolean {
+  const entries = tree(root, ref);
+  const config = entries.has('tsconfig.json') ? JSON.parse(git(root, 'show', `${ref}:tsconfig.json`)) : {};
+  const options = config.compilerOptions ?? {};
+  const aliases = Object.entries(options.paths ?? {}) as [string, string[]][];
   // Direct literal imports (including type/dynamic imports and re-exports) count.
   // Conservative text matches can over-select; transitive importers are outside scope.
   return changed.some(path => {
-    if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(candidate.get(path) ?? '')) return false;
-    const source = git(root, 'show', `${head}:${path}`);
+    if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(entries.get(path) ?? '')) return false;
+    const source = git(root, 'show', `${ref}:${path}`);
     const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)["']([^"'\r\n]+)["']/g);
     for (const match of imports) {
       const specifier = match[1]!;
       const resolved = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(path), specifier)) : specifier;
       if (resolved === 'src/core/rust-engine/addon-loader.ts') return true;
+      for (const [pattern, targets] of aliases) {
+        const star = pattern.indexOf('*');
+        const prefix = star < 0 ? pattern : pattern.slice(0, star);
+        const suffix = star < 0 ? '' : pattern.slice(star + 1);
+        if (star < 0 ? specifier !== pattern : !specifier.startsWith(prefix) || !specifier.endsWith(suffix) || specifier.length < prefix.length + suffix.length) continue;
+        const capture = star < 0 ? '' : specifier.slice(prefix.length, specifier.length - suffix.length);
+        if (targets.some(target => posix.normalize(posix.join(options.baseUrl ?? '.', target.replace('*', capture))) === 'src/core/rust-engine/addon-loader.ts')) return true;
+      }
     }
     return false;
   });
