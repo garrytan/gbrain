@@ -1,5 +1,5 @@
 //! The doctor's managed-sync, purge, atom and re-chunk checkpoint reads
-//! (`persistence/doctor_checkpoint_rows.rs`): each statement's filters, its ordering and the stamps
+//! (`persistence/doctor_checkpoint_rows.rs`): each statement's filters, its ordering and the times
 //! it reports, over rows written the way the store holds them.
 
 use gbrain_store::env::{Env, uuid_from_bytes};
@@ -141,7 +141,7 @@ fn purge_parks_list_the_records_whose_tombstone_was_deleted_at_the_recorded_time
 }
 
 #[test]
-fn a_cursor_is_unfinished_unless_a_failure_stamped_before_it_names_the_same_fingerprint() {
+fn a_cursor_is_unfinished_unless_a_failure_written_before_it_names_the_same_fingerprint() {
     let (s, clock) = brain("cursors");
     source(&s, "default", json!({}));
     put(&s, "managed-sync", "done", json!({ "done": true }));

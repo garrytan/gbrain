@@ -41,7 +41,7 @@ gives most of them no order. `updated_at`, `read_at` and `held_at` are full-micr
 | JS | Resolves |
 | --- | --- |
 | `brain.listPurgeParks(op)` | `[{fingerprint, park}]`: the `op` records whose page (`source_id`, `slug`) is a tombstone deleted at the recorded `deleted_us` |
-| `brain.listUnfinishedManagedSyncCursors()` | fingerprints of `managed-sync` cursors whose `done` is not `true`, less those with a `managed-sync-failure` row stamped before the cursor |
+| `brain.listUnfinishedManagedSyncCursors()` | fingerprints of `managed-sync` cursors whose `done` is not `true`, less those with a `managed-sync-failure` row written before the cursor |
 | `brain.listManagedSyncPassStops(sourceIds)` | `[{fingerprint, updated_at, failure}]`: `managed-sync-failure` rows of a live source incarnation with no `managed-sync` row |
 | `brain.listManagedSyncBacklogHeaders()` | the first record of each unfinished cursor of a registered source at its current incarnation (or one recording none) |
 | `brain.readManagedSyncPassRow(op, fingerprint)` | `{value, updated_at, read_at}`, or null; `read_at` is the transaction clock, else now |

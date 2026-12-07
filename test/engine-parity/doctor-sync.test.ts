@@ -50,14 +50,14 @@ describe('doctor sync reads', () => {
       const wikiInc = String((await engine.readSourceState('wiki'))!.incarnation);
       const goneInc = String((await engine.readSourceState('gone'))!.incarnation);
       const checkpoint = { kind: 'managed_sync_checkpoint' };
-      // The requests the cursors wait on: a checkpoint that lost the last_commit race, one the slug-root mode refused, an open import, a pass stamp.
+      // The requests the cursors wait on: a checkpoint that lost the last_commit race, one the slug-root mode refused, an open import, a pass checkpoint.
       const moved = await admit(engine, 1, 'repo', checkpoint);
       await settle(engine, moved, 'failed', { code: 'revision_conflict', message: CHECKPOINT_MOVED_MESSAGE });
       const slug = await admit(engine, 2, 'repo', checkpoint);
       await settle(engine, slug, 'conflict', { code: 'slug_root_mode_mismatch', message: 'The slug root changed.', detail: { origin: 'parity' } });
       await admit(engine, 3, 'repo', { kind: 'managed_sync_import', cursorKey: 'c-open' });
-      const stamp = await admit(engine, 4, 'repo', { kind: 'managed_sync_checkpoint', passId: 'pass-1' });
-      await settle(engine, stamp, 'failed', { code: 'slug_root_mode_mismatch', message: 'The slug root changed.' });
+      const passCheckpoint = await admit(engine, 4, 'repo', { kind: 'managed_sync_checkpoint', passId: 'pass-1' });
+      await settle(engine, passCheckpoint, 'failed', { code: 'slug_root_mode_mismatch', message: 'The slug root changed.' });
       await admit(engine, 5, 'wiki', { kind: 'managed_sync_import' });
       await admit(engine, 6, 'gone', { kind: 'managed_sync_import' });
 
@@ -67,7 +67,7 @@ describe('doctor sync reads', () => {
         pending: { requestId, intent: { kind: 'managed_sync_checkpoint', slice: { done: false } } }, authority: writer, ...over });
       const failure = (key: string, over: Record<string, unknown> = {}) =>
         ({ source_id: 'repo', source_incarnation: inc, run_id: `run-${key}`, request_id: rid(1), path: 'a.md', code: 'import_failed', cursor_key: key, ...over });
-      // Written in stamp order: the Rust store stamps each write with its own clock (writeCheckpointAt).
+      // Written in time order: the Rust store times each write with its own clock (writeCheckpointAt).
       const seeds: Array<[string, string, unknown]> = [
         ['managed-sync', 'c-superseded', cursor('run-s', rid(1))],
         ['managed-sync', 'c-done', cursor('run-d', rid(1), { done: true })],
@@ -92,9 +92,9 @@ describe('doctor sync reads', () => {
       }
       await archiveSource(engine, backend, 'gone');
 
-      // The incarnations and stamps differ per arm, and the SQL arms stamp what is written: compare them by role.
+      // The incarnations and write times differ per arm, and the SQL arms record the time of what is written: compare them by role.
       const named = (value: unknown): unknown => JSON.parse(JSON.stringify(value), (_k, v) => typeof v !== 'string' ? v
-        : /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) ? '<stamp>' : v.split(inc).join('<repo>').split(wikiInc).join('<wiki>').split(goneInc).join('<gone>'));
+        : /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) ? '<time>' : v.split(inc).join('<repo>').split(wikiInc).join('<wiki>').split(goneInc).join('<gone>'));
       const byKey = <T extends { cursor_key: string }>(rows: T[]) => [...rows].sort((a, b) => a.cursor_key.localeCompare(b.cursor_key));
       const sets = (rows: Awaited<ReturnType<typeof engine.listManagedSyncOrphanRowsets>>) => ({
         cursors: rows.cursors, failures: rows.failures, passes: rows.passes, retiredCursors: rows.retiredCursors, retiredFailures: rows.retiredFailures,
@@ -113,7 +113,7 @@ describe('doctor sync reads', () => {
         { state: 'conflict', request_id: rid(2), error_code: 'slug_root_mode_mismatch', error_message: 'The slug root changed.', error_detail: { origin: 'parity' } });
       expect(result.cursors.find((row: { cursor_key: string }) => row.cursor_key === 'c-moved').failure).toMatchObject({ code: 'import_failed', cursor_key: 'c-moved' });
       expect(result.cursors.find((row: { cursor_key: string }) => row.cursor_key === 'c-moved').path).toBe('p3.md');
-      // By source, then stamp: the live cursors of repo in the order they were written, then wiki's (the archived source's is left out).
+      // By source, then time: the live cursors of repo in the order they were written, then wiki's (the archived source's is left out).
       expect(keysOf(result.orphans.cursors)).toEqual(['c-superseded', 'c-moved', 'c-slug', 'c-open', 'c-other']);
       const flags = (rows: Array<Record<string, unknown>>) => Object.fromEntries(rows.map(row => [row.cursor_key, [row.checkpoint_moved, row.slug_mode_refused, row.superseded, row.pending_state]]));
       expect(flags(result.orphans.cursors)).toEqual({

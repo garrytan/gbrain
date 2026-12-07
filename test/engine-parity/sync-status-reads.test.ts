@@ -217,7 +217,7 @@ describe('engine parity: sync status reads', () => {
       await seedSourceBinding(engine, 'other', await incarnationOf(engine, 'other'), wt.other);
       const read = async (id: string) => {
         const row = await engine.readSyncStatusCommittedRow(id);
-        return { n: Number(row.n), git_push_held: row.git_push_held, fence_held: row.fence_held, last_committed_at: row.last_committed_at === null ? null : Number.isNaN(new Date(row.last_committed_at as string).getTime()) ? 'not a time' : 'stamp' };
+        return { n: Number(row.n), git_push_held: row.git_push_held, fence_held: row.fence_held, last_committed_at: row.last_committed_at === null ? null : Number.isNaN(new Date(row.last_committed_at as string).getTime()) ? 'not a time' : 'time' };
       };
       const before = { repo: await read('repo'), idle: await read('idle') };
       const settleAs = async (n: number, source: string, intent: Record<string, unknown>, state: 'committed' | 'failed', worktree: string) => {
@@ -240,18 +240,18 @@ describe('engine parity: sync status reads', () => {
       await recordFenceRetirement(engine, 'repo', 'notes/x', 1, { fact: 'a fact', visibility: 'world', state: 'held' });
       const fenceHeld = { repo: await read('repo'), other: await read('other'), idle: await read('idle') };
       const result = { before, counted, pushHeld, fenceHeld };
-      const stamp = 'stamp';
+      const time = 'time';
       expect(result).toEqual({
         before: { repo: { n: 0, git_push_held: false, fence_held: false, last_committed_at: null }, idle: { n: 0, git_push_held: false, fence_held: false, last_committed_at: null } },
         counted: {
-          repo: { n: 2, git_push_held: false, fence_held: false, last_committed_at: stamp },
-          other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: stamp },
+          repo: { n: 2, git_push_held: false, fence_held: false, last_committed_at: time },
+          other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: time },
           idle: { n: 0, git_push_held: false, fence_held: false, last_committed_at: null },
         },
-        pushHeld: { repo: { n: 2, git_push_held: true, fence_held: false, last_committed_at: stamp }, other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: stamp } },
+        pushHeld: { repo: { n: 2, git_push_held: true, fence_held: false, last_committed_at: time }, other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: time } },
         fenceHeld: {
-          repo: { n: 2, git_push_held: true, fence_held: true, last_committed_at: stamp },
-          other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: stamp },
+          repo: { n: 2, git_push_held: true, fence_held: true, last_committed_at: time },
+          other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: time },
           idle: { n: 0, git_push_held: false, fence_held: false, last_committed_at: null },
         },
       });
@@ -392,7 +392,7 @@ describe('engine parity: sync status reads', () => {
         return { writeback_failed: row.writeback_failed, refresh: refresh && {
           ...refresh, id: typeof refresh.id, worktree_id: refresh.worktree_id === worktree, owner_host_id: refresh.owner_host_id === owner,
           barrier_sequence: refresh.barrier_sequence === null ? null : Number.isFinite(Number(refresh.barrier_sequence)) ? 'sequence' : 'bad',
-          updated_at: Number.isNaN(new Date(refresh.updated_at as string).getTime()) ? 'bad' : 'stamp' } };
+          updated_at: Number.isNaN(new Date(refresh.updated_at as string).getTime()) ? 'bad' : 'time' } };
       };
       const none = { repo: await pick('repo'), other: await pick('other') };
       // Two committed requests of the worktree are listed as the pass's writeback; only the one whose Git effect failed names itself.
@@ -410,7 +410,7 @@ describe('engine parity: sync status reads', () => {
         topologyGeneration: '1', oldHead: 'h1', targetHead: 'h2', upstreamRef: 'origin/main', preserved: [], outcome: { phase: 'parity' } }));
       const refreshing = { repo: await pick('repo'), peer: await pick('peer'), other: await pick('other') };
       const result = { none, unfailed, failed, refreshing };
-      const refresh = { id: 'string', worktree_id: true, state: 'draining', source_ids: ['repo', 'peer'], outcome: { phase: 'parity' }, old_head: 'h1', target_head: 'h2', owner_host_id: true, updated_at: 'stamp' };
+      const refresh = { id: 'string', worktree_id: true, state: 'draining', source_ids: ['repo', 'peer'], outcome: { phase: 'parity' }, old_head: 'h1', target_head: 'h2', owner_host_id: true, updated_at: 'time' };
       expect(result.none).toEqual({ repo: { writeback_failed: null, refresh: null }, other: { writeback_failed: null, refresh: null } });
       expect(result.unfailed).toEqual({ writeback_failed: null, refresh: null });
       expect(result.failed).toEqual({ writeback_failed: rid(2), refresh: null });

@@ -14,7 +14,7 @@
  *  - Seam: typed writers only: putPage, softDeletePage, recordPurgeFailure, recordManagedSyncFailure and
  *    runSyncStatement('checkpoint_put_first') for the sync rows, recordIdentityDowngrades for the identity downgrades, and
  *    writeOpCheckpointRecord for the managed-atoms and credential-reseal-hold rows, which have no other writer on a
- *    Rust brain (their writers run through executeRaw). Stamps and generated ids differ by arm and are labelled.
+ *    Rust brain (their writers run through executeRaw). Times and generated ids differ by arm and are labelled.
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -154,10 +154,10 @@ describe('doctor checkpoint reads', () => {
   // ---- Non-empty brains: each read lists what the engine's own writers recorded. ----
 
   const note = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `Body of ${slug}.`, timeline: '' });
-  /** A stamp as the arm returns it (a Date, or the text of one): present and a real time. */
-  const stamp = (value: unknown): string => {
+  /** A time as the arm returns it (a Date, or the text of one): present and a real time. */
+  const timeOf = (value: unknown): string => {
     const at = value instanceof Date ? value.getTime() : Date.parse(String(value));
-    return Number.isNaN(at) ? `not a stamp: ${String(value)}` : '<stamp>';
+    return Number.isNaN(at) ? `not a time: ${String(value)}` : '<time>';
   };
   const bytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
   const incarnationOf = async (engine: BrainEngine, id: string) => String((await engine.readSourceState(id))!.incarnation);
@@ -244,7 +244,7 @@ describe('doctor checkpoint reads', () => {
 
       const label = (id: string, incarnation: string | undefined) => incarnation === undefined ? null : incarnation === inc[id as keyof typeof inc] ? '<live>' : incarnation;
       const byFingerprint = <T extends { fingerprint: string }>(rows: T[]) => [...rows].sort((a, b) => bytes(a.fingerprint, b.fingerprint));
-      const stops = async (ids?: string[]) => byFingerprint(await engine.listManagedSyncPassStops(ids)).map((row) => ({ fingerprint: row.fingerprint, source: row.failure.source_id, code: row.failure.code, at: stamp(row.updated_at) }));
+      const stops = async (ids?: string[]) => byFingerprint(await engine.listManagedSyncPassStops(ids)).map((row) => ({ fingerprint: row.fingerprint, source: row.failure.source_id, code: row.failure.code, at: timeOf(row.updated_at) }));
       const out = {
         cursors: (await engine.listUnfinishedManagedSyncCursors()).sort(bytes),
         stops: await stops(),
@@ -284,7 +284,7 @@ describe('doctor checkpoint reads', () => {
       await putRow(engine, 'managed-sync-pass-other', `default:${inc.default}`, value('default', 'another op'));
       const shaped = (row: { value: unknown; updated_at: unknown; read_at: unknown } | null) => row && {
         pass: (row.value as { telemetry: { pass_id: string } }).telemetry.pass_id, incarnation: (row.value as { incarnation: string }).incarnation === inc[(row.value as { source_id: string }).source_id] ? '<live>' : 'other',
-        updated: stamp(row.updated_at), read: stamp(row.read_at), clockAfterWrite: Date.parse(String(row.read_at instanceof Date ? row.read_at.toISOString() : row.read_at)) >= Date.parse(String(row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at)) - 1,
+        updated: timeOf(row.updated_at), read: timeOf(row.read_at), clockAfterWrite: Date.parse(String(row.read_at instanceof Date ? row.read_at.toISOString() : row.read_at)) >= Date.parse(String(row.updated_at instanceof Date ? row.updated_at.toISOString() : row.updated_at)) - 1,
       };
       const live = async (ids?: string[]) => (await engine.listLiveManagedSyncPassRows(MANAGED_SYNC_PASS_OP, ids)).sort((a, b) => bytes(a.source_id, b.source_id))
         .map((row) => ({ source_id: row.source_id, ...shaped(row)! }));
@@ -296,7 +296,7 @@ describe('doctor checkpoint reads', () => {
         liveOther: await live(['other', 'missing']),
         liveNone: await live([]),
       };
-      expect(out.one).toEqual({ pass: 'pass-default', incarnation: '<live>', updated: '<stamp>', read: '<stamp>', clockAfterWrite: true });
+      expect(out.one).toEqual({ pass: 'pass-default', incarnation: '<live>', updated: '<time>', read: '<time>', clockAfterWrite: true });
       expect(out.stale?.pass).toBe('pass-default');
       expect(out.none).toBeNull();
       expect(out.live.map((row) => row.source_id)).toEqual(['default', 'gone', 'other']);
@@ -313,7 +313,7 @@ describe('doctor checkpoint reads', () => {
       await createSource(engine, backend, 'other', {}, '/srv/brain/other');
       const page = (slug: string, sourceId: string, sourcePath: string) => engine.putPage(slug, { ...note(slug), source_path: sourcePath }, { sourceId });
       const gone = async (slug: string, sourceId: string) => { await page(slug, sourceId, `${slug}.md`); await engine.softDeletePage(slug, { sourceId }); };
-      // Deleted oldest first: recordIdentityDowngrades stamps each record with its old page's deleted_at.
+      // Deleted oldest first: recordIdentityDowngrades marks each record with its old page's deleted_at.
       await gone('notes/b', 'default');
       await gone('notes/a', 'default');
       await gone('notes/h', 'other');
@@ -379,7 +379,7 @@ describe('doctor checkpoint reads', () => {
       await atom('h-unheld', { ...held('default', null, { requestId: 'r8', locator: 'transcripts/t8' }), held: false });
       await atom('h-store', held('store', null, { requestId: 'r9', locator: 'transcripts/t9' }));
       await atom('h-oldinc', { ...held('default', null, { requestId: 'r10', locator: 'transcripts/t10' }), incarnation: 'stale' });
-      const shaped = async (ids?: string[]) => (await engine.listHeldManagedAtomRows(ids, STORAGE_ROLE)).map((row) => ({ ...row, held_at: stamp(row.held_at), attempts: String(row.attempts) }))
+      const shaped = async (ids?: string[]) => (await engine.listHeldManagedAtomRows(ids, STORAGE_ROLE)).map((row) => ({ ...row, held_at: timeOf(row.held_at), attempts: String(row.attempts) }))
         .sort((a, b) => (a.request_id === null ? 1 : b.request_id === null ? -1 : bytes(a.request_id, b.request_id)));
       const out = { all: await shaped(), other: await shaped(['other']), none: await shaped([]) };
       expect(out.all.map((row): (string | null)[] => [row.request_id, row.source_id, row.kind, row.locator ?? null, row.attempts, row.failure])).toEqual([

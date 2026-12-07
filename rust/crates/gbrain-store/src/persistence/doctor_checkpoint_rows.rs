@@ -29,7 +29,7 @@ const MANAGED_SYNC_FAILURE_OP: &str = "managed-sync-failure";
 const MANAGED_ATOMS_OP: &str = "managed-atoms";
 const CREDENTIAL_RESEAL_HOLD_OP: &str = "credential-reseal-hold";
 
-/// One checkpoint parent: its fingerprint, `completed_keys->0` and stamp.
+/// One checkpoint parent: its fingerprint, `completed_keys->0` and update time.
 struct Row {
     fingerprint: String,
     /// `completed_keys->0`; `None` for an empty list (SQL NULL).
@@ -120,7 +120,7 @@ pub(crate) fn list_purge_parks_in(read: &dyn KvRead, op: &str) -> Result<Value> 
 }
 
 /// `listUnfinishedManagedSyncCursors()`: the fingerprints of unfinished cursors with no failure row
-/// stamped before them.
+/// written before them.
 pub(crate) fn list_unfinished_managed_sync_cursors_in(read: &dyn KvRead) -> Result<Value> {
     let failures: HashMap<String, i64> = rows(read, MANAGED_SYNC_FAILURE_OP)?
         .into_iter()
@@ -190,7 +190,7 @@ pub(crate) fn list_managed_sync_backlog_headers_in(read: &dyn KvRead) -> Result<
     Ok(Value::Array(out))
 }
 
-/// The stamp the reads below report as the engine clock: the transaction's, else now.
+/// The time the reads below report as the engine clock: the transaction's, else now.
 fn read_clock(store: &Store) -> String {
     iso(transaction_clock::transaction_now().unwrap_or_else(|| store.env.now_micros()))
 }

@@ -297,11 +297,11 @@ export async function readManagedSyncOrphanRows(
     const s = sources.find(x => p.fingerprint === `${x.id}:${x.incarnation}`);
     if (!s) continue;
     const k0 = first(p.completed_keys);
-    const stamp = await snap.passStamp(s, k0);
-    if (!(await snap.passSlugModeRefused(s, k0, stamp?.request_id ?? null))) continue;
+    const passRequest = await snap.passStamp(s, k0);
+    if (!(await snap.passSlugModeRefused(s, k0, passRequest?.request_id ?? null))) continue;
     passes.push({
       cursor_key: p.fingerprint, source_id: s.id, source_incarnation: s.incarnation, run_id: text(k0, 'telemetry', 'pass_id') as string,
-      request_id: stamp!.request_id, state: stamp!.state, updated_at: p.updated_at,
+      request_id: passRequest!.request_id, state: passRequest!.state, updated_at: p.updated_at,
     });
   }
 

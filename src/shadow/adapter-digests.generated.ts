@@ -353,7 +353,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/managed-hold.ts", "bcde09e26e2b818f13fb691c5b9a158bb6f4838a50bc10f0a449e3dcbe7be996"],
 
-  ["store-members/managed-sync-orphans.ts", "4f4b47b42227f10af74e32d63301bae47c35c5d780c33be435fe29867d167b31"],
+  ["store-members/managed-sync-orphans.ts", "90628d45ede8e28b785865ed955a0391a974b844b528426eb90cc296f92de2a4"],
 
   ["store-members/managed-sync-store.ts", "e4942a583becb4e22ae89a9b605c1c3324df733b7c0ae8fcde8a69ff83baeaa3"],
 
