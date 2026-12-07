@@ -50,6 +50,7 @@ export interface AssembleTurnParams {
   tokenBudget?: number;
   availableTools?: Set<string>;
   runtimeContext?: Record<string, unknown>;
+  scopeParams?: Record<string, unknown>;
   checkpointSid: string | null;
   workspaceDir: string;
   hasHostResolver: boolean;
@@ -238,7 +239,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
   const scope = classifySessionOwnerScope({
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
-    ...readScopeContextFromRecords(params.runtimeContext),
+    ...readScopeContextFromRecords(params.runtimeContext, params.scopeParams),
     policy: params.sessionScopePolicy,
   });
 

@@ -230,10 +230,12 @@ function registerTailEphemeralHooks(
           dynamicTail,
         });
         if (!injected.applied) {
+          const isStateful = injected.reason === 'stateful_server_thread';
           const nextMode = coordinator.markModelRequestFallback({
             sessionId: scope.sessionId,
             sessionKey: scope.sessionKey,
-            processWide: injected.reason !== 'stateful_server_thread',
+            forceLegacy: isStateful,
+            processWide: !isStateful,
           });
           if (!warnedUnrecognizedShape) {
             warnedUnrecognizedShape = true;

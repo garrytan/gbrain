@@ -1375,7 +1375,7 @@ export function createGBrainContextEngine(ctx: {
       return { ingested: true };
     },
 
-    async assemble({ sessionId, sessionKey, turnId, messages, tokenBudget, availableTools, citationsMode, prompt, runtimeContext }) {
+    async assemble({ sessionId, sessionKey, turnId, messages, tokenBudget, availableTools, citationsMode, prompt, runtimeContext, ...scopeParams }) {
       await ensureSdkLoaded();
       const msgs = Array.isArray(messages) ? messages : [];
       const hasCurrentPrompt = typeof prompt === 'string' && prompt.trim().length > 0;
@@ -1389,17 +1389,9 @@ export function createGBrainContextEngine(ctx: {
       const checkpointSid = sanitizeEngineSessionId(sessionId ?? sessionKey ?? null);
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
       return assembleTurn({
-        sessionId,
-        sessionKey,
-        turnId,
-        messages: msgs,
-        effectiveMessages,
-        hasCurrentPrompt,
-        tokenBudget,
-        availableTools,
+        sessionId, sessionKey, turnId, tokenBudget, availableTools, checkpointSid, workspaceDir,
+        messages: msgs, effectiveMessages, hasCurrentPrompt, scopeParams,
         runtimeContext: runtimeContext as Record<string, unknown> | undefined,
-        checkpointSid,
-        workspaceDir,
         hasHostResolver: typeof ctx.resolveEntities === 'function',
         promptCacheMode: ctx.promptCacheMode,
         sessionScopePolicy: ctx.sessionScopePolicy,

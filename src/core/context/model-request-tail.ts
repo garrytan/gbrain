@@ -161,7 +161,7 @@ function hasNonEmptyStringField(obj: PlainRecord, key: string): boolean {
 }
 
 function injectGoogleInteractions(payload: PlainRecord, wrappedTail: string): InjectDynamicTailResult {
-  if (payload.store === true || hasNonEmptyStringField(payload, 'previous_interaction_id')) {
+  if (payload.store !== false || hasNonEmptyStringField(payload, 'previous_interaction_id')) {
     return { applied: false, format: 'google-interactions', payload, reason: 'stateful_server_thread' };
   }
   const input = payload.input as unknown[];

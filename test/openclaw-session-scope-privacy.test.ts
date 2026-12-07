@@ -169,6 +169,32 @@ describe('P0 fail-closed session/room scope classifier', () => {
       }).ownerBrainAllowed,
     ).toBe(false);
 
+    // Nested subagent (group -> subagent A -> subagent B) cannot bypass via subagent parent alone!
+    const nestedChild = 'agent:main:subagent:child-2';
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild,
+        spawnedBy: childSubagent,
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    // Multi-field lineage: a group requesterSessionKey still denies even when immediate parent is main!
+    const groupOrigin = 'agent:main:telegram:group:-100123456';
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild,
+        parentSessionKey: parentMain,
+        requesterSessionKey: groupOrigin,
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    // Nested subagent with verified owner non-subagent root alongside subagent parent IS allowed!
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild,
+        spawnedBy: childSubagent,
+        requesterSessionKey: parentMain,
+      }).ownerBrainAllowed,
+    ).toBe(true);
+
     // strictOwnerScope rejects unscoped/anonymous keys
     expect(classifySessionOwnerScope({ sessionKey: undefined, policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(false);
     expect(classifySessionOwnerScope({ sessionKey: 'agent:main:fresh-local', policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(false);
@@ -411,6 +437,16 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
       } as never);
       expect(compactSubagentFromGroup.ok).toBe(true);
       expect(compactSubagentFromGroup.result?.gbrain_checkpoint).toEqual({ status: 'skipped', reason: 'non_owner_session' });
+
+      // assemble() ALSO enforces top-level spawnedBy/senderIsOwner outside runtimeContext (matching compact())
+      const assembleTopLevelBlocked = await engine.assemble({
+        sessionId: 's-top',
+        sessionKey: subagentFromGroup,
+        messages: [],
+        prompt: 'Hello',
+        spawnedBy: 'agent:main:telegram:group:-100123456',
+      } as never);
+      expect(assembleTopLevelBlocked.systemPromptAddition).toBeUndefined();
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }

@@ -985,26 +985,114 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
     });
     expect(r4.applied).toBe(false);
     expect(r4.reason).toBe('stateful_server_thread');
+
+    // Interactions API omits store -> defaults to server-side storage (store=true), MUST skip!
+    const gOmittedStore = {
+      model: 'gemini-4-neon',
+      system_instruction: 'Frozen',
+      input: [{ type: 'user_input', content: [{ type: 'text', text: 'Hi' }] }],
+    };
+    const r5 = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'google',
+      payload: gOmittedStore,
+      dynamicTail: '## Live Context\n- Ephemeral only',
+    });
+    expect(r5.applied).toBe(false);
+    expect(r5.reason).toBe('stateful_server_thread');
   });
 
-  test('process-wide silent-hook fallback prevents new sessions from losing turn 1 and caps degraded map at 64 entries', () => {
-    const coord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
-    coord.stageTurnTail({
-      sessionId: 's1',
-      sessionKey: 'agent:main:main',
-      turnId: 'run-1',
-      preTurnMessageCount: 0,
-      dynamicTail: '## Live Context\n- Task',
-      estimatedTailTokens: 20,
-      withdrawalVersion: currentWithdrawalVersion(),
-      expectedMode: 'model_request',
+  test('stateful_server_thread falls back directly to legacy (never prompt_build) and never triggers process-wide degradation on unrelated sessions', async () => {
+    const ws = makeWorkspace(['Stateful task']);
+    const hooks: Record<string, (event: any, ctx?: any) => unknown> = {};
+    let factory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+    pluginEntry.register({
+      pluginConfig: { workspaceDir: ws, promptCacheMode: 'tail_ephemeral', contextFolding: false },
+      config: {
+        plugins: {
+          entries: {
+            'gbrain-context-engine': {
+              enabled: true,
+              hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+            },
+          },
+        },
+      },
+      registerContextEngine: (id, fn) => { if (id === 'gbrain-context-engine') factory = fn; },
+      on: (name, handler) => { hooks[name] = handler; },
     });
-    // Next turn on s1 sees previous turn was never delivered -> degrades process-wide to prompt_build
-    expect(coord.checkPreviousTurnLiveness({ sessionId: 's1', sessionKey: 'agent:main:main' }, 'run-2')).toBe('prompt_build');
-    // Brand-new session s2 starts directly in prompt_build without dropping turn 1!
-    expect(coord.effectiveMode({ sessionId: 's2', sessionKey: 'agent:other:main' })).toBe('prompt_build');
+    try {
+      const engine = factory({ workspaceDir: ws });
+      const ownerMainKey = 'agent:main:main';
+      await engine.assemble({ sessionId: 's-stateful', sessionKey: ownerMainKey, turnId: 'r1', messages: [], prompt: 'Turn 1' });
+      // Stateful OpenAI Responses payload -> skipped, session goes straight to legacy (NOT prompt_build!)
+      const skipped = hooks.before_model_request(
+        {
+          runtime: 'embedded',
+          requestKind: 'turn',
+          provider: 'openai',
+          payload: { model: 'gpt-6.2-astra', previous_response_id: 'resp_1', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Turn 1' }] }] },
+          messages: [],
+        },
+        { sessionId: 's-stateful', sessionKey: ownerMainKey, runId: 'r1' },
+      );
+      expect(skipped).toBeUndefined();
+      // Next turn on s-stateful uses legacy (systemPromptAddition has Live Context) AND before_prompt_build returns undefined!
+      const nextStateful = await engine.assemble({ sessionId: 's-stateful', sessionKey: ownerMainKey, turnId: 'r2', messages: [], prompt: 'Turn 2' });
+      expect(nextStateful.systemPromptAddition).toContain('Stateful task');
+      expect(hooks.before_prompt_build({}, { sessionId: 's-stateful', sessionKey: ownerMainKey, runId: 'r2' })).toBeUndefined();
 
-    // Degraded map stays bounded at <= 64 entries even after 100 distinct sessions degrade
+      // Unrelated session s-stateless STILL runs Layout A (model_request)!
+      const stateless = await engine.assemble({ sessionId: 's-stateless', sessionKey: 'agent:main:local2', turnId: 'r3', messages: [], prompt: 'Stateless' });
+      expect(stateless.systemPromptAddition ?? '').not.toContain('Stateful task');
+      const injected = hooks.before_model_request(
+        {
+          runtime: 'embedded',
+          requestKind: 'turn',
+          provider: 'google',
+          payload: { model: 'gemini-4-neon', contents: [{ role: 'user', parts: [{ text: 'Stateless' }] }], config: { systemInstruction: 'Base' } },
+          messages: [],
+        },
+        { sessionId: 's-stateless', sessionKey: 'agent:main:local2', runId: 'r3' },
+      ) as { payload?: { contents: Array<{ parts: Array<{ text?: string }> }> } };
+      expect(injected?.payload?.contents[0].parts[1]?.text).toContain('Stateful task');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test('process-wide silent-hook fallback requires repeated undelivered turns (an aborted turn after delivery does not demote gateway) and caps degraded map at 64', () => {
+    // 1. After a real delivery, a single aborted/cancelled turn never demotes unrelated sessions
+    const healthy = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+    healthy.stageTurnTail({
+      sessionId: 's1', sessionKey: 'agent:main:main', turnId: 'r1', preTurnMessageCount: 0,
+      dynamicTail: '## Live Context\n- ok', estimatedTailTokens: 20, withdrawalVersion: currentWithdrawalVersion(), expectedMode: 'model_request',
+    });
+    healthy.markModelRequestDelivered({ sessionId: 's1', sessionKey: 'agent:main:main' });
+    // Turn 2 gets cancelled before reaching before_model_request
+    healthy.stageTurnTail({
+      sessionId: 's1', sessionKey: 'agent:main:main', turnId: 'r2', preTurnMessageCount: 0,
+      dynamicTail: '## Live Context\n- cancelled', estimatedTailTokens: 20, withdrawalVersion: currentWithdrawalVersion(), expectedMode: 'model_request',
+    });
+    healthy.checkPreviousTurnLiveness({ sessionId: 's1', sessionKey: 'agent:main:main' }, 'r3');
+    expect(healthy.effectiveMode({ sessionId: 's2', sessionKey: 'agent:main:other' })).toBe('model_request');
+
+    // 2. When NO hook has EVER fired in this process, 2 silent turns escalate process-wide
+    const deadHost = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+    deadHost.stageTurnTail({
+      sessionId: 's1', sessionKey: 'agent:main:main', turnId: 'run-1', preTurnMessageCount: 0,
+      dynamicTail: '## Live Context\n- Task 1', estimatedTailTokens: 20, withdrawalVersion: currentWithdrawalVersion(), expectedMode: 'model_request',
+    });
+    expect(deadHost.checkPreviousTurnLiveness({ sessionId: 's1', sessionKey: 'agent:main:main' }, 'run-2')).toBe('prompt_build');
+    deadHost.stageTurnTail({
+      sessionId: 's2', sessionKey: 'agent:main:s2', turnId: 'run-2', preTurnMessageCount: 0,
+      dynamicTail: '## Live Context\n- Task 2', estimatedTailTokens: 20, withdrawalVersion: currentWithdrawalVersion(), expectedMode: 'model_request',
+    });
+    expect(deadHost.checkPreviousTurnLiveness({ sessionId: 's2', sessionKey: 'agent:main:s2' }, 'run-3')).toBe('prompt_build');
+    // Third session s3 starts directly in prompt_build without dropping turn 1!
+    expect(deadHost.effectiveMode({ sessionId: 's3', sessionKey: 'agent:main:s3' })).toBe('prompt_build');
+
+    // 3. Degraded map stays bounded at <= 64 entries even after 100 distinct sessions degrade
     const capCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: false });
     for (let i = 0; i < 100; i += 1) {
       capCoord.markModelRequestFallback({ sessionId: `sess-${i}` });

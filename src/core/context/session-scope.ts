@@ -47,6 +47,7 @@ export interface SessionScopeInput {
   parentSessionKey?: string | null;
   spawnedBy?: string | null;
   requesterSessionKey?: string | null;
+  lineageKeys?: readonly string[] | null;
   memoryAudience?: { kind?: unknown } | null;
   inputProvenance?: { kind?: unknown } | null;
   channelContext?: { chat?: { type?: unknown } | null } | null;
@@ -134,13 +135,35 @@ function readFirstBoolean(sources: Array<Record<string, unknown> | null | undefi
  */
 const PARENT_LINEAGE_FIELDS = ['parentSessionKey', 'spawnedBy', 'requesterSessionKey', 'parentSession'] as const;
 
+function readAllDistinctStrings(
+  sources: Array<Record<string, unknown> | null | undefined>,
+  keys: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    for (const k of keys) {
+      const v = src[k];
+      if (typeof v !== 'string') continue;
+      const trimmed = v.trim();
+      if (!trimmed) continue;
+      const norm = trimmed.toLowerCase();
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
 export function readScopeContextFromRecords(
   ...sources: Array<Record<string, unknown> | null | undefined>
 ): Omit<SessionScopeInput, 'sessionKey' | 'sessionId' | 'policy'> {
-  const parentLineage = readFirstString(sources, PARENT_LINEAGE_FIELDS);
+  const lineageList = readAllDistinctStrings(sources, PARENT_LINEAGE_FIELDS);
   return {
     agentId: readFirstString(sources, ['agentId']),
-    parentSessionKey: parentLineage,
+    lineageKeys: lineageList.length > 0 ? lineageList : undefined,
     memoryAudience: readFirstObject<{ kind?: unknown }>(sources, 'memoryAudience'),
     inputProvenance: readFirstObject<{ kind?: unknown }>(sources, 'inputProvenance'),
     channelContext: readFirstObject<{ chat?: { type?: unknown } | null }>(sources, 'channelContext'),
@@ -309,21 +332,49 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
     return { ownerBrainAllowed: false, sessionClass: keyClass, agentId, reason: 'session_key_' + keyClass };
   }
 
-  // Spawn / parent lineage check: a subagent spawned from a non-owner/shared room
-  // inherits that hard denial and can never bypass the parent room's privacy gate.
-  const parentKeyRaw =
-    (typeof input.parentSessionKey === 'string' && input.parentSessionKey.trim()) ||
-    (typeof input.spawnedBy === 'string' && input.spawnedBy.trim()) ||
-    (typeof input.requesterSessionKey === 'string' && input.requesterSessionKey.trim()) ||
-    '';
-  if (parentKeyRaw && depth < MAX_LINEAGE_DEPTH && parentKeyRaw.toLowerCase() !== rawKey.toLowerCase()) {
-    const parentDecision = classifyInternal({ sessionKey: parentKeyRaw, policy }, depth + 1);
-    if (!parentDecision.ownerBrainAllowed) {
+  // Collect EVERY distinct parent/requester lineage key so a non-owner origin
+  // cannot hide behind an intermediate owner parent, and deny nested subagents
+  // whose only known parent is another subagent (grandparent origin unverified).
+  const lineageSeen = new Set<string>();
+  const lineageList: string[] = [];
+  const rawLineageCandidates = [
+    ...(Array.isArray(input.lineageKeys) ? input.lineageKeys : []),
+    input.parentSessionKey,
+    input.spawnedBy,
+    input.requesterSessionKey,
+  ];
+  for (const cand of rawLineageCandidates) {
+    if (typeof cand !== 'string') continue;
+    const trimmed = cand.trim();
+    if (!trimmed) continue;
+    const norm = trimmed.toLowerCase();
+    if (norm === rawKey.toLowerCase() || lineageSeen.has(norm)) continue;
+    lineageSeen.add(norm);
+    lineageList.push(trimmed);
+  }
+  const hasLineage = lineageList.length > 0;
+  let hasVerifiedNonSubagentAncestor = false;
+  if (hasLineage && depth < MAX_LINEAGE_DEPTH) {
+    for (const ancKey of lineageList) {
+      const ancDecision = classifyInternal({ sessionKey: ancKey, policy }, depth + 1);
+      if (!ancDecision.ownerBrainAllowed) {
+        return {
+          ownerBrainAllowed: false,
+          sessionClass: keyClass === 'unknown' ? ancDecision.sessionClass : keyClass,
+          agentId,
+          reason: 'non_owner_spawn_lineage',
+        };
+      }
+      if (ancDecision.sessionClass !== 'subagent') {
+        hasVerifiedNonSubagentAncestor = true;
+      }
+    }
+    if (!hasVerifiedNonSubagentAncestor) {
       return {
         ownerBrainAllowed: false,
-        sessionClass: keyClass === 'unknown' ? parentDecision.sessionClass : keyClass,
+        sessionClass: keyClass === 'unknown' ? 'subagent' : keyClass,
         agentId,
-        reason: 'non_owner_spawn_lineage',
+        reason: 'nested_subagent_unverified_origin',
       };
     }
   }
@@ -374,7 +425,7 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
   }
 
   if (keyClass === 'subagent') {
-    if (policy?.strictOwnerScope && !parentKeyRaw && !hasExplicitOwnerAttestation) {
+    if (policy?.strictOwnerScope && !hasVerifiedNonSubagentAncestor && !hasExplicitOwnerAttestation) {
       return { ownerBrainAllowed: false, sessionClass: 'subagent', agentId: effectiveAgentId, reason: 'strict_subagent_missing_lineage' };
     }
     return { ownerBrainAllowed: true, sessionClass: 'subagent', agentId: effectiveAgentId, reason: 'session_key_subagent' };

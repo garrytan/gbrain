@@ -107,10 +107,11 @@ ride ephemerally in a `<gbrain_turn_context>` tail:
   context is never silently dropped.
 
 Stateful server-side thread requests (OpenAI Responses with
-`previous_response_id` or `conversation`, or Google Interactions with
-`store: true` or `previous_interaction_id`) skip `before_model_request`
-injection so the dynamic tail is never persisted remotely and fall back to
-Layout B / `legacy`.
+`previous_response_id` or `conversation`, or Google Interactions without
+`store: false` or with `previous_interaction_id`) skip `before_model_request`
+and fall back directly to `legacy` (`systemPromptAddition`, never Layout B
+`before_prompt_build`) so the dynamic tail is never persisted into a remote
+provider thread.
 
 Within a single turn, `gbrain-context-engine` memoizes its brain reads on
 explicit host turn identifiers (partitioned by brain, source incarnation,

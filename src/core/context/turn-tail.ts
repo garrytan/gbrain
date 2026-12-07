@@ -204,6 +204,7 @@ export interface StagedTurnTail {
   withdrawalVersion: number;
   deliveredByPromptBuild: boolean;
   deliveredByModelRequest: boolean;
+  handledByFallback: boolean;
   expectedMode: EphemeralDeliveryMode;
   createdAtMs: number;
 }
@@ -273,6 +274,8 @@ export class TurnTailCoordinator {
   private readonly order: StagedTurnTail[] = [];
   private readonly degraded = new Map<string, EphemeralDeliveryMode>();
   private globalFallbackMode: EphemeralDeliveryMode | null = null;
+  private everDeliveredHook = false;
+  private silentTurnsWithoutDelivery = 0;
 
   constructor(opts: {
     initialMode: EphemeralDeliveryMode;
@@ -325,12 +328,17 @@ export class TurnTailCoordinator {
     if (
       existing &&
       !isSameTurn &&
+      !existing.handledByFallback &&
       existing.dynamicTail.trim().length > 0 &&
       existing.expectedMode !== 'legacy' &&
       !existing.deliveredByModelRequest &&
       !existing.deliveredByPromptBuild
     ) {
-      this.degradeSession(ref, existing.expectedMode, true);
+      if (!this.everDeliveredHook) {
+        this.silentTurnsWithoutDelivery += 1;
+      }
+      const escalateProcessWide = !this.everDeliveredHook && this.silentTurnsWithoutDelivery >= 2;
+      this.degradeSession(ref, existing.expectedMode, escalateProcessWide);
     }
     return this.effectiveMode(ref);
   }
@@ -358,6 +366,7 @@ export class TurnTailCoordinator {
       withdrawalVersion: params.withdrawalVersion,
       deliveredByPromptBuild: false,
       deliveredByModelRequest: false,
+      handledByFallback: false,
       expectedMode: params.expectedMode,
       createdAtMs: Date.now(),
     };
@@ -385,6 +394,7 @@ export class TurnTailCoordinator {
     const formatted = formatEphemeralTurnTail(entry.dynamicTail);
     if (!formatted) return undefined;
     entry.deliveredByPromptBuild = true;
+    this.everDeliveredHook = true;
     return { appendContext: formatted };
   }
 
@@ -406,9 +416,18 @@ export class TurnTailCoordinator {
   markModelRequestDelivered(ref: SessionRef): void {
     const entry = this.findEntry(ref);
     if (entry) entry.deliveredByModelRequest = true;
+    this.everDeliveredHook = true;
   }
 
-  markModelRequestFallback(ref: SessionRef & { processWide?: boolean }): EphemeralDeliveryMode {
+  markModelRequestFallback(
+    ref: SessionRef & { processWide?: boolean; forceLegacy?: boolean },
+  ): EphemeralDeliveryMode {
+    const entry = this.findEntry(ref);
+    if (entry) entry.handledByFallback = true;
+    if (ref.forceLegacy) {
+      this.clearSession(ref);
+      return this.degradeSession(ref, 'prompt_build', false);
+    }
     return this.degradeSession(ref, 'model_request', ref.processWide === true);
   }
 
