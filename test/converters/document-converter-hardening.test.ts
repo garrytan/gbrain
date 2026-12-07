@@ -18,6 +18,7 @@ import type { OperationContext } from '../../src/core/operations.ts';
 import {
   listPendingDropRecords,
   readAnchoredRegularFile,
+  readConfinedSnapshot,
   removePendingDropRecord,
   writeImmutableSnapshot,
   writePendingDropRecord,
@@ -1175,6 +1176,170 @@ describe('database-backed hardening regressions (#2, #5, #6, #8, #13)', () => {
     expect(typeof avifWasm.default).toBe('string');
     expect(fs.existsSync(pngWasm.default)).toBe(true);
     expect(fs.existsSync(avifWasm.default)).toBe(true);
+  });
+
+  test('B4-errno: readConfinedSnapshot preserves transient lstat errno (EIO/EMFILE) without translating to document_unreadable', async () => {
+    const snapDir = fs.mkdtempSync(path.join(tmpRoot, 'snap-b4-errno-'));
+    const bytes = Buffer.from('k,v\n1,2\n', 'utf8');
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    await writeImmutableSnapshot(snapDir, bytes, sha);
+    const eio = Object.assign(new Error('input/output error'), { code: 'EIO' });
+    await expect(
+      readConfinedSnapshot(snapDir, sha, 1024, {
+        _lstat: async () => {
+          throw eio;
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'EIO' });
+    await expect(readConfinedSnapshot(snapDir, '0'.repeat(64), 1024)).rejects.toMatchObject({
+      code: 'document_unreadable',
+    });
+  });
+
+  test('B6a-longname: 255-byte filename recovery stays <=255 UTF-8 bytes without ENAMETOOLONG or stranding in .pending', async () => {
+    const inboxDir = fs.mkdtempSync(path.join(tmpRoot, 'inbox-b6a-'));
+    const pendingDir = path.join(inboxDir, '.pending');
+    const stub = makeStubWatcher();
+    const longName = 'a'.repeat(251) + '.csv';
+    expect(Buffer.byteLength(longName, 'utf8')).toBe(255);
+    const longPath = path.join(inboxDir, longName);
+    let hooked = false;
+    const emitted: IngestionEvent[] = [];
+    const src = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 10,
+      awaitStabilityMs: 10,
+      _afterStageForArchiveHook: async (stagedPath, origPath) => {
+        if (!hooked) {
+          hooked = true;
+          fs.writeFileSync(stagedPath, 'a,b\nlong-v2,2\n');
+          fs.writeFileSync(origPath, 'a,b\nlong-v3,3\n');
+        }
+      },
+      _watchFactory: () => stub.watcher,
+    });
+    stub.fireReady();
+    await src.start({
+      engine,
+      config: {},
+      emit: (ev) => emitted.push(ev),
+      emitWithAck: async (ev) => {
+        emitted.push(ev);
+        return { accepted: true };
+      },
+      abortSignal: new AbortController().signal,
+      logger: { info() {}, warn() {}, error() {} },
+    });
+    fs.writeFileSync(longPath, 'a,b\nlong-v1,1\n');
+    stub.fireAdd(longPath);
+    await waitFor(() => hooked && emitted.length >= 2, 3000);
+    await new Promise((r) => setTimeout(r, 150));
+    await src.stop();
+
+    expect(fs.readdirSync(pendingDir).filter((n) => n.startsWith('.archiving-'))).toHaveLength(0);
+    const contents: string[] = [];
+    const scanAll = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.name === '.snapshots' || e.name === '.pending') continue;
+        expect(Buffer.byteLength(e.name, 'utf8')).toBeLessThanOrEqual(255);
+        const f = path.join(d, e.name);
+        if (e.isDirectory()) scanAll(f);
+        else contents.push(fs.readFileSync(f, 'utf8'));
+      }
+    };
+    scanAll(inboxDir);
+    const joined = contents.join('\n');
+    expect(joined).toContain('long-v2');
+    expect(joined).toContain('long-v3');
+  });
+
+  test('B6b-concurrent: concurrent same-basename drops from different subdirs both archive cleanly via atomic link', async () => {
+    const inboxDir = fs.mkdtempSync(path.join(tmpRoot, 'inbox-b6b-'));
+    fs.mkdirSync(path.join(inboxDir, 'sub1'), { recursive: true });
+    fs.mkdirSync(path.join(inboxDir, 'sub2'), { recursive: true });
+    const f1 = path.join(inboxDir, 'sub1', 'dup.csv');
+    const f2 = path.join(inboxDir, 'sub2', 'dup.csv');
+    fs.writeFileSync(f1, 'k,v\nfrom-sub1,1\n');
+    fs.writeFileSync(f2, 'k,v\nfrom-sub2,2\n');
+    const stub = makeStubWatcher();
+    const emitted: IngestionEvent[] = [];
+    let barrierCount = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    const src = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 10,
+      awaitStabilityMs: 10,
+      _afterStageForArchiveHook: async () => {
+        barrierCount++;
+        if (barrierCount === 2) releaseBarrier();
+        await Promise.race([barrier, new Promise((r) => setTimeout(r, 500))]);
+      },
+      _watchFactory: () => stub.watcher,
+    });
+    stub.fireReady();
+    await src.start({
+      engine,
+      config: {},
+      emit: (ev) => emitted.push(ev),
+      emitWithAck: async (ev) => {
+        emitted.push(ev);
+        return { accepted: true };
+      },
+      abortSignal: new AbortController().signal,
+      logger: { info() {}, warn() {}, error() {} },
+    });
+    stub.fireAdd(f1);
+    stub.fireAdd(f2);
+    await waitFor(() => emitted.length >= 2 && barrierCount >= 2, 3000);
+    await new Promise((r) => setTimeout(r, 150));
+    await src.stop();
+
+    const archived: string[] = [];
+    const archRoot = path.join(inboxDir, '.archived');
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else archived.push(fs.readFileSync(p, 'utf8'));
+      }
+    };
+    walk(archRoot);
+    expect(archived).toHaveLength(2);
+    expect(archived.join('\n')).toContain('from-sub1');
+    expect(archived.join('\n')).toContain('from-sub2');
+  });
+
+  test('B10-blank-row: XLSX sheet with a blank completed row before node-limit truncation still reports truncated=true', async () => {
+    const xlsx = buildSyntheticZip([
+      {
+        name: 'xl/workbook.xml',
+        data: '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="BlankThenBig" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        data: '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data:
+          '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+          '<row r="1"/>' +
+          '<row r="2">' +
+          Array.from({ length: 15 }, (_, i) => `<c r="A${i + 2}"><v>${i}</v></c>`).join('') +
+          '</row>' +
+          '</sheetData></worksheet>',
+      },
+    ]);
+    const res = await defaultDocumentConverterRegistry.convert(
+      xlsx,
+      { filename: 'blank-then-big.xlsx', extension: '.xlsx' },
+      { maxXmlNodes: 20 },
+    );
+    expect(res.truncated).toBe(true);
+    expect(res.truncatedReason).toContain('xml_node_limit');
   });
 
 });

@@ -183,6 +183,31 @@ function isTransientSnapshotReadError(err: unknown): boolean {
   return typeof code === 'string' && TRANSIENT_SNAPSHOT_ERR_CODES.has(code);
 }
 
+function truncateUtf8ToBytes(str: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  let out = '';
+  let bytes = 0;
+  for (const ch of str) {
+    const b = Buffer.byteLength(ch, 'utf8');
+    if (bytes + b > maxBytes) break;
+    out += ch;
+    bytes += b;
+  }
+  return out;
+}
+
+function buildBoundedSuffixedName(filename: string, suffix: string, maxBytes = 255): string {
+  const ext = extname(filename);
+  const rawStem = filename.slice(0, filename.length - ext.length);
+  const suffixAndExtBytes = Buffer.byteLength(suffix, 'utf8') + Buffer.byteLength(ext, 'utf8');
+  if (suffixAndExtBytes >= maxBytes) {
+    return truncateUtf8ToBytes(`file${suffix}`, maxBytes);
+  }
+  const stem = truncateUtf8ToBytes(rawStem, maxBytes - suffixAndExtBytes) || 'f';
+  return `${stem}${suffix}${ext}`;
+}
+
 function uniqueArchivePath(dir: string, filename: string): string {
   if (!isSafeSingleFilename(filename)) {
     throw new Error(`inbox-folder: unsafe archive filename "${filename}"`);
@@ -197,13 +222,46 @@ function uniqueArchivePath(dir: string, filename: string): string {
   };
   const candidate = assertConfined(join(dirAbs, filename));
   if (!existsSync(candidate)) return candidate;
-  const ext = extname(filename);
-  const stem = filename.slice(0, filename.length - ext.length);
   for (let i = 1; i < 1000; i++) {
-    const next = assertConfined(join(dirAbs, `${stem}-${i}${ext}`));
+    const next = assertConfined(join(dirAbs, buildBoundedSuffixedName(filename, `-${i}`)));
     if (!existsSync(next)) return next;
   }
-  return assertConfined(join(dirAbs, `${stem}-${Date.now()}${ext}`));
+  return assertConfined(join(dirAbs, buildBoundedSuffixedName(filename, `-${Date.now()}`)));
+}
+
+async function publishStagedToArchiveAtomically(
+  stagedPath: string,
+  todayDir: string,
+  filename: string,
+): Promise<string> {
+  if (!isSafeSingleFilename(filename)) {
+    throw new Error(`inbox-folder: unsafe archive filename "${filename}"`);
+  }
+  const dirAbs = resolve(todayDir);
+  const tryLink = async (candidateName: string): Promise<string | null> => {
+    const dest = join(dirAbs, candidateName);
+    const rel = relative(dirAbs, resolve(dest));
+    if (!rel || rel === '.' || relativeEscapesRoot(rel) || isAbsolute(rel)) {
+      throw new Error(`inbox-folder: archive path escapes destination root: "${filename}"`);
+    }
+    try {
+      await link(stagedPath, dest);
+      await unlink(stagedPath).catch(() => {});
+      return dest;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'EEXIST') return null;
+      throw err;
+    }
+  };
+  const first = await tryLink(filename);
+  if (first) return first;
+  for (let i = 1; i < 1000; i++) {
+    const linked = await tryLink(buildBoundedSuffixedName(filename, `-${i}`));
+    if (linked) return linked;
+  }
+  const fallback = await tryLink(buildBoundedSuffixedName(filename, `-${Date.now()}-${randomBytes(3).toString('hex')}`));
+  if (fallback) return fallback;
+  throw new Error(`inbox-folder: unable to acquire unique archive destination for "${filename}"`);
 }
 
 interface InboxDropContext {
@@ -238,7 +296,7 @@ async function archiveOriginalIfUnchanged(
   pendingKey: string,
   identity: CapturedFileIdentity,
   ctx: IngestionSourceContext,
-): Promise<{ replaced: boolean }> {
+): Promise<{ replaced: boolean; stageStranded?: boolean }> {
   let cur;
   try {
     cur = await lstat(absPath);
@@ -283,38 +341,37 @@ async function archiveOriginalIfUnchanged(
     await cfg.afterStageForArchiveHook(stagedPath, absPath);
   }
 
-  const restoreStagedSafely = async (): Promise<void> => {
+  const restoreStagedSafely = async (): Promise<boolean> => {
     let stagedStat;
     try {
       stagedStat = await lstat(stagedPath);
     // silent-read-ok: staged file already vanished before restore
     } catch {
-      return;
+      return true;
     }
     if (stagedStat.isSymbolicLink() || !stagedStat.isFile()) {
       await unlink(stagedPath).catch(() => {});
-      return;
+      return true;
     }
     try {
       await link(stagedPath, absPath);
       await unlink(stagedPath).catch(() => {});
-      return;
+      return true;
     } catch (linkErr) {
       const code = (linkErr as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') return;
+      if (code === 'ENOENT') return true;
     }
-    // Original path is already occupied (or cross-device): move staged file to a unique
+    // Original path is already occupied: move staged file to a UTF-8 byte-bounded (<=255)
     // non-colliding recovery name inside inboxDirAbs so neither version is lost or stranded.
     const safeBase = isSafeSingleFilename(filename) ? filename : basename(absPath);
-    const ext = extname(safeBase);
-    const stem = safeBase.slice(0, safeBase.length - ext.length);
     for (let i = 1; i <= 100; i++) {
-      const recovered = join(cfg.inboxDirAbs, `${stem}-recovered-${stageNonce.slice(0, 6)}-${i}${ext}`);
+      const recoveredName = buildBoundedSuffixedName(safeBase, `-recovered-${stageNonce.slice(0, 6)}-${i}`);
+      const recovered = join(cfg.inboxDirAbs, recoveredName);
       try {
         await link(stagedPath, recovered);
         await unlink(stagedPath).catch(() => {});
         cfg.scheduleRescan(recovered, ctx);
-        return;
+        return true;
       } catch (recErr) {
         const recCode = (recErr as NodeJS.ErrnoException | null)?.code;
         if (recCode === 'EEXIST') continue;
@@ -322,6 +379,7 @@ async function archiveOriginalIfUnchanged(
       }
     }
     ctx.logger.warn(`inbox-folder: unable to restore staged file ${stagedPath}; preserving in place`);
+    return false;
   };
 
   // Final bounded no-follow byte verification after move to defeat microsecond overwrite races.
@@ -329,25 +387,25 @@ async function archiveOriginalIfUnchanged(
     try {
       const stagedRead = await readAnchoredRegularFile(cfg.pendingDirAbs, stagedPath, cfg.maxInputBytes);
       if (stagedRead.sha256 !== identity.sha256) {
-        await restoreStagedSafely();
-        return { replaced: true };
+        const restored = await restoreStagedSafely();
+        return { replaced: true, ...(!restored ? { stageStranded: true } : {}) };
       }
     } catch {
-      await restoreStagedSafely();
-      return { replaced: true };
+      const restored = await restoreStagedSafely();
+      return { replaced: true, ...(!restored ? { stageStranded: true } : {}) };
     }
   }
 
   try {
     const todayDir = join(cfg.archiveDirAbs, archiveDateFolder(new Date()));
     await mkdir(todayDir, { recursive: true });
-    const dest = uniqueArchivePath(todayDir, filename);
-    await rename(stagedPath, dest);
+    await publishStagedToArchiveAtomically(stagedPath, todayDir, filename);
   } catch (err) {
-    await restoreStagedSafely();
+    const restored = await restoreStagedSafely();
     ctx.logger.warn(
       `inbox-folder: failed to archive ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
     );
+    if (!restored) return { replaced: false, stageStranded: true };
   }
   return { replaced: false };
 }
@@ -442,6 +500,7 @@ async function replayPendingSnapshotRecord(
           ctx,
         );
         if (res.replaced) cfg.scheduleRescan(resolvedOrig, ctx);
+        if (res.stageStranded) return;
       } else {
         // Original path now holds a newer version — leave it alone and ingest it cleanly.
         cfg.scheduleRescan(resolvedOrig, ctx);
@@ -619,6 +678,7 @@ async function handleInboxFileAdd(
   }
 
   let replacedDuringDispatch = false;
+  let stageStranded = false;
   if (cfg.archiveAfterEmit) {
     const archiveOutcome = await archiveOriginalIfUnchanged(
       cfg,
@@ -629,9 +689,12 @@ async function handleInboxFileAdd(
       ctx,
     );
     replacedDuringDispatch = archiveOutcome.replaced;
+    stageStranded = archiveOutcome.stageStranded === true;
   }
 
-  await removePendingDropRecord(cfg.pendingDirAbs, pendingKey);
+  if (!stageStranded) {
+    await removePendingDropRecord(cfg.pendingDirAbs, pendingKey);
+  }
 
   if (replacedDuringDispatch) {
     ctx.logger.info(

@@ -414,11 +414,15 @@ export async function writeImmutableSnapshot(
  * on both directory and file (O_NOFOLLOW), enforces `maxBytes`, and verifies
  * the SHA-256 digest of the read bytes matches `snapshotSha256`.
  */
+const MISSING_PATH_ERR_CODES: ReadonlySet<string> = new Set(['ENOENT', 'ENOTDIR']);
+
 export async function readConfinedSnapshot(
   snapshotDir: string,
   snapshotSha256: string,
   maxBytes: number = DEFAULT_SNAPSHOT_MAX_BYTES,
+  opts?: { _lstat?: typeof lstat },
 ): Promise<Buffer> {
+  const statFn = opts?._lstat ?? lstat;
   const digest = snapshotSha256.trim().toLowerCase();
   if (!SNAPSHOT_SHA256_RE.test(digest)) {
     throw opError(
@@ -431,8 +435,10 @@ export async function readConfinedSnapshot(
   const dirAbs = resolve(snapshotDir);
   let dirSt;
   try {
-    dirSt = await lstat(dirAbs);
-  } catch {
+    dirSt = await statFn(dirAbs);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (!code || !MISSING_PATH_ERR_CODES.has(code)) throw err;
     throw new DocumentConversionError(
       'document_unreadable',
       `Inbox snapshot directory is unavailable; snapshot ${digest.slice(0, 12)} cannot be read.`,
@@ -451,8 +457,10 @@ export async function readConfinedSnapshot(
   const targetPath = join(dirAbs, digest);
   let targetSt;
   try {
-    targetSt = await lstat(targetPath);
-  } catch {
+    targetSt = await statFn(targetPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (!code || !MISSING_PATH_ERR_CODES.has(code)) throw err;
     throw new DocumentConversionError(
       'document_unreadable',
       `Inbox snapshot ${digest.slice(0, 12)} was not found in the private snapshot store.`,

@@ -210,7 +210,14 @@ export class XlsxConverter implements DocumentConverter {
         }
       }
 
-      if (activeCols === 0) continue;
+      if (activeCols === 0) {
+        if (sheetTruncateReason === 'max_children' && !writer.truncated) {
+          writer.markTruncated(`max_rows (${maxRows})`);
+        } else if (sheetTruncateReason === 'xml_node_limit' && !writer.truncated) {
+          writer.markTruncated(`xml_node_limit (${limits.maxXmlNodes})`);
+        }
+        continue;
+      }
 
       if (!writer.appendLine(`## ${sheetName}`)) break;
       if (!writer.appendLine()) break;
