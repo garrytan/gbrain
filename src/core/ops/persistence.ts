@@ -1,6 +1,7 @@
 /** Own-write receipt controls. UUID knowledge alone never grants access. */
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
+import { boundMemberNotLive } from '../access/caller.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
 import { hasScope } from '../scope.ts';
@@ -91,6 +92,13 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
     access.slugPrefixes = intersectPrefixes(access.slugPrefixes, row.grant_ceiling.slugPrefixes);
     access.sourceIds = intersection(access.sourceIds, row.grant_ceiling.sourceIds.includes('*') ? undefined : row.grant_ceiling.sourceIds);
   } else throw denied();
+  // T-C4: receipt permissions are current capabilities, so a credential whose member was disabled or removed after
+  // admission refuses here with the same permission_denied as the verifier's, whatever process serves the caller.
+  if ((principal.kind === 'legacy_token' || principal.kind === 'oauth_client')
+    && await boundMemberNotLive(ctx.engine, principal.kind === 'oauth_client' ? 'client' : 'token', principal.id)) {
+    throw opError('permission_denied', 'The member this credential is bound to is disabled or removed.',
+      'Receipt access needs a credential bound to a live member. Ask the brain host\'s operator to re-enable or rebind it.');
+  }
   return access;
 }
 
