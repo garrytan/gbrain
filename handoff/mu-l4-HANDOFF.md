@@ -5,6 +5,61 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
+## 0c. Update, 2026-12-07 (Mon Dec 7), second fix round
+
+This section supersedes sections 0b, 0a and 0 where they differ. Verification is complete as listed below; /ship is blocked before pass 3.
+
+- The lane owner's 12:59 AM PST ruling authorizes the last fix round, then whole-range pass 3 and the receipt.
+  There is no pass 4. Any new must-fix from pass 3 becomes a dated Known limit, and an A1 entry if privacy-relevant.
+- Pushed lane head: `84c429c6227f1d5aecca2917b27af3dc21bf014c`. Plain commits since 18cd16ffae:
+  d83c9d2b98 p2#14 Rust flagged timeline receipt; 7b16cdbc48 p2#17 retryable identity error;
+  12ceaecac5 p2#5 managed edge origin; c985159119 p2#7 purged alias; a12fd837a3 p2#18 managed earlier entries;
+  a3ed36dce2 p2#20 local deleted-source backlink; 67d2e90b2d p2#11 mixed-case/redacted trust lookup;
+  7a84895c00 p2#12 owner change on a newly registered source; b2d6388260 managed link-markup test;
+  84c429c622 changelog corrections, A1 additions and test loss.
+- **A1 means fixed before the multi-user privacy PR (MU5) opens to master.** Keep ov#2, ov#3, ov#8, ov#4,
+  ov#5 and add p2#5, p2#7 and p2#12. The latter three are fixed in this round, due Wed Dec 9, 6 PM PST.
+  Pass 2 rates ov#12 not privacy-relevant: "trust tier only; reader limits are untouched". It is not A1.
+- Every fix has fail-first evidence in `/var/tmp/mu-l4/evidence/ship2fix/`. p2#14 fails first on the Rust arm,
+  then passes on all three arms. p2#12 fails first on Postgres: the former owner's page lands with no reader
+  limit without waiting; after the fix it waits and is refused with revision_conflict, with no page saved.
+- ov#5, the ov#4 lock test and p2#12 are **Postgres-only**: PGLite and the Rust store take one write at a time,
+  so these tests require two Postgres connections to expose the interleaving.
+- The managed link-markup test now directly checks a member key under redact. Forcing linked markup makes
+  it fail on markup; the real code passes on PGLite and Postgres. The no-backlink assertion is not fail-first.
+- p2#4 is now a Known limit: an existing page's timeline entry has no source-page provenance. It is undated.
+  p2#16 is a note only: the maintenance fallback saves the page/version/receipt without a belief-event append.
+  The existing fallback Known-limit bullet already covers this audit gap; no extra fix was authorized.
+- **Recorded loss:** the plain-member-writes owner-overwrite guard checked nothing from 0274c892a1 to
+  18cd16ffae. The race no longer opened its awaited transaction, so it never made the owner's save on any arm.
+  The earlier "1 fail" was misattributed to trust-write-gate-drift. 18cd16ffae repairs the race; mutation evidence
+  shows the repaired test detects a weakened revision guard. The changelog records the same loss.
+- Disclosures: the S seam and ov#9 no-backlink assertion remain as recorded in 0b. p2#17 runs only on SQL arms:
+  Rust skips an owner's call on its owner-only source as page_not_found before the transaction; not investigated.
+  p2#7 wraps resolveSlugWithAlias to time the purge; p2#11 wraps readPageHiddenFromCaller for the page swap.
+  p2#12 registers the source through a harness fixture and pauses a real owner change through setConfig; pending
+  page projections are drained first so an unrelated source lock does not mask the race. The owner-only check
+  and labelled-only race on a newly registered source are not covered. A-X2 read-back remains undone;
+  managed tests do not run the Rust addon; the B2 Postgres flake remains disclosed.
+- The related owner run reports 1130 pass, 5 skip, 2 todo, 1 fail and 1 error across 66 files. The sole error is
+  a harness selection error: the list included test/helpers/rust-multiuser-owner-child.ts without its required
+  arguments. No test assertion failed. Do not report this run as green.
+- Verification at 84c429c622: targeted lane 246 pass, 0 fail across 15 files; member-write-rechecks 33/0;
+  managed 48/0 on SQL arms (PGLite-only 24/0); tally 8/0. Typecheck, both size checks, JSONB, regen-all,
+  behavior-changes and public-surface pass. All 32 spy files pass. The gate wrapper returns 0 but its
+  trust-write-gate-drift constituent returns 1 (known stale exemption at trunk); do not call all gates green.
+  Full gate output: `/var/tmp/mu-l4/final/run4-84c4.out`. Lane totals aggregate engine-aware tests and generic
+  tests; they are not 246 independent cases on each engine.
+- /ship pass 2 is logged at 84c429c622 with the 12:59 AM ruling. The source serialization follows pass 1:
+  `relayed:LANE-4:0059-PST`; every reason preserves the original source reference verbatim. No pass 3
+  reader was dispatched. The planner selects native `anthropic/claude-opus-5-5`; this machine has no Claude
+  CLI, and the session access catalog has no matching Anthropic credential. The host subagent interface cannot
+  select or verify its model ID. Using the host default would violate the ruling to pin every reader. The GPT
+  reviewer `gpt-6.2-astra` is available but does not replace the required native reader. No receipt and no PR.
+- Item (b), one publication per name, is still due Wed Dec 9. Derivation stays internal; refuse or ignore a caller
+  derivation with a test; remove the guard; obtain Minder's read and a different-family review. At READY, the
+  lane owner starts the separate Gemini review; Fable stays pending.
+
 ## 0b. Update, 2026-12-06 about 11:35 PM PST (Sun Dec 6)
 
 This section supersedes sections 0a and 0 where they differ.
