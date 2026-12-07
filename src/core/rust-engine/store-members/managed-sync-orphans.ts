@@ -13,6 +13,7 @@ import type { ContentReceiptBinding } from '../../engine-sql/owned-content.ts';
 import { CHECKPOINT_MOVED_MESSAGE } from '../../persistence/sync-slug-mode.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, transactionStatement, type StoreMember } from './common.ts';
+import { readPersistenceBrainId } from './persistence-identity.ts';
 
 /** A SQL boolean: true, false or unknown (null). */
 type Bool3 = boolean | null;
@@ -437,8 +438,27 @@ export const deleteManagedSyncManifest: StoreMember<[runId: string], boolean> = 
   return true;
 };
 
-/** No writer binding exists, so no content receipt is bound. */
-export const readContentReceiptBinding: StoreMember<[sourceId: string], ContentReceiptBinding | null> = async () => null;
+/** A source's content receipt with its owner binding, or null when any joined row is absent. */
+export const readContentReceiptBinding: StoreMember<[sourceId: string], ContentReceiptBinding | null> = async (brain, sourceId) => {
+  const member = 'readContentReceiptBinding';
+  const source = await storeCall({ member, sourceId }, () => brain.readSourceState(sourceId)) as SourceRow | null;
+  if (!source || source.archived) return null;
+  const binding = await storeCall({ member, sourceId }, () => brain.getWorktreeBinding(sourceId, null)) as {
+    source_incarnation: string; worktree_id: string; relative_path: string;
+  } | null;
+  if (!binding || binding.source_incarnation !== source.incarnation) return null;
+  const owner = await storeCall({ member, sourceId }, () => brain.readWorktreeOwner(binding.worktree_id)) as {
+    owner_host_id: string | null; manifest: ContentReceiptBinding['manifest'];
+  } | null;
+  if (!owner?.owner_host_id) return null;
+  const host = await storeCall({ member, sourceId }, () => brain.readHostBinding(binding.worktree_id, owner.owner_host_id)) as { local_path: string } | null;
+  const brainId = await readPersistenceBrainId(brain);
+  const key = `shared_skills.content.v1.${sourceId}.${source.incarnation}`;
+  const value = await storeCall({ member, sourceId }, () => brain.getConfig(key));
+  if (!host || !brainId || value === null) return null;
+  return { incarnation: source.incarnation, brain_id: brainId, key, value, owner_host_id: owner.owner_host_id,
+    manifest: owner.manifest, worktree_root: host.local_path, relative_path: binding.relative_path };
+};
 
 /** The config value; the store serializes its writes, so there is no row lock to take. */
 export const readConfigForUpdate: StoreMember<[key: string], string | null> = (brain, key) =>
