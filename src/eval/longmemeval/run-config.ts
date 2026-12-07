@@ -232,6 +232,28 @@ export function dedupeQuestions<Q extends { question_id: string }>(questions: re
   return out;
 }
 
+export interface ReaderPromptOverride {
+  system: string;
+  promptVersion: string;
+}
+
+/** Apply an optional reader prompt override while recomputing its promptSha pin. */
+export function applyReaderPromptOverride<T extends { system: string; promptVersion: string; promptSha: string }>(
+  base: T,
+  override?: ReaderPromptOverride,
+): T {
+  if (!override) return base;
+  if (!override.system.trim() || !override.promptVersion.trim()) {
+    throw new Error('readerPromptOverride requires non-empty system and promptVersion');
+  }
+  return {
+    ...base,
+    system: override.system,
+    promptVersion: override.promptVersion,
+    promptSha: sha256Hex(override.system),
+  };
+}
+
 /** The `question_date` field is optional on disk; the reader emits `Current Date:` only when present. */
 export type DatasetQuestion = LongMemEvalQuestion & { question_date?: string };
 
