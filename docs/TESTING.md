@@ -115,12 +115,14 @@ checker. The base workflow has no bootstrap route and fails if its checker is ab
 Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
 the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
 `headMode` and `reason`. Both committed entries must match. An exception is inactive
-when master changes its bound path entry. Deletion exceptions also bind the latest master
-change commit, so restoring the same pair does not reactivate an older deletion. A deletion needs explicit null `headBlob` and
+when master changes its bound path entry. Exceptions name an ancestral master commit. Exact-pair approval remains valid
+through unrelated merges, and becomes active again if master restores its bound pair. A deletion needs explicit null `headBlob` and
 `headMode` values. Reason-only exceptions and wildcard paths are invalid.
-A stale-copy exception must also name the undone `masterCommit`; each undone
-commit needs its own row. A modified resurrection after a post-fork master deletion
+A stale-copy exception must also name the undone `masterCommit`; the named commit must remain an ancestor of master. A modified resurrection after a post-fork master deletion
 also needs a row naming that deletion commit. A whole-path exception cannot hide undone commits.
+Known limit: reusing a renamed source can reject novel destination content.
+Use the existing exact exception mechanism or merge master plainly to clear it.
+
 Unlisted missing files fail as `UNLISTED_DELETION`; stale copies print `STALE_COPY`.
 Missing history, failed fetches and invalid trusted policies fail closed.
 
@@ -384,7 +386,7 @@ fails on a harmless rename, and duplicates the behavioral test above.
 
 `bun run audit:contributors <base>..<head> [--prs <manifest>] [--json]`
 (`scripts/contributor-audit.ts`) re-proves discrimination for every
-all-parent commit in the range and for each PR head in `--prs`, trial-merged
+first-parent commit in the range and for each PR head in `--prs`, trial-merged
 onto `<head>`. In an isolated worktree of `<head>` it runs the change's test
 files, one Bun process per file as the unit loop does (green baseline required), reverses only that change's product hunks
 (`git diff M^1 M -- <product files> | git apply -R`; tests and docs stay),

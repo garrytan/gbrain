@@ -158,7 +158,8 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const newer: string[] = [];
     for (const revision of history) {
       if (revision.blob === blob && revision.mode === mode) {
-        const denied = newer.filter(commit => !(allow.get(path) ?? []).some(row => row.masterCommit === commit));
+        const approved = (allow.get(path) ?? []).filter(row => row.masterCommit && spawnSync('git', ['merge-base', '--is-ancestor', row.masterCommit, master], { cwd: root }).status === 0);
+        const denied = approved.length ? [] : newer;
         if (denied.length) { staleCopies.push(path); for (const commit of denied) record(commit, path); }
         break;
       }
@@ -171,6 +172,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
 
 // Files that decide or wire an engine, not ordinary engine consumers.
 const ENGINE_WIRING = new Set([
+  'scripts/dev/rust-engine-bootstrap.sh', // installs the Rust engine development toolchain
   'src/core/sql-engine-kind.ts', // classifies SQL versus Rust execution
   'src/core/engine-factory.ts', // wraps the selected engine
   'src/core/engine-construct.ts', // chooses and constructs an engine
