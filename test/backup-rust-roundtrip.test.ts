@@ -87,8 +87,9 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
     const after = await verifyStoreDir(addon, brainDir(into));
     expect(after.verdict).toBe('ok');
     const moved = Object.keys({ ...archived.tags, ...after.tags }).filter(tag => archived.tags[tag]?.sha256 !== after.tags[tag]?.sha256).sort();
-    // Only the records a restore step owns changed: config, the meta record (new brain id, rotated_from), pages (origins), sources, jobs, the commit sequence.
-    expect(moved).toEqual(['43', '4d', '50', '53', '6d', '6f']);
+    // Only the records a restore step owns changed: config, the meta record (new brain id, rotated_from), pages (origins), their keyword index (R), sources, jobs, the commit sequence.
+    // restore.rs:600 writes rebased pages; keyword/index_writer.rs:15-17 tracks every page write.
+    expect(moved).toEqual(['43', '4d', '50', '52', '53', '6d', '6f']);
     expect(JSON.parse(readFileSync(join(into, '.gbrain', 'config.json'), 'utf8'))).toMatchObject({ engine: 'rust', database_path: brainDir(into) });
     expect(readFileSync(join(into, 'memory', 'note.md'), 'utf8')).toContain('Preserve this file');
     // A fresh process reads the restored brain while the original tree cannot be read.
