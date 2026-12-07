@@ -79,14 +79,15 @@ export function refuseCjkKeywordExclusions(
   hasCjkAlias = false,
 ): void {
   if (!ops.hasExclusions) return;
-  if (!hasCjkAlias && !hasCJK(ops.cleanQuery) && !ops.hasCjkExclusions) return;
+  if (!hasCjkAlias && !ops.ftsExclusionsOmitted && !hasCJK(ops.cleanQuery) && !ops.hasCjkExclusions) return;
   const retryArgs: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(p)) {
     if (k === 'match' || k === 'cursor' || k.startsWith('_') || v === undefined) continue;
     retryArgs[k] = v;
   }
   const argv = ['gbrain', 'search', String(p.query ?? '')];
-  if (typeof p.source_id === 'string' && p.source_id.length > 0 && p.source_id !== '__all__') argv.push('--source-id', p.source_id);
+  if (p.source_id === '__all__' || p.all_sources === true) argv.push('--all-sources');
+  else if (typeof p.source_id === 'string' && p.source_id.length > 0) argv.push('--source-id', p.source_id);
   if (typeof p.type === 'string' && p.type.length > 0) argv.push('--type', p.type);
   if (Array.isArray(p.types) && p.types.length > 0) argv.push('--types', JSON.stringify(p.types));
   if (typeof p.limit === 'number' && Number.isFinite(p.limit)) argv.push('--limit', String(p.limit));

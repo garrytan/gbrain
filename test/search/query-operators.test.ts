@@ -329,6 +329,7 @@ describe('matchesNegativeFilter & rowMatchesNegativeFilter (O(N), authored text 
     const big = 'clean text paragraph '.repeat(3200);
     const t0 = performance.now();
     expect(matchesNegativeFilter(big, ops)).toBe(false);
+    // gstack-timing-ok: O(N) non-ReDoS upper-bound contract
     expect(performance.now() - t0).toBeLessThan(100);
   });
 });
@@ -893,23 +894,43 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
       expect(n.why ?? '').not.toContain('draft');
     }
 
-    // #8 (Opus adversarial-native#2): stray '"' in unquoted positive token MUST NOT swallow -x into a required phrase.
+    // #8 (Opus adversarial-native#2 + Astra narrow #8): stray '"' in unquoted positive token MUST NOT
+    // swallow -x into a required phrase OR inject a new -operator from 'le"-archive'.
     const strayQuote = parseQueryOperators('foo"bar -x');
-    expect(strayQuote.compiledWebsearchQuery).not.toContain('"');
     const strayRows = await engine.executeRaw<{ tsq: string }>(
       "SELECT websearch_to_tsquery('english', $1)::text AS tsq",
       [strayQuote.compiledWebsearchQuery],
     );
     expect(strayRows[0]!.tsq).toContain("!'x'");
+    const injectedDash = parseQueryOperators('le"-archive -draft');
+    const injectedRows = await engine.executeRaw<{ tsq: string }>(
+      "SELECT websearch_to_tsquery('english', $1)::text AS tsq",
+      [injectedDash.compiledWebsearchQuery],
+    );
+    expect(injectedRows[0]!.tsq).not.toContain("!'archiv'");
+    expect(injectedRows[0]!.tsq).toContain("!'draft'");
 
-    // #5: Non-English GBRAIN_FTS_LANGUAGE keeps compiledWebsearchQuery positive-only (no bare !'term' on foreign stopwords).
+    // #5 + Astra narrow #1/#5: Non-English GBRAIN_FTS_LANGUAGE keeps compiledWebsearchQuery positive-only,
+    // caps at 4096 chars, AND refuses match:"keyword" with exclusions instead of returning un-vetoed rows.
+    const { ctx: frCtx } = makeCtx(engine);
     try {
-      await withEnv({ GBRAIN_FTS_LANGUAGE: 'french' }, () => {
+      await withEnv({ GBRAIN_FTS_LANGUAGE: 'french' }, async () => {
         resetFtsLanguageCache();
         const fr = parseQueryOperators('le OR projet -brouillon');
         expect(fr.compiledWebsearchQuery).toBe('le OR projet');
         expect(fr.compiledWebsearchQuery).not.toContain('-brouillon');
         expect(matchesNegativeFilter('projet brouillon', fr)).toBe(true);
+        const hugeFr = parseQueryOperators(`${'a'.repeat(4200)} -brouillon`);
+        expect(hugeFr.compiledWebsearchQuery.length).toBeLessThanOrEqual(4096);
+        let frKwErr: unknown;
+        try {
+          await operationsByName.search.handler(frCtx, { query: 'auth -oauth', match: 'keyword', source_id: '__all__' });
+        } catch (e) {
+          frKwErr = e;
+        }
+        expect(frKwErr).toBeInstanceOf(OperationError);
+        expect((frKwErr as OperationError).fix?.ask_user).toBe(true);
+        expect((frKwErr as OperationError).fix?.argv).toContain('--all-sources');
       });
     } finally {
       resetFtsLanguageCache();
