@@ -760,7 +760,7 @@ fn a_delete_removes_the_record_and_the_entry_and_an_effect_delete_spares_a_row_t
 #[test]
 fn clear_removes_every_record_and_entry_of_a_relation_and_the_relation_can_be_carried_again() {
     let s = store();
-    for (n, id) in [U1, U2].iter().enumerate() {
+    for (_n, id) in [U1, U2].iter().enumerate() {
         put_one(
             &s,
             "persistence_worktrees",
@@ -1013,7 +1013,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
     );
     // Two local writers on one credential hash.
     let s = store();
-    for (id, sort) in [(U1, "l1"), (U2, "l2")] {
+    for (id, _sort) in [(U1, "l1"), (U2, "l2")] {
         put_one(
             &s,
             "persistence_local_writers",
@@ -1939,4 +1939,43 @@ fn a_jsonb_number_that_would_lose_digits_is_refused_and_ordinary_numbers_round_t
     );
     put_one(&s, "persistence_effects", ok);
     assert_eq!(native_count(&s, "persistence_effects"), 1);
+}
+
+/// The format number in `FORMAT` and in the record inside the store.
+fn format_numbers(s: &Store, dir: &std::path::Path) -> (u32, u32) {
+    let file = crate::format::read(dir).unwrap().unwrap().format_version;
+    let record: StoredFormat = get_json(&*s.read().unwrap(), &keys::meta("format"))
+        .unwrap()
+        .unwrap();
+    (file, record.format_version)
+}
+
+#[test]
+fn a_carry_moves_a_fresh_store_to_the_seeded_number_the_base_build_already_opens() {
+    let root = std::env::temp_dir().join(format!("gbrain-carry-numbers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("brain");
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    let native = crate::format::FORMAT_VERSION;
+    let seeded = crate::format::SEEDED_FORMAT_VERSION;
+    assert_eq!(format_numbers(&s, &dir), (native, native));
+    // The first carry write claims the store as a seed does, and publishes the seeded number.
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    assert_eq!(format_numbers(&s, &dir), (seeded, seeded));
+    assert_eq!(s.info().format_version, seeded);
+    finish(&s);
+    assert_eq!(format_numbers(&s, &dir), (seeded, seeded));
+    drop(s);
+    // The base release's list of known formats (25 and 26 among them) opens the carried store and changes nothing it
+    // does not know about; a build that stops at 25 refuses it by number, before it reads a carry record.
+    let known: Vec<u32> = crate::format::FORMAT_VERSIONS.to_vec();
+    drop(Store::open_dir_in(&dir, crate::OpenOptions::default(), &known).unwrap());
+    let before = std::fs::read(dir.join("FORMAT")).unwrap();
+    let older: Vec<u32> = known.iter().copied().filter(|v| *v != seeded).collect();
+    let e = Store::open_dir_in(&dir, crate::OpenOptions::default(), &older)
+        .err()
+        .expect("a build that does not list the seeded number refuses");
+    assert_eq!(e.code, crate::error::FORMAT_UNKNOWN);
+    assert_eq!(std::fs::read(dir.join("FORMAT")).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&root);
 }

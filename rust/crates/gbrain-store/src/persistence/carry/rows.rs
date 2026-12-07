@@ -16,7 +16,7 @@ use super::super::worktrees::{
 };
 use super::super::{CHECKPOINT_PATH, COUNTER, CounterRecord, REQUEST_STATES, write_counter};
 use crate::env::{is_uuid, iso};
-use crate::error::{INVALID_STATE, Result, StoreError};
+use crate::error::{Result, StoreError};
 use crate::journal::{PRINCIPAL_KINDS, RequestRecord, write_request};
 use crate::kv::KvWrite;
 use crate::seed::{Row, SeedRow};
