@@ -102,7 +102,8 @@ function keywordFilters(opts: SearchOpts | undefined, params: unknown[]): string
   const dated = `COALESCE(p.effective_date, p.updated_at, p.created_at)`;
   if (opts?.afterDate) filters += add(opts.afterDate, n => `${dated} ${opts.afterDateInclusive ? '>=' : '>'} ${n}::text::timestamptz`);
   if (opts?.beforeDate) filters += add(opts.beforeDate, n => `${dated} ${opts.beforeDateInclusive ? '<=' : '<'} ${n}::text::timestamptz`);
-  if (opts?.sourceIds?.length) filters += add(opts.sourceIds, n => `p.source_id = ANY(${n}::text[])`);
+  if (opts?.sourceIds && opts.sourceIds.length === 0) filters += ' AND FALSE'; // an explicit empty list names no source
+  else if (opts?.sourceIds?.length) filters += add(opts.sourceIds, n => `p.source_id = ANY(${n}::text[])`);
   else if (opts?.sourceId) filters += add(opts.sourceId, n => `p.source_id = ${n}`);
   const hardExclude = buildHardExcludeClause('p.slug', resolveHardExcludes(opts?.exclude_slug_prefixes, opts?.include_slug_prefixes));
   return `${filters} ${hardExclude} ${buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'cc' })} AND cc.modality = 'text'`;

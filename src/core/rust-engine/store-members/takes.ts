@@ -52,6 +52,11 @@ function sourceScope(opts: { sourceId?: unknown; sourceIds?: unknown }): unknown
   return null;
 }
 
+/** `listTakes`'s source filter: an explicit empty `sourceIds` names no source, so it matches no page (not "no scope"). */
+function emptyAwareSourceScope(opts: { sourceId?: unknown; sourceIds?: unknown }): unknown[] | null {
+  return Array.isArray(opts.sourceIds) && opts.sourceIds.length === 0 ? [] : sourceScope(opts);
+}
+
 /** The store's eligibility fields: the base clauses whenever a policy is given, plus its floor and flag suppression. */
 function eligibilityScope(policy: ReadEligibility | undefined) {
   return { eligible_only: Boolean(policy), min_trust: policy?.floor ?? null, suppress_flagged: policy?.suppressFlagged === true };
@@ -106,7 +111,7 @@ export const listTakes: StoreMember<[opts?: TakesListOpts], Take[]> = async (bra
     limit: clampSearchLimit(o.limit, 100, 500),
     // Postgres refuses a non-finite OFFSET; the store refuses anything but a number.
     offset: Number.isFinite(offset) ? offset : String(offset),
-    source_ids: sourceScope(o),
+    source_ids: emptyAwareSourceScope(o),
     ...eligibilityScope(o.eligibility),
     exclude_private: storePagePolicy('listTakes', o.excludePrivate, { callerReaders: true }) ?? null,
   };

@@ -221,7 +221,8 @@ export async function listProposeTakesCandidatePages(tx: Raw, scope: ProposeTake
     sqlFragment`COALESCE(frontmatter->>'synthesized_by', '') NOT LIKE 'synthesize_concepts%'`,
     sqlFragment`${trustedSql(guestSourceExclusionSql('propose_takes', 'pages'))}`,
   ];
-  if (scope.sourceIds && scope.sourceIds.length > 0) parts.push(sqlFragment`source_id = ANY(${scope.sourceIds}::text[])`);
+  if (scope.sourceIds && scope.sourceIds.length === 0) parts.push(sqlFragment`FALSE`); // an explicit empty list names no source
+  else if (scope.sourceIds && scope.sourceIds.length > 0) parts.push(sqlFragment`source_id = ANY(${scope.sourceIds}::text[])`);
   else if (scope.sourceId) parts.push(sqlFragment`source_id = ${scope.sourceId}`);
   if (scope.types) parts.push(sqlFragment`type = ANY(${scope.types}::text[])`);
   const { text, params } = renderFragment(sqlFragment`SELECT slug, source_id, compiled_truth

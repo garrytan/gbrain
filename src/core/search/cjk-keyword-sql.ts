@@ -253,7 +253,9 @@ function shapeFilters(opts: SearchOpts | undefined, params: unknown[]): string {
     extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
   }
   // v0.34.1 (#861 — P0 leak seal): source-isolation on the CJK fallback path.
-  if (opts?.sourceIds && opts.sourceIds.length > 0) {
+  if (opts?.sourceIds && opts.sourceIds.length === 0) {
+    extraFilter += ' AND FALSE'; // an explicit empty list names no source
+  } else if (opts?.sourceIds && opts.sourceIds.length > 0) {
     params.push(opts.sourceIds);
     extraFilter += ` AND p.source_id = ANY($${params.length}::text[])`;
   } else if (opts?.sourceId) {
