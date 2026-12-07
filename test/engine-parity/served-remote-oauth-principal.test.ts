@@ -40,7 +40,7 @@ import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
-import { addMember, bindCredential, getMember } from '../../src/core/access/members.ts';
+import { addMember, bindCredential, getMember, disableMember, enableMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
 import { STDIO, remoteCall } from './served-remote-read-fixtures.ts';
 import { setSharedSkillPolicy } from '../../src/core/shared-skills/policy.ts';
@@ -418,3 +418,50 @@ parityTest('the principal check of a queued remote job reads an OAuth client thr
   expect(JSON.stringify(result)).not.toContain(SECRET_MARKER);
   return result;
 });
+
+// Value: protects=queued work stops when its credential member stops; fails_when=accepted filesystem or agent work still authorizes after disable; why_new=existing principal tests only revoke credentials or narrow grants.
+test('N2 disabled members cannot execute queued filesystem or agent jobs', async () => {
+  const failures: unknown[] = [];
+  for (const arm of arms()) try { await inFreshHome(async () => {
+    const engine = arm.engine;
+    const { prepareRemoteJob, prepareRemoteAgent, authorizeJobExecution } = await import('../../src/core/minions/submission-authority.ts');
+    const { currentDelegationGrant } = await import('../../src/core/minions/delegated-policy.ts');
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-n2-root-'));
+    try {
+      const { execFileSync } = await import('node:child_process');
+      execFileSync('git', ['init', '-q', root]);
+      await createSource(engine, arm.backend, 'n2-source', {}, root);
+      await addMember(engine, 'n2-member');
+      const minted = await mintLegacyToken(engine, { name: 'n2-token', scopes: ['read', 'write', 'admin'], sourceGrant: ['n2-source'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'n2-member' });
+      await engine.insertOauthClient({ client_id: 'n2-client', client_name: 'n2-client', scope: 'read write admin agent', source_id: 'n2-source',
+        bound_tools: ['get_page'], bound_source_id: 'n2-source', federated_read: ['n2-source'], bound_max_concurrent: 1, delegated_namespace: 'job' } as never);
+      await bindCredential(engine, { kind: 'client', id: 'n2-client' }, { member: 'n2-member' });
+      const jobs: Array<{ name: string; data: Record<string, unknown>; submission_authority: unknown }> = [];
+      for (const principal of [{ kind: 'legacy_token', id: minted.id }, { kind: 'oauth_client', id: 'n2-client' }]) {
+        const ctx = { engine, remote: true, sourceId: 'n2-source', auth: { token: '', clientId: principal.id, principal, scopes: ['read', 'write', 'admin'], sourceId: 'n2-source' } } as OperationContext;
+        for (const name of ['lint', 'sync', 'import', 'lint-fix']) {
+          const prepared = await prepareRemoteJob(ctx, name, name === 'sync' ? { noPull: true } : {});
+          jobs.push({ name, data: prepared.data, submission_authority: prepared.authority });
+        }
+      }
+      const agentData = { source_id: 'n2-source', allowed_tools: ['get_page'], allowed_slug_prefixes: [] };
+      const agentCtx = { engine, remote: true, sourceId: 'n2-source', auth: { token: '', clientId: 'n2-client', principal: { kind: 'oauth_client', id: 'n2-client' }, scopes: ['read', 'write', 'agent'], sourceId: 'n2-source' } } as OperationContext;
+      jobs.push({ name: 'subagent', data: agentData, submission_authority: await prepareRemoteAgent(agentCtx, agentData) });
+      const result = async () => {
+        const seen: string[] = [];
+        for (const job of jobs) seen.push(await authorizeJobExecution(engine, job as never).then(() => 'ok', e => e.code ?? e.name));
+        seen.push(await currentDelegationGrant(engine, 'n2-client').then(() => 'ok', e => e.code ?? e.name));
+        return seen;
+      };
+      expect(await result()).toEqual(Array(10).fill('ok'));
+      await disableMember(engine, 'n2-member');
+      const disabled = await result();
+      console.log(`N2 outcomes ${arm.backend}: ${JSON.stringify(disabled)}`);
+      expect(disabled).toEqual(Array(10).fill('permission_denied'));
+      await enableMember(engine, 'n2-member');
+      expect(await result()).toEqual(Array(10).fill('ok'));
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }); console.log(`N2 ${arm.backend}: PASS`); } catch (error) { console.error(`N2 ${arm.backend}: FAIL`, error); failures.push(error); }
+  expect(failures).toEqual([]);
+}, 240_000);

@@ -1,3 +1,5 @@
+import { boundMemberNotLive } from '../access/caller.ts';
+import { opError } from '../ops/contract.ts';
 import type { BrainEngine } from '../engine.ts';
 import { delegationReasons, type ClientGrant } from '../grants/model.ts';
 import { validGrantPrefixes, normalizeGrantBrain, GrantError } from '../grants/model.ts';
@@ -51,6 +53,7 @@ export function intersectDelegatedPrefixes(a: readonly string[], b: readonly str
 }
 
 export async function currentDelegationGrant(engine: BrainEngine, clientId: string, servingBrainId?: string): Promise<ClientGrant> {
+  if (await boundMemberNotLive(engine, 'client', clientId)) throw opError('permission_denied', 'The credential member is disabled or removed.', 'Submit work with a live member credential.');
   // Grant services expose profiles backed by the full operation catalog.
   // Queued writer modules may load this policy while that catalog is initializing.
   const { readClientGrant, grantValidationContext } = await import('../grants/service.ts');
