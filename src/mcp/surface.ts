@@ -3,7 +3,7 @@
  *
  *   'full'    (default) — every operation, verbs included. Existing installs
  *                         see no change; e2e tool-count assertions hold.
- *   'starter'           — the ~20-op daily-driver set (STARTER_OPS below):
+ *   'starter'           — the ~35-op daily-driver set (STARTER_OPS below):
  *                         the seven frozen verbs + the fallback daily ops +
  *                         whoami + the request_tools discovery meta-op. The
  *                         answer to the "85-tool wall" consumer complaint.

@@ -6,6 +6,8 @@
 - **Explicit-only kinds** (such as `file-drift`, `frontmatter`, `receipt-compaction`, `stale-atoms`, `extractor-facts`, `redacted-facts`, `slug-spelling`, `stuck-recovery`, `google-file-modes`, `aliases`, `orphan-children`) run only when named explicitly; most require `--expect <hash>` from their preview (some non-destructive kinds such as `google-file-modes`, `aliases`, and `orphan-children` apply directly with `--apply`).
 - **Full per-kind runbooks, walkthroughs, options, and refusal details:** [Repair runbook and refusal reference](../reference/repair-runbook.md).
 
+A `file-drift` apply that soft-deletes or purges a page whose file is absent or removed also clears that page's orphaned sync holds (`worktree_dirty`, `file_unreadable` and the like) atomically, and keeps the holds on live or still-present files; holds already stuck on previously deleted pages are released by `gbrain sync unblock --apply` followed by `gbrain sync --no-pull` ([sync unblock](sync-unblock-runbook.md)).
+
 **Say to your agent:** *"Doctor says some timeline history is only in the database. Show me what `gbrain repair` would change, then apply it."*
 
 ## Preview first

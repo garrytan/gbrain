@@ -262,6 +262,14 @@ One entry of the manifest moved while the run was somewhere else. The run held
 it and kept going; the receipt lists the hold (`held`, `held_count`) and
 `gbrain sources status <id>` names each file with its fix.
 
+A page whose file is already gone carries holds nothing on the file side can
+clear. Soft-deleting or purging a page whose file is absent or removed clears
+that page's orphaned holds (`worktree_dirty`, `file_unreadable` and the other
+sync holds) atomically while it runs, and keeps every hold on a live or
+still-present file. Holds that were already stuck on pages deleted before that
+are released by `gbrain sync unblock --apply` followed by `gbrain sync
+--no-pull`.
+
 - `worktree_dirty`: uncommitted working-tree bytes that match neither the
   pinned commit nor the page, so sync did not overwrite them. Whoever edits that
   file (an agent writing to the checkout) commits it; `unblock --apply`
