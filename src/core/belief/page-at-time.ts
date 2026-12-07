@@ -83,7 +83,7 @@ const json = (v: unknown) => typeof v === 'string' ? JSON.parse(v) : v;
 const iso = (v: unknown) => v == null ? null : new Date(v as string).toISOString();
 
 /** The page events of every lifetime that ever stood at `slug` in the source's current incarnation (backfill rows excluded), each with whether a later event of its lifetime was recorded by T. */
-async function readPageEvents(engine: BrainEngine, sourceId: string, slug: string, at: Date): Promise<PageEventRow[]> {
+export async function readPageEvents(engine: BrainEngine, sourceId: string, slug: string, at: Date): Promise<PageEventRow[]> {
   const rows = await engine.executeRaw<PageEventRow>(`WITH inc AS (SELECT incarnation FROM sources WHERE id = $1),
     lt AS (SELECT DISTINCT e.page_lifetime FROM belief_events e, inc WHERE e.source_id = $1 AND e.source_incarnation = inc.incarnation AND e.slug = $2
       AND e.subject_kind = 'page' AND e.page_lifetime IS NOT NULL AND e.origin <> 'backfill')
