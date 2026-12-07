@@ -723,6 +723,10 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   ...hitScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
   // Slice g4, group E: the reads of the fact pool and the typed claim read (remote-pool-scope.ts).
   ...poolScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
+  listPagesTitledIn: (_e, grant, [query, given], { floor }) => {
+    const scope = pageScope(given, grant, floor);
+    return scope ? run(query, scope) : empty([]);
+  },
   readSourceRow: (_e, grant, [sourceId]) => {
     if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty(null);
     return { args: [sourceId], mapAnswer: answer => {
