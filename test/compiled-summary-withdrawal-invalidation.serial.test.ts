@@ -8,15 +8,16 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { COMPILED_BLOCK_BEGIN, runCompileContext } from '../src/commands/compile-context.ts';
+import { COMPILED_BLOCK_BEGIN, COMPILED_BLOCK_END, removeCompiledBlock, runCompileContext, spliceCompiledBlock } from '../src/commands/compile-context.ts';
 import {
   compiledHeaderInfo,
   compiledViewsRegistryPath,
+  extractManagedBlock,
   findStaleCompiledViewsForWithdrawal,
   formatStaleCompiledViewsWarning,
   readCompiledViewsState,
@@ -24,7 +25,10 @@ import {
 } from '../src/core/context/compiled-core.ts';
 import {
   computeCompiledWithdrawalDigest,
+  computeCoreWithdrawalDigest,
+  confirmDiskLeakLocally,
   readCompiledWithdrawalDigest,
+  readCoreWithdrawalDigest,
 } from '../src/core/context/compiled-withdrawal-digest.ts';
 import { listCorePages } from '../src/core/core-memory.ts';
 import {
@@ -704,6 +708,10 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
         const crossWrite = await runCompile(engineB, ['--target', 'claude-code', '--out', outA], cwdB);
         expect(crossWrite.code).toBe(2);
         expect(readFileSync(outA, 'utf8')).toBe(beforeA);
+        // Same workspace (e.g. --brain / GBRAIN_DATABASE_URL switch in same cwd): MUST ALSO refuse!
+        const crossWriteSameCwd = await runCompile(engineB, ['--target', 'claude-code'], cwd);
+        expect(crossWriteSameCwd.code).toBe(2);
+        expect(readFileSync(outA, 'utf8')).toBe(beforeA);
       } finally {
         rmSync(cwdB, { recursive: true, force: true });
       }
@@ -721,12 +729,14 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
       frontmatter: { always_load: true },
     });
 
-    // 1. Corrupt registry -> 0 DB queries, stale=ok, hygiene=warn(registry_corrupt)
+    // 1. Corrupt registry -> 0 DB queries, stale=warn(health='unknown'), hygiene=warn(registry_corrupt), never fail
     writeFileSync(compiledViewsRegistryPath(), '{ broken json !!!', { mode: 0o600 });
     const rawSpy = spyOn(engine, 'executeRaw');
     try {
       const corruptDoc = await compiledContextWithdrawalChecks(engine);
-      expect(corruptDoc.stale.status).toBe('ok');
+      expect(corruptDoc.stale.status).toBe('warn');
+      expect(corruptDoc.stale.details?.health).toBe('unknown');
+      expect(corruptDoc.stale.fix_unavailable_reason).toBe('check_errored');
       expect(corruptDoc.hygiene.status).toBe('warn');
       expect((corruptDoc.hygiene.details?.issues as Array<{ kind: string }>)[0]?.kind).toBe('registry_corrupt');
       expect(rawSpy).not.toHaveBeenCalled();
@@ -734,7 +744,7 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
       rawSpy.mockRestore();
     }
 
-    // 2. Legacy v1 record (no withdrawal_fp / rendered_refs) -> hygiene=warn(legacy_record), never P0
+    // 2. Legacy v1 record (no withdrawal_fp / rendered_refs) -> stale=warn(health='unknown'), hygiene=warn(legacy_record), never P0 fail
     const legacyFile = join(cwd, 'legacy-context.md');
     writeFileSync(legacyFile, '<!-- gbrain:compiled-context digest=sha256:0000 target=claude-code budget=4000 core_revision=abc -->\n');
     writeFileSync(
@@ -745,7 +755,8 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
       { mode: 0o600 },
     );
     const legacyDoc = await compiledContextWithdrawalChecks(engine);
-    expect(legacyDoc.stale.status).toBe('ok');
+    expect(legacyDoc.stale.status).toBe('warn');
+    expect(legacyDoc.stale.details?.health).toBe('unknown');
     expect(legacyDoc.hygiene.status).toBe('warn');
     expect((legacyDoc.hygiene.details?.issues as Array<{ kind: string }>)[0]?.kind).toBe('legacy_record');
 
@@ -774,19 +785,22 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
       { mode: 0o600 },
     );
     const edgeDoc = await compiledContextWithdrawalChecks(engine);
-    expect(edgeDoc.stale.status).toBe('ok');
+    expect(edgeDoc.stale.status).toBe('warn');
+    expect(edgeDoc.stale.details?.health).toBe('unknown');
+    expect(edgeDoc.stale.details?.unverified).toBe(3);
     expect(edgeDoc.hygiene.status).toBe('warn');
     const kinds = (edgeDoc.hygiene.details?.issues as Array<{ kind: string }>).map(i => i.kind).sort();
     expect(kinds).toEqual(['damaged_markers', 'oversized', 'symlink']);
 
-    // 4. Engine capability refusal -> stale=ok, hygiene=warn(engine_unsupported, health='unknown')
+    // 4. Engine capability refusal -> stale=warn(health='unknown'), hygiene=warn(engine_unsupported, health='unknown')
     const capabilityRefusal = () => Object.assign(new Error('rust engine does not implement raw SQL'), { code: 'engine_capability_missing' });
     const fakeUnsupportedEngine = {
       readPersistenceBrainId: async () => { throw capabilityRefusal(); },
       executeRaw: async () => { throw capabilityRefusal(); },
     } as unknown as BrainEngine;
     const capDoc = await compiledContextWithdrawalChecks(fakeUnsupportedEngine);
-    expect(capDoc.stale.status).toBe('ok');
+    expect(capDoc.stale.status).toBe('warn');
+    expect(capDoc.stale.details?.health).toBe('unknown');
     expect(capDoc.hygiene.status).toBe('warn');
     expect(capDoc.hygiene.details?.health).toBe('unknown');
     expect((capDoc.hygiene.details?.issues as Array<{ kind: string }>)[0]?.kind).toBe('engine_unsupported');
@@ -997,7 +1011,7 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
                 source_id: 'default',
                 source_incarnation: null,
                 revision: null,
-                withdrawal_fp: 'sha256:0000000000000000',
+                withdrawal_fp: 'sha256:abcdef0123456789',
                 block_sha256: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
                 rendered_refs: [{ source_id: 'default', slug: 'concepts/core-profile', revision: null }],
                 refresh_argv: ['gbrain', 'compile-context', '--target', 'claude-code', '--source', 'default', '--out', badFile],
@@ -1178,7 +1192,7 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
       else process.env.CODEX_HOME = prevCodex;
     }
 
-    // 5. Corrupt registry is NEVER silently overwritten by updateCompiledCoreRecord
+    // 5. Corrupt registry is quarantined (bytes preserved at *.corrupt-<ts>) AND tracking recovers cleanly
     writeFileSync(compiledViewsRegistryPath(), '{corrupt-preserve-me', { mode: 0o600 });
     const corruptUpsert = updateCompiledCoreRecord(join(cwd, 'other.md'), {
       target: 'claude-code',
@@ -1186,15 +1200,128 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
       source_id: 'default',
       source_incarnation: null,
       revision: null,
-      withdrawal_fp: 'sha256:0000000000000000',
+      withdrawal_fp: 'sha256:abcdef0123456789',
       block_sha256: 'sha256:00',
       rendered_refs: [],
       refresh_argv: ['gbrain', 'compile-context', '--target', 'claude-code'],
       cwd,
       command: 'gbrain compile-context --target claude-code',
     });
-    expect(corruptUpsert.ok).toBe(false);
-    if (!corruptUpsert.ok) expect(corruptUpsert.reason).toBe('registry_corrupt');
-    expect(readFileSync(compiledViewsRegistryPath(), 'utf8')).toBe('{corrupt-preserve-me');
+    expect(corruptUpsert.ok).toBe(true);
+    if (corruptUpsert.ok) {
+      expect(corruptUpsert.quarantined).toBeDefined();
+      expect(readFileSync(corruptUpsert.quarantined!, 'utf8')).toBe('{corrupt-preserve-me');
+      rmSync(corruptUpsert.quarantined!, { force: true });
+    }
+    const recoveredState = readCompiledViewsState();
+    expect(recoveredState.ok && recoveredState.files.length).toBe(1);
+  });
+
+  test('Pass-3 approved pins: SQL core digest parity, dangling lock symlink, CRLF markers, Signal-C disk>live, non-default relative --out header, and post-snapshot AGENTS.md write read', async () => {
+    await resetBrainTables();
+    rmSync(compiledViewsRegistryPath(), { force: true });
+
+    // 1. SQL-aggregated readCoreWithdrawalDigest matches JS computeCoreWithdrawalDigest byte-for-byte
+    //    across empty table, ASCII, Unicode, punctuation, and #11132 legacy hashes on BOTH PGLite and Postgres 16.
+    expect(await readCoreWithdrawalDigest(engine, ['default'])).toBe(computeCoreWithdrawalDigest([]));
+    await engine.executeRaw(
+      `INSERT INTO fact_withdrawals(source_id, subject, visibility, fact_hash, withdrawn_at)
+       VALUES ('default', 'people/alice-example', 'world', 'legacy-11132-hash-alpha', now()),
+              ('default', '*', 'world', 'café-hash-beta-ü', now())`,
+    );
+    await engine.executeRaw(
+      `INSERT INTO fact_purges(source_id, subject, visibility, fact_hash, actor)
+       VALUES ('default', 'concepts/z-core', 'world', 'purge-hash-gamma', 'local_cli:owner')`,
+    );
+    const sqlDigest = await readCoreWithdrawalDigest(engine, ['default']);
+    const jsDigest = computeCoreWithdrawalDigest([
+      { kind: 'w', source_id: 'default', subject: 'people/alice-example', fact_hash: 'legacy-11132-hash-alpha' },
+      { kind: 'w', source_id: 'default', subject: '*', fact_hash: 'café-hash-beta-ü' },
+      { kind: 'p', source_id: 'default', subject: 'concepts/z-core', fact_hash: 'purge-hash-gamma' },
+    ]);
+    expect(sqlDigest).toBe(jsDigest);
+
+    // 2. Dangling registry lock symlink is cleaned up immediately (never spins past deadline)
+    const lockPath = `${compiledViewsRegistryPath()}.lock`;
+    mkdirSync(dirname(lockPath), { recursive: true });
+    symlinkSync('/nonexistent-gbrain-dangling-lock-target', lockPath);
+    const lockRes = updateCompiledCoreRecord(join(cwd, 'lock-test.md'), {
+      target: 'claude-code',
+      brain_ref: null,
+      source_id: 'default',
+      source_incarnation: null,
+      revision: null,
+      withdrawal_fp: 'sha256:abcdef0123456789',
+      block_sha256: 'sha256:00',
+      rendered_refs: [],
+      refresh_argv: ['gbrain', 'compile-context', '--target', 'claude-code'],
+      cwd,
+      command: 'gbrain compile-context --target claude-code',
+    });
+    expect(lockRes.ok).toBe(true);
+    expect(existsSync(lockPath)).toBe(false);
+
+    // 3. CRLF AGENTS.md markers extract, splice, remove cleanly
+    const crlfDoc = `# Repo Rules\r\n${COMPILED_BLOCK_BEGIN}\r\nline-1\r\n${COMPILED_BLOCK_END}\r\n# Footer\r\n`;
+    const extracted = extractManagedBlock(crlfDoc);
+    expect(extracted.ok).toBe(true);
+    if (extracted.ok) expect(extracted.block).toBe('line-1\n');
+    const spliced = spliceCompiledBlock(crlfDoc, 'line-2\n');
+    expect(spliced).toContain('line-2');
+    expect(spliced).not.toContain('line-1');
+    expect(spliced.split(COMPILED_BLOCK_BEGIN).length).toBe(2);
+    const removed = removeCompiledBlock(crlfDoc);
+    expect(removed).not.toContain(COMPILED_BLOCK_BEGIN);
+    expect(removed).toContain('# Repo Rules');
+    expect(removed).toContain('# Footer');
+
+    // 4. Signal-C disk > live occurrence guard
+    const sigClaim = 'Secret Signal-C candidate Omega-12';
+    const sigHash = factFingerprint(sigClaim);
+    expect(
+      confirmDiskLeakLocally(`- Alice: ${sigClaim}\n`, `- Bob: ${sigClaim}\n`, new Set([sigHash]), []),
+    ).toBeNull();
+    expect(
+      confirmDiskLeakLocally(`${sigClaim}\n`, `Note: ${sigClaim}\n`, new Set([sigHash]), []),
+    ).toBeNull();
+    expect((await runCompile(engine, ['--target', 'claude-code', '--out', ''], cwd)).code).toBe(2);
+    expect(
+      confirmDiskLeakLocally(`- Alice: ${sigClaim}\n`, '- Alice: Other\n', new Set([sigHash]), [])?.confirmation,
+    ).toBe('removed_line_hash');
+
+    // 5. Non-default relative --out header canonicalizes identically to refresh_argv replay (--check exits 0)
+    await resetBrainTables();
+    rmSync(compiledViewsRegistryPath(), { force: true });
+    await engine.putPage('concepts/core-profile', {
+      type: 'note',
+      title: 'Core Profile',
+      compiled_truth: '# Core Profile\n\nAlways loaded note.\n',
+      frontmatter: { always_load: true },
+    });
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core', '--out', 'custom/summary.md'], cwd)).code).toBe(0);
+    const relState = readCompiledViewsState();
+    expect(relState.ok).toBe(true);
+    if (relState.ok) {
+      const savedArgv = relState.files[0]!.refresh_argv!;
+      expect((await runCompile(engine, [...savedArgv.slice(2), '--check'], cwd)).code).toBe(0);
+    }
+
+    // 6. Write-mode reads AGENTS.md AFTER the DB snapshot transaction commits so edits saved during compile survive
+    const agentsPath = join(cwd, 'AGENTS.md');
+    writeFileSync(agentsPath, '# Hand-written before compile\n');
+    const origTx = engine.transaction.bind(engine);
+    const txSpy = spyOn(engine, 'transaction').mockImplementation(async (fn) => {
+      const res = await origTx(fn);
+      writeFileSync(agentsPath, '# Hand-written before compile\n# Saved during DB compile\n');
+      return res;
+    });
+    try {
+      expect((await runCompile(engine, ['--target', 'codex'], cwd)).code).toBe(0);
+      const finalAgents = readFileSync(agentsPath, 'utf8');
+      expect(finalAgents).toContain('# Saved during DB compile');
+      expect(finalAgents).toContain(COMPILED_BLOCK_BEGIN);
+    } finally {
+      txSpy.mockRestore();
+    }
   });
 });

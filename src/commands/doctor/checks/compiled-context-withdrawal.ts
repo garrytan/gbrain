@@ -106,7 +106,7 @@ async function inspectRecord(
   rec: CompiledViewRecord,
   diskViewText: string,
   fullDiskText: string,
-): Promise<{ confirmed?: ConfirmedLeakFinding; hygiene?: HygieneFinding }> {
+): Promise<{ confirmed?: ConfirmedLeakFinding; hygiene?: HygieneFinding; unverified?: boolean }> {
   const refs = rec.rendered_refs!;
   const liveFp = await readCompiledWithdrawalDigest(engine, refs);
   const diskBlockSha = blockContentSha256(diskViewText);
@@ -128,13 +128,14 @@ async function inspectRecord(
   const opts = compileOptionsFromRecord(rec, scanConfig);
   if (!opts) {
     return {
+      unverified: true,
       hygiene: {
         kind: 'possible_withdrawal_drift',
         path: rec.path,
         target: rec.target,
         source_id: rec.source_id,
         ...(rec.cwd ? { cwd: rec.cwd } : {}),
-        refresh: rec.command,
+        refresh: formatRefreshCommandForDisplay(rec),
         refresh_argv: checkArgvFor(rec),
         detail: `unknown compile target '${rec.target}'; could not verify withdrawal drift`,
       },
@@ -204,18 +205,39 @@ function buildStaleAndHygieneChecks(
   checked: number,
   confirmed: readonly ConfirmedLeakFinding[],
   hygieneIssues: readonly HygieneFinding[],
-  extra: { engineUnsupported?: boolean; unknownHealth?: boolean } = {},
+  extra: { engineUnsupported?: boolean; unknownHealth?: boolean; unverified?: number } = {},
 ): { stale: Omit<Check, 'name'>; hygiene: Omit<Check, 'name'> } {
+  const unverified = extra.unverified ?? 0;
+  const verified = Math.max(0, checked - unverified);
+  const staleUnknown = Boolean(extra.unknownHealth || extra.engineUnsupported || unverified > 0);
   const staleCheck: Omit<Check, 'name'> = confirmed.length === 0
-    ? {
-        status: 'ok',
-        message: extra.engineUnsupported
-          ? 'No confirmed withdrawn or purged facts in compiled summaries (engine unsupported; see compiled_context_withdrawal_hygiene).'
-          : checked === 0
+    ? staleUnknown
+      ? {
+          status: 'warn',
+          message: extra.engineUnsupported
+            ? 'Could not verify compiled summaries for withdrawn or purged facts (engine unsupported; see compiled_context_withdrawal_hygiene).'
+            : unverified > 0
+              ? `No confirmed withdrawn or purged facts in ${verified} verified compiled summar${verified === 1 ? 'y' : 'ies'} (${unverified} not verified; see compiled_context_withdrawal_hygiene).`
+              : 'Could not verify compiled summaries for withdrawn or purged facts (see compiled_context_withdrawal_hygiene).',
+          details: {
+            checked,
+            verified,
+            unverified,
+            confirmed: [],
+            health: 'unknown',
+            reason: extra.engineUnsupported ? 'engine_unsupported' : 'errored',
+            ...(extra.engineUnsupported ? { engine_unsupported: true } : {}),
+            docs: DOCS,
+          },
+          fix_unavailable_reason: 'check_errored',
+        }
+      : {
+          status: 'ok',
+          message: checked === 0
             ? 'No tracked compiled summaries for this brain.'
             : `All ${checked} tracked compiled summar${checked === 1 ? 'y is' : 'ies are'} clear of withdrawn and purged facts.`,
-        details: { checked, confirmed: [], ...(extra.engineUnsupported ? { engine_unsupported: true } : {}), docs: DOCS },
-      }
+          details: { checked, confirmed: [], docs: DOCS },
+        }
     : {
         status: 'fail',
         message: (() => {
@@ -279,14 +301,15 @@ export async function compiledContextWithdrawalChecks(
   if (!regState.ok) {
     return {
       stale: {
-        status: 'ok',
-        message: 'No confirmed withdrawn or purged facts in compiled summaries (registry unreadable; see compiled_context_withdrawal_hygiene).',
-        details: { checked: 0, confirmed: [], registry_unreadable: true, docs: DOCS },
+        status: 'warn',
+        message: 'Could not verify compiled summaries for withdrawn or purged facts (registry unreadable; see compiled_context_withdrawal_hygiene).',
+        details: { checked: 0, confirmed: [], registry_unreadable: true, health: 'unknown', reason: 'errored', docs: DOCS },
+        fix_unavailable_reason: 'check_errored',
       },
       hygiene: {
         status: 'warn',
-        message: `Compiled summary registry is corrupt or unreadable (${regState.error}); withdrawal staleness could not be verified. Re-run gbrain compile-context for your tracked summary files.`,
-        details: { checked: 0, issues: [{ kind: 'registry_corrupt', detail: regState.error }], docs: DOCS },
+        message: `Compiled summary registry ${regState.path} is corrupt or unreadable (${regState.error}); withdrawal staleness could not be verified. Move aside or remove ${regState.path}, or re-run gbrain compile-context to quarantine it and rebuild tracking.`,
+        details: { checked: 0, health: 'unknown', issues: [{ kind: 'registry_corrupt', path: regState.path, detail: regState.error }], docs: DOCS },
         fix_unavailable_reason: 'no_safe_automatic_fix',
       },
     };
@@ -310,6 +333,7 @@ export async function compiledContextWithdrawalChecks(
   const confirmed: ConfirmedLeakFinding[] = [];
   const hygieneIssues: HygieneFinding[] = [];
   let checked = 0;
+  let unverified = 0;
   let engineUnsupported = false;
   let unknownHealth = false;
 
@@ -331,26 +355,31 @@ export async function compiledContextWithdrawalChecks(
     checked++;
     const common = { path: rec.path, target: rec.target, source_id: rec.source_id, ...(rec.cwd ? { cwd: rec.cwd } : {}) };
     if (disk.status === 'symlink') {
+      unverified++;
       hygieneIssues.push({ kind: 'symlink', ...common, detail: 'compiled summary path is a symlink and was not inspected' });
       continue;
     }
     if (disk.status === 'too_large') {
+      unverified++;
       hygieneIssues.push({ kind: 'oversized', ...common, detail: `compiled summary exceeds 4 MiB (${disk.bytes} bytes) and was not inspected` });
       continue;
     }
     if (disk.status === 'unreadable') {
+      unverified++;
       hygieneIssues.push({ kind: 'unreadable', ...common, detail: disk.error });
       continue;
     }
     if (disk.status === 'damaged') {
+      unverified++;
       hygieneIssues.push({ kind: 'damaged_markers', ...common, detail: disk.reason });
       continue;
     }
     if (rec.withdrawal_fp == null || !Array.isArray(rec.rendered_refs)) {
+      unverified++;
       hygieneIssues.push({
         kind: 'legacy_record',
         ...common,
-        refresh: rec.command,
+        refresh: formatRefreshCommandForDisplay(rec),
         refresh_argv: checkArgvFor(rec),
         detail: 'compiled before withdrawal tracking; re-run compile-context to record a withdrawal digest',
       });
@@ -360,9 +389,11 @@ export async function compiledContextWithdrawalChecks(
     // Per-record isolation: one failed inspection never discards earlier confirmed P0 leaks.
     try {
       const outcome = await inspectRecord(engine, rec, disk.block, disk.content);
+      if (outcome.unverified) unverified++;
       if (outcome.confirmed) confirmed.push(outcome.confirmed);
       if (outcome.hygiene) hygieneIssues.push(outcome.hygiene);
     } catch (err) {
+      unverified++;
       const detail = err instanceof Error ? err.message : String(err);
       if (isEngineCapabilityRefusal(err)) {
         engineUnsupported = true;
@@ -375,7 +406,7 @@ export async function compiledContextWithdrawalChecks(
     }
   }
 
-  return buildStaleAndHygieneChecks(checked, confirmed, hygieneIssues, { engineUnsupported, unknownHealth });
+  return buildStaleAndHygieneChecks(checked, confirmed, hygieneIssues, { engineUnsupported, unknownHealth, unverified });
 }
 
 async function runCompiledContextWithdrawal(ctx: DoctorContext): Promise<Check[]> {

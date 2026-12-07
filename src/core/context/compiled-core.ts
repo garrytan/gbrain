@@ -17,11 +17,12 @@ import {
   constants as fsConstants,
   existsSync,
   fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
-  statSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -71,10 +72,10 @@ export type CompiledCoreRecord = CompiledViewRecord;
 
 export type CompiledViewsState =
   | { ok: true; path: string; files: CompiledViewRecord[] }
-  | { ok: false; path: string; error: string };
+  | { ok: false; path: string; kind: 'read_error' | 'corrupt'; error: string };
 
 export type RegistryUpdateResult =
-  | { ok: true }
+  | { ok: true; quarantined?: string }
   | { ok: false; reason: 'lock_timeout' | 'registry_corrupt' | 'write_failed'; error: string };
 
 function git(cwd: string, args: string[]): string | null {
@@ -163,20 +164,20 @@ export function readCompiledViewsState(): CompiledViewsState {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
       return { ok: true, path: file, files: [] };
     }
-    return { ok: false, path: file, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, path: file, kind: 'read_error', error: err instanceof Error ? err.message : String(err) };
   }
   try {
     const parsed = JSON.parse(rawText) as { files?: unknown };
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.files)) {
-      return { ok: false, path: file, error: 'expected a JSON object with a files array' };
+      return { ok: false, path: file, kind: 'corrupt', error: 'expected a JSON object with a files array' };
     }
     const invalid = parsed.files.findIndex(item => !isValidRecordShape(item));
     if (invalid >= 0) {
-      return { ok: false, path: file, error: `invalid compiled summary record at index ${invalid}` };
+      return { ok: false, path: file, kind: 'corrupt', error: `invalid compiled summary record at index ${invalid}` };
     }
     return { ok: true, path: file, files: parsed.files as CompiledViewRecord[] };
   } catch (err) {
-    return { ok: false, path: file, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, path: file, kind: 'corrupt', error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -198,23 +199,30 @@ function acquireRegistryLock(lockPath: string): string | null {
       const fd = openSync(lockPath, 'wx', 0o600);
       try {
         writeFileSync(fd, token, 'utf8');
-      } finally {
-        closeSync(fd);
+      } catch (writeErr) {
+        try { closeSync(fd); } catch { /* ignore */ }
+        try { unlinkSync(lockPath); } catch { /* ignore */ }
+        throw writeErr;
       }
+      closeSync(fd);
       return token;
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') return null;
+      let removedStale = false;
       try {
-        const st = statSync(lockPath);
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          try { unlinkSync(lockPath); } catch { /* raced away */ }
-          continue;
+        // lstatSync inspects the lock entry itself (never follows dangling symlinks).
+        const st = lstatSync(lockPath);
+        if (st.isSymbolicLink() || Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          try {
+            unlinkSync(lockPath);
+            removedStale = true;
+          } catch { /* raced away */ }
         }
       } catch {
-        continue;
+        // Lock vanished between openSync and lstatSync; recheck deadline before retry.
       }
       if (Date.now() >= deadline) return null;
-      sleepSync(LOCK_SPIN_MS);
+      if (!removedStale) sleepSync(LOCK_SPIN_MS);
     }
   }
 }
@@ -247,11 +255,27 @@ export function updateCompiledCoreRecord(
       return { ok: false, reason: 'lock_timeout', error: `timed out waiting for lock ${lockPath}` };
     }
     const state = readCompiledViewsState();
+    let quarantined: string | undefined;
+    let existingFiles: CompiledViewRecord[];
     if (!state.ok) {
-      return { ok: false, reason: 'registry_corrupt', error: state.error };
+      // Only quarantine when the file was read and parsed as malformed/corrupt;
+      // preserve the active ledger untouched on I/O or permission errors (e.g. EACCES).
+      if (state.kind !== 'corrupt') {
+        return { ok: false, reason: 'write_failed', error: state.error };
+      }
+      const backup = `${file}.corrupt-${Date.now()}`;
+      try {
+        renameSync(file, backup);
+        quarantined = backup;
+        existingFiles = [];
+      } catch {
+        return { ok: false, reason: 'registry_corrupt', error: state.error };
+      }
+    } else {
+      existingFiles = state.files;
     }
     const abs = resolve(path);
-    const files = state.files.filter(r => r.path !== abs);
+    const files = existingFiles.filter(r => r.path !== abs);
     if (record) {
       files.push({
         ...record,
@@ -261,7 +285,7 @@ export function updateCompiledCoreRecord(
       });
     }
     atomicWriteTextFile(file, `${JSON.stringify({ schema_version: 2, files }, null, 2)}\n`, { forceMode: 0o600 });
-    return { ok: true };
+    return quarantined ? { ok: true, quarantined } : { ok: true };
   } catch (err) {
     return { ok: false, reason: 'write_failed', error: err instanceof Error ? err.message : String(err) };
   } finally {
@@ -275,8 +299,9 @@ export function extractManagedBlock(content: string): { ok: true; block: string 
   const begins: number[] = [];
   const ends: number[] = [];
   lines.forEach((line, i) => {
-    if (line === COMPILED_BLOCK_BEGIN) begins.push(i);
-    if (line === COMPILED_BLOCK_END) ends.push(i);
+    const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (clean === COMPILED_BLOCK_BEGIN) begins.push(i);
+    if (clean === COMPILED_BLOCK_END) ends.push(i);
   });
   if (begins.length === 0 && ends.length === 0) {
     return { ok: false, missing: true, reason: 'managed compiled-context block is missing' };
@@ -284,7 +309,10 @@ export function extractManagedBlock(content: string): { ok: true; block: string 
   if (begins.length !== 1 || ends.length !== 1 || begins[0]! > ends[0]!) {
     return { ok: false, missing: false, reason: `managed compiled-context markers are damaged (${begins.length} begin / ${ends.length} end)` };
   }
-  const interior = lines.slice(begins[0]! + 1, ends[0]!).join('\n');
+  const interior = lines
+    .slice(begins[0]! + 1, ends[0]!)
+    .map(l => (l.endsWith('\r') ? l.slice(0, -1) : l))
+    .join('\n');
   return { ok: true, block: interior.endsWith('\n') ? interior : `${interior}\n` };
 }
 
@@ -370,7 +398,7 @@ export function compiledHeaderInfo(block: string): { digest: string; target: str
  */
 export function compiledCoreRevision(text: string, opts?: { isSplice?: boolean }): string | null {
   let block = text;
-  if (opts?.isSplice || text.split('\n').some(l => l === COMPILED_BLOCK_BEGIN)) {
+  if (opts?.isSplice || text.split('\n').some(l => (l.endsWith('\r') ? l.slice(0, -1) : l) === COMPILED_BLOCK_BEGIN)) {
     const managed = extractManagedBlock(text);
     if (!managed.ok) return null;
     block = managed.block;

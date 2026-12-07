@@ -21,7 +21,7 @@ import { escapeFenceCell, parseRowCells, stripStrikethrough } from '../fence-sha
 import { normalizeLoweredClaim } from '../facts/withdrawal-schema.ts';
 
 export const COMPILED_WITHDRAWAL_FP_DOMAIN = 'gbrain:compiled-withdrawal-fp:v1\0';
-export const CORE_WITHDRAWAL_FP_DOMAIN = 'gbrain:core-withdrawal-fp:v2\0';
+export const CORE_WITHDRAWAL_FP_DOMAIN = 'gbrain:core-withdrawal-fp:v2|';
 
 export interface CompiledWithdrawalRef {
   source_id: string;
@@ -149,9 +149,29 @@ const CORE_WITHDRAWAL_DIGEST_SQL = `WITH combined AS (
   WHERE p.visibility = 'world'
     AND p.source_id = ANY($1::text[])
 )
-SELECT kind, source_id, subject, fact_hash
-FROM combined
-ORDER BY kind COLLATE "C", source_id COLLATE "C", subject COLLATE "C", fact_hash COLLATE "C"`;
+SELECT substr(
+  encode(
+    sha256(
+      convert_to(
+        'gbrain:core-withdrawal-fp:v2|' || COALESCE(
+          string_agg(
+            octet_length(kind)::text || ':' || kind || E'\n' ||
+            octet_length(source_id)::text || ':' || source_id || E'\n' ||
+            octet_length(subject)::text || ':' || subject || E'\n' ||
+            octet_length(fact_hash)::text || ':' || fact_hash || E'\n',
+            ''
+            ORDER BY kind COLLATE "C", source_id COLLATE "C", subject COLLATE "C", fact_hash COLLATE "C"
+          ),
+          ''
+        ),
+        'UTF8'
+      )
+    ),
+    'hex'
+  ),
+  1, 16
+) AS digest
+FROM combined`;
 
 /** Read raw canonical world withdrawal/purge tuples scoped to `refs`. */
 export async function readCompiledWithdrawalTuples(
@@ -182,8 +202,8 @@ export async function readCoreWithdrawalDigest(
 ): Promise<string> {
   const sortedSources = [...new Set(sourceIds)].sort(compareUtf8Bytes);
   if (sortedSources.length === 0) return computeCoreWithdrawalDigest([]);
-  const rows = await engine.executeRaw<CoreWithdrawalTuple>(CORE_WITHDRAWAL_DIGEST_SQL, [sortedSources]);
-  return computeCoreWithdrawalDigest(rows);
+  const [row] = await engine.executeRaw<{ digest: string }>(CORE_WITHDRAWAL_DIGEST_SQL, [sortedSources]);
+  return row?.digest ?? computeCoreWithdrawalDigest([]);
 }
 
 export interface CompiledRefLiveState {
@@ -475,9 +495,17 @@ export function confirmDiskLeakLocally(
   if (textMatches > 0) return { confirmation: 'withdrawn_text', matches: textMatches };
 
   if (confirmedHashes.size > 0) {
-    const candidates = new Set(extractRemovedLineCandidates(removedLines));
+    // Enforce disk > live occurrence exclusion on candidate claims too (so reformatting
+    // "Claim text" -> "Note: Claim text" where live still holds 1 copy never false-P0s).
+    const diskCandidates = extractRemovedLineCandidates(diskViewText.split('\n')).map(c => normalizeWhitespaceLower(c));
+    const liveCandidates = extractRemovedLineCandidates(liveViewText.split('\n')).map(c => normalizeWhitespaceLower(c));
+    const excessCandidates = new Set(multisetExcess(diskCandidates, liveCandidates));
+    const removedCandidates = new Set(extractRemovedLineCandidates(removedLines));
     let lineMatches = 0;
-    for (const c of candidates) {
+    for (const c of removedCandidates) {
+      const cNorm = normalizeWhitespaceLower(c);
+      if (!excessCandidates.has(cNorm)) continue;
+      if (countOccurrences(diskNorm, cNorm) <= countOccurrences(liveNorm, cNorm)) continue;
       if (claimMatchesWithdrawalHashes(c, confirmedHashes)) lineMatches++;
     }
     if (lineMatches > 0) return { confirmation: 'removed_line_hash', matches: lineMatches };

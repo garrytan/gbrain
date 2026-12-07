@@ -162,8 +162,9 @@ export function spliceCompiledBlock(existing: string, compiled: string): string 
   const begins: number[] = [];
   const ends: number[] = [];
   lines.forEach((line, i) => {
-    if (line === COMPILED_BLOCK_BEGIN) begins.push(i);
-    if (line === COMPILED_BLOCK_END) ends.push(i);
+    const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (clean === COMPILED_BLOCK_BEGIN) begins.push(i);
+    if (clean === COMPILED_BLOCK_END) ends.push(i);
   });
   // Neutralize marker-equal lines INSIDE the compiled body (adversarial
   // review): a page excerpt that is exactly a marker string would land as a
@@ -173,7 +174,10 @@ export function spliceCompiledBlock(existing: string, compiled: string): string 
   // check recompile compares like-for-like.
   const neutralized = compiled
     .split('\n')
-    .map((l) => (l === COMPILED_BLOCK_BEGIN || l === COMPILED_BLOCK_END ? ` ${l}` : l))
+    .map((l) => {
+      const clean = l.endsWith('\r') ? l.slice(0, -1) : l;
+      return clean === COMPILED_BLOCK_BEGIN || clean === COMPILED_BLOCK_END ? ` ${l}` : l;
+    })
     .join('\n');
   const body = neutralized.endsWith('\n') ? neutralized.slice(0, -1) : neutralized;
   if (begins.length === 0 && ends.length === 0) {
@@ -222,8 +226,9 @@ export function defaultOutPath(target: CompileTarget, cwd: string): string {
 /** Removes the managed block from a splice target, leaving the user's own text. */
 export function removeCompiledBlock(existing: string): string {
   const lines = existing.split('\n');
-  const begin = lines.indexOf(COMPILED_BLOCK_BEGIN);
-  const end = lines.indexOf(COMPILED_BLOCK_END);
+  const stripCr = (l: string) => (l.endsWith('\r') ? l.slice(0, -1) : l);
+  const begin = lines.findIndex(l => stripCr(l) === COMPILED_BLOCK_BEGIN);
+  const end = lines.findIndex(l => stripCr(l) === COMPILED_BLOCK_END);
   if (begin === -1 || end < begin) return existing;
   return [...lines.slice(0, begin), ...lines.slice(end + 1)].join('\n');
 }
@@ -375,9 +380,10 @@ export async function compileContextInSnapshot(
     // the target's default path so initial default compiles and refresh_argv replays
     // emit byte-identical headers (and --check exits 0 against an unchanged brain).
     const headerCwd = opts.cwd ?? process.cwd();
-    const isDefaultOut = opts.outFlag != null && resolve(headerCwd, opts.outFlag) === resolve(defaultOutPath(opts.target, headerCwd));
-    const headerOutFlag = opts.outFlag && !isDefaultOut ? opts.outFlag : undefined;
-    const command = `gbrain compile-context --target ${opts.target}${opts.target === 'codex-global' ? '' : ' --include-core'}${headerOutFlag ? ` --out ${headerOutFlag}` : ''}`;
+    const resolvedOut = opts.outFlag != null ? resolve(headerCwd, opts.outFlag) : null;
+    const isDefaultOut = resolvedOut != null && resolvedOut === resolve(defaultOutPath(opts.target, headerCwd));
+    const headerOutFlag = resolvedOut && !isDefaultOut ? resolvedOut : undefined;
+    const command = `gbrain compile-context --target ${opts.target}${opts.target === 'codex-global' ? '' : ' --include-core'}${headerOutFlag ? ` --out ${formatShellCommand([headerOutFlag])}` : ''}`;
     core = { text: block.text, revision: block.revision, command };
     coreRenderedRefs = block.pages.map(p => ({ source_id: p.source_id, slug: p.slug, revision: p.revision ?? null }));
   }
@@ -461,8 +467,12 @@ export async function runCompileContext(
     // could be written.
     const scanConfig = loadSensitivityConfig({ workspaceRoot: cwd });
 
-    const outPath = flags.out ?? defaultOutPath(flags.target, cwd);
-    const absOutPath = resolve(outPath);
+    if (flags.out !== undefined && flags.out.trim() === '') {
+      process.stderr.write('compile-context: --out requires a non-empty file path.\n');
+      return EXIT_ERROR;
+    }
+    const outPath = flags.out !== undefined ? resolve(cwd, flags.out) : defaultOutPath(flags.target, cwd);
+    const absOutPath = resolve(cwd, outPath);
     // Core reaches every session that loads this file, so it never goes into a shared (git-tracked) file.
     // --check is strictly read-only and never edits .git/info/exclude.
     if ((flags.includeCore || flags.includeRules) && !flags.stdout) {
@@ -481,7 +491,7 @@ export async function runCompileContext(
       })()
       : null;
 
-    const existing = !flags.stdout && existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
+    const existingForCheck = flags.check && !flags.stdout && existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
 
     // Single read-only repeatable-read snapshot closes multi-read TOCTOU races;
     // transaction commits before any filesystem, git, or registry I/O.
@@ -510,10 +520,10 @@ export async function runCompileContext(
         // Compare against the SAME prior manifest (never across different manifests when budget changes),
         // and also run 100%-local leak confirmation on removed lines for carried-entity withdrawals.
         let isWithdrawal = livePriorFp !== priorRecord.withdrawal_fp;
-        if (!isWithdrawal && existing !== null && refs.length > 0) {
+        if (!isWithdrawal && existingForCheck !== null && refs.length > 0) {
           const diskBlock = SPLICE_TARGETS.has(flags.target)
-            ? (() => { const m = extractManagedBlock(existing); return m.ok ? m.block : null; })()
-            : existing;
+            ? (() => { const m = extractManagedBlock(existingForCheck); return m.ok ? m.block : null; })()
+            : existingForCheck;
           if (diskBlock !== null && diskBlock !== snap.text) {
             const liveState = await readCompiledRefLiveState(tx, refs);
             if (liveState.sourcesWithWorldLedger.size > 0) {
@@ -529,22 +539,22 @@ export async function runCompileContext(
 
     const { text, meta } = snapshot;
 
-    // Cross-brain overwrite guard: refuse writing from a different workspace into
-    // a tracked summary file owned by another brain (prevents overwriting brain A's
-    // file with brain B's memory when running an absolute --out refresh from workspace B).
+    // Cross-brain overwrite guard: refuse overwriting a tracked summary file owned by
+    // another brain regardless of cwd (protects both cross-workspace refreshes AND
+    // same-cwd `--brain` / `GBRAIN_DATABASE_URL` switches).
     if (
       !flags.check &&
       !flags.stdout &&
+      existsSync(absOutPath) &&
       priorRecord &&
       priorRecord.brain_ref != null &&
       snapshot.brainRef != null &&
-      priorRecord.brain_ref !== snapshot.brainRef &&
-      priorRecord.cwd != null &&
-      resolve(priorRecord.cwd) !== resolve(cwd)
+      priorRecord.brain_ref !== snapshot.brainRef
     ) {
+      const wsHint = priorRecord.cwd ? ` (workspace: ${priorRecord.cwd})` : '';
       process.stderr.write(
-        `compile-context: refusing to overwrite ${absOutPath} because it is tracked for a different brain (workspace: ${priorRecord.cwd}). ` +
-          `Run this refresh from ${priorRecord.cwd} (cd ${formatShellCommand([priorRecord.cwd])} && ...) instead.\n`,
+        `compile-context: refusing to overwrite ${absOutPath} because it is tracked for a different brain${wsHint}. ` +
+          `Connect to the original brain or pass a different --out path.\n`,
       );
       return EXIT_ERROR;
     }
@@ -567,9 +577,9 @@ export async function runCompileContext(
       let same: boolean;
       if (SPLICE_TARGETS.has(flags.target)) {
         // "Would a write change the file?" — includes missing/absent block.
-        same = existing !== null && spliceCompiledBlock(existing, text) === existing;
+        same = existingForCheck !== null && spliceCompiledBlock(existingForCheck, text) === existingForCheck;
       } else {
-        same = existing === text;
+        same = existingForCheck === text;
       }
       const verdict: 'match' | 'diff' = same ? 'match' : 'diff';
       const staleReason: 'withdrawal' | 'content' | undefined = !same && priorWithdrawalDrifted !== null
@@ -596,14 +606,17 @@ export async function runCompileContext(
       return EXIT_OK;
     }
 
+    // Read current target file RIGHT before splicing/removing (after DB snapshot completes)
+    // so concurrent hand-edits saved to AGENTS.md while compiling are never clobbered.
+    const existingForWrite = existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
     if (flags.target === 'codex-global' && flags.removeCore) {
-      if (existing !== null) atomicWriteTextFile(outPath, removeCompiledBlock(existing), { freshMode: 0o644 });
+      if (existingForWrite !== null) atomicWriteTextFile(outPath, removeCompiledBlock(existingForWrite), { freshMode: 0o644 });
       updateCompiledCoreRecord(outPath, null);
       process.stdout.write(flags.json ? `${JSON.stringify(envelope({}))}\n` : `compile-context: removed core memory from ${outPath}\n`);
       return EXIT_OK;
     }
     const fileText =
-      SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existing ?? '', text) : text;
+      SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existingForWrite ?? '', text) : text;
     atomicWriteTextFile(outPath, fileText, { freshMode: 0o644 });
     const emittedBlock = SPLICE_TARGETS.has(flags.target)
       ? (() => {
@@ -627,6 +640,8 @@ export async function runCompileContext(
     });
     if (!tracked.ok) {
       process.stderr.write(`compile-context: warning: wrote ${outPath} but could not update tracking ledger (${tracked.reason}: ${tracked.error})\n`);
+    } else if (tracked.quarantined) {
+      process.stderr.write(`compile-context: notice: quarantined corrupt tracking ledger to ${tracked.quarantined} and started a fresh ledger\n`);
     }
 
     if (flags.json) {
