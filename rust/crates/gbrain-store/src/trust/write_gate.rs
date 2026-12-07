@@ -117,6 +117,10 @@ pub struct HoldInput {
     pub payload: Value,
     pub write_origin: Option<Value>,
     pub request_id: Option<String>,
+    #[serde(default)]
+    pub page_id: Option<i64>,
+    #[serde(default)]
+    pub page_candidates: Option<Vec<i64>>,
 }
 
 /// Hold listing filters (`WriteGateHoldListOpts`).
@@ -168,6 +172,10 @@ struct HoldRecord {
     #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
     write_origin: Option<Value>,
     request_id: Option<String>,
+    #[serde(default)]
+    page_id: Option<i64>,
+    #[serde(default)]
+    page_candidates: Option<Vec<i64>>,
     status: String,
     seen_count: i64,
     created_at_us: i64,
@@ -191,6 +199,8 @@ impl HoldRecord {
             "payload": crate::jsonb::order(self.payload.clone()),
             "write_origin": self.write_origin.clone().map(crate::jsonb::order),
             "request_id": self.request_id,
+            "page_id": self.page_id,
+            "page_candidates": self.page_candidates,
             "status": self.status,
             "seen_count": self.seen_count,
             "created_at": iso(self.created_at_us),
@@ -537,11 +547,68 @@ pub(crate) fn source_hold_slugs(read: &dyn KvRead, source_id: &str) -> Result<Ve
         .collect())
 }
 
-pub(crate) fn count_for_slug(read: &dyn KvRead, source_id: &str, slug: &str) -> Result<usize> {
-    Ok(all_holds(read)?
-        .iter()
-        .filter(|h| h.source_id == source_id && h.slug == slug)
+pub(crate) fn count_for_slug(
+    read: &dyn KvRead,
+    source_id: &str,
+    slug: &str,
+    page_id: Option<i64>,
+) -> Result<usize> {
+    let holds = all_holds(read)?;
+    let Some(page_id) = page_id else {
+        return Ok(holds
+            .into_iter()
+            .filter(|h| h.source_id == source_id && h.slug == slug)
+            .count());
+    };
+    let pages = crate::pages::all_pages(read)?;
+    Ok(holds
+        .into_iter()
+        .filter(|h| {
+            if h.source_id != source_id {
+                return false;
+            }
+            if h.page_id == Some(page_id) {
+                return true;
+            }
+            if h.page_id.is_some() {
+                return false;
+            }
+            if h.page_candidates
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&page_id))
+            {
+                return true;
+            }
+            if h.page_candidates.is_some() {
+                return false;
+            }
+            let named =
+                h.slug == slug || reaches_slug(read, source_id, &h.slug, slug).unwrap_or(false);
+            named
+                && !pages.iter().any(|p| {
+                    p.id != page_id as u64
+                        && reaches_slug(read, source_id, &h.slug, &p.slug).unwrap_or(false)
+                })
+        })
         .count())
+}
+
+fn reaches_slug(read: &dyn KvRead, source_id: &str, from: &str, wanted: &str) -> Result<bool> {
+    let mut todo = vec![from.to_string()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(slug) = todo.pop() {
+        if !seen.insert(slug.clone()) {
+            continue;
+        }
+        if slug == wanted {
+            return Ok(true);
+        }
+        if let Some(alias) = crate::aliases::read_slug_alias(read, source_id, &slug)? {
+            todo.push(alias.canonical_slug);
+        }
+        todo.extend(crate::aliases::renamed_to(read, source_id, &slug)?);
+    }
+    Ok(false)
 }
 
 /// The `scrub_write_gate_holds` and `scrub_write_gate_receipts` steps of a source delete
@@ -860,6 +927,8 @@ impl Store {
                 payload: input.payload.clone(),
                 write_origin: input.write_origin.clone(),
                 request_id: input.request_id.clone(),
+                page_id: input.page_id,
+                page_candidates: input.page_candidates.clone(),
                 status: "held".to_string(),
                 seen_count: 1,
                 created_at_us: now,
@@ -1033,6 +1102,8 @@ mod tests {
             payload: json!({"fact": "x"}),
             write_origin: None,
             request_id: Some("req-1".into()),
+            page_id: None,
+            page_candidates: None,
         }
     }
 
