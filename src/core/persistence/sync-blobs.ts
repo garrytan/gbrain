@@ -23,7 +23,7 @@ export interface TreeBlob { oid: string; size: number }
 
 function git(gitRoot: string, args: string[], input?: string, maxBuffer = 32 * 1024 ** 2, env: NodeJS.ProcessEnv = {}): Buffer {
   return execFileSync('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', gitRoot, ...args],
-    { env: gitChildEnv({ ...noLazyFetchEnv(), ...env }), timeout: 60_000, maxBuffer, stdio: ['pipe', 'pipe', 'pipe'], ...(input !== undefined ? { input } : {}) });
+    { env: gitChildEnv({ ...noLazyFetchEnv(), LC_ALL: 'C', ...env }), timeout: 60_000, maxBuffer, stdio: ['pipe', 'pipe', 'pipe'], ...(input !== undefined ? { input } : {}) });
 }
 
 /** At this many paths `readTreeBlobs` lists the whole tree once instead of path chunks (#6712: the prescreen of a tree walk). */
@@ -54,7 +54,7 @@ export function readTreeBlobs(gitRoot: string, target: string, gitPaths: string[
     if (whole) break;
   }
   if (unsized) {
-    const sizes = blobSizes(gitRoot, [...out.values()].filter(blob => Number.isNaN(blob.size)).map(blob => blob.oid));
+    const sizes = blobSizes(gitRoot, target, [...out.values()].filter(blob => Number.isNaN(blob.size)).map(blob => blob.oid));
     for (const blob of out.values()) if (Number.isNaN(blob.size)) blob.size = sizes.get(blob.oid) ?? Number.NaN;
   }
   return out;
@@ -63,18 +63,24 @@ export function readTreeBlobs(gitRoot: string, target: string, gitPaths: string[
 /** A git older than 2.45 ends a read with this instead of reporting an object a partial clone never fetched as missing. */
 const promisorFetchFailed = (error: unknown) => String((error as { stderr?: unknown }).stderr ?? '').includes('from promisor remote');
 
-/** Sizes of the blobs the repository has, through one `cat-file --batch-check`, or one `cat-file -s` each where an older git fails the batch on a missing one. */
-function blobSizes(gitRoot: string, oids: string[]): Map<string, number> {
+/** Sizes of locally present blobs. Older Git needs a missing-object walk before it can batch-check a partial clone. */
+function blobSizes(gitRoot: string, target: string, oids: string[]): Map<string, number> {
   const out = new Map<string, number>();
-  if (!oids.length) return out;
-  try {
-    for (const line of git(gitRoot, ['cat-file', '--batch-check'], oids.join('\n') + '\n').toString('utf8').split('\n')) {
-      const [oid, kind, size] = line.split(' ');
-      if (kind === 'blob' && size !== undefined) out.set(oid!, Number(size));
+  const pending = [...new Set(oids)];
+  if (!pending.length) return out;
+  const check = (ids: string[]) => {
+    for (let i = 0; i < ids.length; i += 1000) {
+      for (const line of git(gitRoot, ['cat-file', '--batch-check'], ids.slice(i, i + 1000).join('\n') + '\n').toString('utf8').split('\n')) {
+        const [oid, kind, size] = line.split(' ');
+        if (kind === 'blob' && size !== undefined) out.set(oid!, Number(size));
+      }
     }
-  } catch (error) {
+  };
+  try { check(pending); } catch (error) {
     if (!promisorFetchFailed(error)) throw error;
-    for (const oid of oids) { try { out.set(oid, Number(git(gitRoot, ['cat-file', '-s', oid]).toString('utf8').trim())); } catch { /* missing */ } }
+    const missing = new Set(git(gitRoot, ['rev-list', '--objects', '--missing=print', '--no-object-names', `${target}^{tree}`], undefined, 512 * 1024 ** 2)
+      .toString('utf8').split('\n').filter(line => line.startsWith('?')).map(line => line.slice(1)));
+    check(pending.filter(oid => !missing.has(oid)));
   }
   return out;
 }
@@ -239,7 +245,7 @@ function windowSlices(window: PinnedWindow): number[] {
   let bytes = 0;
   window.paths.forEach((path, index) => {
     const blob = window.blobs.get(path);
-    if (!blob || blob.size > SYNC_READ_BOUND) return;
+    if (!blob || !Number.isFinite(blob.size) || blob.size > SYNC_READ_BOUND) return;
     if (!starts.length || bytes + blob.size > PINNED_WINDOW_BYTES) { starts.push(index); bytes = 0; }
     bytes += blob.size;
   });

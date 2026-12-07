@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { __setNoLazyFetchForTests, __setPinnedWindowForTests } from '../src/core/persistence/sync-blobs.ts';
+import { __setNoLazyFetchForTests, __setPinnedWindowForTests, readTreeBlobs } from '../src/core/persistence/sync-blobs.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { __resetHistoryIndexesForTest, readOriginEvidence } from '../src/core/persistence/sync-origin-evidence.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -94,6 +94,7 @@ function oldGitBin(root: string): string {
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'git'), [
     '#!/bin/sh',
+    'echo "$*" >> "' + join(root, '..', 'old-git-calls') + '"',
     'out=$(mktemp); err=$(mktemp); trap \'rm -f "$out" "$err"\' EXIT',
     "'" + real + "' \"$@\" >\"$out\" 2>\"$err\"; rc=$?",
     'case " $* " in',
@@ -105,6 +106,29 @@ function oldGitBin(root: string): string {
   chmodSync(join(bin, 'git'), 0o755);
   return bin;
 }
+
+test('older Git recovers present sizes beside missing blobs without a process per path or a fetch', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-old-git-sizes-')), root = join(home, 'repo');
+  mkdirSync(root);
+  try {
+    git(root, 'init', '-q');
+    const paths = Array.from({ length: 1000 }, (_, i) => `present-${i}.md`).concat('missing.md');
+    for (const path of paths) writeFileSync(join(root, path), path === 'missing.md' ? 'missing' : 'present');
+    commit(root, 'mixed blobs');
+    const marker = promisor(root), head = git(root, 'rev-parse', 'HEAD');
+    dropObject(root, git(root, 'rev-parse', 'HEAD:missing.md'));
+    const bin = oldGitBin(root);
+    const blobs = await withEnv({ PATH: bin + ':' + process.env.PATH }, () => readTreeBlobs(root, head, paths));
+    expect(blobs.size).toBe(paths.length);
+    expect(blobs.get('present-0.md')?.size).toBe(7);
+    expect(blobs.get('present-999.md')?.size).toBe(7);
+    expect(Number.isNaN(blobs.get('missing.md')?.size)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    const calls = readFileSync(join(home, 'old-git-calls'), 'utf8').trim().split('\n');
+    expect(calls.filter(call => call.includes(' cat-file -s '))).toHaveLength(0);
+    expect(calls.length).toBeLessThanOrEqual(5);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 for (const backend of testBackends()) describe('[' + backend + '] managed sync in a partial clone fetches nothing (GST-2331)', () => {
   const databaseUrl = backend === 'postgres' ? process.env.DATABASE_URL : undefined;
