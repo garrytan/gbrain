@@ -5,6 +5,119 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
+## 0d. Final pass 3, 2026-12-07, lane-owner ruling at 3:36 AM PST
+
+This section supersedes 0c where it differs. No pass 4 and no new code-fix round are authorized.
+Reviewed code head: `84c429c6227f1d5aecca2917b27af3dc21bf014c`, base `7b24fb40ad890e556d39db60d9b9f0510d4d469a`.
+Final documentation/comment-only head: `a8893cbc7d9a4d94f86949f7e713b9d53945e5da`.
+Delta: 3 files, 21 insertions, 8 deletions (changelog, owner.ts comments, member-write-rechecks comments).
+Runtime code and test assertions are unchanged; an exact non-comment byte comparison passed.
+Pass 3 is logged at the reviewed code head; its token is closed.
+Astra model/provider: `gpt-6.2-astra` via OpenAI/Codex CLI, read-only.
+Gemini model: `gemini-4-carbon`, read-only, relayed by the lane owner; harness `b362383b-ac5e-4579-abaa-ca74e58a3e89`,
+revision `harness:b362383b-ac5e-4579-abaa-ca74e58a3e89:v2`.
+Claude-family seat: **reader not run, quota**. Do not count it as a pass.
+
+### Final documentation audit: BLOCKED
+
+The mandatory real `/document-release` workflow ran as a fresh spawned read-only audit on final head
+`a8893cbc7d9a4d94f86949f7e713b9d53945e5da`. It verified 42 candidate files, 84 commits and 820 hashes.
+`DOCS_RESULT: ok status=blocked files_updated=0`. The existing receipt remains unchanged; it predates this
+fresh audit and its `docs.status=current` is superseded by this blocked result. Do not call the lane READY yet.
+
+Required factual corrections, not authorized as another lane commit under the one-commit wording ruling:
+- D1: `docs/architecture/key-files/core-utilities-1.md:40` and `docs/architecture/canonical-writers.tsv:125`
+  describe managed new-stub creation/lowering. Current code refuses non-null managed stubs with
+  `managed_extract_stub_unavailable`; use `put_page`, then retry the existing page.
+- D2: `docs/architecture/key-files/core-utilities-1.md:41` and `docs/architecture/system-of-record.md:248-249`
+  imply that a new stub's timeline/backlink runs later through `onWrittenStub`. Current code uses `afterSave`
+  in the same import/fallback transaction; `onWrittenStub` applies to an existing target.
+- Audit artifact: `/var/tmp/mu-l4/ship5/docs-release/document-release-output.txt`.
+  Validated result: `/var/tmp/mu-l4/ship5/docs-release/result/mu-l4-final-docs-20261207-result.json`.
+  No file or receipt was changed by the audit. The lane owner must rule on these documentation corrections.
+
+### Receipt and final targeted gate read
+
+The real `/ship` writer produced the receipt at the final head. The docs-only commit is fast-forward pushed.
+No PR, merge or workflow operation occurred. No runtime change or test assertion changed after the reviewed code head.
+
+```text
+SHIP_RECEIPT: pr=- head=a8893cbc7d9a version=0.60.809.0 base=rust-engine/multiuser session_kind=unattended depth=full passes=3 blocking_found=68 deferred=24 rounds=3 dispatches=12
+GSTACK_RESULT: skill=ship status=complete head=a8893cbc7d9a4d94f86949f7e713b9d53945e5da run=/var/tmp/mu-l4/ship5/final
+```
+
+- Receipt totals are historical review-ledger aggregates: 68 blocking found, 15 fixed, 24 deferred, 18 noted,
+  12 unrecorded, 31 unbound historical entries. Do not describe these as 68 resolved findings or as clean review.
+- Receipt-only targeted reader: `gpt-6.2-astra` via OpenAI/Codex, read head `a8893cbc7d9a4d94f86949f7e713b9d53945e5da`,
+  tree `89d5f6db6e53455c13a9a1b97b8b675edeca5920`; real dispatcher status done, findings 2. This is not pass 4.
+- Targeted T1: `src/core/trust/derived-gate.ts:68:gate`, same 1,000-row receipt cap as Astra-5, Dec 15 follow-up.
+- Targeted T2: `src/core/enrichment-stub-write.ts:280:gate`, a Rust-store transaction retry can retain a discarded
+  attempt's revision and incorrectly report an entity skipped. Named runtime item for the lane owner; not fixed.
+  The ruling authorizes no runtime change. Both findings are outside the docs delta; no wording fix or amend ran.
+  Approval records: `a-a9848eebfdc8`, `a-1ebae2954a72`.
+- Receipt and local full verification use different counts. Latest targeted lane: 246 pass, 0 fail over 15 files.
+  Receipt serializes a historical gate input of 172 pass, 0 fail across 13 files from `.gstack/tmp/ship-gate.json`.
+  That snapshot predates the latest 246/0 evidence and was not replaced in the finalized receipt. Full remote suite
+  not run (`requires-remote: true`). Retain this distinction; do not claim all tests green.
+- Evidence for the reviewed code and the docs-only classification remains in `/var/tmp/mu-l4/`; no rerun is claimed
+  for comment-only changes. The full helper-selection run and trunk drift check remain named losses.
+
+### Landing lists and dates
+
+- A1 means fixed before MU5, the multi-user privacy PR, opens to master. Add F1, F2, F3, F4, F5 and their
+  suggested fail-first tests below. Due Wed Dec 9, 2026, 6 PM PST. Add multi-user Rust (`GBRAIN_RUST_MULTIUSER=1`)
+  tests for ov#5, ov#4 and p2#12 next to F2/F3, same deadline. PGLite and single-user Rust serialize writes;
+  multi-user Rust uses OCC read-set validation and retries. Earlier statements that all Rust writes serialize are wrong.
+  The Postgres-only lock tests do not prove the multi-user Rust races safe.
+- Earlier A1 obligations ov#2, ov#3, ov#8, ov#4, ov#5, p2#5, p2#7, p2#12 remain; do not treat WEAK verdicts as full fixes.
+- MU master blockers F7/F8 are parity breaks: fix before any MU PR carrying `extract_entities` opens.
+  Remove the Rust-arm filter at `test/engine-parity/extract-entities-review-fixes.test.ts:137` when fixed.
+- Dated Known limits F6, F9 and Astra-5: follow-up due Dec 15, 2026. New code fixes do not belong to this lane now.
+- F10 is corrected in a single documentation/comment-only delta. No assertions or runtime logic change.
+- Named verification loss: the 66-file run selected `test/helpers/rust-multiuser-owner-child.ts` without arguments.
+  It reports 1130 pass and 1 fail/1 error; no green rerun is claimed. The earlier silent guard/misattribution loss remains in 0c.
+- Counts at the reviewed code head remain 246 pass/0 fail across 15 targeted files, aggregated across generic and
+  engine-aware cases; not 246 per arm. Managed tests cover SQL arms only. No test rerun is claimed for the comments-only delta.
+  The known `trust-write-gate-drift` check still fails. Raw gate wrapper success is not full check success.
+
+## Gemini findings
+
+F1 MUST-FIX A1: src/core/ops/extraction.ts:97,349-353 storedSourceSlug -> src/core/persistence/legacy-slug-put.ts:76-81 storedWriteSlug reads includeDeleted:true without remoteTargetHidden. Hidden or deleted legacy-spelled Notes/Secret-Clip leaks via stub frontmatter.source and timeline. Introduced p2#11 67d2e90b2d. Suggested fail-first: hidden Notes/Secret-Clip readable_by alice-example; bob-example extracts with that source_slug; stub stores notes/secret-clip exactly as on empty brain.
+
+F2 MUST-FIX A1 (Postgres): page-visibility.ts:247-251,417-422 folderReadersStillHold -> defaultSourceMemberWriter -> source-resolver.ts:1005-1007,1075; commands/sources.ts:1145. sources federate default locks all source rows but misses newly registered fresh. Member write on fresh reads default unlocked and commits with no readable_by. Suggested fail-first: pause federate default after replaceSourceConfig('default'), register fresh federated, bob-example extracts on fresh, release; write waits/refuses revision_conflict with no unstamped page.
+
+F3 MUST-FIX A1 (Postgres): page-visibility.ts:261-263,446-452,472-474. storedOwnerSpeaksForItself(:451) unlocked; p2#12 7a84895c00 added lock:true only at248. Former owner writes new isolated owner_only source during setOwner/clearOwner. Suggested fail-first: pause setOwner('alice-example') after setConfig, register isolated fresh owner_only, bob-example extracts, release; waits/refuses page_not_found, nothing saved.
+
+F4 MUST-FIX A1: enrichment-service.ts:667-670 backlinkCreated bare origin_page_id IS NULL lacks link_source IN ('markdown','wikilink-resolved'), compare derived-links.ts:126/list-reads.ts:114. Purged private third page frontmatter edge ON DELETE SET NULL (page-purge.ts:579) leaks; owner manual edges match. Suggested fail-first: managed test:604 purge private/third with delete_page purge:true before member call; backlinkCreated false.
+
+F5 MUST-FIX A1 (= Astra2): enrichment-service.ts:418,430,584 sourceLinked tests sourceRedacted only, ignores sourceHidden; use !sourceUnlinkable(opts). Hidden markup becomes edge through extractManagedStaleLinks links-maintenance.ts:144 or autoLinkTrusted page-prepare.ts:1323,1331. Suggested fail-first: member extracts managed people/cedar-example with hidden meetings/private source, run extractManagedStaleLinks(engine); no ]( in timeline and 0 edges to meetings/private.
+
+F6 SHOULD-FIX: enrichment-stub-write.ts:249,268-286 CHECK_FAILURES 2-code denylist swallows rust_store_unreadable, timeout, engine_closed, engine_capability_missing as page_not_found. Suggested fail-first: throw opError('rust_store_unreadable') from readPageHiddenFromCaller after lockPageKeys; call fails with that code.
+
+F7 SHOULD-FIX PARITY BREAK: rust-engine/store-members/page-visibility.ts:114-120 readWriteVisibilityProbe wipes owner without ownerOnly:'off' (compare73-76 and engine-sql/page-visibility.ts:95; extract_entities not OWNER_PRIVATE_WRITES authority.ts:43). Owner extracts existing page in owner_only source: SQL updated vs Rust skipped/page_not_found. Hidden by backend !== 'rust' filter test/engine-parity/extract-entities-review-fixes.test.ts:137. Suggested fail-first: owner bob-example on owner_only SRC, all arms updated/timelineAdded/backlinkCreated true.
+
+F8 SHOULD-FIX PARITY BREAK: enrichment-stub-write.ts:159-162,175-176,231 vs rust-engine/store-members/pages.ts:31. Member excluded by folder rule gets created SQL vs internal_error Rust (excludePrivate forced in readPageSnapshot). Tests PGLite only. Suggested fail-first: people/* rule only alice-example and owner; bob-example extracts on all arms; byte-identical status/page state.
+
+F9 SHOULD-FIX: enrichment-service.ts:365-371,382-429 followRetirement reread falls through CREATE when live.slug deleted mid-call. Managed privatized live.slug fails batch page_not_found. Suggested fail-first: retired people/old-kim -> people/canonical-kim; soft-delete canonical in readRetirementHop wrapper; retired_page_unfollowable/nothing written.
+
+F10 NOTE: changelog line25, owner.ts:159, member-write-rechecks comments310,667,904,964 wrongly say Rust serializes writes. Multi-user GBRAIN_RUST_MULTIUSER=1 uses optimistic transactions (optimistic-transaction.ts:5-10); lockAllSourceRows and getConfigValues forShare no-op; OCC read-set validation occ_kv.rs:5-17. ov#5, ov#4, p2#12 have no multi-user test.
+
+## Pass2 verdicts (all eight)
+CONFIRMED p2#7, p2#18, p2#20.
+WEAK p2#5 -> F4.
+WEAK p2#12 -> F2/F3.
+WEAK p2#14 -> Astra5, FLAG_LOOKUP_LIMIT1000 derived-gate.ts:56,68-71.
+WEAK p2#17 -> F6; Rust filter hid F7.
+WEAK p2#11 -> F1; readableSourcePageId extraction.ts:368-370 checks row.id not revision.
+
+## Astra verdicts
+1 ALREADY COVERED ov#1 NOTE.
+2 CONFIRMED MUST-FIX = F5.
+3 ALREADY COVERED ov#14 NOTE.
+4 ALREADY COVERED ov#11 NOTE.
+5 CONFIRMED SHOULD-FIX: 1000-row receipt cap affects batch callers timeline-projection.ts:60-61, extract-timeline-from-meetings.ts:191-192,492-493.
+
+
 ## 0c. Update, 2026-12-07 (Mon Dec 7), second fix round
 
 This section supersedes sections 0b, 0a and 0 where they differ. Verification is complete as listed below; /ship is blocked before pass 3.
