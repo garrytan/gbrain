@@ -6147,9 +6147,9 @@ Reasons: `orphan`.
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed. | These are checks of the state around the seed, not stops of a copy: each names the one command that fixes it. `--json` prints them in the same envelope as a typed stop, so automation can pick the recovery by `reason`. | Read the reason: for shadow_running run gbrain engine shadow stop; for already_seeded run gbrain engine shadow seed --reseed (a preview); for reseed_interrupted run gbrain engine shadow seed --reseed --yes; otherwise fix what the message names and run the command again. | user | `repeat the read that failed` | 1 | no |
+| The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain is on the Rust engine and has no primary to seed from, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed. | These are checks of the state around the seed, not stops of a copy: each names the one command that fixes it. `--json` prints them in the same envelope as a typed stop, so automation can pick the recovery by `reason`. | Read the reason: for shadow_running run gbrain engine shadow stop; for already_seeded run gbrain engine shadow seed --reseed (a preview); for reseed_interrupted run gbrain engine shadow seed --reseed --yes; for authoritative_store seed the brain that is still the primary, not the Rust one; otherwise fix what the message names and run the command again. | user | `repeat the read that failed` | 1 | no |
 
-Reasons: `shadow_running`, `restart_finished`, `already_seeded`, `reseed_interrupted`, `nothing_to_reseed`, `brain_unavailable`, `addon_unavailable`, `reseed_refused`, `restart_refused`.
+Reasons: `shadow_running`, `restart_finished`, `already_seeded`, `reseed_interrupted`, `nothing_to_reseed`, `brain_unavailable`, `addon_unavailable`, `reseed_refused`, `restart_refused`, `authoritative_store`.
 
 <a id="segmented_mirror_writer_gate"></a>
 ### segmented_mirror_writer_gate

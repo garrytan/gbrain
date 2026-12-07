@@ -124,7 +124,7 @@ export function parseSeedArgs(args: string[], env: Record<string, string | undef
 interface Brain { key: string; dir: string; engine: string }
 
 /** One typed refusal of the seed: stderr text ending with the fix, or with --json one envelope carrying the `seed` failure. */
-type SeedRefusalReason = 'shadow_running' | 'restart_finished' | 'already_seeded' | 'reseed_interrupted' | 'nothing_to_reseed' | 'brain_unavailable' | 'addon_unavailable' | 'reseed_refused' | 'restart_refused';
+type SeedRefusalReason = 'shadow_running' | 'restart_finished' | 'already_seeded' | 'reseed_interrupted' | 'nothing_to_reseed' | 'brain_unavailable' | 'addon_unavailable' | 'reseed_refused' | 'restart_refused' | 'authoritative_store';
 
 interface Failure {
   code: RegistryCode;
@@ -169,6 +169,12 @@ class SeedRun {
       this.deps.out(JSON.stringify({ ok: false, error: { code: 'seed_refused', reason, message, suggestion: fix }, seed: this.envelope({ code: 'seed_refused', reason, message, fix, detail, effects: { confirmed: ['nothing was changed'], unknown: [] } }) }, null, 2));
     }
     return 1;
+  }
+
+  refuseAuthoritative(message: string, fix: string): number {
+    this.err(`engine shadow: authoritative_store: ${message}. Nothing was written.`);
+    this.deps.err(`Fix: ${fix}`);
+    return this.refuse('authoritative_store', fix);
   }
 
   private spentMs(): number { return performance.now() - this.entered; }
@@ -710,6 +716,12 @@ function shortCode(e: unknown, fallback: string): string {
  */
 export async function sizeFreshSeed(brain: Brain, deps: SeedCommandDeps): Promise<SeedSizing> {
   return await new SeedRun(brain, { json: true, reseed: true, yes: true, restart: false, skipDiskCheck: false, budgetMs: null, budgetSource: 'default', batchRows: null }, deps).sizeFresh();
+}
+
+/** A brain on the Rust engine has no primary to seed from: refused before any lock, directory or open, text and --json alike. */
+export function refuseAuthoritativeSeed(brain: Brain, a: SeedArgs, deps: SeedCommandDeps, message: string, fix: string): number {
+  const run = new SeedRun(brain, a, deps);
+  return run.refuseAuthoritative(message, fix);
 }
 
 export async function runSeedCommand(brain: Brain, a: SeedArgs, deps: SeedCommandDeps): Promise<number> {

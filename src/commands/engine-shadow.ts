@@ -314,6 +314,10 @@ export async function runEngineShadow(args: string[], deps: EngineShadowDeps = {
   }
 }
 
+/** The refusal of a brain on the Rust engine: its Rust store is the real brain, so there is no primary to shadow or seed from. */
+export const AUTHORITATIVE_RUST_MESSAGE = 'this brain is on the Rust engine: its Rust store is the real brain, not a copy of another one, so shadow mode has no primary to mirror and never wraps or seeds from it';
+export const AUTHORITATIVE_RUST_FIX = 'Shadow mode is for a PGLite or Postgres brain that is about to move to the Rust engine: run shadow start or seed on the brain that is still the primary, before the swap.';
+
 /** Runs a lifecycle command under the brain's lifecycle lock; a held lock refuses (exit 1) and changes nothing. */
 async function withLifecycleLock(brain: { dir: string }, phase: string, err: (l: string) => void, now: () => Date, body: () => Promise<number>): Promise<number> {
   const lock = takeLifecycleLock(brain.dir, phase, now());
@@ -345,6 +349,10 @@ async function seedWithLock(
   brain: ResolvedBrain, args: string[], deps: EngineShadowDeps, out: (l: string) => void, err: (l: string) => void, now: () => Date,
 ): Promise<number> {
   const parsed = await parseSeed(args, deps);
+  if (brain.engine === 'rust') {
+    const { refuseAuthoritativeSeed } = await import('./engine-shadow-seed.ts');
+    return refuseAuthoritativeSeed(brain, parsed, seedDeps(deps, out, err, now), AUTHORITATIVE_RUST_MESSAGE, AUTHORITATIVE_RUST_FIX);
+  }
   // Created first, never skipped: the first seed runs where no shadow root exists yet, and it must still exclude a second one.
   const done = takeDrillLockForSeed(brain.dir);
   if (!done) { err('engine shadow: another seed, reseed, drill or delete holds the shadow directory (drills/drill.lock). Nothing was written.'); return 1; }
@@ -464,6 +472,12 @@ async function startWithDrillLock(
   brain: ResolvedBrain, o: StartOpts, deps: EngineShadowDeps,
   out: (l: string) => void, err: (l: string) => void, now: () => Date,
 ): Promise<number> {
+  if (brain.engine === 'rust') {
+    // Before any lock or read: the shadow root is not created for a brain it never covers.
+    err(`engine shadow: authoritative_store: ${AUTHORITATIVE_RUST_MESSAGE}; nothing was changed.`);
+    err(`Fix: ${AUTHORITATIVE_RUST_FIX}`);
+    return 1;
+  }
   if (o.plan || !o.yes) return await start(brain, o, deps, out, err, now);
   const done = takeDrillLockForSeed(brain.dir);
   if (!done) {
