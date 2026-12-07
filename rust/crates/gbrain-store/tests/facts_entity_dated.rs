@@ -271,6 +271,39 @@ fn the_mention_read_matches_a_phrase_by_its_words_and_gates_the_active_branch_by
 }
 
 #[test]
+fn a_phrase_of_separators_only_matches_no_fact() {
+    let b = brain("facts-mentioned-dated-separators");
+    page(&b, "notes/open");
+    let at = |day: &str| format!("{day}T00:00:00.000Z");
+    insert(
+        &b,
+        vec![
+            json!({ "fact": "Alice became the lead on Project Alpha", "entity_slug": "bob", "valid_from": at("2022-01-01") }),
+            json!({ "fact": "ended mention of Project Alpha", "entity_slug": "bob", "valid_from": at("2019-01-01"), "valid_until": at("2019-12-31") }),
+        ],
+    );
+    let none = json!({ "active": [], "ended": [] });
+    // `--` and `__` have no word: their pattern is `%%`, which every fact matches, so the read must drop them.
+    for (text, pattern) in [("--", "%%"), ("__", "%%"), ("- _", "%%")] {
+        let got = mentioned(
+            &b,
+            json!({ "phrases": [{ "text": text, "pattern": pattern }] }),
+        );
+        assert_eq!(got, none, "the phrase {text:?} matched facts");
+    }
+    // Beside a real phrase it changes nothing.
+    let with_word = mentioned(
+        &b,
+        json!({ "phrases": [{ "text": "--", "pattern": "%%" }, { "text": "Project Alpha", "pattern": "%Project%Alpha%" }] }),
+    );
+    assert_eq!(with_word, mentioned(&b, json!({})));
+    assert_eq!(
+        names(&with_word["active"]),
+        ["Alice became the lead on Project Alpha"]
+    );
+}
+
+#[test]
 fn a_phrase_that_stems_to_nothing_passes_the_active_gate_and_a_percent_is_literal() {
     let b = brain("facts-mentioned-dated-stopword");
     page(&b, "notes/open");
