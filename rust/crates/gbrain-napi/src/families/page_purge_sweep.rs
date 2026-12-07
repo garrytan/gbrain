@@ -160,17 +160,33 @@ impl Brain {
         })
     }
 
-    /// `deletePurgedSlugStoreRows`: scrubs the stores keyed to the slugs; resolves `{ removed, secretStore }`.
+    /// `deletePurgedSlugStoreRows`: scrubs the stores keyed to the slugs, and removes the secret occurrences `secret_occurrences`
+    /// names (ids as text); resolves `{ removed, secretStore }`.
     #[napi]
     pub fn delete_purged_slug_store_rows<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         slugs: Vec<String>,
+        secret_occurrences: Option<Vec<String>>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.delete_purged_slug_store_rows(&source_id, &slugs)
+            s.delete_purged_slug_store_rows_naming(
+                &source_id,
+                &slugs,
+                secret_occurrences.as_deref().unwrap_or(&[]),
+            )
         })
+    }
+
+    /// `listPageSecretOccurrences`: resolves `{ id, page_id }` for each page-level secret occurrence of the pages.
+    #[napi]
+    pub fn list_page_secret_occurrences<'env>(
+        &self,
+        env: &'env Env,
+        page_ids: Vec<i64>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_page_secret_occurrences(&page_ids))
     }
 
     /// `deletePurgedSlugHolds`: deletes the holds of the pages' slugs (up to each `deletedAt` when given) and the holds'

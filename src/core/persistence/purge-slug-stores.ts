@@ -23,13 +23,16 @@ export async function scrubPurgedSlugStores(
   opts: { ifPresent?: boolean; secretOccurrences?: readonly string[]; pageIds?: readonly number[] } = {},
 ): Promise<Record<string, number>> {
   if (!slugs.length) return {};
-  const { removed, secretStore } = await engine.deletePurgedSlugStoreRows(sourceId, slugs, { ifPresent: opts.ifPresent });
+  const named = async () => [...opts.secretOccurrences ?? [], ...(await pageSecretOccurrences(engine, opts.pageIds ?? [])).map(o => o.id)];
+  // A Rust brain scrubs its secret store in this call, so it gets the occurrence ids now (a page already deleted is no longer found by
+  // slug); the SQL engines read them below, only when the database has the secret store.
+  const { removed, secretStore } = await engine.deletePurgedSlugStoreRows(sourceId, slugs,
+    { ifPresent: opts.ifPresent, ...(engine.kind === 'rust' ? { secretOccurrences: await named() } : {}) });
   for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
   // The shadow write capture's copies of the pages (old bodies included), while a Postgres shadow runs; not a receipt store (it exists only while a shadow runs).
   await scrubCapturedPages(engine, sourceId, slugs, opts.pageIds ?? []);
   if (secretStore) {
-    const onPages = [...opts.secretOccurrences ?? [], ...(await pageSecretOccurrences(engine, opts.pageIds ?? [])).map(o => o.id)];
-    const secrets = await (await import('../secret-store/store.ts')).purgeSecretsForSlugs(engine, sourceId, slugs, onPages);
+    const secrets = await (await import('../secret-store/store.ts')).purgeSecretsForSlugs(engine, sourceId, slugs, await named());
     removed.secret_store_occurrence = secrets.occurrences;
     removed.secret_store = secrets.entries;
   } else if (!opts.ifPresent) {

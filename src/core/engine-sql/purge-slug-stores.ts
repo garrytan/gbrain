@@ -40,7 +40,7 @@ export interface PurgedSlugStoreRows {
  * assumed present.
  */
 export async function deletePurgedSlugStoreRows(
-  tx: Raw, sourceId: string, slugs: readonly string[], opts: { ifPresent?: boolean } = {},
+  tx: Raw, sourceId: string, slugs: readonly string[], opts: { ifPresent?: boolean; secretOccurrences?: readonly string[] } = {},
 ): Promise<PurgedSlugStoreRows> {
   const removed: Record<string, number> = {};
   const present = async (table: string) =>

@@ -14,7 +14,9 @@
  * purge opens already serializes its writers.
  *
  * Answered here, without a store call:
- * - `listPageSecretOccurrences`: the Rust store reads the occurrences of the purged pages itself, in `deletePurgedSlugStoreRows`.
+ * - `listPageSecretOccurrences` is served from the store's secret store (the page-level occurrences, by id). `deletePurgedSlugStoreRows` also
+ * takes the occurrence ids a caller read before it deleted the page, because the delete clears the page id that finds an occurrence
+ * recorded under a slug the page had before a rename.
  * `deletePurgedSlugStoreRows` answers `core_edit_notices: 0` (the store keeps no core edit notices). The store keeps a secret store and
  * scrubs it in the same write (its occurrences and sealed originals, counted in `removed` when any went), so it answers `secretStore: false`
  * and the purge runs no SQL scrub on top (persistence/purge-slug-stores.ts).
@@ -72,8 +74,8 @@ export const listRequestsRecordingReasons: Member<'listRequestsRecordingReasons'
   storeCall({ member: 'listRequestsRecordingReasons', sourceId }, () => brain.listRequestsRecordingReasons(sourceId, slug));
 
 /** `ifPresent` changes nothing here: every store the scrub names exists, and the ones the store does not keep answer 0. */
-export const deletePurgedSlugStoreRows: Member<'deletePurgedSlugStoreRows'> = (brain, sourceId, slugs) =>
-  storeCall({ member: 'deletePurgedSlugStoreRows', sourceId }, () => brain.deletePurgedSlugStoreRows(sourceId, [...slugs]));
+export const deletePurgedSlugStoreRows: Member<'deletePurgedSlugStoreRows'> = (brain, sourceId, slugs, opts) =>
+  storeCall({ member: 'deletePurgedSlugStoreRows', sourceId }, () => brain.deletePurgedSlugStoreRows(sourceId, [...slugs], [...opts?.secretOccurrences ?? []]));
 
 /**
  * The holds of the pages' slugs (up to each page's `deletedAt`) and their receipts. The store keeps a hold by source and slug
@@ -82,5 +84,6 @@ export const deletePurgedSlugStoreRows: Member<'deletePurgedSlugStoreRows'> = (b
 export const deletePurgedSlugHolds: Member<'deletePurgedSlugHolds'> = (brain, sourceId, pages) =>
   storeCall({ member: 'deletePurgedSlugHolds', sourceId }, () => brain.deletePurgedSlugHolds(sourceId, pages.map(p => ({ slug: p.slug, deletedAt: p.deletedAt ?? null }))));
 
-/** The store keeps no secret store, so no page holds a secret occurrence. */
-export const listPageSecretOccurrences: Member<'listPageSecretOccurrences'> = async () => [];
+/** The page-level occurrences of the pages, by occurrence id (the SQL engines' `id::text`); `scrubPurgedSlugStores` hands them back to `deletePurgedSlugStoreRows`. */
+export const listPageSecretOccurrences: Member<'listPageSecretOccurrences'> = async (brain, pageIds) =>
+  (await storeCall({ member: 'listPageSecretOccurrences' }, () => brain.listPageSecretOccurrences([...pageIds]))) as Array<{ id: string; page_id: number }>;

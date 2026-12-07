@@ -12,7 +12,7 @@
 use super::page_purge_reads::page_facts;
 use super::read_fact;
 use crate::Store;
-use crate::error::Result;
+use crate::error::{Result, StoreError};
 use crate::facts::delete_fact;
 use crate::links::no_nul;
 use crate::trust::WriteTrust;
@@ -51,10 +51,28 @@ impl Store {
         source_id: &str,
         slugs: &[String],
     ) -> Result<Value> {
+        self.delete_purged_slug_store_rows_naming(source_id, slugs, &[])
+    }
+
+    /// [`Store::delete_purged_slug_store_rows`] that also removes the occurrences `named` (ids as text, as
+    /// `listPageSecretOccurrences` answers them): a caller that read them before it deleted the page passes them, because the
+    /// delete clears the page id that finds an occurrence recorded under a slug the page had before a rename.
+    pub fn delete_purged_slug_store_rows_naming(
+        &self,
+        source_id: &str,
+        slugs: &[String],
+        named: &[String],
+    ) -> Result<Value> {
         let op = "deletePurgedSlugStoreRows";
         no_nul(op, &[("sourceId", source_id)])?;
         for slug in slugs {
             no_nul(op, &[("slugs", slug)])?;
+        }
+        let mut named_ids = BTreeSet::new();
+        for id in named {
+            named_ids.insert(id.parse::<u64>().map_err(|_| {
+                StoreError::invalid(format!("{op}: secretOccurrences names {id:?}, not an occurrence id"))
+            })?);
         }
         if slugs.is_empty() {
             return Ok(json!({ "removed": {}, "secretStore": false }));
@@ -66,7 +84,7 @@ impl Store {
             let aliases = crate::aliases::scrub_purged_slug_stores(tx, source_id, slugs)?;
             // The page rows are still here (the purge deletes them after its sweep): their occurrences are named by id,
             // because deleting a page clears the `page_id` that finds one recorded under a slug the page had before a rename.
-            let mut on_pages = BTreeSet::new();
+            let mut on_pages = named_ids.clone();
             for slug in &wanted {
                 if let Some(page) = crate::pages::read_page(&*tx, source_id, slug)? {
                     on_pages.extend(crate::secret_store::page_occurrence_ids(&*tx, page.id)?);
@@ -90,5 +108,24 @@ impl Store {
             }
             Ok(json!({ "removed": removed, "secretStore": false }))
         })
+    }
+
+    /// `listPageSecretOccurrences(pageIds)`: `{ id, page_id }` of the page-level secret occurrences (those recorded on the page,
+    /// not on a commit) of the pages, by occurrence id. `id` is text, as the SQL engines' `id::text`.
+    pub fn list_page_secret_occurrences(&self, page_ids: &[i64]) -> Result<Vec<Value>> {
+        let read = self.read()?;
+        let mut found = BTreeSet::new();
+        for page_id in page_ids {
+            let Ok(page) = u64::try_from(*page_id) else {
+                continue;
+            };
+            for id in crate::secret_store::page_occurrence_ids(&*read, page)? {
+                found.insert((id, *page_id));
+            }
+        }
+        Ok(found
+            .into_iter()
+            .map(|(id, page_id)| json!({ "id": id.to_string(), "page_id": page_id }))
+            .collect())
     }
 }
