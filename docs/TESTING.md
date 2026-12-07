@@ -102,7 +102,8 @@ Non-Rust PRs report success without content inspection. Making the base check re
 
 `bun scripts/check-master-preserved.ts` fetches master and inspects committed Git
 trees. It validates merge-base and cut-plan history, then compares differing paths
-against all master history, including merged branches and rename sources. A real new Rust edit to a shared file
+against all master history, including merged branches and rename sources. Only paths changed by the candidate after its merge-base are inspected. Untouched
+files pass even when the branch is behind master. A real new Rust edit to a shared file
 passes without requiring exact equality with master. A stale copy of an older
 master blob fails, and the output names the undone master commits and paths.
 

@@ -103,7 +103,9 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     if (!base) throw new Error('Cannot compute merge-base');
     for (const c of git(root, 'rev-list', '--reverse', `${base}..${master}`).trim().split('\n').filter(Boolean)) commits.add(c);
   }
-  const differences = git(root, 'diff', '--name-only', '--no-renames', '-z', master, head).split('\0').filter(Boolean);
+  const fork = git(root, 'merge-base', head, master).trim();
+  const touched = new Set(git(root, 'diff', '--name-only', '--no-renames', '-z', fork, head).split('\0').filter(Boolean));
+  const differences = git(root, 'diff', '--name-only', '--no-renames', '-z', master, head).split('\0').filter(path => path && touched.has(path));
   const staleCopies: string[] = [];
   const unlistedDeletions: string[] = [];
   const undone = new Map<string, Set<string>>();
@@ -120,7 +122,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     if (token.startsWith('COMMIT:')) { commit = token.slice(7); continue; }
     if (!token.startsWith(':')) continue;
     let path = tokens[++i]!; const fields = token.split(' ');
-    if (fields[4]?.startsWith('R')) { const old = path; path = tokens[++i]!; const sources = renamed.get(path) ?? new Set<string>(); sources.add(old); renamed.set(path, sources); } const blob = fields[3]!; const mode = fields[1]!;
+    if (fields[4]?.startsWith('R')) { const old = path; const deleted = histories.get(old) ?? []; deleted.push({ commit, mode: '000000', blob: '0'.repeat(40), oldBlob: fields[2]!, oldMode: fields[0]!.slice(1) }); histories.set(old, deleted); path = tokens[++i]!; const sources = renamed.get(path) ?? new Set<string>(); sources.add(old); renamed.set(path, sources); } const blob = fields[3]!; const mode = fields[1]!;
     const rows = histories.get(path) ?? []; rows.push({ commit, blob, mode, oldBlob: fields[2]!, oldMode: fields[0]!.slice(1) }); histories.set(path, rows);
   }
   for (const path of differences) {
@@ -136,7 +138,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
       continue;
     }
     if (!candidate || candidate === current) continue;
-    if (!current && latest?.mode === '000000' && commits.has(latest.commit)) {
+    if (!current && latest?.mode === '000000') {
       if (!(allow.get(path) ?? []).some(row => row.masterCommit === latest.commit)) { staleCopies.push(path); record(latest.commit, path); }
       continue;
     }

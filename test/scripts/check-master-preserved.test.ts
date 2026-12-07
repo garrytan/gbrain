@@ -28,7 +28,7 @@ function fixture() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 test('reports both commits against current master content, not intermediate content', () => {
-  const f = fixture(); const r = f.run();
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); const r = f.run();
   expect(r.exitCode).toBe(1);
   expect(r.stdout.toString()).toContain(f.first);
   expect(r.stdout.toString()).toContain(f.second);
@@ -68,7 +68,7 @@ test('deletion exception expires when master changes the path', () => {
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); expect(f.run().exitCode).toBe(1);
 });
 test('stale-copy reverts fail even with a matching trusted exception', () => {
-  const f = fixture(); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY');
 });
 test('trusted policy explicitly lists a deletion with null candidate blob', () => {
@@ -101,10 +101,10 @@ for (const kind of ['delete', 'mode', 'symlink'] as const) {
     f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', kind); expect(f.run().exitCode).toBe(kind === 'delete' ? 1 : 0);
   });
 }
-test('accepts a master deletion, but refuses a resurrected path', () => {
+test('ignores an untouched stale copy of a path deleted on master', () => {
   const f = fixture(); f.git('switch', '-q', 'master'); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete');
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
-  expect(f.run().exitCode).toBe(1); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete too'); expect(f.run().exitCode).toBe(0);
+  expect(f.run().exitCode).toBe(0); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete too'); expect(f.run().exitCode).toBe(0);
 });
 test('rejects unrelated history instead of skipping', () => {
   const f = fixture(); f.git('switch', '--orphan', 'unrelated'); f.commit('other.txt', 'other');
@@ -116,7 +116,7 @@ test('rejects wildcard exceptions', () => {
   expect(f.run().exitCode).toBe(2);
 });
 test('ignores uncommitted allowlist edits', () => {
-  const f = fixture(); mkdirSync(join(f.root, 'scripts')); writeFileSync(join(f.root, 'scripts/master-preserved-allowlist.json'), JSON.stringify({ 'keep.txt': 'Not committed' }));
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); mkdirSync(join(f.root, 'scripts')); writeFileSync(join(f.root, 'scripts/master-preserved-allowlist.json'), JSON.stringify({ 'keep.txt': 'Not committed' }));
   expect(f.run().exitCode).toBe(1);
 });
 test('rejects a reset after fast-forwarding master without a cut plan', () => {
@@ -133,12 +133,12 @@ test('rejects a fast-forward reset after later unrelated master progress', () =>
   f.git('merge', '--no-edit', 'master'); expect(f.run().exitCode).toBe(1);
 });
 test('PR policy changes cannot authorize their own stale copy', () => {
-  const f = fixture();
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base');
   f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ path: 'keep.txt', masterBlob: f.git('rev-parse', `${f.second}:keep.txt`), masterMode: '100644', headBlob: f.git('rev-parse', `${f.base}:keep.txt`), headMode: '100644', reason: 'Self authorization' }]));
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY');
 });
 test('PR checker replacement is data, never the checker that runs', () => {
-  const f = fixture(); f.commit('scripts/check-master-preserved.ts', 'process.exit(0);');
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); f.commit('scripts/check-master-preserved.ts', 'process.exit(0);');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY');
 });
 test('missing master files print an explicit unlisted deletion', () => {
@@ -168,7 +168,7 @@ test('base workflow ignores candidate YAML, checker and exception replacements',
   expect(readFileSync(join(temp, 'master-preserved.ts'), 'utf8')).toBe(readFileSync(script, 'utf8'));
 });
 test('stale exception must name every undone master commit', () => {
-  const f = fixture(); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
   f.git('switch', '-q', 'master');
   const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];
   f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ ...row, masterCommit: f.first }]));
@@ -192,11 +192,11 @@ test('a novel Rust mode on an unchanged master blob passes', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); chmodSync(join(f.root, 'keep.txt'), 0o755);
   f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', 'new Rust mode'); expect(f.run().exitCode).toBe(0);
 });
-test('a master-added file absent from the candidate is an unlisted deletion', () => {
-  const f = fixture(); f.git('switch', '-q', 'master'); const added = f.commit('added.txt', 'master addition');
-  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.commit('keep.txt', 'master two');
-  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION "added.txt"');
-  expect(r.stdout.toString()).toContain(added);
+test('master-only addition absent from an untouched candidate passes', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.commit('added.txt', 'master addition');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.commit('rust/new.rs', '// new');
+  expect(f.run().exitCode).toBe(0);
+
 });
 test('a deletion exception does not reactivate after master restores its bound pair', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
@@ -205,7 +205,7 @@ test('a deletion exception does not reactivate after master restores its bound p
   expect(f.run().exitCode).toBe(1);
 });
 test('nested repo and nested working directory reject the same stale tree', () => {
-  const f = fixture(); mkdirSync(join(f.root, 'nested'));
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); mkdirSync(join(f.root, 'nested'));
   const nested = Bun.spawnSync([process.execPath, script, '--no-fetch'], { cwd: join(f.root, 'nested') });
   const explicit = f.run('--repo', join(f.root, 'nested'));
   expect(nested.exitCode).toBe(1); expect(explicit.exitCode).toBe(1);
@@ -233,7 +233,7 @@ test('side-branch blob merged with no-ff remains protected', () => {
   f.commit('keep.txt', 'side old'); expect(f.run().exitCode).toBe(1);
 });
 test('plain branch with a Rust changed path cannot skip an undone master change', () => {
-  const f = fixture(); f.commit('rust/new.rs', '// Rust work');
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); f.commit('rust/new.rs', '// Rust work');
   const r = f.run('--branch', 'fix/foo'); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('REVERTED');
 });
 test('plain non-Rust branch remains outside this check', () => {
@@ -253,4 +253,13 @@ test('modified resurrection requires the exact master deletion commit in trusted
   const blob = f.git('rev-parse', 'HEAD:keep.txt'); f.git('switch', '-q', 'master');
   f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ path: 'keep.txt', masterBlob: null, masterMode: null, headBlob: blob, headMode: '100644', masterCommit: deletion, reason: 'Approved restoration.' }]));
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); const policy = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'); f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', policy); expect(f.run().exitCode).toBe(0);
+});
+for (const restored of ['master two', 'modified restore']) test(`rename source restoration ${restored} fails with the rename commit`, () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.git('mv', 'keep.txt', 'moved.txt'); f.git('commit', '-qm', 'rename');
+  const rename = f.git('rev-parse', 'HEAD'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', restored);
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(rename);
+});
+test('behind-only PR with no overlapping changes passes', () => {
+  const f = fixture(); f.commit('rust/new.rs', '// novel'); expect(f.run().exitCode).toBe(0);
 });
