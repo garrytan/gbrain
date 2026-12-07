@@ -91,9 +91,9 @@ fn the_registry_numbers_every_format_once_in_order() {
     }
 }
 
-/// 26 is the seeded-store number: one `seeded` row, and the native line never takes it. A build of the native line
-/// that listed it would open a seeded store and read it without its row marks. 19, the seeded number of the format-20
-/// line, is the one `seeded-older` row: this build opens it only to upgrade it to 26.
+/// 27 is the seeded-store number: one `seeded` row, and the native line never takes it. A build of the native line
+/// that listed it would open a seeded store without enforcing its required metadata. Historical seeded numbers
+/// 19 and 26 remain `seeded-older`; missing fingerprint context refuses use instead of guessing text rules.
 #[test]
 fn the_seeded_number_has_exactly_one_row_of_its_own() {
     let rows = rows();

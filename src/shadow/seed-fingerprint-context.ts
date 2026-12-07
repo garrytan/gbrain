@@ -30,14 +30,14 @@ const EN_US: FingerprintProbe = {
  * enough: provider builds can use a different collation implementation.
  */
 export async function probeSeedFingerprintContext(query: SeedQuery): Promise<SeedFingerprintContext> {
-  const [row] = await query(SEED_FINGERPRINT_CONTEXT_SQL) as FingerprintProbe[];
+  const [row] = await query(SEED_FINGERPRINT_CONTEXT_SQL);
   if (!row) throw fingerprintRefusal('the probe returned no row');
   if (matches(row, NATIVE)) return 'native-v1';
   if (matches(row, EN_US)) return 'en-us-v1';
   throw fingerprintRefusal('the primary uses an unsupported fingerprint definition');
 }
 
-function matches(row: FingerprintProbe, expected: FingerprintProbe): boolean {
+function matches(row: Record<string, unknown>, expected: FingerprintProbe): boolean {
   return row.current_85 === expected.current_85 && row.v1_85 === expected.v1_85
     && row.current_1680 === expected.current_1680 && row.current_circled === expected.current_circled;
 }

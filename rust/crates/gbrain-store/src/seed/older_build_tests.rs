@@ -15,6 +15,8 @@ const NATIVE_LINE_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 20];
 /// The formats the build before format 25 opens: it knows the seeded number 19 but not 26, so it must refuse a store
 /// this build seeded or moved to 26, which carries the segment-text index it would not keep up to date.
 const PREVIOUS_BUILD_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20];
+/// The last build before fingerprint context knows seeded format 26 but cannot enforce its new text rules.
+const BEFORE_CONTEXT_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26];
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir =
@@ -80,7 +82,11 @@ fn a_build_before_the_row_marks_refuses_a_seeded_store_and_changes_no_byte() {
 #[test]
 fn a_build_without_the_seeded_number_refuses_a_seeded_store_and_changes_no_byte() {
     let dir = seeded_store_dir("refuse-native-line");
-    for known in [NATIVE_LINE_KNOWN, PREVIOUS_BUILD_KNOWN] {
+    for known in [
+        NATIVE_LINE_KNOWN,
+        PREVIOUS_BUILD_KNOWN,
+        BEFORE_CONTEXT_KNOWN,
+    ] {
         for without_format_file in [false, true] {
             if without_format_file {
                 let _ = fs::remove_file(dir.join("FORMAT"));
