@@ -32,11 +32,13 @@ import {
   fetchYouTubePublicCaptions,
   resolveYouTubeApiKey,
 } from './youtube-api.ts';
+import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import {
   buildEntityMatcherIndex,
   linkPublishedWork,
   loadLinkableEntities,
   matchesOwnerName,
+  publicLinkableSources,
   validateOwnerSlug,
   type EntityMatcherIndex,
   type ValidatedOwner,
@@ -91,7 +93,9 @@ export async function writeDurableSuppressions(
   sourceId: string,
   incarnation: string,
   items: Record<string, SuppressionRecord>,
+  assertLease?: () => Promise<void>,
 ): Promise<void> {
+  await assertLease?.();
   await engine.executeRaw(
     `INSERT INTO op_checkpoints(op, fingerprint, completed_keys) VALUES($1, $2, $3::text::jsonb)
        ON CONFLICT(op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
@@ -156,25 +160,45 @@ function isFatalFeedError(err: unknown): boolean {
 }
 
 export async function findExistingUrlCollision(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>,
   sourceId: string,
   displayUrl: string,
   pinnedSlug: string | null,
 ): Promise<{ source_id: string; slug: string } | null> {
+  const allowedSources = await publicLinkableSources(engine, null);
+  allowedSources.add(sourceId);
   const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
-    `SELECT source_id, slug
-       FROM pages
-      WHERE deleted_at IS NULL
-        AND frontmatter->>'url' = $1
-      ORDER BY CASE WHEN source_id = $2 THEN 0 ELSE 1 END, source_id, slug
-      LIMIT 5`,
+    `SELECT p.source_id, p.slug
+       FROM pages p
+      WHERE p.deleted_at IS NULL
+        AND p.frontmatter->>'url' = $1
+        AND ${privatePagesFilterFragment('p')}
+      ORDER BY CASE WHEN p.source_id = $2 THEN 0 ELSE 1 END, p.source_id, p.slug
+      LIMIT 10`,
     [displayUrl, sourceId],
   );
   for (const row of rows) {
+    if (!allowedSources.has(row.source_id)) continue;
     if (row.source_id === sourceId && pinnedSlug && row.slug === pinnedSlug) continue;
     return row;
   }
   return null;
+}
+
+/** Recover a same-source page's pinned slug/path after --reset-checkpoint using frontmatter work_key. */
+async function findSameSourceExistingWorkPage(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  workKey: string,
+): Promise<{ slug: string; source_path: string | null; transcript_status: string | null } | null> {
+  const [row] = await engine.executeRaw<{ slug: string; source_path: string | null; transcript_status: string | null }>(
+    `SELECT slug, source_path, frontmatter->>'transcript_status' AS transcript_status
+       FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'work_key' = $2
+      LIMIT 1`,
+    [sourceId, workKey],
+  );
+  return row ?? null;
 }
 
 export interface AttributionDecision {
@@ -220,7 +244,10 @@ export function decideFeedItemAttribution(
         ownerRole: structuredHost.role === 'author' ? 'author' : 'host',
       };
     }
-    const distinctItemAuthor = item.author_name && (!feedTitle || item.author_name.toLowerCase() !== feedTitle.toLowerCase());
+    // Only honor explicit per-item author elements (never feed-level fallback author) on shared feeds.
+    const distinctItemAuthor = item.item_author_explicit === true
+      && item.author_name
+      && (!feedTitle || item.author_name.toLowerCase() !== feedTitle.toLowerCase());
     if (distinctItemAuthor && feed.kind !== 'youtube_channel' && matchesOwnerName(item.author_name, owner)) {
       return { action: 'publish', origin: 'first_party', ownerRole: feed.role };
     }
@@ -256,7 +283,11 @@ export interface PublishSingleWorkOpts {
 export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promise<'added' | 'modified' | 'unchanged' | 'skipped_existing'> {
   const { ctx, state, item, origin, ownerRole, owner, entityIndex, onExisting, nowIso } = opts;
   const existingRecord = state.works[item.work_key];
-  const collision = await findExistingUrlCollision(ctx.engine, ctx.sourceId, item.display_url, existingRecord?.slug ?? null);
+  const recoveredPage = !existingRecord ? await findSameSourceExistingWorkPage(ctx.engine, ctx.sourceId, item.work_key) : null;
+  const pinnedSlug = existingRecord?.slug ?? recoveredPage?.slug ?? null;
+  const collision = item.has_explicit_url === false
+    ? null
+    : await findExistingUrlCollision(ctx.engine, ctx.sourceId, item.display_url, pinnedSlug);
   let aliasOf: string | null = null;
   if (collision) {
     if (onExisting === 'skip') {
@@ -275,7 +306,9 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
 
   const pinned = existingRecord
     ? { slug: existingRecord.slug, relPath: existingRecord.rel_path }
-    : assignPinnedSlug(item.work_key, item.subtype, item.published_at, item.title);
+    : recoveredPage
+      ? { slug: recoveredPage.slug, relPath: recoveredPage.source_path || `${recoveredPage.slug}.md` }
+      : assignPinnedSlug(item.work_key, item.subtype, item.published_at, item.title);
 
   const links = linkPublishedWork(item, { origin, ownerRole, owner, index: entityIndex });
   const rendered = renderPublishedWorkPage({
@@ -290,7 +323,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
 
   const memberships = new Set(existingRecord?.memberships ?? []);
   if (opts.feedId) memberships.add(opts.feedId);
-  const effectiveTranscriptStatus = existingRecord?.transcript_status === 'owner_attached'
+  const effectiveTranscriptStatus = (existingRecord?.transcript_status === 'owner_attached' || recoveredPage?.transcript_status === 'owner_attached')
     ? 'owner_attached'
     : rendered.transcriptStatus;
 
@@ -366,9 +399,10 @@ export async function savePublishedWorksState(
   cursorKey: string,
   state: PublishedWorksState,
   managed: ManagedConnectorSync | null,
-  opts: { final: boolean; summary?: PublishSummary; runId?: string; newestContentAt?: string | null },
+  opts: { final: boolean; summary?: PublishSummary; runId?: string; newestContentAt?: string | null; assertLease?: () => Promise<void> },
 ): Promise<void> {
-  await writeDurableSuppressions(engine, sourceId, incarnation, state.suppressions);
+  await opts.assertLease?.();
+  await writeDurableSuppressions(engine, sourceId, incarnation, state.suppressions, opts.assertLease);
   if (managed) {
     await managed.saveState(state, opts.final, opts.newestContentAt ?? undefined);
     return;
@@ -415,9 +449,208 @@ export async function runPublishedWorksSync(
     sourceId,
     cfg,
     opts,
-    async (managed, runOpts) => executePublishedWorksSweep(engine, sourceId, cfg, managed, runOpts, deps, rawConfig),
+    async (managed, runOpts, assertLease) => executePublishedWorksSweep(engine, sourceId, cfg, managed, runOpts, deps, rawConfig, assertLease),
     (partial, session) => pendingConnectorResult(partial, session),
   );
+}
+
+interface SingleFeedSyncArgs {
+  engine: BrainEngine;
+  sourceId: string;
+  incarnation: string;
+  cursorKey: string;
+  managed: ManagedConnectorSync | null;
+  opts: SyncOpts;
+  deps: PublishedWorksSyncDeps;
+  ctx: ConnectorPublishCtx;
+  state: PublishedWorksState;
+  holds: ConnectorHoldSession;
+  owner: ValidatedOwner | null;
+  entityIndex: EntityMatcherIndex;
+  apiKey: ReturnType<typeof resolveYouTubeApiKey>;
+  budget: RunBudget;
+  batchEvery: number;
+  nowFn: () => number;
+  nowIso: () => string;
+  feeds: readonly FeedConfig[];
+  feed: FeedConfig;
+  feedItemQuota: number;
+  stagedGit: boolean;
+  uncommittedStagedKeys: Set<string>;
+  checkpointSnapshot: () => PublishedWorksState;
+  assertLease?: () => Promise<void>;
+  acc: { failedItems: number; partial: boolean; sinceSave: number; newestPublishedAt: string | null };
+}
+
+async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<void> {
+  const {
+    engine, sourceId, incarnation, cursorKey, managed, opts, deps, ctx, state, holds,
+    owner, entityIndex, apiKey, budget, batchEvery, nowFn, nowIso, feeds, feed,
+    feedItemQuota, stagedGit, uncommittedStagedKeys, checkpointSnapshot, assertLease, acc,
+  } = args;
+  const feedHoldKey = `feed:${feed.feed_id}`;
+  if (!holds.shouldAttempt(feedHoldKey)) return;
+
+  try {
+    assertSafePublicUrl(feed.fetch_url, feed.feed_id);
+    const res = await guardedFetch(feed.fetch_url, { maxBytes: PW_MAX_FEED_BYTES, signal: opts.signal }, deps.http, budget);
+    if (res.status === 429) {
+      const retrySec = Number(res.headers.get('retry-after') ?? '');
+      const waitMs = Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : 3600_000;
+      await recordRateLimit(engine, sourceId, nowFn() + waitMs);
+      throw worksRateLimited(safeHostOf(feed.fetch_url), Number.isFinite(retrySec) && retrySec > 0 ? retrySec : undefined);
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status} fetching feed ${feed.feed_id}`);
+    const parsed = parseFeedXml(res.body.toString('utf8'), res.headers.get('content-type') ?? '', feed);
+    for (const rejected of parsed.rejectedItems ?? []) {
+      await holds.fail(rejected.rawKey, rejected.error, { meta: { title: rejected.title } });
+      acc.failedItems++;
+      acc.partial = true;
+    }
+    let items = parsed.items;
+    let feedAuthor = parsed.feedAuthor;
+    let nextPageToken: string | null = state.feed_cursors[feed.feed_id]?.next_page_token ?? null;
+
+    if (apiKey && (feed.kind === 'youtube_channel' || feed.kind === 'youtube_playlist')) {
+      const apiRes = await fetchYouTubeApiHistory(feed, apiKey, feedItemQuota, deps.http, budget, nextPageToken);
+      nextPageToken = apiRes.nextPageToken;
+      if (!feedAuthor && apiRes.feedAuthor) feedAuthor = apiRes.feedAuthor;
+      const byKey = new Map(items.map((it) => [it.work_key, it]));
+      for (const it of apiRes.items) {
+        if (!byKey.has(it.work_key)) byKey.set(it.work_key, it);
+      }
+      items = [...byKey.values()];
+    }
+
+    if (feed.ownership === 'solo' && !feed.confirm_owner && owner && feedAuthor && !matchesOwnerName(feedAuthor, owner)) {
+      const mismatchErr = feedAuthorMismatch(feed.feed_id, feedAuthor, owner.title, sourceId);
+      await holds.fail(feedHoldKey, mismatchErr, { meta: { title: feed.feed_id } });
+      state.feed_cursors[feed.feed_id] = {
+        feed_id: feed.feed_id,
+        last_synced_at: state.feed_cursors[feed.feed_id]?.last_synced_at ?? null,
+        last_published_at: state.feed_cursors[feed.feed_id]?.last_published_at ?? null,
+        last_item_count: 0,
+        feed_title: parsed.feedTitle,
+        feed_author: feedAuthor,
+        last_error_code: 'feed_author_mismatch',
+        last_error_message: mismatchErr.message,
+      };
+      acc.failedItems++;
+      acc.partial = true;
+      return;
+    }
+
+    let feedProcessed = 0;
+    let feedNewest: string | null = state.feed_cursors[feed.feed_id]?.last_published_at ?? null;
+    let feedHitQuota = false;
+
+    for (const item of items) {
+      if (opts.signal?.aborted || isBudgetExhausted(budget, nowFn()) || feedProcessed >= feedItemQuota) {
+        acc.partial = true;
+        feedHitQuota = true;
+        break;
+      }
+      if (state.suppressions[item.work_key] || !holds.shouldAttempt(item.work_key)) continue;
+
+      const existingWork = state.works[item.work_key];
+      const decision = decideFeedItemAttribution(feed, item, owner, existingWork, parsed.feedTitle);
+      if (decision.action === 'skip') continue;
+      if (decision.action === 'candidate') {
+        state.review_candidates[item.work_key] = {
+          work_key: item.work_key,
+          feed_id: feed.feed_id,
+          title: item.title,
+          display_url: item.display_url,
+          published_at: item.published_at,
+          subtype: item.subtype,
+          source_channel: item.source_channel ?? null,
+          matched_host: feed.match_host ?? '',
+          suggested_role: feed.role,
+          discovered_at: nowIso(),
+        };
+        continue;
+      }
+
+      try {
+        let transcriptText: string | null = item.transcript_text ?? null;
+        const keepOwnerTranscript = existingWork?.transcript_status === 'owner_attached';
+        const skipCaptionRefetch = Boolean(existingWork) && !opts.full;
+        if (!keepOwnerTranscript && !skipCaptionRefetch && !transcriptText && !isBudgetExhausted(budget, nowFn())) {
+          if (item.transcript_url) transcriptText = await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget);
+          else if (item.youtube_video_id) transcriptText = await fetchYouTubePublicCaptions(item.youtube_video_id, deps.http, budget);
+        }
+        const outcome = await stageOrPublishWorkItem({
+          ctx, state, item, origin: decision.origin, ownerRole: decision.ownerRole,
+          owner, entityIndex, onExisting: 'skip', feedId: feed.feed_id, transcriptText, nowIso: nowIso(),
+        });
+        holds.succeed(item.work_key);
+        if (stagedGit && (outcome === 'added' || outcome === 'modified')) uncommittedStagedKeys.add(item.work_key);
+        if (outcome === 'added' || outcome === 'modified') {
+          budget.itemsProcessed++;
+          feedProcessed++;
+        }
+        if (item.published_at && (!feedNewest || item.published_at > feedNewest)) feedNewest = item.published_at;
+        if (item.published_at && (!acc.newestPublishedAt || item.published_at > acc.newestPublishedAt)) acc.newestPublishedAt = item.published_at;
+        if (outcome !== 'unchanged' && ++acc.sinceSave >= batchEvery) {
+          acc.sinceSave = 0;
+          state.item_holds = holds.holds.finish().state;
+          await savePublishedWorksState(engine, sourceId, incarnation, cursorKey, checkpointSnapshot(), managed, { final: false, assertLease });
+        }
+      } catch (itemErr) {
+        rethrowCapabilityRefusal(itemErr);
+        if (runScoped(itemErr)) throw itemErr;
+        await holds.fail(item.work_key, itemErr, { meta: { title: item.title, upstream_at: item.published_at ?? null }, slug: existingWork?.slug ?? null });
+        acc.failedItems++;
+        acc.partial = true;
+      }
+    }
+
+    holds.succeed(feedHoldKey);
+    if (!feedHitQuota) {
+      state.feed_cursors[feed.feed_id] = {
+        feed_id: feed.feed_id,
+        last_synced_at: nowIso(),
+        last_published_at: feedNewest,
+        last_item_count: items.length,
+        feed_title: parsed.feedTitle,
+        feed_author: feedAuthor,
+        next_page_token: nextPageToken,
+        last_error_code: null,
+        last_error_message: null,
+      };
+    } else if (nextPageToken) {
+      state.feed_cursors[feed.feed_id] = {
+        ...(state.feed_cursors[feed.feed_id] ?? {
+          feed_id: feed.feed_id,
+          last_synced_at: null,
+          last_published_at: feedNewest,
+          last_item_count: items.length,
+          feed_title: parsed.feedTitle,
+          feed_author: feedAuthor,
+          last_error_code: null,
+          last_error_message: null,
+        }),
+        next_page_token: nextPageToken,
+      };
+    }
+    state.last_feed_index = feeds.findIndex((f) => f.feed_id === feed.feed_id);
+    state.item_holds = holds.holds.finish().state;
+    await savePublishedWorksState(engine, sourceId, incarnation, cursorKey, checkpointSnapshot(), managed, { final: false, assertLease });
+  } catch (feedErr) {
+    rethrowCapabilityRefusal(feedErr);
+    if (isFatalFeedError(feedErr)) throw feedErr;
+    await holds.fail(feedHoldKey, feedErr, { meta: { title: feed.feed_id } });
+    state.feed_cursors[feed.feed_id] = {
+      feed_id: feed.feed_id,
+      last_synced_at: state.feed_cursors[feed.feed_id]?.last_synced_at ?? null,
+      last_published_at: state.feed_cursors[feed.feed_id]?.last_published_at ?? null,
+      last_item_count: state.feed_cursors[feed.feed_id]?.last_item_count ?? 0,
+      last_error_code: feedErr instanceof OperationError ? feedErr.code : 'feed_fetch_failed',
+      last_error_message: feedErr instanceof Error ? feedErr.message : String(feedErr),
+    };
+    acc.failedItems++;
+    acc.partial = true;
+  }
 }
 
 async function executePublishedWorksSweep(
@@ -428,6 +661,7 @@ async function executePublishedWorksSweep(
   opts: SyncOpts,
   deps: PublishedWorksSyncDeps,
   _rawConfig: Record<string, unknown>,
+  assertLease?: () => Promise<void>,
 ): Promise<SyncResult> {
   const nowFn = deps.now ?? (() => Date.now());
   const nowIso = () => new Date(nowFn()).toISOString();
@@ -467,190 +701,49 @@ async function executePublishedWorksSweep(
   const budget = createRunBudget(deps);
   const batchEvery = deps.checkpointBatchSize ?? PW_CHECKPOINT_BATCH_SIZE;
 
-  let failedItems = 0;
-  let partial = false;
-  let sinceSave = 0;
-  let newestPublishedAt: string | null = null;
+  // Track works staged in uncommitted unmanaged-Git batch so mid-run DB checkpoints never record uncommitted works.
+  const uncommittedStagedKeys = new Set<string>();
+  const checkpointSnapshot = (): PublishedWorksState => {
+    if (!stagedGit || uncommittedStagedKeys.size === 0) return state;
+    const committedWorks: Record<string, WorkRecord> = {};
+    for (const [k, v] of Object.entries(state.works)) {
+      if (!uncommittedStagedKeys.has(k)) committedWorks[k] = v;
+    }
+    return { ...state, works: committedWorks };
+  };
 
   // Fair-share round-robin rotation across feeds so oversized feed #1 never starves feed #2.
   const feeds = cfg.feeds;
-  const cursorExtra = state as PublishedWorksState & { last_feed_index?: number };
-  const startIdx = feeds.length > 0 ? ((cursorExtra.last_feed_index ?? -1) + 1) % feeds.length : 0;
+  const startIdx = feeds.length > 0 ? ((state.last_feed_index ?? -1) + 1) % feeds.length : 0;
   const orderedFeeds = feeds.length > 0 ? [...feeds.slice(startIdx), ...feeds.slice(0, startIdx)] : [];
 
+  const sweepAcc = { failedItems: 0, partial: false, sinceSave: 0, newestPublishedAt: null as string | null };
   for (let fi = 0; fi < orderedFeeds.length; fi++) {
     const feed = orderedFeeds[fi]!;
     if (opts.signal?.aborted || isBudgetExhausted(budget, nowFn())) {
-      partial = true;
+      sweepAcc.partial = true;
       break;
     }
     const remainingFeeds = orderedFeeds.length - fi;
     const remainingItems = Math.max(0, budget.maxItems - budget.itemsProcessed);
     const feedItemQuota = Math.max(1, Math.ceil(remainingItems / remainingFeeds));
-    const feedHoldKey = `feed:${feed.feed_id}`;
-    if (!holds.shouldAttempt(feedHoldKey)) continue;
-
-    try {
-      assertSafePublicUrl(feed.fetch_url, feed.feed_id);
-      const res = await guardedFetch(feed.fetch_url, { maxBytes: PW_MAX_FEED_BYTES, signal: opts.signal }, deps.http, budget);
-      if (res.status === 429) {
-        const retrySec = Number(res.headers.get('retry-after') ?? '');
-        const waitMs = Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : 3600_000;
-        await recordRateLimit(engine, sourceId, nowFn() + waitMs);
-        throw worksRateLimited(safeHostOf(feed.fetch_url), Number.isFinite(retrySec) && retrySec > 0 ? retrySec : undefined);
-      }
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} fetching feed ${feed.feed_id}`);
-      }
-      const parsed = parseFeedXml(res.body.toString('utf8'), res.headers.get('content-type') ?? '', feed);
-      let items = parsed.items;
-      let feedAuthor = parsed.feedAuthor;
-
-      // Optional YouTube Data API v3 backfill when API key is configured.
-      if (apiKey && (feed.kind === 'youtube_channel' || feed.kind === 'youtube_playlist')) {
-        const apiRes = await fetchYouTubeApiHistory(feed, apiKey, feedItemQuota, deps.http, budget);
-        if (!feedAuthor && apiRes.feedAuthor) feedAuthor = apiRes.feedAuthor;
-        const byKey = new Map(items.map((it) => [it.work_key, it]));
-        for (const it of apiRes.items) {
-          if (!byKey.has(it.work_key)) byKey.set(it.work_key, it);
-        }
-        items = [...byKey.values()];
-      }
-
-      // Feed-author mismatch guard on solo feeds (Plan §3.3 & Gate 5).
-      if (feed.ownership === 'solo' && !feed.confirm_owner && owner && feedAuthor && !matchesOwnerName(feedAuthor, owner)) {
-        const mismatchErr = feedAuthorMismatch(feed.feed_id, feedAuthor, owner.title, sourceId);
-        await holds.fail(feedHoldKey, mismatchErr, { meta: { title: feed.feed_id } });
-        state.feed_cursors[feed.feed_id] = {
-          feed_id: feed.feed_id,
-          last_synced_at: state.feed_cursors[feed.feed_id]?.last_synced_at ?? null,
-          last_published_at: state.feed_cursors[feed.feed_id]?.last_published_at ?? null,
-          last_item_count: 0,
-          feed_title: parsed.feedTitle,
-          feed_author: feedAuthor,
-          last_error_code: 'feed_author_mismatch',
-          last_error_message: mismatchErr.message,
-        };
-        failedItems++;
-        partial = true;
-        continue;
-      }
-
-      let feedProcessed = 0;
-      let feedNewest: string | null = state.feed_cursors[feed.feed_id]?.last_published_at ?? null;
-      let feedHitQuota = false;
-
-      for (const item of items) {
-        if (opts.signal?.aborted || isBudgetExhausted(budget, nowFn())) {
-          partial = true;
-          feedHitQuota = true;
-          break;
-        }
-        if (feedProcessed >= feedItemQuota) {
-          partial = true;
-          feedHitQuota = true;
-          break;
-        }
-        if (state.suppressions[item.work_key]) continue;
-        if (!holds.shouldAttempt(item.work_key)) continue;
-
-        const existingWork = state.works[item.work_key];
-        const decision = decideFeedItemAttribution(feed, item, owner, existingWork, parsed.feedTitle);
-        if (decision.action === 'skip') continue;
-        if (decision.action === 'candidate') {
-          state.review_candidates[item.work_key] = {
-            work_key: item.work_key,
-            feed_id: feed.feed_id,
-            title: item.title,
-            display_url: item.display_url,
-            published_at: item.published_at,
-            subtype: item.subtype,
-            matched_host: feed.match_host ?? '',
-            suggested_role: feed.role,
-            discovered_at: nowIso(),
-            item,
-          };
-          continue;
-        }
-
-        try {
-          let transcriptText: string | null = item.transcript_text ?? null;
-          const keepOwnerTranscript = existingWork?.transcript_status === 'owner_attached';
-          if (!keepOwnerTranscript && !transcriptText && !isBudgetExhausted(budget, nowFn())) {
-            if (item.transcript_url) {
-              transcriptText = await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget);
-            } else if (item.youtube_video_id) {
-              transcriptText = await fetchYouTubePublicCaptions(item.youtube_video_id, deps.http, budget);
-            }
-          }
-          await stageOrPublishWorkItem({
-            ctx,
-            state,
-            item,
-            origin: decision.origin,
-            ownerRole: decision.ownerRole,
-            owner,
-            entityIndex,
-            onExisting: 'skip',
-            feedId: feed.feed_id,
-            transcriptText,
-            nowIso: nowIso(),
-          });
-          holds.succeed(item.work_key);
-          budget.itemsProcessed++;
-          feedProcessed++;
-          if (item.published_at && (!feedNewest || item.published_at > feedNewest)) feedNewest = item.published_at;
-          if (item.published_at && (!newestPublishedAt || item.published_at > newestPublishedAt)) newestPublishedAt = item.published_at;
-          if (++sinceSave >= batchEvery) {
-            sinceSave = 0;
-            state.item_holds = holds.holds.finish().state;
-            await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: false });
-          }
-        } catch (itemErr) {
-          rethrowCapabilityRefusal(itemErr);
-          if (runScoped(itemErr)) throw itemErr;
-          await holds.fail(item.work_key, itemErr, { meta: { title: item.title, upstream_at: item.published_at ?? null }, slug: existingWork?.slug ?? null });
-          failedItems++;
-          partial = true;
-        }
-      }
-
-      holds.succeed(feedHoldKey);
-      if (!feedHitQuota) {
-        state.feed_cursors[feed.feed_id] = {
-          feed_id: feed.feed_id,
-          last_synced_at: nowIso(),
-          last_published_at: feedNewest,
-          last_item_count: items.length,
-          feed_title: parsed.feedTitle,
-          feed_author: feedAuthor,
-          last_error_code: null,
-          last_error_message: null,
-        };
-      }
-      cursorExtra.last_feed_index = feeds.findIndex((f) => f.feed_id === feed.feed_id);
-      state.item_holds = holds.holds.finish().state;
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: false });
-    } catch (feedErr) {
-      rethrowCapabilityRefusal(feedErr);
-      if (isFatalFeedError(feedErr)) throw feedErr;
-      await holds.fail(feedHoldKey, feedErr, { meta: { title: feed.feed_id } });
-      state.feed_cursors[feed.feed_id] = {
-        feed_id: feed.feed_id,
-        last_synced_at: state.feed_cursors[feed.feed_id]?.last_synced_at ?? null,
-        last_published_at: state.feed_cursors[feed.feed_id]?.last_published_at ?? null,
-        last_item_count: state.feed_cursors[feed.feed_id]?.last_item_count ?? 0,
-        last_error_code: feedErr instanceof OperationError ? feedErr.code : 'feed_fetch_failed',
-        last_error_message: feedErr instanceof Error ? feedErr.message : String(feedErr),
-      };
-      failedItems++;
-      partial = true;
-    }
+    await syncSinglePublishedWorksFeed({
+      engine, sourceId, incarnation: sourceMeta.incarnation, cursorKey, managed, opts, deps,
+      ctx, state, holds, owner, entityIndex, apiKey, budget, batchEvery, nowFn, nowIso,
+      feeds, feed, feedItemQuota, stagedGit: Boolean(stagedGit), uncommittedStagedKeys, checkpointSnapshot, assertLease,
+      acc: sweepAcc,
+    });
   }
+  const { failedItems, partial, newestPublishedAt } = sweepAcc;
 
-  // Flush staged unmanaged-Git batch in ONE commit before reconciling links & saving final checkpoint.
+  // Flush staged unmanaged-Git batch in ONE lease-verified commit before reconciling links & saving final checkpoint.
   if (stagedGit) {
-    await flushStagedConnectorGit(ctx, `published-works(${sourceId}): sync ${stagedGit.writes.length + stagedGit.removals.length} work(s)`);
+    await flushStagedConnectorGit(
+      ctx,
+      `published-works(${sourceId}): sync ${stagedGit.writes.length + stagedGit.removals.length} work(s)`,
+      { assertLease },
+    );
+    uncommittedStagedKeys.clear();
   }
 
   // Reconcile outgoing frontmatter links for all newly added/modified catalog pages (skipBodyLinks=true).
@@ -661,8 +754,8 @@ async function executePublishedWorksSweep(
     if (rec) rec.stage = 'links_reconciled';
   }
 
-  // Zero-AI invariant: never queue LLM fact extraction for published-works.
-  await afterConnectorPublish(ctx, { ...opts, noExtract: true });
+  // Zero-AI & keyless-default invariant: never queue LLM fact extraction or paid embeddings for published-works.
+  await afterConnectorPublish(ctx, { ...opts, noExtract: true, noEmbed: true });
 
   state.item_holds = holds.finish();
   await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, {
@@ -670,6 +763,7 @@ async function executePublishedWorksSweep(
     summary,
     runId,
     newestContentAt: newestPublishedAt ? `${newestPublishedAt}T00:00:00.000Z` : null,
+    assertLease,
   });
   await holds.complete();
 

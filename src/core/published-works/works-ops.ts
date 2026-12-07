@@ -5,6 +5,7 @@ import {
   deleteConnectorPage,
   flushStagedConnectorGit,
   publishConnectorPage,
+  restoreConnectorPage,
   type ConnectorPublishCtx,
   type PublishSummary,
 } from '../connectors/api-source.ts';
@@ -22,6 +23,7 @@ import {
 import { parsePublishedWorksSourceConfig } from './source-config.ts';
 import {
   assertSafePublicUrl,
+  computeWorkKey,
   extractYouTubeVideoId,
   guardedFetch,
   normalizePublicDisplayUrl,
@@ -47,6 +49,7 @@ import {
 import { renderPublishedWorkPage } from './render.ts';
 import {
   buildOwnerTranscriptBlock,
+  extractOwnerTranscriptFence,
   stripOwnerTranscriptBlock,
   stripProviderTranscriptSection,
 } from './transcript-fence.ts';
@@ -114,6 +117,18 @@ function findWorkRecord(works: Record<string, WorkRecord>, slugOrKey: string): W
     if (w.slug === slugOrKey) return w;
   }
   return null;
+}
+
+function extractDescriptionFromBody(body: string): string {
+  const withoutOwner = stripOwnerTranscriptBlock(body);
+  const withoutTranscript = stripProviderTranscriptSection(withoutOwner);
+  const descMatch = /(?:^|\n)##\s+Description\s*\n+([\s\S]*?)(?=\n##\s+|$)/i.exec(withoutTranscript);
+  if (descMatch?.[1] !== undefined) return descMatch[1].trim();
+  // Strip leading H1 title and metadata bullet block if present.
+  return withoutTranscript
+    .replace(/^#[^\n]*\n+/, '')
+    .replace(/^(?:-\s+\*\*[^\n]*\n)+\n*/, '')
+    .trim();
 }
 
 export interface WorksFeedsAddOpts {
@@ -239,7 +254,7 @@ export async function worksFeedsRemove(
       for (const [k, w] of Object.entries(state.works)) {
         const remaining = w.memberships.filter((m) => m !== feedId);
         if (w.memberships.includes(feedId) && remaining.length === 0) {
-          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`);
+          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`, { soft: true });
           delete state.works[k];
           removedPages++;
         } else {
@@ -268,7 +283,7 @@ export async function worksFeedsRemove(
       for (const [k, w] of Object.entries(state.works)) {
         const remaining = w.memberships.filter((m) => m !== feedId);
         if (w.memberships.includes(feedId) && remaining.length === 0) {
-          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`);
+          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`, { soft: true });
           delete state.works[k];
           removedPages++;
         } else {
@@ -276,7 +291,7 @@ export async function worksFeedsRemove(
         }
       }
       delete state.feed_cursors[feedId];
-      await savePublishedWorksState(engine, sourceId, lease.source.incarnation, cursorKey, state, null, { final: true, summary });
+      await savePublishedWorksState(engine, sourceId, lease.source.incarnation, cursorKey, state, null, { final: true, summary, assertLease: lease.assertHeld });
     }
 
     await lease.assertHeld();
@@ -342,7 +357,7 @@ export async function worksAddSingle(
     sourceId,
     cfg,
     { sourceId, noExtract: true },
-    async (managed) => {
+    async (managed, _opts, assertLease) => {
       const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const knownPublicYtIds = new Set<string>(Object.keys(state.works).filter((k) => k.startsWith('yt:')).map((k) => k.slice(3)));
@@ -367,12 +382,12 @@ export async function worksAddSingle(
         snapshotOnly: true,
         nowIso,
       });
-      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): add ${state.works[item.work_key]?.slug ?? item.work_key}`);
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): add ${state.works[item.work_key]?.slug ?? item.work_key}`, { assertLease });
       const isManaged = managed !== null;
       await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
       const rec = state.works[item.work_key];
       if (rec) rec.stage = 'links_reconciled';
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return {
         source_id: sourceId,
         dry_run: false,
@@ -400,7 +415,7 @@ export async function worksRefresh(
     sourceId,
     cfg,
     { sourceId, noExtract: true },
-    async (managed) => {
+    async (managed, _opts, assertLease) => {
       const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const rec = findWorkRecord(state.works, slugOrKey);
@@ -408,8 +423,9 @@ export async function worksRefresh(
       const apiKey = resolveYouTubeApiKey(cfg.tokenEnv, deps.env);
       const budget = createRunBudget(deps);
       const ytId = extractYouTubeVideoId(rec.display_url);
+      // Do not pass confirmPublic: true on refresh so videos that flipped to unlisted/private are rejected.
       const item = ytId
-        ? await verifyAndFetchYouTubeItem(ytId, { apiKey, knownPublicVideoIds: new Set([ytId]), confirmPublic: true, sourceId, http: deps.http, budget })
+        ? await verifyAndFetchYouTubeItem(ytId, { apiKey, knownPublicVideoIds: new Set([ytId]), confirmPublic: false, sourceId, http: deps.http, budget })
         : await fetchPublicUrlSnapshot(rec.display_url, { subtype: rec.subtype, http: deps.http, budget });
       item.subtype = rec.subtype;
       const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
@@ -420,10 +436,10 @@ export async function worksRefresh(
       const outcome = await stageOrPublishWorkItem({
         ctx, state, item, origin: rec.origin, ownerRole: rec.owner_role, owner, entityIndex, onExisting: 'skip', nowIso,
       });
-      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): refresh ${rec.slug}`);
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): refresh ${rec.slug}`, { assertLease });
       const isManaged = managed !== null;
       await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, status: outcome, slug: rec.slug, work_key: rec.work_key };
     },
   );
@@ -451,7 +467,7 @@ export async function worksAttachTranscript(
     sourceId,
     cfg,
     { sourceId, noExtract: true },
-    async (managed) => {
+    async (managed, _opts, assertLease) => {
       const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const rec = findWorkRecord(state.works, slugOrKey);
@@ -482,11 +498,11 @@ export async function worksAttachTranscript(
         privateMessage: `published-works(${sourceId}): remove private page ${rec.slug}`,
         retireReason: `published-works:${sourceId}:transcript_attached`,
       });
-      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): attach owner transcript for ${rec.slug}`);
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): attach owner transcript for ${rec.slug}`, { assertLease });
       rec.transcript_status = 'owner_attached';
       rec.transcript_sha = sha256;
       rec.updated_at = nowIso;
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, slug: rec.slug, work_key: rec.work_key, transcript_status: 'owner_attached', transcript_sha: sha256 };
     },
   );
@@ -508,7 +524,7 @@ export async function worksConfirmRole(
     sourceId,
     cfg,
     { sourceId, noExtract: true },
-    async (managed) => {
+    async (managed, _opts, assertLease) => {
       const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
@@ -521,10 +537,21 @@ export async function worksConfirmRole(
       let targetSlug: string;
       let targetKey: string;
       if (candidate) {
+        const candidateItem = {
+          work_key: candidate.work_key,
+          display_url: candidate.display_url,
+          title: candidate.title,
+          published_at: candidate.published_at,
+          subtype: candidate.subtype,
+          description: '',
+          source_channel: candidate.source_channel ?? null,
+          feed_id: candidate.feed_id,
+          public_verified: true,
+        };
         await stageOrPublishWorkItem({
           ctx,
           state,
-          item: candidate.item,
+          item: candidateItem,
           origin: 'first_party',
           ownerRole: role,
           owner,
@@ -543,20 +570,47 @@ export async function worksConfirmRole(
         const existing = await engine.getPage(rec.slug, { sourceId });
         if (!existing) throw opError('not_found', `Page "${rec.slug}" not found.`, `Run gbrain sync --source ${sourceId}.`);
         assertInlineBody(existing, 'published-works confirm-role');
+        const existingFm = (existing.frontmatter ?? {}) as Record<string, unknown>;
+        const existingBody = existing.compiled_truth ?? '';
+        const cleanDesc = extractDescriptionFromBody(existingBody);
+        const preservedTags = Array.isArray(existingFm.tags) ? existingFm.tags.filter((t): t is string => typeof t === 'string') : [];
+        const preservedDuration = typeof existingFm.duration === 'string' ? existingFm.duration : null;
+        const preservedAliasOf = typeof existingFm.alias_of === 'string' ? existingFm.alias_of : null;
+        const existingOwnerFence = extractOwnerTranscriptFence(existingBody);
+        const itemForRender = {
+          work_key: rec.work_key,
+          display_url: rec.display_url,
+          title: rec.title,
+          published_at: rec.published_at,
+          subtype: rec.subtype,
+          description: cleanDesc,
+          source_channel: rec.source_channel,
+          duration: preservedDuration,
+          tags: preservedTags,
+        };
         const links = linkPublishedWork(
-          { work_key: rec.work_key, display_url: rec.display_url, title: rec.title, published_at: rec.published_at, subtype: rec.subtype, description: existing.compiled_truth ?? '' },
+          itemForRender,
           { origin: 'first_party', ownerRole: role, owner, index: entityIndex },
         );
         const rendered = renderPublishedWorkPage({
-          item: { work_key: rec.work_key, display_url: rec.display_url, title: rec.title, published_at: rec.published_at, subtype: rec.subtype, description: existing.compiled_truth ?? '', source_channel: rec.source_channel },
+          item: itemForRender,
           slug: rec.slug,
           origin: 'first_party',
           ownerRole: role,
           links,
+          aliasOf: preservedAliasOf,
         });
+        const finalMarkdown = existingOwnerFence
+          ? (() => {
+              const parsed = parseMarkdown(rendered.markdown);
+              const nextFm = { ...(parsed.frontmatter ?? {}), transcript_status: 'owner_attached' };
+              const nextBody = [parsed.compiled_truth.trimEnd(), `## Transcript (Owner Attached)\n\n${existingOwnerFence}`].filter(Boolean).join('\n\n');
+              return serializePageToMarkdown({ ...existing, frontmatter: nextFm, compiled_truth: nextBody }, preservedTags);
+            })()
+          : rendered.markdown;
         await publishConnectorPage(ctx, {
           relPath: rec.rel_path,
-          markdown: rendered.markdown,
+          markdown: finalMarkdown,
           commitMessage: `published-works(${sourceId}): confirm role ${role} on ${rec.slug}`,
           privateMessage: `published-works(${sourceId}): remove private page ${rec.slug}`,
           retireReason: `published-works:${sourceId}:role_confirmed`,
@@ -569,10 +623,10 @@ export async function worksConfirmRole(
         targetSlug = rec.slug;
       }
 
-      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): confirm role ${role} on ${targetSlug}`);
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): confirm role ${role} on ${targetSlug}`, { assertLease });
       const isManaged = managed !== null;
       await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, slug: targetSlug, work_key: targetKey, origin: 'first_party', owner_role: role };
     },
   );
@@ -600,7 +654,7 @@ export async function worksAdopt(
   assertSafePublicUrl(rawUrl);
   const displayUrl = normalizePublicDisplayUrl(rawUrl);
   const ytId = extractYouTubeVideoId(displayUrl);
-  const workKey = ytId ? `yt:${ytId}` : `url:${displayUrl}`;
+  const workKey = computeWorkKey({ youtubeVideoId: ytId, displayUrl });
   const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
   const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
 
@@ -609,7 +663,7 @@ export async function worksAdopt(
     sourceId,
     cfg,
     { sourceId, noExtract: true },
-    async (managed) => {
+    async (managed, _opts, assertLease) => {
       const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
@@ -634,10 +688,10 @@ export async function worksAdopt(
         state.works[workKey]!.adopted_from = { source_id: existingSrc, slug: existingSlug };
       }
       delete state.adoption_candidates[workKey];
-      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): adopt ${existingSrc}:${existingSlug}`);
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): adopt ${existingSrc}:${existingSlug}`, { assertLease });
       const isManaged = managed !== null;
       await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return {
         source_id: sourceId,
         work_key: workKey,
@@ -667,23 +721,24 @@ export async function worksRemove(
     sourceId,
     cfg,
     { sourceId, noExtract: true },
-    async (managed) => {
+    async (managed, _opts, assertLease) => {
       const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const rec = findWorkRecord(state.works, slugOrKey);
       if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId}.`);
-      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
-      const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir };
-      await deleteConnectorPage(ctx, rec.rel_path, `published-works(${sourceId}): remove ${rec.slug}`, `published-works:${sourceId}:removed`);
+      // Record durable suppression tombstone BEFORE deleting so a mid-delete crash never resurrects the work.
       state.suppressions[rec.work_key] = {
         work_key: rec.work_key,
         slug: rec.slug,
         removed_at: nowIso,
         reason: reason ?? null,
       };
+      await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions, assertLease);
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir };
+      await deleteConnectorPage(ctx, rec.rel_path, `published-works(${sourceId}): remove ${rec.slug}`, `published-works:${sourceId}:removed`, { soft: true });
       delete state.works[rec.work_key];
-      await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions);
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return {
         source_id: sourceId,
         work_key: rec.work_key,
@@ -711,20 +766,31 @@ export async function worksRestore(
     sourceId,
     cfg,
     { sourceId, noExtract: true },
-    async (managed) => {
+    async (managed, _opts, assertLease) => {
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const match = state.suppressions[slugOrKey] ?? Object.values(state.suppressions).find((s) => s.slug === slugOrKey) ?? null;
       if (!match) {
         throw opError('not_found', `No suppressed work matching "${slugOrKey}" in source "${sourceId}".`, `Run gbrain works list --source ${sourceId} --excluded to view suppressed works.`);
       }
       delete state.suppressions[match.work_key];
-      await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions);
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true });
+      await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions, assertLease);
+      let restoredFromSoftDelete = false;
+      // On repo-less database sources, revive the soft-deleted DB row immediately.
+      // On git-backed sources, Git is the parent: clearing the tombstone lets the next sync commit the file back first.
+      if (!managed && cfg.record === 'database') {
+        try {
+          restoredFromSoftDelete = await restoreConnectorPage(engine, sourceId, match.slug);
+        } catch {
+          restoredFromSoftDelete = false;
+        }
+      }
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, assertLease });
       return {
         source_id: sourceId,
         work_key: match.work_key,
         slug: match.slug,
         restored: true,
+        restored_from_soft_delete: restoredFromSoftDelete,
         next: `gbrain sync --source ${sourceId}`,
       };
     },

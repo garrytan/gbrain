@@ -110,8 +110,15 @@ export async function runSourceLifecycleCli(args: string[], getEngine: () => Pro
       return;
     }
     if (parsed) {
-      // --pat-file must refuse before the resident owner can create anything.
+      // --pat-file and published-works feeds must validate/resolve before the resident owner can create anything.
       await preflightSlack(parsed);
+      if (parsed.operation === 'source_add') {
+        const opts = parsed.params.options as AddSourceOpts | undefined;
+        if (opts?.publishedWorks) {
+          const { resolvePublishedWorksFeedsClient } = await import('../core/published-works/source-add.ts');
+          opts.publishedWorks.feeds = await resolvePublishedWorksFeedsClient(opts.id, opts.publishedWorks);
+        }
+      }
       const delegated = await maybeDelegateLocalAdministration(parsed.operation,
         { ...parsed.params, ...(parsed.legacyOnly ? { legacy_hardening: true } : {}) }, config,
         { timeoutMs: getCliOptions().timeoutMs ?? undefined });

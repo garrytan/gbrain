@@ -1,3 +1,5 @@
+import { ConnectorRunLimitError } from '../connectors/client.ts';
+import { opError } from '../ops/contract.ts';
 import {
   PW_MAX_CAPTION_BYTES,
   PW_MAX_FEED_BYTES,
@@ -58,27 +60,32 @@ async function fetchYouTubeApiJson(
     http,
     budget,
   );
-  if (res.status === 401) throw worksAuthRequired(apiKey.envVar);
+  if (res.status === 400 || res.status === 401) throw worksAuthRequired(apiKey.envVar);
   if (res.status === 429) {
     const retryAfter = Number(res.headers.get('retry-after') ?? '');
     throw worksRateLimited('www.googleapis.com', Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
   }
-  const text = res.body.toString('utf8');
-  let body: Record<string, unknown>;
+  const text = res.body.toString('utf8').trim();
+  if (res.status === 403) {
+    if (!text) throw worksRateLimited('www.googleapis.com', 3600);
+    try {
+      const errBody = JSON.parse(text) as Record<string, unknown>;
+      const reasons = (((errBody.error as Record<string, unknown> | undefined)?.errors ?? []) as Array<{ reason?: string }>).map((e) => e.reason ?? '');
+      if (reasons.some((r) => r.toLowerCase().includes('quota') || r.toLowerCase().includes('ratelimit'))) {
+        throw worksRateLimited('www.googleapis.com', 3600);
+      }
+      throw worksAuthRequired(apiKey.envVar);
+    } catch (parseOrTypedErr) {
+      if (parseOrTypedErr && typeof parseOrTypedErr === 'object' && 'code' in parseOrTypedErr) throw parseOrTypedErr;
+      throw worksRateLimited('www.googleapis.com', 3600);
+    }
+  }
+  if (!res.ok) throw new Error(`YouTube API request failed with HTTP ${res.status}`);
   try {
-    body = JSON.parse(text) as Record<string, unknown>;
+    return JSON.parse(text) as Record<string, unknown>;
   } catch {
     throw new Error(`YouTube API returned invalid JSON (HTTP ${res.status})`);
   }
-  if (res.status === 403) {
-    const reasons = (((body.error as Record<string, unknown> | undefined)?.errors ?? []) as Array<{ reason?: string }>).map((e) => e.reason ?? '');
-    if (reasons.some((r) => r.toLowerCase().includes('quota') || r.toLowerCase().includes('ratelimit'))) {
-      throw worksRateLimited('www.googleapis.com', 3600);
-    }
-    throw worksAuthRequired(apiKey.envVar);
-  }
-  if (!res.ok) throw new Error(`YouTube API request failed with HTTP ${res.status}`);
-  return body;
 }
 
 /** Backfill full public history of a YouTube channel or playlist via Data API v3 (X-Goog-Api-Key). */
@@ -88,7 +95,8 @@ export async function fetchYouTubeApiHistory(
   maxItems: number,
   http?: HttpFetchFn,
   budget?: RunBudget,
-): Promise<{ feedAuthor: string | null; items: NormalizedWorkItem[] }> {
+  startPageToken?: string | null,
+): Promise<{ feedAuthor: string | null; items: NormalizedWorkItem[]; nextPageToken: string | null }> {
   let playlistId = feed.playlist_id ?? null;
   let feedAuthor: string | null = null;
   if (!playlistId && feed.channel_id) {
@@ -102,10 +110,10 @@ export async function fetchYouTubeApiHistory(
     playlistId = (((first?.contentDetails as Record<string, unknown> | undefined)?.relatedPlaylists as Record<string, unknown> | undefined)?.uploads as string | undefined) ?? null;
     feedAuthor = sanitizeInlineTitle(String((first?.snippet as Record<string, unknown> | undefined)?.title ?? '')) || null;
   }
-  if (!playlistId) return { feedAuthor, items: [] };
+  if (!playlistId) return { feedAuthor, items: [], nextPageToken: null };
 
   const videoIds: string[] = [];
-  let pageToken: string | undefined;
+  let pageToken: string | undefined = startPageToken ?? undefined;
   while (videoIds.length < maxItems) {
     const pageUrl = `${YT_API_BASE}/playlistItems?part=contentDetails&maxResults=50&playlistId=${encodeURIComponent(playlistId)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
     const pageData = await fetchYouTubeApiJson(pageUrl, apiKey, http, budget);
@@ -157,7 +165,7 @@ export async function fetchYouTubeApiHistory(
       });
     }
   }
-  return { feedAuthor, items };
+  return { feedAuthor, items, nextPageToken: pageToken ?? null };
 }
 
 /**
@@ -209,10 +217,20 @@ export async function verifyAndFetchYouTubeItem(
   }
 
   const res = await guardedFetch(displayUrl, { maxBytes: PW_MAX_FEED_BYTES }, opts.http, opts.budget);
+  if (!res.ok) {
+    throw worksPublicStatusUnverified(`yt:${videoId}`, opts.sourceId);
+  }
   const html = res.body.toString('utf8');
   const signals = inspectYouTubeWatchHtml(html);
+  // Private or unplayable videos are never accepted, even with --confirm-public.
+  if (signals.isPrivate === true || !signals.playable) {
+    throw worksPublicStatusUnverified(`yt:${videoId}`, opts.sourceId);
+  }
   const knownPublic = opts.knownPublicVideoIds?.has(videoId) === true;
-  const positivelyPublic = knownPublic || (signals.isUnlisted === false && signals.isPrivate === false && signals.playable);
+  // Explicit isUnlisted === true defeats cached knownPublic (catching public->unlisted flips on worksRefresh),
+  // while single-item --confirm-public on works add remains the narrow per-item operator override.
+  const positivelyPublic = (signals.isUnlisted === false && signals.isPrivate === false && signals.playable)
+    || (knownPublic && signals.isUnlisted !== true && signals.playable);
   if (!positivelyPublic && !opts.confirmPublic) {
     throw worksPublicStatusUnverified(`yt:${videoId}`, opts.sourceId);
   }
@@ -310,6 +328,7 @@ export async function fetchBestEffortCaptionText(
     const text = parseCaptionsToText(res.body.toString('utf8'), res.headers.get('content-type') ?? '');
     return text || null;
   } catch (err) {
+    if (err instanceof ConnectorRunLimitError || (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError') throw err;
     if ((err as { code?: string })?.code === 'works_private_feed_rejected') throw err;
     if ((err as { code?: string })?.code === 'connector_response_too_large') throw err;
     return null;
@@ -329,6 +348,7 @@ export async function fetchYouTubePublicCaptions(
     if (!signals.captionUrl) return null;
     return await fetchBestEffortCaptionText(signals.captionUrl, http, budget);
   } catch (err) {
+    if (err instanceof ConnectorRunLimitError || (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError') throw err;
     if ((err as { code?: string })?.code === 'connector_response_too_large') throw err;
     return null;
   }
@@ -342,6 +362,20 @@ export async function fetchPublicUrlSnapshot(
   const displayUrl = normalizePublicDisplayUrl(rawUrl);
   const ytId = extractYouTubeVideoId(displayUrl);
   const res = await guardedFetch(displayUrl, { maxBytes: PW_MAX_FEED_BYTES }, opts.http, opts.budget);
+  if (res.status === 429) {
+    const retryAfter = Number(res.headers.get('retry-after') ?? '');
+    throw worksRateLimited(safeHostOf(displayUrl), Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
+  }
+  if (res.status === 404 || res.status === 410) {
+    throw opError(
+      'not_found',
+      `Public page at ${safeHostOf(displayUrl)} returned HTTP ${res.status}.`,
+      'Verify the public URL is live and reachable, then retry.',
+    );
+  }
+  if (!res.ok) {
+    throw new Error(`Public page fetch from ${safeHostOf(displayUrl)} failed with HTTP ${res.status}`);
+  }
   const html = res.body.toString('utf8');
   const titleMatch = /<meta[^>]+property="og:title"[^>]+content="([^"]+)"/i.exec(html) ?? /<title[^>]*>([^<]+)<\/title>/i.exec(html);
   const descMatch = /<meta[^>]+(?:property="og:description"|name="description")[^>]+content="([^"]+)"/i.exec(html);

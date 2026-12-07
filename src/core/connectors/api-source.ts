@@ -18,8 +18,9 @@
  * became private leaves the checkout. A page whose content changed upstream,
  * or that was deleted upstream, retires the facts extracted from it.
  */
+import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
-import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -113,8 +114,14 @@ export interface StagedConnectorWrite {
   filePath: string;
   markdown: string;
   created: boolean;
+  expectedFileSha: string | null;
   retireReason: string;
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
+}
+
+function sha256FileIfExists(filePath: string): string | null {
+  if (!existsSync(filePath)) return null;
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
 export interface StagedConnectorRemoval {
@@ -192,6 +199,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       || (existing ? isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }) : false);
 
     const { importFromContent } = await import('../import-file.ts');
+    const existingFm = (existing?.frontmatter ?? {}) as Record<string, unknown>;
+    const preserveAccessFrontmatter = existing && isPrivate
+      ? (p: { frontmatter: Record<string, unknown> }) => {
+        if (existingFm.visibility === 'private') p.frontmatter.visibility = 'private';
+        if (existingFm.readers !== undefined) p.frontmatter.readers = existingFm.readers;
+        if (existingFm.private_reason !== undefined) p.frontmatter.private_reason = existingFm.private_reason;
+      }
+      : undefined;
     const importOpts = {
       noEmbed: true,
       sourceId,
@@ -199,6 +214,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       preserveGateMarkers: true,
       holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      ...(preserveAccessFrontmatter ? { prepareFrontmatter: preserveAccessFrontmatter } : {}),
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}),
     };
     let prepared: PreparedContentImport | undefined;
@@ -230,7 +246,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         return 'unchanged';
       } else {
         const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
-        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, retireReason: page.retireReason, onStage: page.onStage };
+        const expectedFileSha = idx >= 0 ? ctx.stagedGit.writes[idx]!.expectedFileSha : sha256FileIfExists(filePath);
+        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onStage: page.onStage };
         if (idx >= 0) ctx.stagedGit.writes[idx] = entry;
         else ctx.stagedGit.writes.push(entry);
         return existing ? 'modified' : 'added';
@@ -299,9 +316,10 @@ export async function flushStagedConnectorGit(
   if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, ctx.sourceId);
 
   const commitPaths: string[] = [];
+  const removalsToApply: typeof batch.removals = [];
   for (const r of batch.removals) {
     if (isWriteTargetContained(r.filePath, ctx.dir) && existsSync(r.filePath)) {
-      rmSync(r.filePath);
+      removalsToApply.push(r);
       commitPaths.push(checkoutPath(root, ctx.dir, r.relPath));
     }
   }
@@ -309,14 +327,33 @@ export async function flushStagedConnectorGit(
     if (!isWriteTargetContained(w.filePath, ctx.dir)) {
       throw new OperationError('invalid_params', `${w.relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
     }
-    mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
-    atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600 });
     commitPaths.push(checkoutPath(root, ctx.dir, w.relPath));
   }
   if (commitPaths.length > 0) {
     const uniquePaths = [...new Set(commitPaths)];
     const { commitPathsLocked } = await import('../git/commit-push.ts');
-    commitPathsLocked(ctx.dir, uniquePaths, commitMessage, { lockWaitMs: 30_000 });
+    commitPathsLocked(ctx.dir, uniquePaths, commitMessage, {
+      lockWaitMs: 30_000,
+      beforeCommit: () => {
+        for (const w of batch.writes) {
+          const liveSha = sha256FileIfExists(w.filePath);
+          if (liveSha !== w.expectedFileSha) {
+            throw new OperationError(
+              'revision_conflict',
+              `Working-tree file ${w.relPath} changed while the staged batch was running.`,
+              `Commit or discard local changes to ${w.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
+            );
+          }
+        }
+        for (const r of removalsToApply) {
+          if (existsSync(r.filePath)) rmSync(r.filePath);
+        }
+        for (const w of batch.writes) {
+          mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
+          atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600 });
+        }
+      },
+    });
   }
   const writes = [...batch.writes];
   batch.writes.length = 0;
@@ -384,6 +421,15 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
     else await engine.deletePages([slug], { sourceId });
     summary.deleted++;
   }
+}
+
+/**
+ * Restore a soft-deleted unmanaged connector page inside a maintenance transaction (within the purge window).
+ * Managed sources re-ingest on next sync once their suppression tombstone is cleared.
+ */
+export async function restoreConnectorPage(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const { maintenanceTransaction } = await import('../persistence/attribution.ts');
+  return maintenanceTransaction(engine, tx => tx.restorePage(slug, { sourceId }));
 }
 
 /** A connector run queues fact extraction for at most this many pages; the cycle's backfill covers the rest. */

@@ -104,12 +104,12 @@ function extractAtomLink(links: unknown): string | null {
       const obj = l as Record<string, unknown>;
       const rel = String(obj['@_rel'] ?? 'alternate').toLowerCase();
       const href = obj['@_href'];
-      if (rel === 'alternate' && typeof href === 'string' && href.trim()) return href.trim();
+      if (rel === 'alternate' && typeof href === 'string' && href.trim()) return decodeSafeXmlEntities(href).trim();
     }
   }
   for (const l of list) {
     if (l && typeof l === 'object' && typeof (l as Record<string, unknown>)['@_href'] === 'string') {
-      return String((l as Record<string, unknown>)['@_href']).trim();
+      return decodeSafeXmlEntities(String((l as Record<string, unknown>)['@_href'])).trim();
     }
   }
   return null;
@@ -144,10 +144,17 @@ function extractPodcastTranscriptUrl(item: Record<string, unknown>): string | nu
   return null;
 }
 
+export interface RejectedFeedItem {
+  rawKey: string;
+  title: string;
+  error: unknown;
+}
+
 export interface ParsedFeedResult {
   feedTitle: string | null;
   feedAuthor: string | null;
   items: NormalizedWorkItem[];
+  rejectedItems?: RejectedFeedItem[];
 }
 
 export function parseFeedXml(
@@ -185,20 +192,26 @@ function parseAtomFeed(atom: Record<string, unknown>, feed: FeedConfig): ParsedF
   ) || null;
   const entries = asArray(atom.entry);
   const items: NormalizedWorkItem[] = [];
+  const rejectedItems: RejectedFeedItem[] = [];
   for (const raw of entries) {
     if (!raw || typeof raw !== 'object') continue;
     const entry = raw as Record<string, unknown>;
     const ytId = textOf(entry['yt:videoId']).trim() || null;
+    const guid = textOf(entry.id).trim() || null;
     const rawLink = extractAtomLink(entry.link) ?? (ytId ? `https://www.youtube.com/watch?v=${ytId}` : null);
     let displayUrl = '';
     if (rawLink) {
       try {
         displayUrl = normalizePublicDisplayUrl(rawLink);
-      } catch {
+      } catch (err) {
+        rejectedItems.push({
+          rawKey: computeWorkKey({ youtubeVideoId: ytId, feedId: feed.feed_id, guid: guid ?? textOf(entry.title) }),
+          title: sanitizeInlineTitle(textOf(entry.title)) || 'rejected-entry',
+          error: err,
+        });
         continue;
       }
     }
-    const guid = textOf(entry.id).trim() || null;
     if (!displayUrl && !ytId && !guid) continue;
     const workKey = computeWorkKey({ youtubeVideoId: ytId, displayUrl: displayUrl || null, feedId: feed.feed_id, guid });
     const title = sanitizeInlineTitle(textOf(entry.title)) || workKey;
@@ -209,29 +222,31 @@ function parseAtomFeed(atom: Record<string, unknown>, feed: FeedConfig): ParsedF
     const description = sanitizeExternalText(rawDesc);
     const bodyText = feed.kind === 'blog' ? sanitizeExternalText(textOf(entry.content) || rawDesc) : undefined;
     const entryAuthorNode = entry.author as Record<string, unknown> | string | undefined;
-    const authorName = sanitizeInlineTitle(
+    const itemAuthor = sanitizeInlineTitle(
       typeof entryAuthorNode === 'string' ? entryAuthorNode : textOf(entryAuthorNode?.name ?? entryAuthorNode),
-    ) || feedAuthor;
+    ) || null;
     const tags = asArray(entry.category)
       .map((c) => sanitizeInlineTitle(typeof c === 'string' ? c : String((c as Record<string, unknown>)['@_term'] ?? textOf(c))))
       .filter(Boolean);
     items.push({
       work_key: workKey,
       display_url: displayUrl || feed.display_url,
+      has_explicit_url: Boolean(displayUrl),
       title,
       published_at: toIsoDate(textOf(entry.published) || textOf(entry.updated)),
       subtype: feed.subtype,
       description,
       ...(bodyText ? { body_text: bodyText } : {}),
       source_channel: feedTitle,
-      author_name: authorName,
+      author_name: itemAuthor ?? feedAuthor,
+      item_author_explicit: Boolean(itemAuthor),
       tags,
       youtube_video_id: ytId,
       public_verified: true,
       feed_id: feed.feed_id,
     });
   }
-  return { feedTitle, feedAuthor, items };
+  return { feedTitle, feedAuthor, items, ...(rejectedItems.length ? { rejectedItems } : {}) };
 }
 
 function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, feed: FeedConfig): ParsedFeedResult {
@@ -241,16 +256,23 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
   ) || null;
   const rawItems = asArray(channel.item ?? rdfItems);
   const items: NormalizedWorkItem[] = [];
+  const rejectedItems: RejectedFeedItem[] = [];
   for (const raw of rawItems) {
     if (!raw || typeof raw !== 'object') continue;
     const item = raw as Record<string, unknown>;
-    const rawLink = textOf(item.link).trim() || null;
+    const rawLinkText = textOf(item.link).trim();
+    const rawLink = rawLinkText ? decodeSafeXmlEntities(rawLinkText).trim() : null;
     const guid = textOf(item.guid).trim() || null;
     let displayUrl = '';
     if (rawLink) {
       try {
         displayUrl = normalizePublicDisplayUrl(rawLink);
-      } catch {
+      } catch (err) {
+        rejectedItems.push({
+          rawKey: computeWorkKey({ feedId: feed.feed_id, guid: guid ?? textOf(item.title) }),
+          title: sanitizeInlineTitle(textOf(item.title)) || 'rejected-item',
+          error: err,
+        });
         continue;
       }
     }
@@ -261,17 +283,19 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
     const rawDesc = textOf(item.description) || textOf(item['itunes:summary']);
     const description = sanitizeExternalText(rawDesc || rawEncoded);
     const bodyText = feed.kind === 'blog' && rawEncoded ? sanitizeExternalText(rawEncoded) : undefined;
-    const authorName = sanitizeInlineTitle(
+    const itemAuthor = sanitizeInlineTitle(
       textOf(item['dc:creator']) || textOf(item['itunes:author']) || textOf(item.author),
-    ) || feedAuthor;
+    ) || null;
     const duration = sanitizeInlineTitle(textOf(item['itunes:duration'])) || null;
     const people = extractPodcastPeople(item);
     const guests = people.filter((p) => p.role === 'guest').map((p) => p.name);
-    const transcriptUrl = extractPodcastTranscriptUrl(item);
+    const rawTxUrl = extractPodcastTranscriptUrl(item);
+    const transcriptUrl = rawTxUrl ? decodeSafeXmlEntities(rawTxUrl).trim() : null;
     const tags = asArray(item.category).map((c) => sanitizeInlineTitle(textOf(c))).filter(Boolean);
     items.push({
       work_key: workKey,
       display_url: displayUrl || feed.display_url,
+      has_explicit_url: Boolean(displayUrl),
       title,
       published_at: toIsoDate(textOf(item.pubDate) || textOf(item['dc:date'])),
       subtype: feed.subtype,
@@ -280,7 +304,8 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
       transcript_url: transcriptUrl,
       source_channel: feedTitle,
       duration,
-      author_name: authorName,
+      author_name: itemAuthor ?? feedAuthor,
+      item_author_explicit: Boolean(itemAuthor),
       ...(people.length ? { people } : {}),
       ...(guests.length ? { guests } : {}),
       tags,
@@ -288,7 +313,7 @@ function parseRssChannel(channel: Record<string, unknown>, rdfItems: unknown, fe
       feed_id: feed.feed_id,
     });
   }
-  return { feedTitle, feedAuthor, items };
+  return { feedTitle, feedAuthor, items, ...(rejectedItems.length ? { rejectedItems } : {}) };
 }
 
 /** Parse VTT, SRT, or YouTube timedtext XML captions into clean sanitized plain text. */

@@ -144,12 +144,12 @@ export async function withPublishedWorksSync<T>(
   sourceId: string,
   config: unknown,
   opts: SyncOpts & { resetCheckpoint?: boolean },
-  work: (session: ManagedConnectorSync | null, opts: SyncOpts) => Promise<T>,
+  work: (session: ManagedConnectorSync | null, opts: SyncOpts, assertLease?: () => Promise<void>) => Promise<T>,
   onPending?: (result: T | null, session: ManagedConnectorSync) => T,
 ): Promise<T> {
   if (!await readManagedMode(engine)) {
     return withPublishedWorksLease(engine, sourceId, { signal: opts.signal, deadlineAtMs: opts.deadlineAtMs }, async (lease) =>
-      withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, { ...opts, signal: lease.signal }, work, onPending));
+      withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, { ...opts, signal: lease.signal }, (s, o) => work(s, o, lease.assertHeld), onPending));
   }
-  return withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, opts, work, onPending);
+  return withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, opts, (s, o) => work(s, o, undefined), onPending);
 }

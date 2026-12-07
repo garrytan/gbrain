@@ -55,36 +55,16 @@ export function assertUnambiguousFeedFlags(sourceId: string, opts: AddSourcePubl
   }
 }
 
-export interface PreflightFeedResult {
-  feeds: FeedConfig[];
-  dryRunItems: Array<{ feed_id: string; display_url: string; item_count: number; feed_author: string | null }>;
-}
-
 /**
- * Resolve & validate initial feeds, owner slug, link sources, secret-locator rejection, and
- * solo feed author match BEFORE persisting any sources row.
+ * Client-safe feed resolution and secret-URL / flag-ambiguity validation (needs no DB handle).
+ * Runs before resident-owner delegation and is idempotent when `opts.feeds` is already populated.
  */
-export async function preflightPublishedWorksAdd(
-  engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>,
+export async function resolvePublishedWorksFeedsClient(
   sourceId: string,
   opts: AddSourcePublishedWorksOpts,
-  deps: { http?: HttpFetchFn; dryRun?: boolean; now?: () => number } = {},
-): Promise<PreflightFeedResult> {
+  deps: { http?: HttpFetchFn; now?: () => number } = {},
+): Promise<FeedConfig[]> {
   assertUnambiguousFeedFlags(sourceId, opts);
-  if (opts.linkSources && opts.linkSources.length > 0) {
-    for (const s of opts.linkSources) {
-      if (!isValidSourceId(s)) {
-        throw opError('invalid_params', `Invalid source id "${s}" in --link-sources.`, 'Pass comma-separated registered public source ids.');
-      }
-    }
-    const allowed = await publicLinkableSources(engine, opts.linkSources);
-    for (const s of opts.linkSources) {
-      if (!allowed.has(s)) {
-        throw worksOwnerSlugInvalid(`${s}:*`, 'restricted_source');
-      }
-    }
-  }
-  const owner = opts.ownerSlug ? await validateOwnerSlug(engine, opts.ownerSlug, opts.linkSources) : null;
   const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
   const ownership: PublishedWorkOwnership = opts.ownership ?? 'solo';
 
@@ -93,6 +73,7 @@ export async function preflightPublishedWorksAdd(
     assertSafePublicUrl(existing.fetch_url, existing.feed_id);
     assertSafePublicUrl(existing.display_url, existing.feed_id);
   }
+  if (feeds.length > 0) return feeds;
 
   if (opts.youtubeChannel) {
     const resolved = await resolveYouTubeChannel(opts.youtubeChannel, deps.http);
@@ -142,6 +123,40 @@ export async function preflightPublishedWorksAdd(
       added_at: nowIso,
     });
   }
+  return feeds;
+}
+
+export interface PreflightFeedResult {
+  feeds: FeedConfig[];
+  dryRunItems: Array<{ feed_id: string; display_url: string; item_count: number; feed_author: string | null }>;
+}
+
+/**
+ * Resolve & validate initial feeds, owner slug, link sources, secret-locator rejection, and
+ * solo feed author match BEFORE persisting any sources row.
+ */
+export async function preflightPublishedWorksAdd(
+  engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>,
+  sourceId: string,
+  opts: AddSourcePublishedWorksOpts,
+  deps: { http?: HttpFetchFn; dryRun?: boolean; now?: () => number } = {},
+): Promise<PreflightFeedResult> {
+  assertUnambiguousFeedFlags(sourceId, opts);
+  if (opts.linkSources && opts.linkSources.length > 0) {
+    for (const s of opts.linkSources) {
+      if (!isValidSourceId(s)) {
+        throw opError('invalid_params', `Invalid source id "${s}" in --link-sources.`, 'Pass comma-separated registered public source ids.');
+      }
+    }
+    const allowed = await publicLinkableSources(engine, opts.linkSources);
+    for (const s of opts.linkSources) {
+      if (!allowed.has(s)) {
+        throw worksOwnerSlugInvalid(`${s}:*`, 'restricted_source');
+      }
+    }
+  }
+  const owner = opts.ownerSlug ? await validateOwnerSlug(engine, opts.ownerSlug, opts.linkSources) : null;
+  const feeds = await resolvePublishedWorksFeedsClient(sourceId, opts, deps);
 
   const dryRunItems: PreflightFeedResult['dryRunItems'] = [];
   if (deps.dryRun && feeds.length > 0) {

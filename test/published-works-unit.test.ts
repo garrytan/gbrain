@@ -37,6 +37,9 @@ import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args
 import { redactSourceConfig } from '../src/core/source-config-redact.ts';
 import { runPublishedWorksSync } from '../src/core/published-works/sync.ts';
 import { parsePublishedWorksSourceConfig } from '../src/core/published-works/source-config.ts';
+import { resolvePublishedWorksFeedsClient } from '../src/core/published-works/source-add.ts';
+import { fetchPublicUrlSnapshot, fetchYouTubeApiHistory, verifyAndFetchYouTubeItem } from '../src/core/published-works/youtube-api.ts';
+import { managedSourceAddInput } from '../src/core/persistence/managed-sources.ts';
 import type { FeedConfig, HttpFetchFn } from '../src/core/published-works/types.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 
@@ -310,5 +313,165 @@ describe('published-works Gate 7: Rust pre-work refusal & engine-free CLI help',
     } finally {
       rmSync(emptyHome, { recursive: true, force: true });
     }
+  });
+});
+
+describe('published-works Pass 1 hardening regressions', () => {
+  test('opaque-secret URL heuristic permits public hex IDs under known prefixes and rejects secret tokens', () => {
+    expect(() => assertSafePublicUrl('https://podcast-example.com/episode/5f4dcc3b5aa765d61d8327deb882cf99')).not.toThrow();
+    expect(() => assertSafePublicUrl('https://blog-example.com/p/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6')).not.toThrow();
+    expect(() => assertSafePublicUrl('https://private-example.com/private/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6')).toThrow(
+      expect.objectContaining({ code: 'works_private_feed_rejected' }),
+    );
+  });
+
+  test('parseFeedXml decodes XML entities in URLs, tracks explicit item author/URL flags, and captures rejectedItems', () => {
+    const feed: FeedConfig = {
+      feed_id: 'f-blog',
+      kind: 'blog',
+      fetch_url: 'https://acme-example.com/feed.xml',
+      display_url: 'https://acme-example.com/feed.xml',
+      ownership: 'shared',
+      role: 'author',
+      subtype: 'article',
+      added_at: '2026-01-01T00:00:00.000Z',
+    };
+    const rss = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>
+      <title>Acme Collective</title>
+      <managingEditor>Alice Example</managingEditor>
+      <item><guid>g1</guid><link>https://acme-example.com/read?id=1&amp;page=2</link><title>Post 1</title><description>Body</description></item>
+      <item><guid>g2</guid><title>No Link Post</title><description>Body 2</description></item>
+      <item><guid>g3</guid><link>https://acme-example.com/feed?token=secret_canary_999</link><title>Secret Link</title></item>
+    </channel></rss>`;
+    const parsed = parseFeedXml(rss, 'application/rss+xml', feed);
+    expect(parsed.items.length).toBe(2);
+    expect(parsed.items[0]!.display_url).toBe('https://acme-example.com/read?id=1&page=2');
+    expect(parsed.items[0]!.item_author_explicit).toBe(false);
+    expect(parsed.items[0]!.has_explicit_url).toBe(true);
+    expect(parsed.items[1]!.has_explicit_url).toBe(false);
+    expect(parsed.rejectedItems?.length).toBe(1);
+  });
+
+  test('parseArchiveText parses RFC 4180 multiline quoted CSV fields without splitting rows', () => {
+    const multilineCsv = [
+      'url,title,description,role',
+      'https://acme-example.com/p/1,"Title One","Line one of desc',
+      'Line two with ""quotes"" and, commas",author',
+      'https://acme-example.com/p/2,"Title Two","Single line",host',
+    ].join('\n');
+    const rows = parseArchiveText(multilineCsv, 'csv');
+    expect(rows.length).toBe(2);
+    expect(rows[0]!.row_index).toBe(2);
+    expect(rows[0]!.description).toBe('Line one of desc\nLine two with "quotes" and, commas');
+    expect(rows[0]!.role).toBe('author');
+    expect(rows[1]!.row_index).toBe(4);
+    expect(rows[1]!.role).toBe('host');
+  });
+
+  test('YouTube API handles non-JSON 400/401/403, returns nextPageToken, and rejects public->unlisted flip & non-OK snapshots', async () => {
+    const feed: FeedConfig = {
+      feed_id: 'yt-1',
+      kind: 'youtube_playlist',
+      fetch_url: 'https://www.youtube.com/feeds/videos.xml?playlist_id=PL123456789012345',
+      display_url: 'https://www.youtube.com/playlist?list=PL123456789012345',
+      playlist_id: 'PL123456789012345',
+      ownership: 'solo',
+      role: 'host',
+      subtype: 'video',
+      added_at: '2026-01-01T00:00:00.000Z',
+    };
+    const bad400Http: HttpFetchFn = async () => mockResp('Bad Request', { status: 400, contentType: 'text/plain' });
+    await expect(
+      fetchYouTubeApiHistory(feed, { envVar: 'YOUTUBE_API_KEY', key: 'fake' }, 5, bad400Http),
+    ).rejects.toMatchObject({ code: 'connector_auth_required' });
+
+    const html403Http: HttpFetchFn = async () => mockResp('<html>Forbidden</html>', { status: 403, contentType: 'text/html' });
+    await expect(
+      fetchYouTubeApiHistory(feed, { envVar: 'YOUTUBE_API_KEY', key: 'fake' }, 5, html403Http),
+    ).rejects.toMatchObject({ code: 'rate_limited' });
+
+    const pagedHttp: HttpFetchFn = async (req) => {
+      if (req.url.includes('playlistItems')) {
+        return mockResp(JSON.stringify({
+          items: [{ contentDetails: { videoId: 'vid00000001' } }],
+          nextPageToken: 'PAGE_2_TOKEN',
+        }), { contentType: 'application/json' });
+      }
+      return mockResp(JSON.stringify({
+        items: [{
+          id: 'vid00000001',
+          status: { privacyStatus: 'public' },
+          snippet: { title: 'Video 1', description: 'Desc', publishedAt: '2026-03-01T00:00:00Z', channelTitle: 'Acme' },
+          contentDetails: { duration: 'PT5M' },
+        }],
+      }), { contentType: 'application/json' });
+    };
+    const paged = await fetchYouTubeApiHistory(feed, { envVar: 'YOUTUBE_API_KEY', key: 'fake' }, 1, pagedHttp);
+    expect(paged.nextPageToken).toBe('PAGE_2_TOKEN');
+    expect(paged.items.length).toBe(1);
+
+    // Explicit isUnlisted:true overrides cached knownPublicVideoIds (catches public->unlisted flip on worksRefresh)
+    const unlistedHttp: HttpFetchFn = async () => mockResp(
+      '<html>"isUnlisted":true,"isPrivate":false,"playabilityStatus":{"status":"OK"}</html>',
+      { contentType: 'text/html' },
+    );
+    await expect(
+      verifyAndFetchYouTubeItem('vid00000001', {
+        apiKey: null,
+        knownPublicVideoIds: new Set(['vid00000001']),
+        confirmPublic: false,
+        sourceId: 'my-works',
+        http: unlistedHttp,
+      }),
+    ).rejects.toMatchObject({ code: 'works_public_status_unverified' });
+
+    // Explicit isPrivate:true is rejected even with confirmPublic:true
+    const privateHttp: HttpFetchFn = async () => mockResp(
+      '<html>"isUnlisted":false,"isPrivate":true,"playabilityStatus":{"status":"LOGIN_REQUIRED"}</html>',
+      { contentType: 'text/html' },
+    );
+    await expect(
+      verifyAndFetchYouTubeItem('vid00000002', {
+        apiKey: null,
+        confirmPublic: true,
+        sourceId: 'my-works',
+        http: privateHttp,
+      }),
+    ).rejects.toMatchObject({ code: 'works_public_status_unverified' });
+
+    // fetchPublicUrlSnapshot rejects HTTP 404 instead of publishing error HTML
+    const notFoundHttp: HttpFetchFn = async () => mockResp('<html>404 Not Found</html>', { status: 404, contentType: 'text/html' });
+    await expect(
+      fetchPublicUrlSnapshot('https://acme-example.com/missing', { http: notFoundHttp }),
+    ).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  test('managedSourceAddInput fails closed without preflighted feeds & resolvePublishedWorksFeedsClient validates without DB', async () => {
+    expect(() => managedSourceAddInput({
+      id: 'my-works',
+      requestId: '00000000-0000-4000-8000-000000000001',
+      publishedWorks: { record: 'database', youtubeChannel: 'UC1234567890abcdef123456' },
+    })).toThrow(expect.objectContaining({ code: 'invalid_params' }));
+
+    const resolved = await resolvePublishedWorksFeedsClient('my-works', {
+      record: 'database',
+      youtubeChannel: 'UC1234567890abcdef123456',
+    });
+    expect(resolved.length).toBe(1);
+    expect(resolved[0]!.channel_id).toBe('UC1234567890abcdef123456');
+  });
+
+  test('carryOwnerTranscriptFence skips segmented pages without throwing', () => {
+    const incoming = '---\ntitle: Updated\n---\n# Updated\n';
+    const segmentedExisting = {
+      id: 1,
+      slug: 'media/video/seg-1',
+      type: 'media',
+      title: 'Seg',
+      compiled_truth: '',
+      body_mode: 'segmented',
+      frontmatter: { transcript_status: 'owner_attached' },
+    } as unknown as Parameters<typeof carryOwnerTranscriptFence>[0];
+    expect(carryOwnerTranscriptFence(segmentedExisting, incoming, 'media/video/seg-1.md')).toBe(incoming);
   });
 });

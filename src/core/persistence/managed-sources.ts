@@ -11,7 +11,7 @@ import { chooseMeetingsRecord, meetingsSourceConfig } from '../meetings/source-a
 import { slackSourceConfig } from '../slack/source-add.ts';
 import { imessageSourceConfig } from '../imessage/source-add.ts';
 import { appleContactsSourceConfig } from '../apple-contacts/source-add.ts';
-import { publishedWorksSourceConfig } from '../published-works/source-add.ts';
+import { countInitialFeedFlags, publishedWorksSourceConfig } from '../published-works/source-add.ts';
 import { WRITE_ERROR_CODES, type WriteErrorCode } from './types.ts';
 
 export function assertTopologyCommitted(result:Record<string,unknown>):void{
@@ -68,6 +68,10 @@ export function managedSourceAddInput(opts:AddSourceOpts):SourceLifecycleInput{
     config=appleContactsSourceConfig(opts.appleContacts,choice,opts.federated,true);
   }
   if(opts.publishedWorks){
+    if(countInitialFeedFlags(opts.publishedWorks)>0&&(!opts.publishedWorks.feeds||opts.publishedWorks.feeds.length===0)){
+      throw new OperationError('invalid_params','Published-works feed flags require preflight feed resolution before source creation.',
+        'Run gbrain sources add with --kind published-works so feeds are resolved and validated before persistence.');
+    }
     const choice=chooseMeetingsRecord(opts.id,opts.publishedWorks.record,opts.publishedWorks.dir,'published-works');
     path=choice.dir??undefined;
     config=publishedWorksSourceConfig(opts.publishedWorks,choice,opts.federated,true);

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { assertInlineBody } from '../page-body/page-shape.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import type { Page } from '../types.ts';
@@ -87,8 +87,7 @@ export function carryOwnerTranscriptFence(
   markdown: string,
   relPath: string,
 ): string {
-  if (!existing) return markdown;
-  assertInlineBody(existing, 'published-works owner-transcript fence carry');
+  if (!existing || isSegmentedPage(existing)) return markdown;
   const storedFence = extractOwnerTranscriptFence(existing.compiled_truth);
   if (!storedFence) return markdown;
   const parsed = parseMarkdown(markdown, relPath);

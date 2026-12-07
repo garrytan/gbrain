@@ -59,6 +59,7 @@ export interface FeedCursor {
   last_synced_at: string | null;
   last_published_at: string | null;
   last_item_count: number;
+  next_page_token?: string | null;
   feed_title?: string | null;
   feed_author?: string | null;
   last_error_code?: string | null;
@@ -93,6 +94,22 @@ export interface SuppressionRecord {
   reason: string | null;
 }
 
+/** Display-safe summary stored in review_candidates (never persists raw provider transcript_url/body). */
+export interface ReviewCandidateItemSummary {
+  work_key: string;
+  display_url: string;
+  title: string;
+  published_at: string | null;
+  subtype: PublishedWorkSubtype;
+  description: string;
+  source_channel?: string | null;
+  duration?: string | null;
+  author_name?: string | null;
+  guests?: string[];
+  tags?: string[];
+  youtube_video_id?: string | null;
+}
+
 export interface ReviewCandidateRecord {
   work_key: string;
   feed_id: string;
@@ -100,10 +117,11 @@ export interface ReviewCandidateRecord {
   display_url: string;
   published_at: string | null;
   subtype: PublishedWorkSubtype;
+  source_channel?: string | null;
   matched_host: string;
   suggested_role: PublishedWorkRole;
   discovered_at: string;
-  item: NormalizedWorkItem;
+  item?: ReviewCandidateItemSummary;
 }
 
 export interface AdoptionCandidateRecord {
@@ -122,6 +140,7 @@ export interface PublishedWorksState {
   suppressions: Record<string, SuppressionRecord>;
   review_candidates: Record<string, ReviewCandidateRecord>;
   adoption_candidates: Record<string, AdoptionCandidateRecord>;
+  last_feed_index?: number;
   item_holds?: ItemHoldsState;
 }
 
@@ -143,6 +162,8 @@ export interface NormalizedWorkItem {
   source_channel?: string | null;
   duration?: string | null;
   author_name?: string | null;
+  item_author_explicit?: boolean;
+  has_explicit_url?: boolean;
   people?: StructuredPerson[];
   guests?: string[];
   topics?: string[];

@@ -619,10 +619,11 @@ src/core/policy/store.ts	readPolicyPage	field	INLINE	the policy page is a small 
 src/core/post-upgrade-reembed.ts	computeReembedEstimate	sql	META	
 src/core/postgres-engine.ts	PostgresEngine.putPage	call:putPage	SEGW	delegation to engine-sql putPage
 src/core/postgres-engine.ts	PostgresEngine.refreshPageBody	call:refreshPageBody	SEGW	delegation to engine-sql refreshPageBody
-src/core/published-works/transcript-fence.ts	carryOwnerTranscriptFence	call:serializePageToMarkdown	INLINE	GST-5495: asserts inline (assertInlineBody) before carrying owner-attached transcript fence into a catalog page re-render
-src/core/published-works/transcript-fence.ts	carryOwnerTranscriptFence	field	INLINE	GST-5495: asserts inline (assertInlineBody) before reading existing compiled_truth for an owner-attached transcript fence
+src/core/published-works/transcript-fence.ts	carryOwnerTranscriptFence	call:serializePageToMarkdown	INLINE	GST-5495: skips segmented pages (isSegmentedPage) before carrying owner-attached transcript fence into an inline catalog page re-render
+src/core/published-works/transcript-fence.ts	carryOwnerTranscriptFence	field	INLINE	GST-5495: skips segmented pages (isSegmentedPage) before reading existing compiled_truth for an owner-attached transcript fence
 src/core/published-works/works-ops.ts	worksAttachTranscript	call:serializePageToMarkdown	INLINE	GST-5495: asserts inline (assertInlineBody) before rewriting a catalog page with an owner-attached transcript fence
 src/core/published-works/works-ops.ts	worksAttachTranscript	field	INLINE	GST-5495: asserts inline (assertInlineBody) before reading existing compiled_truth to attach a local transcript fence
+src/core/published-works/works-ops.ts	worksConfirmRole	call:serializePageToMarkdown	INLINE	GST-5495: asserts inline (assertInlineBody) before serializing an inline catalog page with preserved owner-attached transcript fence
 src/core/published-works/works-ops.ts	worksConfirmRole	field	INLINE	GST-5495: asserts inline (assertInlineBody) before reading existing compiled_truth to promote a catalog page to first_party
 src/core/quarantine-override.ts	quarantineOverrideBinding	field	META	
 src/core/quarantine-override.ts	quarantineOverrideFor	field	META	

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { fetchWithSSRFGuard, SSRFError, type GuardedHttpResponse } from '../ssrf-validate.ts';
+import { ConnectorRunLimitError } from '../connectors/client.ts';
 import {
   PW_DEFAULT_REQUEST_TIMEOUT_MS,
   PW_MAX_FEED_BYTES,
@@ -62,15 +63,20 @@ export function safeHostOf(rawUrl: string): string {
   }
 }
 
-function looksLikeOpaqueSecretSegment(segment: string): boolean {
+const PUBLIC_HEX_PREDECESSORS = new Set(['shows', 'show', 'episodes', 'episode', 'commit', 'commits', 'blob', 'tree', 'p', 'posts', 'post', 'articles', 'article']);
+
+function looksLikeOpaqueSecretSegment(segment: string, prevSegment?: string): boolean {
   const cleaned = segment.replace(/\.(xml|rss|atom|json|vtt|srt)$/i, '');
   if (cleaned.length < 24) return false;
   if (YOUTUBE_CHANNEL_ID_RE.test(cleaned) || YOUTUBE_PLAYLIST_ID_RE.test(cleaned)) return false;
-  // Normal multi-word human slugs with >= 2 hyphens (e.g., "building-resilient-cities-2026") are not secrets.
-  if (/^[a-z0-9]+(?:-[a-z0-9]+){2,}$/.test(cleaned)) return false;
-  // Pure hex >= 24 chars, or mixed-case / high-entropy alphanumeric token >= 24 chars with no word separators.
-  if (/^[0-9a-f]{24,}$/i.test(cleaned)) return true;
-  if (/^[A-Za-z0-9_-]{24,}$/.test(cleaned) && /[A-Z]/.test(cleaned) && /[a-z]/.test(cleaned) && /[0-9]/.test(cleaned)) return true;
+  // Normal multi-word human slugs (including Notion-style "<slug>-<32hex>") are not secrets.
+  if (/^[a-z0-9]+(?:-[a-z0-9]+){2,}$/i.test(cleaned)) return false;
+  // Standalone pure hex IDs under known public resource prefixes (e.g., Acast /public/shows/<24hex>, GitHub /commit/<40hex>).
+  if (/^[0-9a-f]{24,}$/i.test(cleaned)) {
+    if (prevSegment && PUBLIC_HEX_PREDECESSORS.has(prevSegment.toLowerCase())) return false;
+    return true;
+  }
+  if (/^[A-Za-z0-9_-]{24,}$/.test(cleaned) && !cleaned.includes('-') && /[A-Z]/.test(cleaned) && /[a-z]/.test(cleaned) && /[0-9]/.test(cleaned)) return true;
   if (/^[A-Za-z0-9_=-]{32,}$/.test(cleaned) && !cleaned.includes('-')) return true;
   return false;
 }
@@ -107,9 +113,10 @@ export function assertSafePublicUrl(rawUrl: string, label?: string): URL {
     }
   }
   const segments = parsed.pathname.split('/').filter(Boolean);
-  for (const seg of segments) {
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
     const lower = seg.toLowerCase();
-    if (PRIVATE_PATH_SEGMENTS.has(lower) || looksLikeOpaqueSecretSegment(seg)) {
+    if (PRIVATE_PATH_SEGMENTS.has(lower) || looksLikeOpaqueSecretSegment(seg, segments[i - 1])) {
       throw worksPrivateFeedRejected(safe);
     }
   }
@@ -196,9 +203,9 @@ export async function guardedFetch(
   const timeoutMs = opts.timeoutMs ?? PW_DEFAULT_REQUEST_TIMEOUT_MS;
   const safeHost = safeHostOf(url);
   if (budget) {
-    if (Date.now() >= budget.deadlineAtMs) throw Object.assign(new Error('Published-works run wall-clock deadline reached'), { name: 'TimeoutError' });
-    if (budget.httpRequests >= budget.maxHttpRequests) throw Object.assign(new Error('Published-works HTTP request budget reached'), { name: 'ConnectorRunLimitError' });
-    if (budget.totalBytes >= budget.maxTotalBytes) throw Object.assign(new Error('Published-works decoded byte budget reached'), { name: 'ConnectorRunLimitError' });
+    if (Date.now() >= budget.deadlineAtMs) throw new ConnectorRunLimitError('deadline', 'Published-works run wall-clock deadline reached');
+    if (budget.httpRequests >= budget.maxHttpRequests) throw new ConnectorRunLimitError('max_requests', 'Published-works HTTP request budget reached');
+    if (budget.totalBytes >= budget.maxTotalBytes) throw new ConnectorRunLimitError('max_requests', 'Published-works decoded byte budget reached');
     budget.httpRequests++;
   }
   try {

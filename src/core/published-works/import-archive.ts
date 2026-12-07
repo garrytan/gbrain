@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
+import { ConnectorRunLimitError } from '../connectors/client.ts';
 import {
   createStagedConnectorGitBatch,
   flushStagedConnectorGit,
@@ -24,6 +25,7 @@ import {
 import { buildEntityMatcherIndex, loadLinkableEntities, validateOwnerSlug } from './linker.ts';
 import {
   createRunBudget,
+  isBudgetExhausted,
   loadPublishedWorksState,
   reconcilePublishedWorksLinks,
   savePublishedWorksState,
@@ -101,7 +103,7 @@ export interface WorksImportResult {
   skipped: number;
   held: number;
   failed: number;
-  partial_reason: 'limit_reached' | null;
+  partial_reason: 'limit_reached' | 'budget_exhausted' | null;
   resume_command: string | null;
   rows: ImportRowReceipt[];
 }
@@ -135,27 +137,70 @@ function splitSemicolonList(raw: unknown): string[] | undefined {
   return undefined;
 }
 
-function parseCsvLine(line: string): string[] {
-  const fields: string[] = [];
+/** RFC 4180 CSV parser supporting embedded newlines inside quoted fields. */
+function parseCsvRecords(text: string): Array<{ rowIndex: number; fields: string[] }> {
+  const records: Array<{ rowIndex: number; fields: string[] }> = [];
+  let fields: string[] = [];
   let cur = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
+  let lineNum = 1;
+  let recordStartLine = 1;
+  let hasContent = false;
+
+  const pushRecord = () => {
+    fields.push(cur);
+    if (hasContent || fields.some((f) => f.trim().length > 0)) {
+      records.push({ rowIndex: recordStartLine, fields });
+    }
+    fields = [];
+    cur = '';
+    hasContent = false;
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (!hasContent && fields.length === 0 && cur.length === 0 && !inQuotes) {
+      recordStartLine = lineNum;
+    }
     if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
-      else if (ch === '"') inQuotes = false;
-      else cur += ch;
+      if (ch === '"' && text[i + 1] === '"') {
+        cur += '"';
+        hasContent = true;
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        if (ch === '\r' && text[i + 1] === '\n') {
+          cur += '\n';
+          lineNum++;
+          i++;
+        } else if (ch === '\n' || ch === '\r') {
+          cur += '\n';
+          lineNum++;
+        } else {
+          cur += ch;
+        }
+        hasContent = true;
+      }
     } else if (ch === '"') {
       inQuotes = true;
+      hasContent = true;
     } else if (ch === ',') {
       fields.push(cur);
       cur = '';
+      hasContent = true;
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      pushRecord();
+      lineNum++;
+      recordStartLine = lineNum;
     } else {
       cur += ch;
+      if (ch !== ' ' && ch !== '\t') hasContent = true;
     }
   }
-  fields.push(cur);
-  return fields;
+  if (hasContent || fields.length > 0 || cur.length > 0) pushRecord();
+  return records;
 }
 
 export function parseArchiveText(rawText: string, format: ImportArchiveFormat): ParsedArchiveRow[] {
@@ -208,10 +253,10 @@ export function parseArchiveText(rawText: string, format: ImportArchiveFormat): 
     return rows;
   }
 
-  // CSV (including YouTube Takeout "Video ID" column)
-  const nonEmpty = lines.map((l, idx) => ({ l, idx: idx + 1 })).filter((x) => x.l.trim().length > 0);
-  if (nonEmpty.length === 0) return [];
-  const header = parseCsvLine(nonEmpty[0]!.l).map((h) => h.trim().toLowerCase());
+  // CSV (RFC 4180 multiline, including YouTube Takeout "Video ID" column)
+  const csvRecords = parseCsvRecords(rawText.replace(/^\uFEFF/, ''));
+  if (csvRecords.length === 0) return [];
+  const header = csvRecords[0]!.fields.map((h) => h.trim().toLowerCase());
   const col = (...names: string[]) => {
     for (const name of names) {
       const i = header.indexOf(name);
@@ -232,9 +277,9 @@ export function parseArchiveText(rawText: string, format: ImportArchiveFormat): 
   const iTags = col('tags');
   const iOrigin = col('origin');
 
-  for (let r = 1; r < nonEmpty.length; r++) {
-    const entry = nonEmpty[r]!;
-    const cells = parseCsvLine(entry.l);
+  for (let r = 1; r < csvRecords.length; r++) {
+    const entry = csvRecords[r]!;
+    const cells = entry.fields;
     const get = (idx: number) => (idx >= 0 ? (cells[idx] ?? '').trim() : '');
     const rawUrl = get(iUrl);
     const rawVid = get(iVideoId);
@@ -244,7 +289,7 @@ export function parseArchiveText(rawText: string, format: ImportArchiveFormat): 
     const subVal = get(iSubtype);
     const originVal = get(iOrigin);
     rows.push({
-      row_index: entry.idx,
+      row_index: entry.rowIndex,
       url,
       ...(isPublishedWorkRole(roleVal) ? { role: roleVal } : {}),
       ...(isPublishedWorkSubtype(subVal) ? { subtype: subVal } : {}),
@@ -364,7 +409,7 @@ export async function runWorksImport(
     sourceId,
     cfg,
     { sourceId, noExtract: true },
-    async (managed) => {
+    async (managed, _opts, assertLease) => {
       const nowFn = deps.now ?? (() => Date.now());
       const nowIso = () => new Date(nowFn()).toISOString();
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
@@ -388,17 +433,23 @@ export async function runWorksImport(
       let held = 0;
       let failed = 0;
       let processedThisRun = 0;
-      let partialReason: 'limit_reached' | null = null;
+      let partialReason: 'limit_reached' | 'budget_exhausted' | null = null;
       const seenKeys = new Set<string>();
 
       for (const row of parsedRows) {
-        if (checkpoint.completed_rows[row.row_index]) {
-          receipts.push(checkpoint.completed_rows[row.row_index]!);
+        const prev = checkpoint.completed_rows[row.row_index];
+        // On --resume, skip already imported/skipped rows and retry previously failed/held rows.
+        if (prev && (prev.status === 'imported' || prev.status === 'skipped')) {
+          receipts.push(prev);
           skipped++;
           continue;
         }
         if (opts.limit !== undefined && processedThisRun >= opts.limit) {
           partialReason = 'limit_reached';
+          break;
+        }
+        if (isBudgetExhausted(budget, nowFn())) {
+          partialReason = 'budget_exhausted';
           break;
         }
         try {
@@ -468,6 +519,10 @@ export async function runWorksImport(
           else skipped++;
           processedThisRun++;
         } catch (err) {
+          if (err instanceof ConnectorRunLimitError || (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError') {
+            partialReason = 'budget_exhausted';
+            break;
+          }
           const code = err instanceof OperationError ? err.code : 'import_row_failed';
           const isHeld = code === 'works_public_status_unverified' || code === 'works_private_feed_rejected';
           const r: ImportRowReceipt = {
@@ -486,7 +541,7 @@ export async function runWorksImport(
       }
 
       if (stagedGit) {
-        await flushStagedConnectorGit(ctx, `published-works(${sourceId}): import ${stagedGit.writes.length} work(s)`);
+        await flushStagedConnectorGit(ctx, `published-works(${sourceId}): import ${stagedGit.writes.length} work(s)`, { assertLease });
       }
       const isManaged = managed !== null;
       await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
@@ -495,9 +550,10 @@ export async function runWorksImport(
         if (rec) rec.stage = 'links_reconciled';
       }
 
+      await assertLease?.();
       checkpoint.updated_at = nowIso();
       await writeImportCheckpoint(engine, checkpoint);
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
 
       const needsResume = partialReason !== null || held > 0 || failed > 0;
       return {

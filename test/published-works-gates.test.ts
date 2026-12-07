@@ -879,6 +879,65 @@ for (const backend of testBackends()) {
         const blogFeedId = feedsBefore.feeds.find((f) => f.display_url === 'https://acme-example.com/feed.xml')!.feed_id;
         const removedFeed = await worksFeedsRemove(engine, 'db-works', blogFeedId, 'remove-pages');
         expect(removedFeed.removed_pages).toBeGreaterThanOrEqual(1);
+
+        // Pass 1 hardening regressions (DB-backed integration):
+        // (a) worksAdopt computes canonical url:<16-hex> work_key matching computeWorkKey
+        expect(adopted.work_key).toMatch(/^url:[0-9a-f]{16}$/);
+
+        // (b) Private page URL collision MUST NOT leak into adoption_candidates or alias_of
+        await engine.putPage('private/secret-clip', {
+          type: 'media',
+          title: 'Private Internal Notes',
+          compiled_truth: 'Private draft.',
+          frontmatter: { visibility: 'private', url: 'https://acme-example.com/public-essay-99' },
+        }, { sourceId: 'default' });
+        const pubAdded = await worksAddSingle(engine, 'db-works', {
+          url: 'https://acme-example.com/public-essay-99',
+          onExisting: 'skip',
+        }, { http: essayHttp });
+        expect('status' in pubAdded && pubAdded.status).toBe('added');
+        const stAfterPriv = await worksStatus(engine, { sourceId: 'db-works' });
+        expect(stAfterPriv.sources[0]!.adoption_candidates.some((c) => c.existing_slug === 'private/secret-clip')).toBe(false);
+
+        // (c) worksConfirmRole on an existing indexed work preserves owner-attached transcript fence & tags
+        const pubSlug = 'slug' in pubAdded ? pubAdded.slug! : '';
+        await worksAttachTranscript(engine, 'db-works', pubSlug, 'OWNER_FENCE_SURVIVES_CONFIRM_ROLE');
+        await worksConfirmRole(engine, 'db-works', pubSlug, 'host');
+        const confirmedPage = (await engine.getPage(pubSlug, { sourceId: 'db-works' }))!;
+        expect(confirmedPage.frontmatter?.transcript_status).toBe('owner_attached');
+        expect(confirmedPage.compiled_truth).toContain('OWNER_FENCE_SURVIVES_CONFIRM_ROLE');
+
+        // (d) worksRemove + worksRestore on repo-less database source revives soft-deleted page immediately
+        await worksRemove(engine, 'db-works', pubSlug, 'retracted');
+        expect(await engine.getPage(pubSlug, { sourceId: 'db-works' })).toBeNull();
+        const restoredDb = await worksRestore(engine, 'db-works', pubSlug);
+        expect(restoredDb.restored).toBe(true);
+        expect(restoredDb.restored_from_soft_delete).toBe(true);
+        expect(await engine.getPage(pubSlug, { sourceId: 'db-works' })).not.toBeNull();
+
+        // (e) worksImport stops cleanly on budget exhaustion (partial_reason='budget_exhausted') and --resume retries failed rows
+        const budgetCsv = join(tmpDir, 'budget-resume.csv');
+        writeFileSync(budgetCsv, [
+          'url,title',
+          'https://acme-example.com/essays/b1,"B1"',
+          'https://acme-example.com/essays/b2,"B2"',
+        ].join('\n'));
+        let failFirst = true;
+        const flakyHttp: HttpFetchFn = async (req) => {
+          if (req.url.endsWith('/b1') && failFirst) {
+            failFirst = false;
+            return resp('Temporary 500', { status: 500, contentType: 'text/plain', url: req.url });
+          }
+          return resp(`<html><head><title>OK</title></head><body><article>Body ${req.url}</article></body></html>`, { contentType: 'text/html', url: req.url });
+        };
+        const impFail = await runWorksImport(engine, 'db-works', { filePath: budgetCsv, rawBytes: readFileSync(budgetCsv) }, { http: flakyHttp, budget: { maxHttpRequests: 1 } });
+        expect(impFail.failed).toBe(1);
+        expect(impFail.partial_reason).toBe('budget_exhausted');
+        // Resume retries the previously failed row /b1 and completes /b2!
+        const impRetry = await runWorksImport(engine, 'db-works', { filePath: budgetCsv, rawBytes: readFileSync(budgetCsv), resumeCheckpointId: impFail.checkpoint_id }, { http: flakyHttp });
+        expect(impRetry.imported).toBe(2);
+        expect(impRetry.failed).toBe(0);
+        expect(impRetry.partial_reason).toBeNull();
       } finally {
         await close();
         rmSync(tmpDir, { recursive: true, force: true });
