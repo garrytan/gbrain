@@ -344,9 +344,11 @@ impl Store {
         let limit = count_arg(OP, "limit", a.limit)?;
         let windows = bounds_of(OP, &a.windows)?;
         let config = FtsConfig::parse(a.fts_config.as_deref())?;
+        // A phrase of separators only has the pattern `%%`, which every fact matches: it names no word, so it matches nothing.
         let phrases = a
             .phrases
             .iter()
+            .filter(|p| p.pattern.chars().any(|c| c != '%'))
             .map(|p| {
                 Ok(Phrase {
                     pattern: p.pattern.clone(),
