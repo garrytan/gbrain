@@ -536,3 +536,118 @@ fn locale_reader_backing_and_discovery_keep_cross_fold_claims_separate() {
         .unwrap();
     assert_eq!(pages, vec![json!({ "id": expected.id })]);
 }
+
+#[test]
+fn locale_reader_anchor_checks_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    let id = fact(&store, CLAIM_U85, "chat", None);
+    ledger(&store, EN_US_CURRENT_U85, "*");
+    assert_eq!(
+        store
+            .read_withdrawal_anchor(&args(json!({"sourceId":"default","factId":id})))
+            .unwrap()
+            .unwrap()["withdrawn"],
+        true
+    );
+}
+
+#[test]
+fn locale_reader_covering_checks_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    ledger(&store, EN_US_CURRENT_U85, "*");
+    assert!(
+        store
+            .has_covering_fact_withdrawal("default", "private", "unrelated", CLAIM_U85, "*")
+            .unwrap()
+    );
+}
+
+#[test]
+fn locale_reader_is_withdrawn_checks_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    ledger(&store, EN_US_CURRENT_U85, "*");
+    assert!(
+        store
+            .is_fact_withdrawn("default", Some("private"), CLAIM_U85, None, None)
+            .unwrap()
+    );
+}
+
+#[test]
+fn locale_reader_dates_check_the_seed_fold() {
+    use crate::trust::withdrawals::WithdrawalClaim;
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    ledger(&store, EN_US_CURRENT_U85, "*");
+    assert_eq!(
+        store
+            .list_fact_withdrawal_dates(
+                "default",
+                &[WithdrawalClaim {
+                    row_num: 1,
+                    claim: CLAIM_U85.into(),
+                    visibility: "private".into()
+                }],
+                Some("*")
+            )
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn locale_reader_withdrawals_of_never_unions_another_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    ledger(&store, EN_US_CURRENT_ASCII, "*");
+    assert!(
+        crate::trust::withdrawals::withdrawals_of(
+            &*store.read().unwrap(),
+            "default",
+            "private",
+            CLAIM_U85
+        )
+        .unwrap()
+        .is_empty()
+    );
+    let id = fact(&store, CLAIM_U85, "chat", None);
+    assert!(
+        super::read_fact(&*store.read().unwrap(), id)
+            .unwrap()
+            .unwrap()
+            .expired_at_us
+            .is_none()
+    );
+}
+
+#[test]
+fn locale_reader_refusal_row_checks_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    ledger(&store, EN_US_CURRENT_U85, "*");
+    assert!(
+        store
+            .read_fact_withdrawn_row(&args(json!({
+                "sourceId":"default","visibility":"private","fact":CLAIM_U85
+            })))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn locale_reader_claim_ledger_checks_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    ledger(&store, EN_US_CURRENT_U85, "*");
+    let row = store
+        .read_claim_withdrawal(&args::<ClaimWithdrawalArgs>(json!({
+            "sourceId":"default","visibility":"private","fact":CLAIM_U85
+        })))
+        .unwrap();
+    assert!(!row["row"].is_null());
+}
