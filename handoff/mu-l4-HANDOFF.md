@@ -5,6 +5,72 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
+## 0e. READY after the 4:02 AM PST documentation ruling, 2026-12-07
+
+This section supersedes all earlier receipt, count and documentation-audit statuses below.
+Final pushed head: `3afe138f7c77be2fe51e8013b7869f301571c9fc`.
+Reviewed code head: `84c429c6227f1d5aecca2917b27af3dc21bf014c`.
+Final head adds two authorized docs/comment-only commits: a8893cbc7d (+21/-8, three files), then
+3afe138f7c (+5/-5, three architecture docs). No runtime code or assertions changed.
+
+```text
+SHIP_RECEIPT: pr=- head=3afe138f7c77 version=0.60.809.0 base=rust-engine/multiuser session_kind=unattended depth=full passes=3 blocking_found=68 deferred=34 rounds=3 dispatches=12
+GSTACK_RESULT: skill=ship status=complete head=3afe138f7c77be2fe51e8013b7869f301571c9fc run=/var/tmp/mu-l4/ship6/final
+DOCS_RESULT: ok status=current files_updated=0
+```
+
+The one authorized fresh real document-release audit (`mu-l4-docs-0402`) is current at the final head.
+D1/D2 are fixed: managed creation/lowering refuses with managed_extract_stub_unavailable; new unmanaged stub
+lowering/timeline/backlink runs inside import/fallback through afterSave; onWrittenStub handles existing targets.
+Receipt now uses current targeted evidence: **246 pass, 0 fail, 0 skip over 15 files**. Full remote suite not run
+(requires-remote true). This replaces the earlier receipt's historical 172/0 snapshot; no test rerun is claimed.
+Ledger totals changed from 24 to 34 deferred because the ten Gemini entries now have explicit dispositions;
+16 fixed and 19 noted include the final documentation correction and targeted record. Historical/unbound references: 43.
+These totals are not a clean-review verdict. Claude seat remains **reader not run, quota**.
+
+Final receipt-only targeted reader: gpt-6.2-astra via OpenAI/Codex at final head, verified clean, status done,
+findings 2. T1 repeats Astra-5's 1,000-row receipt cap (Dec 15). Final targeted T3, enrichment-service.ts:653,
+reports a duplicate managed timeline entry lowering an independently authored matching entry's trust tier.
+This is the existing ov#12 trust-only limit (reader limits untouched); no runtime fix ran. Name it for the lane owner.
+
+### T2 parity disposition
+
+T2 is a **MU master blocker**, alongside F7/F8, before any MU PR carrying extract_entities opens.
+Source comparison confirms different transaction behavior; no new live repro is claimed. onWrittenStub mutates
+stub.revision before commit (enrichment-stub-write.ts:280). Multi-user Rust reruns the same callback after OCC
+failure (optimistic-transaction.ts:278-288); the discarded revision then fails the next attempt's check (:266),
+which can return null/skipped. PGLite and SQL run that callback once (pglite-engine.ts:1464-1479,
+postgres-engine.ts:1097-1126, page-state/transactions.ts:302-307). Postgres routing retry applies only before the
+callback enters. SQL/PGLite does not reuse that discarded callback revision; a failed transaction propagates its
+failure instead. Require a fail-first all-arm retry/status test before fixing T2. No runtime change now.
+
+### Landing lists
+
+- A1 due Wed Dec 9, 2026, 6 PM PST: F1-F5, with each suggested fail-first test in section 0d; multi-user Rust
+  tests for ov#5, ov#4, p2#12 accompany F2/F3. Earlier A1 obligations remain. A1 means fixed before MU5 opens to master.
+- MU master blockers: F7, F8, T2, fixed before any MU PR carrying extract_entities opens. Remove the F7/F8 Rust-arm
+  filter when fixed. T2 parity classification follows the explicit 4:02 AM ruling.
+- Known limits due Dec 15, 2026: F6, F9, Astra-5/T1. Final targeted T3 is covered by ov#12 (trust only).
+- F10 wording and D1/D2 are fixed. No pass 4, fix round, PR, workflow or trunk action ran.
+- Named losses remain: 66-file helper-selection error (1130 pass plus 1 fail/1 error, no green rerun), the silent
+  owner-overwrite guard/misattribution period, known trunk trust-write-gate-drift failure, SQL-only managed tests,
+  Postgres-only lock tests and missing multi-user Rust race coverage. Full test evidence remains in sections below.
+
+### Original 12 unrecorded ledger entries, now explicitly disposed
+
+1. `adversarial-native/gemini-relay#1` (F1): deferred A1, Dec 9, 6 PM PST.
+2. `adversarial-native/gemini-relay#2` (F2): deferred A1, Dec 9, 6 PM PST.
+3. `adversarial-native/gemini-relay#3` (F3): deferred A1, Dec 9, 6 PM PST.
+4. `adversarial-native/gemini-relay#4` (F4): deferred A1, Dec 9, 6 PM PST.
+5. `adversarial-native/gemini-relay#5` (F5): deferred A1, Dec 9, 6 PM PST.
+6. `adversarial-native/gemini-relay#6` (F6): deferred Known limit, Dec 15.
+7. `adversarial-native/gemini-relay#7` (F7): deferred MU master blocker.
+8. `adversarial-native/gemini-relay#8` (F8): deferred MU master blocker.
+9. `adversarial-native/gemini-relay#9` (F9): deferred Known limit, Dec 15.
+10. `adversarial-native/gemini-relay#10` (F10): fixed in docs/comment-only clarification.
+11. `targeted#1` (prior targeted ledger, derived-gate.ts:68): deferred Astra-5/T1 Known limit, Dec 15.
+12. `targeted#2` (prior targeted ledger, enrichment-stub-write.ts:280): noted T2, MU master blocker under the 4:02 AM ruling.
+
 ## 0d. Final pass 3, 2026-12-07, lane-owner ruling at 3:36 AM PST
 
 This section supersedes 0c where it differs. No pass 4 and no new code-fix round are authorized.
