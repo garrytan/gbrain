@@ -30,13 +30,20 @@
  *    that appears, hidden from the caller, while the call runs gets no link, and the reply's backlinkCreated is the one
  *    a missing source page gets, so it never tells the caller that a page it cannot read exists. A soft-deleted source
  *    page answers as a missing one.
+ *  - Contract (p2#11): a stub's trust tier comes from the source page the caller named, found the way a write finds it
+ *    (a mixed-case source slug finds its stored lower-case page), and from that page only while it is the row the
+ *    hidden check passed: a source page replaced while the call reads it never lends the new page's tier.
+ *  - Regression (p2#11): the source page was read with the caller's raw slug, so a mixed-case slug found no page and the
+ *    stub took the unknown tier; and the hidden check and the tier read were two reads, so a page swapped between them
+ *    gave its tier to the stub.
  *  - Seam: none for F2. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
  *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
  *    commit; C2 and D2 time a real page write or key revocation the same way, just before the call's first write
  *    transaction (or read) after it read the entity page (beforeWriteAfterRead); the owner race runs a real owner change
  *    on a second connection right after the commit check read the owner (afterCommitOwnerRead). The wrapped calls keep
- *    their real answers.
+ *    their real answers. The p2#11 race wraps readPageHiddenFromCaller to replace the named page between the hidden
+ *    check and the tier read.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -782,6 +789,60 @@ describe('engine parity: a redacted source slug never chooses which page passes 
       expect({ backend: arm.backend, outcomes: [first.outcome, second.outcome], redacted: spelling.startsWith('notes/<REDACTED:'), leaks: stored.toLowerCase().includes(TOKEN.toLowerCase()),
         tiers: [await tier(OTHER), await tier(STUB)], links: links.map(l => l.to_slug) })
         .toEqual({ backend: arm.backend, outcomes: ['written', 'written'], redacted: true, leaks: false, tiers: ['external_untrusted', 'external_untrusted'], links: [] });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: p2#11, a mixed-case source slug takes the trust of the page it names', () => {
+  // A stored slug is lower case; the caller may send it in another case. The stub's trust is read from the stored page
+  // either way, with or without a redacted slug.
+  for (const redact of [false, true]) {
+    test(`a member's ${redact ? 'redacted ' : ''}mixed-case source slug gives the new stub the tier of the stored page it names, on every arm`, async () => {
+      for (const arm of arms()) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        const stored = redact ? `notes/${TOKEN.toLowerCase()}` : 'notes/web-clip';
+        const asked = redact ? `notes/${TOKEN}` : 'Notes/Web-Clip';
+        await arm.engine.putPage(stored, { type: 'note', title: 'Clip', compiled_truth: 'Clipped notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+        const page = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: stored }] }))[0]!;
+        await arm.engine.lowerTrustTier('pages', [Number(page.id)], 'external_untrusted', null);
+        const call = () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', asked);
+        const { outcome } = redact ? await withOnWrite('redact', call) : await call();
+        const tier = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: STUB }] }))[0]?.trust_tier;
+        expect({ backend: arm.backend, outcome, tier }).toEqual({ backend: arm.backend, outcome: 'written', tier: 'external_untrusted' });
+      }
+      expect(arms().length).toBeGreaterThan(0);
+    }, 120_000);
+  }
+});
+
+describe('engine parity: p2#11, a redacted source slug never takes the trust of a private page put at its name during the check', () => {
+  test('under redact a private page that replaces the named page right after the visibility check never gives the stub its tier, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      const named = `notes/${TOKEN.toLowerCase()}`;
+      await arm.engine.putPage(named, { type: 'note', title: 'Pasted', compiled_truth: 'Pasted notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const hidden = target.readPageHiddenFromCaller!;
+      let swapped = false;
+      target.readPageHiddenFromCaller = async function (this: unknown, ...args: unknown[]) {
+        const result = await hidden.apply(this, args);
+        if (swapped || args[1] !== named) return result;
+        swapped = true;
+        // The page the check judged is replaced by a private one, at a tier of its own, before the trust read.
+        await arm.engine.deletePage(named, { sourceId: SRC });
+        await arm.engine.putPage(named, { type: 'note', title: 'Private', compiled_truth: 'Private notes.', timeline: '', frontmatter: { readable_by: ['member:alice-example'] } } as never, { sourceId: SRC });
+        const row = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: named }] }))[0]!;
+        await arm.engine.lowerTrustTier('pages', [Number(row.id)], 'external_untrusted', null);
+        return result;
+      };
+      let outcome: string;
+      try { ({ outcome } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`))); }
+      finally { target.readPageHiddenFromCaller = hidden; }
+      const tier = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: STUB }] }))[0]?.trust_tier;
+      expect({ backend: arm.backend, swapped, outcome, tookPrivateTier: tier === 'external_untrusted' }).toEqual({ backend: arm.backend, swapped: true, outcome: 'written', tookPrivateTier: false });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

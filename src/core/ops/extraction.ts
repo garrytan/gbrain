@@ -22,6 +22,8 @@ import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { withPublicationGuard } from '../persistence/publication-guard.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { screenWriteSecrets } from '../persistence/write-secrets.ts';
+import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
+import { normalizeSlug } from '../utils.ts';
 
 // ---------------------------------------------------------------------------
 // Extraction quarantine lane (issue #160)
@@ -88,16 +90,19 @@ const extract_entities: Operation = {
     // write screen put_page applies (secrets.on_write): refused under block, redacted under redact. The whole text is
     // screened, before any excerpt is cut, so an excerpt never keeps part of a value the screen would claim.
     const screened = screenWriteSecrets(ctx, 'extract_entities', { text, source_slug: p.source_slug }).params;
-    const sourceSlug = screened.source_slug as string;
+    const sourceId = ctx.sourceId || 'default';
+    const redacted = screened.source_slug !== p.source_slug;
+    // The slug is screened as the caller sent it (a lower-cased secret could slip past a case-sensitive pattern), then a
+    // slug the screen kept is read at the spelling a stored page has, so a mixed-case slug takes its page's trust.
+    const sourceSlug = redacted ? screened.source_slug as string : await storedSourceSlug(ctx, sourceId, p.source_slug as string);
     const { extractEntities, enrichEntities } = await import('../enrichment-service.ts');
     const found = extractEntities(screened.text as string);
     const capped = found.slice(0, MAX_EXTRACT_ENTITIES);
     // GBRA-431: a source page the remote caller cannot read is treated exactly as a missing one (no backlink to it).
-    const sourceId = ctx.sourceId || 'default';
     const sourceHidden = await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, sourceSlug);
     // A redacted source slug names no page: the trust the stub restates is read from the page the caller's own slug
     // names (by id, so that slug is never stored), when the caller may read it, and no backlink is made.
-    const sourceRedacted = sourceSlug === p.source_slug ? undefined : { pageId: await readableSourcePageId(ctx, sourceId, p.source_slug as string) };
+    const sourceRedacted = !redacted ? undefined : { pageId: await readableSourcePageId(ctx, sourceId, p.source_slug as string) };
     const results = await enrichEntities(
       ctx.engine,
       capped.map((e) => ({ entityName: e.name, entityType: e.type, context: e.context, sourceSlug })),
@@ -340,9 +345,29 @@ export const extractionOperations: Operation[] = [
   extract_entities, extraction_pending, extraction_review,
 ];
 
-/** The id of the page `slug` names in `sourceId` (soft-deleted included, as a trust read takes it), or null when the caller may not read it or no row holds it. */
-async function readableSourcePageId(ctx: OperationContext, sourceId: string, slug: string): Promise<number | null> {
-  if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) return null;
-  const [row] = await ctx.engine.readPageTrustRows({ keys: [{ source_id: sourceId, slug }], includeDeleted: true });
-  return row ? Number(row.id) : null;
+/** The spelling a stored page has for the slug `raw`: its exact bytes or their lower case when a page holds them, else its normal form (`raw` when it has none). */
+async function storedSourceSlug(ctx: OperationContext, sourceId: string, raw: string): Promise<string> {
+  let slug: string;
+  try { slug = normalizeSlug(raw); } catch { return raw; }
+  return await storedWriteSlug(ctx.engine, sourceId, raw, slug) ?? slug;
+}
+
+/**
+ * The id of the page the caller's `raw` slug names in `sourceId` (soft-deleted included, as a trust read takes it), or
+ * null when the caller may not read it or no row holds it. The id is read before and after the visibility check and
+ * must not change, so a page put at the slug during the check (one the check never judged) never gives its id; a slug
+ * whose page keeps changing answers as hidden.
+ */
+async function readableSourcePageId(ctx: OperationContext, sourceId: string, raw: string): Promise<number | null> {
+  const slug = await storedSourceSlug(ctx, sourceId, raw);
+  const idAt = async () => {
+    const [row] = await ctx.engine.readPageTrustRows({ keys: [{ source_id: sourceId, slug }], includeDeleted: true });
+    return row ? Number(row.id) : null;
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = await idAt();
+    if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) return null;
+    if (before === await idAt()) return before;
+  }
+  return null;
 }
