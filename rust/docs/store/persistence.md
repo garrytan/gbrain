@@ -987,12 +987,12 @@ and runs after `release`.
 | Member | What it does |
 | --- | --- |
 | `managedCarryPlan()` | `{ version: 1, relations: [{ relation, key, columns, carry }] }`. `carry` is `rows` (stored as records) or `derived` (validated and digested, nothing stored per row). Read only; needs no seed. |
-| `carryManagedRows({ seedId, runId, relation, rows, digests })` | `{ stored }`. Upserts by key and stores one digest entry per row under the carry's own prefix. `invalid_argument` for an unknown relation or column, a missing column, or digests that do not align or are not hex. A run id that differs from the one the carry holds refuses with `invalid_state`. |
+| `carryManagedRows({ seedId, runId, relation, rows, digests })` | `{ stored }`. Upserts by key and stores one digest entry per row under the carry's own prefix. `invalid_argument` for an unknown relation or column, a missing column, or digests that do not align or are not hex. A run id that differs from the one the carry holds refuses with `invalid_state`. Each entry is checked against its row (see "Entries are derived"). |
 | `carryManagedDelete({ seedId, runId, relation, sorts })` | `{ deleted }`. Removes the records and digest entries for the hex sort keys. An effect record is removed only when its stored id matches the entry, so a delete then insert that reorders keys cannot remove the new row. |
 | `carryManagedClear({ seedId, runId, relation })` | `{ cleared }`. Removes every carried record of the relation and all its digest entries in one write, so a run can restart the relation's pre-copy. A derived relation clears its entries only. `persistence_brain` resets the mode record and the shared-skill flag; it does not undo the identity adoption below. |
 | `carryManagedEntries({ seedId, relation, sorts })` | `[{ sort, digest \| null }]`. |
 | `carryManagedDigest({ seedId, relation })` | `{ rows, digest }` over the digest entries, with the `relationDigest` algebra (`u32be(len sort) \|\| sort \|\| digest32`, in sort order). |
-| `carryManagedFinish({ seedId, runId })` | `{ relations: [{ relation, rows, digest }], floors }`. Idempotent. |
+| `carryManagedFinish({ seedId, runId, primaryNow? })` | `{ relations: [{ relation, rows, digest }], floors }`. Idempotent. `primaryNow` is the primary's clock as an ISO-8601 instant (optional; a malformed one is `invalid_argument`); it tells a lapsed consumer from a live one (see "Consumers"). |
 
 Which relations are `rows` and which are `derived`:
 
@@ -1000,14 +1000,13 @@ Which relations are `rows` and which are `derived`:
   stored), `persistence_brain`, `persistence_host_bindings`, `persistence_counters`, `persistence_effects`,
   `persistence_local_writers`, `persistence_requests`, `persistence_source_bindings`, `persistence_topology_changes`,
   `persistence_worktree_refreshes`, `persistence_worktrees`, `sync_wanted_markers`.
-- `persistence_brain`: `enabled`, `mode_epoch` and `activated_at` go to the brain mode record;
-  `skill_bundles_enabled` and `writer_protocol_floor` go to the shared-skill flag record (the defaults `false, 1`
-  delete it). `brain_id` and `writer_version_cutoff` are adopted by finish into the store's format record: a different
+- `persistence_brain`: `enabled`, `mode_epoch` and `activated_at` go to the brain mode record. The shared-skill flag
+  record is not written per row: finish adopts it (see "The shared-skill flag"). `brain_id` and `writer_version_cutoff` are adopted by finish into the store's format record: a different
   id sets `rotated_from`, `created_at_us` becomes the cutoff, and `FORMAT` on disk follows.
 - `derived`: `persistence_writer_protocols` (each row is validated and its worktree checked at finish; the per-row
   `protocol_version` and `registered_at` have no native record, and keeping them would need a new record kind),
   `git_canonical_brain` (`strict_sources` must equal the number of sources whose `config.canonical` is `git`; an absent
-  row is accepted), `persistence_consumers` (any row refuses with `invalid_state`: the store keeps no consumer rows).
+  row is accepted), `persistence_consumers` (a row is validated and its digest entry kept; finish refuses a live consumer, see "Consumers").
 
 `carryManagedFinish` rebuilds what derives from the carried records and refuses what it cannot rebuild:
 
@@ -1021,9 +1020,71 @@ Which relations are `rows` and which are `derived`:
   starts `carry_native_mismatch: <relation>: <n> digest entries, <m> native records` and names the first sort key (or
   record key) at fault. This is an existence and count check; it does not compare column values. `persistence_brain`
   checks the mode record only (not the shared-skill flag record);
-- `floors` is `{ next_sequence, max_sequence, requests, outstanding, effects, max_effect_id, brain_id }`.
+- `floors` is `{ next_sequence, max_sequence, requests, outstanding, effects, max_effect_id, brain_id, shared_publication, stale_consumers }`.
 
 The `rows` and `digest` it returns per relation are computed from the digest entries the caller sent, not from the native
 records re-encoded as Postgres text; the native-record check above ties the two together by existence and count. Several relations are lossy natively, so a re-encode could not match the
 primary's digest; the run compares these with the primary's own digests. Foreign keys other than the ones named above
 (request to worktree, binding to worktree) are not checked.
+
+### Entries are derived
+
+A row's sort key and digest are derived in Rust from the row the store decoded (`carry/derive.rs`): the sort key is the
+primary-key columns in `managedCarryPlan` order, each as `src/shadow/follow-digest.ts` encodes it (integers and UUIDs
+as the primary's text, text as UTF-8 with the same escapes), and the digest is the sha256 over the row's columns in
+byte order (`00` for NULL, `01 u32be(len) value` otherwise), checked against golden values taken from the TypeScript
+digest. `carryManagedRows` refuses a digest entry that is not the one its row derives with `invalid_argument` and a
+message that starts `carry_entry_mismatch: <relation>: ... (row n)`, and keeps nothing of the call. Two rows of one call
+that share a sort key but hold different native records are refused the same way; the same row twice is allowed. A
+refusal raised while a row is written keeps its `carry_<reason>:` prefix first and the row number after it.
+
+A row whose native key changes under one sort key (an effect's id moves its kind, a topology change moves its
+request) removes the old native record before it writes the new one, with the effect id guard, so no orphan is left for
+finish to refuse.
+
+### Seal and receipt
+
+Once the engine swap fence is `accepted` (`rust/docs/store/swap-fence.md`) the carry is sealed: rows, delete and clear
+refuse with `invalid_state` and a message that starts `carry_sealed:`, so a replayed pre-copy batch cannot overwrite what
+a native writer has moved on. Finish stores its answer as the `carry_finish` receipt at the end of its transaction.
+After `accept`, a finish retry returns that receipt; with no receipt it refuses with `carry_sealed`. Any rows, delete or
+clear write deletes the receipt. Carry writes under a `fenced` marker are still refused with `engine_swap_write_fenced`,
+so the carry runs before the fence is installed.
+
+Every finish, a retry and a sealed one included, then compares the format record committed in the store with the open
+handle's brain id and with `FORMAT`, and rewrites whichever is behind. A finish whose `FORMAT` rename failed therefore
+fails again until `FORMAT` is repaired, instead of reporting success on the retry.
+
+### The shared-skill flag
+
+`persistence_brain` rows do not write the flag. Finish adopts the carried `(skill_bundles_enabled, writer_protocol_floor)`
+only when the primary's own rule for publishing holds: every source binding that names a live source (same incarnation,
+not archived) has an `active` worktree whose current `owner_host_id` and `owner_epoch` have a protocol-2 row in
+`persistence_writer_protocols` (`assertSharedSkillPersistence` and the SQL activation guard). Otherwise it stores the
+flag off at the carried floor. `floors.shared_publication` says which: `adopted`, `not_adopted` or `off` (the row does
+not want skills). A `persistence_writer_protocols` row with a protocol other than 2 is refused, as the table's check does.
+
+### Consumers
+
+The store keeps no consumer rows. `persistence_consumers` rows are validated at pre-copy and kept as digest entries only,
+so a running primary's consumers do not stop the pre-copy. Finish refuses a consumer that is still live with
+`invalid_state` and a message that starts `carry_consumer_live:` (host and pid; the run stops the consumers and removes
+their rows through `carryManagedDelete`, then finishes again). A row whose `renewed_at` is 60 s or more behind
+`primaryNow` (`CONSUMER_LAPSED_MS`, `src/core/persistence/consumer-heartbeat.ts`) is a dead process's leftover: it is not
+refused, and `floors.stale_consumers` counts them. Their entries stay in the relation's `rows` and `digest`, so the
+finish digest equals the primary's. Without `primaryNow` every row counts as live.
+
+### Numbers in jsonb columns
+
+The records hold the bare JSON value, which keeps a number as an `f64` or a 64-bit integer. A jsonb column with a number
+that would lose digits (`1.50`, `18446744073709551617`, more than about 17 significant digits) is refused with
+`invalid_argument` and a message that starts `carry_json_inexact: <relation>.<column>:`; nothing is rounded.
+
+### Store format
+
+A carry adds no format number. A fresh store is at 25 (`FORMAT_VERSION`). The first carry write claims the store as a
+seed import does (`seed::claim`) and moves it to the seeded number 26 in both `FORMAT` and the format record, and a
+finish leaves it there. The base release already lists 26, so it opens a carried store. The meta keys the carry adds
+(`carry_state`, `carry_digest/...`, `carry_finish`) live in the `M` keyspace under names no other reader scans, so a
+build that does not know them ignores them. A build that stops at 25 refuses the store by number before it reads
+anything.
