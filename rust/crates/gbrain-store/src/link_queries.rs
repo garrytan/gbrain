@@ -636,7 +636,10 @@ fn is_attendance_origin_page(
     frontmatter: &serde_json::Map<String, Value>,
 ) -> bool {
     let pt = page_type.trim().to_ascii_lowercase();
-    if matches!(pt.as_str(), "meeting" | "transcript" | "conversation" | "call") {
+    if matches!(
+        pt.as_str(),
+        "meeting" | "transcript" | "conversation" | "call"
+    ) {
         return true;
     }
     let is_meeting_or_transcript = |s: &str| {
@@ -653,9 +656,15 @@ fn is_attendance_origin_page(
             return true;
         }
         let lower_slug = slug.to_ascii_lowercase();
-        if ["meetings/", "meeting/", "transcripts/", "transcript/", "calls/"]
-            .iter()
-            .any(|prefix| lower_slug.starts_with(prefix))
+        if [
+            "meetings/",
+            "meeting/",
+            "transcripts/",
+            "transcript/",
+            "calls/",
+        ]
+        .iter()
+        .any(|prefix| lower_slug.starts_with(prefix))
         {
             return true;
         }

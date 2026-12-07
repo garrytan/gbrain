@@ -311,7 +311,11 @@ fn replace_derived_links_accepts_meeting_and_transcript_attendance_origins_only(
     // Ordinary notes and plain sources without transcript/meeting markers are still refused.
     for (slug, page_type, fm) in [
         ("notes/ordinary", "note", json!({})),
-        ("sources/plain-article", "source", json!({"subtype": "article"})),
+        (
+            "sources/plain-article",
+            "source",
+            json!({"subtype": "article"}),
+        ),
         ("companies/acme-example", "company", json!({})),
     ] {
         let rev = put_with_fm(slug, page_type, fm);
