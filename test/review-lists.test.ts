@@ -29,6 +29,7 @@ beforeEach(async () => {
   await engine.executeRaw('DELETE FROM links');
   await engine.executeRaw('DELETE FROM needs_rederive');
   await engine.executeRaw('DELETE FROM pages');
+  await engine.executeRaw(`DELETE FROM sources WHERE id <> 'default'`);
   await engine.executeRaw('DELETE FROM entity_identities').catch(() => undefined);
 });
 
@@ -40,8 +41,10 @@ function ctx(over: Partial<OperationContext> = {}): OperationContext {
   } as OperationContext;
 }
 
-async function page(slug: string, title: string, frontmatter: Record<string, unknown> = {}, type = slug.startsWith('people/') ? 'person' : 'company') {
-  await engine.putPage(slug, { title, type, compiled_truth: `# ${title}`, timeline: '', frontmatter });
+async function page(slug: string, title: string, frontmatter: Record<string, unknown> = {}, type = slug.startsWith('people/') ? 'person' : 'company', sourceId = 'default') {
+  await engine.putPage(slug, { title, type, compiled_truth: `# ${title}`, timeline: '', frontmatter }, { sourceId });
+  // A real write (import) seals the page's text projection; seal the fixture the same way so it reads as a live page.
+  await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE source_id = $1 AND slug = $2`, [sourceId, slug]);
 }
 
 async function fact(text: string, visibility: 'world' | 'private' = 'world', entity: string | null = null) {
@@ -216,29 +219,38 @@ describe('extraction_pending review lists', () => {
     expect(local.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
   });
 
+  // Each way a read surface hides a page (buildVisibilityClause): the hidden ACMQ must never be flagged or named.
+  const hiders: Array<[string, (id: number) => Promise<unknown>]> = [
+    ['marked needs_rederive', id => engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'test')`, [String(id)])],
+    ['soft-deleted', id => engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [id])],
+    ['quarantined', id => engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern","detail":"test"}}'::jsonb WHERE id = $1`, [id])],
+    ['whose served text is hidden (projection not current)', id => engine.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE id = $1`, [id])],
+  ];
   for (const remote of [true, false]) {
     const who = remote ? 'a remote caller' : 'the local owner';
-    test(`a page marked needs_rederive never shapes possible_duplicates for ${who}`, async () => {
-      await page('companies/acme', 'ACME');
-      await page('companies/acmx', 'ACMX');
-      await page('companies/acmq', 'ACMQ');
-      const [marked] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'companies/acmq'`);
-      await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'test')`, [String(marked!.id)]);
-      const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
-      expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
-      expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/acmq');
-      expect(JSON.stringify(out.possible_duplicates)).not.toContain('ACMQ');
-    });
+    for (const [kind, hide] of hiders) {
+      test(`a page ${kind} never shapes possible_duplicates for ${who}`, async () => {
+        await page('companies/acme', 'ACME');
+        await page('companies/acmx', 'ACMX');
+        await page('companies/acmq', 'ACMQ');
+        const [hidden] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'companies/acmq'`);
+        await hide(hidden!.id);
+        const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+        expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+        expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/acmq');
+        expect(JSON.stringify(out.possible_duplicates)).not.toContain('ACMQ');
+      });
+    }
 
-    test(`a soft-deleted page never shapes possible_duplicates for ${who}`, async () => {
-      await page('companies/acme', 'ACME');
-      await page('companies/acmx', 'ACMX');
-      await page('companies/acmz', 'ACMZ');
-      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'companies/acmz'`);
-      const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
-      expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
-      expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/acmz');
-      expect(JSON.stringify(out.possible_duplicates)).not.toContain('ACMZ');
+    test(`pages in an archived source never shape possible_duplicates for ${who}`, async () => {
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('arch-src', 'arch-src')`);
+      await page('companies/acme', 'ACME', {}, 'company', 'arch-src');
+      await page('companies/acmx', 'ACMX', {}, 'company', 'arch-src');
+      const live = await pending.handler(ctx({ remote, sourceId: 'arch-src' }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(live.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+      await engine.executeRaw(`UPDATE sources SET archived = true, archived_at = now() WHERE id = 'arch-src'`);
+      const out = await pending.handler(ctx({ remote, sourceId: 'arch-src' }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/acm');
     });
   }
 

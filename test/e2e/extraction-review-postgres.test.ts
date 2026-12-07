@@ -37,6 +37,11 @@ function ctx(over: Partial<OperationContext> = {}): OperationContext {
   } as OperationContext;
 }
 
+/** A real write (import) seals each page's text projection; seal the fixture pages the same way so they read as live pages. */
+async function seal(): Promise<void> {
+  await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE text_projection_revision IS NULL`);
+}
+
 d('extraction quarantine lane (live Postgres)', () => {
   beforeAll(async () => {
     engine = await setupLegacyEmbeddingDB();
@@ -112,6 +117,7 @@ d('extraction quarantine lane (live Postgres)', () => {
     await engine.executeRaw(`INSERT INTO facts (fact, source, source_id, visibility) VALUES ('pg world claim', 'fixture', 'default', 'world'), ('pg private claim', 'fixture', 'default', 'private')`);
     await engine.putPage('companies/pg-acme', { title: 'PGACME', type: 'company', compiled_truth: '# PGACME', timeline: '', frontmatter: {} });
     await engine.putPage('companies/pg-acmx', { title: 'PGACMX', type: 'company', compiled_truth: '# PGACMX', timeline: '', frontmatter: {} });
+    await seal();
     const out = await operationsByName['extraction_pending']!.handler(ctx(), { include: ['unattributed', 'possible_duplicates'] }) as Record<string, any>;
     const facts = out.unattributed.rows.map((r: any) => unquoteFactText(r.fact));
     expect(facts).toContain('pg world claim');
@@ -120,13 +126,31 @@ d('extraction quarantine lane (live Postgres)', () => {
     expect(flagged).toContain('companies/pg-acme');
     expect(flagged).toContain('companies/pg-acmx');
   });
-  test('possible_duplicates fixture: four near names, one marked needs_rederive, one soft-deleted', async () => {
-    for (const [slug, title] of [['companies/pg-zork', 'PGZORK'], ['companies/pg-zorx', 'PGZORX'], ['companies/pg-zorq', 'PGZORQ'], ['companies/pg-zorz', 'PGZORZ']]) {
-      await engine.putPage(slug!, { title: title!, type: 'company', compiled_truth: `# ${title}`, timeline: '', frontmatter: {} });
+  // Each way a read surface hides a page (buildVisibilityClause); the hidden pages must never be flagged or named.
+  const hidden: Array<[string, string]> = [
+    ['companies/pg-zorq', 'marked needs_rederive'],
+    ['companies/pg-zorz', 'soft-deleted'],
+    ['companies/pg-zorv', 'quarantined'],
+    ['companies/pg-zorw', 'whose served text is hidden (projection not current)'],
+  ];
+  test('possible_duplicates fixture: near names, one page hidden each way, two pages in an archived source', async () => {
+    for (const slug of ['companies/pg-zork', 'companies/pg-zorx', ...hidden.map(([s]) => s)]) {
+      const title = slug.slice('companies/'.length).toUpperCase().replace('-', '');
+      await engine.putPage(slug, { title, type: 'company', compiled_truth: `# ${title}`, timeline: '', frontmatter: {} });
     }
+    await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('pg-arch', 'pg-arch') ON CONFLICT (id) DO NOTHING`);
+    for (const slug of ['companies/pg-arka', 'companies/pg-arkx']) {
+      await engine.putPage(slug, { title: slug.slice(10).toUpperCase(), type: 'company', compiled_truth: `# ${slug}`, timeline: '', frontmatter: {} }, { sourceId: 'pg-arch' });
+    }
+    await seal();
     const [marked] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'companies/pg-zorq'`);
     await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'test')`, [String(marked!.id)]);
     await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'companies/pg-zorz'`);
+    await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern","detail":"test"}}'::jsonb WHERE slug = 'companies/pg-zorv'`);
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE slug = 'companies/pg-zorw'`);
+    const live = await operationsByName['extraction_pending']!.handler(ctx({ sourceId: 'pg-arch' }), { include: ['possible_duplicates'] }) as Record<string, any>;
+    expect(live.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/pg-arkx');
+    await engine.executeRaw(`UPDATE sources SET archived = true, archived_at = now() WHERE id = 'pg-arch'`);
   });
   for (const remote of [true, false]) {
     const who = remote ? 'a remote caller' : 'the local owner';
@@ -136,11 +160,14 @@ d('extraction quarantine lane (live Postgres)', () => {
       expect(flagged).toContain('companies/pg-zorx');
       return flagged;
     };
-    test(`possible_duplicates leaves out a page marked needs_rederive for ${who}`, async () => {
-      expect(await flaggedFor()).not.toContain('companies/pg-zorq');
-    });
-    test(`possible_duplicates leaves out a soft-deleted page for ${who}`, async () => {
-      expect(await flaggedFor()).not.toContain('companies/pg-zorz');
+    for (const [slug, kind] of hidden) {
+      test(`possible_duplicates leaves out a page ${kind} for ${who}`, async () => {
+        expect(await flaggedFor()).not.toContain(slug);
+      });
+    }
+    test(`possible_duplicates leaves out pages in an archived source for ${who}`, async () => {
+      const out = await operationsByName['extraction_pending']!.handler(ctx({ remote, sourceId: 'pg-arch' }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/pg-ark');
     });
   }
 });
