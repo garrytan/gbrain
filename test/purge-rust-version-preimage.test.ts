@@ -20,7 +20,9 @@ describe('a Rust fact purge page rewrite', () => {
     const slug = 'notes/purge-preimage';
     await engine.putPage(slug, { type: 'note', title: 'Before', compiled_truth: 'claim to purge', timeline: 'old timeline', frontmatter: { a: 1 } });
     const preimage = await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true });
-    await engine.updatePageBodyForPurge('default', Number(preimage!.page.id), 'claim removed', 'new timeline', 'changed');
+    expect(preimage).not.toBeNull();
+    if (!preimage) throw new Error('the page snapshot was not stored');
+    await engine.updatePageBodyForPurge('default', Number(preimage.page.id), 'claim removed', 'new timeline', 'changed');
     await engine.createVersion(slug, { sourceId: 'default', preimage });
     const [version] = await engine.getVersions(slug, { sourceId: 'default', includeBody: true });
     expect(version!.compiled_truth).toBe('claim to purge');
