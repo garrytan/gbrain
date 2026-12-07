@@ -29,7 +29,7 @@
 
 ### Known limit
 - On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.
-- On a brain with managed persistence, when the trust level of the source page is unknown, a timeline entry added to an existing page is lowered in a second save. A refusal between the two saves leaves that entry at the higher level until the call runs again. Running it again lowers the entry it finds already saved, but only while the caller can still read the page and only from the level an agent's save gets, so an entry another writer saved at a higher level keeps that level.
+- On a brain with managed persistence, when the trust level of the source page is unknown, a timeline entry added to an existing page is lowered in a second save. A refusal between the two saves leaves that entry at the higher level until the call runs again. Running it again lowers the entry it finds already saved. The second save lowers an entry only while the caller can still read the page and only from the level an agent's save gets. So an entry another writer saved at a higher level, also between the two saves, keeps that level, and so does an entry on a page made private to the caller while the call runs.
 - A member who saves a new page under a folder rule that does not list the member gets the page saved but cannot read it back. Name extraction reports `created`, and put_page reports a normal save. The rule still decides who reads the page.
 - A large upload that goes through the streamed path does not check again, at the save, the folder rule or the source sharing that decides its readers.
 - If the normal save of a new page from name extraction fails, the plain save does not add a `page.published` row to the belief history.
@@ -40,7 +40,7 @@
 - On Postgres, a call whose found page went away can wait for a lock on its source page before it skips the name.
 - On Postgres, a call that saves a new page can still deadlock with a call that names that page's source page as a found page. One of the two calls is then refused with an internal error and saves nothing for that name; running it again finishes it.
 - On a brain with managed persistence, if the page that name extraction found at a name is renamed, or deleted and a new page saved at that name, while the call runs, that page can get the timeline entry. The caller can read and write that page.
-- On a brain with managed persistence, name extraction's reply judges `backlinkCreated` with the caller's group membership as it was when the call started. A member removed from a group while the call runs can still see `true` for a source page shared with that group.
+- On a brain with managed persistence, name extraction judges what the caller can read with the caller's group membership as it was when the call started. A member removed from a group while the call runs can still see `true` in `backlinkCreated` for a source page shared with that group, and the call can still lower the level of its timeline entry on a page shared with that group.
 - On Postgres, a source registered while the brain owner changes is not locked by that change. A member's new page on that source, saved at the same moment, can still be kept under the former owner's sharing.
 
 ### For contributors

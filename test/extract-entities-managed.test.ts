@@ -336,6 +336,37 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     expect(tiers).toEqual({ firstOk: false, retryOk: true, afterFault: ['agent_written'], afterRetry: ['operator_curated'] });
   }, 240_000);
 
+  test('a call never lowers an identical timeline entry another writer saved again between its insert and its lowering', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await seedEntity(ctx);
+      await memberKey(engine);
+      // The owner saves the same entry again at operator_curated right after the call's lowering write is admitted, once
+      // the call's own row exists: the lowering finds the row by its content, so it meets the owner's row.
+      const authority = await import('../src/core/persistence/authority.ts');
+      const { coordinatedDatabaseWrite } = await import('../src/core/persistence/database-write.ts');
+      const admit = authority.submissionAuthority;
+      let replaced = 0;
+      const spy = spyOn(authority, 'submissionAuthority').mockImplementation(async (...args) => {
+        const out = await admit(...args);
+        if (args[1] === 'extract_entities' && replaced === 0 && (await timeline(engine, 'people/alice-example')).length === 1) {
+          replaced++;
+          await coordinatedDatabaseWrite(ctx, 'add_timeline_entry', 'people/alice-example', ['people/alice-example'], tx => tx.executeRaw(
+            `WITH old AS (DELETE FROM timeline_entries WHERE page_id=(SELECT id FROM pages WHERE slug='people/alice-example') RETURNING page_id, date, source, summary, detail)
+              INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT page_id, date, source, summary, detail FROM old`),
+            { tier: 'operator_curated', origin: { channel: 'operator' } });
+        }
+        return out;
+      });
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        let reply: Awaited<ReturnType<typeof rawCall>>;
+        try { reply = await rawCall(live.base, 'extract_entities', { text: ALICE_TEXT, source_slug: 'meetings/absent' }); } finally { spy.mockRestore(); }
+        expect({ ok: reply.ok, replaced, tiers: (await timeline(engine, 'people/alice-example')).map(t => t.trust_tier) })
+          .toEqual({ ok: true, replaced: 1, tiers: ['operator_curated'] });
+      } finally { await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 240_000);
+
   // D2: the reply's backlinkCreated for a source page the member cannot read matches the one a missing source page gets,
   // even when the entity page already links to it (a link the owner made earlier, which the member cannot see).
   test('a member key\'s reply never says a backlink was made to a source page the member cannot read', async () => {
