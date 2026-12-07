@@ -208,7 +208,7 @@ function childEnv(home: string, o: Options, rust: boolean, pgPassword?: string):
  * after timeoutMs is killed and this rejects with `cli_timeout: ...`, so the caller can never read a killed call as an
  * answer: main records it as the error that stopped that engine, and the other engines and the report still run.
  */
-export function spawnBounded(argv: string[], label: string, o: { env: Record<string, string>; cwd: string; signal?: AbortSignal; timeoutMs: number; group?: boolean }): Promise<Run> {
+export function spawnBounded(argv: string[], label: string, o: { env: Record<string, string>; cwd: string; signal?: AbortSignal; timeoutMs: number; group?: boolean; graceMs?: number }): Promise<Run> {
   const t0 = performance.now();
   o.signal?.throwIfAborted();
   return new Promise((res, rej) => {
@@ -220,26 +220,35 @@ export function spawnBounded(argv: string[], label: string, o: { env: Record<str
     let timedOut = false;
     p.stdout.on('data', d => { stdout += d; });
     p.stderr.on('data', d => { stderr += d; });
+    let settled = false;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const settle = (code: number | null, err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      o.signal?.removeEventListener('abort', kill);
+      if (err) rej(err);
+      else if (timedOut) rej(new Error(`${CLI_TIMEOUT}: ${label} ran over ${o.timeoutMs / 1000} s and was killed`));
+      else res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 });
+    };
     const kill = () => {
+      // A killed process can still hold the output pipes (a worker stuck in uninterruptible I/O, or one that left the
+      // group), and then 'close' never comes: a hard deadline after the kill settles the call anyway.
+      grace ??= setTimeout(() => { p.stdout.destroy(); p.stderr.destroy(); p.unref(); settle(null); }, o.graceMs ?? KILL_GRACE_MS);
       if (o.group && p.pid) try { process.kill(-p.pid, 'SIGKILL'); return; } catch { /* the group is gone: kill the child alone */ }
       p.kill('SIGKILL');
     };
     const timer = setTimeout(() => { timedOut = true; kill(); }, o.timeoutMs);
     o.signal?.addEventListener('abort', kill, { once: true });
     // A child that cannot start (a missing binary, EAGAIN) emits 'error', not 'close': reject so the caller sees it.
-    p.on('error', err => {
-      clearTimeout(timer);
-      o.signal?.removeEventListener('abort', kill);
-      rej(new Error(`${label} could not start: ${err.message}`));
-    });
-    p.on('close', code => {
-      clearTimeout(timer);
-      o.signal?.removeEventListener('abort', kill);
-      if (timedOut) rej(new Error(`${CLI_TIMEOUT}: ${label} ran over ${o.timeoutMs / 1000} s and was killed`));
-      else res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 });
-    });
+    p.on('error', err => settle(null, new Error(`${label} could not start: ${err.message}`)));
+    p.on('close', code => settle(code));
   });
 }
+
+/** How long a killed child may take to close its output pipes before its call settles without waiting for them. */
+export const KILL_GRACE_MS = 5_000;
 
 /**
  * How long one gbrain call may take: CALL_TIMEOUT_MS, cut to what is left before the run deadline (a
@@ -482,7 +491,19 @@ export function classifyCases(results: Array<{ name: string; verb: string; statu
   });
 }
 
-export interface SurfaceResult { cases: CaseRow[]; seeded: boolean; error?: string; ms: number }
+/** `seed_error`: why the conformance entity seed (its first call, put_page) failed, when it did. */
+export interface SurfaceResult { cases: CaseRow[]; seeded: boolean; seed_error?: string; error?: string; ms: number }
+
+/**
+ * Whether the conformance run's entity seed (its first call, put_page) went through, and if not, why. The checks that
+ * need the entity skip the same way whatever made the seed fail, so the report keeps the seed's own error for the
+ * issue router to tell the known refusal from a new one.
+ */
+export function seedOutcome(calls: CallRecord[]): { seeded: boolean; seed_error?: string } {
+  const seed = calls[0]?.name === 'put_page' ? calls[0] : null;
+  if (!seed) return { seeded: false, seed_error: 'no put_page seed call was recorded' };
+  return seed.isError ? { seeded: false, seed_error: seed.text.slice(0, 500) } : { seeded: true };
+}
 
 /**
  * Wraps a conformance client so a call past its timeout stops the whole surface. runConformance catches each call's
@@ -530,10 +551,10 @@ async function conformance(b: Brain, work: string, surface: 'cli' | 'mcp'): Prom
     const report = await runConformance(recorded, { marker: `pregate-${surface}`, synthesize: true });
     const timedOut = guarded.timedOut();
     if (timedOut) throw timedOut;
-    const seed = calls[0]?.name === 'put_page' ? calls[0] : null;
+    const seed = calls[0]?.name === 'put_page';
     return {
       cases: classifyCases(report.results, seed ? calls.slice(1) : calls, surface),
-      seeded: !!seed && !seed.isError,
+      ...seedOutcome(calls),
       ms: performance.now() - t0,
     };
   } catch (e) {
@@ -630,8 +651,8 @@ export interface Snapshot { restore(signal?: AbortSignal): Promise<void>; dispos
  */
 export const RESTORE_TIMEOUT = 'restore_timeout';
 
-/** `restoreMs` and `rsync` exist for tests: a smaller limit and a stand-in copy program. */
-export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null, o: { restoreMs?: number; rsync?: string } = {}): Promise<Snapshot> {
+/** `restoreMs`, `graceMs` and `rsync` exist for tests: smaller limits and a stand-in copy program. */
+export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null, o: { restoreMs?: number; graceMs?: number; rsync?: string } = {}): Promise<Snapshot> {
   const snap = `${b.home}.snapshot`;
   const cp = (from: string, to: string) => {
     const r = Bun.spawnSync(['cp', '-a', from, to]);
@@ -654,7 +675,7 @@ export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null,
       let r: Run;
       try {
         r = await spawnBounded([o.rsync ?? 'rsync', '-a', '--delete', '--checksum', `${snap}/`, `${b.home}/`], label,
-          { env: { PATH: process.env.PATH ?? '' }, cwd: dirname(b.home), signal, group: true, timeoutMs: b.deadline === undefined ? limit : Math.min(limit, callBudgetMs(b.deadline, label)) });
+          { env: { PATH: process.env.PATH ?? '' }, cwd: dirname(b.home), signal, group: true, graceMs: o.graceMs, timeoutMs: b.deadline === undefined ? limit : Math.min(limit, callBudgetMs(b.deadline, label)) });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         throw new Error(msg.startsWith(CLI_TIMEOUT) ? `${RESTORE_TIMEOUT}: ${msg.slice(CLI_TIMEOUT.length + 2)}` : msg);

@@ -44,9 +44,11 @@ const rustCases = (n: number) => [
   ...Array.from({ length: n }, (_, i) => ({ case: `c${i}`, verb: 'recall', status: 'pass', detail: '' })),
   { case: 'remember', verb: 'remember', status: 'refuse', detail: "unavailable: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." },
   { case: 'forget', verb: 'forget', status: 'refuse', detail: 'not_found: No fact with id "MISSING-ID-fact2".' },
-  { case: 'entity', verb: 'entity', status: 'skip', detail: 'entity seed is unavailable' },
+  { case: 'entity', verb: 'entity', status: 'skip', detail: 'entity seed is unavailable or has not committed' },
 ];
-const rustVerbs = () => ({ cli: { seeded: true, ms: 1, cases: rustCases(16) }, mcp: { seeded: true, ms: 1, cases: rustCases(8) } });
+/** The known gap's seed: the Rust engine refuses the conformance put_page because it lacks the pages capability. */
+const SEED_REFUSAL = "engine_capability_missing: This brain's engine does not support putPage yet (it needs the pages capability), so nothing ran.";
+const rustVerbs = () => ({ cli: { seeded: false, seed_error: SEED_REFUSAL, ms: 1, cases: rustCases(16) }, mcp: { seeded: false, seed_error: SEED_REFUSAL, ms: 1, cases: rustCases(8) } });
 
 /** The report of a run that failed only on the known gap, shaped like master's run 47457037333. */
 const knownReport = () => ({
@@ -147,6 +149,19 @@ describe('engine pre-gate issue routing', () => {
     // Today the Rust engine passes 16 CLI and 8 MCP checks; one fewer is a regression even when every other check refuses cleanly.
     await expectNewIssueEachTime('rust cli one pass fewer', knownRun(withRust(v => { v.cli.cases.shift(); })), /rust cli verb suite passed 15 check\(s\), fewer than the 16 it passes today/);
     await expectNewIssueEachTime('rust mcp one pass fewer', knownRun(withRust(v => { v.mcp.cases.shift(); })), /rust mcp verb suite passed 7 check\(s\), fewer than the 8 it passes today/);
+  });
+
+  test('a Rust entity seed that failed for any reason but the pages refusal opens a new issue', async () => {
+    const withRust = (change: (v: ReturnType<typeof rustVerbs>) => void) => {
+      const r = knownReport();
+      return { ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, verbs: (() => { const v = rustVerbs(); change(v); return v; })() } : e)) };
+    };
+    // The seed's skips (entity checks) look the same whatever made the seed fail, so the seed's own error decides.
+    await expectNewIssueEachTime('rust cli seed internal error', knownRun(withRust(v => { v.cli.seed_error = 'internal_error: put_page threw TypeError'; })), /rust cli entity seed failed for a reason outside the known gap \(pages\): internal_error/);
+    await expectNewIssueEachTime('rust mcp seed refused for another capability', knownRun(withRust(v => { v.mcp.seed_error = "engine_capability_missing: This brain's engine does not support putPage yet (it needs the raw_sql capability), so nothing ran."; })), /rust mcp entity seed failed for a reason outside the known gap/);
+    await expectNewIssueEachTime('rust cli seed failed with no recorded error', knownRun(withRust(v => { delete (v.cli as { seed_error?: string }).seed_error; })), /rust cli entity seed failed for a reason outside the known gap \(pages\): no seed error recorded/);
+    // A seed that did not fail yet left the entity checks skipped (pending or not committed) is not the known gap either.
+    await expectNewIssueEachTime('rust mcp seed ok but entity skipped', knownRun(withRust(v => { v.mcp.seeded = true; delete (v.mcp as { seed_error?: string }).seed_error; })), /rust mcp verb suite skipped its entity checks although its seed did not fail/);
   });
 
   test('a verb check whose status is not a string opens a new issue instead of stopping the job', async () => {

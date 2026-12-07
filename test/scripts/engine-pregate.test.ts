@@ -79,7 +79,7 @@ import { LME_BUDGET_MS, RUN_BUDGET_MS, RUST_IMPORT_GAP, lmeBudgetMs, withWorkDir
 import { CALL_TIMEOUT_MS, RUN_DEADLINE_MS, baselineCandidates, callBudgetMs, lmeIncomplete, scoredCount } from '../../scripts/engine-pregate.ts';
 import { allArmsCount, embedResponseProblem } from '../../scripts/engine-pregate.ts';
 import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
-import { CLI_TIMEOUT, checkEngines, meanMetrics, renderMarkdown, rustInitPlan, rustInitProblem, rustStatus, spawnBounded, stopOnTimeout, type EngineReport } from '../../scripts/engine-pregate.ts';
+import { CLI_TIMEOUT, seedOutcome, checkEngines, meanMetrics, renderMarkdown, rustInitPlan, rustInitProblem, rustStatus, spawnBounded, stopOnTimeout, type EngineReport } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 import { runCli as runGbrain } from '../helpers/cli-spawn.ts';
 
@@ -87,6 +87,15 @@ const fence = CONFORMANCE_CASES.find(c => /never leaks private facts to remote c
 const other = CONFORMANCE_CASES.find(c => c !== fence)!;
 
 describe('classifyCases', () => {
+  test('seedOutcome keeps why the entity seed failed, so the issue router can tell the known refusal from a new one', () => {
+    const refusal = "engine_capability_missing: This brain's engine does not support putPage yet (it needs the pages capability), so nothing ran.";
+    expect(seedOutcome([{ name: 'put_page', isError: false, text: '{"state":"committed"}' }])).toEqual({ seeded: true });
+    expect(seedOutcome([{ name: 'put_page', isError: true, text: refusal }, { name: 'recall', isError: false, text: '{}' }])).toEqual({ seeded: false, seed_error: refusal });
+    expect(seedOutcome([{ name: 'put_page', isError: true, text: 'x'.repeat(900) }]).seed_error).toHaveLength(500);
+    expect(seedOutcome([{ name: 'recall', isError: false, text: '{}' }])).toEqual({ seeded: false, seed_error: 'no put_page seed call was recorded' });
+    expect(seedOutcome([])).toEqual({ seeded: false, seed_error: 'no put_page seed call was recorded' });
+  });
+
   test('a failed case whose call refused is a refusal with the error text, never a pass', () => {
     const rows = classifyCases(
       [{ name: 'tools/list advertises recall', verb: 'recall', status: 'pass', detail: '' },
@@ -669,6 +678,52 @@ describe('cancelling questions and bounded cleanup', () => {
       expect(alive()).toBe(false);
       await snap.dispose();
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a killed copy whose worker keeps the output pipes open still ends at a hard deadline, so the run reaches its report', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pregate-snap-'));
+    const pidFile = join(dir, 'worker.pid');
+    try {
+      const home = join(dir, 'home');
+      mkdirSync(home);
+      // A worker in its own session (as one stuck in uninterruptible I/O behaves): the group kill does not end it, and it
+      // keeps the output pipes open, so the copy never reports that it closed.
+      const fake = join(dir, 'rsync-stuck');
+      writeFileSync(fake, `#!/bin/sh\nsetsid sh -c 'echo $$ >> "${pidFile}"; exec sleep 30' &\nexec sleep 30\n`, { mode: 0o755 });
+      const snap = await snapshotBrain({ home, pgDatabase: undefined } as unknown as Brain, null, { restoreMs: 300, graceMs: 300, rsync: fake });
+      const t = Date.now();
+      const err = await snap.restore().then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      expect(Date.now() - t).toBeLessThan(3_000);
+      expect(err).toMatch(/^restore_timeout: snapshot restore \(rsync\) ran over 0\.3 s and was killed/);
+      // The engine's run stops on it with the failure named, so main writes the report instead of waiting.
+      const out = await runQuestions(['a', 'b'], async () => { await snap.restore(); return 'ok'; }, (_q, e) => e, { questionMs: 10_000, drainMs: 50 });
+      expect(out.stopped).toMatch(/^stopped after question 1: its snapshot restore timed out/);
+      await snap.dispose();
+    } finally {
+      try { for (const pid of readFileSync(pidFile, 'utf8').trim().split('\n')) process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a call whose child keeps its pipes after the kill ends at the hard deadline, on a timeout and on a cancel', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pregate-spawn-'));
+    const pidFile = join(dir, 'worker.pid');
+    const stuck = ['sh', '-c', `setsid sh -c 'echo $$ >> "${pidFile}"; exec sleep 30' & exec sleep 30`];
+    try {
+      let t = Date.now();
+      await expect(spawnBounded(stuck, 'gbrain import', { env: { PATH: process.env.PATH ?? '' }, cwd: dir, timeoutMs: 200, graceMs: 200 }))
+        .rejects.toThrow(`${CLI_TIMEOUT}: gbrain import ran over 0.2 s and was killed`);
+      expect(Date.now() - t).toBeLessThan(3_000);
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 200);
+      t = Date.now();
+      const cancelled = await spawnBounded(stuck, 'gbrain search', { env: { PATH: process.env.PATH ?? '' }, cwd: dir, timeoutMs: 20_000, graceMs: 200, signal: ac.signal });
+      expect(Date.now() - t).toBeLessThan(3_000);
+      expect(cancelled.code).toBe(-1);
+    } finally {
+      try { for (const pid of readFileSync(pidFile, 'utf8').trim().split('\n')) process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
       rmSync(dir, { recursive: true, force: true });
     }
   });
