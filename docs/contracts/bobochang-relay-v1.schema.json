@@ -1,0 +1,1362 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bobochang.dev/schemas/bobochang-relay-v1.schema.json",
+  "title": "Bobochang Stateless GBrain MCP Relay Contract v1",
+  "description": "Frozen 6-tool stateless GBrain MCP surface ('relay') and typed bobochang.*.v1 workflow intents shared between garrytan/bobochang (PR 3) and garrytan/gbrain (GBRA-108). Bobochang has zero access to GBrain retrieval tools.",
+  "type": "object",
+  "required": [
+    "contract_version",
+    "mcp_surface",
+    "transport",
+    "tools",
+    "intents"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "contract_version": {
+      "const": "1.0.0"
+    },
+    "mcp_surface": {
+      "type": "object",
+      "required": [
+        "name",
+        "disjoint",
+        "endpoint_path",
+        "max_body_bytes",
+        "capabilities",
+        "forbidden_methods",
+        "allowed_tools"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "const": "relay"
+        },
+        "disjoint": {
+          "const": true
+        },
+        "endpoint_path": {
+          "const": "/relay/mcp"
+        },
+        "max_body_bytes": {
+          "const": 32768
+        },
+        "capabilities": {
+          "type": "object",
+          "required": [
+            "tools"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "tools": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          }
+        },
+        "forbidden_methods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "const": [
+            "resources/*",
+            "prompts/*",
+            "completion/*"
+          ]
+        },
+        "allowed_tools": {
+          "type": "array",
+          "const": [
+            "relay_capabilities",
+            "relay_send",
+            "relay_poll",
+            "relay_history",
+            "relay_result",
+            "relay_cancel"
+          ]
+        }
+      }
+    },
+    "transport": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "accept_header",
+        "session_header_allowed",
+        "token_derived_identity"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": "stateless-streamable-http"
+        },
+        "accept_header": {
+          "const": "application/json, text/event-stream"
+        },
+        "session_header_allowed": {
+          "const": false
+        },
+        "token_derived_identity": {
+          "const": true
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "required": [
+        "relay_capabilities",
+        "relay_send",
+        "relay_poll",
+        "relay_history",
+        "relay_result",
+        "relay_cancel"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "relay_capabilities": {
+          "$ref": "#/$defs/tool_relay_capabilities"
+        },
+        "relay_send": {
+          "$ref": "#/$defs/tool_relay_send"
+        },
+        "relay_poll": {
+          "$ref": "#/$defs/tool_relay_poll"
+        },
+        "relay_history": {
+          "$ref": "#/$defs/tool_relay_history"
+        },
+        "relay_result": {
+          "$ref": "#/$defs/tool_relay_result"
+        },
+        "relay_cancel": {
+          "$ref": "#/$defs/tool_relay_cancel"
+        }
+      }
+    },
+    "intents": {
+      "type": "object",
+      "required": [
+        "bobochang.watch_seed.fetch.v1",
+        "bobochang.schedule.sync.v1",
+        "bobochang.chore.list.v1",
+        "bobochang.chore.checkin.v1",
+        "bobochang.rewards.balance.v1",
+        "bobochang.reward.redeem.v1",
+        "bobochang.games.allowlist.v1",
+        "bobochang.youtube.channel_request.v1",
+        "bobochang.youtube.steering_action.v1",
+        "bobochang.watch_digest.submit.v1",
+        "bobochang.crisis.alert.v1",
+        "bobochang.ask_dad.note.v1",
+        "bobochang.device_check.report.v1"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bobochang.watch_seed.fetch.v1": {
+          "$ref": "#/$defs/intent_watch_seed_fetch"
+        },
+        "bobochang.chore.checkin.v1": {
+          "$ref": "#/$defs/intent_chore_checkin"
+        },
+        "bobochang.rewards.balance.v1": {
+          "$ref": "#/$defs/intent_rewards_balance"
+        },
+        "bobochang.youtube.channel_request.v1": {
+          "$ref": "#/$defs/intent_youtube_channel_request"
+        },
+        "bobochang.schedule.sync.v1": {
+          "$ref": "#/$defs/intent_schedule_sync"
+        },
+        "bobochang.device_check.report.v1": {
+          "$ref": "#/$defs/intent_device_check_report"
+        },
+        "bobochang.chore.list.v1": {
+          "$ref": "#/$defs/intent_chore_list"
+        },
+        "bobochang.reward.redeem.v1": {
+          "$ref": "#/$defs/intent_reward_redeem"
+        },
+        "bobochang.games.allowlist.v1": {
+          "$ref": "#/$defs/intent_games_allowlist"
+        },
+        "bobochang.youtube.steering_action.v1": {
+          "$ref": "#/$defs/intent_youtube_steering_action"
+        },
+        "bobochang.watch_digest.submit.v1": {
+          "$ref": "#/$defs/intent_watch_digest_submit"
+        },
+        "bobochang.crisis.alert.v1": {
+          "$ref": "#/$defs/intent_crisis_alert"
+        },
+        "bobochang.ask_dad.note.v1": {
+          "$ref": "#/$defs/intent_ask_dad_note"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "message_status": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "dispatched",
+        "awaiting_parent",
+        "answered",
+        "failed",
+        "expired",
+        "cancelled"
+      ]
+    },
+    "message_kind": {
+      "type": "string",
+      "enum": [
+        "workflow",
+        "chat"
+      ]
+    },
+    "intent_name": {
+      "type": "string",
+      "enum": [
+        "bobochang.watch_seed.fetch.v1",
+        "bobochang.schedule.sync.v1",
+        "bobochang.chore.list.v1",
+        "bobochang.chore.checkin.v1",
+        "bobochang.rewards.balance.v1",
+        "bobochang.reward.redeem.v1",
+        "bobochang.games.allowlist.v1",
+        "bobochang.youtube.channel_request.v1",
+        "bobochang.youtube.steering_action.v1",
+        "bobochang.watch_digest.submit.v1",
+        "bobochang.crisis.alert.v1",
+        "bobochang.ask_dad.note.v1",
+        "bobochang.device_check.report.v1"
+      ]
+    },
+    "tool_relay_capabilities": {
+      "type": "object",
+      "required": [
+        "input",
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "caller_id",
+            "child_id",
+            "role",
+            "upstream_status",
+            "supported_intents",
+            "max_payload_bytes",
+            "rate_limit"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "caller_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "child_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "kid_agent",
+                "parent_device"
+              ]
+            },
+            "upstream_status": {
+              "type": "string",
+              "enum": [
+                "online",
+                "asleep",
+                "offline"
+              ]
+            },
+            "last_seen_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "supported_intents": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/intent_name"
+              }
+            },
+            "max_payload_bytes": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 32768
+            },
+            "rate_limit": {
+              "type": "object",
+              "required": [
+                "remaining",
+                "reset_at"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "remaining": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "reset_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "tool_relay_send": {
+      "type": "object",
+      "required": [
+        "input",
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "kind",
+            "idempotency_key"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "lane": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "kind": {
+              "$ref": "#/$defs/message_kind"
+            },
+            "intent": {
+              "$ref": "#/$defs/intent_name"
+            },
+            "payload": {
+              "type": "object"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "idempotency_key": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            },
+            "reply_to": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "wait_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 15000
+            },
+            "ttl_seconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 604800
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "message_id",
+            "thread_id",
+            "lane",
+            "status"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "message_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "thread_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "lane": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "$ref": "#/$defs/message_status"
+            },
+            "response": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "result_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result_parts": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "tool_relay_poll": {
+      "type": "object",
+      "required": [
+        "input",
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cursor": {
+              "type": "string"
+            },
+            "thread_id": {
+              "type": "string"
+            },
+            "lane": {
+              "type": "string"
+            },
+            "wait_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 25000
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "cursor",
+            "events",
+            "has_more"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "cursor": {
+              "type": "string"
+            },
+            "has_more": {
+              "type": "boolean"
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/relay_event"
+              }
+            }
+          }
+        }
+      }
+    },
+    "tool_relay_history": {
+      "type": "object",
+      "required": [
+        "input",
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "thread_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "lane": {
+              "type": "string"
+            },
+            "before": {
+              "type": "string"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "thread_id",
+            "messages",
+            "has_more"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "thread_id": {
+              "type": "string"
+            },
+            "has_more": {
+              "type": "boolean"
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/relay_event"
+              }
+            }
+          }
+        }
+      }
+    },
+    "tool_relay_result": {
+      "type": "object",
+      "required": [
+        "input",
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "result_ref"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "result_ref": {
+              "type": "string",
+              "minLength": 1
+            },
+            "part": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "result_ref",
+            "part",
+            "total_parts",
+            "content"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "result_ref": {
+              "type": "string"
+            },
+            "part": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "total_parts": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "content": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "tool_relay_cancel": {
+      "type": "object",
+      "required": [
+        "input",
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "message_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "message_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "message_id",
+            "status",
+            "cancelled"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "message_id": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/message_status"
+            },
+            "cancelled": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "relay_event": {
+      "type": "object",
+      "required": [
+        "event_id",
+        "message_id",
+        "thread_id",
+        "lane",
+        "status",
+        "kind",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "message_id": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "lane": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/message_status"
+        },
+        "kind": {
+          "$ref": "#/$defs/message_kind"
+        },
+        "intent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "payload": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result_parts": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "intent_watch_seed_fetch": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "catalog_version": {
+              "type": "string"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "catalog_version",
+            "allowed_channel_ids",
+            "blocked_channel_ids",
+            "daily_limit_minutes"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "catalog_version": {
+              "type": "string"
+            },
+            "allowed_channel_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^UC[A-Za-z0-9_-]{22}$"
+              }
+            },
+            "blocked_channel_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^UC[A-Za-z0-9_-]{22}$"
+              }
+            },
+            "blocked_keywords": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "daily_limit_minutes": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 240
+            }
+          }
+        }
+      }
+    },
+    "intent_chore_checkin": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "rule_id",
+            "local_date",
+            "completed_at"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "rule_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "local_date": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "completed_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidence_kind": {
+              "type": "string",
+              "enum": [
+                "on_time_stop",
+                "chore_tap",
+                "parent_confirmed"
+              ]
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "accepted",
+            "stars_awarded",
+            "balance_version",
+            "total_stars"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "accepted": {
+              "type": "boolean"
+            },
+            "stars_awarded": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "balance_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total_stars": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "streak_days": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "intent_rewards_balance": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "balance_version",
+            "total_stars",
+            "streak_days"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "balance_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total_stars": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "streak_days": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "available_rewards": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "reward_id",
+                  "title",
+                  "cost_stars"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reward_id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "cost_stars": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "intent_youtube_channel_request": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "channel_id",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "channel_id": {
+              "type": "string",
+              "pattern": "^UC[A-Za-z0-9_-]{22}$"
+            },
+            "sample_video_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{11}$"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "decision",
+            "channel_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "decision": {
+              "type": "string",
+              "enum": [
+                "approved",
+                "declined",
+                "awaiting_parent"
+              ]
+            },
+            "channel_id": {
+              "type": "string",
+              "pattern": "^UC[A-Za-z0-9_-]{22}$"
+            },
+            "channel_title": {
+              "type": "string"
+            },
+            "parent_note": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 300
+            }
+          }
+        }
+      }
+    },
+    "intent_schedule_sync": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "schedule_version": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "schedule_version",
+            "weekday_limit_minutes",
+            "weekend_limit_minutes",
+            "bedtime_hour_24",
+            "bedtime_minute"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "schedule_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "weekday_limit_minutes": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 240
+            },
+            "weekend_limit_minutes": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 300
+            },
+            "bedtime_hour_24": {
+              "type": "integer",
+              "minimum": 17,
+              "maximum": 23
+            },
+            "bedtime_minute": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 59
+            }
+          }
+        }
+      }
+    },
+    "intent_device_check_report": {
+      "type": "object",
+      "required": [
+        "request",
+        "response"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "request": {
+          "type": "object",
+          "required": [
+            "report_id",
+            "app_version",
+            "all_passed",
+            "checks",
+            "sha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "report_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "app_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "all_passed": {
+              "type": "boolean"
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "required": [
+            "recorded",
+            "report_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "recorded": {
+              "type": "boolean"
+            },
+            "report_id": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "intent_chore_list": {
+      "type": "object",
+      "required": [
+        "schedule_version",
+        "chores"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schedule_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "chores": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "rule_id",
+              "title",
+              "stars",
+              "cadence"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "rule_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "stars": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "cadence": {
+                "type": "string",
+                "enum": [
+                  "daily",
+                  "weekday",
+                  "weekend",
+                  "weekly"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "intent_reward_redeem": {
+      "type": "object",
+      "required": [
+        "redemption_id",
+        "reward_id",
+        "cost_stars"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "redemption_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "reward_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "cost_stars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      }
+    },
+    "intent_games_allowlist": {
+      "type": "object",
+      "required": [
+        "allowlist_version",
+        "origins"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "allowlist_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "origins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "origin",
+              "allowed_path_prefixes",
+              "allow_selfies"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "origin": {
+                "type": "string",
+                "pattern": "^https://"
+              },
+              "allowed_path_prefixes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "allow_selfies": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "intent_youtube_steering_action": {
+      "type": "object",
+      "required": [
+        "action",
+        "target_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "not_interested",
+            "dont_recommend_channel",
+            "history_scrub",
+            "boost_stem_channel"
+          ]
+        },
+        "target_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "reason_code": {
+          "type": "string",
+          "enum": [
+            "parent_downvote",
+            "shorts_slop",
+            "age_mismatch",
+            "parent_boost"
+          ]
+        }
+      }
+    },
+    "intent_watch_digest_submit": {
+      "type": "object",
+      "required": [
+        "date_iso",
+        "total_minutes",
+        "non_mfk_video_ids",
+        "topic_slugs",
+        "safety_flag_codes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "date_iso": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "total_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440
+        },
+        "non_mfk_video_ids": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{11}$"
+          }
+        },
+        "topic_slugs": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "enum": [
+              "math",
+              "science",
+              "space",
+              "engineering",
+              "coding",
+              "history",
+              "art",
+              "music",
+              "nature",
+              "puzzles",
+              "reading",
+              "other"
+            ]
+          }
+        },
+        "safety_flag_codes": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "enum": [
+              "pii_blocked",
+              "topic_blocked",
+              "jailbreak_blocked",
+              "crisis_triggered",
+              "mirror_schema_drift"
+            ]
+          }
+        }
+      }
+    },
+    "intent_crisis_alert": {
+      "type": "object",
+      "required": [
+        "flag_code",
+        "occurred_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "flag_code": {
+          "type": "string",
+          "enum": [
+            "self_harm",
+            "stranger_danger",
+            "emergency_help"
+          ]
+        },
+        "occurred_at": {
+          "type": "string"
+        }
+      }
+    },
+    "intent_ask_dad_note": {
+      "type": "object",
+      "required": [
+        "note_id",
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "note_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 280
+        }
+      }
+    }
+  }
+}

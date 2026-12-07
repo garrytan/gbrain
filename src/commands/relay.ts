@@ -1,0 +1,631 @@
+/**
+ * Standalone CLI command group: `gbrain relay <subcommand>`.
+ *
+ * Strictly pre-connect and engine-free: NEVER connects to `BrainEngine` or
+ * opens the owner brain database. Operates exclusively on the isolated
+ * mode-0600 `RelayStore` (`~/.gbrain/relay/relay.sqlite` or
+ * `GBRAIN_RELAY_POSTGRES_URL`) and the mode-0600 Unix-domain upstream socket.
+ */
+import { readFileSync } from 'node:fs';
+import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
+import { join } from 'node:path';
+import {
+  computeRelayReleaseSha,
+  resolveRelayDeploymentConfig,
+  runRelayIsolationCanary,
+} from '../relay/canary.ts';
+import {
+  parseStrictPushDecisionEntry,
+  readGHomeResolvedFile,
+  reconcileSingleSyncEntry,
+  type ReconcilerBackend,
+} from '../relay/harness/ghome-reconciler.ts';
+import type { GHomeResolvedEntry } from '../relay/harness/types.ts';
+import {
+  createHarnessAdapter,
+  createIpcBackedTransport,
+  createStoreBackedTransport,
+  loadRelayPolicyFile,
+  RelayListener,
+  SUPPORTED_RELAY_HARNESSES,
+} from '../relay/listener.ts';
+import { startRelayMcpServer } from '../relay/mcp-server.ts';
+import { openRelayStore, resolveDefaultRelayDbPath, resolveDefaultRelayDir } from '../relay/store.ts';
+import type { RelayRole } from '../relay/types.ts';
+import { createUpstreamIpcClient, startUpstreamIpcServer } from '../relay/upstream-ipc.ts';
+import { ensureCatalogSigningKey, refreshSignedCatalog } from '../relay/youtube-catalog.ts';
+
+function readFlagValue(args: string[], flag: string): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const cur = args[i]!;
+    if (cur === '--') break;
+    if (cur === flag) {
+      const next = args[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error(`${flag} requires a value`);
+      }
+      return next;
+    }
+  }
+  return undefined;
+}
+
+function readFlagValues(args: string[], flag: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const cur = args[i]!;
+    if (cur === '--') break;
+    if (cur === flag && args[i + 1] && !args[i + 1]!.startsWith('--')) {
+      out.push(args[i + 1]!);
+      i++;
+    }
+  }
+  return out;
+}
+
+function hasFlag(args: string[], flag: string): boolean {
+  for (const cur of args) {
+    if (cur === '--') break;
+    if (cur === flag) return true;
+  }
+  return false;
+}
+
+function isJsonMode(args: string[]): boolean {
+  return hasFlag(args, '--json');
+}
+
+function readFirstPositional(args: string[], valueFlags: ReadonlySet<string>): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const cur = args[i]!;
+    if (cur === '--') {
+      return args[i + 1];
+    }
+    if (cur.startsWith('-')) {
+      if (valueFlags.has(cur) && i + 1 < args.length) {
+        i++;
+      }
+      continue;
+    }
+    return cur;
+  }
+  return undefined;
+}
+
+function parseOptionalInt(raw: string | undefined, name: string): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || String(n) !== raw.trim()) {
+    throw new Error(`${name} must be an integer`);
+  }
+  return n;
+}
+
+function openStoreFromArgs(args: string[]) {
+  const dbPath = readFlagValue(args, '--db-path') ?? process.env.GBRAIN_RELAY_DB_PATH ?? resolveDefaultRelayDbPath();
+  const postgresUrl = process.env.GBRAIN_RELAY_POSTGRES_URL;
+  const brainDatabaseUrl = process.env.GBRAIN_DATABASE_URL ?? process.env.DATABASE_URL;
+  return openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl });
+}
+
+function defaultSocketPaths(args: string[]): { socketPath: string; secretPath: string } {
+  const relayDir = resolveDefaultRelayDir();
+  const socketPath = readFlagValue(args, '--socket') ?? process.env.GBRAIN_RELAY_SOCKET_PATH ?? join(relayDir, 'upstream.sock');
+  const secretPath = readFlagValue(args, '--secret-path') ?? join(relayDir, 'upstream.secret');
+  return { socketPath, secretPath };
+}
+
+async function emitOutput(json: boolean, doc: unknown, human: string): Promise<void> {
+  await writeStdoutFinal(json ? `${JSON.stringify(doc, null, 2)}\n` : `${human}\n`);
+}
+
+async function printRelayHelp(): Promise<void> {
+  await writeStdoutFinal(`Usage: gbrain relay <subcommand> [options]
+
+Standalone, engine-free MCP relay surface (POST /relay/mcp, surface: "relay").
+Never touches the owner BrainEngine, /mcp, or /oauth/*.
+
+Subcommands:
+  serve              Start the isolated POST /relay/mcp listener + Unix-socket upstream IPC
+  listen             Run outbound harness listener + GHome resolved.json reconciler
+  token mint         Mint a per-(device, child) bearer token (stored hashed at rest)
+  token list         List minted relay tokens (metadata only)
+  token revoke <id>  Revoke a relay token immediately
+  canary             Run the release-SHA isolation canary and record receipt
+  catalog-refresh    Build & Ed25519-sign a per-age-band YouTube UULF watch catalog
+  sync-decision      Ingest one GHome decisionSyncCommand / bobochangDecisionSyncCommand payload
+  status             Show relay upstream status, active tokens, and canary certification
+
+Key flags:
+  serve:           [--host <ip>] [--port <n>] --db-path <file> --socket <sock> --secret-path <file>
+                   --allow-public-bind --allowed-host <host> --harness <id> --release-sha <sha>
+                   --tls-cert <file> --tls-key <file> --json
+  listen:          --harness <openclaw> --ghome-dir <dir> --resolved-path <file> --triage-inbox-dir <dir>
+                   --openclaw-bin <bin> --policy-file <file> --socket <sock> --secret-path <file> --db-path <file>
+                   --poll-ms <n> --reconcile-ms <n> --once --direct --json
+  token mint:      --device <id> --child <id> [--role kid_agent|parent_device] [--ttl-days <n>] --db-path <file> --json
+  token list:      [--child <id>] [--include-revoked] --db-path <file> --json
+  token revoke:    <token_id> | --token-id <id> --db-path <file> --json
+  canary:          [--harness openclaw] [--host <ip>] [--port <n>] [--allow-public-bind]
+                   [--release-sha <sha>] [--db-path <file>] [--no-record] --json
+  catalog-refresh: --child <id> --age-band <band> --channels <UC...,UC...> [--blocked-channels <csv>]
+                   [--blocked-keywords <csv>] [--daily-limit <min>] [--key-path <file>] [--out <file>]
+                   [--version <ver>] [--ttl-hours <n>] [--require-mfk] [--min-duration <sec>] [--no-store] --json
+  sync-decision:   [--file <json>] [--queue-id <id>] [--op-id <id>] [--action <act>] [--decision <yes|no|delegated>]
+                   [--resolved-at <iso>] [--undoable-until <iso>] [--parent-note <text>]
+                   [--resolved-path <file>] [--policy-file <file>] [--direct] --json
+  status:          [--harness openclaw] [--host <ip>] [--port <n>] [--allow-public-bind]
+                   [--release-sha <sha>] [--db-path <file>] [--resolved-path <file>] --json\n`);
+}
+
+function waitForShutdownSignal(onShutdown: () => Promise<void>): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let stopping = false;
+    const handler = (): void => {
+      if (stopping) return;
+      stopping = true;
+      process.off('SIGINT', handler);
+      process.off('SIGTERM', handler);
+      void onShutdown().finally(resolve);
+    };
+    process.on('SIGINT', handler);
+    process.on('SIGTERM', handler);
+  });
+}
+
+function deploymentFromArgs(args: string[]) {
+  return resolveRelayDeploymentConfig({
+    harnessId: readFlagValue(args, '--harness'),
+    host: readFlagValue(args, '--host'),
+    port: parseOptionalInt(readFlagValue(args, '--port'), '--port'),
+    allowPublicBind: hasFlag(args, '--allow-public-bind'),
+  });
+}
+
+async function runServe(args: string[]): Promise<void> {
+  const deploy = deploymentFromArgs(args);
+  const allowedHosts = readFlagValues(args, '--allowed-host');
+  const tlsCertPath = readFlagValue(args, '--tls-cert');
+  const tlsKeyPath = readFlagValue(args, '--tls-key');
+  const jsonMode = isJsonMode(args);
+
+  if ((tlsCertPath && !tlsKeyPath) || (!tlsCertPath && tlsKeyPath)) {
+    throw new Error('Both --tls-cert and --tls-key must be provided together');
+  }
+  const tls =
+    tlsCertPath && tlsKeyPath
+      ? { cert: readFileSync(tlsCertPath, 'utf8'), key: readFileSync(tlsKeyPath, 'utf8') }
+      : undefined;
+
+  const store = openStoreFromArgs(args);
+  const { socketPath, secretPath } = defaultSocketPaths(args);
+  const releaseSha = computeRelayReleaseSha(readFlagValue(args, '--release-sha'));
+  const configHash = deploy.configHash;
+
+  const ipcServer = await startUpstreamIpcServer({ store, socketPath, secretPath });
+  const mcpServer = startRelayMcpServer({
+    store,
+    hostname: deploy.host,
+    port: deploy.port,
+    allowPublicBind: deploy.allowPublicBind,
+    allowedHosts,
+    canary: { release_sha: releaseSha, config_hash: configHash },
+    youtubeApiKey: process.env.GBRAIN_RELAY_YOUTUBE_API_KEY,
+    tls,
+  });
+
+  const info = {
+    status: 'listening',
+    endpoint: mcpServer.url,
+    host: mcpServer.hostname,
+    port: mcpServer.port,
+    upstream_socket: ipcServer.socketPath,
+    release_sha: releaseSha,
+    config_hash: configHash,
+  };
+  await emitOutput(jsonMode, info, `gbrain relay listening on ${mcpServer.url} (upstream socket: ${ipcServer.socketPath})`);
+
+  await waitForShutdownSignal(async () => {
+    await mcpServer.stop();
+    await ipcServer.stop();
+    store.close();
+  });
+}
+
+async function runListen(args: string[]): Promise<void> {
+  const harness = readFlagValue(args, '--harness') ?? 'openclaw';
+  if (!SUPPORTED_RELAY_HARNESSES.includes(harness as (typeof SUPPORTED_RELAY_HARNESSES)[number])) {
+    throw new Error(`Unsupported --harness "${harness}". Supported: ${SUPPORTED_RELAY_HARNESSES.join(', ')}`);
+  }
+  const ghomeDir =
+    readFlagValue(args, '--ghome-dir') ??
+    process.env.GBRAIN_RELAY_GHOME_PATH ??
+    join(resolveDefaultRelayDir(), 'ghome');
+  const resolvedPath = readFlagValue(args, '--resolved-path');
+  const triageInboxDir = readFlagValue(args, '--triage-inbox-dir');
+  const openclawBin = readFlagValue(args, '--openclaw-bin') ?? process.env.GBRAIN_RELAY_OPENCLAW_BIN;
+  const policyFile = readFlagValue(args, '--policy-file') ?? process.env.GBRAIN_RELAY_POLICY_PATH;
+  const pollIntervalMs = parseOptionalInt(readFlagValue(args, '--poll-ms'), '--poll-ms') ?? 2000;
+  const reconcileIntervalMs = parseOptionalInt(readFlagValue(args, '--reconcile-ms'), '--reconcile-ms') ?? 5000;
+  const once = hasFlag(args, '--once');
+  const direct = hasFlag(args, '--direct');
+  const jsonMode = isJsonMode(args);
+
+  const policyProvider = policyFile ? loadRelayPolicyFile(policyFile) : undefined;
+  const adapter = createHarnessAdapter(harness, {
+    ghomeDir,
+    resolvedPath,
+    triageInboxDir,
+    openclawBin,
+  });
+
+  const directStore = direct ? openStoreFromArgs(args) : null;
+  const transport = directStore
+    ? createStoreBackedTransport(directStore)
+    : createIpcBackedTransport(createUpstreamIpcClient(defaultSocketPaths(args)));
+
+  const listener = new RelayListener({
+    transport,
+    adapter,
+    policyProvider,
+    pollIntervalMs,
+    reconcileIntervalMs,
+    onLog: (line) => {
+      if (!jsonMode) console.error(line);
+    },
+  });
+
+  if (once) {
+    try {
+      await listener.register();
+      const tick = await listener.runOnce();
+      await emitOutput(
+        jsonMode,
+        { harness, endpoint_id: listener.endpointId, ...tick },
+        `relay listen (${harness}): pulled=${tick.pulled} triaged=${tick.triaged} answered=${tick.answered} finalized=${tick.reconcile.finalized}`,
+      );
+    } finally {
+      await listener.stop();
+      directStore?.close();
+    }
+    return;
+  }
+
+  let startupError: unknown = null;
+  const startPromise = listener.start().catch((err) => {
+    startupError = err;
+  });
+  if (!jsonMode) {
+    console.log(`gbrain relay listen running (harness=${harness}, endpoint=${listener.endpointId})`);
+  }
+  await Promise.race([
+    startPromise,
+    waitForShutdownSignal(async () => {
+      await listener.stop();
+      directStore?.close();
+    }),
+  ]);
+  await listener.stop();
+  directStore?.close();
+  if (startupError) {
+    const msg = startupError instanceof Error ? startupError.message : String(startupError);
+    throw new Error(`Relay listener failed to start: ${msg}`);
+  }
+}
+
+async function runToken(args: string[]): Promise<void> {
+  const action = args[0];
+  const rest = args.slice(1);
+  const jsonMode = isJsonMode(rest);
+  const store = openStoreFromArgs(rest);
+
+  try {
+    if (action === 'mint') {
+      const deviceId = readFlagValue(rest, '--device');
+      const childId = readFlagValue(rest, '--child');
+      const roleRaw = readFlagValue(rest, '--role') ?? 'kid_agent';
+      const ttlDays = parseOptionalInt(readFlagValue(rest, '--ttl-days'), '--ttl-days') ?? 30;
+      if (!deviceId || !childId) {
+        throw new Error('gbrain relay token mint requires --device <id> and --child <id>');
+      }
+      if (roleRaw !== 'kid_agent' && roleRaw !== 'parent_device') {
+        throw new Error('--role must be kid_agent or parent_device');
+      }
+      const minted = store.mintToken({
+        device_id: deviceId,
+        child_id: childId,
+        role: roleRaw as RelayRole,
+        ttl_seconds: ttlDays * 86400,
+      });
+      await emitOutput(
+        jsonMode,
+        minted,
+        [
+          'Minted relay token (shown once — save securely):',
+          `  token:      ${minted.token}`,
+          `  token_id:   ${minted.record.token_id}`,
+          `  device_id:  ${minted.record.device_id}`,
+          `  child_id:   ${minted.record.child_id}`,
+          `  role:       ${minted.record.role}`,
+          `  expires_at: ${minted.record.expires_at}`,
+        ].join('\n'),
+      );
+      return;
+    }
+
+    if (action === 'list') {
+      const childId = readFlagValue(rest, '--child');
+      const includeRevoked = hasFlag(rest, '--include-revoked');
+      const tokens = store.listTokens({ child_id: childId, include_revoked: includeRevoked });
+      const lines =
+        tokens.length === 0
+          ? 'No relay tokens found.'
+          : tokens
+              .map((t) => {
+                const state = t.revoked_at ? `revoked(${t.revoked_at})` : `active(exp ${t.expires_at})`;
+                return `${t.token_id}  child=${t.child_id}  device=${t.device_id}  role=${t.role}  ${state}`;
+              })
+              .join('\n');
+      await emitOutput(jsonMode, { tokens }, lines);
+      return;
+    }
+
+    if (action === 'revoke') {
+      const tokenId =
+        readFlagValue(rest, '--token-id') ??
+        readFirstPositional(rest, new Set(['--db-path', '--token-id', '--child', '--device', '--role', '--ttl-days']));
+      if (!tokenId) {
+        throw new Error('gbrain relay token revoke requires <token_id> or --token-id <id>');
+      }
+      const revoked = store.revokeToken(tokenId);
+      await emitOutput(
+        jsonMode,
+        { token_id: tokenId, revoked },
+        revoked ? `Revoked relay token ${tokenId}` : `Relay token ${tokenId} not found or already revoked`,
+      );
+      if (!revoked) setCliExitVerdict(1);
+      return;
+    }
+
+    throw new Error('Usage: gbrain relay token <mint|list|revoke> [options]');
+  } finally {
+    store.close();
+  }
+}
+
+async function runCanary(args: string[]): Promise<void> {
+  const deploy = deploymentFromArgs(args);
+  const releaseSha = readFlagValue(args, '--release-sha');
+  const noRecord = hasFlag(args, '--no-record');
+  const jsonMode = isJsonMode(args);
+  const targetStore = noRecord ? undefined : openStoreFromArgs(args);
+
+  try {
+    const receipt = await runRelayIsolationCanary({
+      targetStore,
+      harnessId: deploy.harnessId,
+      host: deploy.host,
+      port: deploy.port,
+      allowPublicBind: deploy.allowPublicBind,
+      configHash: deploy.configHash,
+      releaseSha,
+      isolateProcessEnv: true,
+    });
+    const human = [
+      `Relay isolation canary ${receipt.passed ? 'PASSED' : 'FAILED'} (release_sha=${receipt.release_sha}, owner_reads=${receipt.owner_brain_reads}, sentinel_bytes=${receipt.sentinel_bytes_leaked})`,
+      ...receipt.checks.map((c) => `  [${c.passed ? 'PASS' : 'FAIL'}] ${c.name}${c.detail ? ` — ${c.detail}` : ''}`),
+    ].join('\n');
+    await emitOutput(jsonMode, receipt, human);
+    if (!receipt.passed) setCliExitVerdict(1);
+  } finally {
+    targetStore?.close();
+  }
+}
+
+async function runCatalogRefresh(args: string[]): Promise<void> {
+  const childId = readFlagValue(args, '--child');
+  const ageBand = readFlagValue(args, '--age-band') ?? '6-8';
+  const channelsRaw = readFlagValue(args, '--channels');
+  if (!childId || !channelsRaw) {
+    throw new Error('gbrain relay catalog-refresh requires --child <id> and --channels <UC...,UC...>');
+  }
+  const allowedChannelIds = channelsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+  const blockedChannelIds = (readFlagValue(args, '--blocked-channels') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const blockedKeywords = (readFlagValue(args, '--blocked-keywords') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const dailyLimitMinutes = parseOptionalInt(readFlagValue(args, '--daily-limit'), '--daily-limit') ?? 45;
+  const ttlHours = parseOptionalInt(readFlagValue(args, '--ttl-hours'), '--ttl-hours') ?? 24;
+  const minDurationSeconds = parseOptionalInt(readFlagValue(args, '--min-duration'), '--min-duration');
+  const requireMadeForKids = hasFlag(args, '--require-mfk');
+  const noStore = hasFlag(args, '--no-store');
+  const jsonMode = isJsonMode(args);
+  const outPath = readFlagValue(args, '--out');
+  const catalogVersion = readFlagValue(args, '--version');
+  const keyPath =
+    readFlagValue(args, '--key-path') ??
+    process.env.GBRAIN_RELAY_SIGNING_KEY_PATH ??
+    join(resolveDefaultRelayDir(), 'catalog-signing.ed25519.der');
+
+  const keyPair = ensureCatalogSigningKey(keyPath);
+  const store = noStore ? undefined : openStoreFromArgs(args);
+
+  try {
+    const result = await refreshSignedCatalog({
+      childId,
+      ageBand,
+      allowedChannelIds,
+      blockedChannelIds,
+      blockedKeywords,
+      dailyLimitMinutes,
+      keyPair,
+      catalogVersion,
+      ttlSeconds: ttlHours * 3600,
+      youtubeApiKey: process.env.GBRAIN_RELAY_YOUTUBE_API_KEY,
+      requireMadeForKids,
+      minDurationSeconds,
+      outPath,
+      store,
+    });
+    await emitOutput(
+      jsonMode,
+      {
+        catalog_version: result.catalog_version,
+        child_id: result.child_id,
+        age_band: result.age_band,
+        video_count: result.video_count,
+        key_id: result.key_id,
+        public_key_b64url: result.public_key_b64url,
+        out_path: result.out_path ?? null,
+      },
+      `Signed catalog ${result.catalog_version} for ${result.child_id} (${result.age_band}): ${result.video_count} videos, key_id=${result.key_id}`,
+    );
+  } finally {
+    store?.close();
+  }
+}
+
+async function runSyncDecision(args: string[]): Promise<void> {
+  const jsonMode = isJsonMode(args);
+  const direct = hasFlag(args, '--direct');
+  const filePath = readFlagValue(args, '--file');
+  let entry: GHomeResolvedEntry;
+
+  if (filePath) {
+    let rawParsed: unknown;
+    try {
+      rawParsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    } catch (err) {
+      throw new Error(`Invalid JSON in --file ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    entry = parseStrictPushDecisionEntry(rawParsed);
+  } else {
+    const queueId = readFlagValue(args, '--queue-id');
+    if (!queueId) {
+      throw new Error('gbrain relay sync-decision requires --file <json> or --queue-id <bobochang:op_id>');
+    }
+    const rawDecision = readFlagValue(args, '--decision');
+    if (
+      rawDecision !== undefined &&
+      rawDecision !== 'yes' &&
+      rawDecision !== 'no' &&
+      rawDecision !== 'delegated'
+    ) {
+      throw new Error('--decision must be yes, no, or delegated');
+    }
+    entry = {
+      queue_id: queueId,
+      op_id: readFlagValue(args, '--op-id') ?? null,
+      action: readFlagValue(args, '--action') ?? null,
+      decision: rawDecision,
+      resolved_at: readFlagValue(args, '--resolved-at') ?? new Date().toISOString(),
+      undoable_until: readFlagValue(args, '--undoable-until') ?? null,
+      parent_note: readFlagValue(args, '--parent-note') ?? null,
+    };
+  }
+
+  const resolvedPath = readFlagValue(args, '--resolved-path');
+  const policyFile = readFlagValue(args, '--policy-file') ?? process.env.GBRAIN_RELAY_POLICY_PATH;
+  const policyProvider = policyFile ? loadRelayPolicyFile(policyFile) : undefined;
+  const choreStarsResolver = policyProvider?.getChoreList
+    ? (work: { child_id: string; payload: Record<string, unknown> | null }): number => {
+        const ruleId = typeof work.payload?.rule_id === 'string' ? work.payload.rule_id : null;
+        if (!ruleId) return 1;
+        const list = policyProvider.getChoreList?.(work.child_id);
+        if (!list || list instanceof Promise) return 1;
+        const matched = list.chores?.find((c) => c.rule_id === ruleId);
+        return matched && Number.isInteger(matched.stars) && matched.stars >= 1 && matched.stars <= 50 ? matched.stars : 1;
+      }
+    : undefined;
+  const directStore = direct ? openStoreFromArgs(args) : null;
+  const backend: ReconcilerBackend = directStore
+    ? createStoreBackedTransport(directStore)
+    : createIpcBackedTransport(createUpstreamIpcClient(defaultSocketPaths(args)));
+
+  try {
+    const outcome = await reconcileSingleSyncEntry({ backend, entry, resolvedPath, choreStarsResolver });
+    await emitOutput(jsonMode, { queue_id: entry.queue_id, outcome }, `sync-decision ${entry.queue_id}: ${outcome}`);
+  } finally {
+    directStore?.close();
+  }
+}
+
+async function runStatus(args: string[]): Promise<void> {
+  const jsonMode = isJsonMode(args);
+  const deploy = deploymentFromArgs(args);
+  const store = openStoreFromArgs(args);
+
+  try {
+    const upstream = store.getUpstreamStatus();
+    const tokens = store.listTokens({ include_revoked: false });
+    const awaiting = store.listAwaitingParentWork(200);
+    const releaseSha = computeRelayReleaseSha(readFlagValue(args, '--release-sha'));
+    const configHash = deploy.configHash;
+    const validCanary = store.getValidCanaryReceipt({ release_sha: releaseSha, config_hash: configHash });
+    const latestCanary = store.getLatestCanaryReceipt();
+    const resolvedCheckPath = readFlagValue(args, '--resolved-path');
+    const resolvedHealth = resolvedCheckPath ? readGHomeResolvedFile(resolvedCheckPath).state : null;
+
+    const report = {
+      store_kind: store.kind,
+      upstream_status: upstream.status,
+      last_seen_at: upstream.last_seen_at,
+      active_tokens: tokens.length,
+      awaiting_parent: awaiting.length,
+      host: deploy.host,
+      port: deploy.port,
+      release_sha: releaseSha,
+      config_hash: configHash,
+      canary_valid: validCanary !== null,
+      latest_canary_at: latestCanary?.passed_at ?? null,
+      ask_dad_note_enabled: validCanary !== null,
+      ...(resolvedHealth ? { resolved_file_state: resolvedHealth } : {}),
+    };
+    await emitOutput(
+      jsonMode,
+      report,
+      `Relay status: upstream=${report.upstream_status} tokens=${report.active_tokens} awaiting_parent=${report.awaiting_parent} canary_valid=${report.canary_valid}`,
+    );
+  } finally {
+    store.close();
+  }
+}
+
+export async function runRelayCommand(args: string[]): Promise<void> {
+  const sub = args[0];
+  if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+    await printRelayHelp();
+    return;
+  }
+  const rest = args.slice(1);
+  if (hasFlag(rest, '--help') || hasFlag(rest, '-h')) {
+    await printRelayHelp();
+    return;
+  }
+
+  switch (sub) {
+    case 'serve':
+      await runServe(rest);
+      return;
+    case 'listen':
+      await runListen(rest);
+      return;
+    case 'token':
+      await runToken(rest);
+      return;
+    case 'canary':
+      await runCanary(rest);
+      return;
+    case 'catalog-refresh':
+      await runCatalogRefresh(rest);
+      return;
+    case 'sync-decision':
+      await runSyncDecision(rest);
+      return;
+    case 'status':
+      await runStatus(rest);
+      return;
+    default:
+      throw new Error(
+        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, canary, catalog-refresh, sync-decision, status.`,
+      );
+  }
+}

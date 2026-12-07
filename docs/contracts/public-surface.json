@@ -169,6 +169,7 @@
     "gbrain reindex-frontmatter",
     "gbrain reindex-search-vector",
     "gbrain reinit-pglite",
+    "gbrain relay",
     "gbrain remember",
     "gbrain remote",
     "gbrain repair",
