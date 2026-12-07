@@ -15,7 +15,7 @@ import express, { type Express, type NextFunction, type Request, type Response, 
 import cors from 'cors';
 import { readFileSync } from 'node:fs';
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
-import { loadOidcConfig, OidcConfigError, type ExternalOidcConfig } from '../core/oidc/config.ts';
+import { loadOidcConfig, OidcConfigError, type ExternalOidcConfig, type OidcShimConfig } from '../core/oidc/config.ts';
 import { ExternalOidcVerifier, type ExternalOidcVerifierOptions } from '../core/oidc/verifier.ts';
 import type { GBrainOAuthProvider, SqlQuery } from '../core/oauth-provider.ts';
 import { parseScopeString } from '../core/scope.ts';
@@ -88,16 +88,10 @@ export function asInvalidGrant(grantType: string | null, status: number, body: u
   return pattern && pattern.test(description) ? { ...(body as Record<string, unknown>), error: 'invalid_grant' } : null;
 }
 
-/**
- * Mount the discovery patch and (when configured) the /oidc shim. Called by mountOAuth before the SDK auth router, so
- * the protected-resource metadata patch sees the SDK's document. `oauthCors` is mountOAuth's default-deny gate.
- */
-export function mountExternalOidc(app: Express, ctx: ServeHttpContext, oauthCors: RequestHandler): void {
-  const oidc = ctx.externalOidc;
-  if (!oidc || !oidc.config.advertise) return;
-  const { config, verifier, shimIssuer } = oidc;
-  const prmPath = new URL(ctx.resourceMetadataUrl).pathname;
-  app.use((req: Request, res: Response, next: NextFunction) => {
+/** Protected-resource metadata: the external issuer (or the /oidc shim) first, gbrain's own issuer kept after it. */
+function prmPatch(oidc: ExternalOidc, prmPath: string): RequestHandler {
+  const { config, shimIssuer } = oidc;
+  return (req: Request, res: Response, next: NextFunction) => {
     if (req.method === 'GET' && (req.path === prmPath || req.path === '/.well-known/oauth-protected-resource')) {
       const origJson = res.json.bind(res);
       (res as any).json = (body: any) => {
@@ -110,14 +104,15 @@ export function mountExternalOidc(app: Express, ctx: ServeHttpContext, oauthCors
       };
     }
     next();
-  });
-  if (!config.shim || !shimIssuer) return;
-  const shim = config.shim;
+  };
+}
 
-  const metadata = async (_req: Request, res: Response) => {
+/** The shim's authorization-server metadata, built from the issuer's own endpoints. */
+function shimMetadata(oidc: ExternalOidc, shim: OidcShimConfig, shimIssuer: string): RequestHandler {
+  return async (_req: Request, res: Response) => {
     let upstream;
     try {
-      upstream = await verifier.discovery.metadata();
+      upstream = await oidc.verifier.discovery.metadata();
     } catch (e) {
       console.error(`[oidc] shim metadata: issuer discovery failed: ${e instanceof Error ? e.message : String(e)}`);
       res.status(503).json({ error: 'temporarily_unavailable', error_description: 'authorization server metadata unavailable' });
@@ -127,7 +122,7 @@ export function mountExternalOidc(app: Express, ctx: ServeHttpContext, oauthCors
       res.status(503).json({ error: 'temporarily_unavailable', error_description: 'issuer publishes no authorization or token endpoint' });
       return;
     }
-    const doc: Record<string, unknown> = {
+    res.set('Cache-Control', 'public, max-age=300').json({
       issuer: shimIssuer,
       authorization_endpoint: upstream.authorization_endpoint,
       token_endpoint: shim.tokenProxy ? `${shimIssuer}/token` : upstream.token_endpoint,
@@ -138,63 +133,81 @@ export function mountExternalOidc(app: Express, ctx: ServeHttpContext, oauthCors
       grant_types_supported: ['authorization_code', 'refresh_token'],
       code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none'],
-      scopes_supported: config.scopes,
-    };
-    res.set('Cache-Control', 'public, max-age=300').json(doc);
+      scopes_supported: oidc.config.scopes,
+    });
   };
-  // RFC 8414 path insertion, OIDC Discovery path append, and the path-inserted OIDC variant MCP clients also probe.
-  for (const path of ['/.well-known/oauth-authorization-server/oidc', '/.well-known/openid-configuration/oidc',
-    '/oidc/.well-known/openid-configuration', '/oidc/.well-known/oauth-authorization-server']) {
-    app.get(path, cors(), metadata);
-  }
+}
 
-  if (shim.publicClientId) {
-    const clientId = shim.publicClientId;
-    app.post('/oidc/register', oauthCors, express.json({ limit: '16kb' }), (req: Request, res: Response) => {
-      // RFC 7591 answer that always names the one public client pre-registered at the IdP. Nothing is stored and no
-      // secret is issued; which redirect URIs work is decided by the IdP's client configuration, not by this request.
-      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {};
-      const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((u): u is string => typeof u === 'string').slice(0, 10) : [];
-      res.status(201).set(TOKEN_RESPONSE_HEADERS).json({
-        client_id: clientId,
-        client_id_issued_at: Math.floor(Date.now() / 1000),
-        ...(typeof body.client_name === 'string' ? { client_name: body.client_name.slice(0, 200) } : {}),
-        redirect_uris: redirectUris,
-        grant_types: ['authorization_code', 'refresh_token'],
-        response_types: ['code'],
-        token_endpoint_auth_method: 'none',
-      });
+/**
+ * RFC 7591 answer that always names the one public client pre-registered at the IdP. Nothing is stored and no secret
+ * is issued; which redirect URIs work is decided by the IdP's client configuration, not by this request.
+ */
+function shimRegistration(clientId: string): RequestHandler {
+  return (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {};
+    const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((u): u is string => typeof u === 'string').slice(0, 10) : [];
+    res.status(201).set(TOKEN_RESPONSE_HEADERS).json({
+      client_id: clientId,
+      client_id_issued_at: Math.floor(Date.now() / 1000),
+      ...(typeof body.client_name === 'string' ? { client_name: body.client_name.slice(0, 200) } : {}),
+      redirect_uris: redirectUris,
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
     });
-  }
+  };
+}
 
-  if (shim.tokenProxy) {
-    app.post('/oidc/token', oauthCors, ctx.ccRateLimiter, express.raw({ type: () => true, limit: '16kb' }), async (req: Request, res: Response) => {
-      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      const contentType = req.get('content-type') ?? 'application/x-www-form-urlencoded';
-      const grantType = /x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(raw.toString('utf8')).get('grant_type') : null;
-      let upstream: globalThis.Response;
-      try {
-        const { token_endpoint } = await verifier.discovery.metadata();
-        if (!token_endpoint) throw new Error('issuer publishes no token endpoint');
-        const headers: Record<string, string> = { 'Content-Type': contentType, Accept: 'application/json' };
-        const authorization = req.get('authorization');
-        if (authorization) headers.Authorization = authorization;
-        upstream = await oidc.fetch(token_endpoint, { method: 'POST', body: new Uint8Array(raw), headers, redirect: 'error', signal: AbortSignal.timeout(15_000) });
-      } catch (e) {
-        console.error(`[oidc] token proxy: issuer unreachable: ${e instanceof Error ? e.message : String(e)}`);
-        res.status(503).set(TOKEN_RESPONSE_HEADERS).json({ error: 'temporarily_unavailable', error_description: 'authorization server unreachable' });
-        return;
-      }
-      const text = await upstream.text();
-      let body: unknown = null;
-      try { body = JSON.parse(text); } catch { body = null; }
-      const rewritten = shim.rewriteInvalidGrant ? asInvalidGrant(grantType, upstream.status, body) : null;
-      if (rewritten) {
-        console.error(`[oidc] token proxy: issuer rejected a ${grantType} grant with invalid_request; answering invalid_grant`);
-        res.status(400).set(TOKEN_RESPONSE_HEADERS).json(rewritten);
-        return;
-      }
-      res.status(upstream.status).set(TOKEN_RESPONSE_HEADERS).type(upstream.headers.get('content-type') ?? 'application/json').send(text);
-    });
+/** Pass-through to the issuer's token endpoint; with rewriteInvalidGrant a dead grant's invalid_request is invalid_grant. */
+function shimTokenProxy(oidc: ExternalOidc, shim: OidcShimConfig): RequestHandler {
+  return async (req: Request, res: Response) => {
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const contentType = req.get('content-type') ?? 'application/x-www-form-urlencoded';
+    const grantType = /x-www-form-urlencoded/i.test(contentType) ? new URLSearchParams(raw.toString('utf8')).get('grant_type') : null;
+    let upstream: globalThis.Response;
+    try {
+      const { token_endpoint } = await oidc.verifier.discovery.metadata();
+      if (!token_endpoint) throw new Error('issuer publishes no token endpoint');
+      const headers: Record<string, string> = { 'Content-Type': contentType, Accept: 'application/json' };
+      const authorization = req.get('authorization');
+      if (authorization) headers.Authorization = authorization;
+      upstream = await oidc.fetch(token_endpoint, { method: 'POST', body: new Uint8Array(raw), headers, redirect: 'error', signal: AbortSignal.timeout(15_000) });
+    } catch (e) {
+      console.error(`[oidc] token proxy: issuer unreachable: ${e instanceof Error ? e.message : String(e)}`);
+      res.status(503).set(TOKEN_RESPONSE_HEADERS).json({ error: 'temporarily_unavailable', error_description: 'authorization server unreachable' });
+      return;
+    }
+    const text = await upstream.text();
+    let body: unknown = null;
+    try { body = JSON.parse(text); } catch { body = null; }
+    const rewritten = shim.rewriteInvalidGrant ? asInvalidGrant(grantType, upstream.status, body) : null;
+    if (rewritten) {
+      console.error(`[oidc] token proxy: issuer rejected a ${grantType} grant with invalid_request; answering invalid_grant`);
+      res.status(400).set(TOKEN_RESPONSE_HEADERS).json(rewritten);
+      return;
+    }
+    res.status(upstream.status).set(TOKEN_RESPONSE_HEADERS).type(upstream.headers.get('content-type') ?? 'application/json').send(text);
+  };
+}
+
+/** RFC 8414 path insertion, OIDC Discovery path append, and the path-inserted OIDC variant MCP clients also probe. */
+const SHIM_METADATA_PATHS = ['/.well-known/oauth-authorization-server/oidc', '/.well-known/openid-configuration/oidc',
+  '/oidc/.well-known/openid-configuration', '/oidc/.well-known/oauth-authorization-server'];
+
+/**
+ * Mount the discovery patch and (when configured) the /oidc shim. Called by mountOAuth before the SDK auth router, so
+ * the protected-resource metadata patch sees the SDK's document. `oauthCors` is mountOAuth's default-deny gate.
+ * Every registration sits under a condition: with OIDC off or not advertised, nothing is mounted.
+ */
+export function mountExternalOidc(app: Express, ctx: ServeHttpContext, oauthCors: RequestHandler): void {
+  const oidc = ctx.externalOidc;
+  if (oidc && oidc.config.advertise) {
+    app.use(prmPatch(oidc, new URL(ctx.resourceMetadataUrl).pathname));
+    const shim = oidc.config.shim;
+    if (shim && oidc.shimIssuer) {
+      for (const path of SHIM_METADATA_PATHS) app.get(path, cors(), shimMetadata(oidc, shim, oidc.shimIssuer));
+      if (shim.publicClientId) app.post('/oidc/register', oauthCors, express.json({ limit: '16kb' }), shimRegistration(shim.publicClientId));
+      if (shim.tokenProxy) app.post('/oidc/token', oauthCors, ctx.ccRateLimiter, express.raw({ type: () => true, limit: '16kb' }), shimTokenProxy(oidc, shim));
+    }
   }
 }
