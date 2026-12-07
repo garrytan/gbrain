@@ -4,7 +4,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PAGES, fixedVector } from './fixture.ts';
-import { classify, compareRows, renderReport, type ProbeRow } from './report.ts';
+import { classify, compareRows, renderReport, importCommitted, type ProbeRow } from './report.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const CLI = join(ROOT, 'src/cli.ts');
@@ -89,7 +89,11 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
                   const receipt = await client.callTool({ name: step.verb === 'import' ? 'put_pages' : 'get_write_request', arguments: { request_id: id } }, undefined, { timeout: Math.max(1, deadline - Date.now()) });
                   const body = JSON.parse((receipt.content as Array<{ text?: string }>).map(c => c.text ?? '').join('\n').split('\n')[0]);
                   if (receipt.isError || ['failed', 'rejected', 'refused'].includes(body.state)) { code = 1; output = JSON.stringify(receipt); break; }
-                  if ((body.terminal && !['queued', 'pending', 'running'].includes(body.links?.state)) || (body.state === 'committed' && (body.effects ?? []).every((e: { state: string }) => e.state === 'committed'))) { done = true; break; }
+                  if (step.verb === 'import') {
+                    output = JSON.stringify(receipt);
+                    if (importCommitted(body, Object.keys(PAGES).length)) { done = true; break; }
+                    if (body.terminal && body.state !== 'committed') { code = 1; break; }
+                  } else if (body.state === 'committed' && (body.effects ?? []).every((e: { state: string }) => e.state === 'committed')) { done = true; break; }
                   await Bun.sleep(Math.min(100, Math.max(0, deadline - Date.now())));
                 }
                 if (!done) { code = 1; output += '\nwrite_not_settled'; }

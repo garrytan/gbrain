@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { YAML } from 'bun';
-import { classify, compareRows, renderReport, type ProbeRow } from '../../scripts/fresh-init/report.ts';
+import { classify, compareRows, renderReport, importCommitted, type ProbeRow } from '../../scripts/fresh-init/report.ts';
 
 const row = (arm: string, patch: Partial<ProbeRow> = {}): ProbeRow => ({
   arm, surface: 'cli', verb: 'get', status: 'pass', code: '0', output: 'Bicycle chain care', ms: 1, ...patch,
@@ -15,6 +15,10 @@ describe('fresh-init diagnostic report', () => {
     expect(diagnostic?.['continue-on-error']).toBe(true);
     expect(diagnostic?.run).toContain('scripts/fresh-init-report.ts');
     expect(steps.some((s: { with?: Record<string, string> }) => s.with?.name === 'fresh-init-diagnostic' && s.with.path === '.context/fresh-init/')).toBe(true);
+  });
+  test('partial MCP imports cannot pass and wire refusals preserve codes', () => {
+    expect(importCommitted({ state: 'partial', terminal: true, counts: { total: 7, committed: 6, failed: 1 }, links: { state: 'committed' } }, 7)).toBe(false);
+    expect(classify(1, JSON.stringify({ isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'engine_capability_missing' }) }] }))).toEqual({ status: 'refused', code: 'engine_capability_missing' });
   });
   test('typed refusals keep their operator code', () => {
     expect(classify(1, '{"code":"engine_capability_missing","message":"not served"}')).toEqual({ status: 'refused', code: 'engine_capability_missing' });

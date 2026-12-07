@@ -4,10 +4,25 @@ export interface ProbeRow {
   comparison?: string;
 }
 export function classify(exit: number, output: string): Pick<ProbeRow, 'status' | 'code'> {
-  const code = output.match(/"(?:code|error)"\s*:\s*"([a-z][a-z_]+)"/)?.[1];
+  function typed(value: unknown): string | undefined {
+    if (typeof value === 'string') { try { return typed(JSON.parse(value)); } catch { return undefined; } }
+    if (!value || typeof value !== 'object') return undefined;
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.code === 'string') return obj.code;
+    if (typeof obj.error === 'string') return obj.error;
+    return Object.values(obj).map(typed).find(Boolean);
+  }
+  let code: string | undefined;
+  try { code = typed(JSON.parse(output)); } catch { /* Non-JSON CLI crashes retain their exit code. */ }
   const refused = code && /capability|unsupported|refus|not_supported|unknown_flag/.test(code);
   if (refused) return { status: 'refused', code };
   return { status: exit === 0 && !/"isError"\s*:\s*true/.test(output) ? 'pass' : 'fail', code: code ?? String(exit) };
+}
+export function importCommitted(receipt: Record<string, any>, expected: number): boolean {
+  return receipt.state === 'committed' && receipt.terminal === true && receipt.counts?.total === expected &&
+    receipt.counts?.committed === expected && receipt.counts?.failed === 0 &&
+    Array.isArray(receipt.pages) && receipt.pages.length === expected && receipt.pages.every((p: { state: string }) => p.state === 'committed') &&
+    !['queued', 'pending', 'running'].includes(receipt.links?.state);
 }
 const VOLATILE = new Set(['created_at', 'updated_at', 'recorded_at', 'request_id', 'write_request_id', 'elapsed_ms', 'duration_ms', 'latency_ms']);
 function normalise(value: unknown): unknown {
