@@ -1,0 +1,25 @@
+Sun 23:36:24 start 5.1c arm postgres plan fa62a8ed7d repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Sun 23:36:31 cut: blob check 5.1c: 2150 of 2150 copied files match their source blob; 95 rebuilt hub files; 1540 absent
+Sun 23:36:31 addition addb2fe8c0 (src/shadow/child.ts,test/rust-engine-private-reads.test.ts) applied
+Sun 23:36:31 addition 4fb868192f covered by the cut (4 markers)
+Sun 23:36:31 cut committed in its worktree: 6033a103a3
+Sun 23:36:31 addon 5.1c ca01c84b9456e1eb
+Mon 04:14:36 postgres lanes done in 16685s; rc!=0: 7
+Mon 04:14:36 suite: 22539 pass / 39 fail / 266 skip / 1 errors; failing files 17
+Mon 04:14:36 parse check: failing.tsv holds 40 (shards: 39 fail, 1 errors)
+Mon 04:18:58 addon G built 5ff4162efe18f279
+Mon 04:18:58 addon G 5ff4162efe18f279
+Mon 04:23:20 addon master built 45c1a800c89a0f0e
+Mon 04:23:20 addon master 45c1a800c89a0f0e
+Mon 05:08:25 solo: 17 files, 3 at once, 2705s
+Mon 05:08:25 solo done
+Mon 05:08:25 done 5.1c
+# runner notes (added by the runner, not driver output)
+# pgreset.ts imports 'postgres'; the repo has it only as the #postgres import map (vendor/postgres), so run 1 stopped at Sun 23:35:45 UTC
+#   ("Cannot find package 'postgres'"). Workaround: symlink node_modules/postgres -> ../vendor/postgres in the driver clone only.
+# Unit-arms lane: 1008 files on 3 servers needed about 5 h, past run.sh's 7200 s timeout. The runner started 9 extra servers
+#   (fu-pg4..fu-pg12, 127.0.0.1:5444-5452) and an arms-tail runner (same command: bun --no-env-file test --timeout=120000 <file>,
+#   GBRAIN_TEST_ALLOW_DATABASE_URL=1, one file per server at a time, 900 s per-file cap) that took the queue from its end, 03:04:51-04:13:28 UTC.
+#   The main lane ran 331 files (queue head); the tail ran the other 677 (shards/arms-tail.log, in ::group:: form). At 04:14:36 the runner
+#   stopped the main lane (SIGTERM; arms rc 130) once all 1008 files had a result; no file was lost or counted twice.
+# sudo dmesg | grep -i oom: no lines.

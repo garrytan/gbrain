@@ -1,0 +1,17 @@
+test/belief-ledger-fingerprint-v3.test.ts	2	cut=1/10/2	gcopy=-	G=0/12/0	master=absent	class=cut-caused
+test/e2e/function-search-path-postgres.test.ts	1	cut=1/0/1	gcopy=0/10/0	G=0/10/0	master=0/10/0	class=test-copy
+test/e2e/managed-import-crash.test.ts	2	cut=1/2/2	gcopy=-	G=0/4/0	master=0/4/0	class=cut-caused
+test/e2e/persistence-claim-committed-probe-7649-postgres.test.ts	4	cut=1/1/4	gcopy=0/5/0	G=0/5/0	master=0/5/0	class=test-copy
+test/e2e/persistence-request-indexes-postgres.test.ts	4	cut=1/2/4	gcopy=0/7/0	G=0/7/0	master=0/6/0	class=test-copy
+test/e2e/persistence-sync-options-parity.test.ts	15	cut=1/91/15	gcopy=-	G=0/107/0	master=0/106/0	class=cut-caused
+test/e2e/put-pages-group-postgres.test.ts	1	cut=1/2/1	gcopy=0/3/0	G=0/3/0	master=0/3/0	class=test-copy
+test/e2e/shadow-reseed.test.ts	1	cut=1/13/1	gcopy=-	G=1/13/1	master=1/13/1	class=other:machine(fails-on-cut-G-master)
+test/e2e/shadow-seed-pieces.test.ts	1	cut=1/13/1	gcopy=-	G=1/13/1	master=1/13/1	class=other:machine(docker-port-5443-vs-5432)
+test/e2e/shadow-write-compare.test.ts	2	cut=1/222/2	gcopy=-	G=1/223/3	master=1/221/3	class=other:machine(late-capture-samples-on-cut-G-master)
+test/e2e/typed-preparation-reads-guard-postgres.test.ts	1	cut=1/47/1	gcopy=1/0/1	G=1/74/0	master=0/48/0	class=fixed-in-p16.1
+test/fact-fingerprint-corpus.test.ts	1	cut=1/1/1	gcopy=0/2/0	G=0/2/0	master=0/2/0	class=test-copy
+test/managed-sync-foreground-priority.test.ts	1	cut=1/7/1	gcopy=0/8/0	G=0/8/0	master=0/8/0	class=test-copy
+test/managed-sync-lanes.test.ts	1	cut=1/17/1	gcopy=0/18/0	G=0/18/0	master=0/18/0	class=test-copy
+test/page-purge-journal-timeout-6511.test.ts	3	cut=1/28/2	gcopy=-	G=0/30/0	master=0/30/0	class=fixed-in-p16.2
+test/e2e/shadow-follow.test.ts	0	cut=1/0/0	gcopy=-	G=1/0/0	master=1/0/0	class=other:machine(run-e2e-180s-file-timeout-on-cut-G-master)
+test/e2e/sharing-contract-postgres.test.ts	0	cut=1/0/0	gcopy=-	G=1/0/0	master=1/0/0	class=other:machine(run-e2e-180s-file-timeout-on-cut-G-master)
