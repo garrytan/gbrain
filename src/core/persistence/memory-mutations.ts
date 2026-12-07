@@ -399,7 +399,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   const sub = await submission(ctx, operation, params);
   if (sub.prior) {
     const replayed = await waitForWrite(ctx.engine, sub.prior, ctx.config, waitMs ?? ctx.writeWaitMs);
-    return withStaleCompiledViews(ctx, replayed, await withSimilarActive(ctx, operation, sub.sourceId, sub.p, writeResponse(replayed)));
+    return withStaleCompiledViews(ctx, replayed, await withSimilarActive(ctx, operation, sub.sourceId, sub.p, writeResponse(replayed)), replayed.slug ? [replayed.slug] : []);
   }
   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
   const id = Number(p.id);
@@ -507,7 +507,8 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     intent: { ...callerIntent, reason, semantic_review: !ownPage && p.semantic_review !== false, ...(ownPage ? { member_page: ownPage } : {}), ...(ownerReach ? { owner_reach: true } : {}) }, authority,
     worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true });
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitMs ?? ctx.writeWaitMs);
-  return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)));
+  const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);
+  return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)), affectedSlugs);
 }
 
 /**
@@ -519,9 +520,10 @@ async function withStaleCompiledViews(
   ctx: OperationContext,
   written: WriteRequest,
   response: Record<string, unknown>,
+  affectedSlugs: readonly string[] = [],
 ): Promise<Record<string, unknown>> {
   if (ctx.remote !== false || written.state !== 'committed') return response;
-  const affected = (written.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string; pages?: string[] } } | null)?._affected_withdrawal;
+  const affected = (written.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string } } | null)?._affected_withdrawal;
   if (!affected || affected.visibility !== 'world') return response;
   try {
     const { findStaleCompiledViewsForWithdrawal } = await import('../context/compiled-core.ts');
@@ -529,7 +531,7 @@ async function withStaleCompiledViews(
       sourceId: written.source_id,
       subject: affected.subject ?? '*',
       visibility: 'world',
-      pages: Array.isArray(affected.pages) ? affected.pages : [],
+      pages: affectedSlugs,
     });
     return stale.length > 0 ? { ...response, stale_compiled_views: stale } : response;
   } catch {

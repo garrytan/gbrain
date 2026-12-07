@@ -41,6 +41,7 @@ import {
   COMPILED_BLOCK_BEGIN,
   COMPILED_BLOCK_END,
   ensureGitExcluded,
+  extractManagedBlock,
   formatShellCommand,
   gitRoot,
   isGitTracked,
@@ -50,10 +51,11 @@ import {
   type CompiledViewRenderedRef,
 } from '../core/context/compiled-core.ts';
 import {
+  blockContentSha256,
   dedupeWithdrawalRefs,
-  readCompiledRefLiveState,
   readCompiledWithdrawalDigest,
 } from '../core/context/compiled-withdrawal-digest.ts';
+import { ruleSlugOf } from '../core/rules/record.ts';
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -292,16 +294,19 @@ export interface CompileSnapshotResult {
   withdrawalFp: string;
 }
 
-/** Build typed refresh_argv preserving every output-shaping compile flag. */
-export function buildCompileRefreshArgv(flags: CompileFlags, sourceId: string): string[] {
+/**
+ * Build cwd-independent typed refresh_argv preserving every output-shaping
+ * compile flag plus the resolved source and absolute destination path so
+ * running the refresh command from any directory updates the exact tracked file.
+ */
+export function buildCompileRefreshArgv(flags: CompileFlags, sourceId: string, absOutPath: string): string[] {
   const argv = ['gbrain', 'compile-context', '--target', flags.target];
-  if (flags.source !== undefined) argv.push('--source', flags.source);
-  else if (flags.target !== 'codex-global' && sourceId !== 'default') argv.push('--source', sourceId);
-  if (flags.budget !== DEFAULT_COMPILE_BUDGET) argv.push('--budget', String(flags.budget));
-  if (flags.include?.length) argv.push('--include', flags.include.join(','));
   if (flags.includeCore && flags.target !== 'codex-global') argv.push('--include-core');
   if (flags.includeRules) argv.push('--include-rules');
-  if (flags.out) argv.push('--out', flags.out);
+  if (flags.target !== 'codex-global') argv.push('--source', sourceId);
+  if (flags.budget !== DEFAULT_COMPILE_BUDGET) argv.push('--budget', String(flags.budget));
+  if (flags.include?.length) argv.push('--include', flags.include.join(','));
+  if (flags.target !== 'codex-global' || flags.out) argv.push('--out', absOutPath);
   return argv;
 }
 
@@ -364,9 +369,13 @@ export async function compileContextInSnapshot(
     core = { text: block.text, revision: block.revision, command };
     coreRenderedRefs = block.pages.map(p => ({ source_id: p.source_id, slug: p.slug, revision: p.revision ?? null }));
   }
-  const rules = opts.includeRules
-    ? (await (await import('../core/rules/section.ts')).rulesSectionFor(tx, { remote: false, sourceId: opts.sourceId }))?.text
-    : undefined;
+  const rulesSection = opts.includeRules
+    ? await (await import('../core/rules/section.ts')).rulesSectionFor(tx, { remote: false, sourceId: opts.sourceId })
+    : null;
+  const ruleRenderedRefs: CompiledViewRenderedRef[] = (rulesSection?.rules ?? []).flatMap(r => {
+    const slug = ruleSlugOf(r.id);
+    return slug ? [{ source_id: opts.sourceId, slug, revision: r.revision || null }] : [];
+  });
   const compiled = await compileView({
     engine: tx,
     sourceId: opts.sourceId,
@@ -377,9 +386,9 @@ export async function compileContextInSnapshot(
     excludeSlugs,
     ...(core ? { core } : {}),
     ...(opts.target === 'codex-global' ? { coreOnly: true } : {}),
-    ...(rules ? { rules } : {}),
+    ...(rulesSection?.text ? { rules: rulesSection.text } : {}),
   });
-  const renderedRefs = dedupeWithdrawalRefs([...coreRenderedRefs, ...compiled.meta.rendered_refs]);
+  const renderedRefs = dedupeWithdrawalRefs([...coreRenderedRefs, ...ruleRenderedRefs, ...compiled.meta.rendered_refs]);
   const withdrawalFp = await readCompiledWithdrawalDigest(tx, renderedRefs);
   return {
     text: compiled.text,
@@ -483,16 +492,9 @@ export async function runCompileContext(
       ) {
         const refs = priorRecord.rendered_refs ?? snap.renderedRefs;
         const livePriorFp = await readCompiledWithdrawalDigest(tx, refs);
-        let revDrifted = false;
-        if (livePriorFp === priorRecord.withdrawal_fp && Array.isArray(priorRecord.rendered_refs) && priorRecord.rendered_refs.length > 0) {
-          const liveState = await readCompiledRefLiveState(tx, priorRecord.rendered_refs);
-          revDrifted = priorRecord.rendered_refs.some(ref => {
-            if (!liveState.sourcesWithWorldLedger.has(ref.source_id)) return false;
-            const liveRev = liveState.revisions.get(`${ref.source_id}\0${ref.slug}`);
-            return liveRev === undefined || (ref.revision != null && liveRev !== ref.revision);
-          });
-        }
-        drifted = livePriorFp !== priorRecord.withdrawal_fp || snap.withdrawalFp !== priorRecord.withdrawal_fp || revDrifted;
+        // Only classify stale_reason='withdrawal' when the withdrawal/purge digest itself changed;
+        // ordinary content edits in a source with historical tombstones report stale_reason='content'.
+        drifted = livePriorFp !== priorRecord.withdrawal_fp || snap.withdrawalFp !== priorRecord.withdrawal_fp;
       }
       return { snapshot: snap, priorWithdrawalDrifted: drifted };
     });
@@ -557,19 +559,29 @@ export async function runCompileContext(
     const fileText =
       SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existing ?? '', text) : text;
     atomicWriteTextFile(outPath, fileText, { freshMode: 0o644 });
-    const refreshArgv = buildCompileRefreshArgv(flags, sourceId);
-    updateCompiledCoreRecord(outPath, {
+    const emittedBlock = SPLICE_TARGETS.has(flags.target)
+      ? (() => {
+        const managed = extractManagedBlock(fileText);
+        return managed.ok ? managed.block : text;
+      })()
+      : fileText;
+    const refreshArgv = buildCompileRefreshArgv(flags, sourceId, absOutPath);
+    const tracked = updateCompiledCoreRecord(outPath, {
       target: flags.target,
       brain_ref: snapshot.brainRef,
       source_id: sourceId,
       source_incarnation: snapshot.sourceIncarnation,
       revision: snapshot.core ? snapshot.core.revision : null,
       withdrawal_fp: snapshot.withdrawalFp,
+      block_sha256: blockContentSha256(emittedBlock),
       rendered_refs: snapshot.renderedRefs,
       refresh_argv: refreshArgv,
       cwd,
       command: formatShellCommand(refreshArgv),
     });
+    if (!tracked.ok) {
+      process.stderr.write(`compile-context: warning: wrote ${outPath} but could not update tracking ledger (${tracked.reason}: ${tracked.error})\n`);
+    }
 
     if (flags.json) {
       process.stdout.write(`${JSON.stringify(envelope({}))}\n`);

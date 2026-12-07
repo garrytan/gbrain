@@ -349,7 +349,18 @@ for (const backendName of testBackends()) {
       );
       const ipcAfterMove = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id2 });
       expect(ipcAfterMove?.coreTrust?.unchanged).toBe(false);
-      expect(ipcAfterMove?.coreTrust?.identity).not.toBe(id2);
+      const id3 = ipcAfterMove?.coreTrust?.identity;
+      expect(id3).not.toBe(id2);
+
+      // Direct world fact_purges tombstone (with no prior fact_withdrawals) also busts the 60s memo immediately.
+      await engine.executeRaw(
+        `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, actor)
+         VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), 'local_cli:owner') ON CONFLICT DO NOTHING`,
+        [slug, `Direct purge only ${marker}`],
+      );
+      const ipcAfterPurge = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id3 });
+      expect(ipcAfterPurge?.coreTrust?.unchanged).toBe(false);
+      expect(ipcAfterPurge?.coreTrust?.identity).not.toBe(id3);
     });
 
     test('sb2-01 A1: v1 server identity is never accepted for memo reuse or memoization, and SQL failure delivers nothing', async () => {

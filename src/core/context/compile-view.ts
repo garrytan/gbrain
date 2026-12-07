@@ -385,11 +385,38 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
     prepared.push({ page, excerpt });
   }
   const raw = input.engine.executeRaw?.bind(input.engine);
-  const notes = !raw || prepared.length === 0 ? new Map<string, string>() : await loadRelationshipNotes(
-    { executeRaw: raw },
-    prepared.map(({ page, excerpt }) => ({ slug: page.slug, source_id: input.sourceId, summary: excerpt })),
-    { excludePrivate: true },
-  ).catch(() => new Map<string, string>());
+  const notes = !raw || prepared.length === 0
+    ? new Map<string, string>()
+    : await (async () => {
+      // Savepoint-guarded so a failed relationship-notes query never aborts an
+      // enclosing repeatable-read snapshot transaction (25P02) on Postgres/PGLite.
+      const sp = 'gbrain_compile_relnotes';
+      let savepointOpen = false;
+      try {
+        await raw(`SAVEPOINT ${sp}`);
+        savepointOpen = true;
+      } catch {
+        // silent-read-ok: autocommit callers cannot create a SAVEPOINT outside a transaction block
+      }
+      try {
+        const res = await loadRelationshipNotes(
+          { executeRaw: raw },
+          prepared.map(({ page, excerpt }) => ({ slug: page.slug, source_id: input.sourceId, summary: excerpt })),
+          { excludePrivate: true },
+        );
+        if (savepointOpen) {
+          await raw(`RELEASE SAVEPOINT ${sp}`).catch(() => undefined);
+        }
+        return res;
+      } catch {
+        // silent-read-ok: relationship notes are best-effort enrichment on compiled views
+        if (savepointOpen) {
+          await raw(`ROLLBACK TO SAVEPOINT ${sp}`).catch(() => undefined);
+          await raw(`RELEASE SAVEPOINT ${sp}`).catch(() => undefined);
+        }
+        return new Map<string, string>();
+      }
+    })();
   const entries: RenderedEntry[] = [];
   const scanDrops: CompileViewScanDrop[] = [];
   for (const { page, excerpt } of prepared) {

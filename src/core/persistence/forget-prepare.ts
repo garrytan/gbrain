@@ -213,7 +213,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       // Internal post-commit signal for local-only compiled-summary staleness warnings;
       // receiptFor() strips _affected_withdrawal unconditionally so remote/public receipts never see it.
       const affectedWithdrawal = commit.withdrawn && !remote && commit.visibility === 'world'
-        ? { subject: commit.subject ?? '*', visibility: 'world' as const, pages }
+        ? { subject: commit.subject ?? '*', visibility: 'world' as const }
         : undefined;
       return row.operation === 'forget'
         ? { id: rawId, expired: fact.expired_at === null, reason, protocol_version: 1, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }

@@ -1,27 +1,25 @@
 /**
- * Canonical withdrawal and purge digests for compiled summary files and the
- * always-loaded core memory memo (sb2-01 / GST-5458).
+ * Canonical withdrawal & purge digests for compiled context summaries and
+ * always-loaded core profile caches (GST-5458 / sb2-01 A1).
  *
- * Isolates the world-visibility `fact_withdrawals` + `fact_purges` read queries
- * behind one typed module so a post-Part-9 follow-on can promote them 1:1 into
- * typed BrainEngine store members with byte-for-byte PGLite / Postgres / Rust
- * parity.
- *
- * Hashing contract:
- *   - Never re-fingerprints stored `fact_hash` values (preserves #11132 seeded
- *     en_US.utf8 hashes and duplicate native rows verbatim).
- *   - Deduplicates and sorts tuples in UTF-8 byte order (`Buffer.compare`,
- *     matching SQL `COLLATE "C"` and Rust `&[u8]::cmp`, avoiding JS UTF-16
- *     divergence on U+E000 vs U+10000).
- *   - Length-prefixes every field by UTF-8 byte length before SHA-256.
- *   - Never scans the active `facts` table for digest computation.
+ * Properties:
+ * - Zero scans of the active `facts` table for digests: reads ONLY the
+ *   withdrawal/purge ledgers (`fact_withdrawals` + `fact_purges`).
+ * - Preserves seeded `fact_hash` values verbatim (including `#11132` legacy
+ *   seeded hashes) — never re-hashes `fact_hash`.
+ * - Deterministic UTF-8 byte ordering (`COLLATE "C"` in SQL, `Buffer.compare`
+ *   in JS) with length-prefixed framing so delimiter collisions are impossible
+ *   and PGLite + Postgres produce byte-identical digests regardless of locale.
+ * - DB-side candidate matching uses `gbrain_fact_fingerprint` and
+ *   `gbrain_fact_fingerprint_v1` directly in SQL so locale-sensitive Unicode
+ *   folding (e.g. Turkish dotted I, Greek sigma) matches tombstones identically.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { normalizeLoweredClaim } from '../facts/withdrawal-schema.ts';
 
 export const COMPILED_WITHDRAWAL_FP_DOMAIN = 'gbrain:compiled-withdrawal-fp:v1\0';
-export const CORE_WITHDRAWAL_FP_DOMAIN = 'gbrain:core-withdrawal-fp:v1\0';
+export const CORE_WITHDRAWAL_FP_DOMAIN = 'gbrain:core-withdrawal-fp:v2\0';
 
 export interface CompiledWithdrawalRef {
   source_id: string;
@@ -36,73 +34,76 @@ export interface CompiledWithdrawalTuple {
 }
 
 export interface CoreWithdrawalTuple {
+  kind: 'w' | 'p';
   source_id: string;
   subject: string;
   fact_hash: string;
 }
 
-/** Exact UTF-8 byte-order comparator (matches SQL COLLATE "C" and Rust &[u8]::cmp). */
+/** Canonical UTF-8 byte-order comparator (matches SQL `COLLATE "C"`). */
 export function compareUtf8Bytes(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
 
-function byteField(s: string): string {
-  return `${Buffer.byteLength(s, 'utf8')}:${s}`;
+/** SHA-256 content hash of a compiled block (binds registry record to emitted bytes). */
+export function blockContentSha256(block: string): string {
+  return `sha256:${createHash('sha256').update(block, 'utf8').digest('hex')}`;
 }
 
-/** Deduplicate exact (source_id, slug) pairs in deterministic UTF-8 byte order. */
+/** Deduplicate and canonically sort rendered page refs in UTF-8 byte order. */
 export function dedupeWithdrawalRefs<T extends CompiledWithdrawalRef>(refs: readonly T[]): T[] {
-  const byKey = new Map<string, T>();
+  const seen = new Map<string, T>();
   for (const ref of refs) {
-    const key = `${byteField(ref.source_id)}|${byteField(ref.slug)}`;
-    if (!byKey.has(key)) byKey.set(key, ref);
+    const key = `${ref.source_id}\0${ref.slug}`;
+    if (!seen.has(key)) seen.set(key, ref);
   }
-  return [...byKey.values()].sort(
+  return [...seen.values()].sort(
     (a, b) => compareUtf8Bytes(a.source_id, b.source_id) || compareUtf8Bytes(a.slug, b.slug),
   );
 }
 
-/** Pure canonical SHA-256 digest (`sha256:<hex16>`) over world withdrawal + purge tuples. */
+/** Length-prefixed SHA-256 digest over canonical withdrawal/purge tuples. */
 export function computeCompiledWithdrawalDigest(rows: readonly CompiledWithdrawalTuple[]): string {
-  const seen = new Map<string, CompiledWithdrawalTuple>();
-  for (const r of rows) {
-    const line = `${r.kind}|${byteField(r.source_id)}|${byteField(r.subject)}|${byteField(r.fact_hash)}\n`;
-    if (!seen.has(line)) seen.set(line, r);
-  }
-  const ordered = [...seen.values()].sort(
+  const sorted = [...rows].sort(
     (a, b) =>
       compareUtf8Bytes(a.kind, b.kind) ||
       compareUtf8Bytes(a.source_id, b.source_id) ||
       compareUtf8Bytes(a.subject, b.subject) ||
       compareUtf8Bytes(a.fact_hash, b.fact_hash),
   );
-  const h = createHash('sha256');
-  h.update(COMPILED_WITHDRAWAL_FP_DOMAIN);
-  for (const r of ordered) {
-    h.update(`${r.kind}|${byteField(r.source_id)}|${byteField(r.subject)}|${byteField(r.fact_hash)}\n`);
+  const hash = createHash('sha256');
+  hash.update(COMPILED_WITHDRAWAL_FP_DOMAIN);
+  for (const row of sorted) {
+    for (const part of [row.kind, row.source_id, row.subject, row.fact_hash]) {
+      const buf = Buffer.from(part, 'utf8');
+      hash.update(`${buf.length}:`);
+      hash.update(buf);
+      hash.update('\n');
+    }
   }
-  return `sha256:${h.digest('hex').slice(0, 16)}`;
+  return `sha256:${hash.digest('hex').slice(0, 16)}`;
 }
 
-/** Pure canonical SHA-256 digest (`<hex16>`) over world core withdrawal tuples. */
+/** Length-prefixed SHA-256 digest over core-page world withdrawals and purges (60s memo key). */
 export function computeCoreWithdrawalDigest(rows: readonly CoreWithdrawalTuple[]): string {
-  const seen = new Map<string, CoreWithdrawalTuple>();
-  for (const r of rows) {
-    const line = `${byteField(r.source_id)}|${byteField(r.subject)}|${byteField(r.fact_hash)}\n`;
-    if (!seen.has(line)) seen.set(line, r);
-  }
-  const ordered = [...seen.values()].sort(
+  const sorted = [...rows].sort(
     (a, b) =>
+      compareUtf8Bytes(a.kind, b.kind) ||
       compareUtf8Bytes(a.source_id, b.source_id) ||
       compareUtf8Bytes(a.subject, b.subject) ||
       compareUtf8Bytes(a.fact_hash, b.fact_hash),
   );
-  const h = createHash('sha256');
-  h.update(CORE_WITHDRAWAL_FP_DOMAIN);
-  for (const r of ordered) {
-    h.update(`${byteField(r.source_id)}|${byteField(r.subject)}|${byteField(r.fact_hash)}\n`);
+  const hash = createHash('sha256');
+  hash.update(CORE_WITHDRAWAL_FP_DOMAIN);
+  for (const row of sorted) {
+    for (const part of [row.kind, row.source_id, row.subject, row.fact_hash]) {
+      const buf = Buffer.from(part, 'utf8');
+      hash.update(`${buf.length}:`);
+      hash.update(buf);
+      hash.update('\n');
+    }
   }
-  return h.digest('hex').slice(0, 16);
+  return hash.digest('hex').slice(0, 16);
 }
 
 const COMPILED_WITHDRAWAL_DIGEST_SQL = `WITH target_refs(source_id, slug) AS (
@@ -132,16 +133,38 @@ SELECT kind, source_id, subject, fact_hash
 FROM combined
 ORDER BY kind COLLATE "C", source_id COLLATE "C", subject COLLATE "C", fact_hash COLLATE "C"`;
 
-const CORE_WITHDRAWAL_DIGEST_SQL = `SELECT source_id, subject, fact_hash
-FROM fact_withdrawals
-WHERE visibility = 'world' AND source_id = ANY($1::text[])
-ORDER BY source_id COLLATE "C", subject COLLATE "C", fact_hash COLLATE "C"`;
+const CORE_WITHDRAWAL_DIGEST_SQL = `WITH core_pages AS (
+  SELECT source_id, slug
+  FROM pages
+  WHERE deleted_at IS NULL
+    AND frontmatter @> '{"always_load": true}'::jsonb
+    AND source_id = ANY($1::text[])
+),
+core_sources AS (
+  SELECT DISTINCT source_id FROM core_pages
+),
+combined AS (
+  SELECT 'w'::text AS kind, w.source_id, w.subject, w.fact_hash
+  FROM fact_withdrawals w
+  WHERE w.visibility = 'world'
+    AND (
+      (w.subject = '*' AND w.source_id IN (SELECT source_id FROM core_sources))
+      OR EXISTS (SELECT 1 FROM core_pages cp WHERE cp.source_id = w.source_id AND cp.slug = w.subject)
+    )
+  UNION ALL
+  SELECT 'p'::text AS kind, p.source_id, p.subject, p.fact_hash
+  FROM fact_purges p
+  WHERE p.visibility = 'world'
+    AND (
+      (p.subject = '*' AND p.source_id IN (SELECT source_id FROM core_sources))
+      OR EXISTS (SELECT 1 FROM core_pages cp WHERE cp.source_id = p.source_id AND cp.slug = p.subject)
+    )
+)
+SELECT kind, source_id, subject, fact_hash
+FROM combined
+ORDER BY kind COLLATE "C", source_id COLLATE "C", subject COLLATE "C", fact_hash COLLATE "C"`;
 
-/**
- * Read the world-visibility withdrawal + purge tuples covering `refs` (exact
- * rendered pages plus `subject = '*'` on their sources). Empty `refs` issues
- * zero DB queries so an empty compiled file never picks up `*` noise.
- */
+/** Read raw canonical world withdrawal/purge tuples scoped to `refs`. */
 export async function readCompiledWithdrawalTuples(
   engine: Pick<BrainEngine, 'executeRaw'>,
   refs: readonly CompiledWithdrawalRef[],
@@ -154,7 +177,7 @@ export async function readCompiledWithdrawalTuples(
   ]);
 }
 
-/** Canonical `withdrawal_fp` (`sha256:<hex16>`) for an exact set of rendered page refs. */
+/** Compute the canonical world withdrawal/purge digest for a compiled view's rendered pages. */
 export async function readCompiledWithdrawalDigest(
   engine: Pick<BrainEngine, 'executeRaw'>,
   refs: readonly CompiledWithdrawalRef[],
@@ -163,14 +186,14 @@ export async function readCompiledWithdrawalDigest(
   return computeCompiledWithdrawalDigest(rows);
 }
 
-/** Canonical world withdrawal digest (`<hex16>`) across session core sources for openclaw-core v2 identity. */
+/** Compute the canonical world withdrawal/purge digest for always-loaded core pages in `sourceIds`. */
 export async function readCoreWithdrawalDigest(
   engine: Pick<BrainEngine, 'executeRaw'>,
   sourceIds: readonly string[],
 ): Promise<string> {
-  const deduped = [...new Set(sourceIds)].sort(compareUtf8Bytes);
-  if (deduped.length === 0) return computeCoreWithdrawalDigest([]);
-  const rows = await engine.executeRaw<CoreWithdrawalTuple>(CORE_WITHDRAWAL_DIGEST_SQL, [deduped]);
+  const sortedSources = [...new Set(sourceIds)].sort(compareUtf8Bytes);
+  if (sortedSources.length === 0) return computeCoreWithdrawalDigest([]);
+  const rows = await engine.executeRaw<CoreWithdrawalTuple>(CORE_WITHDRAWAL_DIGEST_SQL, [sortedSources]);
   return computeCoreWithdrawalDigest(rows);
 }
 
@@ -215,43 +238,126 @@ export async function readCompiledRefLiveState(
   };
 }
 
+export interface ScopedConfirmationLedger {
+  /** Hashes strictly scoped to rendered_refs (subject='*' or subject IN rendered_refs) OR proven carried on a rendered page via facts.source_markdown_slug. */
+  confirmedHashes: Set<string>;
+  /** Known expired world fact claims strictly scoped to rendered_refs / '*' or carried on a rendered page. */
+  scopedClaims: string[];
+  /** Whether any unscoped world tombstone exists in the rendered sources (hygiene-only signal, never P0). */
+  hasUnscopedSourceTombstone: boolean;
+}
+
 /**
- * Stage-2 doctor read: world withdrawal + purge hashes across `sources` (when
- * confirming a fence-on-another-page revision move) and expired world fact
- * claim texts whose fingerprint matches `hashes`.
+ * Stage-2 doctor read: strictly scoped world withdrawal + purge hashes and
+ * expired world claims for `refs`, plus cross-entity claims proven carried on
+ * one of `refs` via `facts.source_markdown_slug`. Unrelated entity tombstones
+ * in the same source are NEVER mixed into `confirmedHashes`, preventing false
+ * P0s when another entity carries the same claim text.
  */
 export async function readWorldLedgerForConfirmation(
   engine: Pick<BrainEngine, 'executeRaw'>,
   refs: readonly CompiledWithdrawalRef[],
-  extraSourceIds: readonly string[],
-): Promise<{ hashes: Set<string>; claims: string[] }> {
-  const tuples = await readCompiledWithdrawalTuples(engine, refs);
-  const hashes = new Set<string>(tuples.map(t => t.fact_hash));
-  const extraSources = [...new Set(extraSourceIds)].sort(compareUtf8Bytes);
-  if (extraSources.length > 0) {
-    const extra = await engine.executeRaw<{ fact_hash: string }>(
-      `SELECT fact_hash FROM fact_withdrawals WHERE visibility = 'world' AND source_id = ANY($1::text[])
-       UNION
-       SELECT fact_hash FROM fact_purges WHERE visibility = 'world' AND source_id = ANY($1::text[])`,
-      [extraSources],
+  includeCrossEntityCarried: boolean,
+): Promise<ScopedConfirmationLedger> {
+  const deduped = dedupeWithdrawalRefs(refs);
+  const tuples = await readCompiledWithdrawalTuples(engine, deduped);
+  const confirmedHashes = new Set<string>(tuples.map(t => t.fact_hash));
+
+  // Proven cross-entity facts carried on a rendered page (e.g. entity_slug='people/carol', source_markdown_slug='concepts/team-notes')
+  // whose entity has a world withdrawal or purge in the same source.
+  const carriedClaims: string[] = [];
+  let hasUnscopedSourceTombstone = false;
+  if (includeCrossEntityCarried && deduped.length > 0) {
+    const carried = await engine.executeRaw<{ fact: string; fact_hash: string }>(
+      `WITH target_refs(source_id, slug) AS (
+         SELECT * FROM unnest($1::text[], $2::text[])
+       ),
+       world_ledger AS (
+         SELECT source_id, subject, fact_hash FROM fact_withdrawals WHERE visibility = 'world'
+         UNION
+         SELECT source_id, subject, fact_hash FROM fact_purges WHERE visibility = 'world'
+       )
+       SELECT DISTINCT f.fact, l.fact_hash
+       FROM facts f
+       JOIN target_refs r ON r.source_id = f.source_id AND r.slug = f.source_markdown_slug
+       JOIN world_ledger l ON l.source_id = f.source_id
+         AND (l.subject = '*' OR l.subject = f.entity_slug)
+         AND (gbrain_fact_fingerprint(f.fact) = l.fact_hash OR gbrain_fact_fingerprint_v1(f.fact) = l.fact_hash)
+       WHERE f.visibility = 'world'
+         AND f.expired_at IS NOT NULL`,
+      [deduped.map(r => r.source_id), deduped.map(r => r.slug)],
     );
-    for (const row of extra) hashes.add(row.fact_hash);
+    for (const row of carried) {
+      confirmedHashes.add(row.fact_hash);
+      carriedClaims.push(row.fact);
+    }
+    if (carried.length === 0) {
+      const sources = [...new Set(deduped.map(r => r.source_id))].sort(compareUtf8Bytes);
+      const any = await engine.executeRaw<{ one: number }>(
+        `SELECT 1 AS one FROM fact_withdrawals WHERE visibility = 'world' AND source_id = ANY($1::text[])
+         UNION ALL
+         SELECT 1 AS one FROM fact_purges WHERE visibility = 'world' AND source_id = ANY($1::text[])
+         LIMIT 1`,
+        [sources],
+      );
+      hasUnscopedSourceTombstone = any.length > 0;
+    }
   }
-  const allSources = [...new Set([...refs.map(r => r.source_id), ...extraSources])].sort(compareUtf8Bytes);
-  const hashList = [...hashes];
-  if (allSources.length === 0 || hashList.length === 0) return { hashes, claims: [] };
-  const claimRows = await engine.executeRaw<{ fact: string }>(
-    `SELECT DISTINCT fact FROM facts
-     WHERE source_id = ANY($1::text[])
-       AND visibility = 'world'
-       AND expired_at IS NOT NULL
-       AND (gbrain_fact_fingerprint(fact) = ANY($2::text[]) OR gbrain_fact_fingerprint_v1(fact) = ANY($2::text[]))`,
-    [allSources, hashList],
-  );
-  return { hashes, claims: claimRows.map(r => r.fact) };
+
+  const scopedClaimSet = new Set<string>(carriedClaims);
+  if (deduped.length > 0 && tuples.length > 0) {
+    const directHashes = [...new Set(tuples.map(t => t.fact_hash))];
+    const claimRows = await engine.executeRaw<{ fact: string }>(
+      `WITH target_refs(source_id, slug) AS (
+         SELECT * FROM unnest($1::text[], $2::text[])
+       )
+       SELECT DISTINCT f.fact
+       FROM facts f
+       WHERE f.visibility = 'world'
+         AND f.expired_at IS NOT NULL
+         AND (gbrain_fact_fingerprint(f.fact) = ANY($3::text[]) OR gbrain_fact_fingerprint_v1(f.fact) = ANY($3::text[]))
+         AND (
+           EXISTS (SELECT 1 FROM target_refs r WHERE r.source_id = f.source_id AND (r.slug = f.entity_slug OR r.slug = f.source_markdown_slug))
+           OR (f.entity_slug IS NULL AND f.source_id IN (SELECT source_id FROM target_refs))
+         )`,
+      [deduped.map(r => r.source_id), deduped.map(r => r.slug), directHashes],
+    );
+    for (const r of claimRows) scopedClaimSet.add(r.fact);
+  }
+
+  return {
+    confirmedHashes,
+    scopedClaims: [...scopedClaimSet],
+    hasUnscopedSourceTombstone,
+  };
 }
 
-/** Check whether a claim string matches any world withdrawal/purge hash (v2 normalized, v1 lowered, or raw). */
+/**
+ * Evaluate candidate strings extracted from disk using the database's exact
+ * `gbrain_fact_fingerprint` and `gbrain_fact_fingerprint_v1` functions so
+ * locale-dependent Unicode folding matches stored tombstones byte for byte.
+ */
+export async function matchDiskCandidatesInDb(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  candidates: readonly string[],
+  hashes: ReadonlySet<string>,
+): Promise<number> {
+  if (candidates.length === 0 || hashes.size === 0) return 0;
+  const unique = [...new Set(candidates.filter(c => c.length > 0))];
+  if (unique.length === 0) return 0;
+  const hashList = [...hashes];
+  const [row] = await engine.executeRaw<{ n: number }>(
+    `SELECT COUNT(*)::int AS n
+     FROM unnest($1::text[]) AS c(claim)
+     WHERE gbrain_fact_fingerprint(c.claim) = ANY($2::text[])
+        OR gbrain_fact_fingerprint_v1(c.claim) = ANY($2::text[])
+        OR encode(sha256(convert_to(c.claim, 'UTF8')), 'hex') = ANY($2::text[])`,
+    [unique, hashList],
+  );
+  return Number(row?.n ?? 0);
+}
+
+/** Pure-JS helper for unit checks: match a claim against hashes (v2 normalized, v1 lowered, or raw). */
 export function claimMatchesWithdrawalHashes(claim: string, hashes: ReadonlySet<string>): boolean {
   if (hashes.size === 0 || !claim) return false;
   const v1Text = claim.trim().toLowerCase().replace(/\s+/g, ' ');

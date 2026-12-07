@@ -20,6 +20,7 @@ import {
   findStaleCompiledViewsForWithdrawal,
   formatStaleCompiledViewsWarning,
   readCompiledViewsState,
+  updateCompiledCoreRecord,
 } from '../src/core/context/compiled-core.ts';
 import {
   computeCompiledWithdrawalDigest,
@@ -902,5 +903,188 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
     expect(purgeOut.length).toBeGreaterThan(0);
     expect(purgeErr).toContain(outPath);
     expect(purgeErr).toContain('gbrain compile-context');
+  });
+
+  test('Pass-1 review pins: restored old file (block_sha256), per-record error isolation, verbatim prose (disk===live), subject scoping, corrupt/lock preservation, cwd-bound refresh, and ordinary edit stale_reason', async () => {
+    await resetBrainTables();
+    const secretClaim = 'Alice restored-from-git codename Borealis-91';
+    await engine.putPage('concepts/core-profile', {
+      type: 'note',
+      title: 'Core Profile',
+      compiled_truth: `# Core Profile\n\n${factsSection([makeFactRow(1, secretClaim)])}`,
+      frontmatter: { always_load: true },
+    });
+    const factId = await seedFact(engine, {
+      claim: secretClaim,
+      entitySlug: 'concepts/core-profile',
+      sourceMarkdownSlug: 'concepts/core-profile',
+      visibility: 'world',
+      rowNum: 1,
+    });
+
+    // Compile in cwd -> refresh_argv binds absolute --out and --source from any cwd
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+    const outPath = resolve(cwd, '.claude', 'gbrain-context.md');
+    const preForgetBytes = readFileSync(outPath, 'utf8');
+    const regAfterCompile = readCompiledViewsState();
+    expect(regAfterCompile.ok).toBe(true);
+    if (regAfterCompile.ok) {
+      expect(regAfterCompile.files[0]!.refresh_argv).toContain('--out');
+      expect(regAfterCompile.files[0]!.refresh_argv).toContain(outPath);
+      expect(regAfterCompile.files[0]!.refresh_argv).toContain('--source');
+      expect(regAfterCompile.files[0]!.block_sha256).toMatch(/^sha256:[0-9a-f]{64}$/);
+    }
+
+    // Forget -> refresh -> doctor is clean
+    await submitForgetMutation(localCtx(engine), 'forget', { id: String(factId) });
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+    expect((await compiledContextWithdrawalChecks(engine)).stale.status).toBe('ok');
+
+    // Ordinary edit after historical withdrawal reports stale_reason='content', NOT 'withdrawal'
+    await engine.putPage('concepts/core-profile', {
+      type: 'note',
+      title: 'Core Profile Updated Title',
+      compiled_truth: `# Core Profile Updated Title\n\n${factsSection([makeFactRow(1, secretClaim)])}`,
+      frontmatter: { always_load: true },
+    });
+    const checkAfterEdit = await runCompile(engine, ['--target', 'claude-code', '--include-core', '--check', '--json'], cwd);
+    expect(checkAfterEdit.code).toBe(1);
+    expect(JSON.parse(checkAfterEdit.stdout).stale_reason).toBe('content');
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+
+    // 1. Restoring an older compiled file (e.g. from Git checkout) MUST still fail P0 via block_sha256 mismatch
+    writeFileSync(outPath, preForgetBytes);
+    const restoredDoc = await compiledContextWithdrawalChecks(engine);
+    expect(restoredDoc.stale.status).toBe('fail');
+    expect((restoredDoc.stale.details?.confirmed as Array<{ path: string; cwd?: string }>)[0]?.path).toBe(outPath);
+    expect((restoredDoc.stale.details?.confirmed as Array<{ cwd?: string }>)[0]?.cwd).toBe(cwd);
+
+    // 2. Per-record error isolation: adding a second drifted record whose workspace fails sensitivity config load
+    //    must NOT discard record 1's confirmed P0 fail!
+    const badCwd = mkdtempSync(join(tmpdir(), 'gbrain-sb201-badws-'));
+    try {
+      const badFile = join(badCwd, '.claude', 'gbrain-context.md');
+      mkdirSync(join(badCwd, '.claude'), { recursive: true });
+      writeFileSync(badFile, '<!-- gbrain:compiled-context digest=sha256:0000 target=claude-code budget=4000 -->\nold\n');
+      mkdirSync(join(badCwd, '.gbrain'), { recursive: true });
+      writeFileSync(join(badCwd, '.gbrain', 'sensitivity.json'), '{ invalid json');
+      const curState = readCompiledViewsState();
+      if (curState.ok) {
+        writeFileSync(
+          compiledViewsRegistryPath(),
+          JSON.stringify({
+            schema_version: 2,
+            files: [
+              ...curState.files,
+              {
+                schema_version: 2,
+                path: badFile,
+                target: 'claude-code',
+                brain_ref: curState.files[0]!.brain_ref,
+                source_id: 'default',
+                source_incarnation: null,
+                revision: null,
+                withdrawal_fp: 'sha256:0000000000000000',
+                block_sha256: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+                rendered_refs: [{ source_id: 'default', slug: 'concepts/core-profile', revision: null }],
+                refresh_argv: ['gbrain', 'compile-context', '--target', 'claude-code', '--source', 'default', '--out', badFile],
+                cwd: badCwd,
+                command: `gbrain compile-context --target claude-code --source default --out ${badFile}`,
+                compiled_at: new Date().toISOString(),
+              },
+            ],
+          }),
+          { mode: 0o600 },
+        );
+      }
+      const isolatedDoc = await compiledContextWithdrawalChecks(engine);
+      expect(isolatedDoc.stale.status).toBe('fail');
+      expect((isolatedDoc.stale.details?.confirmed as Array<{ path: string }>).some(c => c.path === outPath)).toBe(true);
+    } finally {
+      rmSync(badCwd, { recursive: true, force: true });
+    }
+
+    // 3. Verbatim prose (disk === live): forgetting a structured fact whose text still sits verbatim in page synopsis
+    await resetBrainTables();
+    rmSync(compiledViewsRegistryPath(), { force: true });
+    const proseClaim = 'Alice still-in-prose-synopsis codename Vega-42';
+    await engine.putPage('people/alice-example', {
+      type: 'person',
+      title: 'Alice Example',
+      compiled_truth: `# Alice Example\n\n${proseClaim}\n`,
+    });
+    const proseFactId = await seedFact(engine, {
+      claim: proseClaim,
+      entitySlug: 'people/alice-example',
+      sourceMarkdownSlug: 'people/alice-example',
+      visibility: 'world',
+    });
+    expect((await runCompile(engine, ['--target', 'claude-code'], cwd)).code).toBe(0);
+    // Forget WITHOUT editing the page prose -> fresh compile emits identical synopsis (disk === live!)
+    await submitForgetMutation(localCtx(engine), 'forget', { id: String(proseFactId) });
+    const sameAsLiveDoc = await compiledContextWithdrawalChecks(engine);
+    expect(sameAsLiveDoc.stale.status).toBe('fail');
+    expect((sameAsLiveDoc.stale.details?.confirmed as Array<{ confirmation: string }>)[0]?.confirmation).toBe('withdrawn_text');
+
+    // 4. Subject scoping: forgetting entity A's "Prefers green tea" must NOT flag entity B's compiled view as P0
+    await resetBrainTables();
+    rmSync(compiledViewsRegistryPath(), { force: true });
+    const sharedClaim = 'Prefers green tea in the afternoon';
+    await engine.putPage('people/alice-example', {
+      type: 'person',
+      title: 'Alice Example',
+      compiled_truth: `# Alice Example\n\n${factsSection([makeFactRow(1, sharedClaim)])}`,
+    });
+    await engine.putPage('concepts/bob-core', {
+      type: 'note',
+      title: 'Bob Core',
+      compiled_truth: `# Bob Core\n\n${factsSection([makeFactRow(1, sharedClaim)])}`,
+      frontmatter: { always_load: true },
+    });
+    const aliceTeaId = await seedFact(engine, {
+      claim: sharedClaim,
+      entitySlug: 'people/alice-example',
+      sourceMarkdownSlug: 'people/alice-example',
+      visibility: 'world',
+      rowNum: 1,
+    });
+    const prevCodex = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = join(fakeHome, '.codex');
+    try {
+      // codex-global compiles ONLY concepts/bob-core (NOT people/alice-example!)
+      expect((await runCompile(engine, ['--target', 'codex-global'], cwd)).code).toBe(0);
+      await submitForgetMutation(localCtx(engine), 'forget', { id: String(aliceTeaId) });
+      // Edit Bob's page removing the line (bumping Bob's revision -> revDrifted=true!)
+      await engine.putPage('concepts/bob-core', {
+        type: 'note',
+        title: 'Bob Core',
+        compiled_truth: '# Bob Core\n\nPrefers sparkling water.\n',
+        frontmatter: { always_load: true },
+      });
+      const scopedDoc = await compiledContextWithdrawalChecks(engine);
+      expect(scopedDoc.stale.status).toBe('ok');
+    } finally {
+      if (prevCodex === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = prevCodex;
+    }
+
+    // 5. Corrupt registry is NEVER silently overwritten by updateCompiledCoreRecord
+    writeFileSync(compiledViewsRegistryPath(), '{corrupt-preserve-me', { mode: 0o600 });
+    const corruptUpsert = updateCompiledCoreRecord(join(cwd, 'other.md'), {
+      target: 'claude-code',
+      brain_ref: null,
+      source_id: 'default',
+      source_incarnation: null,
+      revision: null,
+      withdrawal_fp: 'sha256:0000000000000000',
+      block_sha256: 'sha256:00',
+      rendered_refs: [],
+      refresh_argv: ['gbrain', 'compile-context', '--target', 'claude-code'],
+      cwd,
+      command: 'gbrain compile-context --target claude-code',
+    });
+    expect(corruptUpsert.ok).toBe(false);
+    if (!corruptUpsert.ok) expect(corruptUpsert.reason).toBe('registry_corrupt');
+    expect(readFileSync(compiledViewsRegistryPath(), 'utf8')).toBe('{corrupt-preserve-me');
   });
 });
