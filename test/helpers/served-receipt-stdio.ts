@@ -7,13 +7,14 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
-import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
-import { loadRustArmAddon } from './engine-parity/rust-arm.ts';
-import { persistenceOperations } from '../src/core/ops/persistence.ts';
-import type { OperationContext } from '../src/core/ops/contract.ts';
-import { registerServeLocalWriters } from '../src/core/persistence/provider.ts';
+import { openRustEngine, type RustEngine } from '../../src/core/rust-engine.ts';
+import { listenServed, type ServedListener } from '../../src/core/rust-engine/served/listener.ts';
+import { loadRustArmAddon } from '../engine-parity/rust-arm.ts';
+import { persistenceOperations } from '../../src/core/ops/persistence.ts';
+import type { OperationContext } from '../../src/core/ops/contract.ts';
+import { registerServeLocalWriters } from '../../src/core/persistence/provider.ts';
 
+export function registerServedReceiptStdioBoundary(): void {
 const UNKNOWN = 'b0000000-0000-4000-8000-0000000000f1';
 let dir = '';
 let owner: RustEngine;
@@ -68,3 +69,5 @@ for (const route of ['env', 'config'] as const) describe(`served receipt local_s
     expect(await code('list_write_requests', {})).toEqual({ code: 'permission_denied' });
   });
 });
+
+}

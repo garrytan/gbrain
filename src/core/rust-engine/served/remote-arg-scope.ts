@@ -945,17 +945,32 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     ownPrincipal('readWriterSlugFence', 'writer slug fence', p.kind, p.id);
     return run(principal, ...rest);
   },
-  readMemoryProposal: (_e, _grant, [kind, id, requestId]) => {
-    ownPrincipal('readMemoryProposal', 'memory proposal', kind, id);
-    return run(kind, id, requestId);
+  readMemoryProposal: async (e, _grant, [kind, id, requestId], { route }) => {
+    if (!(await ownStdioReceipts(e, route, kind, id))) {
+      ownPrincipal('readMemoryProposal', 'memory proposal', kind, id);
+      return run(kind, id, requestId);
+    }
+    return { args: [kind, id, requestId], mapAnswer: async answer => {
+      if (!(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readMemoryProposal', 'memory proposal');
+      return answer;
+    } };
   },
-  listWriteRequestRows: (_e, grant, [kind, id, sourceId, filter]) => {
-    ownPrincipal('listWriteRequestRows', 'write request', kind, id);
-    return typeof sourceId === 'string' && grant.has(sourceId) ? run(kind, id, sourceId, filter) : empty([]);
+  listWriteRequestRows: async (e, grant, [kind, id, sourceId, filter], { route }) => {
+    const stdio = await ownStdioReceipts(e, route, kind, id);
+    if (!stdio) ownPrincipal('listWriteRequestRows', 'write request', kind, id);
+    if (typeof sourceId !== 'string' || !grant.has(sourceId)) return empty([]);
+    return { args: [kind, id, sourceId, filter], mapAnswer: async answer => {
+      if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('listWriteRequestRows', 'write request');
+      return answer;
+    } };
   },
-  readWriteRequest: (_e, grant, [kind, id, requestId]) => {
-    ownPrincipal('readWriteRequest', 'write request', kind, id);
-    return { args: [kind, id, requestId], mapAnswer: answer => answer && grant.has((answer as Raw).source_id as string) ? answer : null };
+  readWriteRequest: async (e, grant, [kind, id, requestId], { route }) => {
+    const stdio = await ownStdioReceipts(e, route, kind, id);
+    if (!stdio) ownPrincipal('readWriteRequest', 'write request', kind, id);
+    return { args: [kind, id, requestId], mapAnswer: async answer => {
+      if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequest', 'write request');
+      return answer && grant.has((answer as Raw).source_id as string) ? answer : null;
+    } };
   },
   readWriteRequestsByRequestIds: async (e, _grant, [kind, id, ...rest], { route }) => {
     if (!(await ownStdioReceipts(e, route, kind, id))) {

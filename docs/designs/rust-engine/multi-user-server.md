@@ -213,8 +213,8 @@ share permits, queues, bounds and the confirming-read holds.
 - `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`, and `claim` when the caller set one
   (`src/core/member-claim.ts`: client id, source, allowed sources; no token; every remote operation sets its caller's,
   `src/core/operation-load.ts`, with the sources it may read in process: its token grant, else its source plus its
-  federated or bound sources; the owner socket's remote frames carry it too); results carry `position`
-  for writes and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
+  federated or bound sources; the owner socket's remote frames carry it too); owner results carry `position`
+  for writes only when positions were negotiated (see the M13 amendment below) and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
   without stacks or causes.
 - `cbcall` / `cbresult`: a function argument that returns a value (for example a job admission policy) runs on the
   client; an open transaction handle passed to it crosses as a reference, and calls on it run in that transaction on
@@ -297,7 +297,7 @@ no connection comes back, a call ends `owner_unavailable`, `outcome_unknown` if 
 retries `owner_busy` with backoff inside the caller's deadline (60 s when there is none), so a caller sees `timeout`
 only at its own deadline (decision R).
 
-Positions: on the single-writer store every commit is alone in its batch, so the server returns
+Positions (negotiated owner connections only; see the M13 amendment below): on the single-writer store every commit is alone in its batch, so the server returns
 `{ sequence: <commit sequence>, index: 0 }`, which is exact. On the optimistic store
 (`GBRAIN_RUST_CONCURRENT_WRITES=1`) several transactions share a sequence, so the server returns no position and a
 read with a token refuses, until lane L2's per-transaction positions merge. A read with `min_position`
@@ -2170,7 +2170,7 @@ The sweep names `mintScope`, `scopeGrant`, `checkScope` and `scopeCallerRecord` 
 
 A real member connection cannot run the receipt handler: unsupported `readAccessTokenReceiptGrant`; principal/member-claim identifier mismatch. The case `a remote caller gets not_found for an unknown request id and an empty receipt list` in `test/engine-parity/write-request-reads.test.ts` uses a real bound member token on both served routes. It remains a failing test, not a skip, todo, expected divergence, or changed expected result.
 
-The old fixture sent an uncredentialed operation context and expected missing get/cancel `not_found` and empty list pages. The served fixture now authenticates a member and still expects those results, including foreign get/cancel `not_found`. It changes no runtime allowlist or identifier. The separate `test/rust-served-receipt-local-stdio.serial.test.ts` requires an uncredentialed operation context over each served route to receive `permission_denied`. The trusted stdio exception stays owner-socket only. Non-served receipt behavior stays unchanged.
+The old fixture sent an uncredentialed operation context and expected missing get/cancel `not_found` and empty list pages. The served fixture now authenticates a member and still expects those results, including foreign get/cancel `not_found`. It changes no runtime allowlist or identifier. The separate fixture `test/helpers/served-receipt-stdio.ts`, registered by the addon-required `test/rust-served-a1-g4-rules.serial.test.ts` suite, requires an uncredentialed operation context over each served route to receive `permission_denied`. The trusted stdio exception stays owner-socket only. Non-served receipt behavior stays unchanged.
 
 Exact errors:
 - `engine_capability_missing`: `member=readAccessTokenReceiptGrant capability=persistence_journal outcome=none written=nothing via=owner_ipc`.
