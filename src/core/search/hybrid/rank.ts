@@ -20,13 +20,13 @@ import { applyFeedbackStage } from '../feedback-boost.ts';
 import { capPerSession } from '../diverse-pool.ts';
 import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
-import { applyRankPriors } from '../rank-priors.ts';
+import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
 import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, applyReranker } from '../rerank.ts';
 import type { RerankMeta } from '../../ai/gateway.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
 import { rerankEgressDenied } from '../decide-retrieval.ts';
 import type { SearchResult } from '../../types.ts';
-import { applyAliasHopLookup } from '../alias-hop.ts';
+import { type AliasHopLookup, aliasHopCanonicals, applyAliasHopLookup } from '../alias-hop.ts';
 import { type IdentityLookups, type RerankGateMeta, prepareRerankGate, readIdentityLookups } from './rerank-gate.ts';
 import { effectiveRrfK } from '../intent-weights.ts';
 import { enforceTokenBudget } from '../token-budget.ts';
@@ -311,9 +311,53 @@ export async function collapsePool(req: HybridRequest, rows: SearchResult[]): Pr
   });
 }
 
+/** Record canonicals matched by an exact full-query alias so both thin-contact prior passes preserve them. */
+export function recordFullQueryAliasHits(req: HybridRequest, lookup: AliasHopLookup | null): void {
+  if (!lookup) return;
+  const refs = aliasHopCanonicals(lookup, req.aliasHopOpts);
+  if (refs.length === 0) return;
+  req.fullQueryAliasKeys ??= new Set();
+  for (const ref of refs) req.fullQueryAliasKeys.add(`${ref.source_id}:${ref.slug}`);
+}
+
+/** Record hygiene callbacks (verified non-stubs and full-query exact alias hits) per search request. */
+export function aliasHopOptsWithHygiene(req: HybridRequest) {
+  return {
+    ...req.aliasHopOpts,
+    onVerifiedNonStub: (pageId: number) => {
+      req.verifiedNonStubPageIds ??= new Set();
+      req.verifiedNonStubPageIds.add(pageId);
+    },
+    onFullQueryAliasHit: (sourceId: string, slug: string) => {
+      req.fullQueryAliasKeys ??= new Set();
+      req.fullQueryAliasKeys.add(`${sourceId}:${slug}`);
+    },
+  };
+}
+
+function rankPriorsCtx(req: HybridRequest) {
+  return {
+    facts: req.collapseFacts,
+    verifiedNonStubPageIds: req.verifiedNonStubPageIds,
+    fullQueryAliasKeys: req.fullQueryAliasKeys,
+    type: req.opts?.type,
+    types: req.opts?.types,
+  };
+}
+
 /** Rank priors (search.rank_priors, rank-priors.ts) on the reranked (or fused) order. */
 export function prioritize(req: HybridRequest, rows: SearchResult[]): SearchResult[] {
-  return req.resolvedMode.rank_priors ? applyRankPriors(rows, req.query) : rows;
+  return req.resolvedMode.rank_priors ? applyRankPriors(rows, req.query, rankPriorsCtx(req)) : rows;
+}
+
+/** Post-identity-tier stub hygiene (GST-5496): demotes stubs injected/re-promoted after pass-1 rank priors. */
+export function prioritizePostCollapse(req: HybridRequest, rows: SearchResult[]): SearchResult[] {
+  return req.resolvedMode.rank_priors ? applyPostCollapseStubPriors(rows, req.query, rankPriorsCtx(req)) : rows;
+}
+
+/** Post-collapse stub prior (<1 when the row qualifies for stub demotion; 1 otherwise). */
+export function postCollapseStubPrior(req: HybridRequest, row: SearchResult): number {
+  return req.resolvedMode.rank_priors ? postCollapseStubPriorForRow(row, req.query, rankPriorsCtx(req)) : 1;
 }
 
 /** Cross-encoder rerank (fail-open), then the relational-row pin; the W3 rerank gate grades the same candidates. */
@@ -404,7 +448,9 @@ export async function rerankAndPin(
   const rerankPinned = reranked !== deduped && effectiveModality !== 'image'
     ? pinRelationalRows(ordered, relationalList, { max: resolvedMode.relational_rerank_pin, fusedOrder: deduped, onPin: (d) => { relationalRerankPin = d; } })
     : ordered;
-  return { rerankPinned: prioritize(req, rerankPinned), relationalRerankPin, rerankGate, identityLookups: await identityPending };
+  const identityLookups = await identityPending;
+  recordFullQueryAliasHits(req, identityLookups.alias);
+  return { rerankPinned: prioritize(req, rerankPinned), relationalRerankPin, rerankGate, identityLookups };
 }
 
 /** Alias hop + exact-lookup tier, evidence stamp, adaptive return, autocut and the relational evidence slot. */
@@ -421,7 +467,7 @@ export async function sizeReturnPool(
   // T3 — free-text alias hop. Applied AFTER rerank so a query that is a page's
   // declared chosen name reliably surfaces that page regardless of how the
   // reranker scored body chunks. Fail-open on pre-v110 brains.
-  const preExact = await applyAliasHopLookup(engine, rerankPinned, identityLookups.alias, aliasHopOpts);
+  const preExact = await applyAliasHopLookup(engine, rerankPinned, identityLookups.alias, aliasHopOptsWithHygiene(req));
 
   // #1663 — structural exact-lookup tier: a query that IS a page identity
   // (slug / exact normalized title) gets that page at rank-1 regardless of
@@ -429,7 +475,7 @@ export async function sizeReturnPool(
   // the already-fetched title arm (no extra queries); pure no-op for
   // non-lookup-shaped queries. Runs after the alias hop so all three
   // identity surfaces (alias, slug, title) share the same injection shape.
-  const aliasHopped = await collapsePool(req, applyExactLookupHits(preExact, identityLookups.exactHits));
+  const aliasHopped = prioritizePostCollapse(req, await collapsePool(req, applyExactLookupHits(preExact, identityLookups.exactHits)));
 
   // T4 — stamp evidence + create_safety so the agent's don't-duplicate
   // decision keys off WHY a page matched, not a raw blended score. Stamp on
