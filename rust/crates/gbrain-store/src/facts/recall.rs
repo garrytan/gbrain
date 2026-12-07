@@ -35,6 +35,7 @@ use crate::Store;
 use crate::chunks::embedding_dimensions;
 use crate::env::civil_from_days;
 use crate::error::Result;
+use crate::generations::needs_rederive::page_marked;
 use crate::keyword::pg_lower;
 use crate::links::no_nul;
 use crate::pages::read_page;
@@ -426,7 +427,7 @@ impl Store {
 impl Store {
     /// `listFactSourcePages(ids)` (search/facts-arm.ts applyFactSourcePages): for each distinct id, the live page of the
     /// fact's source whose slug is the fact's `source_markdown_slug`, when that slug is set and is not the fact's entity
-    /// (`IS DISTINCT FROM`), as `{ id, page_id, slug, title, type }`; facts of any source, in id order (the SQL sets no
+    /// (`IS DISTINCT FROM`) and the page is not marked for re-derive, as `{ id, page_id, slug, title, type }`; facts of any source, in id order (the SQL sets no
     /// order). A missing fact or page gives no row.
     pub fn list_fact_source_pages(&self, ids: &[f64]) -> Result<Vec<Value>> {
         let mut wanted = BTreeSet::new();
@@ -450,7 +451,8 @@ impl Store {
             let Some(page) = read_page(&*read, &fact.source_id, holding)? else {
                 continue;
             };
-            if page.deleted_at_us.is_some() {
+            // `p.deleted_at IS NULL AND NOT rederiveHiddenSql('pages', 'p')`: a page marked for re-derive is hidden too.
+            if page.deleted_at_us.is_some() || page_marked(&*read, page.id)? {
                 continue;
             }
             out.push(json!({ "id": fact.id, "page_id": page.id, "slug": page.slug, "title": page.title, "type": page.page_type }));
