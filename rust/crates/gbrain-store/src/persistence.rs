@@ -1257,8 +1257,8 @@ pub(crate) fn complete_write_row_in(
     if c.probe_purges {
         let has_facts = crate::facts::purge_ledger::has_fact_purges(&*tx, &record.source_id)?;
         row["purge_has_facts"] = json!(has_facts);
-        // Page purges are not modeled: the store keeps no `page_purges` rows.
-        row["purge_has_pages"] = json!(false);
+        let has_pages = crate::facts::page_purges::has_page_purges(&*tx, &record.source_id)?;
+        row["purge_has_pages"] = json!(has_pages);
     }
     Ok(Some(row))
 }
