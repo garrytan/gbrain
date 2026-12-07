@@ -43,7 +43,7 @@ impl Brain {
         })
     }
 
-    /// `listFenceRowGroups`: resolves `{ source_id, source_markdown_slug, row_nums, all_expired }` groups.
+    /// `listFenceRowGroups`: resolves `{ source_id, source_markdown_slug, row_nums, cli_rows, all_expired }` groups.
     #[napi]
     pub fn list_fence_row_groups<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.list_fence_row_groups())
