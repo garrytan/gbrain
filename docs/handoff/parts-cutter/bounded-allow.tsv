@@ -1,0 +1,15 @@
+# cut	set	name	file	reason (round p16.2): member cuts 5.1a and 5.1b of merged PR 5.1a-5.1c; the end cut 5.1c lists every name, and part 5's 5.1a/5.1b commits are pushed and are not rebuilt
+5.1a	TYPED_PREPARATION_READS	readJournalCeiling	src/core/persistence/intent-redaction.ts	member cut; fixed at end cut 5.1c
+5.1a	TYPED_PREPARATION_READS	readRequestIndexStates	src/core/persistence/checkpoint-validation.ts	member cut; fixed at end cut 5.1c
+5.1a	TYPED_PREPARATION_READS	sweepJournalChunk	src/core/persistence/intent-redaction.ts	member cut; fixed at end cut 5.1c
+5.1a	VIEW_BOUND_STORES	groupPublishStore	src/core/persistence/group-publish.ts	member cut; fixed at end cut 5.1c
+5.1a	VIEW_BOUND_STORES	groupPublishStore	src/core/persistence/journal.ts	member cut; fixed at end cut 5.1c
+5.1a	VIEW_BOUND_STORES	groupPublishStore	src/core/trust/channel.ts	member cut; fixed at end cut 5.1c
+5.1a	VIEW_BOUND_STORES	publicationJournalStore	src/core/persistence/coordinator.ts	member cut; fixed at end cut 5.1c
+5.1b	TYPED_PREPARATION_READS	readJournalCeiling	src/core/persistence/intent-redaction.ts	member cut; fixed at end cut 5.1c
+5.1b	TYPED_PREPARATION_READS	readRequestIndexStates	src/core/persistence/checkpoint-validation.ts	member cut; fixed at end cut 5.1c
+5.1b	TYPED_PREPARATION_READS	sweepJournalChunk	src/core/persistence/intent-redaction.ts	member cut; fixed at end cut 5.1c
+5.1b	VIEW_BOUND_STORES	groupPublishStore	src/core/persistence/group-publish.ts	member cut; fixed at end cut 5.1c
+5.1b	VIEW_BOUND_STORES	groupPublishStore	src/core/persistence/journal.ts	member cut; fixed at end cut 5.1c
+5.1b	VIEW_BOUND_STORES	groupPublishStore	src/core/trust/channel.ts	member cut; fixed at end cut 5.1c
+5.1b	VIEW_BOUND_STORES	publicationJournalStore	src/core/persistence/coordinator.ts	member cut; fixed at end cut 5.1c

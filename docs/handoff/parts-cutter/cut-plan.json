@@ -34009,6 +34009,9 @@
 ],
 "merged": "b8820dcf10524cd0e27a5f38de3e4b07009617f4",
 "overrides": {
+"5.10": {
+"src/core/persistence/bounded-reads.ts": "a34f8486ca1d9730f42dc54f34d3c8367ec4eca8"
+},
 "5.1a": {
 "docs/contracts/public-surface.json": "bb4596882a1869e811ea41c03fc94ed9e2671ad3",
 "docs/guides/engine-swap.md": "b65fe347ec885b274e7446fa1eb053a285260eee",
@@ -34042,7 +34045,7 @@
 "5.1c": {
 "docs/architecture/canonical-writers.tsv": "4b675b45bcdfa6438716a32089506943b4b05370",
 "docs/architecture/system-of-record.md": "33ff2e22b085f595c5b641d03a8026f63bebed56",
-"src/core/persistence/bounded-reads.ts": "6b3693044388979e31912e5df221e07fa603f3b9",
+"src/core/persistence/bounded-reads.ts": "0d923b520ae33f42a34e68fad2c60377334c0452",
 "src/shadow/adapter-digests.generated.ts": "acfd20225a4f2327aacb6828f0e9ae95bb59d38d",
 "test/engine-parity/coverage.tsv": "0958889d5970f071c55ad49ad1f8af8121820c50",
 "test/engine-surface-coverage.test.ts": "29ce85e7f3cdf9762d32e61775ddb1d69330e1df",
@@ -34086,8 +34089,24 @@
 "test/hybrid-arm-rethrow.test.ts": null,
 "test/postgres-unit-arms.txt": null
 },
+"5.1e": {
+"src/core/persistence/bounded-reads.ts": "7e734bf79cbff9735cd1da28080288c8ffa7145d"
+},
 "5.1g": {
+"src/core/persistence/bounded-reads.ts": "21f4203d7a83edb0567b1d7eb48569d6b5885cc9",
 "test/scripts/sql-move-check.test.ts": "1966a83da7a20029b73b8a54ec727f94ce73dfa6"
+},
+"5.1h": {
+"src/core/persistence/bounded-reads.ts": "edd2f78264fb6875c4c4e03898cdac53dbe5a965"
+},
+"5.4": {
+"src/core/persistence/bounded-reads.ts": "e4a6cd588185eebda9720575ca252ba656e745c3"
+},
+"5.8": {
+"src/core/persistence/bounded-reads.ts": "5893df55b4baf648c8505eba438083923e9b368b"
+},
+"6.5": {
+"src/core/persistence/bounded-reads.ts": "cbc253572ede05a2456c4b1f8fd2704d0f68a33f"
 },
 "8.3": {
 "test/scripts/sql-move-check.test.ts": "1966a83da7a20029b73b8a54ec727f94ce73dfa6"

@@ -4,7 +4,9 @@
 //   bun docs/handoff/parts-cutter/cut.ts <id> --out <dir>      write the tree into <dir> (a new detached worktree at master,
 //                                                              or an existing one made by this tool: every gap path is rewritten)
 //   bun docs/handoff/parts-cutter/cut.ts <id> --list           print the paths this PR changes against the PR before it
+//   bun docs/handoff/parts-cutter/cut.ts <id|all> --bounded-check  run only the bounded-list check (boundedlist.ts) on that cut or on every cut
 //   options: --repo <path> (default: cwd), --plan <cut-plan.json> (default: next to this file)
+//   A cut written with --out runs the bounded-list check too (exit 6 on findings; CUT_BOUNDED_CHECK=0 skips it).
 //
 // Needs both commits of cut-plan.json (master and the merged main) in the repo, and node_modules/typescript.
 // The tool never commits, pushes or deletes branches.
@@ -18,14 +20,15 @@ const repo = opt('--repo') ?? process.cwd();
 const planPath = opt('--plan') ?? join(dirname(new URL(import.meta.url).pathname), 'cut-plan.json');
 const out = opt('--out');
 const listOnly = args.includes('--list');
-if (!id || (!out && !listOnly)) { console.error('usage: cut.ts <id> (--out <dir> | --list) [--repo <path>] [--plan <file>]'); process.exit(2); }
+const boundedOnly = args.includes('--bounded-check');
+if (!id || (!out && !listOnly && !boundedOnly)) { console.error('usage: cut.ts <id> (--out <dir> | --list) [--repo <path>] [--plan <file>]'); process.exit(2); }
 process.env.CUT_TYPESCRIPT ??= join(repo, 'node_modules/typescript/lib/typescript.js');
 const { rebuild } = await import('./units.ts');
 
 type Plan = { mergeOf?: [string, string]; overrides?: Record<string, Record<string, string | null>>; master: string; merged: string; prs: string[]; files: Record<string, string>; hubs: Record<string, Record<string, string>>; masterOnly: string[] };
 const plan: Plan = JSON.parse(readFileSync(planPath, 'utf8'));
 const k = plan.prs.indexOf(id);
-if (k < 0) { console.error(`unknown PR id ${id}; known: ${plan.prs.join(' ')}`); process.exit(2); }
+if (k < 0 && !(boundedOnly && id === 'all')) { console.error(`unknown PR id ${id}; known: ${plan.prs.join(' ')}`); process.exit(2); }
 
 function git(a: string[], input?: string): Buffer {
   const r = Bun.spawnSync(['git', '-C', repo, ...a], { stdin: input ? Buffer.from(input) : undefined, stdout: 'pipe', stderr: 'pipe' });
@@ -107,6 +110,32 @@ function contentAt(p: string, upto: number): string | null {
   return M.get(p) ?? null;
 }
 
+// bounded-list check: every src file of a cut (gap paths as this cut writes them, every other src file as master has it)
+async function boundedCheck(cuts: string[]): Promise<number> {
+  const { check, BOUNDED_FILE } = await import(process.env.BOUNDEDLIST_IMPL ?? './boundedlist.ts') as typeof import('./boundedlist.ts');
+  const gap = new Set(paths);
+  const extra = git(['ls-tree', '-r', '--name-only', plan.master, '--', 'src']).toString().split('\n').filter(p => p && !gap.has(p) && /\.tsx?$/.test(p));
+  const buf = git(['cat-file', '--batch'], extra.map(p => `${plan.master}:${p}`).join('\n') + '\n');
+  const extraText = new Map<string, string>(); let at = 0;
+  for (const p of extra) { const nl = buf.indexOf(10, at); const size = +buf.subarray(at, nl).toString().split(' ')[2]; at = nl + 1; extraText.set(p, buf.subarray(at, at + size).toString('utf8')); at += size + 1; }
+  const filesAt = (u: number) => {
+    const m = new Map<string, string | null>(extraText);
+    for (const p of paths) if (p.startsWith('src/')) { const c = contentAt(p, u); m.set(p, typeof c === 'string' ? c : null); }
+    return m;
+  };
+  const master = filesAt(-1); const ref = G.get(BOUNDED_FILE) ?? null; let n = 0;
+  // bounded-allow.tsv (next to this file): cut, set, name, file, reason; an accepted finding (a member cut whose merged PR's end cut lists the name)
+  const allowPath = join(dirname(new URL(import.meta.url).pathname), 'bounded-allow.tsv');
+  const allow = new Set(existsSync(allowPath) ? readFileSync(allowPath, 'utf8').split('\n').filter(l => l && !l.startsWith('#')).map(l => l.split('\t').slice(0, 4).join('\t')) : []);
+  for (const c of cuts) {
+    const all = check(filesAt(plan.prs.indexOf(c)), master, typeof ref === 'string' ? ref : null);
+    const f = all.filter(x => !allow.has(`${c}\t${x.set}\t${x.name}\t${x.file}`));
+    for (const x of f) console.log(`bounded\t${c}\t${x.set}\t${x.name}\t${x.file}`);
+    console.log(`bounded check ${c}: ${f.length} findings${all.length > f.length ? ` (${all.length - f.length} allowed by bounded-allow.tsv)` : ''}`); n += f.length;
+  }
+  return n;
+}
+if (boundedOnly) process.exit((await boundedCheck(id === 'all' ? plan.prs : [id])) ? 6 : 0);
 if (listOnly) {
   for (const p of paths) { const a = contentAt(p, k - 1), b = contentAt(p, k); if (a !== b) console.log(`${b == null ? 'D' : a == null ? 'A' : 'M'}\t${p}`); }
   process.exit(0);
@@ -144,6 +173,7 @@ for (const p of paths) {
   console.log(`blob check ${id}: ${want.length - bad.length} of ${want.length} copied files match their source blob; ${rebuilt} rebuilt hub files; ${absent} absent`);
   if (bad.length) process.exit(3);
 }
+if (process.env.CUT_BOUNDED_CHECK !== '0' && await boundedCheck([id])) { console.error(`bounded-list check ${id}: FAILED; the tree is written, the cut is not accepted`); process.exit(6); }
 // late-member check (OFF unless --late-check or CUT_LATE_CHECK=1): a file placed at or before this cut that calls a store member,
 // or asks for a capability, which the Rust engine serves only from a later cut. Static; see LATEMEMBER.md.
 if (args.includes('--late-check') || process.env.CUT_LATE_CHECK === '1') {
