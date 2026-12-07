@@ -18,9 +18,11 @@
  *  - Gated as the import gates: the direct-write fallback applies the import's content and write-gate checks and saves
  *    their receipt in its own transaction, so a stub is never stored without its quarantine or flag record.
  *  - Lowered by id: the stub's trust tier and taint edges are written in the transaction that saves it, to the row it
- *    saved. The call's later steps (timeline entry, backlink) run on that row at that revision only (onWrittenStub), so
- *    a page another writer saves over the stub meanwhile never takes them. They also check the caller's grant and
- *    source again, so a grant revoked or a source archived or replaced after the stub saves skips them.
+ *    saved.
+ *  - One entity, one transaction: the call's timeline entry and backlink (afterSave) run in that same transaction,
+ *    after the lowering, under the grant and source checks above. A refusal there rolls the stub back too, so an
+ *    entity is written whole or not at all, and a grant revoked after the stub commits finds it whole.
+ *    onWrittenStub is kept for an existing page's later steps, run at the revision read.
  */
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
@@ -61,6 +63,11 @@ export interface StubWrite {
   stub: { frontmatter: Record<string, unknown>; content: string; type: 'person' | 'company'; title: string };
   /** The source incarnation the call planned against (stubPlanSource); null for a caller the write does not check. */
   plannedIncarnation: string | null;
+  /**
+   * The entity's later steps (timeline entry, backlink), run in the stub's write transaction after the stub is lowered,
+   * so the stub commits with them or not at all. A throw there refuses the stub, never falls back to the direct write.
+   */
+  afterSave?: (tx: BrainEngine) => Promise<void>;
 }
 
 /**
@@ -153,6 +160,11 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
       written = now && writer ? { ...now, authority: writer.authority } : now;
     }
     if (!written) { refusedAtWrite = unreadable(slug); throw refusedAtWrite; }
+    if (w.afterSave) {
+      try { await w.afterSave(tx); } catch (error) { refusedAtWrite = afterSaveRefusal(slug, error); throw refusedAtWrite; }
+      const saved: WrittenStub = written;
+      saved.revision = (await writtenAt(tx, sourceId, slug, id!))?.revision ?? saved.revision;
+    }
   };
   const beforeCommit = async (tx: BrainEngine) => {
     await recheck?.(tx);
@@ -202,6 +214,7 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     }
     return written!;
   }
+  if (refusedAtWrite) throw refusedAtWrite;
   if (!importWrote(result, slug)) throw importRefusal(slug, result);
   // An import that reported the stub written without running its write transaction's read-back never stored it here.
   if (!written) throw unreadable(slug);
@@ -212,6 +225,13 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
 async function writtenAt(tx: BrainEngine, sourceId: string, slug: string, id: number): Promise<WrittenStub | null> {
   const now = await tx.readPageSnapshot(slug, { sourceId });
   return now && Number(now.page.id) === id ? { sourceId, slug, id, revision: now.revision } : null;
+}
+
+/** A fault in the entity's later steps inside the stub's transaction: the stub is refused with them, as a typed error. */
+function afterSaveRefusal(slug: string, error: unknown): OperationError {
+  if (error instanceof OperationError) return error;
+  return opError('internal_error', `extract_entities could not save the timeline entry or backlink for the stub page ${slug}, so it stored nothing for this name.`,
+    'Run extract_entities again on the same text; entities already written are updated, not duplicated. If it fails again, report it with gbrain doctor --json.');
 }
 
 /** A write that cannot read back the row it saved: a defect, never a silent success, and thrown before it commits. */

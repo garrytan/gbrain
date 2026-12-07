@@ -330,6 +330,11 @@ async function planEntityOnce(
   // The row the timeline entry and backlink go to, and only to (onWrittenStub): the stub this call saved, or the existing
   // page a checked caller found, at the revision read now.
   let stub: WrittenStub | null = null;
+  // One entity commits whole or not at all: its stub (when new), its timeline entry and its backlink are saved in one
+  // transaction (mentionIn), so a refusal or a fault at any step stores nothing for the name.
+  let mentioned: Mentioned = { timelineAdded: false, backlinkCreated: false };
+  // Read before any write transaction opens (the gate's config is read on the engine, never inside the write).
+  const mentionIn = managed ? null : await unmanagedMention(engine, ctx, opts, request, sourceId, scope, () => slug, derivation);
 
   if (existingPage) {
     // UPDATE path — add timeline entry
@@ -378,45 +383,26 @@ async function planEntityOnce(
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
     }
     // A page that appeared at the slug since the call looked is never written over: the name skips or refuses (planEntity).
-    try { stub = await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title }, plannedIncarnation }); }
-    catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
+    // The timeline entry and backlink are saved in the stub's own write transaction, after the stub is lowered.
+    try {
+      stub = await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title }, plannedIncarnation,
+        afterSave: async tx => { mentioned = await mentionIn!(tx); } });
+    } catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
   if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: null, entry: null, inline: false,
     result: { slug, action, tier, backlinkCreated: false, timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
 
-  // 4. Add timeline entry
-  let timelineAdded = false;
-  try {
-    const entry = timelineEntryFor(request.sourceSlug, request.context);
-    // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
-    const assessment = assessTimelineForGate(entry, derivedGateInput(derivation.trust), await derivedGateConfig(engine));
-    const write = async (tx: BrainEngine) => {
-      const added = await tx.addTimelineEntry(slug, entry, scope); // gbrain-allow-direct-insert: auto-timeline reconciliation triggered by entity reference in source markdown
-      if (added) await recordTimelineFlag(tx, assessment, { slug, source_id: sourceId, ...entry });
-      return true;
-    };
-    timelineAdded = timelineRowAllowed(assessment) && (stub ? (await onWrittenStub(engine, stub, write, derivation.trust))?.value === true
-      : await maintenanceTransaction(engine, write, derivation.trust));
-  } catch {
-    // Timeline add failed (page might not support it)
+  // 4-5. An existing page takes its timeline entry and backlink in one transaction: on the row and revision the call
+  // found, while the caller's grant and source still allow the write (onWrittenStub), or for a caller left as before in
+  // one maintenance transaction. A refused recheck stores neither; a fault in either step refuses the name.
+  if (action === 'updated') {
+    try {
+      mentioned = stub ? (await onWrittenStub(engine, stub, mentionIn!, derivation.trust))?.value ?? mentioned
+        : await maintenanceTransaction(engine, mentionIn!, derivation.trust);
+    } catch (error) { throw mentionRefusal(slug, error); }
   }
-
-  // 5. Add backlink from entity to source
-  let backlinkCreated = false;
-  if (!opts?.sourceHidden) try {
-    const link = async (target: BrainEngine) => {
-      await target.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
-      // D2: the source page is read again after the link, in its transaction: one a remote caller cannot read now (one
-      // that appeared hidden since the call looked, or a soft-deleted one) rolls the link back, so the reply is the one
-      // a missing page gets.
-      if (remoteCaller && await remoteTargetUnreadable(target, ctx!.remote, sourceId, request.sourceSlug)) throw new Error('source page unreadable');
-    };
-    backlinkCreated = stub ? (await onWrittenStub(engine, stub, link)) !== null
-      : (remoteCaller ? await maintenanceTransaction(engine, link) : await link(engine), true);
-  } catch {
-    // Link might already exist
-  }
+  const { timelineAdded, backlinkCreated } = mentioned;
 
   return {
     slug,
@@ -430,6 +416,50 @@ async function planEntityOnce(
     suggestedTier,
     tierEscalated,
   };
+}
+
+/** What an entity's mention steps saved: its timeline entry (written or already there) and its backlink. */
+interface Mentioned { timelineAdded: boolean; backlinkCreated: boolean }
+
+/**
+ * An unmanaged entity's timeline entry and backlink, as one step inside the transaction that saves them (the stub's own
+ * write transaction, or the existing page's onWrittenStub transaction), so they commit with the stub or not at all.
+ * The gate assessment is read before that transaction opens.
+ *
+ * D2, checked before the link: the source page's key is locked, then the page is read; a remote caller links only to a
+ * live page it can read at that point, and any caller only to a page row that exists. Otherwise the step saves no link
+ * and the timeline entry still commits, so the reply is the one a missing source page gets.
+ */
+async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | undefined, opts: EnrichmentTrustOptions | undefined,
+  request: EnrichmentRequest, sourceId: string, scope: { sourceId: string } | undefined, slugNow: () => string,
+  derivation: Awaited<ReturnType<typeof deriveTrust>>): Promise<(tx: BrainEngine) => Promise<Mentioned>> {
+  const entry = timelineEntryFor(request.sourceSlug, request.context);
+  // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
+  const assessment = assessTimelineForGate(entry, derivedGateInput(derivation.trust), await derivedGateConfig(engine));
+  const remoteCaller = ctx !== undefined && ctx.remote !== false;
+  return async tx => {
+    const slug = slugNow();
+    let timelineAdded = false;
+    if (timelineRowAllowed(assessment)) {
+      const added = await tx.addTimelineEntry(slug, entry, scope); // gbrain-allow-direct-insert: auto-timeline reconciliation triggered by entity reference in source markdown
+      if (added) await recordTimelineFlag(tx, assessment, { slug, source_id: sourceId, ...entry });
+      timelineAdded = true;
+    }
+    if (opts?.sourceHidden) return { timelineAdded, backlinkCreated: false };
+    await tx.lockPageKeys([{ sourceId, slug: request.sourceSlug }]);
+    const linkable = remoteCaller ? !await remoteTargetUnreadable(tx, ctx!.remote, sourceId, request.sourceSlug)
+      : !!await tx.readPageSnapshot(request.sourceSlug, { sourceId, includeDeleted: true });
+    if (!linkable) return { timelineAdded, backlinkCreated: false };
+    await tx.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
+    return { timelineAdded, backlinkCreated: true };
+  };
+}
+
+/** A fault in an entity's mention steps, as the typed refusal that names it (enrichEntities adds the entities written before it). */
+function mentionRefusal(slug: string, error: unknown): unknown {
+  if (error instanceof OperationError) return error;
+  return opError('internal_error', `extract_entities could not save the timeline entry or backlink for ${slug}, so it stored nothing for this name.`,
+    'Run extract_entities again on the same text; entities already written are updated, not duplicated. If it fails again, report it with gbrain doctor --json.');
 }
 
 /**

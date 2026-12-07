@@ -536,24 +536,26 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     expect({ outcome, page: await stored(engine, slug) }).toEqual({ outcome: { code: 'internal_error' }, page: null });
   }, 120_000);
 
-  test('a client whose grant is revoked after its stub is saved adds no timeline entry or backlink to it', async () => {
+  test('a client whose grant is revoked right after its stub commits finds the stub whole: its timeline entry and backlink committed with it', async () => {
     const slug = 'people/vin-example';
     await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,scope,source_id) VALUES('late-revoked-example','Synthetic client','read write','default')`);
     const original = engine.transaction;
     const state = { revoked: false };
-    // The first transaction the call opens once its stub is saved and committed: the grant is revoked just before it.
+    // The grant is revoked as soon as the transaction that saved the stub commits. The entity (stub, timeline entry,
+    // backlink) is one unit, so nothing of it is left to write after that commit.
     const spy = spyOn(engine, 'transaction').mockImplementation(async function (this: unknown, fn: any) {
+      const result = await (original as any).call(this, fn);
       if (!state.revoked && this === engine && await engine.getPage(slug)) {
         state.revoked = true;
         await engine.executeRaw(`UPDATE oauth_clients SET deleted_at=now() WHERE client_id='late-revoked-example'`);
       }
-      return (original as any).call(this, fn);
+      return result;
     } as never);
     let outcome: unknown;
     try { outcome = await extractOutcome(clientCtx('late-revoked-example'), 'Lunch with Vin Example went well.'); } finally { spy.mockRestore(); }
     const links = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM links l JOIN pages p ON p.id = l.from_page_id WHERE p.slug = $1`, [slug]);
     expect({ revoked: state.revoked, outcome, saved: (await engine.getPage(slug)) !== null, timeline: (await engine.getTimeline(slug)).length, backlinks: links[0].n })
-      .toEqual({ revoked: true, outcome: { actions: ['created'] }, saved: true, timeline: 0, backlinks: 0 });
+      .toEqual({ revoked: true, outcome: { actions: ['created'] }, saved: true, timeline: 1, backlinks: 1 });
   }, 120_000);
 
   // Runs last: it leaves the member labelled-only.

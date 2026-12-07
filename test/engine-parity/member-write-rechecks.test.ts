@@ -376,10 +376,11 @@ function afterCommitOwnerRead(engine: BrainEngine, change: () => Promise<unknown
   return { fired: () => fired, restore: () => { target.readLiveMember = readLiveMember; } };
 }
 
-/** The timeline rows and links the call left between the entity page `slug` and notes/lunch. */
+/** The timeline rows and links the call left between the entity page `slug` and notes/lunch (none for a page that is absent). */
 async function mentionWrites(engine: BrainEngine, slug: string): Promise<{ timeline: number; links: number }> {
-  const rows = await engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never).catch(() => []);
-  const links = await engine.getLinks(slug, { sourceId: SRC } as never).catch(() => []);
+  // A read that fails fails the test: it never reads as no rows.
+  const rows = await engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never);
+  const links = await engine.getLinks(slug, { sourceId: SRC } as never);
   return { timeline: rows.filter(r => r.source === 'notes/lunch' || String(r.summary).includes('Lunch')).length,
     links: links.filter(l => l.to_slug === 'notes/lunch').length };
 }
@@ -486,4 +487,114 @@ describe('engine parity: D2, the backlink never tells the caller that a source p
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
+});
+
+const FIVE = ['Ann Example', 'Ben Example', 'Cy Example', 'Dee Example', 'Eve Example'];
+const FIVE_TEXT = `Lunch with ${FIVE.join(', ')} went well.`;
+const fiveSlug = (name: string) => `people/${name.toLowerCase().replace(' ', '-')}`;
+
+/**
+ * What each of the five entities holds, read by an independent reader: a second engine connected to the same brain
+ * (Postgres, Rust), which reads only committed rows and never the call's own wrapped engine, or on PGLite (one
+ * connection) the arm's engine once every wrapper is removed. A read that fails fails the test. Each entity is
+ * 'whole' (its page, one timeline entry and one backlink), 'absent' (none of them) or the partial state it was left in.
+ */
+async function fiveState(arm: { engine: BrainEngine; sameBrain?: () => Promise<BrainEngine>; backend: ParityBackend }): Promise<Record<string, string>> {
+  const reader = arm.backend === 'pglite' ? arm.engine : await arm.sameBrain!();
+  try {
+    const out: Record<string, string> = {};
+    for (const name of FIVE) {
+      const slug = fiveSlug(name);
+      const page = await reader.getPage(slug, { sourceId: SRC });
+      const { timeline, links } = page ? await mentionWrites(reader, slug) : { timeline: 0, links: 0 };
+      out[slug] = page && timeline === 1 && links === 1 ? 'whole' : !page ? 'absent' : `page, ${timeline} timeline, ${links} links`;
+    }
+    return out;
+  } finally { if (reader !== arm.engine) await reader.disconnect(); }
+}
+
+/** `engine.method`, replaced for the call: inherited by the transaction engines the call opens on it (PGLite, Postgres). */
+function overrideMethod(engine: BrainEngine, name: string, wrap: (original: (...args: unknown[]) => Promise<unknown>) => (this: unknown, ...args: unknown[]) => Promise<unknown>): () => void {
+  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const original = target[name]!;
+  target[name] = wrap(original);
+  return () => { target[name] = original; };
+}
+
+describe('engine parity: one entity commits whole or not at all (B2, C2, D2, F2 atomicity)', () => {
+  test('a fault saving entity 3 of 5 refuses the call there: entities 1-2 stay whole, 3-5 are absent, the error names 1-2, and a rerun makes no copies, on every arm', async () => {
+    const third = fiveSlug(FIVE[2]!);
+    const got: unknown[] = [], want: unknown[] = [];
+    // Every arm runs before the one comparison, so a failure shows what each arm stored.
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      let faults = 0;
+      // A fault in the third entity's timeline step, inside the transaction that saves the entity.
+      const restore = overrideMethod(arm.engine, 'addTimelineEntry', original => async function (this: unknown, ...args: unknown[]) {
+        if (args[0] === third) { faults++; throw new Error('timeline write fault'); }
+        return original.apply(this, args);
+      });
+      let refused: { outcome: string; reply: string };
+      try { refused = await extract(arm.engine, 'bob-example', FIVE_TEXT); } finally { restore(); }
+      const afterFault = await fiveState(arm);
+      // The rerun updates the two written entities and writes the other three, each once.
+      const rerun = await extract(arm.engine, 'bob-example', FIVE_TEXT);
+      got.push({ backend: arm.backend, faulted: faults > 0, outcome: refused.outcome,
+        namesWritten: refused.reply.includes(`2 of 5 entities were written before ${FIVE[2]}: ${fiveSlug(FIVE[0]!)}, ${fiveSlug(FIVE[1]!)}`),
+        afterFault, rerun: rerun.outcome, actions: FIVE.map(name => entityResult(rerun.reply, fiveSlug(name))?.action), afterRerun: await fiveState(arm) });
+      want.push({ backend: arm.backend, faulted: true, outcome: 'internal_error', namesWritten: true,
+        afterFault: { [fiveSlug(FIVE[0]!)]: 'whole', [fiveSlug(FIVE[1]!)]: 'whole', [third]: 'absent', [fiveSlug(FIVE[3]!)]: 'absent', [fiveSlug(FIVE[4]!)]: 'absent' },
+        rerun: 'written', actions: ['updated', 'updated', 'created', 'created', 'created'], afterRerun: Object.fromEntries(FIVE.map(name => [fiveSlug(name), 'whole'])) });
+    }
+    expect(got).toEqual(want);
+    expect(arms().length).toBeGreaterThan(0);
+  }, 180_000);
+
+  // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can overlap the revocation with the write.
+  test.skipIf(!process.env.DATABASE_URL)('a key revoked on a second connection while entity 3\'s write is open never leaves a partial entity (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      const third = fiveSlug(FIVE[2]!);
+      const second = await arm.sameBrain!();
+      let tokenId = '', planningThird = false, recheckedThird = false, fired = false, revokeWaited = null as boolean | null;
+      let revocation: Promise<unknown> = Promise.resolve();
+      const restores = [
+        overrideMethod(arm.engine, 'getPage', original => async function (this: unknown, ...args: unknown[]) {
+          if (args[0] === third) planningThird = true;
+          return original.apply(this, args);
+        }),
+        // The write transaction's grant check locks the source row (grantStillHolds).
+        overrideMethod(arm.engine, 'readSourceMembership', original => async function (this: unknown, ...args: unknown[]) {
+          const result = await original.apply(this, args);
+          if (planningThird && this !== arm.engine && (args[1] as { lock?: boolean } | undefined)?.lock) recheckedThird = true;
+          return result;
+        }),
+        // After the check, inside the same open transaction: the key is revoked on the second connection. The
+        // revocation waits on the source row the check locked, so it commits only after entity 3 commits whole.
+        overrideMethod(arm.engine, 'readPageSnapshot', original => async function (this: unknown, ...args: unknown[]) {
+          if (recheckedThird && !fired && this !== arm.engine && args[0] === third) {
+            fired = true;
+            revocation = revokeLegacyTokenById(second, tokenId);
+            revokeWaited = await waitsOnLock(second, revocation);
+          }
+          return original.apply(this, args);
+        }),
+      ];
+      let outcome: { outcome: string; reply: string };
+      try { outcome = await extract(arm.engine, 'bob-example', FIVE_TEXT, 'notes/lunch', id => { tokenId = id; }); }
+      finally { for (const restore of restores) restore(); }
+      await revocation;
+      await second.disconnect();
+      const state = await fiveState(arm);
+      // Entity 3's write checked the key before the revocation, so it commits whole; entity 4's check sees the revoked key.
+      expect({ fired, revokeWaited, outcome: outcome.outcome,
+        namesWritten: outcome.reply.includes(`3 of 5 entities were written before ${FIVE[3]}`), state })
+        .toEqual({ fired: true, revokeWaited: true, outcome: 'permission_denied', namesWritten: true, state: {
+          [fiveSlug(FIVE[0]!)]: 'whole', [fiveSlug(FIVE[1]!)]: 'whole', [third]: 'whole', [fiveSlug(FIVE[3]!)]: 'absent', [fiveSlug(FIVE[4]!)]: 'absent' } });
+    }
+  }, 180_000);
 });
