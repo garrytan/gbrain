@@ -123,8 +123,8 @@ const view = (r: FactCandidate) => ({
 });
 const facts = (rows: FactCandidate[]) => rows.map(r => r.fact);
 
-// TODO: all three engines must hide an ended claim withdrawn under its en_US.utf8 circled-letter fingerprint; this waits for the shared fingerprint helper on master.
-test.todo('an ended fact withdrawn under its en_US circled-letter fingerprint stays out of the dated read');
+// The executable Rust regression in facts_entity_dated.rs seeds the copied legacy hash. The typed engine parity fixture cannot seed that historical hash without raw SQL, so this stays skipped until the shared helper makes the typed path available.
+test.skip('an ended fact withdrawn under its en_US circled-letter fingerprint stays out of the dated read (waits for the shared fingerprint helper on master)', () => {});
 
 describe('engine parity: the dated-fact relevance read of one entity', () => {
   parityTest('the active and the ended branch: active rows, ended rows and the rows each branch leaves out', {
