@@ -13,6 +13,29 @@ results erode trust. The brain becomes unreliable.
 With this: edits show up in search within minutes. The vector DB stays current
 with the brain repo automatically. You never have to remember to run sync.
 
+**Say to your agent:** *"Check whether my latest commit is indexed without starting a blocking sync."*
+
+## Bare `gbrain sync` while autopilot is live
+
+When a healthy `gbrain autopilot` daemon (or a live managed Postgres resident
+notifier) is already syncing the brain, running bare `gbrain sync` (with no
+`--source`, `--all`, `--foreground`, or other explicit flags; `--json` is
+allowed) does **not** start a blocking synchronous full-tree scan or wait on
+an active drain lease:
+
+1. It verifies daemon liveness against the lock PID, pause/disable markers, and
+   heartbeat staleness threshold (a crashed, paused, disabled, or stale-heartbeat
+   daemon fails open and runs the normal synchronous sync).
+2. It reads the target source's current `last_commit` against `HEAD`. If
+   already up to date, it exits `0` immediately; if behind, it records a
+   wanted marker and enqueues or coalesces a single-flight background `sync`
+   job for autopilot.
+3. Pass `gbrain sync --foreground` to force a synchronous inline run, or scope
+   to one source with `gbrain sync --source <id> --no-pull`. Under live
+   autopilot, a scoped `--source <id>` without `--foreground` or `--timeout`
+   also returns immediately with `drain_lease_held` (after recording a wanted
+   marker) if another healthy drainer already holds that source's drain lease.
+
 ## Catching up a large backlog on managed Postgres
 
 On a managed brain (managed persistence on, Postgres), every changed file

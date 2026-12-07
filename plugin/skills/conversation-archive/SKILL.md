@@ -221,7 +221,7 @@ ground truth.
 
 ### Step 4 — Import
 
-- Pages written inside the brain repo: `gbrain sync --no-pull`
+- Pages written inside the brain repo: `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` / `gbrain get <slug>` when autopilot is live)
 - Standalone conversion directory: `gbrain import <dir> --source-id <id>`
 
 **Write-path == commit-path (invariant 3, below):** the directory the

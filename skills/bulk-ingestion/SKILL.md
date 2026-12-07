@@ -295,7 +295,7 @@ manifest has no atomic claim). Respect the routing policy in
 idempotent-worker contract in [MANIFEST-PATTERN.md](MANIFEST-PATTERN.md):
 claim by `id`, check status before processing, checkpoint every N items,
 and NEVER mark an item done without verifying its output artifact exists on
-disk. After the bulk run: `gbrain sync` to index everything, then
+disk. After the bulk run: `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) to index everything, then
 `gbrain check-backlinks check` to catch propagation gaps.
 
 ## Phase 10: MONITOR
@@ -344,7 +344,7 @@ Before declaring a pipeline "done":
 □ Every "done" item verified by artifact existence, not assertion
 □ Entity propagation spot-checked (10 pages)
 □ No duplicate pages (dedup key held)
-□ gbrain sync run after bulk write; check-backlinks clean
+□ Source synced (`gbrain sync --source <id> --no-pull` or verified via `gbrain sync status --source <id>`); check-backlinks clean
 □ Failure log + monitoring cadence wired
 ```
 
