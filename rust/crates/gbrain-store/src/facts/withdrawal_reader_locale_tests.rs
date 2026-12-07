@@ -331,3 +331,208 @@ fn locale_reader_native_provenance_finds_a_v1_only_hash_without_norm() {
         .unwrap();
     assert_eq!(pages.len(), 1);
 }
+
+fn purge_ledger(store: &Store) {
+    store
+        .import_relation(
+            SEED,
+            "fact_purges",
+            vec![seed_row(&[
+                ("source_id", "default"),
+                ("visibility", "private"),
+                ("subject", "*"),
+                ("fact_hash", EN_US_CURRENT_U85),
+                ("purged_at", "2026-03-04 05:06:07+00"),
+            ])],
+        )
+        .unwrap();
+}
+
+#[test]
+fn locale_reader_purge_check_uses_only_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    purge_ledger(&store);
+    assert!(
+        store
+            .is_fact_purged("default", "private", CLAIM_U85, None)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .is_fact_purged("default", "private", CLAIM_U1680, None)
+            .unwrap()
+    );
+}
+
+#[test]
+fn locale_reader_conversation_tombstones_use_only_the_seed_fold() {
+    use crate::facts::conversation_reads::TombstoneMatchArgs;
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    purge_ledger(&store);
+    let found = store
+        .list_purge_tombstone_matches(&args::<TombstoneMatchArgs>(json!({
+            "sourceId": "default",
+            "claims": {
+                "facts": [CLAIM_U85, CLAIM_U1680],
+                "visibilities": ["private", "private"],
+                "entitySlugs": [null, null],
+                "sources": ["mcp", "mcp"]
+            }
+        })))
+        .unwrap();
+    assert_eq!(found, vec![json!({ "ord": 1 })]);
+}
+
+#[test]
+fn locale_reader_purge_insert_guard_uses_only_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    purge_ledger(&store);
+    let result = store.insert_facts(&args::<InsertFactsArgs>(json!({
+        "sourceId": "default",
+        "rows": [{"fact": CLAIM_U85, "visibility": "private", "source": "mcp"}]
+    })));
+    assert!(
+        result.is_err(),
+        "a seeded purged claim must not be saved again"
+    );
+    fact(&store, CLAIM_U1680, "mcp", None);
+}
+
+#[test]
+fn locale_reader_withdrawal_checks_keep_cross_fold_claims_separate() {
+    use crate::trust::withdrawals::WithdrawalClaim;
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    page(&store, "chats/locale-pair", json!({}));
+    let ids: Vec<_> = [CLAIM_U85, CLAIM_U1680]
+        .into_iter()
+        .map(|claim| {
+            fact(
+                &store,
+                claim,
+                "cli:extract-conversation-facts:v1",
+                Some("chats/locale-pair"),
+            )
+        })
+        .collect();
+    ledger(&store, EN_US_CURRENT_U85, "*");
+    for ((claim, id), expected) in [CLAIM_U85, CLAIM_U1680]
+        .into_iter()
+        .zip(ids)
+        .zip([true, false])
+    {
+        assert_eq!(
+            store
+                .is_fact_withdrawn("default", Some("private"), claim, None, None)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            store
+                .has_covering_fact_withdrawal("default", "private", "unrelated", claim, "*")
+                .unwrap(),
+            expected
+        );
+        let dates = store
+            .list_fact_withdrawal_dates(
+                "default",
+                &[WithdrawalClaim {
+                    row_num: 1,
+                    claim: claim.into(),
+                    visibility: "private".into(),
+                }],
+                Some("*"),
+            )
+            .unwrap();
+        assert_eq!(!dates.is_empty(), expected);
+        let anchor = store
+            .read_withdrawal_anchor(&args(json!({"factId":id,"sourceId":"default"})))
+            .unwrap()
+            .unwrap();
+        assert_eq!(anchor["withdrawn"], expected);
+        let replacement = store
+            .read_replacement_target(&args::<ReplacementTargetArgs>(json!({
+                "targetId":id,"sourceId":"default"
+            })))
+            .unwrap()
+            .unwrap();
+        assert_eq!(replacement["withdrawn"], expected);
+        let refusal = store
+            .read_fact_withdrawn_row(&args(json!({
+                "fact":claim,"visibility":"private","sourceId":"default"
+            })))
+            .unwrap();
+        assert_eq!(refusal.is_some(), expected);
+        expire(&store, id);
+        let member = store.read_member_page_withdrawal(&args::<MemberWithdrawalArgs>(json!({
+            "sourceId":"default","visibility":"private","fact":claim,
+            "page":"chats/locale-pair","owner":true,"policy":{"honorAliases":true,"entityPrivacy":true,"ownerOnly":"fn"}
+        }))).unwrap();
+        assert_eq!(member.is_some(), expected);
+        let claim_row = store
+            .read_claim_withdrawal(&args::<ClaimWithdrawalArgs>(json!({
+                "sourceId":"default","visibility":"private","fact":claim
+            })))
+            .unwrap();
+        assert_eq!(!claim_row["row"].is_null(), expected);
+        let read = store.read().unwrap();
+        assert_eq!(
+            !crate::trust::withdrawals::withdrawals_of(&*read, "default", "private", claim)
+                .unwrap()
+                .is_empty(),
+            expected
+        );
+    }
+    let classified = store
+        .list_extractor_facts_for_classification(&args::<ExtractorClassificationQuery>(json!({
+            "sourceIds":["default"],"slug":"chats/locale-pair"
+        })))
+        .unwrap();
+    for row in classified {
+        assert_eq!(row["withdrawn"], row["fact"] == CLAIM_U85);
+    }
+}
+
+#[test]
+fn locale_reader_backing_and_discovery_keep_cross_fold_claims_separate() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    page(&store, "notes/seed-match", json!({}));
+    page(&store, "notes/cross-fold", json!({}));
+    let matching = fact(&store, CLAIM_U85, "mcp:put_page", Some("notes/seed-match"));
+    let distinct = fact(
+        &store,
+        CLAIM_U1680,
+        "mcp:put_page",
+        Some("notes/cross-fold"),
+    );
+    expire(&store, matching);
+    expire(&store, distinct);
+    ledger(&store, EN_US_CURRENT_U85, "*");
+    for (claim, expected) in [(CLAIM_U85, true), (CLAIM_U1680, false)] {
+        let backing = store
+            .read_fact_withdrawn_backing(&args(json!({
+                "sourceId":"default","visibility":"private","fact":claim,
+                "remoteFloor":remote_floor()
+            })))
+            .unwrap();
+        assert_eq!(backing["visible"], expected);
+        assert_eq!(backing["hidden"], false);
+    }
+    let pages = store
+        .read_withdrawal_discovery(&args::<DiscoveryRead>(json!({
+            "kind":"provenance_pages","sourceId":"default",
+            "keys":[{"visibility":"private","fact_hash":EN_US_CURRENT_U85,
+                "subject":"*","norm":null,"patterns":[]}]
+        })))
+        .unwrap();
+    assert_eq!(pages.len(), 1);
+    let read = store.read().unwrap();
+    let expected = crate::pages::read_page(&*read, "default", "notes/seed-match")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pages, vec![json!({ "id": expected.id })]);
+}

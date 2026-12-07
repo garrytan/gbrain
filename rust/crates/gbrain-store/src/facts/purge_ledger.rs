@@ -19,7 +19,7 @@
 //!
 //! Deleting a source removes its tombstones (`ON DELETE CASCADE`, [`remove_source_rows`]).
 
-use super::{FactRecord, fact_fingerprint, purge};
+use super::{FactRecord, purge};
 use crate::Store;
 use crate::env::is_uuid;
 use crate::error::{Result, StoreError};
@@ -27,6 +27,7 @@ use crate::keys;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
 use crate::sources::require_source;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::{get_json, put_json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -218,7 +219,7 @@ pub(crate) fn purged_claim(
     claim: &str,
     entity: Option<&str>,
 ) -> Result<bool> {
-    let hash = fact_fingerprint(claim);
+    let hash = WithdrawalMatcher::load(read)?.current(claim);
     for subject in std::iter::once("*").chain(entity) {
         if exists(read, &[source_id, visibility, subject, &hash])? {
             return Ok(true);
@@ -262,7 +263,7 @@ fn purged_row(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     if !has_fact_purges(read, &row.source_id)? {
         return Ok(false);
     }
-    let hash = fact_fingerprint(&row.fact);
+    let hash = WithdrawalMatcher::load(read)?.current(&row.fact);
     let src = row.source_id.as_str();
     let vis = row.visibility.as_str();
     for subject in std::iter::once("*").chain(row.entity_slug.as_deref()) {

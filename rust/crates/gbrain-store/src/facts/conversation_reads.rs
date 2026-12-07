@@ -59,10 +59,7 @@
 use super::conversation::{ConversationPageArgs, derived_row, relinked, speaker_unknown};
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
-use super::{
-    AUDIT_ROW_SOURCES, FactRecord, entity_rows, fact_by_number, fact_fingerprint, page_rows,
-    read_fact,
-};
+use super::{AUDIT_ROW_SOURCES, FactRecord, entity_rows, fact_by_number, page_rows, read_fact};
 use crate::Store;
 use crate::aliases::read_slug_alias;
 use crate::cli_reads::reads::retired;
@@ -76,6 +73,7 @@ use crate::pages::read_page;
 use crate::persistence::read_counter;
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::{get_json, keys};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -560,6 +558,7 @@ impl Store {
         }
         let at = |v: &[Option<String>], i: usize| v.get(i).cloned().flatten();
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut out = Vec::new();
         for i in 0..len {
             let (Some(fact), Some(visibility)) = (at(&c.facts, i), at(&c.visibilities, i)) else {
@@ -575,7 +574,7 @@ impl Store {
             {
                 continue;
             }
-            let hash = fact_fingerprint(&fact);
+            let hash = matcher.current(&fact);
             let entity = at(&c.entity_slugs, i);
             let hit = match entity.as_deref() {
                 Some(e) if !e.contains('/') && !live_page(&*read, &a.source_id, e)? => {
