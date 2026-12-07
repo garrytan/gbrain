@@ -11,7 +11,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-import { MAX_BATCH, MAX_BYTES, type Row, str, toRow, UUID_RE } from "./validate.ts";
+import { MAX_BATCH, MAX_BYTES, readBoundedText, type Row, str, toRow, UUID_RE } from "./validate.ts";
 
 // Global daily ceiling, counted in accepted requests and rows per UTC day.
 // gbrain clients send at most one request per install per 6 hours, so 15,000
@@ -29,13 +29,17 @@ const json = (status: number, body: unknown) =>
 
 Deno.serve(async (req) => {
   if (req.method !== "POST") return json(405, { error: "post_required" });
-  if (parseInt(req.headers.get("content-length") || "0") > MAX_BYTES) return json(413, { error: "payload_too_large" });
+
+  const read = await readBoundedText(req, MAX_BYTES);
+  if (!read.ok) {
+    return read.reason === "payload_too_large"
+      ? json(413, { error: "payload_too_large" })
+      : json(400, { error: "invalid_json" });
+  }
 
   let body: unknown;
   try {
-    const text = await req.text();
-    if (new TextEncoder().encode(text).length > MAX_BYTES) return json(413, { error: "payload_too_large" });
-    body = JSON.parse(text);
+    body = JSON.parse(read.text);
   } catch {
     return json(400, { error: "invalid_json" });
   }
@@ -72,19 +76,15 @@ Deno.serve(async (req) => {
   if (reserveError) return json(500, { error: "reserve_failed" });
   if (room !== true) return json(429, { error: "daily_ceiling", retry_after_s: 3600 });
 
-  const { error: insertError } = await supabase.from("gbrain_telemetry_events").insert(rows);
+  const { data: ingestResult, error: insertError } = await supabase.rpc("gbrain_telemetry_ingest", { p_rows: rows });
   if (insertError) return json(500, { error: "insert_failed" });
 
-  const today = new Date().toISOString().slice(0, 10);
-  const installs = new Map<string, Row>();
-  for (const r of rows) {
-    if (typeof r.installation_id === "string" && r.source === "live") {
-      installs.set(r.installation_id, { installation_id: r.installation_id, last_seen: today, gbrain_version: r.gbrain_version, os: r.os });
-    }
-  }
-  if (installs.size) {
-    await supabase.from("gbrain_installations").upsert([...installs.values()], { onConflict: "installation_id" });
-  }
+  const accepted = typeof ingestResult?.accepted === "number" ? ingestResult.accepted : 0;
+  const refusedForgotten = typeof ingestResult?.refused_forgotten === "number" ? ingestResult.refused_forgotten : 0;
 
-  return json(200, { accepted: rows.length, rejected });
+  return json(200, {
+    accepted,
+    rejected: rejected + refusedForgotten,
+    ...(refusedForgotten > 0 ? { refused_forgotten: refusedForgotten } : {}),
+  });
 });

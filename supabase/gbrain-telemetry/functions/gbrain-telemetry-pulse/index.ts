@@ -9,9 +9,9 @@
 //
 // Only versions up to the newest gbrain release count: the function reads the
 // released VERSION from GitHub (cached with the summary), so a row claiming a
-// future version can't fake a regression. If GitHub can't be read it reuses the
-// last version it saw, and with none it counts every release-shaped version and
-// says so (max_version: null).
+// future version can't fake a regression. If GitHub can't be read it serves the
+// previous cached answer marked stale: true (keeping its old refreshed_at), or
+// 503 when cold — never caching a fresh "ok" with a stale or missing ceiling.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -44,8 +44,13 @@ Deno.serve(async (req) => {
   } catch {
     cached = null;
   }
-  if (cached && Date.now() - new Date(cached.refreshed_at).getTime() < CACHE_MAX_AGE_MS) {
-    return new Response(JSON.stringify({ ...cached.data, status: "ok", refreshed_at: cached.refreshed_at }), { status: 200, headers: HEADERS });
+  const cachedAgeMs = cached ? Date.now() - new Date(cached.refreshed_at).getTime() : Infinity;
+  if (cached && Number.isFinite(cachedAgeMs) && cachedAgeMs < CACHE_MAX_AGE_MS) {
+    const remainingSec = Math.max(60, Math.floor((CACHE_MAX_AGE_MS - Math.max(0, cachedAgeMs)) / 1000));
+    return new Response(JSON.stringify({ ...cached.data, status: "ok", refreshed_at: cached.refreshed_at }), {
+      status: 200,
+      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${remainingSec}` },
+    });
   }
   const stale = () =>
     cached
@@ -64,14 +69,15 @@ Deno.serve(async (req) => {
       .select("id");
     if (claimError || !claimed?.length) return stale();
 
-    const prior = typeof cached?.data?.max_version === "string" ? (cached.data.max_version as string) : null;
-    const maxVersion = (await newestRelease()) ?? prior;
+    const maxVersion = await newestRelease();
+    if (!maxVersion) return stale();
     const { data: summary, error } = await supabase.rpc("gbrain_pulse_summary", { p_max_version: maxVersion });
     if (error) throw error;
     if (!summary || typeof summary !== "object") throw new Error("empty pulse summary");
     const refreshed_at = new Date().toISOString();
     const result = { status: "ok", ...(summary as Record<string, unknown>) };
-    await supabase.from("gbrain_pulse_cache").update({ data: result, refreshed_at }).eq("id", 1);
+    const { error: cacheError } = await supabase.from("gbrain_pulse_cache").update({ data: result, refreshed_at }).eq("id", 1);
+    if (cacheError) throw cacheError;
     return new Response(JSON.stringify({ ...result, refreshed_at }), { status: 200, headers: HEADERS });
   } catch {
     return stale();
