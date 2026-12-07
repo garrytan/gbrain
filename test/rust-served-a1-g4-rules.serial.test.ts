@@ -269,6 +269,26 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('listPagesTitledIn', [query, { excludePrivate: false }], bob, slugs)).toEqual(twice(['notes/household-open', 'notes/team-open']));
   });
 
+  test('g5 listPendingCoreEditNotices hides notices of unreadable pages and ungranted sources', async () => {
+    // The Rust store has no notice writer. Inject only the notice rows; page policy and wire admission stay real.
+    const notices = [
+      { source_id: 'default', slug: 'notes/household-open', actor: 'alice-example', revision: 'r1', created_at: '2026-01-01' },
+      { source_id: 'default', slug: 'notes/household-hush', actor: 'carol-example', revision: 'r2', created_at: '2026-01-01' },
+      { source_id: 'team', slug: 'notes/team-open', actor: 'bob-example', revision: 'r3', created_at: '2026-01-01' },
+      { source_id: 'spare', slug: 'notes/spare-carol', actor: 'carol-example', revision: 'r4', created_at: '2026-01-01' },
+    ];
+    expect(await owner.listPendingCoreEditNotices(null)).toEqual([]);
+    const spy = spyOn(owner, 'listPendingCoreEditNotices').mockImplementation(async sources => notices.filter(r => sources === null || sources.includes(r.source_id)));
+    const slugs: Pick = v => (v as Row[]).map(r => r.slug).sort();
+    try {
+      expect(await both('listPendingCoreEditNotices', [null], alice, slugs)).toEqual(twice(['notes/household-open']));
+      expect(await both('listPendingCoreEditNotices', [null], bob, slugs)).toEqual(twice(['notes/household-open', 'notes/team-open']));
+      expect(await both('listPendingCoreEditNotices', [['spare']], alice, same)).toEqual(twice([]));
+      expect(await both('listPendingCoreEditNotices', [[]], alice, same)).toEqual(twice([]));
+      expect(await both('listPendingCoreEditNotices', [null], null, same)).toEqual(twice([]));
+    } finally { spy.mockRestore(); }
+  });
+
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
     // What the owner answers in process for everyone: the answers the remote caller must not match.
     expect(folder(await owner.readFolderAccess(EVERY_READER))).toEqual({
