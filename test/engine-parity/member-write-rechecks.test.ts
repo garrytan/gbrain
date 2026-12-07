@@ -641,4 +641,47 @@ describe('engine parity: one entity commits whole or not at all (B2, C2, D2, F2 
           [fiveSlug(FIVE[0]!)]: 'whole', [fiveSlug(FIVE[1]!)]: 'whole', [third]: 'whole', [fiveSlug(FIVE[3]!)]: 'absent', [fiveSlug(FIVE[4]!)]: 'absent' } });
     }
   }, 180_000);
+
+  // Two calls, each naming the other's source page as an existing entity: each locks its entity page and then its source
+  // page. Both reach their first lock before either goes on, so a transaction that takes the source page's key late
+  // deadlocks with the other one. Both must finish, each with one timeline entry and one backlink.
+  test.skipIf(!process.env.DATABASE_URL)('two calls that mention each other\'s pages both finish whole, never deadlocked (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      await arm.engine.putPage(OTHER, { ...OWNER_PAGE, title: 'Lee Example', compiled_truth: 'Lee Example sails.' } as never, { sourceId: SRC });
+      const second = await arm.sameBrain!();
+      // Each call's first lock on its entity page arrives, then waits (up to 3 s) for the other call's to arrive too.
+      const arrived = new Set<string>();
+      let wake: () => void = () => {};
+      const gate = (engine: BrainEngine, entity: string) => overrideMethod(engine, 'lockPageKeys', original => async function (this: unknown, ...args: unknown[]) {
+        const result = await original.apply(this, args);
+        const keys = args[0] as Array<{ slug: string }>;
+        if (keys[0]?.slug === entity && !arrived.has(entity)) {
+          arrived.add(entity);
+          wake();
+          const deadline = Date.now() + 3_000;
+          while (arrived.size < 2 && Date.now() < deadline) await new Promise<void>(resolve => { wake = resolve; setTimeout(resolve, 100); });
+        }
+        return result;
+      });
+      const restores = [gate(arm.engine, STUB), gate(second, OTHER)];
+      let replies: Array<{ outcome: string; reply: string }>;
+      try {
+        replies = await Promise.all([
+          extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', OTHER),
+          extract(second, 'bob-example', 'Lunch with Lee Example went well.', STUB),
+        ]);
+      } finally { for (const restore of restores) restore(); await second.disconnect(); }
+      const mention = async (slug: string, source: string) => ({
+        timeline: (await arm.engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never)).filter(r => r.source === source).length,
+        links: (await arm.engine.getLinks(slug, { sourceId: SRC } as never)).filter(l => l.to_slug === source).length,
+      });
+      expect({ bothLocked: arrived.size, outcomes: replies.map(r => r.outcome), kim: await mention(STUB, OTHER), lee: await mention(OTHER, STUB) })
+        .toEqual({ bothLocked: 2, outcomes: ['written', 'written'], kim: { timeline: 1, links: 1 }, lee: { timeline: 1, links: 1 } });
+    }
+  }, 180_000);
 });

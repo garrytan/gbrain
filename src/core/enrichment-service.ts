@@ -395,10 +395,11 @@ async function planEntityOnce(
   // found, while the caller's grant and source still allow the write (onWrittenStub), or for a caller left as before in
   // one maintenance transaction. A refused recheck stores neither; a fault in either step refuses the name.
   if (action === 'updated') {
-    // A refused recheck wrote nothing, so the name answers as not found.
+    // The source page's key is locked with the entity's, in one sorted acquisition, so two calls that mention each
+    // other's pages never lock them in opposite orders. A refused recheck wrote nothing, so the name answers as not found.
     let done: { value: Mentioned } | null;
     try {
-      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust)
+      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust, opts?.sourceHidden ? [] : [{ sourceId, slug: request.sourceSlug }])
         : { value: await maintenanceTransaction(engine, mentionIn!, derivation.trust) };
     } catch (error) { throw mentionRefusal(slug, error); }
     if (!done) return notFound();

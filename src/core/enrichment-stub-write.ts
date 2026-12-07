@@ -243,17 +243,18 @@ function unreadable(slug: string): OperationError {
 /**
  * Runs `step` on the stub this call saved, only while the page at its slug is still that row at that revision and the
  * caller's grant and source still allow the write (grantStillHolds, as the stub write checked them), and, for a page the
- * call found rather than saved (`mustRead`), the caller still reads it: in one
- * transaction that first locks the page key, as a page write does. Returns null, and runs nothing, when another writer
- * saved, replaced or deleted the page since, or the grant was revoked or the source archived or replaced; otherwise
- * `step`'s result, and the stub's revision moves to the one the step leaves.
+ * call found rather than saved (`mustRead`), the caller still reads it: in one transaction that first locks the page
+ * key, as a page write does, with `alsoLock` (the keys `step` locks later) in the same sorted acquisition, so two such
+ * transactions never lock them in opposite orders. Returns null, and runs nothing, when another writer saved, replaced
+ * or deleted the page since, or the grant was revoked or the source archived or replaced; otherwise `step`'s result,
+ * and the stub's revision moves to the one the step leaves.
  */
 export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, step: (tx: BrainEngine) => Promise<T>,
-  trust?: Parameters<typeof maintenanceTransaction>[2]): Promise<{ value: T } | null> {
+  trust?: Parameters<typeof maintenanceTransaction>[2], alsoLock: Parameters<BrainEngine['lockPageKeys']>[0] = []): Promise<{ value: T } | null> {
   let refused = false;
   try {
     return await maintenanceTransaction(engine, async tx => {
-      await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }]);
+      await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }, ...alsoLock]);
       if (!await writtenAt(tx, stub.sourceId, stub.slug, stub.id).then(now => now?.revision === stub.revision)) return null;
       if (stub.authority) {
         try {
