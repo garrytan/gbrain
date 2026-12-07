@@ -37,7 +37,9 @@ this engine does not have.
 
 ## TypeScript journal members
 
-Four persistence members are served on a Rust brain: `readManagedModeRows()` and `ownsSchemaTables()`
+Several persistence members are served on a Rust brain, among them `readManagedModeRows()`, `ownsSchemaTables()`,
+`readJournalLimitRows()`, `readSourceCheckoutRoot()`, `readUnembeddedPageSummary()` and `readLedgerSource()`:
+`readManagedModeRows()` and `ownsSchemaTables()`
 (`src/core/rust-engine/store-members/persistence.ts:14-18`), `readPersistenceBrainId()`
 (`store-members/persistence-identity.ts:7`) and `readWriterAdminState` (`store-members/writer-admin.ts`, see
 [persistence.md](persistence.md)). No other module in `store-members/` exports a persistence member. Every other
@@ -52,7 +54,9 @@ native store methods in the table exist; no TypeScript member calls them.
 | `ownsSchemaTables()` | served: `true`, because the process that opens the store owns all of it | none |
 | `readLocalWriterRow(id, opts?)`, `insertLocalWriterRow(row)` | refuse (`members.ts:318-319`) | `brain.readLocalWriter`, `brain.insertLocalWriterRow` (`gbrain-store/src/journal.rs:953,912`) |
 | `revokeLocalWriterRow(id)` | not a BrainEngine member on this tree; only `src/core/engine-sql/persistence-state.ts` names it | `brain.revokeLocalWriter` (`journal.rs:965`) |
-| `readJournalLimitRows()` | refuses (`members/persistence.ts:14`) | none by that name |
+| `readJournalLimitRows()` | served: the `persistence.limits.*` and page-body config rows in key order, then a last row `{ key: null, value }` whose value is the largest `body_bytes` of any segmented page as text (`"0"` when only unpublished shells exist), or `null` when no page is segmented, as PGLite's `max(body_bytes)`. Deleted pages count, as the SQL does not filter them (`store-members/persistence.ts`) | `brain.getAllConfig` for the config rows; `brain.readMaxSegmentedBodyBytes` (`gbrain-store/src/page_body.rs`, `Store::read_max_segmented_body_bytes`) for the last row |
+| `readSourceCheckoutRoot(sourceId, hostId)` | served: `{ incarnation, root }`. `root` is the `local_path` of the host binding of the worktree the source is bound to on `hostId`, else the source's own `local_path`; `null` for an unknown source. `hostId` is compared as stored text, so a host with no binding or `null` gets the source path | `brain.readSourceCheckoutRoot` (`gbrain-store/src/persistence/worktrees.rs`, `Store::read_source_checkout_root`) |
+| `readUnembeddedPageSummary(sourceId, column)` | served: `{ pages, oldest, held }` over the live, non-`embed_skip` pages of the source with a visible chunk that has no vector. `held` counts those pages whose embedding budget row is not `open` and either holds for an archive or call import or belongs to a large page (the `listBudgetLimitedRows` rule, `stale_work::budget_limited`); it was always 0 before | `brain.readUnembeddedPageSummary` (`gbrain-store/src/embeddings.rs`) |
 | `readHeldPageRows`, `readHeldCoverageRows`, `readGitHoldRecords` | not BrainEngine members on this tree; they appear only as names in the typed-read lists of `src/core/statement-deadline.ts:108-119` and `src/core/persistence/bounded-reads.ts:102`. The git hold read is `readGitSourceHolds` (`src/core/persistence/sync-holds.ts:579`), which takes the engine as its executor | none |
 | `listFenceHoldRows`, `clearFenceHoldRows` | no TypeScript member and no `store-members/fence-holds.ts` | `brain.listFenceHoldRows`, `brain.clearFenceHoldRows` (`gbrain-store/src/generations.rs:826,896`; [generations.md](generations.md)) |
 | `readFenceOriginGone`, `lockGenerationKey`, `readFenceHoldFiles` | no TypeScript file names them | `lockGenerationKey` is named only in `gbrain-store/src/generations/activations.rs`; the other two have no store method |

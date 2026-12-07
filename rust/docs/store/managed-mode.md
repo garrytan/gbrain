@@ -12,8 +12,10 @@ Managed mode coordinates a checkout with native file locks on one host (`withTop
 multi-user store waits for the multi-user branch (slice 3), which moves those locks and the managed claims (coalesced
 Git, group completion, refresh, sync) to I-5 leases. On an engine that does not report `managed_persistence` each
 managed store member refuses exactly as the `executeRaw` it replaced did (`store-members/managed-hold.ts`). On an
-owner-IPC client the store members that answer an object of functions refuse by name (`owner-ipc/routes.ts`): managed
-mode runs in the owner process.
+owner-IPC client the eight store members that answer an object of functions refuse by name (`owner-ipc/routes.ts`:
+`gitDurabilityStore`, `topologyStore`, `groupPublishStore`, `persistenceUpkeepStore`, `publicationJournalStore`,
+`worktreeClaimStore`, `writerAdminStore`, `writerReleaseStore`), each with the same `engine_capability_missing` error:
+managed mode runs in the owner process. No store member is forwarded over the socket.
 
 Each family is one BrainEngine store member whose SQL lives unchanged in `src/core/engine-sql/`, and
 on this engine one tagged read call and one tagged write call (`{ kind, ...args }`).
