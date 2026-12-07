@@ -7,7 +7,7 @@
  * real CLI subprocesses for dual-plane config set/get/unset/unset --pattern.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -20,6 +20,8 @@ import { RESERVED_OWNER_SLUG } from '../src/core/identity/owner.ts';
 import { renderSessionParts } from '../src/core/transcripts/render.ts';
 import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../src/core/facts/audit-sources.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
+import { runMaintenanceSweep } from '../src/core/sweep.ts';
+import { bankWritebackTurn } from '../src/core/context/corpus-segments.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -815,6 +817,246 @@ for (const backend of testBackends()) {
       expect(limited.pages_skipped_cron_policy).toBeGreaterThanOrEqual(1);
       expect(extractedSlugs.some((s) => s.includes(realAfter))).toBe(true);
     }, 120_000);
+
+    test('Pass 2 regressions: mixed whole-page retires stale facts, whole-page dry-run counts noise, segmented split-turn keep-quiet bypasses reuse', async () => {
+      // 6. Red-Team #1 + Opus Adv #1 (CRITICAL): mixed noise+substantive whole-page re-extraction MUST retire stale facts!
+      const staleSlug = 'conversations/mixed-retires-stale-facts';
+      await importFromContent(engine, staleSlug, [
+        '---',
+        'type: conversation',
+        'title: Mixed Retires Stale Facts',
+        'date: 2026-08-08',
+        '---',
+        '**Alice Example** (9:00 AM): HEARTBEAT_OK',
+        '**Assistant** (9:01 AM): HEARTBEAT_OK',
+        '**Alice Example** (10:00 AM): I live in Lisbon.',
+        '**Assistant** (10:01 AM): Noted Lisbon.',
+      ].join('\n'), { noEmbed: true, sourceId: 'default' });
+      await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: staleSlug,
+        noEmbed: true,
+        extractor: async (input) => {
+          if (input.turnText.includes('Lisbon')) {
+            return [{ fact: 'Alice Example lives in Lisbon', kind: 'fact', entity_slug: 'alice-example', source: 'cli:extract-conversation-facts', confidence: 0.95, notability: 'high', attributed_to: 'user' }];
+          }
+          return [];
+        },
+      });
+      await importFromContent(engine, staleSlug, [
+        '---',
+        'type: conversation',
+        'title: Mixed Retires Stale Facts',
+        'date: 2026-08-08',
+        '---',
+        '**Alice Example** (9:00 AM): HEARTBEAT_OK',
+        '**Assistant** (9:01 AM): HEARTBEAT_OK',
+        '**Alice Example** (10:00 AM): I live in Porto.',
+        '**Assistant** (10:01 AM): Noted Porto.',
+      ].join('\n'), { noEmbed: true, sourceId: 'default' });
+      await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: staleSlug,
+        noEmbed: true,
+        extractor: async (input) => {
+          if (input.turnText.includes('Porto')) {
+            return [{ fact: 'Alice Example lives in Porto', kind: 'fact', entity_slug: 'alice-example', source: 'cli:extract-conversation-facts', confidence: 0.95, notability: 'high', attributed_to: 'user' }];
+          }
+          return [];
+        },
+      });
+      const activeStale = await engine.executeRaw<{ fact: string }>(
+        `SELECT fact FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND source = 'cli:extract-conversation-facts' AND expired_at IS NULL`,
+        [staleSlug],
+      );
+      expect(activeStale.map((r) => r.fact)).toEqual(['Alice Example lives in Porto']);
+
+      // 7. Astra #10: whole-page --dry-run projects noise windows accurately under on and shadow
+      const drySlug = 'conversations/whole-page-dry-run-noise';
+      await importFromContent(engine, drySlug, [
+        '---',
+        'type: conversation',
+        'title: Dry Run Noise',
+        'date: 2026-08-09',
+        '---',
+        '**Alice Example** (9:00 AM): HEARTBEAT_OK',
+        '**Assistant** (9:01 AM): HEARTBEAT_OK',
+        '**Alice Example** (10:00 AM): ' + CONVO_INFO({ message_id: 'dr-1' }) + '\n\nWe signed Acme Corp.',
+        '**Assistant** (10:01 AM): Recorded Acme Corp.',
+      ].join('\n'), { noEmbed: true, sourceId: 'default' });
+      const dryOn = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: drySlug,
+        dryRun: true,
+        noEmbed: true,
+      });
+      expect(dryOn.windows_noise_skipped).toBe(1);
+      expect(dryOn.segments_processed).toBe(1);
+      await engine.setConfig('facts.agent_noise_scrubber', 'shadow');
+      const dryShadow = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: drySlug,
+        dryRun: true,
+        noEmbed: true,
+      });
+      expect(dryShadow.windows_would_noise_skip).toBe(1);
+      expect((dryShadow.shadow_stripped_bytes ?? 0)).toBeGreaterThan(40);
+      expect(dryShadow.segments_processed).toBe(2);
+      await engine.setConfig('facts.agent_noise_scrubber', 'on');
+
+      // 8. Astra #1 (CRITICAL split-turn privacy reuse): editing piece 1 of a split turn to add "keep this quiet"
+      // while piece 2 is byte-identical MUST bypass reuse and narrow the claim in piece 2 to private!
+      const splitPrivSlug = 'conversations/segmented-split-quiet-reuse';
+      const splitLead = 'Background operational context sentence for quarterly review. '.repeat(103); // ~6386 chars -> puts boundary right after boundarySentence!
+      const segPad = 'Status note for project beta. '.repeat(205);
+      const segTailFiller = Array.from({ length: 175 }, (_, i) => {
+        const hr = 1 + Math.floor(i / 60);
+        const mm = String(i % 60).padStart(2, '0');
+        return `**Alice Example** (${hr}:${mm} AM): turn ${i} ${segPad}`;
+      }).join('\n');
+      const makeSplitBody = (boundarySentence: string) => [
+        '---',
+        'type: conversation',
+        'title: Segmented Split Quiet Reuse',
+        'date: 2026-08-01',
+        '---',
+        segTailFiller,
+        `**Alice Example** (8:00 PM): ${splitLead}${boundarySentence} Acme Corp is exploring an acquisition of Beta Labs. Additional follow-up context about Beta Labs due diligence timeline.`,
+        '**Assistant** (8:01 PM): Got it.',
+      ].join('\n');
+      await importFromContent(engine, splitPrivSlug, makeSplitBody('Regular status update! '), { noEmbed: true, sourceId: 'default' });
+      const spPage1 = await engine.getPage(splitPrivSlug, { sourceId: 'default' });
+      expect(isSegmentedPage(spPage1!)).toBe(true);
+      await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: splitPrivSlug,
+        noEmbed: true,
+        extractor: async (input) => {
+          if (input.turnText.includes('acquisition of Beta Labs')) {
+            return [{ fact: 'Acme Corp is exploring an acquisition of Beta Labs', kind: 'fact', entity_slug: 'acme-example', source: 'cli:extract-conversation-facts', confidence: 0.95, notability: 'high', attributed_to: 'user' }];
+          }
+          return [];
+        },
+      });
+      const beforeNarrow = await engine.executeRaw<{ visibility: string }>(
+        `SELECT visibility FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact LIKE '%Beta Labs%' AND expired_at IS NULL`,
+        [splitPrivSlug],
+      );
+      expect(beforeNarrow.map((r) => r.visibility)).toEqual(['world']);
+      // Now edit ONLY piece 1's boundary sentence to "Keep this quiet." (same length -> piece 2 is 100% byte-identical!)
+      await importFromContent(engine, splitPrivSlug, makeSplitBody('Keep this quiet.       '), { noEmbed: true, sourceId: 'default' });
+      await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: splitPrivSlug,
+        noEmbed: true,
+        extractor: async (input) => {
+          if (input.turnText.includes('acquisition of Beta Labs')) {
+            return [{ fact: 'Acme Corp is exploring an acquisition of Beta Labs', kind: 'fact', entity_slug: 'acme-example', source: 'cli:extract-conversation-facts', confidence: 0.95, notability: 'high', attributed_to: 'user' }];
+          }
+          return [];
+        },
+      });
+      const afterNarrow = await engine.executeRaw<{ visibility: string }>(
+        `SELECT visibility FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact LIKE '%Beta Labs%' AND expired_at IS NULL`,
+        [splitPrivSlug],
+      );
+      expect(afterNarrow.map((r) => r.visibility)).toEqual(['private']);
+
+    }, 120_000);
+
+    test('Pass 2 sweep & extract.ts regressions: sweep retires writeback-off under scrubber read error; extract.ts fails closed and honors scrubber=off on Layer 4', async () => {
+      // 9. Astra #2 (CRITICAL revocation): sweep MUST retire banked .wb- files under memory.auto_writeback=off
+      // even when facts.agent_noise_scrubber DB lookup fails!
+      const sweepDir = mkdtempSync(join(tmpdir(), 'gbrain-sweep-revoke-'));
+      try {
+        mkdirSync(sweepDir, { recursive: true });
+        const banked = await bankWritebackTurn(sweepDir, 'sess-revoke-1', 'Alice prefers Postgres for production workloads.', 'abc1234567890abcdef12345');
+        expect(banked.status).toBe('wb_banked');
+        await engine.setConfig('auto_link', 'false');
+        await engine.setConfig('auto_timeline', 'false');
+        await engine.setConfig('dream.synthesize.session_corpus_dir', sweepDir);
+        await engine.setConfig('memory.auto_writeback', 'off');
+        const proxied = new Proxy(engine, {
+          get(target, prop) {
+            if (prop === 'getConfig') {
+              return async (key: string) => {
+                if (key === 'facts.agent_noise_scrubber') throw new Error('transient scrubber config error');
+                return target.getConfig(key);
+              };
+            }
+            const val = Reflect.get(target, prop, target);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+        try {
+          const report = await runMaintenanceSweep(proxied, {
+            sourceId: 'default',
+            batchLimit: 10,
+            budgetMs: 10_000,
+            log: () => {},
+            capabilities: { extraction: { available: false } } as never,
+          });
+          const reasons = Object.fromEntries(report.skipped.map((s) => [s.reason, s.count]));
+          expect(reasons.writeback_off).toBe(1);
+          expect(reasons.noise_config_read_error).toBeUndefined();
+        } finally {
+          for (const k of ['auto_link', 'auto_timeline', 'dream.synthesize.session_corpus_dir', 'memory.auto_writeback']) {
+            await engine.unsetConfig(k).catch(() => {});
+          }
+        }
+      } finally {
+        rmSync(sweepDir, { recursive: true, force: true });
+      }
+
+      // 10. Astra #4: extractFactsFromTurnWithOutcome fails closed on scrubber DB read error AND honors scrubber=off on Layer 4 post-extract
+      const failingEngine = {
+        async getConfig(key: string) {
+          if (key === 'facts.agent_noise_scrubber') throw new Error('db blip');
+          return null;
+        },
+      } as unknown as BrainEngine;
+      const errOutcome = await extractFactsFromTurnWithOutcome({
+        turnText: 'HEARTBEAT_OK',
+        source: 'hook:writeback',
+        engine: failingEngine,
+        embedding: null,
+      });
+      expect(errOutcome.ok).toBe(false);
+      if (!errOutcome.ok) expect(errOutcome.reason).toBe('provider_error');
+
+      await engine.setConfig('facts.agent_noise_scrubber', 'off');
+      resetGateway();
+      configureGateway({
+        chat_model: 'anthropic:claude-sonnet-4-6',
+        env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+      });
+      __setChatTransportForTests(async (): Promise<ChatResult> => ({
+        text: JSON.stringify({
+          facts: [
+            { fact: 'In this session, the gbrain_query tool is not exposed in my live callable tool registry.', kind: 'fact', entity_slug: null, confidence: 0.9, notability: 'medium' },
+          ],
+        }),
+        blocks: [{ type: 'text', text: '' }],
+        providerId: 'anthropic',
+        model: 'anthropic:claude-sonnet-4-6',
+        usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        stopReason: 'end',
+      }));
+      try {
+        const offMetaOutcome = await extractFactsFromTurnWithOutcome({
+          turnText: 'Checked tool status in this session.',
+          engine,
+          embedding: null,
+          source: 'hook:writeback',
+        });
+        expect(offMetaOutcome.ok).toBe(true);
+        if (offMetaOutcome.ok) expect(offMetaOutcome.facts.length).toBe(1);
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+        await engine.setConfig('facts.agent_noise_scrubber', 'on');
+      }
+    }, 180_000);
   });
 }
 

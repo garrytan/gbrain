@@ -147,6 +147,11 @@ function computeBaseTurnMeta(fullText: string, preserveGroupSender = false): Omi
   };
 }
 
+/** True when any message in the window is a split piece of an oversized turn. */
+export function hasSplitTurnInMessages(messages: readonly ConversationMessage[]): boolean {
+  return messages.some((m) => Boolean((m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL]));
+}
+
 /** Complete-turn span/noise metadata for a windowed message (reads split-piece origin when split). */
 export function getTurnOriginMeta(m: ConversationMessage, opts?: { preserveGroupSender?: boolean }): TurnOriginMeta {
   const preserve = opts?.preserveGroupSender === true;

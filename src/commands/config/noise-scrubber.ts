@@ -174,8 +174,9 @@ async function handleSet(
   }
   if (hostPlane && hostCfg) {
     try {
-      hostCfg.facts = { ...(hostCfg.facts ?? {}), [leafFor(key)]: normalized };
-      saveConfig(hostCfg);
+      const latest = readHostConfigStrict().cfg;
+      latest.facts = { ...(latest.facts ?? {}), [leafFor(key)]: normalized };
+      saveConfig(latest);
     } catch (e) {
       console.error(`[config] ERROR: DB plane updated to '${normalized}', but writing the host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
       console.error(`[config] Re-run: gbrain config set ${key} ${normalized} after fixing file permissions so engine-free hooks match.`);
@@ -214,16 +215,17 @@ async function handleUnset(
   let fileHad = false;
   if (hostPlane && hostState?.existed) {
     const leaf = leafFor(key);
-    if (hostState.cfg.facts && leaf in hostState.cfg.facts) {
-      try {
-        delete hostState.cfg.facts[leaf];
-        cleanEmptyFactsSlot(hostState.cfg);
-        saveConfig(hostState.cfg);
+    try {
+      const latest = readHostConfigStrict();
+      if (latest.existed && latest.cfg.facts && leaf in latest.cfg.facts) {
+        delete latest.cfg.facts[leaf];
+        cleanEmptyFactsSlot(latest.cfg);
+        saveConfig(latest.cfg);
         fileHad = true;
-      } catch (e) {
-        console.error(`[config] ERROR: DB row unset, but clearing host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
-        process.exit(1);
       }
+    } catch (e) {
+      console.error(`[config] ERROR: DB row unset, but clearing host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
+      process.exit(1);
     }
   }
   if (fileHad || dbDeleted > 0) {

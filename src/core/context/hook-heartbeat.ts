@@ -48,6 +48,8 @@ export interface HookHeartbeatEntry {
   core_revision?: string;
   /** Context-pressure notice: the fill percent when the notice fired (number only). */
   pressure_pct?: number;
+  /** GST-5464: shadow-mode noise scrubber observation (boolean/count only, never content). */
+  shadow_would_skip?: boolean;
   /** Cathedral 5 — checkpoint-harvest fact counters (counts only) [S3#7].
    * The ambient-writeback lane (`event: 'writeback'`) reports the same
    * counters plus `superseded` — these are PERSISTED results from the
@@ -178,6 +180,7 @@ export async function writeHeartbeat(
       ...(entry.core_chars !== undefined ? { core_chars: entry.core_chars } : {}),
       ...(entry.core_revision !== undefined ? { core_revision: entry.core_revision } : {}),
       ...(entry.pressure_pct !== undefined ? { pressure_pct: entry.pressure_pct } : {}),
+      ...(entry.shadow_would_skip !== undefined ? { shadow_would_skip: entry.shadow_would_skip } : {}),
       // A seat reason carries its fixed recovery hint even when the writer did not attach one.
       ...((entry.hint ?? seatReasonHint(entry.reason)) !== undefined ? { hint: entry.hint ?? seatReasonHint(entry.reason) } : {}),
     });

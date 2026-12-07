@@ -152,10 +152,12 @@ export function cliGatewayTransport(opts: {
 
 /** The verified channel of one sessions.list row. */
 export function gatewayChannel(row: Record<string, unknown>): ArchiveChannel {
-  const chatType = row.chatType;
-  if (chatType !== 'direct' && chatType !== 'group' && chatType !== 'room') return { verified: false };
   const key = String(row.key ?? '');
   const cronJob = extractOpenClawCronJobRaw(key);
+  const chatType = row.chatType;
+  if (chatType !== 'direct' && chatType !== 'group' && chatType !== 'room') {
+    return { verified: false, ...(cronJob ? { cronJob } : {}) };
+  }
   return { chatType, verified: true, ...(cronJob ? { cronJob } : {}) };
 }
 

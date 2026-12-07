@@ -727,6 +727,10 @@ async function runLinksTimelineBatches(
  * (next sweep retries); claims older than CORPUS_CLAIM_STALE_MS belong to
  * dead sweeps and are reclaimed.
  */
+async function writeCorpusSkipSidecar(full: string, skipped: string): Promise<void> {
+  await writeFile(full + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), skipped }) + '\n');
+}
+
 async function runCorpusIngestPass(
   engine: BrainEngine,
   ctx: PassCtx & {
@@ -757,9 +761,7 @@ async function runCorpusIngestPass(
   // #6785: a capped window re-arms once when this fingerprint changed since its last failure.
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  const noiseScrubberCfg = await resolveNoiseScrubberConfig(engine);
-  if (noiseScrubberCfg.modeReadError) { skip('noise_config_read_error', candidates.length); return; }
-  const scrubberMode = noiseScrubberCfg.mode;
+
   const parkedAt = now();
   for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
     let entries: string[];
@@ -828,6 +830,8 @@ async function runCorpusIngestPass(
     return;
   }
 
+  const noiseScrubberCfg = await resolveNoiseScrubberConfig(engine);
+  const scrubberMode = noiseScrubberCfg.mode;
   const writerRefused = await corpusWriterPreflight(engine, log);
 
   const { runFactsPipeline } = await import('./facts/backstop.ts');
@@ -883,22 +887,13 @@ async function runCorpusIngestPass(
         skip(applied.reason);
         continue;
       }
+      if (noiseScrubberCfg.modeReadError) { skip('noise_config_read_error'); continue; }
       const wbMeta = parseWbFileName(name);
 
       const fileStat = windows.corpusFileStat(await stat(full));
       const raw = await readFile(full, 'utf-8');
 
-      // Anti-loop: never ingest dream-generated outputs. Marking them
-      // processed is safe — the classification is deterministic and
-      // permanent, and the sidecar stops the sweep re-reading them forever.
-      if (isDreamOutput(raw)) {
-        await writeFile(
-          full + CORPUS_INGESTED_SUFFIX,
-          JSON.stringify({ ingested_at: new Date().toISOString(), skipped: 'dream_output' }) + '\n',
-        );
-        skip('dream_output');
-        continue;
-      }
+      if (isDreamOutput(raw)) { await writeCorpusSkipSidecar(full, 'dream_output'); skip('dream_output'); continue; }
 
       // #6268 source fidelity: every corpus file's facts, links and manifest
       // go to the source its NAME (or its session's frozen record) carries,
@@ -937,10 +932,7 @@ async function runCorpusIngestPass(
       let r: Awaited<ReturnType<typeof runFactsPipeline>>;
       if (wbMeta) {
         const wbText = corpusTextForExtraction(name, raw, { scrubberMode });
-        if (wbText.trim().length === 0) {
-          await writeFile(full + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), facts_inserted: 0, facts_duplicate: 0, skipped: 'agent_envelope_only' }) + '\n');
-          skip('agent_envelope_only'); continue;
-        }
+        if (!wbText.trim()) { await writeCorpusSkipSidecar(full, 'agent_envelope_only'); skip('agent_envelope_only'); continue; }
         const turn = await windows.runCorpusTurn({
           full, signal, incarnation: fileSource.incarnation, failures: { fingerprint, now }, attempted,
           extract: () => runFactsPipeline(wbText, pipelineCtx),
@@ -961,6 +953,7 @@ async function runCorpusIngestPass(
           failures: { fingerprint, now }, attempted,
         });
         report.corpus_files.push({ file: label, windows_done: run.windowsDone, windows_remaining: run.windowsRemaining });
+        if (run.shadowWouldSkip || run.shadowStrippedBytes) log(`[sweep] corpus shadow scrubber ${label}: would_skip=${run.shadowWouldSkip ?? 0} stripped_bytes=${run.shadowStrippedBytes ?? 0}`);
         if (run.status !== 'complete') {
           abortLoop = run.status === 'aborted' || run.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[run.status], abortLoop ? candidates.length - i : 1);

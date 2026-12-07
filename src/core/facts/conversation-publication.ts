@@ -342,15 +342,19 @@ export async function assertConversationAdmissionHeadroom(engine: BrainEngine, a
  * fact pages, BATCH_CAPS.factPages per request.
  */
 async function plannedAdmissions(engine: BrainEngine, sourceId: string,
-  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[] }): Promise<number> {
+  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; excludeCron?: boolean }): Promise<number> {
   const requests = (pages: number) => Math.max(1, Math.ceil(pages / batchCaps.factPages));
   if (opts.slugs) return requests(opts.slugs.length);
   if (opts.slug) return 1;
   const [row] = await engine.executeRaw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
     WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+      AND (NOT $6::boolean OR NOT (
+        p.frontmatter->'transcript_archive'->>'harness' = 'openclaw'
+        AND (p.frontmatter->'transcript_archive'->>'cron_job' IS NOT NULL OR p.slug LIKE 'conversations/openclaw/%/cron-%')
+      ))
       AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
         AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
-  [sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE]);
+  [sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, opts.excludeCron === true]);
   const backlog = Number(row?.n ?? 0);
   return requests(opts.limit ? Math.min(opts.limit, backlog) : backlog);
 }
@@ -849,7 +853,7 @@ const log = (line: string) => process.stderr.write(`[extract-conversation-facts]
  * nothing, so a source whose owner is on another host is not reported failed.
  */
 export async function managedConversationPublisher(engine: BrainEngine, sourceId: string,
-  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean }): Promise<ManagedConversationPublisher | null> {
+  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean; excludeCron?: boolean }): Promise<ManagedConversationPublisher | null> {
   if (!await maintenanceCallerPreflight(engine, sourceId) || opts.dryRun) return null;
   const config = loadConfig() ?? { engine: engine.kind };
   const prepare = async (): Promise<ManagedPublisherRun> => {

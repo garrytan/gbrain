@@ -20,6 +20,9 @@
  * delivery slices only.
  */
 
+/** Bump whenever deterministic noise-skip rules narrow so prior noise_skipped incremental records reopen automatically. */
+export const AGENT_NOISE_SCRUBBER_RULES_VERSION = 1;
+
 export type AgentNoiseScrubberMode = 'on' | 'off' | 'shadow';
 
 export type ExclusionSpanKind =
@@ -177,17 +180,14 @@ export function classifyAgentSessionKey(sessionKey: string | null | undefined): 
   return { sessionClass: 'unknown', cronJob: null, isSubagent: false };
 }
 
-/** Extract raw verbatim cron job token from a structural OpenClaw cron session key, or null. */
+/** Extract raw verbatim cron job token from a canonical OpenClaw `agent:<id>:cron:<job>` session key, or null. */
 export function extractOpenClawCronJobRaw(sessionKey: string | null | undefined): string | null {
   if (typeof sessionKey !== 'string' || !sessionKey.trim()) return null;
   const rawParts = sessionKey.trim().split(':');
   const lower = rawParts.map((p) => p.toLowerCase());
-  const rest = lower[0] === 'agent' ? lower.slice(2) : lower;
-  const rawRest = lower[0] === 'agent' ? rawParts.slice(2) : rawParts;
-  if (rest[0] === 'cron' && rest.length >= 2 && rawRest[1] && rawRest[1].trim().length > 0) {
-    return rawRest[1].trim();
-  }
-  return null;
+  if (lower[0] !== 'agent' || !rawParts[1]?.trim() || lower[2] !== 'cron' || rawParts.length < 4) return null;
+  const job = rawParts[3]?.trim() ?? '';
+  return job.length > 0 ? job : null;
 }
 
 /**
@@ -477,7 +477,8 @@ export function stripAgentPreamble(text: string, opts?: EnvelopeScrubOpts): Prea
 // ---------------------------------------------------------------------------
 
 const HEARTBEAT_SENTINEL_RE = /^(?:HEARTBEAT_OK|NO_REPLY)[.!\s]*$/i;
-const STANDALONE_CURRENT_TIME_RE = /^Current time:\s*[^\n]{1,120}\b\d{4}\b[^\n]{0,60}$/;
+const STANDALONE_CURRENT_TIME_RE =
+  /^Current time:\s*(?:[A-Za-z]{3,9},?\s+)?(?:[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}-\d{2}-\d{2})(?:[\sT,–—-]+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?(?:\s*\(?[A-Za-z]{2,5}(?:[+-]\d{1,2}(?::\d{2})?)?\)?)?(?:\s*\([A-Za-z0-9_+-]+\/[A-Za-z0-9_+-]+\))?)?\.?\s*$/i;
 const OPENCLAW_SYSTEM_NOTICE_RE =
   /^System:\s*\[[^\]]{1,64}\]\s*(?:Slack message edited|Gateway restart|Exec (?:failed|completed))[^\n]{0,200}$/;
 const PRE_COMPACTION_FLUSH_RE =
@@ -513,12 +514,18 @@ function isAssistantBoilerplate(trimmed: string): boolean {
 // ---------------------------------------------------------------------------
 
 const META_GROUP_A: readonly RegExp[] = [
-  /\bin this session\b/i,
+  /\b(?:i|my|me|assistant|agent)\b[^.!?\n]{0,60}\bin this (?:session|chat|context)\b/i,
+  /\bin this (?:session|chat|context)\b[^.!?\n]{0,60}\b(?:i|my|me|callable|tool registry|assistant|agent)\b/i,
   /\bmy (?:live |current )?callable tool registry\b/i,
   /\btools? i (?:currently )?have access to\b/i,
   /\bi (?:do not|don't) (?:currently )?see\b[^.!?\n]{0,60}\btools?\b/i,
-  /\b(?:in|for) (?:this|the current) (?:chat|session|context)\b[^.!?\n]{0,60}\b(?:tool|plugin|mcp)\b/i,
+  /\b(?:in|for) (?:this|the current) (?:chat|session|context)\b[^.!?\n]{0,60}\b(?:gbrain|memory|mcp|plugin)\s+(?:tools?|verbs?|hooks?)\b[^.!?\n]{0,40}\b(?:are|is) not\b/i,
+  /\b(?:gbrain|openclaw)[-_](?:context|skill|turn|mem0)\b[^.!?\n]{0,60}\bin this (?:session|chat|context)\b/i,
+  /\b(?:memory_(?:search|get|add|update|delete|list)|gbrain[_ ](?:query|search|remember|put_page|get_page|extract_facts))\b[^.!?\n]{0,40}\bin this (?:session|chat|context)\b/i,
 ];
+
+const SUBSTANTIVE_CLAUSE_BREAK_RE =
+  /(?:,\s*(?:so|but|however|therefore|meaning|which means)\b|;\s*|\b(?:we agreed|we decided|decided to|approved|launch|ship|moves? to|owns? pricing|deadline|budget)\b)/i;
 
 const META_GROUP_B: readonly RegExp[] = [
   /\b(?:tools?|verbs?|hooks?|plugins?|mcp)\b[^.!?\n]{0,35}\b(?:are|is) (?:not |currently )?(?:exposed|available|accessible|registered|wired|loaded)\b/i,
@@ -558,13 +565,11 @@ function isPureAssistantMetaTalk(trimmed: string): boolean {
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
   if (sentences.length === 0) return false;
-  return sentences.every(
-    (s) =>
-      isAssistantBoilerplate(s) ||
-      META_GROUP_A.some((rx) => rx.test(s)) ||
-      META_GROUP_B.some((rx) => rx.test(s)) ||
-      META_GROUP_C.some((rx) => rx.test(s)),
-  );
+  return sentences.every((s) => {
+    if (isAssistantBoilerplate(s)) return true;
+    if (SUBSTANTIVE_CLAUSE_BREAK_RE.test(s)) return false;
+    return META_GROUP_B.some((rx) => rx.test(s)) || META_GROUP_C.some((rx) => rx.test(s));
+  });
 }
 
 /**

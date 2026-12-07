@@ -115,6 +115,9 @@ export interface CorpusWindowRun {
   windowsRemaining: number;
   /** Cumulative across every sweep that worked on this file. */
   result: PipelineResult;
+  /** GST-5464 shadow telemetry when scrubberMode === 'shadow'. */
+  shadowWouldSkip?: number;
+  shadowStrippedBytes?: number;
 }
 
 let invalidKnobWarned = false;
@@ -712,11 +715,15 @@ export async function runCorpusWindows(opts: {
   const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts);
   let failure = readCorpusFailure(full);
   let done = 0;
+  let shadowWouldSkip = 0;
+  let shadowStrippedBytes = 0;
   let status: CorpusWindowRun['status'] = 'complete';
   let holding = true;
   try {
     for (let w = 0; w < windows.length; w++) {
       const win = windows[w];
+      if (win.shadowWouldSkip) shadowWouldSkip++;
+      if (win.shadowStrippedBytes) shadowStrippedBytes += win.shadowStrippedBytes;
       const key = windowKey(turns, cursor);
       let r: PipelineResult | null = null;
       let paid = false;
@@ -800,7 +807,14 @@ export async function runCorpusWindows(opts: {
   // Rewritten while extracting: the snapshot's progress stands, but the file
   // is not done; its new turns wait for the next run.
   if (status === 'complete' && !sameCorpusFileStat(fileStat, corpusFileStat(await stat(full)))) status = 'changed';
-  return { status, windowsDone: done, windowsRemaining: status === 'complete' || status === 'changed' ? 0 : remaining, result: resultOf(state) };
+  return {
+    status,
+    windowsDone: done,
+    windowsRemaining: status === 'complete' || status === 'changed' ? 0 : remaining,
+    result: resultOf(state),
+    ...(shadowWouldSkip > 0 ? { shadowWouldSkip } : {}),
+    ...(shadowStrippedBytes > 0 ? { shadowStrippedBytes } : {}),
+  };
 }
 
 /**

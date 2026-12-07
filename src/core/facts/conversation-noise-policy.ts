@@ -10,9 +10,13 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import {
+  AGENT_NOISE_SCRUBBER_RULES_VERSION,
   detectOpenClawCronPage,
   type AgentNoiseScrubberMode,
 } from '../transcripts/agent-noise-scrubber.ts';
+import type { ConversationSegment } from './conversation-types.ts';
+import { conversationOwner } from './conversation-owner-guard.ts';
+import { projectSegmentForExtraction } from './conversation-windows.ts';
 import {
   isCronJobAllowed,
   parseExtractCronJobs,
@@ -48,7 +52,12 @@ export async function resolveConversationNoisePolicy(
     cronPolicy = { kind: 'all', raw: 'all' };
   } else if (typeof includeCron === 'string' && includeCron.trim().length > 0) {
     const parsed = parseExtractCronJobs(includeCron);
-    if (parsed) cronPolicy = parsed;
+    if (!parsed) {
+      throw new Error(
+        `Invalid includeCron value '${includeCron}'; expected 'all', 'none', or a comma-separated list of cron job names.`,
+      );
+    }
+    cronPolicy = parsed;
   }
   return { scrubberMode: cfg.mode, cronPolicy };
 }
@@ -78,8 +87,11 @@ export function parseIncludeCronFlag(
 /** Pure pre-limit cron policy check (no stderr spam; used both before --limit and under page lock). */
 /** True when an outcome row settled under scrubber=on should reopen under off/shadow. */
 export function shouldReopenNoiseOutcome(context: string | null | undefined, scrubberMode?: AgentNoiseScrubberMode): boolean {
-  if (!scrubberMode || scrubberMode === 'on' || typeof context !== 'string') return false;
-  return context.includes('agent_noise_only') || context.includes('noise_skipped_windows=');
+  if (!scrubberMode || typeof context !== 'string') return false;
+  const isNoiseOutcome = context.includes('agent_noise_only') || context.includes('noise_skipped_windows=');
+  if (!isNoiseOutcome) return false;
+  if (scrubberMode !== 'on') return true;
+  return !context.includes(`nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`);
 }
 
 /** Pre-limit enumeration filter: drop cron-excluded pages before --limit slicing so cron-* never starves real pages. */
@@ -103,7 +115,9 @@ export function detectExcludedCronPage(
   if (policy.scrubberMode !== 'on') return { excluded: false, jobName: null };
   const cron = detectOpenClawCronPage(page);
   if (!cron.isCron) return { excluded: false, jobName: null };
-  if (isCronJobAllowed(policy.cronPolicy, cron.jobName)) return { excluded: false, jobName: cron.jobName };
+  const ta = page.frontmatter?.transcript_archive as { cron_job?: unknown } | undefined;
+  const fromSlugLabel = !(typeof ta?.cron_job === 'string' && ta.cron_job.trim().length > 0);
+  if (isCronJobAllowed(policy.cronPolicy, cron.jobName, { fromSlugLabel })) return { excluded: false, jobName: cron.jobName };
   return { excluded: true, jobName: cron.jobName };
 }
 
@@ -148,6 +162,44 @@ export function mergeNoiseResultCounts(
   }
   if (source.shadow_stripped_bytes) {
     target.shadow_stripped_bytes = (target.shadow_stripped_bytes ?? 0) + source.shadow_stripped_bytes;
+  }
+}
+
+/** Project whole-page segments under --dry-run so noise/shadow counters match live execution without LLM calls. */
+export async function countDryRunWholePageWindows(
+  engine: BrainEngine,
+  sourceId: string,
+  page: Pick<Page, 'title' | 'slug' | 'frontmatter'>,
+  segments: readonly ConversationSegment[],
+  segmentLimit: number,
+  scrubberMode: AgentNoiseScrubberMode,
+  result: NoisePolicyCounters & { segments_processed: number },
+): Promise<void> {
+  const capped = segmentLimit > 0 ? segments.slice(0, segmentLimit) : segments;
+  if (scrubberMode === 'off') {
+    result.segments_processed += capped.length;
+    return;
+  }
+  const owner = await conversationOwner(engine, sourceId, page);
+  const chatType = (page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type;
+  const preserveGroupSender = chatType === 'group' || chatType === 'room';
+  const title = page.title || page.slug;
+  for (const seg of capped) {
+    const projected = projectSegmentForExtraction(title, seg, {
+      mode: scrubberMode,
+      ownerBasis: owner.basis,
+      ownerLabel: owner.label,
+      preserveGroupSender,
+    });
+    if (scrubberMode === 'shadow') {
+      if (projected.wouldSkip) result.windows_would_noise_skip = (result.windows_would_noise_skip ?? 0) + 1;
+      if (projected.strippedBytes > 0) result.shadow_stripped_bytes = (result.shadow_stripped_bytes ?? 0) + projected.strippedBytes;
+    }
+    if (projected.noiseSkipped) {
+      result.windows_noise_skipped = (result.windows_noise_skipped ?? 0) + 1;
+      continue;
+    }
+    result.segments_processed++;
   }
 }
 

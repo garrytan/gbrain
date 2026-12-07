@@ -112,7 +112,8 @@ import { conversationEntityHints } from '../core/facts/conversation-entity-hints
 import { extractConversationWindowOrHalves, nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
-import { filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
+import { countDryRunWholePageWindows, filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
+import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../core/transcripts/agent-noise-scrubber.ts';
 import { BUILTIN_PATTERNS } from '../core/conversation-parser/builtins.ts';
 import { isSegmentedPage } from '../core/page-body/page-shape.ts';
 
@@ -982,9 +983,7 @@ async function processPage(
   }
 
   if (state.dryRun) {
-    state.result.segments_processed += state.segmentLimit > 0
-      ? Math.min(segments.length, state.segmentLimit)
-      : segments.length;
+    await countDryRunWholePageWindows(state.engine, state.sourceId, page, segments, state.segmentLimit, state.scrubberMode ?? 'on', state.result);
     state.result.pages_processed++;
     return { newEndIso: null };
   }
@@ -1051,14 +1050,15 @@ async function processPage(
   // previously missed the terminal row and re-extracted on every run.
   const fullyProcessed = segmentsThisPage === segments.length;
   const inScope = (list: typeof segments) => list.reduce((n, seg) => n + seg.messages.length, 0);
-  const scope: ConversationScope = inScope(segments) < inScope(allSegments) ? 'window' : !fullyProcessed ? 'partial' : (declined.length > 0 || noiseSkippedWindows > 0) ? 'window' : 'full'; // #9956: cut/declined/noise-skipped stays a window
+  const allNoisePage = noiseSkippedWindows === segments.length && !anyRead;
+  const scope: ConversationScope = inScope(segments) < inScope(allSegments) ? 'window' : !fullyProcessed ? 'partial' : (declined.length > 0 || allNoisePage) ? 'window' : 'full'; // #9956: cut/declined/all-noise stays a window; mixed noise+substantive retires stale facts
   // #9956: a cut --since window publishes its facts, so an unmanaged one checks the page too (managed batches check at publish).
   const current = newestEnd !== null && (fullyProcessed || (scope === 'window' && !managed)) ? await snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead }) : null;
   if (fullyProcessed && current) {
     // The terminal row publishes in the same transaction as the page's facts.
     // A publication failure propagates, so bulk accounting, CLI exit status,
     // cycle status, and rollups all report the page as unfinished.
-    pageRows.push(noiseSkippedWindows === segments.length && !anyRead ? nonExtractableAuditFact(page.slug, rowNum, snapshot.versionToken, 'agent_noise_only') : terminalAuditFact(page.slug, rowNum, snapshot.versionToken, { noiseSkippedWindows }));
+    pageRows.push(allNoisePage ? nonExtractableAuditFact(page.slug, rowNum, snapshot.versionToken, `agent_noise_only:nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`) : terminalAuditFact(page.slug, rowNum, snapshot.versionToken, { noiseSkippedWindows }));
   } else if (current === false) {
     process.stderr.write(
       `[extract-conversation-facts] ${page.slug} changed during extraction; leaving it unfinished for replay\n`,
@@ -1131,7 +1131,8 @@ export async function runExtractConversationFactsCore(
   if (!sourceId) {
     throw new Error('runExtractConversationFactsCore: opts.sourceId is required');
   }
-  const managed = await managedConversationPublisher(engine, sourceId, opts);
+  const noisePolicy = await resolveConversationNoisePolicy(engine, opts.includeCron);
+  const managed = await managedConversationPublisher(engine, sourceId, { ...opts, excludeCron: noisePolicy.scrubberMode === 'on' && noisePolicy.cronPolicy.kind === 'none' });
 
   const result = emptyExtractConversationFactsResult();
 
@@ -1188,7 +1189,6 @@ export async function runExtractConversationFactsCore(
       })
     : null;
 
-  const noisePolicy = await resolveConversationNoisePolicy(engine, opts.includeCron);
   const state: ExtractCoreState = {
     result, engine, sourceId, managed, dryRun, sleepMs, segmentLimit, types, factVisibility, signal,
     extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,

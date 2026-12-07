@@ -21,7 +21,7 @@ import { appendContextNote } from './subject-infer.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import { ownerHasSurvivingTextInSegment, projectSegmentForExtraction, quietSourceMessagesFor, renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
-import type { AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractFactsFromTurnWithOutcome, type ExtractInput, type ExtractedFact } from './extract.ts';
 import { keepQuietClaims, keptQuiet } from './keep-quiet.ts';
@@ -287,7 +287,7 @@ type OutcomeRow = NewFact & { row_num: number; source_markdown_slug: string };
 
 /** The page outcome of a complete extraction, bound to the parser-input version it read. */
 export function terminalAuditFact(slug: string, rowNum: number, versionToken: string, opts?: { noiseSkippedWindows?: number }): OutcomeRow {
-  const noiseNote = opts?.noiseSkippedWindows && opts.noiseSkippedWindows > 0 ? `noise_skipped_windows=${opts.noiseSkippedWindows}` : null;
+  const noiseNote = opts?.noiseSkippedWindows && opts.noiseSkippedWindows > 0 ? `noise_skipped_windows=${opts.noiseSkippedWindows};nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}` : null;
   return {
     fact: 'EXTRACTION_COMPLETE',
     kind: 'fact',

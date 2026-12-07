@@ -24,14 +24,21 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  AGENT_NOISE_SCRUBBER_RULES_VERSION,
   classifyAgentSessionKey,
   classifyNoiseTurn,
   detectOpenClawCronPage,
+  extractOpenClawCronJobRaw,
   findEnvelopeExclusionSpans,
   isAgentMetaTalk,
   projectSpansOntoSlice,
   stripAgentPreamble,
 } from '../src/core/transcripts/agent-noise-scrubber.ts';
+import {
+  detectExcludedCronPage,
+  resolveConversationNoisePolicy,
+  shouldReopenNoiseOutcome,
+} from '../src/core/facts/conversation-noise-policy.ts';
 import {
   AGENT_NOISE_SCRUBBER_ENV,
   AGENT_NOISE_SCRUBBER_KEY,
@@ -589,5 +596,103 @@ describe('Config parsers & KNOWN_CONFIG_KEYS registration', () => {
     expect(isolated.modeReadError).toBeUndefined();
     expect(isolated.cronReadError).toBe(true);
     expect(isolated.readError).toBe(true);
+  });
+
+  test('Pass 2 hardening regressions: anchored Current time, Group A/pure meta-talk precision, canonical agent: cron key, unverified cron gatewayChannel, legacy 24-char cron slugs, rules-version reopen, malformed includeCron, and corpus shadow totals', async () => {
+    // Astra #6: Current time: with trailing human decision prose is NOT dropped
+    expect(
+      classifyNoiseTurn('Current time: 2026-12-07 09:00 UTC; I approved the revised launch date.').noise,
+    ).toBe(false);
+    expect(
+      classifyNoiseTurn('Current time: Monday, December 7th, 2026 — 9:00 AM (America/Los_Angeles)').noise,
+    ).toBe(true);
+    expect(
+      classifyNoiseTurn('Current time: 2026-12-07 09:00 UTC').noise,
+    ).toBe(true);
+
+    // Astra #5 + Opus Adv #3 + Red-Team #2: third-person "In this session, Acme..." & mixed contrastive/decision turns survive
+    expect(
+      isAgentMetaTalk('In this session, Acme decided its MCP tools are available to enterprise customers.'),
+    ).toBe(false);
+    expect(
+      classifyNoiseTurn(
+        'I do not see gbrain_query in this session, so we decided to ship the v2 rollout on Tuesday.',
+        { trustedAssistant: true },
+      ).noise,
+    ).toBe(false);
+    expect(
+      classifyNoiseTurn(
+        'I do not see gbrain_query in this session. We agreed Alex owns pricing.',
+        { trustedAssistant: true },
+      ).noise,
+    ).toBe(false);
+    expect(isJunkFact('In this session, the gbrain_query tool is not exposed in my live callable tool registry.', 'fact', { metaTalk: false })).toBe(false);
+
+    // Opus Adv #6: extractOpenClawCronJobRaw requires canonical agent:<id>:cron:<job> prefix
+    expect(extractOpenClawCronJobRaw('cron:not-an-agent')).toBeNull();
+    expect(extractOpenClawCronJobRaw('agent:main:cron:daily-digest')).toBe('daily-digest');
+
+    // Astra #7: gatewayChannel preserves cronJob even when chatType is absent/unverified
+    expect(gatewayChannel({ key: 'agent:main:cron:nightly-digest' })).toEqual({
+      verified: false,
+      cronJob: 'nightly-digest',
+    });
+
+    // Astra #8 + Opus Adv #5: legacy pre-upgrade 24-char truncated cron slug matches full allowlisted job name
+    const longJob = 'very-long-openclaw-cron-job-name-2026';
+    const legacySlug = 'conversations/openclaw/2026-08-03/cron-very-long-openclaw-cron-1a2b3c4d';
+    const allowLong = parseExtractCronJobs(longJob)!;
+    expect(
+      detectExcludedCronPage(
+        { slug: legacySlug, frontmatter: { transcript_archive: { harness: 'openclaw' } } },
+        { scrubberMode: 'on', cronPolicy: allowLong },
+      ).excluded,
+    ).toBe(false);
+    expect(
+      detectExcludedCronPage(
+        { slug: 'conversations/openclaw/2026-08-03/cron-other-job-1a2b3c4d', frontmatter: { transcript_archive: { harness: 'openclaw' } } },
+        { scrubberMode: 'on', cronPolicy: allowLong },
+      ).excluded,
+    ).toBe(true);
+
+    // Opus Adv #7: malformed includeCron throws loudly instead of silently falling back
+    await expect(
+      resolveConversationNoisePolicy({ async getConfig() { return null; } }, 'bad job!'),
+    ).rejects.toThrow(/Invalid includeCron/);
+
+    // Red-Team #3: rules-version mismatch auto-reopens noise_skipped outcomes even under scrubber=on
+    expect(shouldReopenNoiseOutcome('scanned, not extractable: agent_noise_only', 'on')).toBe(true);
+    expect(
+      shouldReopenNoiseOutcome(`scanned, not extractable: agent_noise_only:nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'on'),
+    ).toBe(false);
+    expect(
+      shouldReopenNoiseOutcome(`scanned, not extractable: agent_noise_only:nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'off'),
+    ).toBe(true);
+    expect(
+      shouldReopenNoiseOutcome(`noise_skipped_windows=2;nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'on'),
+    ).toBe(false);
+    expect(shouldReopenNoiseOutcome('noise_skipped_windows=2;nsv=999', 'on')).toBe(true);
+
+    // Astra #11: runCorpusWindows surfaces shadowWouldSkip & shadowStrippedBytes under shadow mode
+    const shadowDir = mkdtempSync(join(tmpdir(), 'gbrain-corpus-shadow-'));
+    try {
+      const shadowFile = join(shadowDir, 'session-shadow.txt');
+      writeFileSync(shadowFile, toCorpusText([{ role: 'user', text: 'HEARTBEAT_OK' }]), 'utf8');
+      const run = await runCorpusWindows({
+        full: shadowFile,
+        raw: readFileSync(shadowFile, 'utf8'),
+        fileStat: corpusFileStat(statSync(shadowFile)),
+        maxWindows: 4,
+        overBudget: () => false,
+        signal: new AbortController().signal,
+        scrubberMode: 'shadow',
+        extract: async () => ({ inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] }),
+      });
+      expect(run.status).toBe('complete');
+      expect(run.shadowWouldSkip).toBe(1);
+      expect((run.shadowStrippedBytes ?? 0)).toBeGreaterThan(0);
+    } finally {
+      rmSync(shadowDir, { recursive: true, force: true });
+    }
   });
 });
