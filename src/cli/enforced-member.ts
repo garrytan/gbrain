@@ -557,19 +557,22 @@ export async function namesHiddenPage(engine: BrainEngine, command: string, resu
   };
   walk(result, 0);
   if (!strings.size) return false;
-  const hidden = await hiddenSlugsNamed(engine, command, [...strings]);
+  const hidden = await hiddenSlugsNamed(engine, command, [...strings], true);
   return hidden === null || hidden.length > 0;
 }
 
 /**
  * The slugs among `slugs` that name a page the member cannot read and that no page it reads carries (the typed read behind
- * the output guard), or null when the record the guard judges by cannot be built. A write runs it first with no slugs, so an
- * engine that refuses the read (a Rust brain whose member reads by lineage or a labelled-only grant) refuses before the write.
+ * the output guard). A write runs it first with no slugs, so an engine that refuses the read (a Rust brain whose member
+ * reads by lineage or a labelled-only grant) refuses before the write. An error building the record the guard judges by
+ * (a refusal, access_identity_unavailable, a failed lookup) is thrown, never read as "nothing hidden": the write stops.
+ * The output guard asks with `withholdOnFailure`: it has output to withhold, so a record that cannot be built answers null.
  */
-async function hiddenSlugsNamed(engine: BrainEngine, command: string, slugs: string[]): Promise<string[] | null> {
+async function hiddenSlugsNamed(engine: BrainEngine, command: string, slugs: string[], withholdOnFailure = false): Promise<string[] | null> {
   const ea = await enforcedAccess(engine, command);
   const [{ withCallerAccess }, { remoteCallerAccess }] = await Promise.all([import('../core/search/private-visibility.ts'), import('../core/access/caller.ts')]);
-  const read = await remoteCallerAccess(engine, undefined, [], 'stdio', null, ea.member, true).catch(() => null);
+  const asked = remoteCallerAccess(engine, undefined, [], 'stdio', null, ea.member, true);
+  const read = withholdOnFailure ? await asked.catch(() => null) : await asked;
   if (!read) return null;
   return withCallerAccess({ ...read, hidePrivate: true, owner: false, privateReadableSources: [] }, () => engine.readHiddenPageSlugs(slugs, [...ea.hiddenSources]));
 }
