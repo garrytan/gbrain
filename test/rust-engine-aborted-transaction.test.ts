@@ -43,6 +43,11 @@ import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import { updateSlug } from '../src/core/rust-engine/store-members/aliases.ts';
 import { applyTransactionSettings, readTransactionSettings } from '../src/core/rust-engine/store-members/transactions.ts';
 import { createVersion } from '../src/core/rust-engine/store-members/versions.ts';
+import { setPurgeProbeTimeout } from '../src/core/rust-engine/store-members/facts-purge-probe.ts';
+import { lockFactRows } from '../src/core/rust-engine/store-members/fact-text-repair.ts';
+import { lockPageById } from '../src/core/rust-engine/store-members/facts-conversation.ts';
+import { deletePurgedStagingParts } from '../src/core/rust-engine/store-members/facts-purge-tx.ts';
+import { lockSourceShared } from '../src/core/rust-engine/store-members/facts-write-path.ts';
 import { loadRustArmAddon, openRustBrain, removeBrainDir, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -543,5 +548,119 @@ describe('createVersion and updateSlug pass the aborted error through', () => {
 
   test('updateSlug', async () => {
     await expect(updateSlug(brain, 'notes/a', 'notes/b')).rejects.toMatchObject({ code: 'invalid_state', message: ABORTED });
+  });
+});
+
+/**
+ * The members the Rust engine answers without reading the store (a lock the one writer already holds, a delete of rows
+ * no Rust brain keeps, a `SET LOCAL` with nothing to set) still refuse on a rollback-only transaction: PGLite and
+ * Postgres run a statement for each of them, and a statement on an aborted transaction fails with 25P02. Each call is
+ * the member as a caller makes it, with arguments the SQL engines accept. Two members are left out because the SQL
+ * engines do not all refuse them: `rewriteLinks` resolves on PGLite (it runs no statement of its own), and the consumer
+ * row writes (`renewConsumerRow`, `deleteConsumerRow`) run on Postgres's own connection, outside the transaction.
+ */
+const NOOP_MEMBERS: Array<[member: string, call: (tx: BrainEngine) => Promise<unknown>]> = [
+  ['setPurgeProbeTimeout', (tx) => tx.setPurgeProbeTimeout(1000)],
+  ['lockFactRows', (tx) => tx.lockFactRows('default', [1])],
+  ['lockPageById', (tx) => tx.lockPageById(1)],
+  ['deletePurgedStagingParts', (tx) => tx.deletePurgedStagingParts(['a1'])],
+  ['deletePurgedStagingParts (no ids)', (tx) => tx.deletePurgedStagingParts([])],
+  ['deletePageViewDigests', (tx) => tx.deletePageViewDigests([1])],
+  ['lockAgentWritebackSetting', (tx) => tx.lockAgentWritebackSetting('agent_writeback')],
+  ['lockSourceShared', (tx) => tx.lockSourceShared('default')],
+  ['lockGenerationKey', (tx) => tx.lockGenerationKey('generation-key')],
+  ['lockApprovedFacts', (tx) => tx.lockApprovedFacts('default', [1])],
+  ['lockMentionEntries', (tx) => tx.lockMentionEntries('default')],
+  ['lockMentionSources', (tx) => tx.lockMentionSources(['default'], true)],
+  ['lockOAuthClient', (tx) => tx.lockOAuthClient('client')],
+  ['lockOauthClientName', (tx) => tx.lockOauthClientName('client-name')],
+  ['lockAllSourceRows', (tx) => tx.lockAllSourceRows('update')],
+  ['lockSourceForUpdate', (tx) => tx.lockSourceForUpdate('default')],
+  ['shareLockWriteCredential', (tx) => tx.shareLockWriteCredential('oauth_client', 'client')],
+  ['requireSynchronousCommit', (tx) => tx.requireSynchronousCommit()],
+  ['applyManagedSyncRetireLimits', (tx) => tx.applyManagedSyncRetireLimits()],
+  ['invalidateQueryCacheRows', (tx) => tx.invalidateQueryCacheRows()],
+  ['clearQueryCache', (tx) => tx.clearQueryCache()],
+  ['blankPurgeCoreEditNotices', (tx) => tx.blankPurgeCoreEditNotices('default', 'a fact')],
+  ['expireMemoryProposals', (tx) => tx.expireMemoryProposals('stale')],
+  ['purgeMemoryProposals', (tx) => tx.purgeMemoryProposals(30)],
+  ['purgeStaleAppliedCaptures', (tx) => tx.purgeStaleAppliedCaptures(30)],
+  ['writePageViewDigest', (tx) => tx.writePageViewDigest({ pageId: 1, revision: 1 } as never, {} as never)],
+  ['deriveAccessReaders', (tx) => tx.deriveAccessReaders(1)],
+];
+
+/** How each member ends when called on `tx`, in order. */
+async function noopOutcomes(tx: BrainEngine): Promise<Record<string, string>> {
+  const seen: Record<string, string> = {};
+  for (const [member, call] of NOOP_MEMBERS) seen[member] = await outcome(() => call(tx));
+  return seen;
+}
+
+describe('a rollback-only transaction refuses the members that run no store statement', () => {
+  const expectAll = (code: string) => Object.fromEntries(NOOP_MEMBERS.map(([member]) => [member, code]));
+
+  for (const arm of ARMS.filter((a) => a.name !== 'rust')) {
+    test.skipIf(arm.skip)(`${arm.name}: every member rejects with 25P02 after a failed statement`, async () => {
+      const seen = await arm.run(async (engine) => {
+        let result: Record<string, string> = {};
+        await engine.transaction(async (tx) => {
+          await tx.executeRaw('SELECT 1/0').catch(() => undefined);
+          result = await noopOutcomes(tx);
+        }).catch(() => undefined);
+        return result;
+      });
+      expect(seen).toEqual(expectAll('25P02'));
+    }, 60_000);
+  }
+
+  test.skipIf(!HAVE_ADDON)('rust: every member rejects with the store aborted error once a panic left the transaction rollback-only', async () => {
+    const addon = await loadRustArmAddon();
+    const state = { poisoned: false };
+    const Real = (addon as unknown as { Brain: new (pool: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>> }).Brain;
+    class PoisonedBrain extends Real {}
+    Object.defineProperty(PoisonedBrain.prototype, 'checkTransaction', {
+      value(this: Record<string, (...args: unknown[]) => Promise<unknown>>, ...args: unknown[]) {
+        return state.poisoned ? Promise.reject(aborted()) : (Real.prototype as Record<string, (...a: unknown[]) => Promise<unknown>>).checkTransaction!.apply(this, args);
+      },
+    });
+    const poisoned = Object.create(addon, { Brain: { value: PoisonedBrain } });
+    const engine = openRustEngine({ addon: poisoned, databasePath: mkdtempSync(join(tmpdir(), 'gbrain-aborted-noop-')) });
+    await engine.connect({ engine: 'pglite', database_path: engine.databasePath } as never);
+    try {
+      let healthy: Record<string, string> = {};
+      let refused: Record<string, string> = {};
+      await (engine as unknown as BrainEngine).transaction(async (tx) => {
+        // A healthy transaction: each member resolves.
+        healthy = await noopOutcomes(tx);
+        state.poisoned = true;
+        refused = await noopOutcomes(tx);
+      }).catch(() => undefined);
+      expect(healthy).toEqual(expectAll('ok'));
+      expect(refused).toEqual(expectAll('invalid_state'));
+    } finally {
+      state.poisoned = false;
+      await engine.disconnect();
+      removeBrainDir(engine.databasePath);
+    }
+  }, 60_000);
+
+  test('rust: outside a transaction a member asks the store nothing; inside one it asks once', async () => {
+    const { brain, calls } = fifoBrain({ poisoned: false });
+    const outside = { _txScope: null } as unknown as RustEngine;
+    const inside = { _txScope: { root: { _seenSettings: new Set<string>() }, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() } } as unknown as RustEngine;
+    await lockSourceShared.call(outside, brain, 'default');
+    await deletePurgedStagingParts.call(outside, brain, []);
+    expect(calls).toEqual([]);
+    await lockSourceShared.call(inside, brain, 'default');
+    expect(calls).toEqual(['checkTransaction']);
+  });
+
+  test('rust: a refused argument still refuses by name before the store is asked', async () => {
+    const { brain, calls } = fifoBrain({ poisoned: true });
+    const inside = { _txScope: { root: { _seenSettings: new Set<string>() }, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() } } as unknown as RustEngine;
+    expect(await outcome(() => setPurgeProbeTimeout.call(inside, brain, -1))).toBe('engine_capability_missing');
+    expect(await outcome(() => lockPageById.call(inside, brain, 1.5))).toBe('engine_capability_missing');
+    expect(await outcome(() => lockFactRows.call(inside, brain, 'default', [1.5]))).toBe('engine_capability_missing');
+    expect(calls).toEqual([]);
   });
 });
