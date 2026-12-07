@@ -39,6 +39,8 @@ import { listenServed, type ServedListener } from '../src/core/rust-engine/serve
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
 import { servedServerOptionsFor, startRustListen } from '../src/core/rust-engine/served/serve-listen.ts';
 import { storePositionReader } from '../src/core/rust-engine/served/positions.ts';
+import { __aliasPolicyEngineCountForTests } from '../src/core/search/private-visibility.ts';
+import { registerManagedOperation } from '../src/core/persistence/managed-operations.ts';
 import { withRollbackOnly } from '../src/core/rust-engine/optimistic-transaction.ts';
 import { openPrincipalSession } from '../src/core/rust-engine/principal-session.ts';
 import { ownerHelloCapabilities, remoteFrameMark } from '../src/core/rust-engine/owner-ipc/remote-check.ts';
@@ -223,6 +225,26 @@ describeAddon('M11: a guarded remote read on an ordinary frame reads one snapsho
     // The read does not wait in B's line and is not run again: the conflict is its answer, and the caller may retry.
     expect({ seen, out }).toMatchObject({ seen: [{ onTransaction: true }], out: { code: 'write_conflict' } });
     expect((await frame('getPage', [slug, { sourceId: 'default' }]) as Outcome & { value: { title: string } }).value.title).toBe('M11 held by B');
+  });
+
+  test('repeated snapshot reads do not retain their transaction handles in the privacy registry', async () => {
+    await frame('getPage', ['notes/m11-dates', { sourceId: 'default' }]);
+    const before = __aliasPolicyEngineCountForTests();
+    for (let i = 0; i < 12; i++) {
+      expect((await frame('getPage', ['notes/m11-dates', { sourceId: 'default' }])).code).toBe('ok');
+    }
+    expect(__aliasPolicyEngineCountForTests()).toBe(before);
+  });
+
+  test('an internal snapshot read ignores an unrelated lost managed lease but a write transaction still refuses', async () => {
+    const unregister = registerManagedOperation(owner, {
+      hostFence: null, tokens: [], lost: true, lostReason: 'expired', released: false,
+    });
+    try {
+      expect((await frame('getPage', ['notes/m11-dates', { sourceId: 'default' }])).code).toBe('ok');
+      const code = await owner.transaction(async () => 'wrong').then(() => 'ok', (e: { code?: string }) => e.code);
+      expect(code).toBe('lease_lost');
+    } finally { unregister(); }
   });
 
   test('a cancel that lands after the snapshot read answered ends it cancelled, with no answer and nothing written', async () => {
