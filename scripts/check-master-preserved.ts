@@ -192,8 +192,9 @@ const ENGINE_WIRING = new Set([
 ]);
 export function isRustPullRequest(root: string, headRef: string, branch: string): boolean {
   root = git(root, 'rev-parse', '--show-toplevel').trim();
-  if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
   const head = commitId(root, headRef); const master = commitId(root, 'origin/master');
+  for (const ref of [head, master]) routingOptions(root, ref);
+  if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
   const base = uniqueMergeBase(root, master, head);
   const changed = git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').filter(Boolean);
   if (changed.some(path => ENGINE_WIRING.has(path) || /^(rust\/|src\/commands\/rust-|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path))) return true;
@@ -202,10 +203,22 @@ export function isRustPullRequest(root: string, headRef: string, branch: string)
   return [head, master].some(ref => hasChangedAddonImporter(root, ref, changed));
 }
 
+function routingOptions(root: string, ref: string) {
+  const config = tree(root, ref).has('tsconfig.json') ? JSON.parse(git(root, 'show', `${ref}:tsconfig.json`)) : {};
+  const options = config.compilerOptions ?? {};
+  if (options.baseUrl !== undefined && options.baseUrl !== '.') throw new Error('unsupported_tsconfig_baseUrl: expected "." or absent');
+  const paths = options.paths;
+  if (paths !== undefined && (paths === null || typeof paths !== 'object' || Array.isArray(paths) ||
+    Object.entries(paths).some(([pattern, targets]) => !pattern || (pattern.match(/\*/g)?.length ?? 0) > 1 ||
+      !Array.isArray(targets) || targets.length === 0 || targets.some(target => typeof target !== 'string' || !target ||
+        (target.match(/\*/g)?.length ?? 0) > (pattern.includes('*') ? 1 : 0)))))
+    throw new Error('unsupported_tsconfig_paths: expected exact or single-wildcard keys with nonempty string target arrays');
+  return options;
+}
+
 function hasChangedAddonImporter(root: string, ref: string, changed: string[]): boolean {
   const entries = tree(root, ref);
-  const config = entries.has('tsconfig.json') ? JSON.parse(git(root, 'show', `${ref}:tsconfig.json`)) : {};
-  const options = config.compilerOptions ?? {};
+  const options = routingOptions(root, ref);
   const aliases = Object.entries(options.paths ?? {}) as [string, string[]][];
   const isLoader = (path: string): boolean =>
     posix.normalize(path).replace(/\.(?:js|ts)$/, '').replace(/\/index$/, '') === 'src/core/rust-engine/addon-loader';

@@ -375,3 +375,18 @@ for (const suffix of ['', '.js', '/index', '/index.js', '/index.ts']) test(`dire
   f.commit('src/eval/example/resolution.ts', `import '../../core/rust-engine/addon-loader${suffix}';`);
   expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
 });
+
+for (const [options, reason] of [
+  [{ baseUrl: 'src' }, 'unsupported_tsconfig_baseUrl'],
+  [{ paths: [] }, 'unsupported_tsconfig_paths'],
+  [{ paths: { '@/*': 'src/*' } }, 'unsupported_tsconfig_paths'],
+  [{ paths: { '@/**': ['src/*'] } }, 'unsupported_tsconfig_paths'],
+  [{ paths: { '@/*': ['src/**'] } }, 'unsupported_tsconfig_paths'],
+] as const) test(`unsupported routing configuration fails closed: ${JSON.stringify(options)}`, () => {
+  const f = fixture(); f.commit('tsconfig.json', JSON.stringify({ compilerOptions: options }));
+  for (const branch of ['fix/plain', 'rust-engine/config']) {
+    const r = f.run('--branch', branch);
+    expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain(reason);
+    expect(r.stdout.toString()).not.toContain('not a Rust PR');
+  }
+});
