@@ -332,13 +332,44 @@ export function filterOpsForSurface<T extends OperationMeta>(
 /** Shared params a starter op leaves off its schema; the op keeps the shared definition, so every surface validates the same object. */
 const STARTER_HIDDEN_PARAMS: Readonly<Record<string, ReadonlySet<string>>> = { remember: new Set(['expected_revision', 'force']) };
 
+/** Recursively strip fullSurfaceOnly fields inside nested object properties / array items / anyOf branches. */
+function stripNestedFullSurfaceOnly(p: ParamDef): ParamDef {
+  let next = p;
+  if (p.properties) {
+    const entries = Object.entries(p.properties);
+    const kept: Array<[string, ParamDef]> = [];
+    let changed = false;
+    for (const [k, child] of entries) {
+      if (child.fullSurfaceOnly) { changed = true; continue; }
+      const stripped = stripNestedFullSurfaceOnly(child);
+      if (stripped !== child) changed = true;
+      kept.push([k, stripped]);
+    }
+    if (changed) next = { ...next, properties: Object.fromEntries(kept) };
+  }
+  if (p.items) {
+    const items = stripNestedFullSurfaceOnly(p.items);
+    if (items !== p.items) next = { ...next, items };
+  }
+  if (p.anyOf) {
+    const anyOf = p.anyOf.map(stripNestedFullSurfaceOnly);
+    if (anyOf.some((b, i) => b !== p.anyOf![i])) next = { ...next, anyOf };
+  }
+  return next;
+}
+
 /** Starter ops advertise every param except the full-surface-only ones and their STARTER_HIDDEN_PARAMS. */
 function starterParams<T extends OperationMeta>(op: T): T {
   const hidden = STARTER_HIDDEN_PARAMS[op.name];
-  const keep = ([name, p]: [string, ParamDef]) => !p.fullSurfaceOnly && !hidden?.has(name);
-  const params = Object.entries(op.params);
-  if (params.every(keep)) return op;
-  return { ...op, params: Object.fromEntries(params.filter(keep)) };
+  const out: Record<string, ParamDef> = {};
+  let changed = false;
+  for (const [name, p] of Object.entries(op.params)) {
+    if (p.fullSurfaceOnly || hidden?.has(name)) { changed = true; continue; }
+    const stripped = stripNestedFullSurfaceOnly(p);
+    if (stripped !== p) changed = true;
+    out[name] = stripped;
+  }
+  return changed ? { ...op, params: out } : op;
 }
 
 const WINDOW = 'A window or part of the same page body that get_page already returns whole; gbrain\'s own large-page reads, next calls and refusals name it.';
@@ -355,7 +386,7 @@ const THIN_SOURCE = 'gbrain\'s thin client maps GBRAIN_SOURCE, .gbrain-source or
 export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   get_page: {
     body: WINDOW, lines: WINDOW, bytes: WINDOW, around_chunk_id: WINDOW, context_lines: WINDOW, cursor: WINDOW, max_bytes: WINDOW,
-    view: WINDOW, outline_from: WINDOW, section: WINDOW, grep: WINDOW, context: WINDOW,
+    view: WINDOW, outline_from: WINDOW, grep: WINDOW, context: WINDOW,
     grammar_diagnostics: 'The line-grammar findings for the page being read; put_page and capture receipts on starter point at it.',
   },
   edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.' },
@@ -408,6 +439,77 @@ export function paramCallable(op: OperationMeta, param: string, surface: McpSurf
   if (surface === 'full' || !(param in op.params)) return true;
   const listed = filterOpsForSurface([op], surface)[0];
   return !listed || param in listed.params || STARTER_CALLABLE_PARAMS[op.name]?.[param] !== undefined;
+}
+
+/**
+ * #9669: nested object/array-item parameters (`<param>[].<field>` or `<param>.<field>`) hidden via `fullSurfaceOnly`
+ * on narrower surfaces to keep the starter schema lean, yet still callable when passed directly or named in fixes.
+ */
+export const STARTER_CALLABLE_NESTED_PARAMS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  edit_page: {
+    'edits[].expect_matches': 'Optional exact-match count guard on an edit_page item; narrows an edit without widening access or starter schema bytes.',
+  },
+};
+
+/** #9669: nested paths present in `params` whose full-surface ParamDef is hidden on `surface`. */
+export function nestedHiddenParamKeys(op: OperationMeta, params: Record<string, unknown>, surface: McpSurface): string[] {
+  if (surface === 'full') return [];
+  const listed = filterOpsForSurface([op], surface)[0];
+  if (!listed) return [];
+  const out: string[] = [];
+  const walk = (fullDef: ParamDef, listedDef: ParamDef | undefined, val: unknown, path: string): void => {
+    if (val === null || val === undefined) return;
+    if (fullDef.properties && typeof val === 'object' && !Array.isArray(val)) {
+      const rec = val as Record<string, unknown>;
+      for (const [k, childFull] of Object.entries(fullDef.properties)) {
+        if (!Object.hasOwn(rec, k) || rec[k] === undefined) continue;
+        const childPath = `${path}.${k}`;
+        const childListed = listedDef?.properties?.[k];
+        if (childFull.fullSurfaceOnly && !childListed) out.push(childPath);
+        else walk(childFull, childListed, rec[k], childPath);
+      }
+    }
+    if (fullDef.items && Array.isArray(val)) {
+      for (const item of val) walk(fullDef.items, listedDef?.items, item, `${path}[]`);
+    }
+  };
+  for (const [k, fullDef] of Object.entries(op.params)) {
+    const listedDef = listed.params[k];
+    if (!listedDef || !Object.hasOwn(params, k)) continue;
+    walk(fullDef, listedDef, params[k], k);
+  }
+  return [...new Set(out)];
+}
+
+/** #9669: whether a nested `fullSurfaceOnly` field hidden on `surface` is allowed via STARTER_CALLABLE_NESTED_PARAMS. */
+export function nestedParamCallable(op: OperationMeta, nestedPath: string, surface: McpSurface): boolean {
+  if (surface === 'full') return true;
+  const listed = filterOpsForSurface([op], surface)[0];
+  if (!listed) return true;
+  return STARTER_CALLABLE_NESTED_PARAMS[op.name]?.[nestedPath] !== undefined;
+}
+
+/** Recursively filter nested fullSurfaceOnly fields in a ParamDef to those callable on `surface` (used by request_tools {tools}). */
+export function filterCallableNestedParamDef(op: OperationMeta, def: ParamDef, path: string, surface: McpSurface): ParamDef {
+  if (surface === 'full') return def;
+  let next = def;
+  if (def.properties) {
+    const kept: Array<[string, ParamDef]> = [];
+    let changed = false;
+    for (const [k, child] of Object.entries(def.properties)) {
+      const childPath = `${path}.${k}`;
+      if (child.fullSurfaceOnly && !nestedParamCallable(op, childPath, surface)) { changed = true; continue; }
+      const filtered = filterCallableNestedParamDef(op, child, childPath, surface);
+      if (filtered !== child) changed = true;
+      kept.push([k, filtered]);
+    }
+    if (changed) next = { ...next, properties: Object.fromEntries(kept) };
+  }
+  if (def.items) {
+    const items = filterCallableNestedParamDef(op, def.items, `${path}[]`, surface);
+    if (items !== def.items) next = { ...next, items };
+  }
+  return next;
 }
 
 /** GST-3170: ops whose array parameter's items take the op's own parameter names (remember's items[]). */
