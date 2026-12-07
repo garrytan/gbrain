@@ -116,9 +116,22 @@ export function estimateMessageTokens(msgs: ReadonlyArray<{ content?: unknown }>
   }, 0);
 }
 
+export interface OpenClawCoreParts {
+  /** Stable always-loaded core memory block (empty when absent, disabled, or failed). */
+  coreText: string;
+  /** Verified v2 trust+withdrawal identity when core resolved with one, else null. */
+  identity: string | null;
+  /** Volatile per-turn one-shot notices (learned, atRisk, pressureNotice). */
+  dynamicNotices: string[];
+  /** True when the underlying fetch failed or timed out (callers must never cache a failed build). */
+  failed: boolean;
+}
+
 export interface OpenClawCoreLane {
   /** Parts to append after the live context block: the core block and, when due, the pressure notice. */
   additions(input: { sessionId: string | null; messages: ReadonlyArray<{ content?: unknown }>; tokenBudget?: number; availableTools?: Set<string> }): Promise<string[]>;
+  /** Split static core block vs volatile one-shot notices for frozen-prefix tail-ephemeral mode. */
+  parts(input: { sessionId: string | null; messages: ReadonlyArray<{ content?: unknown }>; tokenBudget?: number; availableTools?: Set<string> }): Promise<OpenClawCoreParts>;
   /** A compaction starts a new segment: the session may be warned again. */
   compacted(sessionId: string | null): void;
 }
@@ -175,7 +188,8 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
           const identity = isV2CoreIdentity(trust?.identity) ? trust.identity : null;
           return { kind: 'fresh', value: { text: res.block.core?.text ?? '', pressure, learned, atRisk }, identity };
         }
-        const { getDirectPostgresEngine } = await loadContextModule('src/core/context/reflex.ts', () => import('./reflex.ts'));
+        const { getDirectPostgresEngine, isPostgres } = await loadContextModule('src/core/context/reflex.ts', () => import('./reflex.ts'));
+        if (!isPostgres(cfg)) return { kind: 'fresh', value: { text: '', pressure: null }, identity: null };
         const pg = await getDirectPostgresEngine(cfg);
         if (!pg) return null;
         const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
@@ -187,7 +201,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
     return Promise.race([work, new Promise<null>((resolve) => (opts.later ?? realLater)(opts.timeoutMs, () => resolve(null)))]);
   }
 
-  async function getCore(sessionId: string | null): Promise<CoreFetch> {
+  async function getCore(sessionId: string | null): Promise<{ value: CoreFetch; identity: string | null; failed: boolean }> {
     const live = memo && Date.now() - memo.at < CORE_MEMO_TTL_MS ? memo : null;
     const refresh = await fetchCore(sessionId, live?.identity ?? null);
     if (
@@ -195,40 +209,63 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
       (refresh.kind === 'unchanged' && (!isV2CoreIdentity(refresh.identity) || refresh.identity !== live?.identity))
     ) {
       memo = null;
-      return { text: '', pressure: null };
+      return { value: { text: '', pressure: null }, identity: null, failed: true };
     }
-    if (refresh.kind === 'unchanged') return { text: live!.value.text, pressure: refresh.pressure, learned: refresh.learned ?? null, atRisk: refresh.atRisk ?? null };
-    memo = isV2CoreIdentity(refresh.identity) ? { at: Date.now(), identity: refresh.identity, value: refresh.value } : null;
-    return refresh.value;
+    if (refresh.kind === 'unchanged') {
+      return {
+        value: { text: live!.value.text, pressure: refresh.pressure, learned: refresh.learned ?? null, atRisk: refresh.atRisk ?? null },
+        identity: refresh.identity,
+        failed: false,
+      };
+    }
+    const v2Identity = isV2CoreIdentity(refresh.identity) ? refresh.identity : null;
+    memo = v2Identity ? { at: Date.now(), identity: v2Identity, value: refresh.value } : null;
+    return { value: refresh.value, identity: v2Identity, failed: false };
+  }
+
+  async function buildParts({ sessionId, messages, tokenBudget, availableTools }: { sessionId: string | null; messages: ReadonlyArray<{ content?: unknown }>; tokenBudget?: number; availableTools?: Set<string> }): Promise<OpenClawCoreParts> {
+    const estimatedTokens = estimateMessageTokens(messages);
+    let core: CoreFetch = { text: '', pressure: null };
+    let identity: string | null = null;
+    let failed = false;
+    try {
+      const res = await getCore(sessionId);
+      core = res.value;
+      identity = res.identity;
+      failed = res.failed;
+    } catch {
+      // fail-open: core delivery failure never breaks context assembly
+      failed = true;
+    }
+    const coreText = core.text && process.env.GBRAIN_CORE !== '0' ? core.text : '';
+    const dynamicNotices: string[] = [];
+    const gate = core.pressure;
+    const window = gate?.context_window ?? tokenBudget ?? 0;
+    const key = sessionId ?? 'default';
+    if (core.learned && learnedRun.get(key) !== core.learned.run_id) {
+      learnedRun.set(key, core.learned.run_id);
+      dynamicNotices.push(core.learned.text);
+    }
+    if (core.atRisk && !atRiskShown.has(key)) {
+      atRiskShown.add(key);
+      dynamicNotices.push(core.atRisk);
+    }
+    const rememberTool = [...(availableTools ?? [])].some((t) => /(^|[_.:-])remember$/.test(t));
+    const growth = Math.max(0, estimatedTokens - (lastTokens.get(key) ?? estimatedTokens));
+    lastTokens.set(key, estimatedTokens);
+    if (gate?.enabled && rememberTool && window > 0 && !warned.has(key) && process.env.GBRAIN_PRESSURE !== '0'
+      && shouldWarn({ used: estimatedTokens, window, warnRatio: gate.warn_ratio, growth })) {
+      warned.add(key);
+      dynamicNotices.push(pressureNotice(Math.min(99, Math.round((estimatedTokens / window) * 100))));
+    }
+    return { coreText, identity, dynamicNotices, failed };
   }
 
   return {
-    async additions({ sessionId, messages, tokenBudget, availableTools }) {
-      const estimatedTokens = estimateMessageTokens(messages);
-      let core: CoreFetch = { text: '', pressure: null };
-      try { core = await getCore(sessionId); } catch { /* fail-open */ }
-      const out: string[] = [];
-      if (core.text && process.env.GBRAIN_CORE !== '0') out.push(core.text);
-      const gate = core.pressure;
-      const window = gate?.context_window ?? tokenBudget ?? 0;
-      const key = sessionId ?? 'default';
-      if (core.learned && learnedRun.get(key) !== core.learned.run_id) {
-        learnedRun.set(key, core.learned.run_id);
-        out.push(core.learned.text);
-      }
-      if (core.atRisk && !atRiskShown.has(key)) {
-        atRiskShown.add(key);
-        out.push(core.atRisk);
-      }
-      const rememberTool = [...(availableTools ?? [])].some((t) => /(^|[_.:-])remember$/.test(t));
-      const growth = Math.max(0, estimatedTokens - (lastTokens.get(key) ?? estimatedTokens));
-      lastTokens.set(key, estimatedTokens);
-      if (gate?.enabled && rememberTool && window > 0 && !warned.has(key) && process.env.GBRAIN_PRESSURE !== '0'
-        && shouldWarn({ used: estimatedTokens, window, warnRatio: gate.warn_ratio, growth })) {
-        warned.add(key);
-        out.push(pressureNotice(Math.min(99, Math.round((estimatedTokens / window) * 100))));
-      }
-      return out;
+    parts: buildParts,
+    async additions(input) {
+      const p = await buildParts(input);
+      return p.coreText ? [p.coreText, ...p.dynamicNotices] : p.dynamicNotices;
     },
     compacted(sessionId) {
       warned.delete(sessionId ?? 'default');

@@ -90,7 +90,7 @@ describe.skipIf(!host)('pinned OpenClaw native context-engine startup', () => {
       writeFileSync(configPath, JSON.stringify({
         plugins: {
           allow: [manifest.id], load: { paths: [root] },
-          entries: { [manifest.id]: { enabled: true } },
+          entries: { [manifest.id]: { enabled: true, config: { ownerAgentIds: ['main', 'other'] } } },
           slots: { contextEngine: manifest.id, memory: 'none' },
         },
         agents: {
