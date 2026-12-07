@@ -14,9 +14,12 @@
  *      (SQLSTATE `25006`, read_only_sql_transaction), and the read leaves no row and no change of the brain's commit position;
  *    - the other guarded reads (a page-id read, a source-scoped page read) run on a transaction handle too;
  *    - the usage stamp (a side write, OWNER_IPC_REMOTE_SIDE_WRITES) still runs on the engine, outside the read-only snapshot;
- *    - a member that fails with `write_conflict` inside the snapshot read runs once, and the caller gets that failure.
+ *    - a member that fails with `write_conflict` inside the snapshot read runs once, and the caller gets that failure;
+ *    - a read of a key that another transaction holds on its run again (retry keys) answers `write_conflict` at once, runs
+ *      once and does not wait in that key's line (a loss: before M11 such a read did not look at key locks).
  * 2. Fails on: a guard and a member that read different snapshots; a read that writes, reruns or holds the writer; a
- *    guarded read on an ordinary frame that runs on the engine itself; a side write moved into the read-only snapshot.
+ *    guarded read on an ordinary frame that runs on the engine itself; a side write moved into the read-only snapshot; a
+ *    snapshot read that runs again after a conflict (it then waits for the held key).
  *    A commit in place of the rollback is not seen: a read-only transaction has nothing to commit.
  * 3. Multi-user mode off (Ember's ruling EMBER-L3-M11-A:2355-PST, item 4): no non-owner remote caller reaches a guarded
  *    read. The served wire does not start (serve-listen.ts startRustListen), the owner starts with no served options
@@ -37,6 +40,7 @@ import { servedServerOptionsFor, startRustListen } from '../src/core/rust-engine
 import { storePositionReader } from '../src/core/rust-engine/served/positions.ts';
 import { openPrincipalSession } from '../src/core/rust-engine/principal-session.ts';
 import { ownerHelloCapabilities, remoteFrameMark } from '../src/core/rust-engine/owner-ipc/remote-check.ts';
+import { rustMultiuserFromEnv } from '../src/core/rust-engine/multiuser-switch.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
@@ -184,6 +188,42 @@ describeAddon('M11: a guarded remote read on an ordinary frame reads one snapsho
     expect({ code: out.code, seen }).toEqual({ code: 'ok', seen: [{ onTransaction: false }] });
   });
 
+  test('a read that meets a key another transaction holds on its run again answers write_conflict at once and runs once', async () => {
+    const slug = 'notes/m11-held';
+    await owner.putPage(slug, PAGE('M11 held', [`member:${ALICE}`]), { sourceId: 'default' });
+    const gate = () => { let open!: () => void; const wait = new Promise<void>((resolve) => { open = resolve; }); return { open, wait }; };
+    const read = gate(); const go = gate(); const rerun = gate(); const finish = gate();
+    let runs = 0;
+    // B reads the page, loses its commit on it to a write outside, and runs again holding the key it lost on.
+    const b = outside(() => owner.transaction(async (tx) => {
+      runs++;
+      await tx.getPage(slug, { sourceId: 'default' });
+      if (runs === 1) { read.open(); await go.wait; } else { rerun.open(); await finish.wait; }
+      await tx.putPage(slug, PAGE('M11 held by B', [`member:${ALICE}`]), { sourceId: 'default' });
+    }));
+    let out: Outcome | 'waited' = 'waited';
+    let seen: Seen[] = [];
+    try {
+      await read.wait;
+      await outside(() => owner.putPage(slug, PAGE('M11 held outside', [`member:${ALICE}`]), { sourceId: 'default' }));
+      go.open();
+      await rerun.wait;
+      const hooked = hook('getPage', async () => undefined);
+      seen = hooked.seen;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        out = await Promise.race([
+          frame('getPage', [slug, { sourceId: 'default' }]),
+          new Promise<'waited'>((resolve) => { timer = setTimeout(() => resolve('waited'), 3000); }),
+        ]);
+      } finally { clearTimeout(timer); hooked.restore(); }
+    } finally { go.open(); finish.open(); await b; }
+    expect(runs).toBe(2);
+    // The read does not wait in B's line and is not run again: the conflict is its answer, and the caller may retry.
+    expect({ seen, out }).toMatchObject({ seen: [{ onTransaction: true }], out: { code: 'write_conflict' } });
+    expect((await frame('getPage', [slug, { sourceId: 'default' }]) as Outcome & { value: { title: string } }).value.title).toBe('M11 held by B');
+  });
+
   test('a member that fails with a write conflict in the snapshot read runs once, and the caller gets its failure', async () => {
     const id = await pageId('notes/m11-dates');
     const { seen, restore } = hook('readPageDateFieldsByIds', async () => {
@@ -199,6 +239,10 @@ describeAddon('M11: with multi-user mode off no non-owner remote caller reaches 
   let dir = '';
   let owner: RustEngine;
   beforeAll(async () => {
+    // Mode off needs the environment switch off as well as the config row. The test preload removes the switch
+    // (test/helpers/operator-env-preload.ts: GBRAIN_RUST_MULTIUSER is not on its keep-lists); only
+    // GBRAIN_TEST_KEEP_AMBIENT_ENV=1 keeps it, and no lane runs this file with both. Such a run is refused here by name.
+    expect({ environmentSwitch: rustMultiuserFromEnv() }).toEqual({ environmentSwitch: false });
     dir = mkdtempSync(join(tmpdir(), 'gbrain-m11-off-'));
     owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir });
     await owner.connect({ engine: 'rust', database_path: dir } as never);
