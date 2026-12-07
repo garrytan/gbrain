@@ -199,14 +199,23 @@ function normalizeMatchKey(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function isAsciiAlnum(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 97 && code <= 122);
 }
 
 function containsWholePhrase(haystack: string, needle: string): boolean {
   if (!needle || needle.length < 3) return false;
-  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(needle)}(?:$|[^a-z0-9])`, 'i');
-  return re.test(haystack);
+  const hay = haystack.toLowerCase();
+  const sub = needle.toLowerCase();
+  let pos = hay.indexOf(sub);
+  while (pos !== -1) {
+    const beforeOk = pos === 0 || !isAsciiAlnum(hay.charCodeAt(pos - 1));
+    const afterIdx = pos + sub.length;
+    const afterOk = afterIdx === hay.length || !isAsciiAlnum(hay.charCodeAt(afterIdx));
+    if (beforeOk && afterOk) return true;
+    pos = hay.indexOf(sub, pos + 1);
+  }
+  return false;
 }
 
 /** True when `candidateName` matches the owner's title or aliases. */
