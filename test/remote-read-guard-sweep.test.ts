@@ -16,7 +16,9 @@
  *    a remote read with a parameter and no pin row, hand-read row or guard fails the real-tree test below, so a new one must be classified.
  */
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import * as ts from 'typescript';
 import { ADMISSION_READS, guardedNames, loadSweepInputs, sweepRemoteReads, type SweepInputs } from '../scripts/remote-read-guard-sweep.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -255,7 +257,7 @@ describe('the readers of the real tree', () => {
     expect(real.params.get('readTrustGeneration')).toEqual([]);
   });
 
-  test('reads the pin rows, the hand classes and the names of the guard tables', () => {
+  test('reads the pin rows, hand classes, guard tables, and exactly the principal-session admission reads', () => {
     expect(real.pins.has('aliasCanonicalRefs')).toBe(true);
     expect(real.classed.has('getPage')).toBe(true);
     expect([...ADMISSION_READS]).toEqual([
@@ -264,6 +266,36 @@ describe('the readers of the real tree', () => {
       ['checkScope', 'admission reads (the guard itself): principal-session.ts:89 revalidates the stored handle before every call'],
       ['scopeCallerRecord', 'admission reads (the guard itself): principal-session.ts:105 derives caller access for the admitted call'],
     ]);
+
+    const file = 'src/core/rust-engine/principal-session.ts';
+    const tree = ts.createSourceFile(file, readFileSync(join(ROOT, file), 'utf8'), ts.ScriptTarget.Latest, true);
+    const calls: { member: string; receiver: string; first: string | undefined }[] = [];
+    let mintedHandle = false;
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        const member = node.expression.name.text;
+        if (ADMISSION_READS.has(member)) calls.push({ member, receiver: node.expression.expression.getText(tree), first: node.arguments[0]?.getText(tree) });
+      }
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(node.left) && node.left.text === 'handle') {
+        let expression: ts.Expression = node.right;
+        if (ts.isCallExpression(expression) && ts.isIdentifier(expression.expression) && expression.expression.text === 'String' && expression.arguments.length === 1) expression = expression.arguments[0]!;
+        while (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression)) expression = expression.expression;
+        if (ts.isPropertyAccessExpression(expression) && expression.name.text === 'handle') expression = expression.expression;
+        while (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression)) expression = expression.expression;
+        if (ts.isAwaitExpression(expression)) expression = expression.expression;
+        if (ts.isCallExpression(expression) && ts.isPropertyAccessExpression(expression.expression)) mintedHandle = expression.expression.expression.getText(tree) === 'brain' && expression.expression.name.text === 'mintScope' && expression.arguments[0]?.getText(tree) === 'bearer';
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(tree);
+    expect(mintedHandle).toBe(true);
+    expect(calls).toEqual([
+      { member: 'mintScope', receiver: 'brain', first: 'bearer' },
+      { member: 'scopeGrant', receiver: 'brain', first: 'handle' },
+      { member: 'checkScope', receiver: 'brain', first: 'handle' },
+      { member: 'scopeCallerRecord', receiver: 'brain', first: 'handle' },
+    ]);
+    expect(new Set(calls.map(call => call.member))).toEqual(new Set(ADMISSION_READS.keys()));
     for (const member of ADMISSION_READS.keys()) expect(real.classed.has(member)).toBe(true);
     expect(real.classed.has('releaseScope')).toBe(false);
     for (const member of ['listPooledFactRows', 'listNearestFacts', 'readPageTitlesById', 'readFactWrittenDates', 'readHeldHitRows']) expect({ member, guarded: real.guarded.has(member) }).toEqual({ member, guarded: true });

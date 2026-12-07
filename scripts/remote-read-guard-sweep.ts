@@ -182,7 +182,7 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
       if (ts.isFunctionLike(node)) {
         const child: Scope = { parent: scope, bindings: new Map() };
         for (const parameter of node.parameters) if (ts.isIdentifier(parameter.name)) addBinding(child, file, parameter.name.text, {});
-        if (node.body) visit(node.body, child);
+        if ('body' in node && node.body) visit(node.body, child);
         return;
       }
       ts.forEachChild(node, child => visit(child, scope));
