@@ -260,7 +260,8 @@ async function stampSupersededClaims(engine: BrainEngine, results: SearchResult[
 /**
  * `source\0slug` keys of the facts' entity pages (page slug = fact entity_slug, same source) the caller may read: the
  * live pages the caller's read scope admits (`readAdmittedPageRefs`, the typed member every engine serves). A refused
- * read propagates; it is never read as "no readable page".
+ * read propagates; it is never read as "no readable page". Callers treat any other failure as "none readable" (the facts stay,
+ * without `page_slug`).
  */
 async function readableEntityPages(engine: BrainEngine, facts: FactCandidate[], scope: PageReadScope | undefined): Promise<Set<string>> {
   const refs = new Map<string, { source_id: string; slug: string }>();
@@ -310,7 +311,7 @@ export async function applyFactsArm(engine: BrainEngine, query: string, results:
     const pages = results.map(r => ({ ...r }));
     const floor = pages.reduce((m, r) => (Number.isFinite(r.score) && r.score < m ? r.score : m), pages[0]?.score ?? 1);
     const shown = facts.slice(0, free);
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope);
+    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(unlessRefused(() => new Set<string>()));
     const fromQuoted = await factsFromQuotedPages(engine, shown.map(f => Number(f.id)));
     const { dates } = await observedDates(engine, shown, opts.readScope);
     let rows = shown.map((f, i) => factRow(f, floor - (i + 1) * 1e-6, f.entity_slug && pageSlugs.has(`${f.source_id}\u0000${f.entity_slug}`) ? f.entity_slug : undefined, fromQuoted.has(Number(f.id)), dates));
@@ -420,7 +421,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     // GBRA-574 B2/G4 and F: a slot value's window ends at read time, from the rows the caller may read under every key of its entity (slot-history.ts).
     const ends = await slotWindows(engine, scope, readScope, shown, history?.keys ?? null)
       .catch(unlessRefused(() => { historyUnavailable ||= history !== null; return new Map<number, Date>(); }));
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope);
+    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(unlessRefused(() => new Set<string>()));
     const fromQuoted = await factsFromQuotedPages(engine, [...shown, ...retracting].map(c => Number(c.id)));
     const asked = policy.dated ? questionDate(query) : null;
     const lookup: ContestedLookup = {};
