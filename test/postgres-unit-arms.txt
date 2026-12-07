@@ -736,6 +736,7 @@ test/privacy-label-ignored.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts
 test/provenance-stamps-7873.test.ts
+test/prune-noisy-mentions-belief-fastpath.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/published-works-gates.test.ts
 test/purge-age-coordinated.test.ts

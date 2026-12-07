@@ -154,3 +154,34 @@ export async function disableBeliefLedger(engine: BrainEngine, sourceId: string)
   const out = await appendCoverage(engine, sourceId, async latest => !latest || latest.type === 'coverage.stopped' ? null : { eventType: 'coverage.stopped', cause: { run: latest.run } });
   return !!out.appended;
 }
+
+/**
+ * Appends one canonical `coverage.stopped` row inside a caller transaction that
+ * already holds `sources(sourceId) FOR UPDATE` (only when `latestCoverage` is
+ * still `coverage.started`; no-op if `coverage.complete` already landed or
+ * coverage is already stopped/absent). Returns the new `publicationId` so the
+ * caller marks it committed via `markBeliefCommits` after the transaction commits.
+ */
+export async function stopIncompleteBaselineInTx(tx: BrainEngine, sourceId: string, reason: string): Promise<string | null> {
+  const source = await readLedgerSource(tx, sourceId);
+  if (!source) return null;
+  const latest = await latestCoverage(tx, sourceId);
+  if (latest?.type !== 'coverage.started') return null;
+  const publicationId = randomUUID();
+  await appendBeliefEvents(tx, [{
+    sourceId,
+    incarnation: source.incarnation,
+    lifetime: null,
+    slug: '',
+    subjectKind: 'coverage',
+    subjectKey: COVERAGE_KEY,
+    eventType: 'coverage.stopped',
+    trustTier: 'unknown',
+    tierBasis: 'unknown',
+    visibility: 'world',
+    value: null,
+    stateHash: '',
+    cause: { op: 'coverage.stopped', run: latest.run, reason },
+  }], { publicationId, origin: 'live', purgesPossible: false });
+  return publicationId;
+}
