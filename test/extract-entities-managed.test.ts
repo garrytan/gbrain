@@ -232,6 +232,48 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
+  // A hidden page resolves as a missing one: a member's reply never names the slug an alias leads to when the page there
+  // is private, and a hidden page at the name's slug does not stop the name reaching a readable older page that a
+  // missing one reaches. Each case compares the member's reply and the readable pages' timelines with and without it.
+  const memberOutcome = async (text: string, readable: string[], setup: (engine: BrainEngine) => Promise<void>) => {
+    let out: unknown;
+    await managedBrain(async ({ engine, ctx }) => {
+      for (const [slug, title] of [['people/dell-example', 'Dell Example'], ...readable.map(r => r.split('|') as [string, string])]) {
+        await operations.find(o => o.name === 'put_page')!.handler(ctx, { slug, content: `---\ntype: person\ntitle: ${title}\n---\n\nA person.\n` });
+      }
+      await memberKey(engine);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text, source_slug: 'meetings/notes' });
+        out = { ok: reply.ok, code: reply.code, reply: normalized(reply.text, []),
+          timelines: await Promise.all(['people/dell-example', ...readable.map(r => r.split('|')[0]!)].map(async slug => (await timeline(engine, slug)).length)) };
+      } finally { await live.close(); }
+    }, { databaseUrl, setup: async ({ engine }) => { await seed(engine); await setup(engine); } });
+    return out as { ok: boolean; code: string; reply: string; timelines: number[] };
+  };
+  const hiddenPage = (engine: BrainEngine, slug: string, title: string) => engine.putPage(slug, { type: 'person', title, compiled_truth: 'Private notes.',
+    timeline: '', frontmatter: { readable_by: ['member:alice-example'] } });
+
+  test('a member key\'s refusal never names the slug an alias leads to when the page there is private', async () => {
+    const text = 'Lunch with Dell Example and Cedar Example today.';
+    const missing = await memberOutcome(text, [], async () => {});
+    const aliased = await memberOutcome(text, [], async engine => {
+      await hiddenPage(engine, 'people/zed-private-example', 'Cedar Example');
+      await engine.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'people/cedar-example', 'people/zed-private-example')");
+    });
+    expect(missing).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable', timelines: [0] });
+    expect({ leaks: aliased.reply.includes('zed-private'), aliased }).toEqual({ leaks: false, aliased: missing });
+  }, 240_000);
+
+  test('a member key\'s name whose page is private reaches the readable older page a missing one reaches', async () => {
+    const text = 'Lunch with Dell Example and José Example today.';
+    const legacy = ['people/jos-example|José Example'];
+    const missing = await memberOutcome(text, legacy, async () => {});
+    const hidden = await memberOutcome(text, legacy, engine => hiddenPage(engine, 'people/jose-example', 'José Example'));
+    expect(missing).toMatchObject({ ok: true, timelines: [1, 1] });
+    expect(hidden).toEqual(missing);
+  }, 240_000);
+
   // D2: the reply's backlinkCreated for a source page the member cannot read matches the one a missing source page gets,
   // even when the entity page already links to it (a link the owner made earlier, which the member cannot see).
   test('a member key\'s reply never says a backlink was made to a source page the member cannot read', async () => {
