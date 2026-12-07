@@ -73,6 +73,40 @@ describe('the sweep rule', () => {
   });
 });
 
+describe('structural member-branch guards', () => {
+  const names = ['readDirect', 'readTernary', 'readOther', 'readShadow', 'readPlain'];
+
+  test('counts only the exact member comparison that returns a guard from a member factory', () => {
+    const source = [
+      'type Member = (...args: unknown[]) => unknown;',
+      'declare const wrap: () => Member;',
+      'export function select(member: string): Member | undefined {',
+      "  if (member === 'readDirect') return (...args) => wrap()(...args);",
+      "  if (member === 'readPlain') return undefined;",
+      "  if (other === 'readOther') return wrap();",
+      "  { const member = 'readShadow'; if (member === 'readShadow') return wrap(); }",
+      '  return undefined;',
+      '}',
+    ].join('\n');
+    expect([...guardedNames(source, names)]).toEqual(['readDirect']);
+  });
+
+  test('counts only exact member ternaries that select a guard call', () => {
+    const source = [
+      'type Member = (...args: unknown[]) => unknown;',
+      'declare const wrap: () => Member;',
+      'export function select(member: string): Member | undefined {',
+      "  const guarded = member === 'readDirect' ? wrap()",
+      "    : member === 'readTernary' ? wrap() : undefined;",
+      '  const unrelated = other === \'readOther\' ? wrap() : undefined;',
+      "  const shadow = (() => { const member = 'readShadow'; return member === 'readShadow' ? wrap() : undefined; })();",
+      '  return guarded ?? unrelated ?? shadow;',
+      '}',
+    ].join('\n');
+    expect([...guardedNames(source, names)].sort()).toEqual(['readDirect', 'readTernary']);
+  });
+});
+
 describe('a guard table counts only when dispatch consumes it', () => {
   const READ = ['  const scope = Object.hasOwn(SCOPES, member) ? SCOPES[member]! : undefined;'];
   const names = ['readTable', 'readSpread', 'readOrphan'];
@@ -315,7 +349,7 @@ describe('the readers of the real tree', () => {
   });
 
   test('no remote read with a parameter is left without a pin row, a hand-read row or a guard: the sweep lists 0 members', () => {
-    expect(sweepRemoteReads(real).map(r => r.member)).toEqual(['nextLivePageAfter']);
+    expect(sweepRemoteReads(real)).toEqual([]);
   });
 
   test('a guarded or pinned member is not listed', () => {

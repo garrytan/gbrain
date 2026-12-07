@@ -91,6 +91,7 @@ interface Binding {
   table?: TableFacts;
   fn?: TableFacts;
   imported?: { from: string; name: string };
+  parameter?: true;
   scope: Scope;
 }
 interface Scope { parent?: Scope; bindings: Map<string, Binding> }
@@ -105,7 +106,8 @@ interface FileFacts {
 /**
  * The members among `members` that the guard files `sources` guard, from their code and no text: a key of a guard table that dispatch
  * consumes. A guard table is a
- * `Record` to a scope or a guard: a declaration's value, or the return of a function typed so. A declared table is consumed when its own
+ * `Record` to a scope or a guard: a declaration's value, or the return of a function typed so. An exact `member === 'name'` branch also
+ * counts only when the lexically resolved `member` parameter selects a guard-shaped return from a `Member | undefined` factory. A declared table is consumed when its own
  * file, or a file that imports it, looks `member` up in it (`TABLE[member]` or `Object.hasOwn(TABLE, member)`: the member is the
  * operand, so `TABLE[0]`, `TABLE['name']` and `Object.hasOwn(TABLE, 'name')` look up nothing); a function's table is consumed when a
  * consumed table spreads a call of the function (`...fn(kit)`). Every name is resolved to its lexical declaration at that use site;
@@ -189,7 +191,7 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
       }
       if (ts.isFunctionLike(node)) {
         const child: Scope = { parent: scope, bindings: new Map() };
-        for (const parameter of node.parameters) if (ts.isIdentifier(parameter.name)) addBinding(child, file, parameter.name.text, {});
+        for (const parameter of node.parameters) if (ts.isIdentifier(parameter.name)) addBinding(child, file, parameter.name.text, { parameter: true });
         if ('body' in node && node.body) visit(node.body, child);
         return;
       }
@@ -248,13 +250,48 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
     return file ? resolveExport(file, binding.imported.name, seen) : undefined;
   };
   const isMember = (node: ts.Node): boolean => ts.isIdentifier(node) && node.text === 'member';
+  const memberParameter = (facts: FileFacts, node: ts.Identifier): boolean => resolveLocal(facts.scopeAt.get(node) ?? facts.root, node.text)?.parameter === true;
+  const isMemberFactory = (node: ts.Node): boolean => {
+    for (let parent = node.parent; parent; parent = parent.parent) {
+      if (!ts.isFunctionLike(parent)) continue;
+      const type = parent.type;
+      return type !== undefined && /\bMember\b/.test(type.getText()) && /\bundefined\b/.test(type.getText());
+    }
+    return false;
+  };
+  const exactMemberComparison = (facts: FileFacts, node: ts.Expression): string | undefined => {
+    if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken) return undefined;
+    const literal = asString(node.right);
+    return literal !== undefined && isMember(node.left) && memberParameter(facts, node.left) ? literal : undefined;
+  };
+  const guardValue = (node: ts.Expression): boolean => ts.isCallExpression(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node);
+  const directGuardedBranch = (facts: FileFacts, node: ts.IfStatement): string | undefined => {
+    const member = exactMemberComparison(facts, node.expression);
+    if (member === undefined || !isMemberFactory(node)) return undefined;
+    const returned = ts.isReturnStatement(node.thenStatement) ? node.thenStatement
+      : ts.isBlock(node.thenStatement) ? node.thenStatement.statements.find(ts.isReturnStatement) : undefined;
+    return returned?.expression && guardValue(returned.expression) ? member : undefined;
+  };
+  const guardedTernary = (facts: FileFacts, node: ts.ConditionalExpression): string | undefined => {
+    const member = exactMemberComparison(facts, node.condition);
+    return member !== undefined && isMemberFactory(node) && guardValue(node.whenTrue) ? member : undefined;
+  };
   const consumedTables = new Map<string, Binding>();
+  const branchGuards = new Set<string>();
   const isFileScoped = (binding: Binding): boolean => binding.scope === files.get(binding.file)?.root;
 
   for (const [file, facts] of files) {
     const tree = facts.tree;
     const visit = (node: ts.Node): void => {
       const scope = facts.scopeAt.get(node) ?? facts.root;
+      if (ts.isIfStatement(node)) {
+        const member = directGuardedBranch(facts, node);
+        if (member !== undefined) branchGuards.add(member);
+      }
+      if (ts.isConditionalExpression(node)) {
+        const member = guardedTernary(facts, node);
+        if (member !== undefined) branchGuards.add(member);
+      }
       if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) && isMember(node.argumentExpression)) {
         const table = resolveBinding(resolveLocal(scope, node.expression.text));
         if (table?.table && isFileScoped(table)) consumedTables.set(table.id, table);
@@ -285,7 +322,7 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
     for (const [id, table] of consumedTables) if (!seenTables.has(id)) { seenTables.add(id); addFacts(table, table.table!); }
     for (const [id, fn] of consumedFunctions) if (!seenFunctions.has(id)) { seenFunctions.add(id); addFacts(fn, fn.fn!); }
   }
-  return new Set(members.filter(member => named.has(member)));
+  return new Set(members.filter(member => named.has(member) || branchGuards.has(member)));
 }
 
 const tsvMembers = (text: string): Set<string> => new Set(text.split('\n').filter(line => line !== '' && !line.startsWith('#')).slice(1).map(line => line.split('\t')[0]!));
