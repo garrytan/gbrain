@@ -60,6 +60,7 @@ import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } from './purge-reasons.ts';
 import { clearReasonScanCache } from '../reason-trailers.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
+import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
 
@@ -644,6 +645,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         persistence: { mode: 'database' } });
     }, requestAttribution(admitted));
   }), 30_000);
+  bumpWithdrawalVersion();
   // Chunks of rewritten pages were deleted; rebuild them from the purged bodies before acknowledging.
   const slugs = committedPlan.pages.map(page => page.slug);
   for (let start = 0; start < slugs.length; start += 100) {
