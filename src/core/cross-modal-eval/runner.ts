@@ -290,7 +290,17 @@ function trustedSchemaErrorSummary(err: unknown): string {
   if (msg.includes('no usable scores')) {
     return 'contained no valid 1-10 dimension scores';
   }
+  if (msg.includes('empty or non-string input')) {
+    return 'empty judge response';
+  }
+  if (msg.includes('no JSON object found')) {
+    return 'no JSON object found in judge response';
+  }
   return 'response was not strict valid JSON matching the requested schema';
+}
+
+function formatSafeSlotParseError(err: unknown): string {
+  return `parseModelJSON: ${trustedSchemaErrorSummary(err)}`;
 }
 
 function buildCorrectionPrompt(
@@ -338,17 +348,25 @@ async function callSlot(
     try {
       parsed = parseModelJSON(result.text ?? '', parseOpts);
     } catch (firstParseErr) {
+      const firstSafe = formatSafeSlotParseError(firstParseErr);
       if (opts.abortSignal?.aborted || (opts.canRetry && !opts.canRetry(slot))) {
-        throw firstParseErr;
+        throw new Error(firstSafe);
       }
+      let retryResult;
       try {
-        const retryResult = await invoke(
+        retryResult = await invoke(
           buildCorrectionPrompt(prompt, firstParseErr, opts.expectedDimensions),
         );
-        parsed = parseModelJSON(retryResult.text ?? '', parseOpts);
-      } catch (retryErr) {
+      } catch (retryInvokeErr) {
         throw new Error(
-          `first attempt: ${errorMessage(firstParseErr)}; after correction retry: ${errorMessage(retryErr)}`,
+          `first attempt: ${firstSafe}; after correction retry: ${errorMessage(retryInvokeErr)}`,
+        );
+      }
+      try {
+        parsed = parseModelJSON(retryResult.text ?? '', parseOpts);
+      } catch (retryParseErr) {
+        throw new Error(
+          `first attempt: ${firstSafe}; after correction retry: ${formatSafeSlotParseError(retryParseErr)}`,
         );
       }
     }
@@ -499,6 +517,21 @@ export interface CostEstimate {
   notes: string[];
 }
 
+const ESTIMATED_INPUT_TOKENS = 5000;
+
+/**
+ * Exact upper-bound cost for one slot call in integer microdollars
+ * ($1 = 1_000_000 microdollars), or `null` when the model has no canonical
+ * pricing entry on file. Used by budget gates so sub-cent calls do not round
+ * to $0 and unpriced models are never silently treated as free.
+ */
+export function estimateSlotCallMicros(slot: SlotConfig, maxTokens: number): number | null {
+  const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
+  const p = canonicalLookup(slot.model);
+  if (!p) return null;
+  return Math.ceil(ESTIMATED_INPUT_TOKENS * p.input + cap * p.output);
+}
+
 export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: number): CostEstimate {
   // Per-call cost = (input_tokens × input_price + output_tokens × output_price) / 1e6.
   // Without knowing prompt size, estimate input ~5k tokens (a SKILL.md + scoring rubric).
@@ -509,7 +542,6 @@ export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: num
   // for Anthropic; OpenAI/Google/Together/DeepSeek panel models no longer carry
   // inline rates here. Slots with no canonical entry fall to the "no pricing on
   // file" note (cost estimate may be low), preserving prior behavior.
-  const ESTIMATED_INPUT_TOKENS = 5000;
 
   // Each slot is priced at the output cap its thinking-off call sends, which
   // is above `maxTokens` on a route that cannot turn reasoning off.

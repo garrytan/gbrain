@@ -405,4 +405,184 @@ describe('cross-modal-eval/runner schema validation and single correction retry'
     expect(roomy.exit).toBe(0);
     expect(roomy.slotBCalls).toBe(2);
   });
+
+  test('slot errors never copy raw judge-emitted dimension keys into aggregate.errors across skipped, provider-error, and parse-error paths', async () => {
+    const privateKey = 'PRIVATE_CLIENT_NOTE_XYZ_7781';
+    const driftedReply = JSON.stringify({
+      scores: { [privateKey]: { score: 10 }, DIRECTNESS: { score: 8 } },
+      improvements: [],
+    });
+
+    // Path 1: retry fails with a provider error.
+    let calls = 0;
+    __setChatTransportForTests(async (opts) => {
+      if (opts.model === SLOTS[1]!.model) {
+        calls++;
+        if (calls === 1) return reply(opts.model!, driftedReply);
+        throw new Error('upstream 503 temporarily unavailable');
+      }
+      return reply(
+        opts.model!,
+        JSON.stringify({ scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } }, improvements: [] }),
+      );
+    });
+    const providerFail = await runEval({
+      task: 'Which tea?',
+      output: 'Mint tea.',
+      slug: 'audit-no-leak-provider',
+      dimensions: PROBE_QA_DIMENSIONS,
+      slots: SLOTS,
+      cycles: 1,
+      receiptDir: dir,
+    });
+    expect(providerFail.finalAggregate.errors).toHaveLength(1);
+    const providerErrMsg = providerFail.finalAggregate.errors[0]!.error;
+    expect(providerErrMsg).not.toContain(privateKey);
+    expect(providerErrMsg).toContain('first attempt:');
+    expect(providerErrMsg).toContain('upstream 503');
+
+    // Path 2: retry skipped via canRetry=false.
+    __setChatTransportForTests(async (opts) => {
+      if (opts.model === SLOTS[1]!.model) return reply(opts.model!, driftedReply);
+      return reply(
+        opts.model!,
+        JSON.stringify({ scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } }, improvements: [] }),
+      );
+    });
+    const skipped = await runEval({
+      task: 'Which tea?',
+      output: 'Mint tea.',
+      slug: 'audit-no-leak-skipped',
+      dimensions: PROBE_QA_DIMENSIONS,
+      slots: SLOTS,
+      cycles: 1,
+      receiptDir: dir,
+      canRetry: () => false,
+    });
+    expect(skipped.finalAggregate.errors).toHaveLength(1);
+    expect(skipped.finalAggregate.errors[0]!.error).not.toContain(privateKey);
+
+    // Path 3: retry also fails to parse with another raw key.
+    const privateKey2 = 'PRIVATE_SECOND_NOTE_ABC_9910';
+    __setChatTransportForTests(async (opts) => {
+      if (opts.model === SLOTS[1]!.model) {
+        return reply(
+          opts.model!,
+          JSON.stringify({ scores: { [privateKey2]: { score: 10 }, DIRECTNESS: { score: 8 } }, improvements: [] }),
+        );
+      }
+      return reply(
+        opts.model!,
+        JSON.stringify({ scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } }, improvements: [] }),
+      );
+    });
+    const parseFail = await runEval({
+      task: 'Which tea?',
+      output: 'Mint tea.',
+      slug: 'audit-no-leak-parse',
+      dimensions: PROBE_QA_DIMENSIONS,
+      slots: SLOTS,
+      cycles: 1,
+      receiptDir: dir,
+    });
+    expect(parseFail.finalAggregate.errors).toHaveLength(1);
+    expect(parseFail.finalAggregate.errors[0]!.error).not.toContain(privateKey2);
+  });
+
+  test('batch mode retry gate enforces unrounded microdollars for sub-cent slots and denies unpriced retries without --yes', async () => {
+    const batchPath = join(dir, 'haiku-batch.jsonl');
+    writeFileSync(
+      batchPath,
+      JSON.stringify({ question_id: 'q1', question: 'Which tea?', hypothesis: 'Mint tea.', answer: 'mint' }) + '\n',
+    );
+    const haiku = 'anthropic:claude-haiku-5-5';
+    // At maxTokens=1000, claude-haiku-5-5 ($0.10/M in, $0.50/M out) costs
+    // 5000*0.10 + 1000*0.50 = 1000 microdollars ($0.001) per call; 3 slots = $0.003
+    // (which rounds to $0.00 in cent-rounded estimateCost).
+    expect(estimateCost([{ id: 'A', model: haiku }], 1, 1000).perCycleUSD).toBe(0);
+
+    const runHaiku = async (cap: number, failingSlots: number) => {
+      let totalCalls = 0;
+      let failedOnce = 0;
+      __setChatTransportForTests(async (opts) => {
+        totalCalls++;
+        if (failedOnce < failingSlots) {
+          failedOnce++;
+          return reply(opts.model!, JSON.stringify({ scores: 10, improvements: [] }));
+        }
+        return reply(
+          opts.model!,
+          JSON.stringify({ scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } }, improvements: [] }),
+        );
+      });
+      const summaryPath = join(dir, `haiku-summary-${cap}-${failingSlots}.json`);
+      const exit = await runEvalCrossModal(
+        [
+          '--batch', batchPath,
+          '--output', summaryPath,
+          '--limit', '1',
+          '--cycles', '1',
+          '--max-tokens', '1000',
+          '--max-usd', String(cap),
+          '--dimensions', PROBE_QA_DIMENSIONS.join(','),
+          '--slot-a-model', haiku,
+          '--slot-b-model', haiku,
+          '--slot-c-model', haiku,
+        ],
+        { useConfiguredGateway: true },
+      );
+      return { exit, totalCalls };
+    };
+
+    // Exact baseline $0.003 -> zero headroom -> no retries (3 calls total).
+    const noHeadroom = await runHaiku(0.003, 1);
+    expect(noHeadroom.exit).toBe(0);
+    expect(noHeadroom.totalCalls).toBe(3);
+
+    // $0.004 -> $0.001 headroom -> allows exactly 1 retry even when 2 slots fail (4 calls total).
+    const oneRetryHeadroom = await runHaiku(0.004, 2);
+    expect(oneRetryHeadroom.exit).toBe(0);
+    expect(oneRetryHeadroom.totalCalls).toBe(4);
+
+    // Unpriced slot: denied without --yes even under a large --max-usd, permitted with --yes.
+    const unpriced = 'custom:unpriced-judge-v1';
+    const runUnpriced = async (withYes: boolean) => {
+      const callsByModel = new Map<string, number>();
+      __setChatTransportForTests(async (opts) => {
+        const model = opts.model!;
+        const n = (callsByModel.get(model) ?? 0) + 1;
+        callsByModel.set(model, n);
+        if (model === unpriced && n === 1) {
+          return reply(model, JSON.stringify({ scores: 10, improvements: [] }));
+        }
+        return reply(
+          model,
+          JSON.stringify({ scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } }, improvements: [] }),
+        );
+      });
+      const summaryPath = join(dir, `unpriced-${withYes}.json`);
+      const args = [
+        '--batch', batchPath,
+        '--output', summaryPath,
+        '--limit', '1',
+        '--cycles', '1',
+        '--max-usd', '100',
+        '--dimensions', PROBE_QA_DIMENSIONS.join(','),
+        '--slot-a-model', haiku,
+        '--slot-b-model', unpriced,
+        '--slot-c-model', haiku,
+      ];
+      if (withYes) args.push('--yes');
+      const exit = await runEvalCrossModal(args, { useConfiguredGateway: true });
+      return { exit, unpricedCalls: callsByModel.get(unpriced) ?? 0 };
+    };
+
+    const unpricedDenied = await runUnpriced(false);
+    expect(unpricedDenied.exit).toBe(0);
+    expect(unpricedDenied.unpricedCalls).toBe(1);
+
+    const unpricedAllowed = await runUnpriced(true);
+    expect(unpricedAllowed.exit).toBe(0);
+    expect(unpricedAllowed.unpricedCalls).toBe(2);
+  });
 });

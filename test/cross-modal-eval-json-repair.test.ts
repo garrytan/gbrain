@@ -249,6 +249,42 @@ describe('cross-modal-eval/json-repair', () => {
     expect(() =>
       parseModelJSON(nuclearOutOfRange, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
     ).toThrow(/CORRECTNESS/);
+
+    const nuclearSciNotation = '{ "scores": { "CORRECTNESS": { "score": 1e5, "feedback": "bad" }, "DIRECTNESS": { "score": 8 } ';
+    expect(() =>
+      parseModelJSON(nuclearSciNotation, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+
+    const nuclearSciSmall = '{ "scores": { "CORRECTNESS": { "score": 5e-2 }, "DIRECTNESS": { "score": 8 } ';
+    expect(() =>
+      parseModelJSON(nuclearSciSmall, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+
+    const nuclearSuffixNoBacktrack = '{ "scores": { "CORRECTNESS": { "score": 8foo, "feedback": "score: 9," }, "DIRECTNESS": { "score": 8 } ';
+    expect(() =>
+      parseModelJSON(nuclearSuffixNoBacktrack, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+
+    const nuclearOverallSci = '{ "scores": { "CORRECTNESS": { "score": 10 }, "DIRECTNESS": { "score": 8 } }, "overall": 1e5, "improvements": ["1. keep it concise" ';
+    const parsedOverallSci = parseModelJSON(nuclearOverallSci, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
+    expect(parsedOverallSci._repaired).toBe(true);
+    expect(parsedOverallSci.overall).toBeUndefined();
+  });
+
+  test('missing-dimension errors never echo raw judge-supplied dimension keys', () => {
+    const privateKey = 'PRIVATE_RECORD_ALPHA_9942';
+    const drifted = JSON.stringify({
+      scores: { [privateKey]: { score: 10 }, DIRECTNESS: { score: 8 } },
+      improvements: [],
+    });
+    let caught = '';
+    try {
+      parseModelJSON(drifted, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
+    } catch (err) {
+      caught = err instanceof Error ? err.message : String(err);
+    }
+    expect(caught).toContain('CORRECTNESS');
+    expect(caught).not.toContain(privateKey);
   });
 
   test('rejects empty or whitespace-only entries in expectedDimensions', () => {

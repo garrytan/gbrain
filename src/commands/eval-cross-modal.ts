@@ -32,6 +32,7 @@ import {
   DEFAULT_DIMENSIONS,
   DEFAULT_SLOTS,
   estimateCost,
+  estimateSlotCallMicros,
   runEval,
 } from '../core/cross-modal-eval/runner.ts';
 import type {
@@ -839,13 +840,29 @@ function readBatchRows(path: string): BatchReadResult {
 /**
  * Gate batch correction retries against the remaining --max-usd headroom when
  * --yes was not passed so a malformed slot retry cannot push spend above cap.
+ * Uses unrounded integer microdollars for both baseline and retries and denies
+ * retries when the retrying slot or any baseline slot is unpriced.
  */
-function makeBatchRetryBudgetGate(maxUsd: number, estTotal: number, maxTokens: number): (slot: SlotConfig) => boolean {
-  let remaining = Math.max(0, maxUsd - estTotal);
+function makeBatchRetryBudgetGate(
+  maxUsd: number,
+  slots: SlotConfig[],
+  rowsCount: number,
+  cycles: number,
+  maxTokens: number,
+): (slot: SlotConfig) => boolean {
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0) return () => false;
+  const maxMicros = Math.floor(maxUsd * 1_000_000 + 1e-6);
+  let baselinePerCycleMicros = 0;
+  for (const s of slots) {
+    const micros = estimateSlotCallMicros(s, maxTokens);
+    if (micros === null) return () => false;
+    baselinePerCycleMicros += micros;
+  }
+  let remainingMicros = Math.max(0, maxMicros - baselinePerCycleMicros * cycles * rowsCount);
   return (slot: SlotConfig) => {
-    const retryCost = estimateCost([slot], 1, maxTokens).perCycleUSD;
-    if (retryCost > remaining + 1e-9) return false;
-    remaining = Math.max(0, remaining - retryCost);
+    const retryMicros = estimateSlotCallMicros(slot, maxTokens);
+    if (retryMicros === null || retryMicros > remainingMicros) return false;
+    remainingMicros -= retryMicros;
     return true;
   };
 }
@@ -963,7 +980,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // end of the batch (per D10 — keeps ~/.gbrain/eval-receipts/ clean).
   const batchTempDir = mkdtempSync(join(tmpdir(), 'gbrain-batch-receipts-'));
   const runEvalFn = opts.runEval ?? runEval;
-  const canRetry = parsed.yes ? undefined : makeBatchRetryBudgetGate(maxUsd, estTotal, maxTokens);
+  const canRetry = parsed.yes ? undefined : makeBatchRetryBudgetGate(maxUsd, slots, rows.length, cycles, maxTokens);
 
   try {
     const results = await runWithLimit({

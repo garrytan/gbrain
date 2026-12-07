@@ -239,18 +239,26 @@ function repairJson(s: string): string {
  * numbered `"N. ..."` improvement strings. Throws if zero scores are
  * recoverable or expected dimensions are missing (better than fabricating).
  */
+const STRICT_NUMBER_TOKEN_RE = /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+function parseStrictBoundedScore(rawToken: string): number | null {
+  const trimmed = rawToken.trim();
+  if (!STRICT_NUMBER_TOKEN_RE.test(trimmed)) return null;
+  return parseBoundedScore(trimmed);
+}
+
 function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedModelResult | null {
   const expectedSet = expectedSetFrom(opts);
   const scores: Record<string, ParsedScore> = {};
-  const scoreRe = /["']?(\w[\w_-]*)["']?\s*:\s*\{[^{}]*?["']?score["']?\s*:\s*(\d+(?:\.\d+)?)/g;
+  const scoreRe = /["']?(\w[\w_-]*)["']?\s*:\s*\{[^{}]*?["']?score["']?\s*:\s*([^,}\]]+)(?=[,}\]])/g;
   for (const m of obj.matchAll(scoreRe)) {
     const dim = m[1]!;
     const norm = dim.trim().toLowerCase();
     if (norm === 'scores' && !expectedSet?.has(norm)) {
-      throw new Error(`parseModelJSON: reserved key "${dim}" cannot be used as a dimension score`);
+      throw new Error('parseModelJSON: reserved key "scores" cannot be used as a dimension score');
     }
     if (RESERVED_ENVELOPE_KEYS.has(norm) && !expectedSet?.has(norm)) continue;
-    const num = parseBoundedScore(m[2]);
+    const num = parseStrictBoundedScore(m[2]!);
     if (num !== null) scores[dim] = { score: num };
   }
 
@@ -264,10 +272,10 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
     improvements.push(m[1]!);
   }
 
-  const overallMatch = obj.match(/["']?overall["']?\s*:\s*(\d+(?:\.\d+)?)/);
+  const overallMatch = obj.match(/["']?overall["']?\s*:\s*([^,}\]]+)(?=[,}\]])/);
   return {
     scores: validatedScores,
-    overall: overallMatch ? (parseBoundedScore(overallMatch[1]) ?? undefined) : undefined,
+    overall: overallMatch ? (parseStrictBoundedScore(overallMatch[1]!) ?? undefined) : undefined,
     improvements:
       improvements.length > 0
         ? improvements
@@ -304,9 +312,8 @@ function validateExpectedDimensions(
   }
 
   if (missing.length > 0) {
-    const got = Object.keys(scores);
     throw new Error(
-      `parseModelJSON: missing expected dimension(s) [${missing.join(', ')}] (got: [${got.join(', ')}])`,
+      `parseModelJSON: missing expected dimension(s) [${missing.join(', ')}] (received ${Object.keys(scores).length} key(s))`,
     );
   }
 
@@ -347,7 +354,7 @@ function shape(parsed: unknown, opts?: ParseModelJSONOptions): ParsedModelResult
       const norm = dim.trim().toLowerCase();
       if (!norm) continue;
       if (norm === 'scores' && !expectedSet?.has(norm)) {
-        throw new Error(`parseModelJSON: reserved key "${dim}" cannot be used as a dimension score`);
+        throw new Error('parseModelJSON: reserved key "scores" cannot be used as a dimension score');
       }
       const directScore = parseBoundedScore(v);
       if (directScore !== null) {
