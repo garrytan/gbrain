@@ -190,6 +190,7 @@ impl Store {
     /// unset or `'false'`), writes each row's vector (cast to `halfvec(dims)`), `embedding_model`,
     /// `embedded_text_hash = md5(fact)` and `embedded_at` onto the fact while it is in the
     /// source, still has the version its batch read, and is still embeddable and stale.
+    /// A row whose vector is empty, malformed or not `dims` wide fails the call, matching or not (the bind order of the SQL).
     /// `{ status: 'installed', installed }` counts the rows written; `{ status: 'config_changed' }`
     /// writes nothing. The store holds the facts vector as `halfvec` only.
     pub fn install_fact_embeddings(&self, q: &InstallQuery) -> Result<Value> {
@@ -230,9 +231,15 @@ impl Store {
             {
                 return Ok(json!({ "status": "config_changed" }));
             }
+            // The statement binds every row's vector before it matches any row, so a vector that is empty,
+            // malformed or not `dims` wide fails the install even for a row that no longer matches.
+            let mut vectors = Vec::with_capacity(rows.len());
+            for (_, row) in &rows {
+                vectors.push(to_halfvec(&parse_vector(&row.embedding)?, Some(width))?);
+            }
             let archived = read_source(&*tx, &q.source_id)?.is_none_or(|s| s.archived);
             let mut installed = 0u64;
-            for (id, row) in &rows {
+            for ((id, row), vector) in rows.iter().zip(vectors) {
                 let Some(id) = *id else { continue };
                 if archived || row_version(&*tx, id)?.as_deref() != Some(row.version.as_str()) {
                     continue;
@@ -246,7 +253,7 @@ impl Store {
                     continue;
                 }
                 let mut new = old.clone();
-                new.embedding = Some(to_halfvec(&parse_vector(&row.embedding)?, Some(width))?);
+                new.embedding = Some(vector);
                 new.embedding_model = Some(q.model.clone());
                 new.embedded_text_hash = Some(md5_hex(&old.fact));
                 new.embedded_at_us = Some(now);
@@ -261,6 +268,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::INVALID_ARGUMENT;
     use crate::facts::InsertFactArgs;
     use crate::sources::SourceInput;
     use crate::test_support::store;
@@ -309,5 +317,99 @@ mod tests {
             .unwrap();
         assert_eq!(census(&s), json!({ "count": 0, "lastId": "0" }));
         assert!(s.list_stale_fact_embedding_batch(&q).unwrap().is_empty());
+    }
+
+    fn brain_with_fact(dims: &str) -> (Store, u64) {
+        let s = store();
+        s.upsert_source(&SourceInput {
+            id: "default".into(),
+            ..SourceInput::default()
+        })
+        .unwrap();
+        s.set_config("embedding_model", "m1").unwrap();
+        s.set_config("embedding_dimensions", dims).unwrap();
+        let args: InsertFactArgs = serde_json::from_value(json!({
+            "input": { "fact": "Acme-example opened an office.", "visibility": "world", "source": "chat" },
+            "sourceId": "default",
+        }))
+        .unwrap();
+        let id = s.insert_fact(&args).unwrap()["id"].as_u64().unwrap();
+        (s, id)
+    }
+
+    fn install(s: &Store, dims: f64, rows: serde_json::Value) -> Result<serde_json::Value> {
+        let q: InstallQuery = serde_json::from_value(json!({
+            "sourceId": "default", "model": "m1", "dims": dims, "columnType": "halfvec",
+            "expect": { "model": "m1", "dims": dims.to_string() }, "rows": rows,
+        }))
+        .unwrap();
+        s.install_fact_embeddings(&q)
+    }
+
+    /// The SQL binds every row's vector before it matches a row, so a bad vector fails the install even for a row whose
+    /// version no longer matches; a 0-dimension vector or `dims` 0 never installs.
+    #[test]
+    fn a_vector_that_is_empty_or_not_dims_wide_fails_the_install_for_any_row() {
+        let (s, id) = brain_with_fact("4");
+        let stale = |embedding: &str| json!([{ "id": id.to_string(), "version": "stale", "embedding": embedding }]);
+        for (dims, embedding, message) in [
+            (4.0, "[]", "vector must have at least 1 dimension"),
+            (4.0, "[1,2]", "expected 4 dimensions, not 2"),
+            (
+                4.0,
+                "[1,2",
+                "invalid input syntax for type vector: \"[1,2\"",
+            ),
+        ] {
+            let e = install(&s, dims, stale(embedding)).unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (INVALID_ARGUMENT, message),
+                "{embedding}"
+            );
+        }
+        let (s, id) = brain_with_fact("0");
+        let stale = |embedding: &str| json!([{ "id": id.to_string(), "version": "stale", "embedding": embedding }]);
+        for (embedding, message) in [
+            ("[]", "vector must have at least 1 dimension"),
+            ("[1,2]", "expected 0 dimensions, not 2"),
+        ] {
+            let e = install(&s, 0.0, stale(embedding)).unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (INVALID_ARGUMENT, message),
+                "dims 0 {embedding}"
+            );
+        }
+        // No row, no vector to bind: the call still answers, as the SQL does.
+        assert_eq!(
+            install(&s, 0.0, json!([])).unwrap(),
+            json!({ "status": "installed", "installed": 0 })
+        );
+    }
+
+    /// A good row of the same call is not written when a later row is bad, and a call with good rows still installs.
+    #[test]
+    fn good_rows_install_and_one_bad_row_installs_nothing() {
+        let (s, id) = brain_with_fact("4");
+        let q: StaleFactQuery = serde_json::from_value(json!({
+            "sourceId": "default", "model": "m1", "dims": 4.0,
+            "afterId": "0", "lastId": i64::MAX.to_string(), "limit": 5.0,
+        }))
+        .unwrap();
+        let version = s.list_stale_fact_embedding_batch(&q).unwrap()[0]["version"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let good = json!({ "id": id.to_string(), "version": version, "embedding": "[1,0,0,0]" });
+        let bad = json!({ "id": id.to_string(), "version": version, "embedding": "[1,0]" });
+        assert!(install(&s, 4.0, json!([good, bad])).is_err());
+        let census = |s: &Store| s.read_stale_fact_embedding_census(&q).unwrap();
+        assert_eq!(census(&s), json!({ "count": 1, "lastId": id.to_string() }));
+        assert_eq!(
+            install(&s, 4.0, json!([good])).unwrap(),
+            json!({ "status": "installed", "installed": 1 })
+        );
+        assert_eq!(census(&s), json!({ "count": 0, "lastId": "0" }));
     }
 }
