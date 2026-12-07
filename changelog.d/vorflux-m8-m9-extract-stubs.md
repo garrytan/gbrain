@@ -19,6 +19,7 @@
 - If the normal save of a new page from name extraction fails and a deleted page holds that name, the plain save now keeps the deleted page's last text as a saved version first. Before, that text could be lost.
 - If name extraction cannot read back the new page in the same save, it now saves nothing and reports the error. Before, it kept the page and still reported the error.
 - If a key's grant is revoked, or its source is archived or replaced, after name extraction saves a new page, the call no longer adds the timeline entry or the backlink to that page. Before, those later steps still ran.
+- Name extraction by a remote caller now runs the same secret check on its text that put_page runs (`secrets.on_write`). Under `block` the call is refused with `secret_in_write` and saves nothing. Under `redact` the new page and the timeline entry keep the `<REDACTED:pattern>` token instead of the value. The whole text is checked, so under `block` a secret anywhere in it refuses the call. Before, a credential near a name was stored on the page and could be sent to the embedding provider. (Needs owner review before the multi-user main branch change.)
 
 ### Known limit
 - On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.
@@ -28,7 +29,6 @@
   - If a source is made owner-only while put_page or name extraction saves a member's new page, the save is not checked again for that change.
   - When name extraction finds a page that already exists at the name, it adds the timeline entry and the backlink by name, without checking again that the page and the caller's grant are still the ones it checked.
   - The backlink step checks only one end of the link, and its result can tell the caller that a page it cannot read exists.
-  - Name extraction saves the caller's text without the secret check that put_page runs, so a credential in that text can be stored and sent to the embedding provider even when the brain is set to block or redact secrets on write.
 - A member who saves a new page under a folder rule that does not list the member gets the page saved but cannot read it back. Name extraction reports `created`, and put_page reports a normal save. The rule still decides who reads the page.
 - A large upload that goes through the streamed path does not check again, at the save, the folder rule that decides its readers.
 - If the normal save of a new page from name extraction fails, the plain save does not add a `page.published` row to the belief history.
