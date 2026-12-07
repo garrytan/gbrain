@@ -9,8 +9,8 @@ use gbrain_store::sources::SourceInput;
 use gbrain_store::takes::TakeInput;
 use gbrain_store::timeline::{AddTimelineOptions, TimelineInput};
 use gbrain_store::trust::tier_reads::{
-    CorePageRowQuery, PageIdsQuery, PageKeyRef, PageQuoteTierQuery, TrustScanQuery,
-    VersionIdsQuery, VersionTiersQuery,
+    CorePageRowQuery, FlaggedPagesQuery, PageIdsQuery, PageKeyRef, PageQuoteTierQuery,
+    TrustScanQuery, VersionIdsQuery, VersionTiersQuery,
 };
 use gbrain_store::trust::write_gate::ReceiptFields;
 use memory_env::{Brain, brain};
@@ -807,4 +807,151 @@ fn pages_by_key_answer_each_named_key_in_order_with_tier_and_live_check() {
     );
     assert!(b.list_page_trust_tiers_by_key(&[]).unwrap().is_empty());
     assert!(b.lock_live_pages_by_key(&[]).unwrap().is_empty());
+}
+
+/// Puts a page under a declared tier and returns its id.
+fn tiered_page(b: &Brain, source: &str, slug: &str, tier: Option<&str>, frontmatter: Value) -> i64 {
+    page(b, source, slug, tier, "note", frontmatter);
+    let key = PageKeyRef {
+        source_id: source.into(),
+        slug: slug.into(),
+    };
+    b.list_page_trust_tiers_by_key(&[key]).unwrap()[0]["id"]
+        .as_i64()
+        .unwrap()
+}
+
+fn flag_in(b: &Brain, source: &str, slug: &str, families: &[&str]) {
+    let fields = ReceiptFields {
+        content_hash: "h1".into(),
+        tier: "agent_written".into(),
+        detector_version: 1,
+        verdict: "flag".into(),
+        reason_families: families.iter().map(|f| f.to_string()).collect(),
+        reasons: vec!["flagged".into()],
+        detector_error: false,
+        request_id: None,
+    };
+    assert!(
+        b.upsert_page_write_gate_receipt(source, slug, fields)
+            .unwrap()
+            .is_some()
+    );
+}
+
+fn flagged(b: &Brain, source: Option<&str>, since: Option<&str>) -> Vec<String> {
+    let q: FlaggedPagesQuery = args(json!({
+        "sourceId": source, "since": since,
+        "ownerFloor": "operator_curated", "connectorKinds": ["google"] }));
+    b.list_flagged_pages(&q)
+        .unwrap()
+        .iter()
+        .map(|r| {
+            format!(
+                "{}/{}",
+                r["source_id"].as_str().unwrap(),
+                r["slug"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn flagged_pages_list_the_live_unquarantined_suppressed_pages_with_no_pending_proposal_oldest_first()
+ {
+    let b = brain("tier-reads-flagged-pages");
+    other_source(&b);
+    let mut claimed = serde_json::Map::new();
+    claimed.insert("trust_claimed_at".into(), json!("2026-01-01T00:00:00Z"));
+    claimed.insert("trust_tier".into(), json!("operator_curated"));
+    b.upsert_source(&SourceInput {
+        id: "claimed".into(),
+        name: Some("claimed".into()),
+        config: Some(claimed),
+        ..SourceInput::default()
+    })
+    .unwrap();
+    let agent = Some("agent_written");
+    let none = json!({});
+    let listed = tiered_page(&b, "default", "flag/agent", agent, none.clone());
+    flag_in(&b, "default", "flag/agent", &["standing_instruction"]);
+    let unknown = tiered_page(&b, "default", "flag/unknown", None, none.clone());
+    flag_in(&b, "default", "flag/unknown", &["credential", "other"]);
+    tiered_page(&b, "other", "flag/elsewhere", agent, none.clone());
+    flag_in(&b, "other", "flag/elsewhere", &["override"]);
+    // Left out: a tier above the ceiling, no receipt, a receipt in a family that does not suppress, a quarantined page,
+    // a deleted page, a page a pending proposal targets, and an unknown-tier page of a source whose claim is pending.
+    tiered_page(
+        &b,
+        "default",
+        "flag/curated",
+        Some("operator_curated"),
+        none.clone(),
+    );
+    flag_in(&b, "default", "flag/curated", &["override"]);
+    tiered_page(&b, "default", "flag/unflagged", agent, none.clone());
+    tiered_page(&b, "default", "flag/other-family", agent, none.clone());
+    flag_in(
+        &b,
+        "default",
+        "flag/other-family",
+        &["a_family_that_does_not_suppress"],
+    );
+    tiered_page(
+        &b,
+        "default",
+        "flag/quarantined",
+        agent,
+        json!({ "quarantine": { "reason": "t" } }),
+    );
+    flag_in(&b, "default", "flag/quarantined", &["override"]);
+    tiered_page(&b, "default", "flag/deleted", agent, none.clone());
+    flag_in(&b, "default", "flag/deleted", &["override"]);
+    b.soft_delete_page("flag/deleted", Some("default")).unwrap();
+    let proposed = tiered_page(&b, "default", "flag/proposed", agent, none.clone());
+    flag_in(&b, "default", "flag/proposed", &["override"]);
+    let proposal: gbrain_store::trust::proposals::NewProposal = args(json!({
+        "action": "lower_page", "sourceId": "default",
+        "target": { "table": "pages", "id": proposed }, "before": {}, "proposer": "test" }));
+    b.insert_trust_proposal(&proposal).unwrap();
+    tiered_page(&b, "claimed", "flag/claim-pending", None, none.clone());
+    flag_in(&b, "claimed", "flag/claim-pending", &["override"]);
+    // An agent-tier page of the claim-pending source is still listed: only unknown-tier pages wait on the claim.
+    tiered_page(&b, "claimed", "flag/claim-agent", agent, none);
+    flag_in(&b, "claimed", "flag/claim-agent", &["override"]);
+
+    let every = [
+        "default/flag/agent",
+        "default/flag/unknown",
+        "other/flag/elsewhere",
+        "claimed/flag/claim-agent",
+    ];
+    assert_eq!(flagged(&b, None, None), every);
+    assert_eq!(flagged(&b, Some("default"), None), &every[..2]);
+    assert_eq!(flagged(&b, Some("other"), None), &every[2..3]);
+    assert!(flagged(&b, None, Some("2999-01-01T00:00:00Z")).is_empty());
+    assert_eq!(flagged(&b, None, Some("2000-01-01T00:00:00Z")), every);
+
+    let rows = b
+        .list_flagged_pages(&args(json!({
+            "sourceId": "default", "since": null,
+            "ownerFloor": "operator_curated", "connectorKinds": [] })))
+        .unwrap();
+    assert_eq!(rows[0]["title"], json!("T flag/agent"));
+    assert_eq!(rows[0]["trust_tier"], json!("agent_written"));
+    assert_eq!(rows[1]["trust_tier"], json!("unknown"));
+    assert!(rows[0]["updated_at"].as_str().unwrap().ends_with('Z'));
+
+    let ids: PageIdsQuery =
+        args(json!({ "ids": [unknown, proposed, listed, listed, 987_654, -1] }));
+    assert_eq!(
+        b.list_activation_suppressed_page_ids(&ids).unwrap(),
+        [listed as u64, unknown as u64, proposed as u64]
+    );
+    let none: PageIdsQuery = args(json!({ "ids": [] }));
+    assert!(
+        b.list_activation_suppressed_page_ids(&none)
+            .unwrap()
+            .is_empty()
+    );
 }

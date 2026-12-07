@@ -33,10 +33,10 @@ import { TRUST_MARKER_REPAIR_COMMAND } from './marker-repair.ts';
 import { formatTrustRef, pageRef, parseTrustRef, resolvePageRef } from './refs.ts';
 import { compareTrust, OWNER_TIER_FLOOR, storedTrustTier, trustLabel, USER_SAID_ORIGIN_MARKER, type TrustTier } from './tier.ts';
 import { isUserSaid, trustFields, trustLabelWords } from '../eligibility/labels.ts';
-import { ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING, activationSuppressedSql } from '../eligibility/sql.ts';
-import { claimPendingSql, isClaimPendingConfig, TRUST_CLAIM_RESUME_COMMAND } from './claim-state.ts';
+import { ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING } from '../eligibility/sql.ts';
+import { isClaimPendingConfig, TRUST_CLAIM_RESUME_COMMAND } from './claim-state.ts';
 import { listTrustAllowRules, type TrustAllowRule } from './allow-rules.ts';
-import { isQuarantined, QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
+import { isQuarantined } from '../quarantine.ts';
 
 export const TRUST_REVIEW_KINDS = ['proposal', 'lowered_page', 'preference', 'hold', 'contradiction', 'flagged_page'] as const;
 export type TrustReviewKind = typeof TRUST_REVIEW_KINDS[number];
@@ -189,18 +189,7 @@ async function standingPreferences(engine: BrainEngine, filter: TrustReviewFilte
 
 /** Pages withheld from proactive surfaces until confirmed (eligibility/sql.ts), unless a pending proposal already lists them. */
 async function flaggedPages(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
-  // The page listing joins pages, sources and proposals in one statement and has no typed member yet, so an engine without
-  // raw SQL lists no flagged page here (the receipts themselves are read through the typed members above and below).
-  if (answersFromCatalog(engine)) return [];
-  const [table] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
-  if (!table?.t) return [];
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; title: string | null; trust_tier: string; updated_at: string }>(
-    `SELECT p.source_id, p.slug, p.title, p.trust_tier, p.updated_at FROM pages p
-      WHERE p.deleted_at IS NULL AND ${QUARANTINE_FILTER_FRAGMENT} AND ${activationSuppressedSql('pages', 'p')}
-        AND NOT (p.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = p.source_id AND ${claimPendingSql('cs')}))
-        AND ($1::text IS NULL OR p.source_id = $1) AND ($2::timestamptz IS NULL OR p.updated_at >= $2)
-        AND NOT EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.target_table = 'pages' AND tp.target_id = p.id)
-      ORDER BY p.updated_at, p.id LIMIT 1000`, [filter.sourceId ?? null, filter.since?.toISOString() ?? null]);
+  const rows = await engine.listFlaggedPages({ sourceId: filter.sourceId, since: filter.since });
   return rows.map(r => {
     const ref = pageRef(r.source_id, r.slug);
     const tier = storedTrustTier(r.trust_tier);
@@ -254,13 +243,11 @@ export async function buildTrustReview(engine: BrainEngine, filter: TrustReviewF
   if (wants(filter, 'proposal') || wants(filter, 'lowered_page') || (filter.kind && PROPOSAL_ACTIONS.includes(filter.kind))) {
     const action = filter.kind && PROPOSAL_ACTIONS.includes(filter.kind) ? filter.kind as TrustProposalAction
       : filter.kind === 'lowered_page' ? 'lower_page' : undefined;
-    // The flag read below is raw SQL on pages: an engine without raw SQL marks no proposal flagged (as it did before).
-    const [gate] = answersFromCatalog(engine) ? [{ t: null }]
-      : await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
-    for (const p of await listTrustProposals(engine, { status: 'pending', sourceId: filter.sourceId, action, since: filter.since, limit: 1000 })) {
-      if (filter.kind === 'proposal' && p.action === 'lower_page') continue;
-      const flagged = !!gate?.t && p.target_table === 'pages'
-        && (await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1 AND ${activationSuppressedSql('pages', 'p')}`, [p.target_id])).length > 0;
+    const proposals = (await listTrustProposals(engine, { status: 'pending', sourceId: filter.sourceId, action, since: filter.since, limit: 1000 }))
+      .filter(p => !(filter.kind === 'proposal' && p.action === 'lower_page'));
+    const suppressed = new Set(await engine.listActivationSuppressedPageIds(proposals.filter(p => p.target_table === 'pages').map(p => p.target_id)));
+    for (const p of proposals) {
+      const flagged = p.target_table === 'pages' && suppressed.has(p.target_id);
       items.push({ ...proposalItem(p, await pageOf(engine, p), p.action === 'lower_page' && await loweredByUnknownMarker(engine, p)), ...(flagged ? { flagged: true as const } : {}) });
     }
   }

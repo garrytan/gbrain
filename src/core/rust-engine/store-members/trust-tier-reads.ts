@@ -33,10 +33,13 @@ import {
   callerReadersAllowedSql, privacyForCaller, privatePagesFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment,
   remoteReadFloorSql, withoutCallerAccess, currentCallerAccess,
 } from '../../search/private-visibility.ts';
+import { CONNECTOR_SOURCE_KINDS } from '../../persistence/connector-kinds.ts';
+import { OWNER_TIER_FLOOR } from '../../trust/tier.ts';
 import { validDate } from '../../valid-time.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { mapSettingsError, mapStoreError } from '../store-errors.ts';
+import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { callerFolders, callerReference, judgeWidenedCaller, renderForStoreCaller, storePagePolicy, storePageTextPolicy } from './private-provenance.ts';
 
@@ -111,6 +114,27 @@ export const listPageRefsByIds: Member<'listPageRefsByIds'> = async (brain, ids)
   const rows: Array<{ id: number; source_id: string; slug: string; type: string | null }> =
     await storeCall({ member }, () => brain.listPageRefsByIds({ ids: [...ids] }));
   return rows.map(r => ({ id: Number(r.id), source_id: r.source_id, slug: r.slug, type: r.type ?? null }));
+};
+
+/**
+ * `listFlaggedPages` and `listActivationSuppressedPageIds`: the store reads its own write-gate receipts, so a store that
+ * holds none answers nothing without a table probe. `listFlaggedPages` passes the claim rule's owner floor and connector
+ * kinds (trust/claim-state.ts) so the store keeps no second copy of them, and turns `updated_at` into a `Date`.
+ */
+export const listFlaggedPages: Member<'listFlaggedPages'> = async (brain, opts) => {
+  const rows: Array<Record<string, unknown>> = await storeCall({ member: 'listFlaggedPages', sourceId: opts.sourceId }, () => brain.listFlaggedPages({
+    sourceId: opts.sourceId ?? null, since: opts.since?.toISOString() ?? null,
+    ownerFloor: OWNER_TIER_FLOOR, connectorKinds: [...CONNECTOR_SOURCE_KINDS],
+  }));
+  return rows.map(r => withDates(r, ['updated_at'])) as never;
+};
+
+export const listActivationSuppressedPageIds: Member<'listActivationSuppressedPageIds'> = async (brain, ids) => {
+  const member = 'listActivationSuppressedPageIds';
+  if (ids.length === 0) return [];
+  for (const id of ids) requireInteger(member, 'page id', id);
+  const got: number[] = await storeCall({ member }, () => brain.listActivationSuppressedPageIds({ ids: [...ids] }));
+  return got.map(Number);
 };
 
 export const listPageQuoteTiers: Member<'listPageQuoteTiers'> = async (brain, spec) => {
