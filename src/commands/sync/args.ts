@@ -19,7 +19,7 @@ export function printSyncHelp(): void {
 Sync the brain repo's text content into the engine, then embed.
 When a live 'gbrain autopilot' daemon is already running, bare 'gbrain sync'
 checks freshness, nudges autopilot if behind, and exits immediately instead of
-blocking; pass '--foreground' (or '--source <id>') to run inline.
+blocking; pass '--foreground' (or '--foreground --source <id>') to run inline.
 
 A file whose content refuses deterministically (frontmatter gbrain cannot
 read without guessing, a conflicting frontmatter slug, over-size, a

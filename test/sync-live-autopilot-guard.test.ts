@@ -9,12 +9,16 @@ import {
   isBareSyncArgs,
   maybeHandleAutopilotLeaseContention,
   maybeHandleLiveAutopilotBareSync,
+  maybeHandlePreconnectLiveAutopilotBareSync,
+  shouldSkipDrainLeaseFollowUnderAutopilot,
 } from '../src/commands/sync/autopilot-guard.ts';
 import { withDrainLease } from '../src/core/persistence/sync-lease.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
-import { writeSyncAnchor } from '../src/core/sync-anchor.ts';
+import { writeChunkerVersion, writeSyncAnchor } from '../src/core/sync-anchor.ts';
+import { chunkerStamp } from '../src/core/chunkers/code.ts';
+
 import { withEnv } from './helpers/with-env.ts';
 import { _resetCliOptionsForTest } from '../src/core/cli-options.ts';
 
@@ -112,6 +116,8 @@ describe('bare gbrain sync under live autopilot', () => {
     await engine.executeRaw('DELETE FROM sync_wanted_markers').catch(() => undefined);
     await engine.executeRaw('DELETE FROM sync_notifier_sources').catch(() => undefined);
     await engine.executeRaw('DELETE FROM sync_notifier_leases').catch(() => undefined);
+    await engine.setConfig('sync.include_working_tree', 'false');
+    await engine.setConfig('autopilot.git_pull', 'true');
     for (const f of ['autopilot.lock', 'autopilot.heartbeat.json', 'autopilot-disabled', 'autopilot-paused', 'autopilot-operator-paused']) {
       rmSync(join(gbrainDotDir, f), { force: true });
     }
@@ -130,6 +136,7 @@ describe('bare gbrain sync under live autopilot', () => {
   }, async () => {
     const head = git(repoDir, 'rev-parse', 'HEAD');
     await writeSyncAnchor(engine, 'default', 'last_commit', head);
+    await writeChunkerVersion(engine, 'default', chunkerStamp());
 
     const started = Date.now();
     const { value, stdout } = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
@@ -163,7 +170,7 @@ describe('bare gbrain sync under live autopilot', () => {
     expect(jobs).toHaveLength(0);
   }));
 
-  test('bare sync with live autopilot nudges/queues once and coalesces when source is behind HEAD', async () => withEnv({
+  test('bare sync with live autopilot nudges without orphaning jobs on inline PGLite and queues/coalesces on worker-backed Postgres', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
@@ -187,7 +194,26 @@ describe('bare gbrain sync under live autopilot', () => {
       }),
     };
 
-    const first = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, ['--json'], liveDeps));
+    // 1. Single-owner inline PGLite autopilot (no jobs worker): records an unattached marker
+    // (job_id IS NULL so readOwedMarkers drains it) and never orphans a row in minion_jobs.
+    const inlineRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, ['--json'], liveDeps));
+    expect(inlineRun.value).toBe(true);
+    const inlineJson = JSON.parse(inlineRun.stdout.trim());
+    expect(inlineJson).toMatchObject({
+      status: 'delegated_to_autopilot',
+      action: 'nudged',
+      source_id: 'default',
+      freshness: { head_commit: newHead, up_to_date: false },
+    });
+    expect(inlineJson.job_id).toBeUndefined();
+    expect(await new MinionQueue(engine).getJobs({ name: 'sync', limit: 10 })).toHaveLength(0);
+    const markerRows = await engine.executeRaw<{ job_id: number | null }>('SELECT job_id FROM sync_wanted_markers WHERE source_id = $1', ['default']);
+    expect(markerRows).toHaveLength(1);
+    expect(markerRows[0].job_id).toBeNull();
+
+    // 2. Worker-backed Postgres autopilot: enqueues a single-flight sync job and coalesces repeats.
+    const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
+    const first = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], { ...liveDeps, minionMode: 'pain_triggered' }));
     expect(first.value).toBe(true);
     const firstJson = JSON.parse(first.stdout.trim());
     expect(firstJson).toMatchObject({
@@ -198,10 +224,11 @@ describe('bare gbrain sync under live autopilot', () => {
     });
     expect(typeof firstJson.job_id).toBe('number');
 
-    const second = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, [], liveDeps));
+    const second = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, [], { ...liveDeps, minionMode: 'pain_triggered' }));
     expect(second.value).toBe(true);
     expect(second.stdout).toContain('Autopilot is already running');
-    expect(second.stdout).toContain('--foreground');
+    expect(second.stdout).toContain('--foreground --source default');
+    expect(second.stdout).not.toContain('--source default --no-pull');
     expect(second.stdout).toContain('gbrain sync status --source default');
 
     const jobs = await new MinionQueue(engine).getJobs({ name: 'sync', limit: 10 });
@@ -302,6 +329,7 @@ describe('bare gbrain sync under live autopilot', () => {
   }, async () => {
     const head = git(repoDir, 'rev-parse', 'HEAD');
     await writeSyncAnchor(engine, 'default', 'last_commit', head);
+    await writeChunkerVersion(engine, 'default', chunkerStamp());
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     try {
       const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
@@ -345,6 +373,7 @@ describe('bare gbrain sync under live autopilot', () => {
   }, async () => {
     const head = git(repoDir, 'rev-parse', 'HEAD');
     await writeSyncAnchor(engine, 'default', 'last_commit', head);
+    await writeChunkerVersion(engine, 'default', chunkerStamp());
 
     const { value, stdout } = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
       probeLocal: () => ({ live: false, reason: 'not_running' }),
@@ -480,9 +509,9 @@ describe('bare gbrain sync under live autopilot', () => {
     const clonedHead = git(clonedDir, 'rev-parse', 'HEAD');
 
     await engine.executeRaw(
-      `INSERT INTO sources (id, name, local_path, config, last_commit) VALUES ('remote-src', 'Remote Src', $1, '{}'::jsonb, $2)
-       ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, last_commit = EXCLUDED.last_commit`,
-      [clonedDir, clonedHead],
+      `INSERT INTO sources (id, name, local_path, config, last_commit, chunker_version) VALUES ('remote-src', 'Remote Src', $1, '{}'::jsonb, $2, $3)
+       ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, last_commit = EXCLUDED.last_commit, chunker_version = EXCLUDED.chunker_version`,
+      [clonedDir, clonedHead, chunkerStamp()],
     );
 
     const prevSource = process.env.GBRAIN_SOURCE;
@@ -728,21 +757,360 @@ describe('bare gbrain sync under live autopilot', () => {
         await sleeper.exited;
       }
 
-      // Explicit --foreground honors caller intent to wait/follow
-      const bypassed = await maybeHandleAutopilotLeaseContention(engine, ['--source', 'managed-a', '--foreground'], {
+      // Explicit --foreground, --full, --retry-failed, and --reset-checkpoint honor caller intent to wait/run
+      for (const flag of ['--foreground', '--full', '--retry-failed', '--reset-checkpoint']) {
+        const bypassed = await maybeHandleAutopilotLeaseContention(engine, ['--source', 'managed-a', flag], {
+          sourceId: 'managed-a',
+          dryRun: false,
+          watch: false,
+          foreground: flag === '--foreground',
+          full: flag === '--full',
+          retryFailed: flag === '--retry-failed',
+          resetCheckpoint: flag === '--reset-checkpoint',
+          timeoutSeconds: undefined,
+          resumeCommand: `gbrain sync --source managed-a ${flag}`,
+          jsonOut: false,
+        }, liveDeps);
+        expect(bypassed).toBeNull();
+        expect(await shouldSkipDrainLeaseFollowUnderAutopilot(engine, ['--source', 'managed-a', flag], {
+          sourceId: 'managed-a',
+          dryRun: false,
+          watch: false,
+          foreground: flag === '--foreground',
+          full: flag === '--full',
+          retryFailed: flag === '--retry-failed',
+          resetCheckpoint: flag === '--reset-checkpoint',
+          timeoutSeconds: undefined,
+        }, liveDeps)).toBe(false);
+      }
+      // Plain scoped --source without explicit wait/recovery flags disables followDrainLease (closes TOCTOU race)
+      expect(await shouldSkipDrainLeaseFollowUnderAutopilot(engine, ['--source', 'managed-a'], {
         sourceId: 'managed-a',
         dryRun: false,
         watch: false,
-        foreground: true,
+        foreground: false,
         timeoutSeconds: undefined,
-        resumeCommand: 'gbrain sync --source managed-a --foreground',
-        jsonOut: false,
-      }, liveDeps);
-      expect(bypassed).toBeNull();
+      }, liveDeps)).toBe(true);
     } finally {
       release();
       await leaseTask;
       await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw(`DELETE FROM persistence_source_bindings WHERE source_id = 'managed-a'`).catch(() => undefined);
+      await engine.executeRaw(`DELETE FROM sources WHERE id = 'managed-a'`);
     }
   }), 60_000);
+
+  test('Blocker 1: seed_default default-write guard (#4583) fails open before creating any marker or job', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+    GBRAIN_ALLOW_DEFAULT_WRITE: undefined,
+    GBRAIN_SOURCE: undefined,
+  }, async () => {
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, config) VALUES ('other-vault', 'Other Vault', $1, '{}'::jsonb)
+       ON CONFLICT (id) DO NOTHING`,
+      [join(rootTmp, 'other-vault-dir')],
+    );
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, config) VALUES ('third-vault', 'Third Vault', $1, '{}'::jsonb)
+       ON CONFLICT (id) DO NOTHING`,
+      [join(rootTmp, 'third-vault-dir')],
+    );
+    // Clear default pages and seed enough pages in non-default sources so assessDefaultWriteGuard triggers
+    await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default'`);
+    for (let i = 0; i < 6; i++) {
+      await engine.putPage(`other-page-${i}`, {
+        type: 'note',
+        title: `Other Page ${i}`,
+        compiled_truth: 'Content in other vault.',
+      }, { sourceId: 'other-vault' });
+    }
+    try {
+      const handled = await maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
+        probeLocal: () => ({
+          live: true,
+          pid: 42424,
+          heartbeat_age_seconds: 5,
+          stale_after_seconds: 900,
+          phase: 'sleep',
+          next_tick_at: null,
+        }),
+      });
+      expect(handled).toBe(false);
+      expect(await new MinionQueue(engine).getJobs({ name: 'sync', limit: 5 })).toHaveLength(0);
+      expect(await engine.executeRaw('SELECT * FROM sync_wanted_markers')).toHaveLength(0);
+    } finally {
+      await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'other-vault'`);
+      await engine.executeRaw(`DELETE FROM sources WHERE id IN ('other-vault', 'third-vault')`);
+    }
+  }));
+
+  test('Blocker 2: autopilot.git_pull=false never writes a pull marker or omits noPull=true when indexing lags', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+    OPENAI_API_KEY: undefined,
+    ANTHROPIC_API_KEY: undefined,
+  }, async () => {
+    const bareRemote = join(rootTmp, 'nopull-remote.git');
+    mkdirSync(bareRemote, { recursive: true });
+    git(bareRemote, 'init', '--bare', '-q');
+    const clonedDir = join(rootTmp, 'nopull-clone');
+    git(rootTmp, 'clone', '-q', bareRemote, clonedDir);
+    writeFileSync(join(clonedDir, 'one.md'), '---\ntitle: One\n---\nOne.\n');
+    git(clonedDir, 'add', '.');
+    git(clonedDir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'c1');
+    const c1 = git(clonedDir, 'rev-parse', 'HEAD');
+    writeFileSync(join(clonedDir, 'two.md'), '---\ntitle: Two\n---\nTwo.\n');
+    git(clonedDir, 'add', '.');
+    git(clonedDir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'c2');
+
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name, local_path, config, last_commit, chunker_version) VALUES ('nopull-src', 'NoPull Src', $1, '{}'::jsonb, $2, $3)
+       ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, last_commit = EXCLUDED.last_commit, chunker_version = EXCLUDED.chunker_version`,
+      [clonedDir, c1, chunkerStamp()],
+    );
+    await engine.setConfig('autopilot.git_pull', 'false');
+
+    const prevSource = process.env.GBRAIN_SOURCE;
+    process.env.GBRAIN_SOURCE = 'nopull-src';
+    try {
+      const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
+      const { value, stdout } = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+        probeLocal: () => ({
+          live: true,
+          pid: 51515,
+          heartbeat_age_seconds: 5,
+          stale_after_seconds: 900,
+          phase: 'sleep',
+          next_tick_at: null,
+        }),
+        readNotifier: async () => null,
+        minionMode: 'pain_triggered',
+      }));
+      expect(value).toBe(true);
+      const parsed = JSON.parse(stdout.trim());
+      expect(parsed.action).toBe('queued');
+      expect(parsed.intent).toBe('freshness');
+      const queuedRows = await engine.executeRaw<{ data: { noPull?: boolean } }>(
+        'SELECT data FROM minion_jobs WHERE id = $1',
+        [parsed.job_id],
+      );
+      expect(queuedRows[0]?.data.noPull).toBe(true);
+    } finally {
+      if (prevSource === undefined) delete process.env.GBRAIN_SOURCE;
+      else process.env.GBRAIN_SOURCE = prevSource;
+      await engine.executeRaw(`DELETE FROM sources WHERE id = 'nopull-src'`);
+    }
+  }));
+
+  test('Blocker 3: Rust engine without raw_sql fails open cleanly instead of throwing EngineCapabilityRefusal', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+  }, async () => {
+    const rustStub = Object.create(engine, {
+      kind: { value: 'rust', enumerable: true },
+      capabilities: { value: new Set(['sources', 'config', 'pages']), enumerable: true },
+      executeRaw: {
+        value: async () => {
+          throw Object.assign(new Error('raw_sql unsupported on rust'), { code: 'engine_capability_missing' });
+        },
+        enumerable: true,
+      },
+    });
+    const handled = await maybeHandleLiveAutopilotBareSync(rustStub, ['--json'], {
+      probeLocal: () => ({ live: false, reason: 'not_running' }),
+    });
+    expect(handled).toBe(false);
+  }));
+
+  test('Blocker 4: paused local daemon cannot requalify through its own live DB notifier row on the same host', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+  }, async () => {
+    const { hostIdFor } = await import('../src/core/persistence/identity.ts');
+    const fakeAutopilot = Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 30000)', '--', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
+    try {
+      const head = git(repoDir, 'rev-parse', 'HEAD');
+      await writeSyncAnchor(engine, 'default', 'last_commit', head);
+      await writeChunkerVersion(engine, 'default', chunkerStamp());
+      await engine.executeRaw(
+        `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+         VALUES ('default', $1, 'autopilot', $2, 'idle', $3, now(), now())
+         ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
+        [hostIdFor(engine), fakeAutopilot.pid, head],
+      );
+
+      const handled = await maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
+        probeLocal: () => ({ live: false, reason: 'paused' }),
+      });
+      expect(handled).toBe(false);
+    } finally {
+      fakeAutopilot.kill();
+      await fakeAutopilot.exited;
+    }
+  }));
+
+  test('Blocker 5: corrupt/missing persistence_brain singleton (storage_error) fails open instead of treating brain as unmanaged', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+  }, async () => {
+    const saved = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM persistence_brain');
+    await engine.executeRaw('DELETE FROM persistence_brain');
+    try {
+      const handled = await maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
+        probeLocal: () => ({
+          live: true,
+          pid: 42424,
+          heartbeat_age_seconds: 5,
+          stale_after_seconds: 900,
+          phase: 'sleep',
+          next_tick_at: null,
+        }),
+        readNotifier: async () => null,
+      });
+      expect(handled).toBe(false);
+    } finally {
+      for (const row of saved) {
+        await engine.executeRaw(
+          `INSERT INTO persistence_brain (singleton, brain_id, enabled, mode_epoch, activated_at)
+           VALUES (1, $1, $2, $3, $4)
+           ON CONFLICT (singleton) DO NOTHING`,
+          [row.brain_id, row.enabled, row.mode_epoch, row.activated_at],
+        );
+      }
+    }
+  }));
+
+  test('Blocker 7: matching HEAD does not declare already_up_to_date when chunker_version is obsolete or working-tree import is enabled', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+  }, async () => {
+    const head = git(repoDir, 'rev-parse', 'HEAD');
+    await writeSyncAnchor(engine, 'default', 'last_commit', head);
+    const liveDeps = {
+      probeLocal: () => ({
+        live: true as const,
+        pid: 42424,
+        heartbeat_age_seconds: 5,
+        stale_after_seconds: 900,
+        phase: 'sleep' as const,
+        next_tick_at: null,
+      }),
+    };
+
+    // Obsolete chunker_version forces nudge rather than already_up_to_date
+    await writeChunkerVersion(engine, 'default', '0;stale=1');
+    const obsoleteRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, ['--json'], liveDeps));
+    expect(obsoleteRun.value).toBe(true);
+    expect(JSON.parse(obsoleteRun.stdout.trim()).action).toBe('nudged');
+    expect(JSON.parse(obsoleteRun.stdout.trim()).freshness.up_to_date).toBe(false);
+
+    // Current chunker_version + sync.include_working_tree=true forces nudge rather than already_up_to_date
+    await writeChunkerVersion(engine, 'default', chunkerStamp());
+    await engine.setConfig('sync.include_working_tree', 'true');
+    const wtRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, ['--json'], liveDeps));
+    expect(wtRun.value).toBe(true);
+    expect(JSON.parse(wtRun.stdout.trim()).action).toBe('nudged');
+    expect(JSON.parse(wtRun.stdout.trim()).freshness.up_to_date).toBe(false);
+  }));
+
+  test('Blocker 8: pre-connect PGLite live autopilot guard returns fast only when live autopilot holds the DB lock', async () => {
+    const pgliteCfg = { engine: 'pglite' as const, database_path: dbPath };
+    const liveAutopilot = () => ({
+      live: true as const,
+      pid: 71717,
+      heartbeat_age_seconds: 4,
+      stale_after_seconds: 900,
+      phase: 'sleep' as const,
+      next_tick_at: null,
+    });
+
+    // When live autopilot owns the PGLite lock -> fast non-blocking return
+    const hit = await captureRun(() => maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+      probeLocal: liveAutopilot,
+      inspectPgliteHolder: () => ({ held: true, pid: 71717, live: true, startedAt: null, command: 'gbrain autopilot' } as any),
+      brainId: 'host',
+      env: {},
+    }));
+    expect(hit.value).toBe(true);
+    expect(JSON.parse(hit.stdout.trim())).toMatchObject({
+      status: 'delegated_to_autopilot',
+      action: 'active',
+      autopilot: { live: true, pid: 71717 },
+    });
+
+    // When another process (e.g., serve) owns the PGLite lock -> fall through to serve delegation
+    expect(await maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+      probeLocal: liveAutopilot,
+      inspectPgliteHolder: () => ({ held: true, pid: 99999, live: true, startedAt: null, command: 'gbrain serve' } as any),
+      brainId: 'host',
+      env: {},
+    })).toBe(false);
+
+    // When GBRAIN_SOURCE is set -> fall through so DB validation runs
+    expect(await maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+      probeLocal: liveAutopilot,
+      inspectPgliteHolder: () => ({ held: true, pid: 71717, live: true, startedAt: null, command: 'gbrain autopilot' } as any),
+      brainId: 'host',
+      env: { GBRAIN_SOURCE: 'custom-src' },
+    })).toBe(false);
+
+    // Explicit --foreground bypasses pre-connect guard
+    expect(await maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--foreground'], {
+      probeLocal: liveAutopilot,
+      inspectPgliteHolder: () => ({ held: true, pid: 71717, live: true, startedAt: null, command: 'gbrain autopilot' } as any),
+      brainId: 'host',
+      env: {},
+    })).toBe(false);
+  });
+
+  test('Blocker 9: Postgres DB URL mismatch ignores host lockfile and mounted brain emits --brain in recovery commands', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+  }, async () => {
+    const head = git(repoDir, 'rev-parse', 'HEAD');
+    await writeSyncAnchor(engine, 'default', 'last_commit', head);
+    await writeChunkerVersion(engine, 'default', chunkerStamp());
+    const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
+
+    // 1. Different active Postgres DB URL than host config file -> local autopilot lockfile does NOT apply
+    const mismatched = await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+      probeLocal: () => ({
+        live: true,
+        pid: 42424,
+        heartbeat_age_seconds: 5,
+        stale_after_seconds: 900,
+        phase: 'sleep',
+        next_tick_at: null,
+      }),
+      readNotifier: async () => null,
+      hostConfig: { engine: 'postgres', database_url: 'postgres://localhost/db-b' },
+      hostFileConfig: { engine: 'postgres', database_url: 'postgres://localhost/db-a' },
+    });
+    expect(mismatched).toBe(false);
+
+    // 2. Mounted Postgres brain qualifying via its own DB notifier carries --brain in every emitted command
+    const mounted = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+      brainId: 'team-mount',
+      probeLocal: () => ({ live: false, reason: 'not_running' }),
+      readNotifier: async () => ({
+        resident: { kind: 'autopilot', pid: 77777, host_id: 'remote-host', live: true },
+        state: 'idle',
+        reason: null,
+        detection_mode: 'watch',
+        first_due_at: null,
+        attempts: 0,
+        next_retry_at: null,
+        last_error: null,
+        observed_head: head,
+        observed_at: new Date().toISOString(),
+        pending_markers: [],
+        stalled: false,
+        drain_holder: null,
+        recorded_resident: null,
+        fix: null,
+      }),
+    }));
+    expect(mounted.value).toBe(true);
+    const parsed = JSON.parse(mounted.stdout.trim());
+    expect(parsed.next).toEqual({
+      status_command: 'gbrain --brain team-mount sync status --source default --json',
+      jobs_command: 'gbrain --brain team-mount jobs list --name sync --json',
+      verify_page_command: 'gbrain --brain team-mount get <slug>',
+      foreground_command: 'gbrain --brain team-mount sync --foreground --source default',
+    });
+  }));
 });

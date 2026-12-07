@@ -148,6 +148,7 @@ export class DelegatedSyncDeadline {
 }
 /** Any resident native owner may proxy; its durable registration, not a process label, authorizes work. */
 export async function maybeDelegateSyncToPersistence(hostConfig:GBrainConfig|null,args:string[]):Promise<boolean> {
+  if(await (await import('./sync/autopilot-guard.ts')).maybeHandlePreconnectLiveAutopilotBareSync(hostConfig,args))return true;
   if(args.includes('--no-delegate')||process.env.GBRAIN_SYNC_NO_DELEGATE==='1')return false;
   const brainId=resolveBrainId(getCliOptions().brain,process.cwd());
   const config=persistenceConfigForBrain(hostConfig,brainId,brainId==='host'?[]:loadMounts());

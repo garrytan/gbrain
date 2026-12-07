@@ -2,14 +2,17 @@
  * Non-blocking guard for bare `gbrain sync` (and lock-contended `--source` runs)
  * when a live `gbrain autopilot` daemon is already keeping the brain synced.
  *
- * Fails open on every non-live state (no autopilot, dead/foreign PID, stale
- * heartbeat, paused/disabled daemon, mounted brain, in-memory test store,
- * sync-disabled source, non-CLI programmatic callers, or source-resolution
- * error) so keyless PGLite, classic local brains, CI, programmatic handlers,
- * and explicit overrides keep their existing synchronous behavior unchanged.
+ * Fails open on every non-live or uncertain state (no autopilot, dead/foreign PID,
+ * stale heartbeat, paused/disabled daemon, mounted brain host-lock check,
+ * in-memory test store, sync-disabled source, company-brain source, default-write
+ * guard refusal, storage_error on persistence metadata, failed nudge/enqueue,
+ * non-CLI programmatic callers, or source-resolution error) so keyless PGLite,
+ * classic local brains, Rust brains, CI, programmatic handlers, and explicit
+ * overrides keep their existing synchronous behavior unchanged.
  */
 import { existsSync } from 'node:fs';
 import type { BrainEngine, SourceDetailRow } from '../../core/engine.ts';
+import type { Capability } from '../../core/engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 import type { SyncResult } from '../sync.ts';
 import {
@@ -20,7 +23,8 @@ import {
   classifyAutopilotLockHolder,
   type AutopilotLockProbeDeps,
 } from '../../core/autopilot-lock.ts';
-import { loadConfig } from '../../core/config.ts';
+import { loadConfig, loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
+import { loadPreferences } from '../../core/preferences.ts';
 import { resolveBrainId } from '../../core/brain-resolver.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
 import { serr } from '../../core/console-prefix.ts';
@@ -30,8 +34,15 @@ import { readManagedMode } from '../../core/persistence/ownership.ts';
 import { managedFilesystemDatastorePath } from '../../core/persistence/filesystem-guard.ts';
 import { canonicalFilesystemPath } from '../../core/persistence/root-registry.ts';
 import { hostIdFor } from '../../core/persistence/identity.ts';
+import { inspectLockHolder, type LockHolderInfo } from '../../core/pglite-lock.ts';
+import { localBrainEngine } from '../../core/persistence/resident-owner.ts';
 import { automaticGitPullDisabled } from '../../core/persistence/automatic-sync-policy.ts';
 import { sourceConfigHasRemoteUrl } from '../../core/sources-load.ts';
+import { readChunkerVersion } from '../../core/sync-anchor.ts';
+import { chunkerStamp } from '../../core/chunkers/code.ts';
+import { unacknowledgedSyncFailures } from '../../core/sync.ts';
+import { readManagedSyncFailures } from '../../core/persistence/sync-failures.ts';
+import { getCompanyBrainProfile } from '../../core/company-brain/profile.ts';
 import {
   holderStalled,
   leaseHeldResult,
@@ -61,6 +72,11 @@ async function probeRead<T>(fn: () => Promise<T>): Promise<ProbeResult<T>> {
     rethrowCapabilityRefusal(err);
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+function hasCapability(engine: BrainEngine, cap: Capability): boolean {
+  const caps = (engine as { capabilities?: ReadonlySet<Capability> }).capabilities;
+  return !caps || caps.has(cap);
 }
 
 function isSingleOwnerKind(kind: BrainEngine['kind']): boolean {
@@ -107,8 +123,17 @@ export interface LiveAutopilotGuardDeps {
   readLease?: (engine: BrainEngine, sourceId: string) => Promise<DrainLeaseReading | null>;
   lockProbeDeps?: AutopilotLockProbeDeps;
   brainId?: string;
-  hostConfig?: { engine?: string } | null;
+  hostConfig?: { engine?: string; database_url?: string } | null;
+  hostFileConfig?: { engine?: string; database_url?: string } | null;
+  minionMode?: string;
   isInMemoryEngine?: (engine: BrainEngine) => boolean;
+}
+
+export interface PreconnectGuardDeps {
+  probeLocal?: () => LiveAutopilotStatus;
+  inspectPgliteHolder?: (databasePath: string) => LockHolderInfo;
+  brainId?: string;
+  env?: Record<string, string | undefined>;
 }
 
 /**
@@ -123,26 +148,84 @@ export function isBareSyncArgs(args: readonly string[]): boolean {
   return true;
 }
 
-/** True when the caller explicitly requested synchronous waiting or a runtime budget. */
+/** True when the caller explicitly requested synchronous waiting, a runtime budget, or a targeted recovery/full run. */
 export function hasExplicitWaitOrBudgetArgs(args: readonly string[]): boolean {
   return args.some((a) =>
     a === '--foreground'
     || a === '--timeout'
     || a === '--hard-deadline'
-    || a === '--no-hard-deadline',
+    || a === '--no-hard-deadline'
+    || a === '--full'
+    || a === '--retry-failed'
+    || a === '--reset-checkpoint',
   );
+}
+
+function brainFlagPrefix(brain: string | null | undefined): string {
+  if (!brain || brain === 'host') return '';
+  const quoted = /^[\w@%+=:,./-]+$/.test(brain) ? brain : `'${brain.replace(/'/g, `'\\''`)}'`;
+  return `--brain ${quoted} `;
+}
+
+function formatAutopilotNextCommands(
+  brain: string | null | undefined,
+  sourceId: string | null,
+  hasSourceTarget: boolean,
+): {
+  statusCmd: string;
+  jobsCmd: string;
+  verifyCmd: string;
+  foregroundCmd: string;
+  checkLine: string;
+  overrideLine: string;
+} {
+  const b = brainFlagPrefix(brain);
+  const statusCmd = hasSourceTarget && sourceId
+    ? `gbrain ${b}sync status --source ${sourceId} --json`
+    : `gbrain ${b}status --section sync --json`;
+  const statusShort = hasSourceTarget && sourceId
+    ? `gbrain ${b}sync status --source ${sourceId}`
+    : `gbrain ${b}status --section sync`;
+  const jobsCmd = `gbrain ${b}jobs list --name sync --json`;
+  const jobsShort = `gbrain ${b}jobs list --name sync`;
+  const verifyCmd = `gbrain ${b}get <slug>`;
+  const foregroundCmd = hasSourceTarget && sourceId
+    ? `gbrain ${b}sync --foreground --source ${sourceId}`
+    : `gbrain ${b}sync --foreground`;
+  const checkLine = `  Check fast:   ${statusShort}  |  ${jobsShort}  |  ${verifyCmd}`;
+  const overrideLine = hasSourceTarget && sourceId
+    ? `  Run inline:   gbrain ${b}sync --foreground  (or target one source: gbrain ${b}sync --foreground --source ${sourceId})`
+    : `  Run inline:   gbrain ${b}sync --foreground  (or target one source: gbrain ${b}sync --foreground --source <id>)`;
+  return { statusCmd, jobsCmd, verifyCmd, foregroundCmd, checkLine, overrideLine };
 }
 
 function localAutopilotAppliesToEngine(engine: BrainEngine, deps: LiveAutopilotGuardDeps): boolean {
   const brainId = deps.brainId ?? resolveBrainId(getCliOptions().brain);
   if (brainId !== 'host') return false;
-  if (deps.probeLocal) return true;
+  if (deps.probeLocal) {
+    // Even with an injected probe in tests, honor explicit Postgres DB-URL mismatch checks.
+    if (isPostgresKind(engine.kind) && deps.hostConfig !== undefined && deps.hostFileConfig !== undefined) {
+      const activeUrl = deps.hostConfig?.database_url?.trim() || null;
+      const fileUrl = deps.hostFileConfig?.database_url?.trim() || null;
+      if (activeUrl && activeUrl !== fileUrl) return false;
+    }
+    return true;
+  }
   const isInMemory = deps.isInMemoryEngine
     ? deps.isInMemoryEngine(engine)
     : isSingleOwnerKind(engine.kind) && !managedFilesystemDatastorePath(engine);
   if (isInMemory) return false;
   const cfg = deps.hostConfig !== undefined ? deps.hostConfig : loadConfig();
   if (cfg?.engine && cfg.engine !== engine.kind) return false;
+  // On Postgres, a local host autopilot lock only applies to the database URL saved in
+  // the host config file; an env override (GBRAIN_DATABASE_URL / DATABASE_URL) targeting
+  // a different Postgres database must rely on DB-level notifier rows in THAT database.
+  if (isPostgresKind(engine.kind)) {
+    const fileCfg = deps.hostFileConfig !== undefined ? deps.hostFileConfig : loadConfigFileOnly();
+    const activeUrl = cfg?.database_url?.trim() || null;
+    const fileUrl = fileCfg?.database_url?.trim() || null;
+    if (!fileUrl || (activeUrl && activeUrl !== fileUrl)) return false;
+  }
   return true;
 }
 
@@ -173,37 +256,75 @@ function notifierRowLive(
   }
 }
 
+function isRejectedLocalResident(
+  engine: BrainEngine,
+  localResult: LiveAutopilotStatus | null,
+  ownerKind: string | null | undefined,
+  ownerHostId: string | null | undefined,
+  ownerPid: number | null | undefined,
+): boolean {
+  if (!localResult || localResult.live) return false;
+  if (!ownerHostId || ownerHostId !== hostIdFor(engine)) return false;
+  // A paused or disabled host autopilot daemon keeps its resident notifier process alive
+  // while skipping cycles; never let that same host's autopilot DB row override the pause.
+  if ((localResult.reason === 'paused' || localResult.reason === 'disabled') && ownerKind === 'autopilot') {
+    return true;
+  }
+  if (
+    (localResult.reason === 'stale_heartbeat' || localResult.reason === 'dead_pid' || localResult.reason === 'foreign_pid' || localResult.reason === 'self')
+    && localResult.pid != null
+    && ownerPid != null
+    && Number(ownerPid) === localResult.pid
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function detectLiveAutopilotForSync(
   engine: BrainEngine,
   sourceId: string,
   deps: LiveAutopilotGuardDeps = {},
 ): Promise<{ autopilot: DetectedLiveAutopilot; notifier: NotifierBlock | null } | null> {
+  const canReadRawNotifier = Boolean(deps.readNotifier) || hasCapability(engine, 'raw_sql');
   const readNotifier = deps.readNotifier ?? readNotifierBlock;
 
+  let localResult: LiveAutopilotStatus | null = null;
   if (localAutopilotAppliesToEngine(engine, deps)) {
-    const local = (deps.probeLocal ?? probeLiveAutopilot)();
-    if (local.live) {
-      const notifierProbe = await probeRead(() => readNotifier(engine, sourceId));
+    localResult = (deps.probeLocal ?? probeLiveAutopilot)();
+    if (localResult.live) {
+      const notifierProbe = canReadRawNotifier
+        ? await probeRead(() => readNotifier(engine, sourceId))
+        : ({ ok: true, value: null } as const);
       return {
         autopilot: {
           source: 'local_daemon',
           resident_kind: 'autopilot',
-          pid: local.pid,
-          heartbeat_age_seconds: local.heartbeat_age_seconds,
-          stale_after_seconds: local.stale_after_seconds,
-          phase: local.phase,
-          next_tick_at: local.next_tick_at,
+          pid: localResult.pid,
+          heartbeat_age_seconds: localResult.heartbeat_age_seconds,
+          stale_after_seconds: localResult.stale_after_seconds,
+          phase: localResult.phase,
+          next_tick_at: localResult.next_tick_at,
         },
         notifier: notifierProbe.ok ? notifierProbe.value : null,
       };
     }
   }
 
+  // Without raw_sql (e.g., Rust engine), skip raw-SQL DB notifier reads so this
+  // optional guard never triggers an unhandled capability refusal.
+  if (!canReadRawNotifier) return null;
+
   // Secondary check: DB-level live, non-stalled autopilot notifier resident for this source
   // (catches multi-container Postgres deployments where autopilot runs on another host).
   const notifierProbe = await probeRead(() => readNotifier(engine, sourceId));
   const notifier = notifierProbe.ok ? notifierProbe.value : null;
-  if (notifier?.resident?.live && notifier.resident.kind === 'autopilot' && !notifier.stalled) {
+  if (
+    notifier?.resident?.live
+    && notifier.resident.kind === 'autopilot'
+    && !notifier.stalled
+    && !isRejectedLocalResident(engine, localResult, notifier.resident.kind, notifier.resident.host_id, notifier.resident.pid)
+  ) {
     const sameSingleOwnerHost = isSingleOwnerKind(engine.kind)
       && notifier.resident.host_id === hostIdFor(engine)
       && notifier.resident.pid !== null;
@@ -228,9 +349,11 @@ export async function detectLiveAutopilotForSync(
   // lockfile lives in another container or home directory.
   if (
     isPostgresKind(engine.kind)
+    && hasCapability(engine, 'managed_persistence')
     && notifier?.resident?.live
     && !notifier.stalled
     && notifier.observed_at !== null
+    && !isRejectedLocalResident(engine, localResult, notifier.resident.kind, notifier.resident.host_id, notifier.resident.pid)
   ) {
     const managedProbe = await probeRead(() => readManagedMode(engine));
     if (managedProbe.ok && managedProbe.value) {
@@ -257,6 +380,7 @@ export async function detectLiveAutopilotForSync(
     for (const row of rows) {
       if (row.owner_kind !== 'autopilot') continue;
       if (row.reason === 'notifier_stalled' || row.state === 'operator_blocked') continue;
+      if (isRejectedLocalResident(engine, localResult, row.owner_kind, row.owner_host_id, row.owner_pid)) continue;
       if (!notifierRowLive(engine, row, deps)) continue;
       return {
         autopilot: {
@@ -274,6 +398,71 @@ export async function detectLiveAutopilotForSync(
   }
 
   return null;
+}
+
+/**
+ * Pre-connect fast path for PGLite host brains whose exclusive DB lock is
+ * currently held by a live local `gbrain autopilot` daemon. Runs before
+ * `maybeDelegateSyncToPersistence` / `connectEngine` in `src/cli/main.ts` so
+ * bare `gbrain sync` returns immediately instead of blocking in `runDrain` or
+ * failing on the exclusive PGLite file lock.
+ */
+export async function maybeHandlePreconnectLiveAutopilotBareSync(
+  hostConfig: GBrainConfig | null,
+  args: string[],
+  deps: PreconnectGuardDeps = {},
+): Promise<boolean> {
+  if (!isBareSyncArgs(args)) return false;
+  const env = deps.env ?? process.env;
+  if (env.GBRAIN_SOURCE) return false;
+  const brainId = deps.brainId ?? resolveBrainId(getCliOptions().brain);
+  if (brainId !== 'host') return false;
+  if (localBrainEngine(hostConfig) !== 'pglite' || !hostConfig?.database_path) return false;
+
+  const local = (deps.probeLocal ?? probeLiveAutopilot)();
+  if (!local.live) return false;
+
+  const holder = (deps.inspectPgliteHolder ?? inspectLockHolder)(hostConfig.database_path);
+  if (!holder.held || holder.pid !== local.pid) return false;
+
+  const jsonOut = args.includes('--json');
+  const autopilotDesc = `PID ${local.pid}, heartbeat ${local.heartbeat_age_seconds}s ago`;
+  const headerLine = `Autopilot is already running (${autopilotDesc}) and holds the PGLite database lock — skipping blocking foreground sync.`;
+  const stateLine = '  Autopilot keeps this brain synced on its active background cycle.';
+  const cmds = formatAutopilotNextCommands(null, null, false);
+  const humanLines = [headerLine, stateLine, cmds.checkLine, cmds.overrideLine];
+
+  if (jsonOut) {
+    const payload = {
+      status: 'delegated_to_autopilot' as const,
+      action: 'active' as const,
+      source_id: null,
+      managed: null,
+      autopilot: {
+        live: true as const,
+        source: 'local_daemon' as const,
+        resident_kind: 'autopilot',
+        pid: local.pid,
+        heartbeat_age_seconds: local.heartbeat_age_seconds,
+        stale_after_seconds: local.stale_after_seconds,
+        phase: local.phase,
+        next_tick_at: local.next_tick_at,
+      },
+      next: {
+        status_command: cmds.statusCmd,
+        jobs_command: cmds.jobsCmd,
+        verify_page_command: cmds.verifyCmd,
+        foreground_command: cmds.foregroundCmd,
+      },
+      message: `${headerLine} ${stateLine.trim()}`,
+    };
+    await writeJsonDocument(JSON.stringify(payload));
+    for (const line of humanLines) process.stderr.write(line + '\n');
+  } else {
+    for (const line of humanLines) console.log(line);
+  }
+
+  return true;
 }
 
 async function boundedGitProbe<T>(localPath: string, fn: (nativePath: string) => Promise<T>): Promise<T | null> {
@@ -311,6 +500,18 @@ function sameLocalPath(a: string, b: string): boolean {
   }
 }
 
+function hasQueueWorkerForAutopilot(
+  engine: BrainEngine,
+  detected: { autopilot: DetectedLiveAutopilot },
+  deps: LiveAutopilotGuardDeps,
+): boolean {
+  if (!hasCapability(engine, 'minion_queue')) return false;
+  if (isSingleOwnerKind(engine.kind)) return false;
+  if (detected.autopilot.resident_kind === 'jobs') return true;
+  const mode = deps.minionMode ?? loadPreferences().minion_mode ?? 'pain_triggered';
+  return mode !== 'off';
+}
+
 const toIso = (v: Date | string | null | undefined): string | null => {
   if (v === null || v === undefined) return null;
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
@@ -329,29 +530,56 @@ export async function maybeHandleLiveAutopilotBareSync(
   deps: LiveAutopilotGuardDeps = {},
 ): Promise<boolean> {
   if (!isBareSyncArgs(args)) return false;
+  // Engines without raw_sql (e.g., Rust) cannot read SQL notifier/source tables; fail open cleanly.
+  if (!hasCapability(engine, 'raw_sql')) return false;
 
   // Fail open on source resolution errors (e.g., invalid GBRAIN_SOURCE) so the
   // normal CLI path surfaces its canonical refusal instead of substituting 'default'.
   const resolvedProbe = await probeRead(async () => {
     const { resolveSourceWithTier } = await import('../../core/source-resolver.ts');
-    return (await resolveSourceWithTier(engine, null)).source_id;
+    return await resolveSourceWithTier(engine, null);
   });
   if (!resolvedProbe.ok) return false;
-  const sourceId = resolvedProbe.value;
+  const resolved = resolvedProbe.value;
+  const sourceId = resolved.source_id;
+
+  // Enforce #4583 default-write guard before delegating: on a bulk-non-default brain,
+  // bare sync falling through to seed_default must fail open to resolveCliSyncSource's
+  // refusal instead of queuing or reporting success for 'default'.
+  if (resolved.tier === 'seed_default') {
+    const guardProbe = await probeRead(async () => {
+      const { assessDefaultWriteGuard, defaultWriteAllowedByEnv } = await import('../../core/source-resolver.ts');
+      if (defaultWriteAllowedByEnv()) return false;
+      return (await assessDefaultWriteGuard(engine)).shouldGuard;
+    });
+    if (!guardProbe.ok || guardProbe.value) return false;
+  }
+
+  // Mirror run.ts: company-brain sources (or incompatible profile refusals) stay on
+  // the normal sync path so their policy and refusals are never bypassed.
+  const companyProbe = await probeRead(() => getCompanyBrainProfile(engine, sourceId));
+  if (!companyProbe.ok || companyProbe.value !== null) return false;
 
   const detected = await detectLiveAutopilotForSync(engine, sourceId, deps);
   if (!detected) return false;
 
+  const canManagePersistence = hasCapability(engine, 'managed_persistence');
+  const canReadLease = Boolean(deps.readLease) || hasCapability(engine, 'raw_sql');
   const readLease = deps.readLease ?? readLiveDrainLease;
+
   const [sourceProbe, leaseProbe, managedProbe] = await Promise.all([
     probeRead<SourceDetailRow | null>(() => engine.getSource(sourceId)),
-    probeRead(() => readLease(engine, sourceId)),
-    probeRead(() => readManagedMode(engine)),
+    canReadLease ? probeRead(() => readLease(engine, sourceId)) : Promise.resolve({ ok: true, value: null } as const),
+    canManagePersistence ? probeRead(() => readManagedMode(engine)) : Promise.resolve({ ok: true, value: false } as const),
   ]);
 
-  const sourceRow = sourceProbe.ok ? sourceProbe.value : null;
+  // Propagate storage_error / malformed persistence singleton by failing open to normal sync.
+  if (!managedProbe.ok) return false;
+  if (!sourceProbe.ok) return false;
+
+  const sourceRow = sourceProbe.value;
   const liveLease = leaseProbe.ok ? leaseProbe.value : null;
-  const managed = managedProbe.ok ? managedProbe.value : false;
+  const managed = managedProbe.value;
   const parsedConfig = sourceRow?.config ?? {};
 
   // Sources explicitly opted out of automatic sync must never be deferred to autopilot.
@@ -373,58 +601,100 @@ export async function maybeHandleLiveAutopilotBareSync(
     }
   }
 
-  endSyncDispatchRead();
-
-  const jsonOut = args.includes('--json');
   const isConnector = isConnectorSourceKind(parsedConfig?.kind);
-  const [headCommit, hasLocalRemote, pullDisabled] = await Promise.all([
+  const [
+    headCommit,
+    hasLocalRemote,
+    pullDisabled,
+    chunkerVersionProbe,
+    workingTreeCfgProbe,
+    managedFailuresProbe,
+  ] = await Promise.all([
     sourceRow?.local_path ? boundedRevParseHead(sourceRow.local_path) : Promise.resolve(null),
     !managed && sourceRow?.local_path ? boundedHasGitRemote(sourceRow.local_path) : Promise.resolve(false),
     !managed ? automaticGitPullDisabled(engine) : Promise.resolve(true),
+    probeRead(() => readChunkerVersion(engine, sourceId)),
+    probeRead(() => engine.getConfig('sync.include_working_tree')),
+    managed && canManagePersistence
+      ? probeRead(() => readManagedSyncFailures(engine, [sourceId]))
+      : Promise.resolve({ ok: true, value: [] } as const),
   ]);
-  const hasRemote = !managed && !pullDisabled && (sourceConfigHasRemoteUrl(parsedConfig) || hasLocalRemote);
-  const lastSyncAtIso = toIso(sourceRow?.last_sync_at);
-  // Unmanaged checkouts with a git remote may have upstream commits even when local
-  // HEAD matches last_commit, so only skip queueing when managed or local-only.
-  const upToDate = headCommit !== null && sourceRow?.last_commit === headCommit && !hasRemote;
 
-  let action: 'already_up_to_date' | 'queued' | 'coalesced' | 'active' = 'active';
+  const hasRemote = !managed && (sourceConfigHasRemoteUrl(parsedConfig) || hasLocalRemote);
+  const allowPull = !managed && !pullDisabled && hasRemote;
+  const lastSyncAtIso = toIso(sourceRow?.last_sync_at);
+
+  const currentChunker = chunkerStamp();
+  const chunkerNeedsReindex = !chunkerVersionProbe.ok || chunkerVersionProbe.value !== currentChunker;
+  const workingTreeEnabled = !workingTreeCfgProbe.ok || workingTreeCfgProbe.value === 'true';
+  const hasPendingFailures = managed
+    ? (!managedFailuresProbe.ok || managedFailuresProbe.value.length > 0)
+    : unacknowledgedSyncFailures().some((f) => f.source_id === sourceId);
+
+  // Only declare already_up_to_date when HEAD matches last_commit AND no remote pull,
+  // chunker upgrade, working-tree import, or pending/held sync failure remains.
+  const upToDate = headCommit !== null
+    && sourceRow?.last_commit === headCommit
+    && !allowPull
+    && !chunkerNeedsReindex
+    && !workingTreeEnabled
+    && !hasPendingFailures;
+
+  let action: 'already_up_to_date' | 'queued' | 'coalesced' | 'nudged' | 'active' = 'active';
   let jobId: number | undefined;
   let markerInfo: { intent: string; wanted_head: string | null; generation: number } | undefined;
 
   if (upToDate) {
     action = 'already_up_to_date';
   } else if (sourceRow && (sourceRow.local_path || isConnector)) {
-    const enqueueProbe = await probeRead(async () => {
-      const recorded = await recordTriggerMarker(engine, { sourceId, requestedBy: 'sync_trigger' });
+    if (!hasCapability(engine, 'raw_sql')) return false;
+    const workerBacked = hasQueueWorkerForAutopilot(engine, detected, deps);
+    const markerIntent = allowPull ? 'pull' : 'freshness';
+
+    const handoffProbe = await probeRead(async () => {
+      const recorded = await recordTriggerMarker(engine, {
+        sourceId,
+        intent: markerIntent,
+        requestedBy: 'sync_trigger',
+      });
+      if (!recorded) return null;
+      if (!workerBacked) {
+        // Inline/PGLite autopilot or minion_mode=off has no jobs worker: leave job_id
+        // null so readOwedMarkers drains this marker instead of orphaning it.
+        return { recorded, job: null };
+      }
       const job = await new MinionQueue(engine).add('sync', {
         sourceId,
-        ...(managed ? { noPull: true } : hasRemote ? { noPull: false } : recorded?.marker.intent === 'freshness' ? { noPull: true } : {}),
+        noPull: !allowPull,
         noExtract: false,
         auto_embed_backfill: true,
         embed_reason: 'sync_trigger',
       }, { priority: -10, maxPending: 1 });
-      if (recorded) {
-        await attachMarkerJob(engine, recorded.marker.source_id, recorded.marker.intent, recorded.marker.generation, job.id);
-      }
+      await attachMarkerJob(engine, recorded.marker.source_id, recorded.marker.intent, recorded.marker.generation, job.id);
       return { recorded, job };
     });
-    if (enqueueProbe.ok) {
-      const { recorded, job } = enqueueProbe.value;
-      if (recorded) {
-        markerInfo = {
-          intent: recorded.marker.intent,
-          wanted_head: recorded.marker.wanted_head,
-          generation: recorded.marker.generation,
-        };
-      }
+
+    // Never swallow a failed handoff as exit 0: fail open so normal foreground sync runs
+    // or surfaces the underlying storage/queue error.
+    if (!handoffProbe.ok || !handoffProbe.value) return false;
+
+    const { recorded, job } = handoffProbe.value;
+    markerInfo = {
+      intent: recorded.marker.intent,
+      wanted_head: recorded.marker.wanted_head,
+      generation: recorded.marker.generation,
+    };
+    if (job) {
       jobId = job.id;
       action = job.coalesced ? 'coalesced' : 'queued';
     } else {
-      action = 'active';
+      action = 'nudged';
     }
   }
 
+  endSyncDispatchRead();
+
+  const jsonOut = args.includes('--json');
   const { autopilot, notifier } = detected;
   const autopilotDesc = autopilot.source === 'local_daemon'
     ? `PID ${autopilot.pid}${autopilot.heartbeat_age_seconds !== null ? `, heartbeat ${autopilot.heartbeat_age_seconds}s ago` : ''}`
@@ -438,12 +708,14 @@ export async function maybeHandleLiveAutopilotBareSync(
   } else if (action === 'queued' && jobId !== undefined) {
     const commitRange = headCommit && sourceRow?.last_commit !== headCommit
       ? ` (${sourceRow?.last_commit ? `${sourceRow.last_commit.slice(0, 8)} → ` : ''}${headCommit.slice(0, 8)})`
-      : hasRemote
+      : allowPull
         ? ' (remote pull)'
         : '';
     stateLine = `  Source '${sourceId}'${commitRange}: queued background sync job #${jobId} for autopilot.`;
   } else if (action === 'coalesced' && jobId !== undefined) {
     stateLine = `  Source '${sourceId}' already has an active or queued sync job (#${jobId}); recorded a wanted marker${headCommit ? ` for ${headCommit.slice(0, 8)}` : ''}.`;
+  } else if (action === 'nudged') {
+    stateLine = `  Source '${sourceId}': recorded a ${markerInfo?.intent ?? 'freshness'} marker for autopilot's background sync loop${headCommit ? ` (${headCommit.slice(0, 8)})` : ''}.`;
   } else {
     stateLine = `  Source '${sourceId}' is managed by autopilot's background sync loop.`;
   }
@@ -452,24 +724,11 @@ export async function maybeHandleLiveAutopilotBareSync(
     ? `  Active drainer: ${liveLease.holder.kind}${liveLease.holder.pid ? ` (PID ${liveLease.holder.pid})` : ''} holds the sync lease.`
     : null;
 
+  const activeBrain = deps.brainId && deps.brainId !== 'host' ? deps.brainId : getCliOptions().brain;
   const hasSourceTarget = Boolean(sourceRow && (sourceRow.local_path || isConnector));
-  const statusCmd = hasSourceTarget
-    ? `gbrain sync status --source ${sourceId} --json`
-    : 'gbrain status --section sync --json';
-  const jobsCmd = 'gbrain jobs list --name sync --json';
-  const verifyCmd = 'gbrain get <slug>';
-  const foregroundCmd = hasSourceTarget
-    ? `gbrain sync --foreground --source ${sourceId}`
-    : 'gbrain sync --foreground --source <id>';
+  const cmds = formatAutopilotNextCommands(activeBrain, sourceId, hasSourceTarget);
 
-  const checkLine = hasSourceTarget
-    ? `  Check fast:   gbrain sync status --source ${sourceId}  |  gbrain jobs list --name sync  |  ${verifyCmd}`
-    : `  Check fast:   gbrain status --section sync  |  gbrain jobs list --name sync  |  ${verifyCmd}`;
-  const overrideLine = hasSourceTarget
-    ? `  Run inline:   gbrain sync --foreground  (or target one source: gbrain sync --source ${sourceId} --no-pull)`
-    : '  Run inline:   gbrain sync --foreground  (or target one source: gbrain sync --source <id> --no-pull)';
-
-  const humanLines = [headerLine, stateLine, ...(holderLine ? [holderLine] : []), checkLine, overrideLine];
+  const humanLines = [headerLine, stateLine, ...(holderLine ? [holderLine] : []), cmds.checkLine, cmds.overrideLine];
 
   if (jsonOut) {
     const payload = {
@@ -498,10 +757,10 @@ export async function maybeHandleLiveAutopilotBareSync(
       ...(jobId !== undefined ? { job_id: jobId } : {}),
       ...(markerInfo ? { intent: markerInfo.intent, wanted_head: markerInfo.wanted_head, marker_generation: markerInfo.generation } : {}),
       next: {
-        status_command: statusCmd,
-        jobs_command: jobsCmd,
-        verify_page_command: verifyCmd,
-        foreground_command: foregroundCmd,
+        status_command: cmds.statusCmd,
+        jobs_command: cmds.jobsCmd,
+        verify_page_command: cmds.verifyCmd,
+        foreground_command: cmds.foregroundCmd,
       },
       message: `${headerLine} ${stateLine.trim()}`,
     };
@@ -515,8 +774,50 @@ export async function maybeHandleLiveAutopilotBareSync(
 }
 
 /**
+ * True when a scoped CLI sync should NOT follow another drainer's lease for up to
+ * an hour because a live autopilot/managed notifier is actively keeping this source
+ * synced and the caller did not request explicit waiting, budget, or recovery flags.
+ * Setting `followDrainLease: false` closes the TOCTOU window between the pre-check
+ * and `withDrainLease` acquisition inside `performSync`.
+ */
+export async function shouldSkipDrainLeaseFollowUnderAutopilot(
+  engine: BrainEngine,
+  args: string[],
+  input: {
+    sourceId: string;
+    dryRun: boolean;
+    watch: boolean;
+    foreground: boolean;
+    full?: boolean;
+    retryFailed?: boolean;
+    resetCheckpoint?: boolean;
+    timeoutSeconds: number | undefined;
+  },
+  deps: LiveAutopilotGuardDeps = {},
+): Promise<boolean> {
+  if (
+    input.dryRun
+    || input.watch
+    || input.foreground
+    || input.full
+    || input.retryFailed
+    || input.resetCheckpoint
+    || input.timeoutSeconds !== undefined
+    || hasExplicitWaitOrBudgetArgs(args)
+  ) {
+    return false;
+  }
+  if (!hasCapability(engine, 'managed_persistence')) return false;
+  const managedProbe = await probeRead(() => readManagedMode(engine));
+  if (!managedProbe.ok || !managedProbe.value) return false;
+  const detected = await detectLiveAutopilotForSync(engine, input.sourceId, deps);
+  return detected !== null;
+}
+
+/**
  * When a caller targets a single source (`--source <id>`) WITHOUT requesting a
- * synchronous wait (`--foreground`, `--timeout`, `--hard-deadline`) while
+ * synchronous wait (`--foreground`, `--timeout`, `--hard-deadline`) or targeted
+ * recovery/full flags (`--full`, `--retry-failed`, `--reset-checkpoint`) while
  * live autopilot is running AND another healthy drainer already holds that
  * source's drain lease, record a wanted marker and return the canonical
  * `drain_lease_held` resumable result immediately instead of polling for up to
@@ -530,19 +831,34 @@ export async function maybeHandleAutopilotLeaseContention(
     dryRun: boolean;
     watch: boolean;
     foreground: boolean;
+    full?: boolean;
+    retryFailed?: boolean;
+    resetCheckpoint?: boolean;
     timeoutSeconds: number | undefined;
     resumeCommand: string;
     jsonOut: boolean;
   },
   deps: LiveAutopilotGuardDeps = {},
 ): Promise<SyncResult | null> {
-  if (input.dryRun || input.watch || input.foreground || input.timeoutSeconds !== undefined || hasExplicitWaitOrBudgetArgs(args)) {
+  if (
+    input.dryRun
+    || input.watch
+    || input.foreground
+    || input.full
+    || input.retryFailed
+    || input.resetCheckpoint
+    || input.timeoutSeconds !== undefined
+    || hasExplicitWaitOrBudgetArgs(args)
+  ) {
     return null;
   }
 
+  if (!hasCapability(engine, 'managed_persistence')) return null;
   const managedProbe = await probeRead(() => readManagedMode(engine));
   if (!managedProbe.ok || !managedProbe.value) return null;
 
+  const canReadLease = Boolean(deps.readLease) || hasCapability(engine, 'raw_sql');
+  if (!canReadLease) return null;
   const readLease = deps.readLease ?? readLiveDrainLease;
   const leaseProbe = await probeRead(() => readLease(engine, input.sourceId));
   const lease = leaseProbe.ok ? leaseProbe.value : null;
@@ -552,17 +868,25 @@ export async function maybeHandleAutopilotLeaseContention(
   if (!detected) return null;
 
   endSyncDispatchRead();
-  await probeRead(() => recordTriggerMarker(engine, { sourceId: input.sourceId, requestedBy: 'sync_trigger' }));
+  const markerProbe = hasCapability(engine, 'raw_sql')
+    ? await probeRead(() => recordTriggerMarker(engine, { sourceId: input.sourceId, intent: 'freshness', requestedBy: 'sync_trigger' }))
+    : ({ ok: false, error: 'no_raw_sql' } as const);
+  const markerRecorded = markerProbe.ok && markerProbe.value !== null;
 
+  const activeBrain = deps.brainId && deps.brainId !== 'host' ? deps.brainId : getCliOptions().brain;
+  const b = brainFlagPrefix(activeBrain);
   const holder = lease.holder;
   const who = `a ${holder.kind} drainer${holder.pid ? ` (pid ${holder.pid}${holder.host ? ` on ${holder.host}` : ''})` : ''}`;
   serr(
     `[sync] source ${input.sourceId} is already being synced by ${who} while autopilot is live; `
-    + 'recorded a wanted marker and returning immediately instead of waiting. '
-    + `Check gbrain sync status --source ${input.sourceId}, or pass --foreground or --timeout <dur> to wait.`,
+    + (markerRecorded
+      ? 'recorded a wanted marker and returning immediately instead of waiting. '
+      : 'returning immediately instead of waiting (wanted marker could not be recorded). ')
+    + `Check gbrain ${b}sync status --source ${input.sourceId}, or pass --foreground or --timeout <dur> to wait.`,
   );
 
+  const brainArgv = activeBrain ? ['--brain', activeBrain] : [];
   return leaseHeldResult(input.sourceId, holder, {
-    resumeArgv: ['gbrain', 'sync', '--foreground', '--source', input.sourceId, '--no-pull'],
+    resumeArgv: ['gbrain', ...brainArgv, 'sync', '--foreground', '--source', input.sourceId],
   });
 }

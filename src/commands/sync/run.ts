@@ -39,7 +39,7 @@ import {
   isFailedPartial,
 } from './report.ts';
 import { runSyncTrigger } from './trigger.ts';
-import { maybeHandleAutopilotLeaseContention, maybeHandleLiveAutopilotBareSync } from './autopilot-guard.ts';
+import { maybeHandleAutopilotLeaseContention, maybeHandleLiveAutopilotBareSync, shouldSkipDrainLeaseFollowUnderAutopilot } from './autopilot-guard.ts';
 import { drainJsonFields, formatDrainSummary, syncOutcome } from '../../core/persistence/sync-drain.ts';
 import { readManagedMode } from '../../core/persistence/ownership.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../../core/cli-force-exit.ts';
@@ -941,6 +941,11 @@ async function runSingleSourceSync(
     ...(yesFlag ? { costApproved: true } : {}),
   };
 
+  const skipLeaseFollowUnderAutopilot = (!ownSignals || companyPolicy) ? false : await shouldSkipDrainLeaseFollowUnderAutopilot(engine, args, {
+    sourceId, dryRun, watch, foreground, full, retryFailed, resetCheckpoint, timeoutSeconds,
+  });
+  if (skipLeaseFollowUnderAutopilot) opts.followDrainLease = false;
+
   // v0.42.42.0 (#2139, Step 4b): single-source `gbrain sync` gets the SAME
   // inline cost gate as `--all`. Previously single-source embedded inline with
   // NO gate (only rail: the ≤100-file inline cap). Single-source always embeds
@@ -950,7 +955,7 @@ async function runSingleSourceSync(
   // the gate can never wedge an existing cron; it converts silent ungated
   // inline spend into informed inline-or-deferred spend.
   const autopilotContended = (!ownSignals || companyPolicy) ? null : await maybeHandleAutopilotLeaseContention(engine, args, {
-    sourceId, dryRun, watch, foreground, timeoutSeconds, resumeCommand, jsonOut,
+    sourceId, dryRun, watch, foreground, full, retryFailed, resetCheckpoint, timeoutSeconds, resumeCommand, jsonOut,
   });
 
   let singleSourceAutoDefer = false;
@@ -1037,8 +1042,11 @@ async function runSingleSourceSync(
       if (singleSourceTimer !== undefined) clearTimeout(singleSourceTimer);
       process.off('SIGINT', onSingleSourceSigint);
     }
+    const effectiveResumeCommand = (skipLeaseFollowUnderAutopilot && result.reason === 'drain_lease_held' && !args.includes('--foreground'))
+      ? (await import('../../core/sync-reconcile.ts')).syncResumeCommand(['--foreground', ...args], (await import('../../core/cli-options.ts')).getCliOptions().brain)
+      : resumeCommand;
     printSyncResult(result, jsonOut ? process.stderr : process.stdout);
-    for (const line of formatDrainSummary(result, resumeCommand, sourceId)) (jsonOut ? process.stderr : process.stdout).write(line + '\n');
+    for (const line of formatDrainSummary(result, effectiveResumeCommand, sourceId)) (jsonOut ? process.stderr : process.stdout).write(line + '\n');
     // #3068: a pull_failed partial is NOT a success — unlike timeout-class
     // partials (which converge on retry), a failing pull will not self-heal.
     // Exit non-zero so cron/monitoring sees the wedge instead of a green run.
@@ -1113,7 +1121,7 @@ async function runSingleSourceSync(
     if (jsonOut) {
       const watermark = await (await import('../../core/persistence/applied-watermark.ts')).readAppliedWatermark(engine, sourceId).catch(() => null);
       emitJson(JSON.stringify({ ...buildSingleSyncJsonEnvelope(sourceId, result, singleEmbedBackfill, singleCostGate), ...(convergence ? { convergence } : {}), ...(watermark ? { watermark } : {}),
-        ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result, resumeCommand, sourceId),
+        ...(result.managedWrite ? { managed_write: result.managedWrite } : {}), ...drainJsonFields(result, effectiveResumeCommand, sourceId),
         ...(result.tail ? { tail: syncTailJsonFields(result).tail } : {}), ...capacity }));
     }
     return;
