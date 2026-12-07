@@ -105,7 +105,7 @@
  *    policy read, then release: a real new attempt sees the changed policy and the first attempt leaves no residue.
  *    The opposite commit order (the page commits first) is pinned as legal success, never a refusal.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -114,7 +114,7 @@ import { createSource, parityArms, resetArm, rustArmMultiuser, type ParityArm, t
 import { RUST_ARM_FLAG } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
-import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { addMember, bindCredential, disableMember, enableMember } from '../../src/core/access/members.ts';
 import { clearOwner, setOwner } from '../../src/core/access/owner.ts';
 import { setMemberLabelledOnly } from '../../src/core/access/labelled-only.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
@@ -126,6 +126,7 @@ import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
 import { proposeRevision } from '../../src/core/access/policy.ts';
 import type { FolderRule } from '../../src/core/access/folder-rules.ts';
 import { writeEntityStub } from '../../src/core/enrichment-stub-write.ts';
+import * as authority from '../../src/core/persistence/authority.ts';
 import { opError } from '../../src/core/ops/contract.ts';
 import { deriveTrust } from '../../src/core/trust/taint.ts';
 import { runSources } from '../../src/commands/sources.ts';
@@ -874,15 +875,17 @@ describe('engine parity: a storage failure in the write-time check of an existin
     for (const arm of arms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
-      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      // The page names readers, so the check's live policy read (readLinkTargetPages) runs for it.
+      await arm.engine.putPage(STUB, { ...OWNER_PAGE, frontmatter: { readable_by: ['member:bob-example'] } } as never, { sourceId: SRC });
       let locked = false, failed = 0;
       // Only the check in the write transaction of the timeline entry and backlink fails, as a lost connection would:
       // that transaction locks the page key first, so the planning reads before it succeed.
       const restores = [overrideMethod(arm.engine, 'lockPageKeys', original => async function (this: unknown, ...args: unknown[]) {
         if ((args[0] as Array<{ slug: string }>)[0]?.slug === STUB) locked = true;
         return original.apply(this, args);
-      }), overrideMethod(arm.engine, 'readPageHiddenFromCaller', original => async function (this: unknown, ...args: unknown[]) {
-        if (locked && args[1] === STUB) { failed++; throw new Error('the connection to the database was lost'); }
+      }), overrideMethod(arm.engine, 'readLinkTargetPages', original => async function (this: unknown, ...args: unknown[]) {
+        // MF2 moved the check's page read to the live writer policy (authorizePageVisibility -> readLinkTargetPages).
+        if (locked && (args[1] as string[])?.includes(STUB)) { failed++; throw new Error('the connection to the database was lost'); }
         return original.apply(this, args);
       })];
       let reply: { outcome: string; reply: string };
@@ -900,15 +903,17 @@ describe('engine parity: F6, a typed storage failure in the write-time check of 
     for (const arm of arms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
-      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      // The page names readers, so the check's live policy read (readLinkTargetPages) runs for it.
+      await arm.engine.putPage(STUB, { ...OWNER_PAGE, frontmatter: { readable_by: ['member:bob-example'] } } as never, { sourceId: SRC });
       let locked = false, failed = 0;
       // Only the check in the write transaction of the timeline entry and backlink fails, as the Rust store failing to
       // read its records would: that transaction locks the page key first, so the planning reads before it succeed.
       const restores = [overrideMethod(arm.engine, 'lockPageKeys', original => async function (this: unknown, ...args: unknown[]) {
         if ((args[0] as Array<{ slug: string }>)[0]?.slug === STUB) locked = true;
         return original.apply(this, args);
-      }), overrideMethod(arm.engine, 'readPageHiddenFromCaller', original => async function (this: unknown, ...args: unknown[]) {
-        if (locked && args[1] === STUB) { failed++; throw opError('rust_store_unreadable', 'the store records failed their integrity check.', 'Check that the brain directory is the one you meant and that the disk is healthy.'); }
+      }), overrideMethod(arm.engine, 'readLinkTargetPages', original => async function (this: unknown, ...args: unknown[]) {
+        // MF2 moved the check's page read to the live writer policy (authorizePageVisibility -> readLinkTargetPages).
+        if (locked && (args[1] as string[])?.includes(STUB)) { failed++; throw opError('rust_store_unreadable', 'the store records failed their integrity check.', 'Check that the brain directory is the one you meant and that the disk is healthy.'); }
         return original.apply(this, args);
       })];
       let reply: { outcome: string; reply: string };
@@ -1847,4 +1852,94 @@ describe('engine parity: T2, a transaction the store runs again reports the ment
           entity: { action: 'updated', timelineAdded: true, backlinkCreated: true }, rehearsal: 't2', timeline: 1, links: 1 });
     }
   }, 180_000);
+});
+
+/** Disables, relabels, rebinds or demotes the caller right after the mention's plan read its write authority
+ * (existingEntityTarget's submissionAuthority call) and before the write transaction rechecks it. */
+function afterPlanAuthorityRead(engine: BrainEngine, change: () => Promise<unknown>): { fired: () => boolean; restore: () => void } {
+  const admit = authority.submissionAuthority;
+  let fired = false;
+  const spy = spyOn(authority, 'submissionAuthority').mockImplementation(async (ctx, operation, sourceId, sourceIncarnation, slug) => {
+    const out = await admit(ctx, operation, sourceId, sourceIncarnation, slug);
+    if (operation === 'extract_entities' && !fired) { fired = true; await change(); }
+    return out;
+  });
+  return { fired: () => fired, restore: () => spy.mockRestore() };
+}
+
+describe('engine parity: MF2, the existing page\'s write-time recheck judges the caller live, from its write authority', () => {
+  // The recheck (onWrittenStub) judged the caller's read of the page with the request-start caller-access record
+  // (remoteTargetHidden), which a mid-call change to the caller's own access never reaches. It now runs the same
+  // live check put_page's publication runs (authorizePageVisibility), which re-resolves the member the authority is
+  // bound to and that member's labelled-only flag from the row, under the page's lock.
+  test('a member made labelled-only while the call runs takes no timeline entry and no backlink on the unlabelled page it could read, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      const race = afterPlanAuthorityRead(arm.engine, () => setMemberLabelledOnly(arm.engine, 'bob-example', true, { remote: false }));
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { race.restore(); await setMemberLabelledOnly(arm.engine, 'bob-example', false, { remote: false }); }
+      const entity = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, fired: race.fired(), outcome: reply.outcome, reason: entity?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'written', reason: 'page_not_found', timeline: 0, links: 0 });
+      // Without the change the same call writes both.
+      await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.');
+      expect({ backend: arm.backend, ...await mentionWrites(arm.engine, STUB) }).toEqual({ backend: arm.backend, timeline: 1, links: 1 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a credential rebound to a member who cannot read the page while the call runs takes no timeline entry and no backlink, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      // The page reads as bob's alone at plan time; the token moves to alice before the write's recheck.
+      await arm.engine.putPage(STUB, { ...OWNER_PAGE, frontmatter: { readable_by: ['member:bob-example'] } } as never, { sourceId: SRC });
+      let tokenId = '';
+      const race = afterPlanAuthorityRead(arm.engine, () =>
+        bindCredential(arm.engine, { kind: 'token', id: tokenId }, { member: 'alice-example' }));
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', 'notes/lunch', id => { tokenId = id; }); }
+      finally { race.restore(); }
+      const entity = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, fired: race.fired(), outcome: reply.outcome, reason: entity?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'written', reason: 'page_not_found', timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a member disabled while the call runs takes no timeline entry and no backlink on an existing page, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      const race = afterPlanAuthorityRead(arm.engine, () => disableMember(arm.engine, 'bob-example'));
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { race.restore(); await enableMember(arm.engine, 'bob-example').catch(() => undefined); }
+      const entity = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, fired: race.fired(), outcome: reply.outcome, reason: entity?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'written', reason: 'page_not_found', timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('an owner demoted while its mention write runs on its owner-only source takes no timeline entry and no backlink, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      await setOwner(arm.engine, 'bob-example');
+      await setSourceFlag(arm.engine, SRC, 'owner_only');
+      const race = afterPlanAuthorityRead(arm.engine, () => setOwner(arm.engine, 'alice-example'));
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { race.restore(); await setOwner(arm.engine, 'bob-example'); }
+      const entity = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, fired: race.fired(), outcome: reply.outcome, reason: entity?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'written', reason: 'page_not_found', timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
 });

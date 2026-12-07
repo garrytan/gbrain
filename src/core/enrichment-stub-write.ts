@@ -35,8 +35,8 @@ import { contentRefusalError, isContentRefusal, settleContentDisposition } from 
 import { isAvailable } from './ai/gateway.ts';
 import { authorizeWrite, submissionAuthority } from './persistence/authority.ts';
 import type { WriteAuthority } from './persistence/model.ts';
-import { defaultSourceMemberWriter, folderReadersStillHold, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
-  ownerOnlyWriteStillAllowed, pageNotVisibleError, remoteLabelsChecked, remoteTargetHidden } from './persistence/page-visibility.ts';
+import { authorizePageVisibility, defaultSourceMemberWriter, folderReadersStillHold, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
+  ownerOnlyWriteStillAllowed, remoteLabelsChecked } from './persistence/page-visibility.ts';
 import { deriveTrust, lowerToDerivedTier, recordTaintEdges } from './trust/taint.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { derivedGateInput } from './trust/derived-gate.ts';
@@ -66,8 +66,10 @@ export interface StubWrite {
   /**
    * The entity's later steps (timeline entry, backlink), run in the stub's write transaction after the stub is lowered,
    * so the stub commits with them or not at all. A throw there refuses the stub, never falls back to the direct write.
+   * The writer's write authority is passed so the steps' checks read the caller live (MF2); absent for a caller the
+   * write leaves unchecked.
    */
-  afterSave?: (tx: BrainEngine) => Promise<void>;
+  afterSave?: (tx: BrainEngine, authority?: WriteAuthority) => Promise<void>;
 }
 
 /**
@@ -161,7 +163,7 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     }
     if (!written) { refusedAtWrite = unreadable(slug); throw refusedAtWrite; }
     if (w.afterSave) {
-      try { await w.afterSave(tx); } catch (error) { refusedAtWrite = afterSaveRefusal(slug, error); throw refusedAtWrite; }
+      try { await w.afterSave(tx, writer?.authority ?? undefined); } catch (error) { refusedAtWrite = afterSaveRefusal(slug, error); throw refusedAtWrite; }
       const saved: WrittenStub = written;
       saved.revision = (await writtenAt(tx, sourceId, slug, id!))?.revision ?? saved.revision;
     }
@@ -248,7 +250,7 @@ function unreadable(slug: string): OperationError {
 /** Typed errors of the write-time check that say the check could not run, not that the write is refused. F6: a storage
  * or runtime failure (the store cannot read its records, a deadline passed, the engine closed, a capability is missing)
  * is one of them, so it fails the call instead of failing open as a missing page. */
-const CHECK_FAILURES: ReadonlySet<string> = new Set(['internal_error', 'access_identity_unavailable',
+export const CHECK_FAILURES: ReadonlySet<string> = new Set(['internal_error', 'access_identity_unavailable',
   'rust_store_unreadable', 'timeout', 'engine_closed', 'engine_capability_missing']);
 
 /**
@@ -275,7 +277,11 @@ export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, s
       if (stub.authority) {
         try {
           await grantStillHolds(tx, stub.authority, stub.slug);
-          if (stub.mustRead && await remoteTargetHidden(tx, stub.authority.remote, stub.sourceId, stub.slug)) throw pageNotVisibleError();
+          // MF2: the caller's read of the page is judged live, from its write authority — the same check put_page's
+          // publication runs (authorizePageVisibility), which re-resolves the member the authority is bound to, that
+          // member's labelled-only flag and the owner-only test from the rows — and not with the caller-access record
+          // the request started under, which a mid-call change to the caller's own access never reaches.
+          if (stub.mustRead) await authorizePageVisibility(tx, stub.authority, stub.slug);
         } catch (error) {
           // Only a typed refusal (a revoked grant, a changed source, a page the caller no longer reads) skips the name;
           // a storage failure, or a member lookup that failed (access_identity_unavailable, which is retryable), is

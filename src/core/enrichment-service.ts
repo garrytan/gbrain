@@ -36,10 +36,12 @@ import { confirmedCoMembers } from './entity-identity.ts';
 import type { SearchResult } from './types.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
-import { remoteReadPolicySql, remoteTargetHidden, remoteTargetUnreadable } from './persistence/page-visibility.ts';
+import { remoteReadPolicySql, remoteTargetHidden, remoteTargetUnreadable, authorizePageVisibility } from './persistence/page-visibility.ts';
+import { CHECK_FAILURES } from './enrichment-stub-write.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
 import { deriveTrust, lowerDerivedPageIn, lowerToDerivedTier, type TaintRef } from './trust/taint.ts';
+import type { WriteAuthority } from './persistence/model.ts';
 import { derivedGateConfig, derivedGateInput, recordTimelineFlag, timelineRowAllowed } from './trust/derived-gate.ts';
 import { assessTimelineForGate } from './write-gate.ts';
 import { renderTimelineEntry, spliceTimelineBlock } from './timeline-write-through.ts';
@@ -423,7 +425,7 @@ async function planEntityOnce(
     // The timeline entry and backlink are saved in the stub's own write transaction, after the stub is lowered.
     try {
       stub = await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title }, plannedIncarnation,
-        afterSave: async tx => { mentioned = await mentionIn!(tx); } });
+        afterSave: async (tx, authority) => { mentioned = await mentionIn!(tx, authority); } });
     } catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
@@ -439,7 +441,7 @@ async function planEntityOnce(
     // refuses it after the recheck as before. A refused recheck wrote nothing, so the name answers as not found.
     let done: { value: Mentioned } | null;
     try {
-      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust, sourceUnlinkable(opts) || !lockableSlug(request.sourceSlug) ? [] : [{ sourceId, slug: request.sourceSlug }])
+      done = stub ? await onWrittenStub(engine, stub, async tx => mentionIn!(tx, stub.authority), derivation.trust, sourceUnlinkable(opts) || !lockableSlug(request.sourceSlug) ? [] : [{ sourceId, slug: request.sourceSlug }])
         : { value: await maintenanceTransaction(engine, mentionIn!, derivation.trust) };
     } catch (error) { throw mentionRefusal(slug, error); }
     if (!done) return notFound();
@@ -475,12 +477,12 @@ interface Mentioned { timelineAdded: boolean; backlinkCreated: boolean }
  */
 async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | undefined, opts: EnrichmentTrustOptions | undefined,
   request: EnrichmentRequest, sourceId: string, scope: { sourceId: string } | undefined, slugNow: () => string,
-  derivation: Awaited<ReturnType<typeof deriveTrust>>): Promise<(tx: BrainEngine) => Promise<Mentioned>> {
+  derivation: Awaited<ReturnType<typeof deriveTrust>>): Promise<(tx: BrainEngine, authority?: WriteAuthority) => Promise<Mentioned>> {
   const entry = timelineEntryFor(request.sourceSlug, request.context, opts?.sourceRedacted === undefined);
   // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
   const assessment = assessTimelineForGate(entry, derivedGateInput(derivation.trust), await derivedGateConfig(engine));
   const remoteCaller = ctx !== undefined && ctx.remote !== false;
-  return async tx => {
+  return async (tx, authority) => {
     const slug = slugNow();
     let timelineAdded = false;
     if (timelineRowAllowed(assessment)) {
@@ -490,12 +492,32 @@ async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | und
     }
     if (sourceUnlinkable(opts)) return { timelineAdded, backlinkCreated: false };
     await tx.lockPageKeys([{ sourceId, slug: request.sourceSlug }]);
-    const linkable = remoteCaller ? !await remoteTargetUnreadable(tx, ctx!.remote, sourceId, request.sourceSlug)
+    // MF2: a checked caller's read of the source page is judged live, from its write authority (put_page's publication
+    // check, which re-resolves the member the authority is bound to), never with the caller-access record the request
+    // started under — a member disabled, relabelled or rebound while the call ran takes no link.
+    const linkable = remoteCaller ? !await sourceUnreadableForWriter(tx, authority, ctx!.remote, sourceId, request.sourceSlug)
       : !!await tx.readPageSnapshot(request.sourceSlug, { sourceId }); // a live page only: a deleted source page gets no backlink
     if (!linkable) return { timelineAdded, backlinkCreated: false };
     await tx.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
     return { timelineAdded, backlinkCreated: true };
   };
+}
+
+/**
+ * Whether the caller must treat the source page as missing: no live row, or one the writer cannot read at that point.
+ * With the writer's write authority (MF2), the page is judged as put_page's publication judges a write target
+ * (authorizePageVisibility), which re-resolves the member the authority is bound to and that member's access from the
+ * rows; without one, the caller-access record the request started under decides, as before. A check that could not run
+ * (CHECK_FAILURES) is rethrown, so it fails the call instead of answering as a missing page.
+ */
+async function sourceUnreadableForWriter(tx: BrainEngine, authority: WriteAuthority | undefined, remote: boolean | undefined,
+  sourceId: string, slug: string): Promise<boolean> {
+  if (!authority) return await remoteTargetUnreadable(tx, remote, sourceId, slug);
+  if (!await tx.readPageSnapshot(slug, { sourceId })) return true; // a live page only
+  try { await authorizePageVisibility(tx, authority, slug); return false; } catch (error) {
+    if (error instanceof OperationError && CHECK_FAILURES.has(error.code)) throw error;
+    return true; // the writer may not read the page: no link, the reply a missing source page gets
+  }
 }
 
 /** A fault in an entity's mention steps, as the typed refusal that names it (enrichEntities adds the entities written before it). */
