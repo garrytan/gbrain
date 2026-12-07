@@ -41,7 +41,7 @@
  */
 
 import { homedir } from 'os';
-import { join, resolve } from 'path';
+import { join } from 'path';
 import { execFileSync } from '../core/spawn.ts';
 import { type BenchmarkEngineKind, brainRecycler, createBenchmarkBrain, LME_BRAIN_RECYCLE_EVERY, openFirstBenchmarkBrain, parseBenchmarkEngineKind, resetTables } from '../eval/longmemeval/harness.ts';
 export { LME_BRAIN_RECYCLE_EVERY };
@@ -75,7 +75,7 @@ import {
   type RowLike,
 } from '../eval/longmemeval/judge-lane.ts';
 import { anyRowJudged, buildQaAccuracy, type QaAccuracyBlock } from '../eval/longmemeval/qa-accuracy.ts';
-import { buildLongMemEvalRunRecord, copyPriorQuestionRows, emitByTypeSummary, formatQaAccuracyStderr, formatRecallBucketsStderr, makeEmitter, compactJsonlByQuestionId } from '../eval/longmemeval/emit.ts';
+import { buildLongMemEvalRunRecord, copyPriorQuestionRows, emitByTypeSummary, formatQaAccuracyStderr, formatRecallBucketsStderr, makeEmitter, compactJsonlByQuestionId, sameOutputFile } from '../eval/longmemeval/emit.ts';
 import type { BudgetLedger, JudgeChatFn } from '../eval/shared/judge-runner.ts';
 import {
   addRowToBucket,
@@ -113,15 +113,9 @@ import {
   type RetrievalPins,
 } from '../eval/longmemeval/run-config.ts';
 import {
-  checkResumeConfigHash,
-  checkResumeReaderConfig,
-  classifyDegradation,
-  countDegradation,
-  isScoredQuestionRow,
-  loadExpansionReplay,
-  loadResumeSet,
-  readJsonlRows,
-  seedBucketsFromRows,
+  checkResumeConfigHash, checkResumeQuestionContent, checkResumeReaderConfig,
+  classifyDegradation, countDegradation, isScoredQuestionRow, loadExpansionReplay,
+  loadResumeSet, questionContentFingerprint, readJsonlRows, seedBucketsFromRows,
   type RowSearchMeta,
 } from '../eval/longmemeval/resume.ts';
 import { EmbeddingCache, installEmbedCache, type EmbedTransportFn, type InstalledEmbedCache } from '../eval/shared/embed-cache.ts';
@@ -679,8 +673,9 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     try { return [q.question_id, normalizeSessions(q).map(x => x.session_id)] as const; } catch { return [q.question_id, []] as const; }
   }));
   const seedCtx = (k: number, includeAbstention: boolean) => ({ goldByQid, haystackByQid, k, includeAbstention });
-  /** Dataset row by id — the judge backfill takes question_type / answer from the dataset, not the row. */
+  /** Dataset row & content fingerprint by id — backfill and resume integrity use these. */
   const questionByQid = new Map<string, DatasetQuestion>(questions.map(q => [q.question_id, q]));
+  const fingerprintByQid = new Map<string, string>(questions.map(q => [q.question_id, questionContentFingerprint(q)]));
 
   if (opts.questionIdsPath) {
     try {
@@ -915,7 +910,13 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
   /** Prior rows the --judge backfill judges from their stored hypothesis. */
   let backfill: RowLike[] = [];
   if (opts.resumeFromPath) {
-    priorRows = readJsonlRows(opts.resumeFromPath);
+    const rawPriorRows = readJsonlRows(opts.resumeFromPath);
+    priorRows = rawPriorRows.filter(r => r.kind !== 'by_type_summary' && typeof r.question_id === 'string' && selectedQuestionIds.has(r.question_id));
+    const cMsg = checkResumeQuestionContent(rawPriorRows, fingerprintByQid, selectedQuestionIds, datasetSha256);
+    if (cMsg) {
+      if (!opts.allowMixedRunConfig) { process.stderr.write(`${cMsg} Refusing to mix datasets; pass --allow-mixed-run-config to override.\n`); fail(1); return; }
+      resumeMixedConfig = true; process.stderr.write(`${cMsg} Continuing (--allow-mixed-run-config).\n`);
+    }
     const readerCheck = checkResumeReaderConfig(priorRows, readerConfig, normalizeModelId(model), opts.retrievalOnly, opts.judge);
     if (readerCheck.mismatched > 0 || readerCheck.unknown > 0) {
       process.stderr.write(`[longmemeval] resume: reader configuration mismatch (${readerCheck.mismatched} different, ${readerCheck.unknown} unknown). Refusing to mix reader modes, prompts, models or budgets even with --allow-mixed-run-config.\n`);
@@ -970,7 +971,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     // Same-file resume ALWAYS appends (judge or not): rows persist as they land, so a
     // timeout/kill loses at most the in-flight question; the file is compacted to one
     // row per question_id (last wins) before the summary is written.
-    const sameResumeOutput = Boolean(opts.outputPath && resolve(opts.outputPath) === resolve(opts.resumeFromPath));
+    const sameResumeOutput = sameOutputFile(opts.outputPath, opts.resumeFromPath);
     if (sameResumeOutput) appendOutput = true;
     if (questions.length === 0 && backfill.length === 0) {
       process.stderr.write(`[longmemeval] resume: nothing to do (all questions already answered${opts.judge ? ' and judged' : ''}).\n`);
@@ -1283,7 +1284,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
           if (typeof extra.slug_collision === 'number' && extra.slug_collision > 0) slugCollisions++;
           const errorRow: RowLike = buildQuestionErrorRow({
             question_id: q.question_id, question: q.question, question_type: q.question_type,
-            error: message, retrieval_config_hash: retrievalHash, engine_kind: brain.kind, telemetry, extra,
+            error: message, retrieval_config_hash: retrievalHash, question_fingerprint: fingerprintByQid.get(q.question_id), engine_kind: brain.kind, telemetry, extra,
           });
           emitter.emit(errorRow);
           qaRows.push(errorRow);
@@ -1499,7 +1500,7 @@ async function runOneQuestion(
       reader_max_tokens: ctx.readerConfig.maxTokens,
       reader_config_hash: ctx.readerHash,
       reader_finish_reason: answer.finish_reason, reader_usage: answer.usage,
-      reader_input_tokens: abstained ? null : (answer.usage?.total_input_tokens ?? null),
+      reader_input_tokens: abstained ? null : (typeof answer.usage?.total_input_tokens === 'number' && answer.usage.total_input_tokens > 0 ? answer.usage.total_input_tokens : null),
       ...(readerError ? { error: readerError } : {}),
       ...(readerError && answer.text ? { reader_partial_output: answer.text } : {}),
       reader_context_chars: answer.context_chars,
@@ -1523,7 +1524,7 @@ async function runOneQuestion(
   const extra: Record<string, unknown> = {
     ...extra0,
     retrieval_config_hash: ctx.retrievalConfigHash,
-    engine_kind: engine.kind,
+    question_fingerprint: questionContentFingerprint(q), engine_kind: engine.kind,
     ...(searchLatencyMs !== undefined ? { search_latency_ms: searchLatencyMs } : {}),
     retrieved_context_tokens: retrievedContextTokens,
     retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,

@@ -14,7 +14,8 @@
  * line break — both writers throw instead of splitting a JSONL record.
  */
 
-import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { buildMetricGlossaryMeta } from '../../core/eval/metric-glossary.ts';
 import type { SearchMode } from '../../core/search/mode.ts';
 import type { ByTypeSummaryV2, MemScoreSummary, RecallBucket } from './metrics.ts';
@@ -93,10 +94,11 @@ export function compactJsonlByQuestionId(outputPath: string): { rows: number; su
     }
     passthrough.push(line);
   }
+  const target = existsSync(outputPath) ? realpathSync(outputPath) : outputPath;
   const out = [...passthrough, ...order.map((id) => latest.get(id)!)];
-  const tmp = `${outputPath}.compact.tmp`;
+  const tmp = `${target}.compact.tmp`;
   writeFileSync(tmp, out.length > 0 ? out.join('\n') + '\n' : '', 'utf8');
-  renameSync(tmp, outputPath);
+  renameSync(tmp, target);
   return { rows: order.length, superseded, summaries_dropped: summaries };
 }
 
@@ -134,18 +136,54 @@ export function emitByTypeSummary(outputPath: string | undefined, summary: ByTyp
     kept.push(line);
   }
   kept.push(json);
-  const tmp = `${outputPath}.summary.tmp`;
+  const target = existsSync(outputPath) ? realpathSync(outputPath) : outputPath;
+  const tmp = `${target}.summary.tmp`;
   writeFileSync(tmp, kept.join('\n') + '\n', 'utf8');
-  renameSync(tmp, outputPath);
+  renameSync(tmp, target);
 }
 
-/** Copy prior question rows (excluding summaries) into a fresh output file for cross-file resumes. */
-export function copyPriorQuestionRows(outputPath: string, rows: ReadonlyArray<Record<string, unknown>>): void {
-  const em = makeEmitter(outputPath, false);
-  for (const row of rows) {
-    if (row.kind !== 'by_type_summary' && typeof row.question_id === 'string') em.emit(row);
+/**
+ * True when two paths refer to the same underlying file (handles relative vs
+ * absolute spellings, symlinks, hardlinks via dev/ino, and symlinked parents).
+ */
+export function sameOutputFile(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const ra = resolve(a);
+  const rb = resolve(b);
+  if (ra === rb) return true;
+  try {
+    if (existsSync(ra) && existsSync(rb)) {
+      const sa = statSync(ra);
+      const sb = statSync(rb);
+      if (sa.dev === sb.dev && sa.ino === sb.ino && sa.ino !== 0) return true;
+      if (realpathSync(ra) === realpathSync(rb)) return true;
+    }
+    const da = dirname(ra);
+    const db = dirname(rb);
+    if (existsSync(da) && existsSync(db)) {
+      if (join(realpathSync(da), basename(ra)) === join(realpathSync(db), basename(rb))) return true;
+    }
+  } catch (err: unknown) {
+    // silent-read-ok: missing or inaccessible stat/realpath target simply cannot match an existing file
+    const code = (err as { code?: unknown })?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'EACCES' && code !== 'EPERM' && code !== 'ELOOP') throw err;
   }
-  em.close();
+  return false;
+}
+
+/** Atomically copy prior question rows (excluding summaries) into a fresh output file for cross-file resumes. */
+export function copyPriorQuestionRows(outputPath: string, rows: ReadonlyArray<Record<string, unknown>>): void {
+  const lines: string[] = [];
+  for (const row of rows) {
+    if (row.kind === 'by_type_summary' || typeof row.question_id !== 'string') continue;
+    const json = JSON.stringify(row);
+    if (json.includes('\r')) throw new Error('CRLF in JSONL emit (corrupt input)');
+    lines.push(json);
+  }
+  const target = existsSync(outputPath) ? realpathSync(outputPath) : outputPath;
+  const tmp = `${target}.copy.tmp`;
+  writeFileSync(tmp, lines.length > 0 ? lines.join('\n') + '\n' : '', 'utf8');
+  renameSync(tmp, target);
 }
 
 /** Format the per-question-type recall_all@k / recall_any@k stderr breakdown. */

@@ -6,10 +6,10 @@
  * the summary writer and the compactor rename a temp file over the original.
  */
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeEmitter, emitByTypeSummary, compactJsonlByQuestionId } from '../src/eval/longmemeval/emit.ts';
+import { makeEmitter, emitByTypeSummary, compactJsonlByQuestionId, copyPriorQuestionRows, sameOutputFile } from '../src/eval/longmemeval/emit.ts';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'lme-emit-')); });
@@ -143,5 +143,26 @@ describe('compactJsonlByQuestionId (append-as-you-go resume files)', () => {
 
   test('a missing file is a no-op', () => {
     expect(compactJsonlByQuestionId(join(dir, 'nope.ndjson'))).toEqual({ rows: 0, superseded: 0, summaries_dropped: 0 });
+  });
+
+  test('sameOutputFile detects symlinks and hardlinks, and copyPriorQuestionRows writes atomically', () => {
+    const orig = join(dir, 'orig.jsonl');
+    const sym = join(dir, 'sym.jsonl');
+    const hard = join(dir, 'hard.jsonl');
+    const other = join(dir, 'other.jsonl');
+    writeFileSync(orig, JSON.stringify({ question_id: 'q1', hypothesis: 'ok' }) + '\n', 'utf8');
+    symlinkSync(orig, sym);
+    linkSync(orig, hard);
+    expect(sameOutputFile(orig, sym)).toBe(true);
+    expect(sameOutputFile(orig, hard)).toBe(true);
+    expect(sameOutputFile(orig, other)).toBe(false);
+    copyPriorQuestionRows(other, [
+      { question_id: 'q1', hypothesis: 'ok' },
+      { kind: 'by_type_summary', skipped: true },
+    ]);
+    expect(lines(other)).toEqual([{ question_id: 'q1', hypothesis: 'ok' }]);
+    expect(existsSync(`${other}.copy.tmp`)).toBe(false);
+    compactJsonlByQuestionId(sym);
+    expect(lstatSync(sym).isSymbolicLink()).toBe(true);
   });
 });

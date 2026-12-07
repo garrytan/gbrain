@@ -434,10 +434,10 @@ function isDeterministicNoReaderAbstention(row: Record<string, unknown>): boolea
 }
 
 function readerInputTokensOf(row: Record<string, unknown>): number | null {
-  if (isFiniteNonNeg(row.reader_input_tokens)) return row.reader_input_tokens;
+  if (isFiniteNonNeg(row.reader_input_tokens)) return row.reader_input_tokens > 0 ? row.reader_input_tokens : null;
   if (row.reader_input_tokens === null) return null;
   const usage = row.reader_usage as { total_input_tokens?: unknown } | null | undefined;
-  if (isFiniteNonNeg(usage?.total_input_tokens)) return usage.total_input_tokens;
+  if (isFiniteNonNeg(usage?.total_input_tokens) && usage.total_input_tokens > 0) return usage.total_input_tokens;
   return null;
 }
 
@@ -471,6 +471,7 @@ export function buildMemScoreSummary(
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
     if (row.kind === 'by_type_summary' || typeof row.question_id !== 'string') continue;
+    if (ctx.selectedQuestionIds && !ctx.selectedQuestionIds.has(row.question_id)) continue;
     byQid.set(row.question_id, row);
   }
   const deduped = [...byQid.values()];
@@ -500,6 +501,8 @@ export function buildMemScoreSummary(
   const observedEngines = new Set<'pglite' | 'postgres' | 'rust'>();
   let missingEngineRows = 0;
   let recallExpectedFromRows = 0;
+  let replayedLatencyRows = 0;
+  let nonReplayedLatencyRows = 0;
 
   for (const row of deduped) {
     const qid = row.question_id as string;
@@ -522,6 +525,8 @@ export function buildMemScoreSummary(
 
     if (isFiniteNonNeg(row.search_latency_ms)) {
       searchLatencies.push(row.search_latency_ms);
+      if (row.expansion_replayed === true) replayedLatencyRows++;
+      else nonReplayedLatencyRows++;
     }
 
     if (isFiniteNonNeg(row.retrieved_context_tokens)) {
@@ -642,6 +647,9 @@ export function buildMemScoreSummary(
     if (qualityStats.n_missing > 0) incompleteReasons.push('incomplete_recall');
   }
 
+  if (qualityStats.value === null && !incompleteReasons.includes('incomplete_qa_accuracy') && !incompleteReasons.includes('incomplete_recall')) {
+    incompleteReasons.push('missing_quality');
+  }
   if (deduped.length === 0 || selectedExpected === 0) incompleteReasons.push('no_rows');
   if (missingSelected > 0) incompleteReasons.push('missing_selected_questions');
   if (preSearchFailures > 0) incompleteReasons.push('pre_search_failures');
@@ -655,6 +663,7 @@ export function buildMemScoreSummary(
     incompleteReasons.push('missing_reader_input_tokens');
   }
   if (mixedConfig) incompleteReasons.push('mixed_run_config');
+  if (replayedLatencyRows > 0 && nonReplayedLatencyRows > 0) incompleteReasons.push('mixed_expansion_replay');
   if (mixedTokenBasis) incompleteReasons.push('mixed_token_basis');
   else if (contextTokenStats.n_observed > 0 && tokenBasis === 'unknown') incompleteReasons.push('unknown_token_basis');
   if (mixedEngine) incompleteReasons.push('mixed_engine_kind');
@@ -709,6 +718,7 @@ export function buildQuestionErrorRow(input: {
   question_type: string;
   error: string;
   retrieval_config_hash: string;
+  question_fingerprint?: string;
   engine_kind: string;
   telemetry?: QuestionTelemetry;
   extra?: Record<string, unknown>;
@@ -722,6 +732,7 @@ export function buildQuestionErrorRow(input: {
     hypothesis: '',
     error: input.error,
     retrieval_config_hash: input.retrieval_config_hash,
+    ...(input.question_fingerprint ? { question_fingerprint: input.question_fingerprint } : {}),
     engine_kind: t?.engine_kind ?? input.engine_kind,
     ...(hasSearch
       ? {

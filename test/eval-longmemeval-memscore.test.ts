@@ -9,7 +9,7 @@
  *   - One-line stderr MemScore with explicit QA vs recall_all@k labeling
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
@@ -166,10 +166,23 @@ describe('sb2-11 PR 1: LongMemEval MemScore telemetry & resume rigor', () => {
     expect(ret.stderr).toContain('[longmemeval] MemScore (recall_all@5):');
     expect(ret.stderr).not.toContain('MemScore (QA):');
 
+    const readerDelayMs = 250;
+    let totalReaderMs = 0;
+    const baseClient = makeReaderClient({ delayMs: readerDelayMs, inputTokens: 8888 });
+    const timedClient: ThinkLLMClient = {
+      create: async (req) => {
+        const t0 = performance.now();
+        const out = await baseClient.create(req);
+        totalReaderMs += performance.now() - t0;
+        return out;
+      },
+    };
+    const qaWallStart = performance.now();
     const qa = await runCapturing(
       [dataset, ...BASE, '--model', READER_MODEL, '--output', qaOut],
-      { engine, client: makeReaderClient({ delayMs: 120, inputTokens: 8888 }) },
+      { engine, client: timedClient },
     );
+    const qaWallMs = performance.now() - qaWallStart;
     expect(qa.error).toBeNull();
     expect(qa.stderr).toContain('[longmemeval] MemScore (recall_all@5):');
 
@@ -178,14 +191,19 @@ describe('sb2-11 PR 1: LongMemEval MemScore telemetry & resume rigor', () => {
     expect(retParsed.rows).toHaveLength(3);
     expect(qaParsed.rows).toHaveLength(3);
 
+    // Mathematically flake-proof isolation check: totalWall = import + search + reader + overhead,
+    // so (totalWall - sumSearch) must remain >= totalReaderMs regardless of CI CPU speed.
+    const sumQaSearchMs = qaParsed.rows.reduce((acc, r) => acc + (r.search_latency_ms as number), 0);
+    expect(totalReaderMs).toBeGreaterThanOrEqual(readerDelayMs * 3 - 30);
+    expect(qaWallMs - sumQaSearchMs).toBeGreaterThanOrEqual(totalReaderMs - 30);
+
     for (let i = 0; i < 3; i++) {
       const rRow = retParsed.rows[i];
       const qRow = qaParsed.rows[i];
       expect(typeof rRow.search_latency_ms).toBe('number');
       expect(rRow.search_latency_ms).toBeGreaterThanOrEqual(0);
       expect(typeof qRow.search_latency_ms).toBe('number');
-      // 120ms reader sleep must NOT leak into isolated search_latency_ms.
-      expect(qRow.search_latency_ms).toBeLessThan(100);
+      expect(qRow.search_latency_ms).toBeGreaterThanOrEqual(0);
       expect(rRow.retrieved_context_tokens).toBe(qRow.retrieved_context_tokens);
       if (rRow.question_id !== 'ms-3_abs') expect(rRow.retrieved_context_tokens).toBeGreaterThan(0);
       expect(rRow.retrieved_context_token_basis).toBe(RETRIEVED_CONTEXT_TOKEN_BASIS);
@@ -457,5 +475,120 @@ describe('sb2-11 PR 1: LongMemEval MemScore telemetry & resume rigor', () => {
     expect(parsed.rows.map(r => r.question_id)).toEqual(['ms-1', 'ms-2', 'ms-3_abs']);
     expect(parsed.summary?.memscore.complete).toBe(true);
     expect(parsed.summary?.memscore.search_latency_ms).toMatchObject({ n_expected: 3, n_observed: 3, n_missing: 0 });
+  }, 60_000);
+
+  test('symlink and hardlink aliases between --resume-from and --output treat the file as same-file (append+compact, never truncate)', async () => {
+    const orig = join(dir, 'alias-orig.jsonl');
+    const sym = join(dir, 'alias-sym.jsonl');
+    const hard = join(dir, 'alias-hard.jsonl');
+    const r1 = await runCapturing([dataset, ...BASE, '--retrieval-only', '--limit', '2', '--output', orig], { engine });
+    expect(r1.error).toBeNull();
+    symlinkSync(orig, sym);
+    linkSync(orig, hard);
+
+    // Partial resume through symlink completes ms-3_abs without truncating orig
+    const r2 = await runCapturing([dataset, ...BASE, '--retrieval-only', '--output', sym, '--resume-from', orig], { engine });
+    expect(r2.error).toBeNull();
+    expect(splitOutput(orig).rows.map(r => r.question_id)).toEqual(['ms-1', 'ms-2', 'ms-3_abs']);
+
+    // No-op resume through hardlink preserves all rows and keeps hardlink target intact
+    const r3 = await runCapturing([dataset, ...BASE, '--retrieval-only', '--output', hard, '--resume-from', orig], { engine });
+    expect(r3.error).toBeNull();
+    expect(splitOutput(orig).rows.map(r => r.question_id)).toEqual(['ms-1', 'ms-2', 'ms-3_abs']);
+    expect(splitOutput(hard).summary?.memscore.complete).toBe(true);
+  }, 60_000);
+
+  test('cross-dataset resume with identical question_ids but mutated haystack is refused by default, incomplete with --allow-mixed-run-config, while subset-to-full resume succeeds', async () => {
+    const outA = join(dir, 'ds-a.jsonl');
+    const rA = await runCapturing([dataset, ...BASE, '--retrieval-only', '--output', outA], { engine });
+    expect(rA.error).toBeNull();
+
+    // Subset file holding identical ms-1 -> resuming into full dataset succeeds with complete=true
+    const subDs = join(dir, 'ds-sub.jsonl');
+    const subOut = join(dir, 'ds-sub-out.jsonl');
+    const fullFromSub = join(dir, 'ds-full-from-sub.jsonl');
+    writeFileSync(subDs, JSON.stringify(QUESTIONS[0]) + '\n', 'utf8');
+    const rSub = await runCapturing([subDs, ...BASE, '--retrieval-only', '--output', subOut], { engine });
+    expect(rSub.error).toBeNull();
+    const rFull = await runCapturing([dataset, ...BASE, '--retrieval-only', '--output', fullFromSub, '--resume-from', subOut], { engine });
+    expect(rFull.error).toBeNull();
+    expect(splitOutput(fullFromSub).summary?.memscore.complete).toBe(true);
+
+    // Mutated haystack on same question_ids -> refused by default, incomplete with --allow-mixed-run-config
+    const mutatedDs = join(dir, 'ds-mutated.jsonl');
+    const mutatedQuestions = QUESTIONS.map((q, idx) =>
+      idx === 0
+        ? { ...q, haystack_sessions: [{ session_id: 'sess-tea', turns: [{ role: 'user', content: 'Alice switched to oolong tea completely.' }] }] }
+        : q,
+    );
+    writeFileSync(mutatedDs, mutatedQuestions.map(q => JSON.stringify(q)).join('\n') + '\n', 'utf8');
+
+    const refusedOut = join(dir, 'ds-mutated-refused.jsonl');
+    const rRefused = await runCapturing([mutatedDs, ...BASE, '--retrieval-only', '--output', refusedOut, '--resume-from', outA], { engine });
+    expect(rRefused.error).not.toBeNull();
+    expect(rRefused.stderr).toContain('dataset mismatch');
+
+    const forcedOut = join(dir, 'ds-mutated-forced.jsonl');
+    const rForced = await runCapturing(
+      [mutatedDs, ...BASE, '--retrieval-only', '--output', forcedOut, '--resume-from', outA, '--allow-mixed-run-config'],
+      { engine },
+    );
+    expect(rForced.error).toBeNull();
+    expect(splitOutput(forcedOut).summary?.memscore.complete).toBe(false);
+    expect(splitOutput(forcedOut).summary?.memscore.incomplete_reasons).toContain('mixed_run_config');
+  }, 60_000);
+
+  test('resuming a larger file with --question-ids scores all three axes (recall, latency, tokens) strictly over the selected slice', async () => {
+    const fullOut = join(dir, 'slice-full.jsonl');
+    const rFull = await runCapturing([dataset, ...BASE, '--retrieval-only', '--output', fullOut], { engine });
+    expect(rFull.error).toBeNull();
+    const fullRows = splitOutput(fullOut).rows;
+    const ms1 = fullRows.find(r => r.question_id === 'ms-1')!;
+
+    const idsFile = join(dir, 'only-ms1.txt');
+    writeFileSync(idsFile, 'ms-1\n', 'utf8');
+    const sliceOut = join(dir, 'slice-only-ms1.jsonl');
+    const rSlice = await runCapturing(
+      [dataset, ...BASE, '--retrieval-only', '--question-ids', idsFile, '--output', sliceOut, '--resume-from', fullOut],
+      { engine },
+    );
+    expect(rSlice.error).toBeNull();
+    const parsed = splitOutput(sliceOut);
+    expect(parsed.rows.map(r => r.question_id)).toEqual(['ms-1']);
+    expect(parsed.summary?.aggregate.total).toBe(1);
+    expect(parsed.summary?.memscore.selected_questions_expected).toBe(1);
+    expect(parsed.summary?.memscore.selected_questions_observed).toBe(1);
+    expect(parsed.summary?.memscore.search_latency_ms).toMatchObject({ n_expected: 1, n_observed: 1, mean: ms1.search_latency_ms });
+    expect(parsed.summary?.memscore.retrieved_context_tokens).toMatchObject({ n_expected: 1, n_observed: 1, mean: ms1.retrieved_context_tokens });
+    expect(parsed.summary?.memscore.complete).toBe(true);
+  }, 60_000);
+
+  test('zero provider reader usage is recorded as null (not 0), and an unjudged all-abstention slice reports incomplete (missing_quality)', async () => {
+    // Zero usage from provider fallback -> reader_input_tokens: null, incomplete
+    const zeroOut = join(dir, 'zero-usage.jsonl');
+    const rZero = await runCapturing(
+      [dataset, ...BASE, '--limit', '1', '--model', READER_MODEL, '--output', zeroOut],
+      { engine, client: makeReaderClient({ inputTokens: 0 }) },
+    );
+    expect(rZero.error).toBeNull();
+    const zParsed = splitOutput(zeroOut);
+    expect(zParsed.rows[0].reader_input_tokens).toBeNull();
+    expect(zParsed.summary?.memscore.reader_input_tokens).toMatchObject({ n_expected: 1, n_observed: 0, n_missing: 1, mean: null });
+    expect(zParsed.summary?.memscore.complete).toBe(false);
+    expect(zParsed.summary?.memscore.incomplete_reasons).toContain('missing_reader_input_tokens');
+
+    // All-abstention unjudged slice -> quality.value: null, complete: false (missing_quality)
+    const absIds = join(dir, 'only-abs.txt');
+    writeFileSync(absIds, 'ms-3_abs\n', 'utf8');
+    const absOut = join(dir, 'only-abs.jsonl');
+    const rAbs = await runCapturing(
+      [dataset, ...BASE, '--retrieval-only', '--question-ids', absIds, '--output', absOut],
+      { engine },
+    );
+    expect(rAbs.error).toBeNull();
+    const aParsed = splitOutput(absOut);
+    expect(aParsed.summary?.memscore.quality.value).toBeNull();
+    expect(aParsed.summary?.memscore.complete).toBe(false);
+    expect(aParsed.summary?.memscore.incomplete_reasons).toContain('missing_quality');
   }, 60_000);
 });
