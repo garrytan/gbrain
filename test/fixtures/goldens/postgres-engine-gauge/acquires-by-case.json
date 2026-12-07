@@ -21,6 +21,9 @@
       "raw": 1
     },
     "addTimelineEntry#default": {},
+    "advanceSyncCheckpoint#default": {
+      "raw": 1
+    },
     "batchLoadEmotionalInputs#default": {},
     "batchLoadEmotionalInputs#slugs": {},
     "clearCodeTraversalCache#allSources": {
@@ -191,11 +194,15 @@
     "getVersions#metadataOnly": {},
     "getVersions#sourceId": {},
     "getVersions#sourceIds": {},
+    "holdPageEmbedding#default": {
+      "raw": 1
+    },
     "insertFact#default": {},
     "insertFact#noEntity": {},
     "insertFact#supersedeId+embedding": {},
     "insertFacts#default": {},
     "insertFacts#deleteForPageFirst": {},
+    "insertSource#default": {},
     "invalidateContentDriftEmbeddings#default": {
       "raw": 3,
       "tx": 1
@@ -312,6 +319,9 @@
       "raw": 4,
       "tx": 1
     },
+    "lockSourceForUpdate#default": {
+      "raw": 1
+    },
     "lockSourceRow#default": {
       "raw": 1
     },
@@ -351,6 +361,12 @@
       "raw": 1
     },
     "readEmbeddingStateCounts#ops": {
+      "raw": 1
+    },
+    "readPageSizeRows#default": {
+      "raw": 1
+    },
+    "readPageSizeRows#slugs": {
       "raw": 1
     },
     "readPageSnapshot#default": {},
