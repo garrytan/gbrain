@@ -102,15 +102,9 @@ import {
   type SlugToRawMap,
 } from '../eval/longmemeval/metrics.ts';
 import {
-  buildRunConfig,
-  dedupeQuestions,
-  loadDataset,
-  loadQuestionIds,
-  redactSecrets,
-  retrievalConfigHash,
-  type CacheReceipt,
-  type DatasetQuestion,
-  type RetrievalPins,
+  applyReaderPromptOverride, buildRunConfig, dedupeQuestions, loadDataset,
+  loadQuestionIds, redactSecrets, retrievalConfigHash,
+  type CacheReceipt, type DatasetQuestion, type ReaderPromptOverride, type RetrievalPins,
 } from '../eval/longmemeval/run-config.ts';
 import {
   checkResumeConfigHash, checkResumeQuestionContent, checkResumeReaderConfig,
@@ -545,6 +539,8 @@ export interface RunOpts {
   judgeClient?: JudgeChatFn;
   /** Test seam: base retry backoff for judge timeouts / 429s (default 500ms). */
   judgeBackoffMs?: number;
+  /** Optional reader prompt override (nightly probe directness guidance without altering frozen baselines). */
+  readerPromptOverride?: ReaderPromptOverride;
 }
 
 /** Abort one question with an error row that carries extra diagnostic fields. */
@@ -640,7 +636,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
   let readerConfig: ReaderConfig;
   try {
     opts = parseArgs(args);
-    readerConfig = resolveReaderConfig({ mode: opts.readerMode, maxTokens: opts.readerMaxTokens });
+    readerConfig = applyReaderPromptOverride(resolveReaderConfig({ mode: opts.readerMode, maxTokens: opts.readerMaxTokens }), runOpts.readerPromptOverride);
   } catch (err: any) {
     process.stderr.write(`Error: ${err.message ?? err}\n`);
     fail(1);
