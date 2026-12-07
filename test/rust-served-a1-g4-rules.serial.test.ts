@@ -213,6 +213,23 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
 
   const EVERY_READER = [`member:${ALICE}`, `member:${BOB}`, `member:${CAROL}`, `member:${DANA}`, 'group:team-a'];
 
+  test('g5 readLinkContextOriginPages checks each requested page against the member and source grant', async () => {
+    const refs = [
+      { source_id: 'default', slug: 'notes/household-open' },
+      { source_id: 'default', slug: 'notes/household-hush' },
+      { source_id: 'team', slug: 'notes/team-open' },
+      { source_id: 'spare', slug: 'notes/spare-carol' },
+    ];
+    const ids = (await Promise.all(refs.map(r => owner.getPage(r.slug, { sourceId: r.source_id })))).map(p => p!.id);
+    const slugs: Pick = v => (v as Row[]).map(r => r.slug).sort();
+    expect(await both('readLinkContextOriginPages', [ids], alice, slugs)).toEqual(twice(['notes/household-open']));
+    expect(await both('readLinkContextOriginPages', [ids], bob, slugs)).toEqual(twice(['notes/household-open', 'notes/team-open']));
+    expect(await both('readLinkContextOriginPages', [ids], null, slugs)).toEqual(twice([]));
+    expect(await both('readLinkContextOriginPages', [[ids[1]]], alice, same)).toEqual(twice([]));
+    expect(await both('readLinkContextOriginPages', [[Number.MAX_SAFE_INTEGER]], alice, same)).toEqual(twice([]));
+    expect(await both('readLinkContextOriginPages', [ids], dana, slugs)).toEqual(twice(refs.map(r => r.slug).sort()));
+  });
+
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
     // What the owner answers in process for everyone: the answers the remote caller must not match.
     expect(folder(await owner.readFolderAccess(EVERY_READER))).toEqual({
