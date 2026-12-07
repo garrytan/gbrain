@@ -86,11 +86,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, resetArm, type ParityArm, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
-import { setOwner } from '../../src/core/access/owner.ts';
+import { clearOwner, setOwner } from '../../src/core/access/owner.ts';
 import { setMemberLabelledOnly } from '../../src/core/access/labelled-only.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
@@ -1014,37 +1014,37 @@ describe('engine parity: a change to source default\'s federation never lands be
   }, 120_000);
 });
 
-describe('engine parity: F2, a member\'s page on a source registered while default\'s federation changes waits for that change', () => {
-  /** The member-writer dispatch by bob's bound token on `sourceId`: 'written', or the error code it was refused with. */
-  const dispatchWrite = async (engine: BrainEngine, tool: 'put_page' | 'extract_entities', sourceId: string, slug = 'notes/by-bob'): Promise<string> => {
-    const minted = await mintLegacyToken(engine, { name: `k-bob-${sourceId}-${Math.random().toString(36).slice(2)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [sourceId] });
-    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
-    const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
-    const params = tool === 'put_page' ? { slug, content: '---\ntitle: Note\n---\nHarbor notes.' }
-      : { text: 'Lunch with Kim Example went well.', source_slug: 'notes/lunch' };
-    return dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: ['world'] })
-      .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written',
-        (e: { code?: string }) => String(e.code));
+/** The member-writer dispatch by bob's bound token on `sourceId`: 'written', or the error code it was refused with. */
+const dispatchWrite = async (engine: BrainEngine, tool: 'put_page' | 'extract_entities', sourceId: string, slug = 'notes/by-bob'): Promise<string> => {
+  const minted = await mintLegacyToken(engine, { name: `k-bob-${sourceId}-${Math.random().toString(36).slice(2)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [sourceId] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+  const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+  const params = tool === 'put_page' ? { slug, content: '---\ntitle: Note\n---\nHarbor notes.' }
+    : { text: 'Lunch with Kim Example went well.', source_slug: 'notes/lunch' };
+  return dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: ['world'] })
+    .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written',
+      (e: { code?: string }) => String(e.code));
+};
+
+/** Registers the federated source `fresh` as a typed row (insertSource, never the createSource fixture). */
+const registerFresh = (engine: BrainEngine): Promise<void> => engine.insertSource({ id: 'fresh', name: 'fresh', local_path: null, config: normalizeSourceConfig({ federated: true }) });
+
+/** Pauses a real `sources federate default` right after its transaction wrote default's config, until released. */
+function pauseFederation(engine: BrainEngine): { paused: Promise<void>; release: () => void; restore: () => void } {
+  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const replaceSourceConfig = target.replaceSourceConfig!;
+  let release!: () => void, paused!: () => void;
+  const held = new Promise<void>(r => { release = r; }), isPaused = new Promise<void>(r => { paused = r; });
+  let stopped = false;
+  target.replaceSourceConfig = async function (this: unknown, ...args: unknown[]) {
+    const result = await replaceSourceConfig.apply(this, args);
+    if (!stopped && args[0] === 'default') { stopped = true; paused(); await held; }
+    return result;
   };
+  return { paused: isPaused, release, restore: () => { target.replaceSourceConfig = replaceSourceConfig; } };
+}
 
-  /** Registers the federated source `fresh` as a typed row (insertSource, never the createSource fixture). */
-  const registerFresh = (engine: BrainEngine): Promise<void> => engine.insertSource({ id: 'fresh', name: 'fresh', local_path: null, config: normalizeSourceConfig({ federated: true }) });
-
-  /** Pauses a real `sources federate default` right after its transaction wrote default's config, until released. */
-  function pauseFederation(engine: BrainEngine): { paused: Promise<void>; release: () => void; restore: () => void } {
-    const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-    const replaceSourceConfig = target.replaceSourceConfig!;
-    let release!: () => void, paused!: () => void;
-    const held = new Promise<void>(r => { release = r; }), isPaused = new Promise<void>(r => { paused = r; });
-    let stopped = false;
-    target.replaceSourceConfig = async function (this: unknown, ...args: unknown[]) {
-      const result = await replaceSourceConfig.apply(this, args);
-      if (!stopped && args[0] === 'default') { stopped = true; paused(); await held; }
-      return result;
-    };
-    return { paused: isPaused, release, restore: () => { target.replaceSourceConfig = replaceSourceConfig; } };
-  }
-
+describe('engine parity: F2, a member\'s page on a source registered while default\'s federation changes waits for that change', () => {
   // Two connections: PGLite and single-user Rust serialize writes, so only Postgres interleaves them (the serialized
   // order those arms can run is pinned below; multi-user Rust is pinned by read-set validation further down).
   test.skipIf(!process.env.DATABASE_URL)('a member\'s extract_entities on a source registered while sources federate default runs waits for that change and is refused, never lands with no reader limit (Postgres)', async () => {
@@ -1141,6 +1141,170 @@ describe('engine parity: F2, a member\'s page on a source registered while defau
       // exploit tests above observe (the write waits on the change's row lock).
       expect({ backend: arm.backend, outcome, pairs: calls.filter(c => c.startsWith('lockRegisteredSourceIds')) })
         .toEqual({ backend: arm.backend, outcome: 'written', pairs: ['lockRegisteredSourceIds:["default","fresh"]'] });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  // The orders PGLite, single-user Rust and multi-user Rust can run: a write prepared before the change commits is
+  // refused by its fresh sharing check; a write prepared after it is stamped. Neither is a lock race (one write at a
+  // time on PGLite and single-user Rust; multi-user Rust validates the read set), so both run on every arm.
+  test('a member\'s put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await runSources(arm.engine, ['unfederate', 'default']);
+      await registerFresh(arm.engine);
+      // Preparation reads default's federation (the member-writer read), then the change commits before the write does.
+      const race = changesDuring(arm.engine, () => runSources(arm.engine, ['federate', 'default']), 'readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows']);
+      let refused: string;
+      try { refused = await dispatchWrite(arm.engine, 'put_page', 'fresh'); } finally { race.restore(); }
+      const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+      expect({ backend: arm.backend, fired: race.fired(), outcome: refused, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+      // With the change committed first (the opposite commit order), the same write is stamped, never refused.
+      expect(await dispatchWrite(arm.engine, 'put_page', 'fresh')).toBe('written');
+      expect((await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: F3, a former owner\'s write on an owner-only source registered while the owner changes waits for that change', () => {
+  /** Registers the isolated owner-only source `fresh` as a typed row (insertSource, never the createSource fixture). */
+  const registerOwnerOnlyFresh = (engine: BrainEngine): Promise<void> => engine.insertSource({ id: 'fresh', name: 'fresh', local_path: null, config: normalizeSourceConfig({ owner_only: true, federated: true }) });
+
+  /**
+   * Pauses a real owner change right after its owner write (setConfig for setOwner, unsetConfig for clearOwner),
+   * until released. The change holds every source row it found and has written the owner key, uncommitted, when paused.
+   */
+  function pauseOwnerChange(engine: BrainEngine): { paused: Promise<void>; release: () => void; restore: () => void } {
+    const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const originals = new Map([['setConfig', target.setConfig!], ['unsetConfig', target.unsetConfig!]]);
+    let release!: () => void, paused!: () => void;
+    const held = new Promise<void>(r => { release = r; }), isPaused = new Promise<void>(r => { paused = r; });
+    let stopped = false;
+    const gate = (name: 'setConfig' | 'unsetConfig') => async function (this: unknown, ...args: unknown[]) {
+      const result = await originals.get(name)!.apply(this, args);
+      if (!stopped && args[0] === 'access.owner_member') { stopped = true; paused(); await held; }
+      return result;
+    };
+    target.setConfig = gate('setConfig');
+    target.unsetConfig = gate('unsetConfig');
+    return { paused: isPaused, release, restore: () => { for (const [name, fn] of originals) target[name] = fn; } };
+  }
+
+  /** Runs the race for one owner change: the change pauses, `fresh` is registered owner-only, bob writes there, the change commits. */
+  async function ownerRace(arm: ParityArm, tool: 'put_page' | 'extract_entities',
+    change: 'setOwner' | 'clearOwner' | 'sameOwner'): Promise<{ writeWaited: boolean; outcome: string; page: { slug?: string } | null; owner: string | null }> {
+    const { engine } = arm;
+    await resetArm(arm);
+    await seed(engine, arm.backend);
+    await addMember(engine, 'alice-example');
+    await setOwner(engine, 'bob-example');
+    // No queued projection anywhere: a rebuild of one would wait on the change's source locks and mask the race.
+    while ((await rebuildPendingPageProjections(engine, 100)).rebuilt > 0) { /* drain */ }
+    const gate = pauseOwnerChange(engine);
+    let changeRun: Promise<void> = Promise.resolve(), writeWaited = false, outcome = 'not run';
+    try {
+      changeRun = change === 'setOwner' ? setOwner(engine, 'alice-example').then(() => undefined)
+        : change === 'clearOwner' ? clearOwner(engine).then(() => undefined) : setOwner(engine, 'bob-example').then(() => undefined);
+      await gate.paused;
+      // An owner-only source registered now: the change's lock scan never saw its row.
+      await registerOwnerOnlyFresh(engine);
+      const write = dispatchWrite(engine, tool, 'fresh');
+      writeWaited = await waitsOnLock(engine, write);
+      gate.release();
+      await changeRun;
+      outcome = await write;
+    } finally { gate.release(); gate.restore(); await changeRun.catch(() => undefined); }
+    const page = await engine.getPage(tool === 'put_page' ? 'notes/by-bob' : STUB, { sourceId: 'fresh' });
+    return { writeWaited, outcome, page, owner: await engine.getConfig('access.owner_member') ?? null };
+  }
+
+  // Two connections: PGLite and single-user Rust serialize writes, so only Postgres interleaves them (the serialized
+  // order those arms can run is pinned below; multi-user Rust is pinned by read-set validation further down).
+  for (const change of ['setOwner', 'clearOwner'] as const) {
+    test.skipIf(!process.env.DATABASE_URL)(`a former owner's extract_entities on an owner-only source registered while the owner is ${change === 'setOwner' ? 'changed' : 'cleared'} waits for that change and is refused, never lands in a source that stopped taking its writes (Postgres)`, async () => {
+      const pg = arms().filter(a => a.backend === 'postgres');
+      expect(pg.length).toBe(1);
+      for (const arm of pg) {
+        const race = await ownerRace(arm, 'extract_entities', change);
+        expect({ change, writeWaited: race.writeWaited, outcome: race.outcome, page: race.page?.slug ?? null, owner: race.owner })
+          .toEqual({ change, writeWaited: true, outcome: 'page_not_found', page: null, owner: change === 'setOwner' ? 'alice-example' : null });
+      }
+    }, 120_000);
+  }
+
+  // The shared publication path checks page visibility inside its own transaction (authorizePageVisibility there).
+  test.skipIf(!process.env.DATABASE_URL)('a former owner\'s put_page on an owner-only source registered while the owner changes waits for that change and is refused, never lands in a source that stopped taking its writes (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      const race = await ownerRace(arm, 'put_page', 'setOwner');
+      expect({ writeWaited: race.writeWaited, outcome: race.outcome, page: race.page?.slug ?? null, owner: race.owner })
+        .toEqual({ writeWaited: true, outcome: 'page_not_found', page: null, owner: 'alice-example' });
+    }
+  }, 120_000);
+
+  // The change that names the owner again never refuses the owner's own page: the lock waits, then answers yes.
+  test.skipIf(!process.env.DATABASE_URL)('an owner change that names the owner again never refuses the owner\'s extract_entities on an owner-only source (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      const race = await ownerRace(arm, 'extract_entities', 'sameOwner');
+      expect({ writeWaited: race.writeWaited, outcome: race.outcome, page: race.page?.slug ?? null, owner: race.owner })
+        .toEqual({ writeWaited: true, outcome: 'written', page: STUB, owner: 'bob-example' });
+    }
+  }, 120_000);
+
+  // Owner-absent negative control: with no owner named, or one naming no member, the owner-only source refuses the
+  // write with no lock to wait on — the absence case is a refusal, never a gap the lock would have to cover. The
+  // refusal here happens at preparation (the call may not see the source at all), so the call answers it the way a
+  // missing source page is answered: written, with the entity skipped and nothing stored.
+  test('with no owner, or an owner naming no member, an owner-only source refuses a member\'s extract_entities with page_not_found, on every arm', async () => {
+    for (const arm of arms()) {
+      for (const owner of [null, 'carol-example']) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        if (owner) await arm.engine.setConfig('access.owner_member', owner);
+        await registerOwnerOnlyFresh(arm.engine);
+        const minted = await mintLegacyToken(arm.engine, { name: `k-bob-oo-${Math.random().toString(36).slice(2)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['fresh'] });
+        await bindCredential(arm.engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+        const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(arm.engine), engine: arm.engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+        const reply = await dispatchToolCall(arm.engine, 'extract_entities', { text: 'Lunch with Kim Example went well.', source_slug: 'notes/lunch' },
+          { remote: true, transport: 'http', auth, sourceId: 'fresh', takesHoldersAllowList: ['world'] })
+          .then(out => out.content.map(c => c.text).join(''), (e: { code?: string }) => JSON.stringify({ code: e.code }));
+        const page = await arm.engine.getPage(STUB, { sourceId: 'fresh' });
+        const entity = entityResult(reply, STUB);
+        expect({ backend: arm.backend, owner, stored: page?.slug ?? null, skipped: entity === null ? String(reply).slice(0, 80) : (entity.skipped_reason ?? entity.action) })
+          .toEqual({ backend: arm.backend, owner, stored: null, skipped: 'page_not_found' });
+      }
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  // Mechanism pin (not an exploit): both owner reads of the write transaction (the sharing check and the owner-only
+  // check) read the owner key FOR SHARE, so an owner change still running is waited out instead of answered from the
+  // owner it writes. The last two owner reads of the dispatch are the write transaction's; both must carry the lock.
+  test('the owner-only checks of a member extract_entities read the owner key FOR SHARE in the write transaction, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await setOwner(arm.engine, 'bob-example');
+      await registerOwnerOnlyFresh(arm.engine);
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const getConfigValues = target.getConfigValues!;
+      const reads: string[] = [];
+      target.getConfigValues = async function (this: unknown, ...args: unknown[]) {
+        if ((args[0] as string[] | undefined)?.includes('access.owner_member')) reads.push(JSON.stringify(args[1] ?? null));
+        return getConfigValues.apply(this, args);
+      };
+      let outcome: string;
+      try { outcome = await dispatchWrite(arm.engine, 'extract_entities', 'fresh'); }
+      finally { target.getConfigValues = getConfigValues; }
+      const tail = reads.slice(-2);
+      expect({ backend: arm.backend, outcome, tail, tailLocked: tail.length === 2 && tail.every(r => r.includes('forShare')) })
+        .toEqual({ backend: arm.backend, outcome: 'written', tail: ['{"forShare":true}', '{"forShare":true}'], tailLocked: true });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
