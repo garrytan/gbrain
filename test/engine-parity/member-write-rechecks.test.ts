@@ -168,8 +168,11 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       await seed(arm.engine, arm.backend);
       const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', TEXT));
       const stored = await storedText(arm.engine, STUB);
-      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN), redacted: (stored ?? '').includes('<REDACTED:') })
-        .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, redacted: true });
+      const page = await arm.engine.getPage(STUB, { sourceId: SRC });
+      const entries = await arm.engine.getTimeline(STUB, { limit: 100, sourceId: SRC } as never);
+      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN),
+        frontmatterRedacted: JSON.stringify(page?.frontmatter ?? {}).includes('<REDACTED:'), timelineRedacted: entries.some(e => String(e.source ?? '').includes('<REDACTED:')) })
+        .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, frontmatterRedacted: true, timelineRedacted: true });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

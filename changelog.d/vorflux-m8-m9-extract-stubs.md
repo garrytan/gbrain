@@ -38,4 +38,4 @@
 - On Postgres, a source registered while the brain owner changes is not locked by that change. A member's new page on that source, saved at the same moment, can still be kept under the former owner's sharing.
 
 ### For contributors
-- The privacy fixes in this change were reviewed across model families by `gpt-6.2-astra` (two rounds; each failing case it found is now a test). The two other planned cross-family reviews have not run yet.
+- The privacy fixes in this change were reviewed across model families by `gpt-6.2-astra` (three rounds; each failing case it found is now a test). The two other planned cross-family reviews have not run yet.
