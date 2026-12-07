@@ -34,7 +34,8 @@ import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { archiveRustSource, createRustSource, newRustBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal } from './rust-arm.ts';
 import type { DivergenceRow } from './rust-arm.ts';
-import { setupStep } from './rust-refusals.ts';
+import { isEngineMember, readStopPins, refusalFacts, rustServes, rustServesCapability, setupRefusalStep, setupStep, today, type StopPin } from './rust-refusals.ts';
+import { checkRustTally } from './rust-tally.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
 import type { EngineConfig } from '../../src/core/types.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -185,7 +186,7 @@ export async function resetArm(arm: ParityArm): Promise<void> {
  * method). Harness-only SQL behind the backend switch; a Rust arm supplies its
  * own path here. Cases call this instead of executeRaw.
  */
-export async function createSource(engine: BrainEngine, backend: ParityBackend, id: string, config: Record<string, unknown> = {}, localPath?: string): Promise<void> {
+async function createSourceImpl(engine: BrainEngine, backend: ParityBackend, id: string, config: Record<string, unknown> = {}, localPath?: string): Promise<void> {
   switch (backend) {
     case 'rust':
       await createRustSource(engine, id, config, localPath);
@@ -222,7 +223,7 @@ export async function stampUpdatedAt(engine: BrainEngine, backend: ParityBackend
 }
 
 /** Fixture: archive a source (BrainEngine has no typed "archive source"). Harness-only SQL, as in `createSource`. */
-export async function archiveSource(engine: BrainEngine, backend: ParityBackend, id: string): Promise<void> {
+async function archiveSourceImpl(engine: BrainEngine, backend: ParityBackend, id: string): Promise<void> {
   switch (backend) {
     case 'rust':
       await archiveRustSource(engine, id);
@@ -249,7 +250,7 @@ export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend,
  * Fixture: put a folder access rule (`kind: 'rule'`) or a pending coverage prefix (`kind: 'pending'`) on `prefix` of a
  * source, so the folder-restriction read has something to find. Harness-only SQL behind the backend switch.
  */
-export async function restrictFolder(engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string, kind: 'rule' | 'pending'): Promise<void> {
+async function restrictFolderImpl(engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string, kind: 'rule' | 'pending'): Promise<void> {
   switch (backend) {
     case 'rust':
       throw new Error('restrictFolder: the Rust store has no folder access rules; a case reaching this fixture on the Rust arm must stop on a typed refusal first');
@@ -283,7 +284,15 @@ async function enableBeliefCoverageImpl(engine: BrainEngine, backend: ParityBack
       return assertNever(backend);
   }
 }
+
+/**
+ * The fixtures above run as setup steps: a typed refusal one raises is tagged (rust-refusals.ts `setupStep`), so the Rust
+ * arm can tell a case that stopped in its setup from one that stopped at its own members.
+ */
+export const createSource: typeof createSourceImpl = (...args) => setupStep('createSource', () => createSourceImpl(...args));
+export const archiveSource: typeof archiveSourceImpl = (...args) => setupStep('archiveSource', () => archiveSourceImpl(...args));
 export const enableBeliefCoverage: typeof enableBeliefCoverageImpl = (...args) => setupStep('enableBeliefCoverage', () => enableBeliefCoverageImpl(...args));
+export const restrictFolder: typeof restrictFolderImpl = (...args) => setupStep('restrictFolder', () => restrictFolderImpl(...args));
 
 /** Wrap an engine so every direct method call on the handle is recorded. */
 function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
@@ -330,7 +339,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   let arms: ParityArm[] = [];
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
-  const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  const tally: RustTally = { compared: 0, refused: 0, diverged: 0, stops: [] };
+  // Cases this file declared, and the ones the Rust arm skipped on an `n/a` capability (rust-tally.ts).
+  let registered = 0;
+  let skipped = 0;
   beforeAll(async () => {
     const opened: ParityArm[] = [];
     try {
@@ -347,10 +359,15 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     for (const arm of closing) await arm.close();
     if (closing.some((arm) => arm.backend === 'rust')) {
       console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.diverged} expected divergences`);
+      // The ledger: each case that stopped, with the member that refused it (the tally above only counts them).
+      for (const stop of tally.stops ?? []) console.log(`[rust arm] ${testFile} stopped: "${stop.name}" on ${stop.member} (${stop.capability})${stop.pinned ? ` pinned until ${stop.pinned.due} (${stop.pinned.owner})` : ''}`);
+      const better = checkRustTally(testFile, { ...tally, skipped }, registered);
+      if (better !== null) console.log(better);
     }
   }, 60_000);
 
   function parityTest<T>(name: string, opts: ParityCaseOpts, scenario: ParityScenario<T>): void {
+    registered++;
     test(name, async () => {
       expect(arms.length).toBeGreaterThan(0);
       const results: Array<{ backend: ParityBackend; value: T }> = [];
@@ -367,12 +384,16 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           },
         };
         const runs = armHas(arm.backend, opts.requires);
-        if (!runs && missingCapability(opts.requires!).kind === 'n/a') continue;
+        if (!runs && missingCapability(opts.requires!).kind === 'n/a') {
+          if (arm.backend === 'rust') skipped++;
+          continue;
+        }
         if (arm.backend === 'rust') {
           const divergence = readDivergences().find((row) => row.file === testFile && row.name === name);
+          const pin = readStopPins().find((row) => row.file === testFile && row.name === name);
           try {
             await checkRustArm({ name, opts, run: () => scenario(recordingEngine(arm.engine, calls, refusals), arm.backend, ctx), calls, refusals,
-              reference: results[0], divergence }, tally);
+              reference: results[0], divergence, pin }, tally);
           } finally {
             for (const engine of extra) await engine.disconnect().catch(() => undefined);
           }
@@ -417,7 +438,9 @@ function callerTestFile(stack: string | undefined): string {
 
 /** What the Rust arm did with each case of one file, printed when the file finishes. */
 export interface RustTally {
-  compared: number; refused: number; diverged: number
+  compared: number; refused: number; diverged: number;
+  /** The per-case ledger of stopped cases (optional: a caller that only wants the counts leaves it out). */
+  stops?: Array<{ name: string; member: string; capability: string; pinned?: StopPin }>;
 }
 
 export interface RustCase<T> {
@@ -430,12 +453,63 @@ export interface RustCase<T> {
   /** What the first arm returned: the answer the Rust arm is compared with. */
   reference: { backend: ParityBackend; value: T } | undefined;
   divergence: DivergenceRow | undefined;
+  /** The row of test/rust-stop-pins/ for this case, when it has one. */
+  pin?: StopPin | undefined;
+}
+
+interface RefusalVerdict {
+  /** The member the refusal names (or the setup step, or the capability when it names none). */
+  member: string;
+  capability: string;
+  /** Why the refusal fails the case, or null when it is an honest stop on a member the engine does not serve. */
+  failure: string | null;
+}
+
+/**
+ * Decide what a case's terminal typed refusal means (rust-refusals.ts has the rule). A fixture step the case ran in its
+ * setup that the engine refused fails the case when every member the case declares is served (the case's own members
+ * never ran: a served member went untested); a case that declares a member the engine refuses is a stop anyway. A
+ * refusal by a served member (its own option or input) fails the case; so does a refusal that names a capability the
+ * engine reports as served.
+ */
+function classifyRefusal<T>(c: RustCase<T>, error: unknown): RefusalVerdict {
+  const facts = refusalFacts(error);
+  const member = facts.member ?? facts.capability ?? 'an unnamed member';
+  const capability = facts.capability ?? 'unknown';
+  const pinHint = `fix the member, or pin the case in test/rust-stop-pins/<family>.tsv with an owner and a due date (${c.name})`;
+  const step = setupRefusalStep(error);
+  if (step !== undefined) {
+    const declaredServed = c.opts.methods.filter((m) => rustRefusal(m) === null);
+    if (declaredServed.length === c.opts.methods.length) {
+      return { member, capability, failure: `[rust] "${c.name}": the setup step ${step} was refused (${facts.text ?? member}, capability ${capability}), so the case never reached its own members ` +
+        `(${declaredServed.join(', ')}), which the Rust engine serves; ${pinHint}` };
+    }
+    return { member, capability, failure: null };
+  }
+  if (facts.member !== null && rustServes(facts.member)) {
+    return { member, capability, failure: `[rust] "${c.name}": the Rust engine serves ${facts.member} but it refused (${facts.text}, capability ${capability}); ${pinHint}` };
+  }
+  if (facts.member !== null && !isEngineMember(facts.member) && facts.capability !== null && rustServesCapability(facts.capability)) {
+    return { member, capability, failure: `[rust] "${c.name}": ${facts.text} was refused for capability ${capability}, which the Rust engine reports as served; ${pinHint}` };
+  }
+  return { member, capability, failure: null };
+}
+
+/** A pin must name the member that refused, and must not be past its due date. */
+function checkPin<T>(c: RustCase<T>, member: string): void {
+  const pin = c.pin!;
+  if (pin.member !== member) {
+    throw new Error(`[rust] "${c.name}" has a row in test/rust-stop-pins/ for ${pin.member}, but the refusal names ${member}; update the row`);
+  }
+  if (pin.due < today()) {
+    throw new Error(`[rust] "${c.name}": the stop pin for ${pin.member} (${pin.owner}) was due ${pin.due} and has passed (${pin.reason}); fix the member or move the date`);
+  }
 }
 
 /**
  * The Rust arm's check for one case (rust-arm.ts). A case has exactly three acceptable outcomes on Rust:
  *  - it ends on the typed refusal of a capability it reaches (a member Rust does not serve, or an option a served
- *    member declines), or on the error its `rustStop` pin names: counted as refused. A refusal by a member the engine
+ *    member declines): counted as refused. A refusal by a member the engine
  *    serves, or by a fixture step of the case's setup whose own members are all served, fails the case with that member
  *    named, unless the case has a row in test/rust-stop-pins/ (owner and due date): such a row stops the case without
  *    hiding the gap;
@@ -443,7 +517,6 @@ export interface RustCase<T> {
  *  - it returns a value that differs from the reference in exactly the way its row in test/rust-expected-divergence/
  *    names (a named normaliser maps both sides to one value, and the raw values must still differ so a stale row
  *    fails): counted as diverged.
- * A case with a `rustPendingStop` pin has one outcome instead: write_pending behind exactly the pinned refusal.
  * Anything else fails: a refusal the case caught on its way to some other failure, or to a value, does not make it pass,
  * and a divergence row never excuses a thrown error.
  */
@@ -474,8 +547,19 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
     if (c.divergence) {
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
+    const stop = classifyRefusal(c, outcome.error);
+    if (stop.failure !== null) {
+      if (c.pin === undefined) throw new Error(stop.failure);
+      checkPin(c, stop.member);
+    } else if (c.pin !== undefined) {
+      throw new Error(`[rust] "${c.name}" has a row in test/rust-stop-pins/ (${c.pin.owner}, due ${c.pin.due}) but its refusal (${stop.member}) is no longer one the pin covers; remove the row`);
+    }
     tally.refused++;
+    tally.stops?.push({ name: c.name, member: stop.member, capability: stop.capability, ...(stop.failure !== null ? { pinned: c.pin! } : {}) });
     return;
+  }
+  if (c.pin !== undefined) {
+    throw new Error(`[rust] "${c.name}" has a row in test/rust-stop-pins/ (${c.pin.owner}, due ${c.pin.due}) but the case no longer stops on a refusal; remove the row`);
   }
 
   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
