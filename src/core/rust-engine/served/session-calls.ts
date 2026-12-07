@@ -72,7 +72,9 @@ export interface SessionCallsContext {
    * Replica acks: null once a commit at `position` may be answered as a success, else the `replication_timeout` error
    * (session.ts, replica-gate.ts).
    */
-  afterCommit?(position: { sequence: number; index: number } | null): Promise<Error | null>;
+  afterCommit?(position: { sequence: number; index: number } | null, redactPositions: boolean): Promise<Error | null>;
+  /** True when this principal may not observe replica commit positions. */
+  redactReplicationPositions(): boolean;
   /** True while an ordinary call of this connection holds `id` (admitted or still being prepared, session.ts). */
   callOpen?(id: number): boolean;
   /** True while a call frame with `id` waits to be prepared (session.ts): a transaction frame does not wait behind it. */
@@ -352,7 +354,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
       async () => {
         if (op !== 'commit') { writeFrame({ t: 'result', id, ok: true, value: null }); return; }
         const position = await committedPosition(open.engine);
-        const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position)) : null;
+        const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position), ctx.redactReplicationPositions()) : null;
         writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(ctx.caps().has('positions') ? position : null) });
       },
       (error: unknown) => writeFrame(op === 'rollback' && (error as { rolledBackByClient?: boolean })?.rolledBackByClient

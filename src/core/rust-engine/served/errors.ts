@@ -102,12 +102,14 @@ function positionText(p: { sequence: number; index: number } | null): string {
  * reason `outcome_unknown`). The commit is durable on the primary; a same-id resend reads its stored outcome.
  */
 export function servedReplicationTimeout(member: string, req: string, position: { sequence: number; index: number } | null,
-  timeoutMs: number, ackedThrough: { sequence: number; index: number } | null, end: ReplicationEnd = 'timeout'): OperationError {
+  timeoutMs: number, ackedThrough: { sequence: number; index: number } | null, end: ReplicationEnd = 'timeout', redactPositions = false): OperationError {
+  const at = redactPositions ? '' : ` at ${positionText(position)}`;
+  const replica = redactPositions ? '' : ` position=${positionText(position)} acked_through=${positionText(ackedThrough)}`;
   return opError('replication_timeout',
-    `The primary committed request ${req} at ${positionText(position)}, but replica confirmation did not arrive ${REPLICATION_END_TEXT[end](timeoutMs)}. Do not submit a new write.`,
+    `The primary committed request ${req}${at}, but replica confirmation did not arrive ${REPLICATION_END_TEXT[end](timeoutMs)}. Do not submit a new write.`,
     'Resend the same request id to check its stored outcome; if the replica stays unavailable, the brain-host operator runs the detach step in rust/docs/store/commit-log.md, Replica acks.',
     { reason: 'outcome_unknown', retryable: false,
-      detail: `member=${member} via=served req=${req} position=${positionText(position)} acked_through=${positionText(ackedThrough)} durable=primary rerun=false end=${end}`,
+      detail: `member=${member} via=served req=${req}${replica} durable=primary rerun=false end=${end}`,
       why: 'A brain with an attached replica answers a write only after the replica holds it, so a promoted replica never loses an answered write. Without that confirmation the write is on the primary only.' });
 }
 

@@ -395,10 +395,10 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
-      if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome); return; }
+      if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome, principal!.kind === 'member_token'); return; }
       if (entry.kind === 'attach') {
         // Answered when the running call ends; later frames of this connection do not wait for it.
-        void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome)
+        void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome, principal!.kind === 'member_token')
           : writeFrame({ t: 'result', id, ok: false, error: encodeErr(servedOutcomeUnknown(member, req)) }, member));
         return;
       }
@@ -438,7 +438,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
             (outcome as StoredOutcome & { cid?: string }).cid = cid;
           }
           if (tracked) state.requests.finish(tracked, outcome);
-          if (outcome.ok && call.write) replica.answerCommitted(call, req, outcome, position);
+          if (outcome.ok && call.write) replica.answerCommitted(call, req, outcome, position, principal!.kind === 'member_token');
           else if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
         },
         wrapRun: fn => {
@@ -461,7 +461,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   // Returning callbacks and transactions over the wire (session-calls.ts).
   const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, refuseMalformed, onTxnFrame, closeCalls } = sessionCalls({
     side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
-    afterCommit: position => replica.afterCommit(position),
+    afterCommit: (position, redactPositions) => replica.afterCommit(position, redactPositions), redactReplicationPositions: () => principal?.kind === 'member_token',
   });
 
   // ---- frames ----
