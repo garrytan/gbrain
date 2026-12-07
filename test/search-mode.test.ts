@@ -65,6 +65,7 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       expansion: false,
       // ranker wave — null = legacy weighting (byte-identical to pre-knob fusion).
       expansion_variant_budget: null,
+      subquery_fusion: 'legacy_sum',
       searchLimit: 10,
       reranker_enabled: false,
       reranker_model: 'voyage:rerank-3-lite',
@@ -118,6 +119,7 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       tokenBudget: 12000,
       expansion: false,
       expansion_variant_budget: null,
+      subquery_fusion: 'legacy_sum',
       searchLimit: 25,
       reranker_enabled: true,
       reranker_model: 'voyage:rerank-3-lite',
@@ -171,6 +173,7 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       // GBRA-94 (2026-10-14): off, like the other two bundles.
       expansion: false,
       expansion_variant_budget: null,
+      subquery_fusion: 'legacy_sum',
       searchLimit: 50,
       reranker_enabled: true,
       reranker_model: 'voyage:rerank-3-lite',

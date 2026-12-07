@@ -1426,7 +1426,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.autocut_min_keep',
   'search.autocut_min_top',
   // Ranker wave: shared RRF weight budget for expansion variant lists (mode.ts reads; `legacy` | (0, 4]).
-  'search.expansion_variant_budget',
+  'search.expansion_variant_budget', 'search.subquery_fusion',
   // Ranker wave (R1): relational-arm rows re-pinned above reranked text rows (mode.ts reads; `off` | 0..10).
   'search.relational_rerank_pin',
   // Multi-hop planner (mode.ts reads; boolean) and typed one-hop orientation (boolean; unset follows the planner).

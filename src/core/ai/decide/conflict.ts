@@ -23,6 +23,82 @@ export const CONFLICT_INSTRUCTIONS = 'How does `fact` relate to `candidate`, an 
 /** Neighbours judged per swept fact, and the cosine floor they must clear. */
 export const CONFLICT_NEIGHBOURS = 5;
 export const CONFLICT_MIN_COSINE = 0.8;
+/** S9-only per-embedding-model cosine band overrides: JSON {"provider:model@dims": {"min": 0..1, "max": (min..1 | null)}}. */
+export const S9_CONFLICT_BANDS_KEY = 'decide.slots.conflict.cosine_bands';
+
+export interface S9ConflictBand {
+  min: number;
+  /** Exclusive upper bound (`similarity < max`), or `null` for unbounded above. */
+  max: number | null;
+}
+
+export interface ResolvedS9ConflictBand extends S9ConflictBand {
+  key: string;
+  source: 'override' | 'default';
+}
+
+export const DEFAULT_S9_CONFLICT_BAND: Readonly<S9ConflictBand> = {
+  min: CONFLICT_MIN_COSINE,
+  max: null,
+};
+
+function isValidBandEntry(entry: unknown): entry is S9ConflictBand {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  const { min, max } = entry as { min?: unknown; max?: unknown };
+  if (typeof min !== 'number' || !Number.isFinite(min) || min < 0 || min > 1) return false;
+  if (max === null || max === undefined) return true;
+  return typeof max === 'number' && Number.isFinite(max) && max > min && max <= 1;
+}
+
+export function validateS9ConflictBandsValue(raw: string): string | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return 'must be a JSON object mapping "<model>@<dims>" to { "min": 0..1, "max": (min..1 | null) }'; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return 'must be a JSON object mapping "<model>@<dims>" to { "min": 0..1, "max": (min..1 | null) }';
+  }
+  for (const [key, entry] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!/^[^\s@]+@[1-9]\d*$/.test(key.trim())) {
+      return `has invalid band key '${key}' (expected "<provider:model>@<dims>")`;
+    }
+    if (!isValidBandEntry(entry)) {
+      return `has invalid band for '${key}' (expected { "min": 0..1, "max": null | number in (min, 1] })`;
+    }
+  }
+  return null;
+}
+
+export function parseS9ConflictBandOverrides(raw: string | null | undefined): Record<string, S9ConflictBand> {
+  const out: Record<string, S9ConflictBand> = {};
+  if (!raw?.trim()) return out;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return out; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+  for (const [k, entry] of Object.entries(parsed as Record<string, unknown>)) {
+    const key = k.trim().toLowerCase();
+    if (!/^[^\s@]+@[1-9]\d*$/.test(key) || !isValidBandEntry(entry)) continue;
+    const rawMax = (entry as { max?: number | null }).max;
+    out[key] = { min: entry.min, max: rawMax === undefined ? null : rawMax };
+  }
+  return out;
+}
+
+export function resolveS9ConflictBand(
+  embeddingModel: string | null | undefined,
+  dims: number | null | undefined,
+  overrides?: Readonly<Record<string, S9ConflictBand>>,
+): ResolvedS9ConflictBand {
+  const key = embeddingModel && typeof dims === 'number' && Number.isInteger(dims) && dims > 0
+    ? `${embeddingModel.trim().toLowerCase()}@${dims}`
+    : 'unknown';
+  const ov = overrides?.[key];
+  if (ov) return { key, min: ov.min, max: ov.max, source: 'override' };
+  return { key, min: DEFAULT_S9_CONFLICT_BAND.min, max: DEFAULT_S9_CONFLICT_BAND.max, source: 'default' };
+}
+
+export function inS9ConflictBand(similarity: number, band: S9ConflictBand = DEFAULT_S9_CONFLICT_BAND): boolean {
+  return similarity >= band.min && (band.max === null || similarity < band.max);
+}
+
 /** The watermark only advances past facts created at least this long ago (commit-order lag). */
 export const CONFLICT_WATERMARK_LAG_MS = 60_000;
 export const DEFAULT_PROPOSAL_FLOOR = 0.5;
@@ -127,9 +203,10 @@ export function eligibleCandidate(
   fact: { id: number; source_id: string; entity_slug: string | null; visibility: string },
   c: { id: number; source_id: string; entity_slug: string | null; visibility: string; expired_at: Date | string | null; valid_until: Date | string | null; source_markdown_slug: string | null; similarity: number },
   nowMs: number,
+  band: S9ConflictBand = DEFAULT_S9_CONFLICT_BAND,
 ): boolean {
   return c.id !== fact.id && c.source_id === fact.source_id && c.entity_slug === fact.entity_slug && c.visibility === fact.visibility
     && c.expired_at === null && (c.valid_until === null || new Date(c.valid_until).getTime() > nowMs)
     && (!c.source_markdown_slug || c.source_markdown_slug === fact.entity_slug)
-    && c.similarity >= CONFLICT_MIN_COSINE;
+    && inS9ConflictBand(c.similarity, band);
 }
