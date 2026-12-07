@@ -60,9 +60,7 @@ hold `gbrain_fact_fingerprint_v1(claim)`, and every read matches both. Postgres 
 never wrote one: it folds the explicit `is_pg_space` list, which `gbrain_fact_fingerprint` folds on every engine.
 A Postgres primary on glibc `en_US.utf8` hashes a claim holding U+0085, U+1680 or one of a few letters its `lower()` maps
 (for example U+24B6) by the locale, and a shadow seed copies those ledger hashes as they are. `trust::fingerprint::withdrawal_fingerprints`
-lists every hash that names a claim: the current and v1 fingerprints and those `en_US.utf8` hashes (of both forms), once each. A claim
-whose only locale difference is U+1680 has none: that hash is the current hash of the spelling with a space, so matching it would reach a
-claim another spelling withdrew (`fact-fingerprint-ambiguous`); U+1680 folds in the hash only where the claim also holds U+0085. The
+lists every hash that names a claim: the current and v1 fingerprints and those `en_US.utf8` hashes (of both forms), once each. The
 write-time guard (`withdrawals_of`), `withdrawn_claim` (repair, label repair, open facts), the doctor embedding check and
 `listUnwithdrawnFacts` match a ledger row on any of them. The other reads here and in facts.md (`hasCoveringFactWithdrawal`,
 `isFactWithdrawn`, `readWithdrawalAnchor` and the remember reads) still match the current and v1 hashes only. Deleting a source removes its rows (the table's

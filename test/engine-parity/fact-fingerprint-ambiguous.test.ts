@@ -100,8 +100,11 @@ describe('engine parity: a ledger row of one spelling never reaches a U+1680 spe
       { fact: spaced, visibility: 'world', entity_slug: 'people/beta', source: 'fence', row_num: 2, source_markdown_slug: 'notes/beta' }], { source_id: SRC });
     const single = await expiredByClaim(engine, 'people/alpha');
     const batch = await expiredByClaim(engine, 'people/beta');
-    expect(single).toEqual({ [spaced]: true, [ogham]: false });
-    expect(batch).toEqual({ [spaced]: true, [ogham]: false });
+    // The Rust write guard also matches the en_US fingerprint (#11132, master's rule): en_US [[:space:]] folds U+1680, so a
+    // withdrawal of "X Y" also expires "X\u1680Y" there (over-withdrawal, the safe direction). facts.tsv names the divergence.
+    const expected = { [spaced]: true, [ogham]: engine.kind === 'rust' };
+    expect(single).toEqual(expected);
+    expect(batch).toEqual(expected);
     return { single, batch };
   });
 

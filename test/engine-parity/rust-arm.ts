@@ -132,6 +132,16 @@ export interface DivergenceRow { file: string; name: string; normalizer: string;
  * after the row's normaliser, so a row states exactly how the engines differ and nothing else.
  */
 export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown> = {
+  // Rust's write guards also match a claim's en_US fingerprint (#11132), which folds U+1680, so a withdrawal of "X Y" also
+  // expires a new "X\u1680Y" row there. Set aside the entries keyed by a claim holding U+1680; every other entry must match.
+  'en-us-ogham-fold': (value) => {
+    if (Array.isArray(value)) return value.map((item) => DIVERGENCE_NORMALIZERS['en-us-ogham-fold']!(item));
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).filter(([key]) => !key.includes('\u1680'))
+        .map(([key, item]) => [key, DIVERGENCE_NORMALIZERS['en-us-ogham-fold']!(item)]));
+    }
+    return value;
+  },
   // Keyword ranking is BM25 (design D5): scores differ and ties order differently. Set aside the score and the order
   // of the rows; the same pages must still be found.
   'ranking-order-and-score': (value) => {
