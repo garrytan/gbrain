@@ -200,6 +200,8 @@ export const FLOOR_NOT_FILTERED: Readonly<Record<string, { paths: readonly strin
 export const FLOOR_CHECKED_BY_GUARD: Readonly<Record<string, string>> = Object.freeze({
   readFactWrittenDates: 'remote-fact-guard.ts refuses the call unless every fact id is readable at the credential floor',
   readOwnMemberFactIds: 'remote-fact-guard.ts refuses the call unless every fact id is readable at the credential floor',
+  listFactHoldingRefs: 'remote-fact-guard.ts checks every pool fact id against the credential floor before returning its holding refs',
+  listFactSourcePages: 'remote-fact-guard.ts checks every pool fact id against the credential floor before returning its source pages',
   listFactQuotedPageMatches: 'remote-fact-guard.ts refuses the call unless every fact id is readable at the credential floor; remote-output-guard.ts then cuts its rows to the pages the caller may read',
 });
 

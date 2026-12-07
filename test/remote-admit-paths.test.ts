@@ -14,7 +14,8 @@
  *    (a new spread, a loop, a lookup other than `.has`), an unclassified member-name comparison in a refusal function,
  *    a changed side write or transaction setting, a probe member that takes an argument or is not a remote read, a whole operation
  *    admitted on a `call` frame or for a member other than the owner's run-operation member.
- * 3. Seam: none; the real source files, parsed with the TypeScript AST, and the real exports.
+ * 3. Seam: real source files, parsed with the TypeScript AST, and real exports. The socket predicate alone gets a
+ *    minimal store-mode object (no store or I/O); its admission/refusal implementation is not replaced.
  */
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
