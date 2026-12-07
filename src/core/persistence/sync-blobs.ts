@@ -79,7 +79,7 @@ function blobSizes(gitRoot: string, oids: string[]): Map<string, number> {
     try { check(batch); } catch (error) {
       if (!promisorFetchFailed(error)) throw error;
       // Each input is a blob OID, never a commit/tree: no unrelated traversal or history is possible.
-      const present = git(gitRoot, ['rev-list', '--objects', '--ignore-missing', '--no-object-names', '--stdin'], batch.join('\n') + '\n')
+      const present = git(gitRoot, ['rev-list', '--objects', '--missing=allow-any', '--ignore-missing', '--no-object-names', '--stdin'], batch.join('\n') + '\n')
         .toString('utf8').trim().split('\n').filter(Boolean);
       check(present);
     }
