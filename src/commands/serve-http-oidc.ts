@@ -13,6 +13,7 @@
  */
 import express, { type Express, type NextFunction, type Request, type Response, type RequestHandler } from 'express';
 import cors from 'cors';
+import { readFileSync } from 'node:fs';
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { loadOidcConfig, OidcConfigError, type ExternalOidcConfig } from '../core/oidc/config.ts';
 import { ExternalOidcVerifier, type ExternalOidcVerifierOptions } from '../core/oidc/verifier.ts';
@@ -36,7 +37,7 @@ export interface ExternalOidcOptions extends ExternalOidcVerifierOptions { fetch
  * invalid configuration, a mapped client that does not exist or is deleted, or discovery naming another issuer.
  */
 export async function createExternalOidc(sql: SqlQuery, mcpResourceUrl: URL, env: Record<string, string | undefined>, opts: ExternalOidcOptions = {}): Promise<ExternalOidc | null> {
-  const config = loadOidcConfig(env, mcpResourceUrl);
+  const config = loadOidcConfig(env, mcpResourceUrl, path => readFileSync(path, 'utf8'));
   if (!config) return null;
   const log = opts.log ?? ((line: string) => console.error(line));
   for (const clientId of new Set(config.mappings.map(m => m.client))) {

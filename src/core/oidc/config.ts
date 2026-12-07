@@ -4,8 +4,6 @@
  * hold; what they may do is the stored grant of an existing OAuth client the operator maps a group to. This module
  * parses and validates the configuration: every mistake refuses to start rather than serving with a weaker check.
  */
-import { readFileSync } from 'node:fs';
-
 export const OIDC_CONFIG_ENV = 'GBRAIN_OIDC_CONFIG';
 
 /** Asymmetric JWS algorithms only: `none` and the HMAC family (HS*) can never verify an IdP token here. */
@@ -140,15 +138,16 @@ export function parseOidcConfig(raw: unknown, resourceUrl: URL): ExternalOidcCon
 }
 
 /**
- * Read GBRAIN_OIDC_CONFIG: inline JSON (starts with `{`) or the path of a JSON file. Unset or empty = null (the
- * feature is off and nothing else in this directory runs). Anything unreadable or invalid throws OidcConfigError.
+ * Parse GBRAIN_OIDC_CONFIG: inline JSON (starts with `{`) or the path of a JSON file, read through `readFile` (the
+ * caller supplies it: src/core never reads the filesystem itself). Unset or empty = null (the feature is off).
+ * Anything unreadable or invalid throws OidcConfigError.
  */
-export function loadOidcConfig(env: Record<string, string | undefined>, resourceUrl: URL): ExternalOidcConfig | null {
+export function loadOidcConfig(env: Record<string, string | undefined>, resourceUrl: URL, readFile: (path: string) => string = () => fail('a file path needs a file reader')): ExternalOidcConfig | null {
   const value = env[OIDC_CONFIG_ENV]?.trim();
   if (!value) return null;
   let text = value;
   if (!value.startsWith('{')) {
-    try { text = readFileSync(value, 'utf8'); } catch (e) { fail(`cannot read ${value}: ${e instanceof Error ? e.message : String(e)}`); }
+    try { text = readFile(value); } catch (e) { if (e instanceof OidcConfigError) throw e; fail(`cannot read ${value}: ${e instanceof Error ? e.message : String(e)}`); }
   }
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch (e) { fail(`is not valid JSON: ${e instanceof Error ? e.message : String(e)}`); }

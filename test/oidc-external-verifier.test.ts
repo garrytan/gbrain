@@ -204,6 +204,7 @@ describe('configuration', () => {
     expect(loadOidcConfig({ GBRAIN_OIDC_CONFIG: '  ' }, resourceUrl)).toBeNull();
     expect(loadOidcConfig({ GBRAIN_OIDC_CONFIG: JSON.stringify(baseConfig) }, resourceUrl)?.issuer).toBe(ISSUER);
     expect(() => loadOidcConfig({ GBRAIN_OIDC_CONFIG: '{not json' }, resourceUrl)).toThrow(OidcConfigError);
-    expect(() => loadOidcConfig({ GBRAIN_OIDC_CONFIG: '/nonexistent/oidc.json' }, resourceUrl)).toThrow(OidcConfigError);
+    expect(() => loadOidcConfig({ GBRAIN_OIDC_CONFIG: '/nonexistent/oidc.json' }, resourceUrl, () => { throw new Error('ENOENT'); })).toThrow(OidcConfigError);
+    expect(loadOidcConfig({ GBRAIN_OIDC_CONFIG: '/etc/gbrain/oidc.json' }, resourceUrl, () => JSON.stringify(baseConfig))?.issuer).toBe(ISSUER);
   });
 });
