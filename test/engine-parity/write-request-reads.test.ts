@@ -83,7 +83,7 @@ async function admit(engine: BrainEngine, sourceId: string, requestId: string, s
 
 const NONE: WriteRequestListFilter = { before: null, limit: 10, slugPrefixes: null, operations: null, slugAllowList: null };
 
-async function answerOnServedClient(client: RustEngine, auth: { clientId: string; principal: { id: string } }, name: string, params: Record<string, unknown>): Promise<unknown> {
+async function answerOnServedClient(client: RustEngine, auth: { clientId: string }, name: string, params: Record<string, unknown>): Promise<unknown> {
   const claim = memberClaimOf({ auth, sourceId: 'default' });
   return await withRemoteCaller(true, () => withCallerAccess({ identity: [], hidePrivate: true }, () =>
     withMemberClaim(claim, () => answer(client as unknown as BrainEngine, name, params, auth))));
@@ -156,7 +156,7 @@ async function assertRealServedMemberReceipts(route: 'env' | 'config'): Promise<
       cancel: await answerOnServedClient(client, auth, 'cancel_write_request', { request_id: foreign }),
     };
     // Record the second independent blocker without changing either identifier or admitting an unsupported read.
-    try { await client.readWriteRequest('legacy_token', auth.principal.id, UNKNOWN); }
+    try { await client.readWriteRequest('legacy_token', minted.id, UNKNOWN); }
     catch (error) { console.error('authenticated served receipt principal refusal', error); }
     expect(result.get).toEqual({ code: 'not_found' });
     expect(result.cancel).toEqual({ code: 'not_found' });
