@@ -5,7 +5,7 @@ mod common;
 
 use common::{TempDir, open};
 use gbrain_store::Store;
-use gbrain_store::persistence::WriteRequestInsert;
+use gbrain_store::persistence::{WithdrawalEffectsSpec, WriteRequestInsert};
 use serde_json::{Value, json};
 
 const REQ_1: &str = "c0000000-0000-4000-8000-0000000000c1";
@@ -105,4 +105,35 @@ fn source_request_rows_list_the_sources_requests_in_sequence_order() {
     assert!(first["sequence"].as_u64().unwrap() < rows[1]["sequence"].as_u64().unwrap());
 
     assert_eq!(store.list_source_request_rows("other").unwrap(), json!([]));
+}
+
+#[test]
+fn source_work_counts_add_open_requests_and_withdrawal_mirrors_of_the_live_incarnation() {
+    let dir = TempDir::new("sync-orphan-reads");
+    let store = open(&dir);
+    let live = incarnation(&store);
+    let counts = |source: &str, at: &str| store.source_work_counts(source, at).unwrap();
+    assert_eq!(counts("default", &live), json!({ "pending": 0, "recovering": 0 }));
+
+    request(&store, REQ_1, json!({ "kind": "put_page" }));
+    assert_eq!(counts("default", &live), json!({ "pending": 1, "recovering": 0 }));
+
+    // A withdrawal queues a mirror (counted), a git and an embedding effect (not counted).
+    let row_id = store.read_write_requests_by_request_id(REQ_1).unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let spec: WithdrawalEffectsSpec = serde_json::from_value(json!({
+        "requestId": row_id, "sourceId": "default", "data": { "version": 2, "targets": [] },
+    }))
+    .unwrap();
+    store.insert_withdrawal_effects(&spec).unwrap();
+    assert_eq!(counts("default", &live), json!({ "pending": 2, "recovering": 0 }));
+
+    // Another incarnation or source has none of it.
+    assert_eq!(
+        counts("default", "22222222-2222-4222-8222-222222222222"),
+        json!({ "pending": 0, "recovering": 0 })
+    );
+    assert_eq!(counts("other", &live), json!({ "pending": 0, "recovering": 0 }));
 }

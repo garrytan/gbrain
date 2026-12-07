@@ -2,8 +2,8 @@
  * The owned-content reads of shared-skills/content-freshness.ts and repair/content-receipt-root.ts, moved here verbatim
  * so the Rust engine can serve them as typed members. PGLite and Postgres run the same statements as before: reads
  * unscoped through executeRaw, the locked config read on the engine's own executor, so it runs inside the caller's
- * transaction. The Rust engine keeps no writer bindings and answers as an unmanaged brain
- * (rust/docs/store/repair-bookkeeping.md, "Owned content").
+ * transaction. The Rust engine reads the same joins over its worktree, binding and request records
+ * (rust-engine/store-members/owned-content.ts, rust/docs/store/repair-bookkeeping.md, "Owned content").
  */
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
