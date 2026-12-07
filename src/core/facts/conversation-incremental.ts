@@ -66,7 +66,10 @@ import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { recordFailedPage } from './conversation-run-status.ts';
 import { detectPagePattern, startsConversationRun, streamConversationWindows } from './conversation-stream.ts';
 import type { ConversationSegment } from './conversation-types.ts';
-import { renderSegmentForExtraction } from './conversation-windows.ts';
+import { hasSurvivingSplitTurnText, projectSegmentForExtraction, renderSegmentForExtraction, splitTurnQuietSha } from './conversation-windows.ts';
+import { conversationOwner, type ConversationOwner } from './conversation-owner-guard.ts';
+import { AGENT_NOISE_SCRUBBER_RULES_VERSION } from '../transcripts/agent-noise-scrubber.ts';
+import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractConversationWindow, nonExtractableAuditFact, regularPageVersionToken, terminalAuditFact, type ConversationWindowRun } from './conversation-window-extract.ts';
 import { getFactsExtractionMaxTokens, resolveFactsExtractionModel, type ExtractInput } from './extract.ts';
 import { SLOT_TAG_INPUT_CHARS, SLOT_TAG_MAX_TOKENS } from './slot-tagging.ts';
@@ -98,6 +101,10 @@ export interface SegmentedConversationCounters {
   pages_detection_ambiguous?: number;
   /** --grammar --dry-run: what a run under the chosen format would extract and collect, per page. */
   grammar_previews?: GrammarPreview[];
+  /** GST-5464: windows skipped before LLM extraction because every turn projected to agent noise. */
+  windows_noise_skipped?: number;
+  windows_would_noise_skip?: number;
+  shadow_stripped_bytes?: number;
 }
 
 /** What a run under the operator's format (null: none) would do on one page: its messages and windows, the windows it would extract, and the facts its settled collection would remove. */
@@ -112,13 +119,13 @@ export interface SegmentedConversationRun extends ConversationWindowRun {
 }
 
 /** A window an occurrence row holds the facts of: ordinal, rendered-text sha, facts its key holds, and why it failed when it did. */
-interface WindowRecord { ordinal: number; sha: string; facts: number; failed?: WindowFailure }
+interface WindowRecord { ordinal: number; sha: string; facts: number; failed?: WindowFailure; noise_skipped?: boolean; noise_scrubbed?: boolean; noise_scrubber_v?: number; quiet_sha?: string }
 /** Failed extraction attempts of one window (by rendered-text sha) and the last error. */
 interface WindowFailure { attempts: number; error: string }
 interface RowOutput { windows: WindowRecord[]; starts_group?: boolean; prev?: number | null; pattern?: string | null; chosen?: boolean; retries?: Array<{ sha: string } & WindowFailure> }
-/** One window of the stream: `reused` (an earlier run's facts stand), `todo`, `extracted` by this run, or `failed` past the limit. */
+/** One window of the stream: `reused` (an earlier run's facts stand), `todo`, `extracted` by this run, `noise_skipped`, or `failed` past the limit. */
 interface StreamWindow { owner: number; seg: ConversationSegment; text: string | null; window: SourceWindow;
-  state: 'reused' | 'todo' | 'extracted' | 'failed'; facts: number; failed?: WindowFailure }
+  state: 'reused' | 'todo' | 'extracted' | 'failed' | 'noise_skipped'; facts: number; failed?: WindowFailure; noiseSkipped?: boolean; noiseScrubbed?: boolean; quietSha?: string }
 type Stop = 'segment_limit' | 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | null;
 
 /** The bounded output a conversation_facts row stores (window anchors and counts; never text). */
@@ -129,7 +136,99 @@ function rowOutput(row: SegmentDerivationInput | undefined): RowOutput {
 }
 
 const keyOf = (occurrenceId: number, w: WindowRecord) => sourceWindowKey({ occurrence_id: occurrenceId, window_ordinal: w.ordinal, window_text_sha: w.sha });
+
+function buildOccurrenceDerivation(
+  pageId: number,
+  occurrenceId: number,
+  segmentSha256: Uint8Array,
+  contextHash: Uint8Array,
+  mine: StreamWindow[],
+  failures: Map<string, WindowFailure>,
+  opts: { startsGroup: boolean; prev: number | null; pattern: string | null; chosen: boolean; sinceIso?: string; unpricedModel: string | null; stop: Stop },
+): SegmentDerivationInput {
+  const records: WindowRecord[] = mine.filter(w => w.state !== 'todo').map(w => ({ ordinal: w.window.window_ordinal, sha: w.window.window_text_sha,
+    facts: w.facts, ...(w.failed && w.state === 'failed' ? { failed: w.failed } : {}), ...(w.state === 'noise_skipped' || w.noiseSkipped ? { noise_skipped: true, noise_scrubber_v: AGENT_NOISE_SCRUBBER_RULES_VERSION } : w.noiseScrubbed ? { noise_scrubbed: true, noise_scrubber_v: AGENT_NOISE_SCRUBBER_RULES_VERSION } : {}), ...(w.quietSha ? { quiet_sha: w.quietSha } : {}) }));
+  const retries = mine.flatMap(w => { const failure = w.state === 'todo' ? failures.get(w.window.window_text_sha) : undefined; return failure ? [{ sha: w.window.window_text_sha, ...failure }] : []; });
+  const failed = records.filter(r => r.failed).map(r => ({ ordinal: r.ordinal, attempts: r.failed!.attempts, error: r.failed!.error }));
+  const finished = records.length === mine.length;
+  return { pageId, kind: KIND, occurrenceId, version: CONVERSATION_FACTS_DERIVATION_VERSION, segmentSha256, contextHash,
+    state: finished && !opts.sinceIso ? 'done' : 'partial',
+    output: { windows: records, starts_group: opts.startsGroup, prev: opts.prev, pattern: opts.pattern, ...(opts.chosen ? { chosen: true } : {}), ...(retries.length ? { retries } : {}) },
+    receipt: !finished ? unpricedModelReceipt(KIND, opts.unpricedModel, opts.stop ?? 'in_progress', { windows_read: records.length, windows_total: mine.length })
+      : failed.length ? { kind: 'failed_windows', pipeline: KIND, windows: failed } : unpricedModelReceipt(KIND, opts.unpricedModel, null, null) };
+}
+
+async function projectIncrementalWindow(
+  page: Pick<Page, 'title' | 'slug' | 'frontmatter'>,
+  seg: ConversationSegment,
+  scrubberMode: 'on' | 'off' | 'shadow',
+  getPageOwner: () => Promise<ConversationOwner>,
+) {
+  if (scrubberMode === 'off') return null;
+  const ownerInfo = await getPageOwner();
+  const chatType = (page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type;
+  return projectSegmentForExtraction(page.title || page.slug, seg, {
+    mode: scrubberMode,
+    ownerBasis: ownerInfo.basis,
+    ownerLabel: ownerInfo.label,
+    preserveGroupSender: chatType === 'group' || chatType === 'room',
+  });
+}
+
+async function countDryRunWindows(
+  liveLen: number,
+  from: number,
+  pattern: string | null,
+  streamRun: (end: number) => Promise<{ start: number; windows: StreamWindow[] }>,
+  page: Pick<Page, 'title' | 'slug' | 'frontmatter'>,
+  scrubberMode: 'on' | 'off' | 'shadow',
+  getPageOwner: () => Promise<ConversationOwner>,
+  result: SegmentedConversationCounters,
+): Promise<number> {
+  let todo = 0;
+  for (let end = liveLen; pattern && end > from;) {
+    const next = await streamRun(end);
+    for (const w of next.windows) {
+      if (w.state !== 'todo') continue;
+      const proj = await projectIncrementalWindow(page, w.seg, scrubberMode, getPageOwner);
+      if (scrubberMode === 'shadow' && proj) {
+        if (proj.wouldSkip) result.windows_would_noise_skip = (result.windows_would_noise_skip ?? 0) + 1;
+        if (proj.strippedBytes > 0) result.shadow_stripped_bytes = (result.shadow_stripped_bytes ?? 0) + proj.strippedBytes;
+      }
+      if (proj?.noiseSkipped) { result.windows_noise_skipped = (result.windows_noise_skipped ?? 0) + 1; continue; }
+      todo++;
+    }
+    end = next.start;
+  }
+  return todo;
+}
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
+
+/** True when a prior noise record must reopen because scrubber mode or rules version changed. */
+function isStaleNoiseRecord(w: WindowRecord, scrubberMode: 'on' | 'off' | 'shadow'): boolean {
+  if (w.noise_skipped) return scrubberMode !== 'on' || w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION;
+  if (w.noise_scrubbed) return scrubberMode === 'off' || (scrubberMode === 'on' && w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION);
+  return false;
+}
+
+/** Pick a matching reusable record respecting split-turn quiet_sha and verifying split noise_skipped hits still project as noise. */
+function takeReusableWindow(
+  candidates: Array<{ occurrenceId: number; record: WindowRecord }>,
+  owner: number,
+  ordinal: number,
+  quietSha: string,
+  seg: ConversationSegment,
+  preserveGroupSender: boolean,
+): { occurrenceId: number; record: WindowRecord } | undefined {
+  const ok = (c: { occurrenceId: number; record: WindowRecord }) => {
+    if ((c.record.quiet_sha ?? '') !== quietSha) return false;
+    if (c.record.noise_skipped && hasSurvivingSplitTurnText(seg.messages, { preserveGroupSender })) return false;
+    return true;
+  };
+  const own = candidates.findIndex((c) => c.occurrenceId === owner && c.record.ordinal === ordinal && ok(c));
+  const idx = own >= 0 ? own : candidates.findIndex(ok);
+  return idx >= 0 ? candidates.splice(idx, 1)[0] : undefined;
+}
 
 /** Every page-level input the windows depend on: the context hash. */
 async function conversationContext(engine: BrainEngine, page: Page, gapMinutes: number | null, visibility: FactVisibility) {
@@ -186,6 +285,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   const { engine, sourceId, result } = run;
   if (!opts.redetect) result.pages_considered++;
   const versionToken = regularPageVersionToken(page);
+  const scrubberMode = run.scrubberMode ?? (await resolveNoiseScrubberConfig(engine)).mode;
   const factVisibility = await tightenToStoredPage(engine, sourceId, run.factVisibility, page);
   const { model, inputs } = await conversationContext(engine, page, opts.gapMinutes, factVisibility);
   const contextHash = segmentDerivationContextHash(KIND, { entryState: null, page: inputs });
@@ -200,7 +300,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   const prevOf = (i: number) => (i === 0 ? null : liveIds[i - 1]!);
   const intact = (i: number) => {
     const output = rowOutput(priorRow.get(liveIds[i]!));
-    return current.has(liveIds[i]!) && (output.prev ?? null) === prevOf(i) && !(opts.retryFailed && output.windows.some(w => w.failed));
+    return current.has(liveIds[i]!) && (output.prev ?? null) === prevOf(i) && !(opts.retryFailed && output.windows.some(w => w.failed)) && !output.windows.some(w => isStaleNoiseRecord(w, scrubberMode));
   };
   // The first occurrence whose windows may have changed (one past the last when only trailing occurrences left), and
   // the nearest earlier occurrence that opens a gap group: the stream starts there.
@@ -257,7 +357,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
     if ((position.get(row.occurrenceId) ?? Infinity) < from || !sameContext(row)) continue;
     const output = rowOutput(row);
     for (const record of output.windows) {
-      if (!(record.failed && opts.retryFailed)) reusable.set(record.sha, [...(reusable.get(record.sha) ?? []), { occurrenceId: row.occurrenceId, record }]);
+      if (!(record.failed && opts.retryFailed) && !isStaleNoiseRecord(record, scrubberMode)) reusable.set(record.sha, [...(reusable.get(record.sha) ?? []), { occurrenceId: row.occurrenceId, record }]);
     }
     if (!opts.retryFailed) for (const { sha, attempts, error } of output.retries ?? []) failures.set(sha, { attempts, error });
   }
@@ -269,6 +369,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   const startsGroup = new Map<number, boolean>();
   const ordinals = new Map<number, number>();
   const pageTitle = page.title || page.slug;
+  const preserveGroupSender = ['group', 'room'].includes(String((page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type ?? ''));
   const streamOpts = { page, gapMinutes: opts.gapMinutes, sinceIso: opts.sinceIso, pattern };
   let parsedMessages = 0;
   const texts = new Map<number, string>();
@@ -291,17 +392,15 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
         ordinals.set(owner, ordinal + 1);
         const text = renderSegmentForExtraction(pageTitle, seg);
         const window = sourceWindowFor(owner, ordinal, text);
-        // The same window's own record first, else any record of the same text (the window moved).
-        const candidates = reusable.get(window.window_text_sha) ?? [];
-        const own = candidates.findIndex(c => c.occurrenceId === owner && c.record.ordinal === ordinal);
-        const hit = candidates.splice(own < 0 ? 0 : own, 1)[0];
-        if (!hit) { runWindows.push({ owner, seg, text, window, state: 'todo', facts: 0 }); return; }
+        const quietSha = factVisibility === 'world' ? splitTurnQuietSha(seg.messages) : '';
+        const hit = takeReusableWindow(reusable.get(window.window_text_sha) ?? [], owner, ordinal, quietSha, seg, preserveGroupSender);
+        if (!hit) { runWindows.push({ owner, seg, text, window, state: 'todo', facts: 0, ...(quietSha ? { quietSha } : {}) }); return; }
         const was = keyOf(hit.occurrenceId, hit.record);
         if (was !== sourceWindowKey(window)) {
           pendingMoves.push({ from: was, to: window });
           movedOff.set(hit.occurrenceId, new Set([...(movedOff.get(hit.occurrenceId) ?? []), was]));
         }
-        runWindows.push({ owner, seg, text: null, window, state: hit.record.failed ? 'failed' : 'reused', facts: hit.record.facts, failed: hit.record.failed });
+        runWindows.push({ owner, seg, text: null, window, state: hit.record.failed ? 'failed' : 'reused', facts: hit.record.facts, failed: hit.record.failed, ...(hit.record.noise_skipped ? { noiseSkipped: true } : {}), ...(hit.record.noise_scrubbed ? { noiseScrubbed: true } : {}), ...(quietSha ? { quietSha } : {}) });
       },
       occurrence(index, starts) { startsGroup.set(liveIds[index]!, starts); },
     });
@@ -310,9 +409,10 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
     windows.unshift(...runWindows);
     return { start, windows: runWindows };
   };
+  let pageOwner: ConversationOwner | null = null;
+  const getPageOwner = async () => (pageOwner ??= await conversationOwner(engine, sourceId, page));
   if (run.dryRun) {
-    let todo = 0;
-    for (let end = liveIds.length; pattern && end > from;) { const next = await streamRun(end); todo += next.windows.filter(w => w.state === 'todo').length; end = next.start; }
+    const todo = await countDryRunWindows(liveIds.length, from, pattern, streamRun, page, scrubberMode, getPageOwner, result);
     result.segments_processed += run.segmentLimit > 0 ? Math.min(todo, run.segmentLimit) : todo;
     result.pages_processed++;
     if (opts.grammar !== undefined) {
@@ -340,19 +440,9 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
     const owned = new Map<number, StreamWindow[]>();
     for (const w of windows) owned.set(w.owner, [...(owned.get(w.owner) ?? []), w]);
     // Rows of the occurrences this run streamed; an occurrence it never reached keeps its row.
-    const derived: SegmentDerivationInput[] = liveIds.slice(streamedFrom).map((occurrenceId, k) => {
-      const mine = owned.get(occurrenceId) ?? [];
-      const records: WindowRecord[] = mine.filter(w => w.state !== 'todo').map(w => ({ ordinal: w.window.window_ordinal, sha: w.window.window_text_sha,
-        facts: w.facts, ...(w.failed && w.state === 'failed' ? { failed: w.failed } : {}) }));
-      const retries = mine.flatMap(w => { const failure = w.state === 'todo' ? failures.get(w.window.window_text_sha) : undefined; return failure ? [{ sha: w.window.window_text_sha, ...failure }] : []; });
-      const failed = records.filter(r => r.failed).map(r => ({ ordinal: r.ordinal, attempts: r.failed!.attempts, error: r.failed!.error }));
-      const finished = records.length === mine.length;
-      return { pageId: page.id, kind: KIND, occurrenceId, version: CONVERSATION_FACTS_DERIVATION_VERSION, segmentSha256: live[streamedFrom + k]!.sha256,
-        contextHash, state: finished && !opts.sinceIso ? 'done' : 'partial',
-        output: { windows: records, starts_group: startsGroup.get(occurrenceId) ?? false, prev: prevOf(streamedFrom + k), pattern, ...(choice !== undefined ? { chosen: true } : {}), ...(retries.length ? { retries } : {}) },
-        receipt: !finished ? unpricedModelReceipt(KIND, unpricedModel, stop ?? 'in_progress', { windows_read: records.length, windows_total: mine.length })
-          : failed.length ? { kind: 'failed_windows', pipeline: KIND, windows: failed } : unpricedModelReceipt(KIND, unpricedModel, null, null) };
-    });
+    const derived: SegmentDerivationInput[] = liveIds.slice(streamedFrom).map((occurrenceId, k) =>
+      buildOccurrenceDerivation(page.id, occurrenceId, live[streamedFrom + k]!.sha256, contextHash, owned.get(occurrenceId) ?? [], failures,
+        { startsGroup: startsGroup.get(occurrenceId) ?? false, prev: prevOf(streamedFrom + k), pattern, chosen: choice !== undefined, sinceIso: opts.sinceIso, unpricedModel, stop }));
     // A row whose window moved to another occurrence stops claiming it in the transaction that re-anchors its facts.
     const rewritten = new Set(derived.map(row => row.occurrenceId));
     const released: SegmentDerivationInput[] = [...movedOff].flatMap(([occurrenceId, keys]) => {
@@ -361,8 +451,8 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       const output = rowOutput(row);
       return [{ ...row, output: { ...(row.output as object), windows: output.windows.filter(w => !keys.has(keyOf(occurrenceId, w))) } }];
     });
-    const settledWindows = [...liveIds.slice(0, from).flatMap(id => rowOutput(priorRow.get(id)).windows.map(w => ({ key: keyOf(id, w), failed: !!w.failed }))),
-      ...windows.map(w => ({ key: sourceWindowKey(w.window), failed: w.state === 'failed' }))];
+    const settledWindows = [...liveIds.slice(0, from).flatMap(id => rowOutput(priorRow.get(id)).windows.map(w => ({ key: keyOf(id, w), failed: !!w.failed, noiseSkipped: !!w.noise_skipped, noiseScrubbed: !!w.noise_scrubbed }))),
+      ...windows.map(w => ({ key: sourceWindowKey(w.window), failed: w.state === 'failed', noiseSkipped: w.state === 'noise_skipped' || w.noiseSkipped === true, noiseScrubbed: w.noiseScrubbed === true }))];
     const moves = [...pendingMoves];
     const out = await writeDerivedFacts(engine, sourceId, page.slug, async db => {
       let unchanged = true;
@@ -373,9 +463,12 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       }
       const settled = final && unchanged && stop === null && !opts.sinceIso && streamedFrom <= from;
       const liveKeys = settled ? settledWindows.map(w => w.key) : null;
-      const collect = settled && !settledWindows.some(w => w.failed);
-      const outcome = !liveKeys ? null : liveKeys.length ? terminalAuditFact(page.slug, 0, versionToken)
-        : nonExtractableAuditFact(page.slug, 0, versionToken, pattern ? 'fewer than two eligible messages' : 'no conversation messages found');
+      const noiseSkippedCount = settledWindows.filter(w => w.noiseSkipped).length, noiseScrubbedCount = settledWindows.filter(w => w.noiseScrubbed).length;
+      const allNoise = settledWindows.length > 0 && noiseSkippedCount === settledWindows.length;
+      const collect = settled && !settledWindows.some(w => w.failed) && !allNoise;
+      const outcome = !liveKeys ? null : !liveKeys.length ? nonExtractableAuditFact(page.slug, 0, versionToken, pattern ? 'fewer than two eligible messages' : 'no conversation messages found')
+        : allNoise ? nonExtractableAuditFact(page.slug, 0, versionToken, `agent_noise_only:nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`)
+        : terminalAuditFact(page.slug, 0, versionToken, { noiseSkippedWindows: noiseSkippedCount, noiseScrubbedWindows: noiseScrubbedCount });
       const published = await publishConversationFacts(db, sourceId, page.slug, outcome ? [...batch.rows, outcome] : batch.rows,
         { scope: 'window', segments: { windows: batch.windows, moves, replace: batch.keys, live: collect ? liveKeys : null } });
       if (derived.length || released.length) await db.upsertSegmentDerivations([...derived, ...released]);
@@ -400,11 +493,17 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       const next = await streamRun(end);
       streamedFrom = end = next.start;
       for (const w of next.windows.filter(x => x.state === 'todo').reverse()) {
-        if (run.segmentLimit > 0 && extracted >= run.segmentLimit) { stop = 'segment_limit'; break; }
         if (run.signal?.aborted) throw new Error('aborted');
+        const projected = await projectIncrementalWindow(page, w.seg, scrubberMode, getPageOwner);
+        if (projected?.noiseSkipped) {
+          Object.assign(w, { state: 'noise_skipped' as const, noiseSkipped: true, text: null, facts: await countWindowFacts(engine, sourceId, page.slug, sourceWindowKey(w.window)) });
+          result.windows_noise_skipped = (result.windows_noise_skipped ?? 0) + 1;
+          continue;
+        }
+        if (run.segmentLimit > 0 && extracted >= run.segmentLimit) { stop = 'segment_limit'; break; }
         paid ??= { pricingOverrides: await loadPricingOverrides(engine), entityHints: await conversationEntityHints(engine, sourceId, page.slug, factVisibility) };
         const { pricingOverrides, entityHints } = paid;
-        const text = w.text!;
+        const text = projected ? projected.modelText : w.text!;
         const sha = w.window.window_text_sha;
         let metered: Awaited<ReturnType<typeof meterPaidCall<Awaited<ReturnType<typeof extractConversationWindow>>>>>;
         try {
@@ -424,10 +523,9 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
         unpricedModel = metered.unpricedModel ?? unpricedModel;
         if ('refused' in metered) { stop = metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'cap_reached'; break; }
         const out = metered.value;
-        w.state = 'extracted';
-        w.facts = out.extracted;
-        w.text = null;
-        extracted++;
+        w.state = 'extracted'; w.facts = out.extracted;
+        if (scrubberMode === 'on' && projected && projected.droppedTurns > 0) w.noiseScrubbed = true;
+        w.text = null; extracted++;
         result.segments_processed++;
         result.facts_extracted += out.extracted;
         mergeSaveTimeResolutionCounts(resolution, out.resolution);

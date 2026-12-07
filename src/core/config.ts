@@ -55,6 +55,7 @@ export interface GBrainConfig {
    * ambient-writeback enable-nudge on it — a shared-declared brain is never
    * nudged. Written by `gbrain config set brain.audience personal|shared`. */
   brain?: { audience?: string };
+  facts?: { agent_noise_scrubber?: string; extract_cron_jobs?: string };
   memory?: {
     auto_writeback?: string;
     auto_writeback_transient_ttl?: string;

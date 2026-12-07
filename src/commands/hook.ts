@@ -83,7 +83,7 @@ import { openSessionCorpus } from '../core/context/corpus-source.ts';
 import { hookLaneLabel, resolveSeat, seatReasonHint, writeSeatSidecar } from '../core/context/seat.ts';
 import { hookSpeakerDecision, type AncestorProcess } from '../core/context/session-speaker.ts';
 import { gateWritebackTurn, WRITEBACK_SKIP_REASONS } from '../core/facts/writeback-gate.ts';
-import { resolveWritebackConfigFromFile } from '../core/facts/writeback-config.ts';
+import { resolveNoiseScrubberConfigFromFile, resolveWritebackConfigFromFile } from '../core/facts/writeback-config.ts';
 import { recordCaptureIfOff } from '../core/context/capture-consent.ts';
 import { memorableGateAllowed, recordAndRelayReceipt, redactedToolCallsJson } from '../core/context/hook-heartbeat.ts';
 import { captureSpecFor } from '../core/transcripts/capture-spec.ts';
@@ -1538,7 +1538,7 @@ async function hookStop(io: HookIo): Promise<number> {
   // event; IPC down = degraded (the sweep's corpus pass extracts the banked
   // file later). Zero LLM here — the gate is deterministic and "Thanks"
   // never even produces a file.
-  let wbReason: string | undefined;
+  let wbReason: string | undefined, wbShadowWouldSkip = false;
   const wbT0 = Date.now();
   try {
     const wbWork = (async (): Promise<string> => {
@@ -1588,8 +1588,8 @@ async function hookStop(io: HookIo): Promise<number> {
         return 'parse_failed';
       }
       if (!lastUser || !lastUser.text) return 'no_user_turn';
-      const gated = gateWritebackTurn(lastUser.text);
-      if (!gated.ok) return gated.reason;
+      const gated = gateWritebackTurn(lastUser.text, { scrubberMode: resolveNoiseScrubberConfigFromFile(cfg).mode });
+      if (!gated.ok) return gated.reason; else if (gated.shadowWouldSkip) wbShadowWouldSkip = true;
       const { dir, stamp, source } = await sessionCorpus(io, cfg, sid, ws);
       const speaker = hookSpeaker(io, dir, sid); // #8064: the speaker marker precedes the banked turn file
       if (speaker.bank !== true) return speaker.reason;
@@ -1648,7 +1648,7 @@ async function hookStop(io: HookIo): Promise<number> {
       // Step-local clock: this event's duration must reflect the 2s-budgeted
       // step, not hookStop's whole run (a wb_deadline reason with a
       // duration exceeding the deadline would mislead triage).
-      duration_ms: Date.now() - wbT0,
+      duration_ms: Date.now() - wbT0, ...(wbShadowWouldSkip ? { shadow_would_skip: true } : {}),
     });
   }
 
