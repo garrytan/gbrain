@@ -23,11 +23,11 @@ export function defaultInboxSnapshotDir(): string {
 
 async function readOptionalSnapshotConfig(
   engine: { getConfig?: (key: string) => Promise<string | null> } | null | undefined,
-  key: string,
+  setting: 'ingestion.snapshot_dir' | 'ingestion.inbox_dir' | 'ingestion.snapshot_subdir',
 ): Promise<string | null> {
   if (!engine || typeof engine.getConfig !== 'function') return null;
   try {
-    const val = await engine.getConfig(key);
+    const val = await engine.getConfig(setting);
     return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
   // silent-read-ok: optional snapshot store config key absent or unreadable falls back to defaults
   } catch {

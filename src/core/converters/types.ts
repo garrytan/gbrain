@@ -111,10 +111,10 @@ export function resolveConversionLimits(
  */
 export async function readOptionalEngineConfig(
   engine: { getConfig: (key: string) => Promise<string | null> },
-  key: string,
+  setting: 'ingestion.zip_max_ratio' | 'ingestion.max_image_pixels',
 ): Promise<string | null> {
   try {
-    return await engine.getConfig(key);
+    return await engine.getConfig(setting);
   // silent-read-ok: optional converter tuning key falls back to safe default when config storage is unavailable
   } catch (err) {
     rethrowCapabilityRefusal(err);
