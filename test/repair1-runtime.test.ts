@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { normalizeLoweredClaim } from '../src/core/facts/withdrawal-schema.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
+import { sanitizeRemoteBody } from '../src/core/remote-body.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { memberClaimOf, withMemberClaim } from '../src/core/member-claim.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -18,6 +22,58 @@ beforeAll(async () => {
   await engine.initSchema();
 }, 120_000);
 afterAll(async () => { await engine?.disconnect(); });
+
+test('withdrawal projection: ledger-only world withdrawal must not cross card or origin member', async () => {
+  const slug = 'notes/repair1-withdrawal';
+  const canary = 'withdrawn-ledger-only-canary';
+  const body = 'Visible introduction.\n\n' + renderFactsTable([
+    { rowNum: 1, claim: 'Kept world claim', kind: 'fact', confidence: 1, visibility: 'world', notability: 'high', active: true },
+    { rowNum: 2, claim: canary, kind: 'fact', confidence: 1, visibility: 'world', notability: 'high', active: true },
+  ] as never);
+  await engine.putPage(slug, { type: 'note', title: 'Withdrawal example', compiled_truth: body, timeline: '', frontmatter: {} });
+  const pageId = Number((await engine.getPage(slug, { sourceId: 'default' }))!.id);
+  const positive = await reader(claim, () => invoke('readLinkContextOriginPages', [pageId]));
+  expect(JSON.stringify(positive)).toContain(canary);
+  expect(await engine.insertFactWithdrawal('default', 'world', canary, '*', null)).toBe(true);
+  const raw = await engine.executeRaw<{ compiled_truth: string }>('SELECT compiled_truth FROM pages WHERE id=$1', [pageId]);
+  expect(raw[0]!.compiled_truth).toContain(canary);
+  const canonical = sanitizeRemoteBody((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth);
+  expect(canonical).not.toContain(canary);
+  expect(canonical).toContain('Kept world claim');
+  const card = await reader(claim, () => invoke('readEntityCardRows', 'default', { slugs: [slug] }, {}));
+  const origin = await reader(claim, () => invoke('readLinkContextOriginPages', [pageId]));
+  const result = { cardLeaks: JSON.stringify(card).includes(canary), originLeaks: JSON.stringify(origin).includes(canary), canonicalLeaks: canonical.includes(canary), cardRows: (card as any[]).length, originRows: (origin as any[]).length };
+  console.log('WITHDRAWAL', JSON.stringify(result));
+  expect(result).toEqual({ cardLeaks: false, originLeaks: false, canonicalLeaks: false, cardRows: 1, originRows: 1 });
+  // Byte-identical with the body a remote get_page shows the same caller (the overlaid page, sanitized).
+  expect((origin as any[])[0].compiled_truth).toBe(canonical);
+  expect((card as any[])[0].compiled_truth).toBe(canonical);
+});
+
+test('withdrawal projection: purge tombstones (page and subject-* marker) drop the row from both members, timeline too', async () => {
+  const slug = 'notes/repair1-purge';
+  const pagePurged = 'purged-on-this-page-canary';
+  const globalPurged = 'purged-everywhere-canary';
+  const fence = (rows: string[]) => renderFactsTable(rows.map((claim, i) => (
+    { rowNum: i + 1, claim, kind: 'fact', confidence: 1, visibility: 'world', notability: 'high', active: true })) as never);
+  await engine.putPage(slug, { type: 'note', title: 'Purge example', compiled_truth: 'Intro.\n\n' + fence(['Kept purge claim', pagePurged]),
+    timeline: 'Timeline lead.\n\n' + fence([globalPurged, 'Kept timeline claim']), frontmatter: {} });
+  const pageId = Number((await engine.getPage(slug, { sourceId: 'default' }))!.id);
+  const hash = (claim: string) => createHash('sha256').update(normalizeLoweredClaim(claim)).digest('hex');
+  const purge = { sourceId: 'default', visibility: 'world', requestId: null, actor: 'repair1', reason: null };
+  expect(await engine.insertFactPurge({ ...purge, subject: slug, factHash: hash(pagePurged) })).toBe(true);
+  expect(await engine.insertFactPurge({ ...purge, subject: '*', factHash: hash(globalPurged) })).toBe(true);
+  const page = (await engine.getPage(slug, { sourceId: 'default' }))!;
+  const canonical = { compiled_truth: sanitizeRemoteBody(page.compiled_truth), timeline: sanitizeRemoteBody(page.timeline ?? '') };
+  expect(JSON.stringify(canonical)).not.toContain('canary');
+  expect(canonical.compiled_truth).toContain('Kept purge claim');
+  expect(canonical.timeline).toContain('Kept timeline claim');
+  const origin = await reader(claim, () => invoke('readLinkContextOriginPages', [pageId])) as any[];
+  const card = await reader(claim, () => invoke('readEntityCardRows', 'default', { slugs: [slug] }, {})) as any[];
+  expect({ origin: JSON.stringify(origin).includes('canary'), card: JSON.stringify(card).includes('canary') }).toEqual({ origin: false, card: false });
+  expect({ compiled_truth: origin[0].compiled_truth, timeline: origin[0].timeline }).toEqual(canonical);
+  expect(card[0].compiled_truth).toBe(canonical.compiled_truth);
+});
 
 test('empty grant retrieval integration: deny-all event must refuse and store no row', async () => {
   const slug = 'notes/repair1-public';
