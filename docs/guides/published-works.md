@@ -64,6 +64,8 @@ gbrain works import archive.jsonl --source my-works --role host --limit 50
 gbrain works import archive.jsonl --source my-works --resume <checkpoint-id>
 ```
 
+An import that reaches `--limit`, its run budget, or a provider rate limit stops and keeps what it finished. Its result names the reason in `partial_reason` (`limit_reached`, `budget_exhausted`, `rate_limited`, or `pending_writes` on a managed brain whose page writes have not committed yet) and the `--resume` command to continue with.
+
 Supported formats:
 - **`urls`:** One public URL per line (`#` comments and blank lines ignored).
 - **`jsonl`:** One JSON object per line (`url`, optional `role`, `subtype`, `title`, `published_at`, `guests`, `topics`, `tags`; also accepts `yt-dlp --flat-playlist --dump-json` fields `webpage_url`/`id` and `upload_date`).
@@ -89,7 +91,7 @@ gbrain works attach-transcript <slug> --source my-works --file ./episode.vtt
 
 - **Public-only linking:** Because catalog pages carry `visibility: world`, only non-private, non-folder-restricted entities from public federated sources are emitted as `[[<source>:<slug>]]` frontmatter links. External descriptions and captions are sanitized and never produce automatic body-derived graph links.
 - **Secret-bearing feed rejection:** Feed URLs with userinfo, auth query parameters, or private subscriber path tokens are rejected before anything is stored. `fetch_url` is redacted from exported source config and never written into errors or Markdown.
-- **Clean retraction & restore:** `gbrain works remove <slug> --source my-works` deletes the page from working HEAD and active memory, retires extracted facts, and records a durable suppression tombstone that persists across syncs and `--reset-checkpoint`. Run `gbrain works restore <slug> --source my-works` to re-enable ingestion. Removal affects active memory and working HEAD; prior Git commits and backups may still retain earlier history.
+- **Clean retraction & restore:** `gbrain works remove <slug> --source my-works` deletes the page from working HEAD and active memory, retires extracted facts, and records a durable suppression tombstone that persists across syncs and `--reset-checkpoint`. Run `gbrain works restore <slug> --source my-works` to re-enable ingestion; when the work does not come back on its own, the result carries the command that brings it back as `next` (shell-quoted) and `next_argv`. Removal affects active memory and working HEAD; prior Git commits and backups may still retain earlier history.
 - **Thin clients & member mode:** Registration, sync, and mutations run on the brain host (`thinClient: refuse`). Remote agents read catalog pages via `search` and `get_page`. Under enforced member mode, only `works list` and `works status` are readable, scoped to the member's granted sources.
 
 ## Error Codes
@@ -131,7 +133,7 @@ The import file's SHA-256 changed since the checkpoint passed to `--resume` was 
 The YouTube Data API key read from `--token-env` (default `YOUTUBE_API_KEY`) was rejected or missing. Update the environment variable or omit `--token-env` to use keyless RSS mode.
 
 ### rate_limited
-An upstream host or YouTube API returned HTTP 429 or quota exceeded. Retry timing was recorded via `recordRateLimit` and healthy feeds preserved their cursors.
+An upstream host or YouTube API returned HTTP 429 or quota exceeded. Retry timing was recorded via `recordRateLimit` and healthy feeds preserved their cursors. A `gbrain works import` stops at the first refusal with `partial_reason: rate_limited`; resume it once the quota window resets.
 
 ### connector_response_too_large
 A feed exceeded the 5 MB limit or a caption track exceeded the 2 MB limit and was held without starving other feeds.

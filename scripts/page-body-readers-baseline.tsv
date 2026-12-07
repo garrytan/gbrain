@@ -101,7 +101,7 @@ src/core/company-brain/inspection.ts	readPage	field	STREAM
 src/core/company-brain/profile.ts	importCompanyBrainFile	field	META	
 src/core/company-brain/verification.ts	verifyCompanyBrain	field	STREAM	
 src/core/connectors/api-source.ts	afterConnectorPublish	field	INLINE	moved from meetings/meetings-source.ts afterPublish: a segmented page is skipped before its body is read; meeting and Slack day pages are at most 2 MiB
-src/core/connectors/api-source.ts	publishConnectorPage	call:contentHash	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before hashing disk file content to detect dirty local edits
+src/core/connectors/api-source.ts	markdownContentHash	call:contentHash	INLINE	GST-5495: hashes a working-tree Markdown file (parsed text, never a stored page) to tell the indexed or incoming render from dirty local edits; the staged publish calls assertInlineBody on the stored page first
 src/core/connectors/api-source.ts	publishConnectorPage	call:serializePageToMarkdown	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before preserving private/readable_by frontmatter into an inline DB-only page
 src/core/connectors/api-source.ts	publishConnectorPage	field	INLINE	GST-5495: staged unmanaged-Git publish calls assertInlineBody before scanning existing compiled_truth/timeline for private fences
 src/core/connectors/fence-carry.ts	carryStoredFences	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
@@ -622,7 +622,7 @@ src/core/post-upgrade-reembed.ts	computeReembedEstimate	sql	META
 src/core/postgres-engine.ts	PostgresEngine.putPage	call:putPage	SEGW	delegation to engine-sql putPage
 src/core/postgres-engine.ts	PostgresEngine.refreshPageBody	call:refreshPageBody	SEGW	delegation to engine-sql refreshPageBody
 src/core/published-works/transcript-fence.ts	carryOwnerTranscriptFence	call:serializePageToMarkdown	INLINE	GST-5495: skips segmented pages (isSegmentedPage) before carrying owner-attached transcript fence into an inline catalog page re-render
-src/core/published-works/sync.ts	syncSinglePublishedWorksFeed	field	INLINE	GST-5495: checks !isSegmentedPage(existingPage) before carrying existing provider transcript on incremental re-sync
+src/core/published-works/sync.ts	storedProviderTranscript	field	INLINE	GST-5495: checks !isSegmentedPage(page) before carrying existing provider captions into a re-render
 src/core/published-works/transcript-fence.ts	carryOwnerTranscriptFence	field	INLINE	GST-5495: skips segmented pages (isSegmentedPage) before reading existing compiled_truth for an owner-attached transcript fence
 src/core/published-works/works-ops.ts	worksAttachTranscript	call:serializePageToMarkdown	INLINE	GST-5495: asserts inline (assertInlineBody) before rewriting a catalog page with an owner-attached transcript fence
 src/core/published-works/works-ops.ts	worksAttachTranscript	field	INLINE	GST-5495: asserts inline (assertInlineBody) before reading existing compiled_truth to attach a local transcript fence

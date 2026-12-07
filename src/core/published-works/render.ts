@@ -29,6 +29,27 @@ export function assignPinnedSlug(
   return { slug, relPath: `${slug}.md` };
 }
 
+const ATTRIBUTION_LINE_RE = /^\*\*Published:\*\* .*\*\*Role:\*\* /;
+
+/**
+ * Rewrites the role and origin on the renderer's own metadata line (`**Published:** … | **Role:** … | **Origin:** …`),
+ * the first such line above the first `## ` section, so the body agrees with a role confirmed in frontmatter. Every
+ * other byte of the body (Description, Content, Transcript, fences) is returned as it was.
+ */
+export function updateAttributionLine(body: string, ownerRole: PublishedWorkRole, origin: PublishedWorkOrigin): string {
+  const lines = body.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^##\s+/.test(line.trim())) break;
+    if (!ATTRIBUTION_LINE_RE.test(line)) continue;
+    lines[i] = line
+      .replace(/(\*\*Role:\*\* )[A-Za-z_]+/, `$1${ownerRole}`)
+      .replace(/(\*\*Origin:\*\* )[A-Za-z_]+/, `$1${origin}`);
+    return lines.join('\n');
+  }
+  return body;
+}
+
 export interface RenderPublishedWorkInput {
   item: NormalizedWorkItem;
   slug: string;

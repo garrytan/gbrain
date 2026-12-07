@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { locateOutsideCode } from '../fence-scan.ts';
+import { locateOutsideCode, protectedRegions, type FencePair } from '../fence-scan.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
+import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
+import { POLICY_FENCE_BEGIN, POLICY_FENCE_END } from '../policy/fence.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -32,41 +36,88 @@ export function stripOwnerTranscriptBlock(body: string): string {
   return [before, after].filter(Boolean).join('\n\n');
 }
 
-/** Extract existing provider captions under `## Transcript` (never `## Transcript (Owner Attached)`), or null. */
-export function extractProviderTranscript(body: string | null | undefined): string | null {
-  if (!body) return null;
-  const withoutOwner = stripOwnerTranscriptBlock(body);
-  const lines = withoutOwner.split('\n');
-  const out: string[] = [];
-  let collecting = false;
-  for (const line of lines) {
-    if (!collecting && /^##\s+Transcript\s*$/i.test(line.trim())) {
-      collecting = true;
+/** Every gbrain fence a provider-captions section must never swallow: its rows are not caption text. */
+const PROTECTED_FENCE_PAIRS: readonly FencePair[] = [
+  { begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END },
+  { begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END },
+  { begin: LINKS_FENCE_BEGIN, end: LINKS_FENCE_END },
+  { begin: POLICY_FENCE_BEGIN, end: POLICY_FENCE_END },
+  { begin: OWNER_TRANSCRIPT_FENCE_START, end: OWNER_TRANSCRIPT_FENCE_END },
+];
+
+const GBRAIN_MARKER_RE = /<!--+\s*gbrain:/i;
+const PROVIDER_TRANSCRIPT_HEADING_RE = /^##\s+Transcript\s*$/i;
+
+interface ProviderTranscriptSpan {
+  /** Offset of the `## Transcript` heading line. */
+  start: number;
+  /** Offset of the first line under the heading. */
+  contentStart: number;
+  /** Where the captions stop: the next `## ` heading, a protected fence, a stray gbrain marker, or the end of the body. */
+  end: number;
+  /** A gbrain marker that pairs with no fence sits at or after `end`: what the section holds cannot be told apart from fence rows. */
+  ambiguous: boolean;
+}
+
+/**
+ * The provider-captions section of a body, searched from `from`. A fence added on the brain (facts, takes, links,
+ * policy, owner transcript) may follow the captions with no heading of its own, so the section ends at the first
+ * protected fence as well as at the next heading, and a heading inside a fence is never the section's start.
+ */
+function providerTranscriptSpan(body: string, from = 0): ProviderTranscriptSpan | null {
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_FENCE_PAIRS);
+  const limit = truncatedAt === -1 ? body.length : truncatedAt;
+  let start = -1;
+  let contentStart = -1;
+  let offset = 0;
+  for (const line of body.split('\n')) {
+    const lineStart = offset;
+    const lineEnd = lineStart + line.length;
+    offset = lineEnd + 1;
+    if (lineEnd < from) continue;
+    if (lineStart >= limit) break;
+    const region = regions.find((r) => r.start <= lineEnd && r.end > lineStart);
+    if (start === -1) {
+      if (!region && lineEnd <= limit && PROVIDER_TRANSCRIPT_HEADING_RE.test(line.trim())) {
+        start = lineStart;
+        contentStart = Math.min(offset, body.length);
+      }
       continue;
     }
-    if (collecting && /^##\s+/.test(line.trim())) break;
-    if (collecting) out.push(line);
+    if (region) return { start, contentStart, end: Math.max(contentStart, Math.min(region.start, limit)), ambiguous: false };
+    if (GBRAIN_MARKER_RE.test(line)) return { start, contentStart, end: lineStart, ambiguous: true };
+    if (/^##\s+/.test(line.trim())) return { start, contentStart, end: lineStart, ambiguous: false };
   }
-  const text = out.join('\n').trim();
+  if (start === -1) return null;
+  return { start, contentStart, end: Math.max(contentStart, Math.min(body.length, limit)), ambiguous: truncatedAt !== -1 };
+}
+
+/**
+ * Extract existing provider captions under `## Transcript` (never `## Transcript (Owner Attached)`), or null.
+ * Rows of a facts, takes, links, policy or owner-transcript fence are never caption text, heading or not; a section
+ * that runs into an unpaired gbrain marker is not reused at all.
+ */
+export function extractProviderTranscript(body: string | null | undefined): string | null {
+  if (!body) return null;
+  const span = providerTranscriptSpan(body);
+  if (!span || span.ambiguous) return null;
+  const text = body.slice(span.contentStart, span.end).trim();
   return text.length > 0 ? text : null;
 }
 
-/** Remove provider captions `## Transcript` section (everything from `## Transcript` until next `## ` heading or EOF). */
+/**
+ * Remove every provider captions `## Transcript` section: from the heading to the next `## ` heading, the first
+ * gbrain fence or marker, or EOF. A fence that follows the captions stays in the body.
+ */
 export function stripProviderTranscriptSection(body: string): string {
-  const lines = body.split('\n');
-  const out: string[] = [];
-  let skipping = false;
-  for (const line of lines) {
-    if (!skipping && /^##\s+Transcript\s*$/i.test(line.trim())) {
-      skipping = true;
-      continue;
-    }
-    if (skipping && /^##\s+/.test(line.trim())) {
-      skipping = false;
-    }
-    if (!skipping) out.push(line);
+  let out = body;
+  for (let from = 0; ;) {
+    const span = providerTranscriptSpan(out, from);
+    if (!span) break;
+    out = out.slice(0, span.start) + out.slice(span.end);
+    from = span.start;
   }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** Normalize raw local transcript text (VTT/SRT/plain) into a durable owner-transcript fence block. */

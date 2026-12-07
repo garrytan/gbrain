@@ -365,7 +365,8 @@ export async function fetchBestEffortCaptionText(
     const text = parseCaptionsToText(res.body.toString('utf8'), res.headers.get('content-type') ?? '');
     return text || null;
   } catch (err) {
-    if (err instanceof ConnectorRunLimitError || (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError') throw err;
+    // The run's own budget still stops the run; one caption request that timed out is "no transcript this time".
+    if (err instanceof ConnectorRunLimitError) throw err;
     if ((err as { code?: string })?.code === 'works_private_feed_rejected') throw err;
     if ((err as { code?: string })?.code === 'connector_response_too_large') throw err;
     return null;
@@ -385,7 +386,7 @@ export async function fetchYouTubePublicCaptions(
     if (!signals.captionUrl) return null;
     return await fetchBestEffortCaptionText(signals.captionUrl, http, budget);
   } catch (err) {
-    if (err instanceof ConnectorRunLimitError || (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError') throw err;
+    if (err instanceof ConnectorRunLimitError) throw err;
     if ((err as { code?: string })?.code === 'connector_response_too_large') throw err;
     return null;
   }

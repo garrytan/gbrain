@@ -7,6 +7,7 @@ import { pendingConnectorResult, type ManagedConnectorSync } from '../persistenc
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { digest } from '../persistence/digest.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
+import { ConnectorRunLimitError } from '../connectors/client.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import {
   afterConnectorPublish,
@@ -156,10 +157,58 @@ export async function reconcilePublishedWorksLinks(
   }
 }
 
+/**
+ * Reconciles the catalog edges of `slugs` and records it on their work records (`links_reconciled`). A work whose
+ * page changed stays `imported` in every checkpoint until this runs, so a run that was interrupted between the
+ * import and the reconcile leaves a record the next run still reconciles.
+ */
+export async function reconcileWorkLinks(
+  engine: BrainEngine,
+  sourceId: string,
+  state: PublishedWorksState,
+  slugs: readonly string[],
+  managed: boolean,
+): Promise<void> {
+  const unique = [...new Set(slugs.filter(Boolean))];
+  if (unique.length === 0) return;
+  await reconcilePublishedWorksLinks(engine, sourceId, unique, managed);
+  const wanted = new Set(unique);
+  for (const rec of Object.values(state.works)) {
+    if (wanted.has(rec.slug)) rec.stage = 'links_reconciled';
+  }
+}
+
+/** Whether `requests` more guarded fetches fit the run budget when the first may return up to `reserveBytes` before the last starts. */
+export function hasBudgetFor(budget: RunBudget, nowMs: number, requests: number, reserveBytes: number): boolean {
+  return nowMs < budget.deadlineAtMs
+    && budget.itemsProcessed < budget.maxItems
+    && budget.httpRequests + requests <= budget.maxHttpRequests
+    && budget.totalBytes + reserveBytes < budget.maxTotalBytes;
+}
+
+const isAbortOrTimeout = (err: unknown): boolean => {
+  const name = (err as { name?: string } | null)?.name;
+  return name === 'AbortError' || name === 'TimeoutError';
+};
+
+/**
+ * The run reached its own budget (requests, bytes, wall clock) or its caller's deadline: it stops, keeps what it
+ * published and staged, and reports partial. The next run resumes from the saved cursors.
+ */
+function isRunBudgetStop(err: unknown, signal?: AbortSignal): boolean {
+  return err instanceof ConnectorRunLimitError || (isAbortOrTimeout(err) && signal?.aborted === true);
+}
+
+/** Errors that end the sweep. One request that timed out while the run's own signal is live fails its feed or item, not the run. */
 function isFatalFeedError(err: unknown): boolean {
+  if (isAbortOrTimeout(err)) return false;
   if (runScoped(err)) return true;
   return err instanceof OperationError && err.code === 'connector_auth_required';
 }
+
+/** A fatal error after which the lease may be gone: nothing more is written under it. */
+const isLeaseLoss = (err: unknown): boolean => ((err as { name?: string } | null)?.name ?? '').startsWith('Lock')
+  || (err instanceof OperationError && err.code === 'source_changed');
 
 export async function findExistingUrlCollision(
   engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>,
@@ -283,15 +332,28 @@ export interface PublishSingleWorkOpts {
   nowIso: string;
 }
 
+/** The provider captions already stored on a work's page, or null. Fence rows on the page are never part of them. */
+async function storedProviderTranscript(
+  engine: Pick<BrainEngine, 'getPage'>,
+  sourceId: string,
+  work: { slug: string; transcript_status: string | null } | null | undefined,
+): Promise<string | null> {
+  if (!work || work.transcript_status !== 'available') return null;
+  const page = await engine.getPage(work.slug, { sourceId });
+  return page && !isSegmentedPage(page) ? extractProviderTranscript(page.compiled_truth) : null;
+}
+
 export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promise<'added' | 'modified' | 'unchanged' | 'skipped_existing'> {
   const { ctx, state, item, origin, ownerRole, owner, entityIndex, onExisting, nowIso } = opts;
   const existingRecord = state.works[item.work_key];
   const recoveredPage = !existingRecord ? await findSameSourceExistingWorkPage(ctx.engine, ctx.sourceId, item.work_key) : null;
   const pinnedSlug = existingRecord?.slug ?? recoveredPage?.slug ?? null;
-  const collision = item.has_explicit_url === false
+  // An explicit, already validated adoption target is the alias: URL collision discovery never replaces it or skips the work.
+  const explicitAliasOf = opts.explicitAliasOf ?? null;
+  const collision = explicitAliasOf || item.has_explicit_url === false
     ? null
     : await findExistingUrlCollision(ctx.engine, ctx.sourceId, item.display_url, pinnedSlug);
-  let aliasOf: string | null = opts.explicitAliasOf ?? null;
+  let aliasOf: string | null = explicitAliasOf;
   if (collision) {
     if (onExisting === 'skip') {
       state.adoption_candidates[item.work_key] = {
@@ -314,13 +376,16 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
       : assignPinnedSlug(item.work_key, item.subtype, item.published_at, item.title);
 
   const links = linkPublishedWork(item, { origin, ownerRole, owner, index: entityIndex });
+  // A publish with no replacement captions (a refresh whose provider fetch failed, a snapshot re-add) keeps the ones already indexed.
+  const transcriptText = opts.transcriptText ?? item.transcript_text
+    ?? await storedProviderTranscript(ctx.engine, ctx.sourceId, existingRecord ?? recoveredPage);
   const rendered = renderPublishedWorkPage({
     item,
     slug: pinned.slug,
     origin,
     ownerRole,
     links,
-    transcriptText: opts.transcriptText ?? item.transcript_text ?? null,
+    transcriptText,
     aliasOf,
   });
 
@@ -363,6 +428,8 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     },
   });
 
+  // A page that changed is not link-reconciled until the run reconciles it; the record says so in every checkpoint.
+  if (outcome !== 'unchanged') nextRecord.stage = 'imported';
   state.works[item.work_key] = nextRecord;
   return outcome;
 }
@@ -483,7 +550,36 @@ interface SingleFeedSyncArgs {
   uncommittedStagedKeys: Set<string>;
   checkpointSnapshot: () => PublishedWorksState;
   assertLease?: () => Promise<void>;
-  acc: { failedItems: number; partial: boolean; sinceSave: number; newestPublishedAt: string | null };
+  acc: { failedItems: number; partial: boolean; stopped: boolean; sinceSave: number; newestPublishedAt: string | null };
+}
+
+
+/**
+ * The captions one feed item brings to its publish, and whether the run must stop before it. An owner-attached
+ * transcript and a transcript the feed carries are left alone. A known work is refetched only on `--full`. A fetch
+ * runs only when the budget covers every request it makes (a YouTube watch page, then its caption track): without
+ * that budget a new work stops the run (`stop`), so the next run fetches its captions instead of publishing it
+ * without them for good. Whenever this returns no text for a known work (no refetch, no budget, a provider error, a
+ * timeout, no track), stageOrPublishWorkItem keeps the captions already indexed.
+ */
+async function resolveItemTranscript(
+  args: Pick<SingleFeedSyncArgs, 'opts' | 'deps' | 'budget' | 'nowFn'>,
+  item: NormalizedWorkItem,
+  existingWork: WorkRecord | undefined,
+): Promise<{ text: string | null; stop: boolean }> {
+  const { opts, deps, budget, nowFn } = args;
+  const carried = item.transcript_text ?? null;
+  if (existingWork?.transcript_status === 'owner_attached' || carried) return { text: carried, stop: false };
+  if (existingWork && !opts.full) return { text: null, stop: false };
+  if (!item.transcript_url && !item.youtube_video_id) return { text: null, stop: false };
+  const affordable = item.transcript_url
+    ? hasBudgetFor(budget, nowFn(), 1, 0)
+    : hasBudgetFor(budget, nowFn(), 2, PW_MAX_FEED_BYTES);
+  if (!affordable) return { text: null, stop: !existingWork };
+  const text = item.transcript_url
+    ? await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget)
+    : await fetchYouTubePublicCaptions(item.youtube_video_id!, deps.http, budget);
+  return { text, stop: false };
 }
 
 async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<void> {
@@ -577,22 +673,13 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
       }
 
       try {
-        let transcriptText: string | null = item.transcript_text ?? null;
-        const keepOwnerTranscript = existingWork?.transcript_status === 'owner_attached';
-        const skipCaptionRefetch = Boolean(existingWork) && !opts.full;
-        if (!keepOwnerTranscript && !transcriptText) {
-          if (skipCaptionRefetch) {
-            if (existingWork && existingWork.transcript_status === 'available') {
-              const existingPage = await engine.getPage(existingWork.slug, { sourceId });
-              if (existingPage && !isSegmentedPage(existingPage)) {
-                transcriptText = extractProviderTranscript(existingPage.compiled_truth);
-              }
-            }
-          } else if (!isBudgetExhausted(budget, nowFn())) {
-            if (item.transcript_url) transcriptText = await fetchBestEffortCaptionText(item.transcript_url, deps.http, budget);
-            else if (item.youtube_video_id) transcriptText = await fetchYouTubePublicCaptions(item.youtube_video_id, deps.http, budget);
-          }
+        const transcript = await resolveItemTranscript(args, item, existingWork);
+        if (transcript.stop) {
+          acc.partial = true;
+          feedHitQuota = true;
+          break;
         }
+        const transcriptText = transcript.text;
         const outcome = await stageOrPublishWorkItem({
           ctx, state, item, origin: decision.origin, ownerRole: decision.ownerRole,
           owner, entityIndex, onExisting: 'skip', feedId: feed.feed_id, transcriptText, nowIso: nowIso(),
@@ -612,7 +699,13 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
         }
       } catch (itemErr) {
         rethrowCapabilityRefusal(itemErr);
-        if (runScoped(itemErr)) throw itemErr;
+        if (isRunBudgetStop(itemErr, opts.signal)) {
+          acc.partial = true;
+          acc.stopped = true;
+          feedHitQuota = true;
+          break;
+        }
+        if (runScoped(itemErr) && !isAbortOrTimeout(itemErr)) throw itemErr;
         await holds.fail(item.work_key, itemErr, { meta: { title: item.title, upstream_at: item.published_at ?? null }, slug: existingWork?.slug ?? null });
         acc.failedItems++;
         acc.partial = true;
@@ -653,6 +746,11 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
     await savePublishedWorksState(engine, sourceId, incarnation, cursorKey, checkpointSnapshot(), managed, { final: false, assertLease });
   } catch (feedErr) {
     rethrowCapabilityRefusal(feedErr);
+    if (isRunBudgetStop(feedErr, opts.signal)) {
+      acc.partial = true;
+      acc.stopped = true;
+      return;
+    }
     if (isFatalFeedError(feedErr)) throw feedErr;
     await holds.fail(feedHoldKey, feedErr, { meta: { title: feed.feed_id } });
     state.feed_cursors[feed.feed_id] = {
@@ -717,13 +815,16 @@ async function executePublishedWorksSweep(
   const batchEvery = deps.checkpointBatchSize ?? PW_CHECKPOINT_BATCH_SIZE;
 
   // Track works staged in uncommitted unmanaged-Git batch so mid-run DB checkpoints never advance works or feed cursors before commit.
+  // A work this run only updated keeps the record it had at the start (roles, memberships): it is still in the catalog.
   const initialFeedCursors = structuredClone(state.feed_cursors);
+  const initialWorks = structuredClone(state.works);
   const uncommittedStagedKeys = new Set<string>();
   const checkpointSnapshot = (): PublishedWorksState => {
     if (!stagedGit || uncommittedStagedKeys.size === 0) return state;
     const committedWorks: Record<string, WorkRecord> = {};
     for (const [k, v] of Object.entries(state.works)) {
       if (!uncommittedStagedKeys.has(k)) committedWorks[k] = v;
+      else if (initialWorks[k]) committedWorks[k] = initialWorks[k]!;
     }
     return { ...state, works: committedWorks, feed_cursors: initialFeedCursors };
   };
@@ -733,42 +834,53 @@ async function executePublishedWorksSweep(
   const startIdx = feeds.length > 0 ? ((state.last_feed_index ?? -1) + 1) % feeds.length : 0;
   const orderedFeeds = feeds.length > 0 ? [...feeds.slice(startIdx), ...feeds.slice(0, startIdx)] : [];
 
-  const sweepAcc = { failedItems: 0, partial: false, sinceSave: 0, newestPublishedAt: null as string | null };
-  for (let fi = 0; fi < orderedFeeds.length; fi++) {
-    const feed = orderedFeeds[fi]!;
-    if (opts.signal?.aborted || isBudgetExhausted(budget, nowFn())) {
-      sweepAcc.partial = true;
-      break;
+  const sweepAcc = { failedItems: 0, partial: false, stopped: false, sinceSave: 0, newestPublishedAt: null as string | null };
+  // Flush staged unmanaged-Git batch in ONE lease-verified commit, then reconcile outgoing frontmatter links (skipBodyLinks=true).
+  const landStaged = async (): Promise<void> => {
+    if (stagedGit) {
+      await flushStagedConnectorGit(
+        ctx,
+        `published-works(${sourceId}): sync ${stagedGit.writes.length + stagedGit.removals.length} work(s)`,
+        { assertLease },
+      );
+      uncommittedStagedKeys.clear();
     }
-    const remainingFeeds = orderedFeeds.length - fi;
-    const remainingItems = Math.max(0, budget.maxItems - budget.itemsProcessed);
-    const feedItemQuota = Math.max(1, Math.ceil(remainingItems / remainingFeeds));
-    await syncSinglePublishedWorksFeed({
-      engine, sourceId, incarnation: sourceMeta.incarnation, cursorKey, managed, opts, deps,
-      ctx, state, holds, owner, entityIndex, apiKey, budget, batchEvery, nowFn, nowIso,
-      feeds, feed, feedItemQuota, stagedGit: Boolean(stagedGit), uncommittedStagedKeys, checkpointSnapshot, assertLease,
-      acc: sweepAcc,
-    });
+    // Also the works an interrupted earlier run imported and checkpointed before it could reconcile them.
+    const unreconciled = managed ? [] : Object.values(state.works).filter((w) => w.stage !== 'links_reconciled').map((w) => w.slug);
+    await reconcileWorkLinks(engine, sourceId, state, [...summary.pagesAffected, ...unreconciled], managed !== null);
+  };
+  try {
+    for (let fi = 0; fi < orderedFeeds.length; fi++) {
+      const feed = orderedFeeds[fi]!;
+      if (sweepAcc.stopped || opts.signal?.aborted || isBudgetExhausted(budget, nowFn())) {
+        sweepAcc.partial = true;
+        break;
+      }
+      const remainingFeeds = orderedFeeds.length - fi;
+      const remainingItems = Math.max(0, budget.maxItems - budget.itemsProcessed);
+      const feedItemQuota = Math.max(1, Math.ceil(remainingItems / remainingFeeds));
+      await syncSinglePublishedWorksFeed({
+        engine, sourceId, incarnation: sourceMeta.incarnation, cursorKey, managed, opts, deps,
+        ctx, state, holds, owner, entityIndex, apiKey, budget, batchEvery, nowFn, nowIso,
+        feeds, feed, feedItemQuota, stagedGit: Boolean(stagedGit), uncommittedStagedKeys, checkpointSnapshot, assertLease,
+        acc: sweepAcc,
+      });
+    }
+  } catch (fatal) {
+    // A credential or quota refusal on one feed ends the run, but the works earlier feeds staged still land: without
+    // this an unmanaged run that keeps failing at the same feed would redo and discard the same batch every time.
+    if (!managed && isFatalFeedError(fatal) && !isLeaseLoss(fatal)) {
+      try {
+        await landStaged();
+        state.item_holds = holds.holds.finish().state;
+        await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, checkpointSnapshot(), managed, { final: false, assertLease });
+      } catch { /* the original error is what the caller sees */ }
+    }
+    throw fatal;
   }
   const { failedItems, partial, newestPublishedAt } = sweepAcc;
 
-  // Flush staged unmanaged-Git batch in ONE lease-verified commit before reconciling links & saving final checkpoint.
-  if (stagedGit) {
-    await flushStagedConnectorGit(
-      ctx,
-      `published-works(${sourceId}): sync ${stagedGit.writes.length + stagedGit.removals.length} work(s)`,
-      { assertLease },
-    );
-    uncommittedStagedKeys.clear();
-  }
-
-  // Reconcile outgoing frontmatter links for all newly added/modified catalog pages (skipBodyLinks=true).
-  const isManaged = managed !== null;
-  await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
-  for (const slug of summary.pagesAffected) {
-    const rec = Object.values(state.works).find((w) => w.slug === slug);
-    if (rec) rec.stage = 'links_reconciled';
-  }
+  await landStaged();
 
   // Zero-AI & keyless-default invariant: never queue LLM fact extraction or paid embeddings for published-works.
   await afterConnectorPublish(ctx, { ...opts, noExtract: true, noEmbed: true });

@@ -34,7 +34,8 @@ import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { parseFactsFence } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
+import { protectedRegions } from '../fence-scan.ts';
 import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
@@ -120,9 +121,70 @@ export interface StagedConnectorWrite {
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
 
+/** One read of a working-tree file: the byte SHA and the text both come from the same buffer, so what was checked is what the SHA names. */
+function readWorkingFile(filePath: string): { sha: string; text: string } | null {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(filePath);
+  } catch (error) {
+    if ((error as { code?: string }).code === 'ENOENT') return null;
+    throw error;
+  }
+  return { sha: createHash('sha256').update(bytes).digest('hex'), text: bytes.toString('utf8') };
+}
+
 function sha256FileIfExists(filePath: string): string | null {
-  if (!existsSync(filePath)) return null;
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+  return readWorkingFile(filePath)?.sha ?? null;
+}
+
+/** The content hash the index stores for a page, computed from markdown text. */
+function markdownContentHash(text: string, relPath: string): string {
+  return contentHash({ ...parseMarkdown(text, relPath) });
+}
+
+/**
+ * True when the working-tree file is exactly what this connector last committed at the path: tracked, unchanged since
+ * HEAD, and the newest commit touching it carries the connector's `<tag>(<source>):` subject. That is a commit that
+ * landed before its database import (a crash between the two), never an operator's edit.
+ */
+async function isOwnCommittedFile(ctx: ConnectorPublishCtx, root: string, relPath: string): Promise<boolean> {
+  if (!ctx.dir) return false;
+  const { git } = await import('../git/git-run.ts');
+  const path = checkoutPath(root, ctx.dir, relPath);
+  const run = (args: string[]) => git(root, ['--literal-pathspecs', ...args, '--', path]);
+  if (run(['ls-files', '--error-unmatch']).code !== 0) return false;
+  const status = run(['status', '--porcelain']);
+  if (status.code !== 0 || status.stdout.trim() !== '') return false;
+  const subject = run(['log', '-1', '--format=%s']);
+  return subject.code === 0 && subject.stdout.startsWith(`${ctx.tag}(${ctx.sourceId}):`);
+}
+
+/**
+ * Whether the staged batch may replace or delete the file now at `filePath` without losing anyone's bytes: it holds
+ * the indexed page, the incoming render (a write that reached the tree before its commit), or this connector's own
+ * commit. Anything else is an operator's unindexed work and refuses `revision_conflict`.
+ */
+async function assertReplaceableWorkingFile(
+  ctx: ConnectorPublishCtx,
+  root: string,
+  relPath: string,
+  disk: { sha: string; text: string },
+  incoming: string,
+  indexedHash: string | null | undefined,
+  indexed: boolean,
+): Promise<void> {
+  if (disk.text === incoming) return;
+  const diskHash = markdownContentHash(disk.text, relPath);
+  if (indexedHash && diskHash === indexedHash) return;
+  if (diskHash === markdownContentHash(incoming, relPath)) return;
+  if (await isOwnCommittedFile(ctx, root, relPath)) return;
+  throw new OperationError(
+    'revision_conflict',
+    indexed ? `Working-tree file ${relPath} has unindexed local edits.` : `Unindexed file ${relPath} already exists in the working tree.`,
+    indexed
+      ? `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${ctx.sourceId}.`
+      : `Commit, move, or remove ${relPath} before re-running gbrain sync --source ${ctx.sourceId}.`,
+  );
 }
 
 export interface StagedConnectorRemoval {
@@ -166,14 +228,58 @@ export interface ConnectorPage {
   onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
 }
 
+const FACTS_PAIR = [{ begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END }] as const;
+
+function markerCount(text: string, marker: string): number {
+  let count = 0;
+  for (let at = text.indexOf(marker); at !== -1; at = text.indexOf(marker, at + marker.length)) count++;
+  return count;
+}
+
+/**
+ * True unless the text's facts fence is provably all-world: no marker at all, or exactly one balanced fence that
+ * parses without a warning and holds only world rows. The parser reports a malformed fence as warnings with few or no
+ * rows instead of throwing, so a warning, a repeated or unpaired marker, or a marker quoted in code all hold the page
+ * out of Git: a private row can sit behind any of them.
+ */
 function hasPrivateFactsRow(text: string | null | undefined): boolean {
-  if (!text) return false;
+  if (!text || (!text.includes(FACTS_FENCE_BEGIN) && !text.includes(FACTS_FENCE_END))) return false;
   try {
-    return parseFactsFence(text).facts.some((f) => f.visibility !== 'world');
+    if (markerCount(text, FACTS_FENCE_BEGIN) !== 1 || markerCount(text, FACTS_FENCE_END) !== 1) return true;
+    const { regions, truncatedAt } = protectedRegions(text, FACTS_PAIR);
+    if (truncatedAt !== -1 || regions.length !== 1) return true;
+    const parsed = parseFactsFence(text.slice(regions[0]!.start, regions[0]!.end));
+    return parsed.warnings.length > 0 || parsed.facts.some((f) => f.visibility !== 'world');
   } catch {
-    // Fail closed on malformed/unbalanced facts fences so private rows can never slip into public Git.
     return true;
   }
+}
+
+/**
+ * Queues the removal of a private or quarantined page's working-tree file. The file is read once and must hold bytes
+ * the removal cannot lose (assertReplaceableWorkingFile), so an operator's uncommitted or unindexed edit refuses
+ * `revision_conflict` instead of being deleted. A write staged for the page earlier in the batch is dropped, and a path
+ * queued twice keeps its first preimage.
+ */
+async function stagePrivateRemoval(
+  ctx: ConnectorPublishCtx,
+  root: string,
+  target: { slug: string; relPath: string; filePath: string; markdown: string; indexedHash: string | null | undefined; indexed: boolean; commitMessage: string },
+): Promise<void> {
+  const batch = ctx.stagedGit!;
+  const { relPath, filePath, commitMessage } = target;
+  const queued = batch.removals.some((r) => r.relPath === relPath);
+  const writeIdx = batch.writes.findIndex((w) => w.slug === target.slug);
+  if (writeIdx >= 0) {
+    const [dropped] = batch.writes.splice(writeIdx, 1);
+    if (!queued && dropped!.expectedFileSha !== null) batch.removals.push({ relPath, filePath, expectedFileSha: dropped!.expectedFileSha, commitMessage });
+    return;
+  }
+  if (queued) return;
+  const disk = readWorkingFile(filePath);
+  if (!disk) return;
+  await assertReplaceableWorkingFile(ctx, root, relPath, disk, target.markdown, target.indexedHash, target.indexed);
+  batch.removals.push({ relPath, filePath, expectedFileSha: disk.sha, commitMessage });
 }
 
 /** Publishes one page in the source's record mode; counts it and retires the facts of a changed page. */
@@ -208,6 +314,8 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       for (const key of ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const) {
         if (existingFm[key] !== undefined) mergedFm[key] = existingFm[key];
       }
+      // A privacy alias counts only while `visibility` is absent, so the render's `visibility: world` must not appear on a page that had none.
+      if (existingFm.visibility === undefined) delete mergedFm.visibility;
       markdown = serializePageToMarkdown({
         ...existing,
         type: parsed.type,
@@ -242,9 +350,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
       if (isPrivate || quarantined) {
-        if (existsSync(filePath)) {
-          ctx.stagedGit.removals.push({ relPath, filePath, expectedFileSha: sha256FileIfExists(filePath), commitMessage: page.privateMessage });
-        }
+        await stagePrivateRemoval(ctx, root, { slug, relPath, filePath, markdown, indexedHash: existing?.content_hash, indexed: !!existing, commitMessage: page.privateMessage });
         // DB-only import so 0 bytes are written to working tree or Git history (markdown already carries preserved access frontmatter).
         const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
         if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
@@ -255,34 +361,19 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         return 'unchanged';
       } else {
         const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
-        if (idx < 0 && existsSync(filePath)) {
-          if (!existing) {
-            throw new OperationError(
-              'revision_conflict',
-              `Unindexed file ${relPath} already exists in the working tree.`,
-              `Commit, move, or remove ${relPath} before re-running gbrain sync --source ${sourceId}.`,
-            );
+        const removalIdx = ctx.stagedGit.removals.findIndex((r) => r.relPath === relPath);
+        let expectedFileSha: string | null;
+        if (idx >= 0) expectedFileSha = ctx.stagedGit.writes[idx]!.expectedFileSha;
+        else if (removalIdx >= 0) expectedFileSha = ctx.stagedGit.removals[removalIdx]!.expectedFileSha;
+        else {
+          // One read: the bytes that pass the check are the bytes the flush expects to find.
+          const disk = readWorkingFile(filePath);
+          if (disk && (!existing || existing.content_hash)) {
+            await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
           }
-          if (existing.content_hash) {
-            const diskParsed = parseMarkdown(readFileSync(filePath, 'utf8'), relPath);
-            const diskHash = contentHash({
-              title: diskParsed.title,
-              type: diskParsed.type,
-              compiled_truth: diskParsed.compiled_truth,
-              timeline: diskParsed.timeline,
-              frontmatter: diskParsed.frontmatter,
-              tags: [...diskParsed.tags].sort(),
-            });
-            if (diskHash !== existing.content_hash) {
-              throw new OperationError(
-                'revision_conflict',
-                `Working-tree file ${relPath} has unindexed local edits.`,
-                `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${sourceId}.`,
-              );
-            }
-          }
+          expectedFileSha = disk?.sha ?? null;
         }
-        const expectedFileSha = idx >= 0 ? ctx.stagedGit.writes[idx]!.expectedFileSha : sha256FileIfExists(filePath);
+        if (removalIdx >= 0) ctx.stagedGit.removals.splice(removalIdx, 1);
         const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onStage: page.onStage };
         if (idx >= 0) ctx.stagedGit.writes[idx] = entry;
         else ctx.stagedGit.writes.push(entry);
@@ -352,10 +443,12 @@ export async function flushStagedConnectorGit(
   if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, ctx.sourceId);
 
   const commitPaths: string[] = [];
-  const removalsToApply: typeof batch.removals = [];
+  const written = new Set(batch.writes.map((w) => w.relPath));
+  const removalsToApply = new Map<string, StagedConnectorRemoval>();
   for (const r of batch.removals) {
+    if (written.has(r.relPath) || removalsToApply.has(r.relPath)) continue;
     if (isWriteTargetContained(r.filePath, ctx.dir) && existsSync(r.filePath)) {
-      removalsToApply.push(r);
+      removalsToApply.set(r.relPath, r);
       commitPaths.push(checkoutPath(root, ctx.dir, r.relPath));
     }
   }
@@ -371,6 +464,7 @@ export async function flushStagedConnectorGit(
     commitPathsLocked(ctx.dir, uniquePaths, commitMessage, {
       lockWaitMs: 30_000,
       beforeCommit: () => {
+        // Every path is checked against its staged preimage before any file changes, so a conflict leaves the tree as it was.
         for (const w of batch.writes) {
           const liveSha = sha256FileIfExists(w.filePath);
           if (liveSha !== w.expectedFileSha) {
@@ -381,7 +475,7 @@ export async function flushStagedConnectorGit(
             );
           }
         }
-        for (const r of removalsToApply) {
+        for (const r of removalsToApply.values()) {
           const liveSha = sha256FileIfExists(r.filePath);
           if (liveSha !== r.expectedFileSha) {
             throw new OperationError(
@@ -390,8 +484,8 @@ export async function flushStagedConnectorGit(
               `Commit or discard local changes to ${r.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
             );
           }
-          if (existsSync(r.filePath)) rmSync(r.filePath);
         }
+        for (const r of removalsToApply.values()) rmSync(r.filePath, { force: true });
         for (const w of batch.writes) {
           mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
           atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600 });

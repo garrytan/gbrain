@@ -368,7 +368,8 @@ async function runWorksRestore(engine: BrainEngine, args: string[]): Promise<voi
   const sourceId = await resolvePublishedWorksSourceId(engine, p.values.get('source'));
   const res = await worksRestore(engine, sourceId, target);
   if (p.flags.has('json')) { console.log(JSON.stringify(res, null, 2)); return; }
-  console.log(`Restored ${res.slug} (${res.work_key}) from suppression. Next: ${res.next}`);
+  console.log(`Restored ${res.slug} (${res.work_key}) from suppression.${res.next ? ` Next: ${res.next}` : ''}`);
+  if ('note' in res && res.note) console.log(`  ${res.note}`);
 }
 
 async function runWorksList(engine: BrainEngine, args: string[], allowedSourceIds?: readonly string[] | null): Promise<void> {

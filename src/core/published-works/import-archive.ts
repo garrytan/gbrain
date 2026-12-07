@@ -3,7 +3,8 @@ import { extname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { ConnectorRunLimitError } from '../connectors/client.ts';
+import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
   createStagedConnectorGitBatch,
   flushStagedConnectorGit,
@@ -29,10 +30,11 @@ import {
   createRunBudget,
   isBudgetExhausted,
   loadPublishedWorksState,
-  reconcilePublishedWorksLinks,
+  reconcileWorkLinks,
   savePublishedWorksState,
   stageOrPublishWorkItem,
 } from './sync.ts';
+import { shellQuote } from '../shell-quote.ts';
 import { worksImportFileChanged } from './errors.ts';
 import {
   PUBLISHED_WORKS_IMPORT_OP,
@@ -107,7 +109,7 @@ export interface WorksImportResult {
   skipped: number;
   held: number;
   failed: number;
-  partial_reason: 'limit_reached' | 'budget_exhausted' | null;
+  partial_reason: 'limit_reached' | 'budget_exhausted' | 'rate_limited' | 'pending_writes' | null;
   resume_command: string | null;
   rows: ImportRowReceipt[];
 }
@@ -310,10 +312,28 @@ export function parseArchiveText(rawText: string, format: ImportArchiveFormat): 
   return rows;
 }
 
+/** Errors that end the whole import rather than fail one row: a credential, lease or budget stop, or a provider quota refusal. */
 function isFatalImportError(err: unknown): boolean {
   if (runScoped(err)) return true;
-  return err instanceof OperationError && err.code === 'connector_auth_required';
+  return err instanceof OperationError && (err.code === 'connector_auth_required' || err.code === 'rate_limited');
 }
+
+/**
+ * A fatal error the import can stop on and still keep its progress, or null when it must throw. The run's own budget,
+ * one request that timed out and the caller's deadline end the run `budget_exhausted`. A provider quota refusal (this
+ * connector's HTTP helpers raise `rate_limited`) ends it `rate_limited`: every remaining row would ask the same
+ * throttled provider.
+ */
+function importStopReason(err: unknown): 'budget_exhausted' | 'rate_limited' | null {
+  const name = (err as { name?: string } | null)?.name;
+  if (err instanceof ConnectorRunLimitError || name === 'TimeoutError' || name === 'AbortError') return 'budget_exhausted';
+  if (err instanceof ConnectorRateLimitedError || (err instanceof OperationError && err.code === 'rate_limited')) return 'rate_limited';
+  return null;
+}
+
+/** A fatal error after which the lease may be gone: nothing more is written under it. */
+const isLeaseLoss = (err: unknown): boolean => ((err as { name?: string } | null)?.name ?? '').startsWith('Lock')
+  || (err instanceof OperationError && err.code === 'source_changed');
 
 async function readImportCheckpoint(
   engine: Pick<BrainEngine, 'executeRaw'>,
@@ -338,6 +358,87 @@ async function writeImportCheckpoint(
 }
 
 /**
+ * Whether the pages and catalog state this run's rows depend on have committed. On a managed brain the final save
+ * returns with its checkpoint deferred while accepted page writes are pending, failed, or cut off by the deadline;
+ * then the rows this run completed (`rows`) leave the archive checkpoint, so `--resume` retries them instead of
+ * skipping pages that never landed. Returns false in that case.
+ */
+export function settleImportReceipts(
+  checkpoint: ImportCheckpointData,
+  rows: readonly number[],
+  managed: Pick<ManagedConnectorSync, 'deferred' | 'stoppedAtDeadline' | 'failedWriteCount'> | null,
+): boolean {
+  if (!managed || !(managed.deferred || managed.stoppedAtDeadline || managed.failedWriteCount > 0)) return true;
+  for (const rowIndex of rows) delete checkpoint.completed_rows[rowIndex];
+  return false;
+}
+
+/** The checkpoint this import writes: the stored one on `--resume` (same source incarnation, same file bytes), else a fresh one. */
+async function resolveImportCheckpoint(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  args: { sourceId: string; incarnation: string; fileSha: string; format: ImportArchiveFormat; checkpointId: string; resumeCheckpointId?: string; nowIso: string },
+): Promise<ImportCheckpointData> {
+  const { sourceId, resumeCheckpointId } = args;
+  if (!resumeCheckpointId) {
+    return {
+      version: 1,
+      checkpoint_id: args.checkpointId,
+      source_id: sourceId,
+      source_incarnation: args.incarnation,
+      file_sha256: args.fileSha,
+      format: args.format,
+      completed_rows: {},
+      updated_at: args.nowIso,
+    };
+  }
+  const stored = await readImportCheckpoint(engine, resumeCheckpointId);
+  if (!stored || stored.source_id !== sourceId) {
+    throw opError('invalid_params', `Import checkpoint "${resumeCheckpointId}" was not found for source "${sourceId}".`, 'Start a fresh import without --resume.');
+  }
+  if (stored.source_incarnation && stored.source_incarnation !== args.incarnation) {
+    throw opError('source_changed', `Import checkpoint "${resumeCheckpointId}" belongs to a previous incarnation of source "${sourceId}".`, 'Start a fresh import without --resume.');
+  }
+  if (stored.file_sha256 !== args.fileSha) {
+    throw worksImportFileChanged(resumeCheckpointId);
+  }
+  return stored;
+}
+
+function dryRunImportResult(sourceId: string, checkpointId: string, format: ImportArchiveFormat, parsedRows: readonly ParsedArchiveRow[]): WorksImportResult {
+  const receipts: ImportRowReceipt[] = [];
+  let held = 0;
+  let failed = 0;
+  for (const row of parsedRows) {
+    try {
+      assertSafePublicUrl(row.url);
+      const displayUrl = normalizePublicDisplayUrl(row.url);
+      const ytId = extractYouTubeVideoId(displayUrl);
+      receipts.push({ row_index: row.row_index, work_key: computeWorkKey({ youtubeVideoId: ytId, displayUrl }), status: 'skipped', reason: 'dry_run' });
+    } catch (err) {
+      const code = err instanceof OperationError ? err.code : 'invalid_url';
+      const isHeld = code === 'works_private_feed_rejected' || code === 'works_public_status_unverified';
+      if (isHeld) held++;
+      else failed++;
+      receipts.push({ row_index: row.row_index, work_key: null, status: isHeld ? 'held' : 'failed', code, reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return {
+    checkpoint_id: checkpointId,
+    source_id: sourceId,
+    format,
+    dry_run: true,
+    total_rows: parsedRows.length,
+    imported: 0,
+    skipped: receipts.filter((r) => r.status === 'skipped').length,
+    held,
+    failed,
+    partial_reason: null,
+    resume_command: null,
+    rows: receipts,
+  };
+}
+
+/**
  * Resumable batch archive import (`gbrain works import <file>`).
  * Bound to (source_id, file_sha256); enforces positive public-listing & secret-locator guards on every row.
  */
@@ -353,77 +454,27 @@ export async function runWorksImport(
   const format = detectArchiveFormat(opts.filePath, opts.format);
   const parsedRows = parseArchiveText(Buffer.from(rawBytes).toString('utf8'), format);
   const checkpointId = opts.resumeCheckpointId ?? `imp-${fileSha.slice(0, 12)}-${randomUUID().slice(0, 8)}`;
-  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
-
-  let checkpoint: ImportCheckpointData;
-  if (opts.resumeCheckpointId) {
-    const stored = await readImportCheckpoint(engine, opts.resumeCheckpointId);
-    if (!stored || stored.source_id !== sourceId) {
-      throw opError('invalid_params', `Import checkpoint "${opts.resumeCheckpointId}" was not found for source "${sourceId}".`, 'Start a fresh import without --resume.');
-    }
-    if (stored.source_incarnation && stored.source_incarnation !== sourceMeta.incarnation) {
-      throw opError('source_changed', `Import checkpoint "${opts.resumeCheckpointId}" belongs to a previous incarnation of source "${sourceId}".`, 'Start a fresh import without --resume.');
-    }
-    if (stored.file_sha256 !== fileSha) {
-      throw worksImportFileChanged(opts.resumeCheckpointId);
-    }
-    checkpoint = stored;
-  } else {
-    checkpoint = {
-      version: 1,
-      checkpoint_id: checkpointId,
-      source_id: sourceId,
-      source_incarnation: sourceMeta.incarnation,
-      file_sha256: fileSha,
-      format,
-      completed_rows: {},
-      updated_at: new Date(deps.now ? deps.now() : Date.now()).toISOString(),
-    };
-  }
-  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+  const nowFn = deps.now ?? (() => Date.now());
+  const nowIso = () => new Date(nowFn()).toISOString();
+  const checkpointArgs = { sourceId, fileSha, format, checkpointId, resumeCheckpointId: opts.resumeCheckpointId };
+  const preMeta = await loadActivePublishedWorksSource(engine, sourceId);
 
   if (opts.dryRun) {
-    const receipts: ImportRowReceipt[] = [];
-    let held = 0;
-    let failed = 0;
-    for (const row of parsedRows) {
-      try {
-        assertSafePublicUrl(row.url);
-        const displayUrl = normalizePublicDisplayUrl(row.url);
-        const ytId = extractYouTubeVideoId(displayUrl);
-        receipts.push({ row_index: row.row_index, work_key: computeWorkKey({ youtubeVideoId: ytId, displayUrl }), status: 'skipped', reason: 'dry_run' });
-      } catch (err) {
-        const code = err instanceof OperationError ? err.code : 'invalid_url';
-        const isHeld = code === 'works_private_feed_rejected' || code === 'works_public_status_unverified';
-        if (isHeld) held++;
-        else failed++;
-        receipts.push({ row_index: row.row_index, work_key: null, status: isHeld ? 'held' : 'failed', code, reason: err instanceof Error ? err.message : String(err) });
-      }
-    }
-    return {
-      checkpoint_id: checkpointId,
-      source_id: sourceId,
-      format,
-      dry_run: true,
-      total_rows: parsedRows.length,
-      imported: 0,
-      skipped: receipts.filter((r) => r.status === 'skipped').length,
-      held,
-      failed,
-      partial_reason: null,
-      resume_command: null,
-      rows: receipts,
-    };
+    await resolveImportCheckpoint(engine, { ...checkpointArgs, incarnation: preMeta.incarnation, nowIso: nowIso() });
+    return dryRunImportResult(sourceId, checkpointId, format, parsedRows);
   }
 
   return withPublishedWorksSync(
     engine,
     sourceId,
-    cfg,
+    parsePublishedWorksSourceConfig(preMeta.config, preMeta.local_path ?? ''),
     { sourceId, noExtract: true, noEmbed: true },
     async (managed, runOpts, assertLease) => {
-      const nowFn = deps.now ?? (() => Date.now());
-      const nowIso = () => new Date(nowFn()).toISOString();
+      // Everything the import writes under is read inside the lease (withPublishedWorksSync refused a source that
+      // changed since `preMeta`): the config, the incarnation the resume checkpoint must match, and the cursor key.
+      const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+      const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+      const checkpoint = await resolveImportCheckpoint(engine, { ...checkpointArgs, incarnation: sourceMeta.incarnation, nowIso: nowIso() });
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       // Persist initial checkpoint before row loop so an early interrupt leaves a resumable handle.
       if (!opts.resumeCheckpointId) {
@@ -451,9 +502,22 @@ export async function runWorksImport(
       let failed = 0;
       let processedThisRun = 0;
       let sinceSave = 0;
-      let partialReason: 'limit_reached' | 'budget_exhausted' | null = null;
+      let partialReason: WorksImportResult['partial_reason'] = null;
+      let fatal: unknown;
       const seenKeys = new Set<string>();
       const batchEvery = deps.checkpointBatchSize ?? PW_CHECKPOINT_BATCH_SIZE;
+      // Rows whose receipt is true only once this run's pages and catalog state have committed.
+      const stateBoundRows: number[] = [];
+      // Pages whose catalog edges are not reconciled yet: this run's imports, and rows a previous interrupted run
+      // imported before it could reconcile them (their record never reached `links_reconciled`).
+      const linkPending = new Set<string>();
+      let linksReconciled = 0;
+      const reconcileLinks = async (): Promise<void> => {
+        const slugs = [...summary.pagesAffected.slice(linksReconciled), ...linkPending];
+        linksReconciled = summary.pagesAffected.length;
+        await reconcileWorkLinks(engine, sourceId, state, slugs, managed !== null);
+        linkPending.clear();
+      };
 
       for (const row of parsedRows) {
         const prev = checkpoint.completed_rows[row.row_index];
@@ -531,28 +595,36 @@ export async function runWorksImport(
             nowIso: nowIso(),
           });
 
-          const slug = state.works[workKey]?.slug;
+          const rec = state.works[workKey];
           const r: ImportRowReceipt = outcome === 'skipped_existing'
             ? { row_index: row.row_index, work_key: workKey, status: 'skipped', reason: 'existing_page_collision' }
-            : { row_index: row.row_index, work_key: workKey, status: 'imported', slug };
+            : { row_index: row.row_index, work_key: workKey, status: 'imported', slug: rec?.slug };
           checkpoint.completed_rows[row.row_index] = r;
+          stateBoundRows.push(row.row_index);
           receipts.push(r);
           if (r.status === 'imported') imported++;
           else skipped++;
+          if (r.status === 'imported' && rec && rec.stage !== 'links_reconciled') linkPending.add(rec.slug);
           processedThisRun++;
           if (!stagedGit && !managed && ++sinceSave >= batchEvery) {
             sinceSave = 0;
+            // Links first: a row the checkpoint calls complete is never reconciled again, so its edges land before it does.
+            await reconcileLinks();
             await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: false, assertLease });
             checkpoint.updated_at = nowIso();
             await writeImportCheckpoint(engine, checkpoint);
           }
         } catch (err) {
           rethrowCapabilityRefusal(err);
-          if (err instanceof ConnectorRunLimitError || (err as Error)?.name === 'TimeoutError' || (err as Error)?.name === 'AbortError') {
-            partialReason = 'budget_exhausted';
+          const stop = importStopReason(err);
+          if (stop) {
+            partialReason = stop;
             break;
           }
-          if (isFatalImportError(err)) throw err;
+          if (isFatalImportError(err)) {
+            fatal = err;
+            break;
+          }
           const code = err instanceof OperationError ? err.code : 'import_row_failed';
           const isHeld = code === 'works_public_status_unverified' || code === 'works_private_feed_rejected';
           const r: ImportRowReceipt = {
@@ -570,21 +642,26 @@ export async function runWorksImport(
         }
       }
 
-      if (stagedGit) {
-        await flushStagedConnectorGit(ctx, `published-works(${sourceId}): import ${stagedGit.writes.length} work(s)`, { assertLease });
+      // Pages, links and catalog state land first; the archive checkpoint advances only over what they hold.
+      const land = async (): Promise<void> => {
+        if (stagedGit) {
+          await flushStagedConnectorGit(ctx, `published-works(${sourceId}): import ${stagedGit.writes.length} work(s)`, { assertLease });
+        }
+        await reconcileLinks();
+        await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: fatal === undefined, summary, assertLease });
+        if (!settleImportReceipts(checkpoint, stateBoundRows, managed)) partialReason ??= 'pending_writes';
+        await assertLease?.();
+        checkpoint.updated_at = nowIso();
+        await writeImportCheckpoint(engine, checkpoint);
+      };
+      if (fatal !== undefined) {
+        // A credential refusal still throws, after an unmanaged run lands the rows it finished.
+        if (!managed && !isLeaseLoss(fatal)) {
+          try { await land(); } catch { /* the original error is what the caller sees */ }
+        }
+        throw fatal;
       }
-      const isManaged = managed !== null;
-      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
-      for (const slug of summary.pagesAffected) {
-        const rec = Object.values(state.works).find((w) => w.slug === slug);
-        if (rec) rec.stage = 'links_reconciled';
-      }
-
-      // Save durable catalog state FIRST; only advance archive checkpoint receipts once pages and catalog state have landed.
-      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
-      await assertLease?.();
-      checkpoint.updated_at = nowIso();
-      await writeImportCheckpoint(engine, checkpoint);
+      await land();
 
       const needsResume = partialReason !== null || held > 0 || failed > 0;
       return {
@@ -598,9 +675,11 @@ export async function runWorksImport(
         held,
         failed,
         partial_reason: partialReason,
-        resume_command: needsResume ? `gbrain works import ${opts.filePath} --source ${sourceId} --resume ${checkpointId}` : null,
+        resume_command: needsResume ? ['gbrain', 'works', 'import', opts.filePath, '--source', sourceId, '--resume', checkpointId].map(shellQuote).join(' ') : null,
         rows: receipts,
       };
     },
+    undefined,
+    preMeta,
   );
 }

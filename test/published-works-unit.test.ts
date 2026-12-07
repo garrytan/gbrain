@@ -32,11 +32,14 @@ import {
   carryOwnerTranscriptFence,
   extractOwnerTranscriptFence,
   extractProviderTranscript,
+  stripProviderTranscriptSection,
 } from '../src/core/published-works/transcript-fence.ts';
-import { parseArchiveText } from '../src/core/published-works/import-archive.ts';
+import { parseArchiveText, settleImportReceipts, type ImportCheckpointData } from '../src/core/published-works/import-archive.ts';
+import { updateAttributionLine } from '../src/core/published-works/render.ts';
+import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { redactSourceConfig } from '../src/core/source-config-redact.ts';
-import { runPublishedWorksSync } from '../src/core/published-works/sync.ts';
+import { createRunBudget, hasBudgetFor, runPublishedWorksSync } from '../src/core/published-works/sync.ts';
 import { parsePublishedWorksSourceConfig } from '../src/core/published-works/source-config.ts';
 import { resolvePublishedWorksFeedsClient } from '../src/core/published-works/source-add.ts';
 import { fetchPublicUrlSnapshot, fetchYouTubeApiHistory, verifyAndFetchYouTubeItem } from '../src/core/published-works/youtube-api.ts';
@@ -528,5 +531,114 @@ describe('published-works Pass 1 hardening regressions', () => {
     expect(extractProviderTranscript(sampleBody)).toBe('Hello caption world.');
     const ownerOnlyBody = '# Title\n\n## Transcript (Owner Attached)\n\n<!-- gbrain:owner-transcript:start -->\nOwner\n<!-- gbrain:owner-transcript:end -->';
     expect(extractProviderTranscript(ownerOnlyBody)).toBeNull();
+  });
+});
+
+describe('published-works Round 3 regressions (pure)', () => {
+  const privateFacts = [
+    '<!--- gbrain:facts:begin -->',
+    '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+    '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+    '| 1 | PRIVATE_ROW_CANARY_417 | fact | 1.0 | private | high | 2026-03-01 |  | manual |  |',
+    '<!--- gbrain:facts:end -->',
+  ].join('\n');
+
+  test('caption reuse never copies a heading-less private facts fence (or any gbrain fence) that follows the captions', () => {
+    const body = `# Title\n\n## Transcript\n\nHello caption world.\n\n${privateFacts}\n\nTrailing operator note.`;
+    expect(parseFactsFence(body).facts.length).toBe(1);
+    const reused = extractProviderTranscript(body)!;
+    expect(reused).toBe('Hello caption world.');
+    expect(reused).not.toContain('PRIVATE_ROW_CANARY_417');
+
+    const takes = '<!--- gbrain:takes:begin -->\n| # | claim |\n|---|---|\n| 1 | TAKES_ROW_CANARY_522 |\n<!--- gbrain:takes:end -->';
+    expect(extractProviderTranscript(`## Transcript\n\nCaption line.\n${takes}`)).toBe('Caption line.');
+
+    // A fence quoted in a balanced code block is still a fence to the privacy boundary.
+    const quoted = `## Transcript\n\nCaption line.\n\n\`\`\`markdown\n${privateFacts}\n\`\`\`\n`;
+    expect(extractProviderTranscript(quoted) ?? '').not.toContain('PRIVATE_ROW_CANARY_417');
+
+    // An unpaired marker makes the section ambiguous: nothing is reused.
+    const unbalanced = '## Transcript\n\nCaption line.\n\n<!--- gbrain:facts:begin -->\n| 1 | PRIVATE_ROW_CANARY_417 | fact |\n';
+    expect(extractProviderTranscript(unbalanced)).toBeNull();
+    const strayEnd = '## Transcript\n\n| 1 | PRIVATE_ROW_CANARY_417 | fact |\n<!--- gbrain:facts:end -->\n';
+    expect(extractProviderTranscript(strayEnd)).toBeNull();
+
+    // A `## Transcript` heading inside a fence is not the provider section.
+    const inFence = `${privateFacts.replace('| 1 |', '## Transcript\n| 1 |')}\n`;
+    expect(extractProviderTranscript(inFence)).toBeNull();
+
+    // Removing the provider section keeps the fence that follows it.
+    const stripped = stripProviderTranscriptSection(body);
+    expect(stripped).not.toContain('Hello caption world.');
+    expect(stripped).toContain('PRIVATE_ROW_CANARY_417');
+    expect(parseFactsFence(stripped).facts.length).toBe(1);
+    expect(stripped).toContain('Trailing operator note.');
+  });
+
+  test('carryOwnerTranscriptFence keeps a facts fence that sits under the provider captions', () => {
+    const { block } = buildOwnerTranscriptBlock('OWNER_LINE');
+    const existing = {
+      slug: 'media/video/x', type: 'media', title: 'X', frontmatter: {}, timeline: '',
+      compiled_truth: `# X\n\n## Transcript (Owner Attached)\n\n${block}`,
+    } as never;
+    const render = `---\ntype: media\ntitle: X\n---\n\n# X\n\n## Transcript\n\nProvider caption.\n\n${privateFacts}\n`;
+    const carried = carryOwnerTranscriptFence(existing, render, 'media/video/x.md');
+    expect(carried).toContain('OWNER_LINE');
+    expect(carried).not.toContain('Provider caption.');
+    expect(carried).toContain('PRIVATE_ROW_CANARY_417');
+  });
+
+  test('updateAttributionLine rewrites only the renderer metadata line', () => {
+    const body = [
+      '# Title',
+      '**Published:** 2026-03-01 | **Role:** guest | **Origin:** third_party | **Link:** https://acme-example.com/a',
+      '',
+      '## Description',
+      '',
+      'Quoted line: **Published:** x | **Role:** guest | **Origin:** third_party',
+    ].join('\n');
+    const next = updateAttributionLine(body, 'host', 'first_party');
+    const lines = next.split('\n');
+    expect(lines[1]).toBe('**Published:** 2026-03-01 | **Role:** host | **Origin:** first_party | **Link:** https://acme-example.com/a');
+    expect(lines.slice(2)).toEqual(body.split('\n').slice(2));
+    expect(updateAttributionLine('# No metadata line\n\n## Description\n\nText', 'host', 'first_party')).toBe('# No metadata line\n\n## Description\n\nText');
+  });
+
+  test('hasBudgetFor reserves room for every request of a multi-fetch caption step', () => {
+    const budget = createRunBudget({ now: () => 1_000, budget: { maxHttpRequests: 10, maxTotalBytes: 100, wallClockMs: 1_000 } });
+    expect(hasBudgetFor(budget, 1_000, 2, 50)).toBe(true);
+    budget.httpRequests = 9;
+    expect(hasBudgetFor(budget, 1_000, 1, 0)).toBe(true);
+    expect(hasBudgetFor(budget, 1_000, 2, 0)).toBe(false);
+    budget.httpRequests = 0;
+    budget.totalBytes = 60;
+    expect(hasBudgetFor(budget, 1_000, 2, 50)).toBe(false);
+    expect(hasBudgetFor(budget, 1_000, 2, 30)).toBe(true);
+    expect(hasBudgetFor(budget, 2_000, 1, 0)).toBe(false);
+  });
+
+  test('managed import keeps receipts out of the archive checkpoint until their publication settles', () => {
+    const checkpoint = (): ImportCheckpointData => ({
+      version: 1, checkpoint_id: 'imp-x', source_id: 'my-works', file_sha256: 'f', format: 'urls', updated_at: '2026-01-01T00:00:00.000Z',
+      completed_rows: {
+        1: { row_index: 1, work_key: 'url:a', status: 'imported', slug: 'media/article/a' },
+        2: { row_index: 2, work_key: null, status: 'failed', code: 'not_found' },
+        3: { row_index: 3, work_key: 'url:c', status: 'imported', slug: 'media/article/c' },
+      },
+    });
+    const settled = checkpoint();
+    expect(settleImportReceipts(settled, [3], { deferred: false, stoppedAtDeadline: false, failedWriteCount: 0 })).toBe(true);
+    expect(Object.keys(settled.completed_rows)).toEqual(['1', '2', '3']);
+    expect(settleImportReceipts(checkpoint(), [3], null)).toBe(true);
+    for (const session of [
+      { deferred: true, stoppedAtDeadline: false, failedWriteCount: 0 },
+      { deferred: false, stoppedAtDeadline: true, failedWriteCount: 0 },
+      { deferred: false, stoppedAtDeadline: false, failedWriteCount: 1 },
+    ]) {
+      const pending = checkpoint();
+      expect(settleImportReceipts(pending, [3], session)).toBe(false);
+      // Row 3 was imported by this run and is not committed; rows an earlier run completed stay.
+      expect(Object.keys(pending.completed_rows)).toEqual(['1', '2']);
+    }
   });
 });

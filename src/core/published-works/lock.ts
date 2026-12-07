@@ -136,8 +136,35 @@ export async function updatePublishedWorksSourceConfig(
 
 
 /**
+ * Refuses `source_changed` when the source is no longer the one `bound` was read from: archived, re-created (a new
+ * incarnation) or reconfigured. Called inside the sync lease, so work that read its configuration, checkpoint and
+ * cursor key before acquiring the lease never runs them against a different source.
+ */
+export async function assertPublishedWorksSourceUnchanged(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  bound: PublishedWorksSourceMeta,
+): Promise<void> {
+  let current: PublishedWorksSourceMeta | null = null;
+  try {
+    current = await loadActivePublishedWorksSource(engine, sourceId);
+  } catch (error) {
+    if ((error as { code?: string }).code !== 'works_source_missing') throw error;
+  }
+  if (!current || current.incarnation !== bound.incarnation || current.local_path !== bound.local_path
+    || JSON.stringify(current.config) !== JSON.stringify(bound.config)) {
+    throw opError(
+      'source_changed',
+      `Published-works source "${sourceId}" was modified or replaced before its sync lease was acquired; nothing was written.`,
+      `Inspect gbrain sources status ${sourceId}, then run the command again.`,
+    );
+  }
+}
+
+/**
  * Published-works sync wrapper: executes managed runs through `withConnectorSync`
  * and unmanaged runs under the incarnation-verified per-source DB lease `withPublishedWorksLease`.
+ * `bound` is the source as the caller read it before the lease; the work runs only while it is still that source.
  */
 export async function withPublishedWorksSync<T>(
   engine: BrainEngine,
@@ -146,12 +173,17 @@ export async function withPublishedWorksSync<T>(
   opts: SyncOpts & { resetCheckpoint?: boolean },
   work: (session: ManagedConnectorSync | null, opts: SyncOpts, assertLease?: () => Promise<void>) => Promise<T>,
   onPending?: (result: T | null, session: ManagedConnectorSync) => T,
+  bound?: PublishedWorksSourceMeta,
 ): Promise<T> {
   // Zero-AI & keyless-default invariant: force noEmbed + noExtract on every published-works connector session.
   const zeroAiOpts: SyncOpts & { resetCheckpoint?: boolean } = { ...opts, noEmbed: true, noExtract: true };
+  const leased = async (session: ManagedConnectorSync | null, runOpts: SyncOpts, assertLease?: () => Promise<void>): Promise<T> => {
+    if (bound) await assertPublishedWorksSourceUnchanged(engine, sourceId, bound);
+    return work(session, runOpts, assertLease);
+  };
   if (!await readManagedMode(engine)) {
     return withPublishedWorksLease(engine, sourceId, { signal: opts.signal, deadlineAtMs: opts.deadlineAtMs }, async (lease) =>
-      withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, { ...zeroAiOpts, signal: lease.signal }, (s, o) => work(s, o, lease.assertHeld), onPending));
+      withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, { ...zeroAiOpts, signal: lease.signal }, (s, o) => leased(s, o, lease.assertHeld), onPending));
   }
-  return withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, zeroAiOpts, (s, o) => work(s, o, undefined), onPending);
+  return withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, zeroAiOpts, (s, o) => leased(s, o, undefined), onPending);
 }

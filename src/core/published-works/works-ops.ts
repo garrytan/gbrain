@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
+import type { Page } from '../types.ts';
 import { opError } from '../ops/contract.ts';
 import {
   createStagedConnectorGitBatch,
@@ -38,7 +39,9 @@ import {
   resolveYouTubeApiKey,
   verifyAndFetchYouTubeItem,
 } from './youtube-api.ts';
-import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { folderRestrictedSql, isDerivationPrivate, privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { shellQuote } from '../shell-quote.ts';
+import { updateAttributionLine } from './render.ts';
 import {
   buildEntityMatcherIndex,
   configuredDefaultSource,
@@ -58,7 +61,7 @@ import {
   createRunBudget,
   loadPublishedWorksState,
   readDurableSuppressions,
-  reconcilePublishedWorksLinks,
+  reconcileWorkLinks,
   savePublishedWorksState,
   stageOrPublishWorkItem,
   writeDurableSuppressions,
@@ -72,6 +75,8 @@ import {
 import {
   PUBLISHED_WORKS_KIND,
   PW_MAX_FEED_BYTES,
+  isPublishedWorkRole,
+  isPublishedWorkSubtype,
   normalizePublishedWorksState,
   type FeedConfig,
   type OnExistingPolicy,
@@ -119,6 +124,49 @@ function findWorkRecord(works: Record<string, WorkRecord>, slugOrKey: string): W
     if (w.slug === slugOrKey) return w;
   }
   return null;
+}
+
+function frontmatterObject(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string') return raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The catalog record of a restored page whose tombstone kept none (tombstones before the `work` field), read from the
+ * frontmatter the renderer stamped. Feed memberships and a confirmed role are not on the page: the next sync adds the
+ * membership of every feed that still lists the work.
+ */
+function workRecordFromPage(workKey: string, page: Page | null): WorkRecord | null {
+  if (!page) return null;
+  const fm = (page.frontmatter ?? {}) as Record<string, unknown>;
+  const text = (key: string): string | null => (typeof fm[key] === 'string' && (fm[key] as string).trim() ? (fm[key] as string) : null);
+  const displayUrl = text('url');
+  if (!displayUrl) return null;
+  const subtype = text('subtype');
+  const role = text('owner_role');
+  const transcript = text('transcript_status');
+  return {
+    work_key: workKey,
+    slug: page.slug,
+    rel_path: page.source_path || `${page.slug}.md`,
+    display_url: displayUrl,
+    title: page.title || workKey,
+    published_at: text('published_at'),
+    subtype: isPublishedWorkSubtype(subtype) ? subtype : 'article',
+    origin: fm.origin === 'third_party' ? 'third_party' : 'first_party',
+    owner_role: isPublishedWorkRole(role) ? role : 'author',
+    source_channel: text('source_channel'),
+    memberships: [],
+    transcript_status: transcript === 'available' || transcript === 'owner_attached' ? transcript : 'unavailable',
+    transcript_sha: null,
+    stage: 'links_reconciled',
+    updated_at: new Date().toISOString(),
+  };
 }
 
 function extractDescriptionFromBody(body: string): string {
@@ -386,7 +434,7 @@ export async function worksAddSingle(
       });
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): add ${state.works[item.work_key]?.slug ?? item.work_key}`, { assertLease });
       const isManaged = managed !== null;
-      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, isManaged);
       const rec = state.works[item.work_key];
       if (rec) rec.stage = 'links_reconciled';
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
@@ -400,6 +448,8 @@ export async function worksAddSingle(
         title: item.title,
       };
     },
+    undefined,
+    sourceMeta,
   );
 }
 
@@ -440,10 +490,12 @@ export async function worksRefresh(
       });
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): refresh ${rec.slug}`, { assertLease });
       const isManaged = managed !== null;
-      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, isManaged);
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, status: outcome, slug: rec.slug, work_key: rec.work_key };
     },
+    undefined,
+    sourceMeta,
   );
 }
 
@@ -474,16 +526,16 @@ export async function worksAttachTranscript(
       const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
       const rec = findWorkRecord(state.works, slugOrKey);
       if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId}.`);
-      const existing = await engine.getPage(rec.slug, { sourceId });
-      if (!existing) throw opError('not_found', `Page "${rec.slug}" does not exist in source "${sourceId}".`, `Run gbrain sync --source ${sourceId} first.`);
+      // The snapshot carries the page's tags; getPage's frontmatter does not, and a rewrite without them would prune every tag.
+      const snapshot = await engine.readPageSnapshot(rec.slug, { sourceId });
+      if (!snapshot) throw opError('not_found', `Page "${rec.slug}" does not exist in source "${sourceId}".`, `Run gbrain sync --source ${sourceId} first.`);
+      const existing = snapshot.page;
       assertInlineBody(existing, 'published-works attach-transcript');
 
       const cleanedBody = stripProviderTranscriptSection(stripOwnerTranscriptBlock(existing.compiled_truth ?? ''));
       const combinedBody = [cleanedBody, `## Transcript (Owner Attached)\n\n${block}`].filter(Boolean).join('\n\n');
       const nextFm: Record<string, unknown> = { ...(existing.frontmatter ?? {}), transcript_status: 'owner_attached' };
-      const existingTags = Array.isArray((existing.frontmatter as Record<string, unknown> | undefined)?.tags)
-        ? ((existing.frontmatter as Record<string, unknown>).tags as string[])
-        : [];
+      const existingTags = snapshot.tags;
       const updatedMarkdown = serializePageToMarkdown({
         ...existing,
         frontmatter: nextFm,
@@ -507,6 +559,8 @@ export async function worksAttachTranscript(
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, slug: rec.slug, work_key: rec.work_key, transcript_status: 'owner_attached', transcript_sha: sha256 };
     },
+    undefined,
+    sourceMeta,
   );
 }
 
@@ -581,13 +635,15 @@ export async function worksConfirmRole(
       } else {
         const rec = findWorkRecord(state.works, slugOrKey);
         if (!rec) throw opError('not_found', `Work or review candidate "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works status --source ${sourceId} --candidates.`);
-        const existing = await engine.getPage(rec.slug, { sourceId });
-        if (!existing) throw opError('not_found', `Page "${rec.slug}" not found.`, `Run gbrain sync --source ${sourceId}.`);
+        // The snapshot carries the page's tags; getPage's frontmatter does not, and a rewrite without them would prune every tag.
+        const snapshot = await engine.readPageSnapshot(rec.slug, { sourceId });
+        if (!snapshot) throw opError('not_found', `Page "${rec.slug}" not found.`, `Run gbrain sync --source ${sourceId}.`);
+        const existing = snapshot.page;
         assertInlineBody(existing, 'published-works confirm-role');
         const existingFm = (existing.frontmatter ?? {}) as Record<string, unknown>;
         const existingBody = existing.compiled_truth ?? '';
         const cleanDesc = extractDescriptionFromBody(existingBody);
-        const preservedTags = Array.isArray(existingFm.tags) ? existingFm.tags.filter((t): t is string => typeof t === 'string') : [];
+        const preservedTags = snapshot.tags;
         const links = linkPublishedWork(
           {
             work_key: rec.work_key,
@@ -601,7 +657,8 @@ export async function worksConfirmRole(
           },
           { origin: 'first_party', ownerRole: role, owner, index: entityIndex },
         );
-        // Mutate ONLY origin, owner_role, and derived role/entity edges in frontmatter while keeping body, Content, Transcript, related, tags, duration, and owner fence verbatim.
+        // Mutate ONLY origin, owner_role, and derived role/entity edges in frontmatter, plus the renderer's own Role/Origin
+        // line in the body so it agrees with them; Description, Content, Transcript, related, tags, duration and every fence stay verbatim.
         const nextFm: Record<string, unknown> = {
           ...existingFm,
           origin: 'first_party',
@@ -616,7 +673,11 @@ export async function worksConfirmRole(
           if (vals.length > 0) nextFm[k] = vals;
           else delete nextFm[k];
         }
-        const finalMarkdown = serializePageToMarkdown({ ...existing, frontmatter: nextFm }, preservedTags);
+        const finalMarkdown = serializePageToMarkdown({
+          ...existing,
+          frontmatter: nextFm,
+          compiled_truth: updateAttributionLine(existingBody, role, 'first_party'),
+        }, preservedTags);
         await publishConnectorPage(ctx, {
           relPath: rec.rel_path,
           markdown: finalMarkdown,
@@ -634,10 +695,12 @@ export async function worksConfirmRole(
 
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): confirm role ${role} on ${targetSlug}`, { assertLease });
       const isManaged = managed !== null;
-      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, isManaged);
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, slug: targetSlug, work_key: targetKey, origin: 'first_party', owner_role: role };
     },
+    undefined,
+    sourceMeta,
   );
 }
 
@@ -658,24 +721,24 @@ export async function worksAdopt(
   if (!allowedSources.has(existingSrc)) {
     throw worksOwnerSlugInvalid(targetRef, 'restricted_source');
   }
-  const [visRow] = await engine.executeRaw<{ is_world_visible: boolean }>(
-    `SELECT (${privatePagesFilterFragment('p')}) AS is_world_visible
+  // One read: the title, URL and date copied into the world-visible catalog come from the revision whose privacy was
+  // checked, and the check is the one for copying a page's text elsewhere (aliases, readers, folder rules, pending folders).
+  const [existingPage] = await engine.executeRaw<{ title: string | null; type: string; frontmatter: unknown; folder_restricted: boolean; is_world_visible: boolean }>(
+    `SELECT p.title, p.type, p.frontmatter,
+            ${folderRestrictedSql('p')} AS folder_restricted,
+            (${privatePagesFilterFragment('p')}) AS is_world_visible
        FROM pages p
       WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL
       LIMIT 1`,
     [existingSrc, existingSlug],
   );
-  if (!visRow) {
-    throw opError('not_found', `Page "${existingSrc}:${existingSlug}" does not exist.`, 'Pass an existing source:slug page reference (for example, default:media/video/example).');
-  }
-  if (!visRow.is_world_visible) {
-    throw worksOwnerSlugInvalid(targetRef, 'private');
-  }
-  const existingPage = await engine.getPage(existingSlug, { sourceId: existingSrc });
   if (!existingPage) {
     throw opError('not_found', `Page "${existingSrc}:${existingSlug}" does not exist.`, 'Pass an existing source:slug page reference (for example, default:media/video/example).');
   }
-  const fm = (existingPage.frontmatter ?? {}) as Record<string, unknown>;
+  const fm = frontmatterObject(existingPage.frontmatter);
+  if (!existingPage.is_world_visible || isDerivationPrivate({ type: existingPage.type, frontmatter: fm, folder_restricted: existingPage.folder_restricted })) {
+    throw worksOwnerSlugInvalid(targetRef, 'private');
+  }
   const rawUrl = typeof fm.url === 'string' ? fm.url.trim() : '';
   if (!rawUrl) {
     throw opError('invalid_params', `Page "${existingSrc}:${existingSlug}" has no public url in frontmatter to adopt.`, 'Add a public url field or register the public URL with gbrain works add.');
@@ -717,7 +780,7 @@ export async function worksAdopt(
       delete state.adoption_candidates[workKey];
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): adopt ${existingSrc}:${existingSlug}`, { assertLease });
       const isManaged = managed !== null;
-      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, isManaged);
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return {
         source_id: sourceId,
@@ -726,6 +789,8 @@ export async function worksAdopt(
         adopted_from: `${existingSrc}:${existingSlug}`,
       };
     },
+    undefined,
+    sourceMeta,
   );
 }
 
@@ -776,6 +841,8 @@ export async function worksRemove(
         note: 'Removed from active memory and working HEAD. Prior Git history and backups may still contain earlier commits.',
       };
     },
+    undefined,
+    sourceMeta,
   );
 }
 
@@ -803,34 +870,51 @@ export async function worksRestore(
       delete state.suppressions[match.work_key];
       await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions, assertLease);
       let restoredFromSoftDelete = false;
+      let catalogRestored = false;
       // On repo-less database sources, revive the soft-deleted DB row and restore its state.works record immediately.
       // On git-backed sources, Git is the parent: clearing the tombstone lets the next sync (or works add for snapshots) re-commit the file first.
       if (!managed && cfg.record === 'database') {
         try {
           restoredFromSoftDelete = await restoreConnectorPage(engine, sourceId, match.slug);
-          if (restoredFromSoftDelete && match.work) {
-            state.works[match.work_key] = { ...match.work, updated_at: new Date().toISOString() };
+          if (restoredFromSoftDelete) {
+            // A tombstone written before tombstones kept the work record has none: the record is rebuilt from the restored page.
+            const work = match.work ?? workRecordFromPage(match.work_key, await engine.getPage(match.slug, { sourceId }));
+            if (work) {
+              state.works[match.work_key] = { ...work, updated_at: new Date().toISOString() };
+              catalogRestored = true;
+            }
           }
         } catch {
           restoredFromSoftDelete = false;
+          catalogRestored = false;
+          delete state.works[match.work_key];
         }
       }
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, assertLease });
+      // The catalog record is back only when `catalogRestored`; otherwise the tombstone is cleared and the work returns
+      // through `next`: a snapshot by re-adding its URL, a feed work on the next sync.
       const isSnapshotOnly = Boolean(match.work && match.work.memberships.length === 0);
-      const nextStep = restoredFromSoftDelete
+      const nextArgv = catalogRestored
         ? null
         : isSnapshotOnly && match.work?.display_url
-          ? `gbrain works add ${match.work.display_url} --source ${sourceId}`
-          : `gbrain sync --source ${sourceId}`;
+          ? ['gbrain', 'works', 'add', match.work.display_url, '--source', sourceId]
+          : ['gbrain', 'sync', '--source', sourceId];
       return {
         source_id: sourceId,
         work_key: match.work_key,
         slug: match.slug,
         restored: true,
         restored_from_soft_delete: restoredFromSoftDelete,
-        next: nextStep,
+        catalog_restored: catalogRestored,
+        next: nextArgv ? nextArgv.map(shellQuote).join(' ') : null,
+        next_argv: nextArgv,
+        ...(!catalogRestored && !match.work
+          ? { note: `This tombstone predates saved work records. A work that came from a feed returns on the next sync; one added by URL returns with gbrain works add <url> --source ${shellQuote(sourceId)}.` }
+          : {}),
       };
     },
+    undefined,
+    sourceMeta,
   );
 }
 
