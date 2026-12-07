@@ -63,16 +63,30 @@ name: Rust engine
 #   - The keyword-goldens job runs on a pull request only when it changes rust/**, and not on the
 #     schedule. It compares committed files with PostgreSQL 18.6 output, which does not drift.
 #     Covered by every push to master.
-#   - The shadow-follow jobs run on every event this workflow runs on except the schedule. The pull_request
-#     path list also names the shadow seed and follow test files and their helpers, so a pull request that
-#     changes only those files runs it. The push list does not: the scope job turns the macOS addon cell on for
-#     every push, so a push path would start macOS runs for a Linux-only job. Master pushes that already match
-#     (src/shadow/**, rust/** and the others) run it. Covered by those pushes and by every pull request that
-#     changes the test files.
+#   - The shadow-follow jobs run on every event this workflow runs on except the schedule.
+#     Both event path lists include their tests, helpers, fixtures and transitive source/script inputs.
+#     A matching master push still runs macOS through the unchanged scope fallback.
 
 on:
   pull_request:
     paths:
+      # The CLI's import graph reaches the command/core tree. Test helpers also spawn scripts and read fixtures.
+      - 'src/**'
+      - 'scripts/**'
+      - 'test/helpers/**'
+      - 'test/fixtures/**'
+      - 'test/rust-cli-source-target.test.ts'
+      - 'test/shadow-drill-addon.test.ts'
+      - 'test/shadow-write-compare.test.ts'
+      - 'test/shadow-writer-seed.test.ts'
+      - 'test/backup-rust-restore-format7-seed.test.ts'
+      - 'test/shadow-closure-drop-reads.test.ts'
+      - 'test/shadow-store-admission-format7.test.ts'
+      - 'test/e2e/helpers.ts'
+      - 'test/postgres-unit-arms.txt'
+      - 'bunfig.toml'
+      - 'bun.lock'
+      - 'package.json'
       - 'rust/**'
       - 'src/core/rust-engine**'
       - 'src/core/rust-engine/**'
@@ -109,6 +123,35 @@ on:
   push:
     branches: [master]
     paths:
+      # The CLI's import graph reaches the command/core tree. Test helpers also spawn scripts and read fixtures.
+      - 'src/**'
+      - 'scripts/**'
+      - 'test/helpers/**'
+      - 'test/fixtures/**'
+      - 'test/rust-cli-source-target.test.ts'
+      - 'test/shadow-drill-addon.test.ts'
+      - 'test/shadow-write-compare.test.ts'
+      - 'test/shadow-writer-seed.test.ts'
+      - 'test/backup-rust-restore-format7-seed.test.ts'
+      - 'test/shadow-closure-drop-reads.test.ts'
+      - 'test/shadow-store-admission-format7.test.ts'
+      - 'test/e2e/helpers.ts'
+      - 'test/shadow-seed*.test.ts'
+      - 'test/shadow-follow*.test.ts'
+      - 'test/shadow-reseed-process.test.ts'
+      - 'test/shadow-store-admission.test.ts'
+      - 'test/e2e/shadow-seed*.test.ts'
+      - 'test/e2e/shadow-follow*.test.ts'
+      - 'test/e2e/shadow-reseed.test.ts'
+      - 'test/e2e/shadow-owner-only-marks-lock.test.ts'
+      - 'test/e2e/shadow-serve*.test.ts'
+      - 'test/e2e/shadow-write*.test.ts'
+      - 'test/helpers/shadow-*.ts'
+      - 'test/helpers/follow-*.ts'
+      - 'test/postgres-unit-arms.txt'
+      - 'bunfig.toml'
+      - 'bun.lock'
+      - 'package.json'
       - 'rust/**'
       - 'src/core/rust-engine**'
       - 'src/core/rust-engine/**'
