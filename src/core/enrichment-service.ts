@@ -654,10 +654,13 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
       }, step.derivation.trust);
       // D2: a source page the caller cannot read, or one with no live row, answers as a missing one, so the reply never
       // says a link to it exists. One read checks the link, both live rows and the caller's read policy on the linked
-      // row, so a page renamed, replaced or made private around the read is judged as the row the link names.
+      // row, so a page renamed, replaced or made private around the read is judged as the row the link names. Only the
+      // entity page's own edge counts (no origin, or the entity page itself): an edge another page made, such as a
+      // private page's frontmatter, is never reported.
       const readable = ctx.remote === false ? 'TRUE' : await remoteReadPolicySql(engine, 't');
       const backlinkCreated = (await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
-        WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL AND (${readable}) LIMIT 1`,
+        WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL
+          AND (l.origin_page_id IS NULL OR l.origin_page_id=f.id) AND (${readable}) LIMIT 1`,
         [step.sourceId, slug, step.sourceSlug])).length > 0;
       return { ...step.result, timelineAdded: step.entry !== null, backlinkCreated };
     } catch (error) { return { error }; }

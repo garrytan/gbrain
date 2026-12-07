@@ -22,6 +22,7 @@ import { testWaitMs } from './helpers/wait-for.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
 import { memberKey, normalized, rawCall } from './engine-parity/member-hidden-fixture.ts';
 import * as taint from '../src/core/trust/taint.ts';
+import * as derivedGate from '../src/core/trust/derived-gate.ts';
 
 const op = operations.find(o => o.name === 'extract_entities')!;
 const run = (ctx: OperationContext, text: string) => op.handler(ctx, { text, source_slug: 'meetings/notes' }) as Promise<{
@@ -595,6 +596,32 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
       await seed(engine);
       await engine.putPage('meetings/private', { type: 'meeting', title: 'Private', compiled_truth: 'Private notes.', timeline: '',
         frontmatter: { readable_by: ['member:alice-example'] } });
+    } });
+  }, 180_000);
+
+  // The reply's backlink is the entity page's own edge: an edge to the source page that a private third page made (its
+  // origin) is never reported, so the reply does not show that the private page links the two.
+  test('a member key\'s reply never says a backlink was made when the only link was made by a private third page', async () => {
+    await managedBrain(async ({ engine }) => {
+      const origin = await engine.executeRaw<{ origin: string | null }>(`SELECT o.slug AS origin FROM links l JOIN pages f ON f.id=l.from_page_id
+        JOIN pages t ON t.id=l.to_page_id LEFT JOIN pages o ON o.id=l.origin_page_id WHERE f.slug='people/cedar-example' AND t.slug='meetings/notes'`);
+      await memberKey(engine);
+      // The gate admits no bullet, so the call makes no edge of its own.
+      const gate = spyOn(derivedGate, 'timelineRowAllowed').mockReturnValue(false);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/notes' });
+        expect({ origin: origin.map(row => row.origin), entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.timelineAdded, e.backlinkCreated]) })
+          .toEqual({ origin: ['private/third'], entities: [['people/cedar-example', false, false]] });
+      } finally { gate.mockRestore(); await live.close(); }
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await seed(engine);
+      await engine.putPage('people/cedar-example', { type: 'person', title: 'Cedar Example', compiled_truth: 'A person.', timeline: '', frontmatter: {} });
+      await engine.putPage('private/third', { type: 'note', title: 'Third', compiled_truth: 'Private notes.', timeline: '',
+        frontmatter: { readable_by: ['member:alice-example'] } });
+      await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field)
+        SELECT f.id, t.id, 'mentions', '', 'frontmatter', o.id, 'related' FROM pages f, pages t, pages o
+        WHERE f.slug='people/cedar-example' AND t.slug='meetings/notes' AND o.slug='private/third'`);
     } });
   }, 180_000);
 
