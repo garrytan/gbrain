@@ -234,6 +234,10 @@ pub(crate) fn table_rows(
         "pinned_questions" => crate::jobs::purge_probe_pin_rows(read)?,
         "context_volunteer_events" => crate::volunteer_events::purge_probe_rows(read)?,
         "persistence_topology_changes" => crate::persistence::purge_probe_topology_rows(read)?,
+        "retrieval_event_pages"
+        | "retrieval_event_links"
+        | "retrieval_feedback"
+        | "retrieval_weights" => crate::retrieval_feedback::purge_probe_rows(read, table)?,
         "subagent_messages" => crate::jobs::purge_probe_message_rows(read)?,
         "subagent_tool_executions" => crate::jobs::purge_probe_tool_rows(read)?,
         _ => return Ok(None),
