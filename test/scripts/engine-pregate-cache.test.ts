@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
 
-type Step = { name?: string; id?: string; uses?: string; if?: string; run?: string; with?: Record<string, string> };
+type Step = { name?: string; id?: string; uses?: string; if?: string; run?: string; with?: Record<string, string>; env?: Record<string, string>; 'continue-on-error'?: boolean; 'timeout-minutes'?: number };
 
 const CACHE_SHA = '5a3ec84eff668545956fd18022155c47e93e2684';
 const SHA_A = 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442';
@@ -102,8 +102,8 @@ describe('engine pre-gate cache saves', () => {
   const pairs = [
     // The dataset saves only a copy this run downloaded and checked, so a good restored copy is not saved again.
     { restore: 'lmecache', save: 'lmesave', path: '~/datasets/longmemeval/longmemeval_s_cleaned.json', after: 'lmedownload', extra: " && steps.lmedownload.outputs.downloaded == 'true'" },
-    // The embedding cache saves only after the pre-gate ran on it to its report, so a cache that fails to open is never saved again.
-    { restore: 'embedcache', save: 'embedsave', path: '~/.cache/gbrain-engine-pregate', after: 'pregate', extra: '' },
+    // The embedding cache saves only when the check before the save (embedready) found it sound and grown.
+    { restore: 'embedcache', save: 'embedsave', path: '~/.cache/gbrain-engine-pregate', after: null, extra: " && steps.embedready.outputs.save == 'true'" },
   ];
 
   for (const p of pairs) {
@@ -118,23 +118,39 @@ describe('engine pre-gate cache saves', () => {
     });
 
     test(`${p.save}: runs when the job fails, never over an exact hit, and only after its inputs are good`, () => {
-      // The whole condition, so an added success() or a dropped guard fails here.
-      expect(byId(p.save).if).toBe(`always() && steps.${p.restore}.outputs.cache-hit != 'true' && steps.${p.after}.outcome == 'success'${p.extra}`);
+      // The whole condition, so an added success() or always(), or a dropped guard, fails here.
+      const after = p.after ? ` && steps.${p.after}.outcome == 'success'` : '';
+      expect(byId(p.save).if).toBe(`\${{ !cancelled() && steps.${p.restore}.outputs.cache-hit != 'true'${after}${p.extra} }}`);
     });
 
-    test(`${p.save}: comes after every step that can fail the job`, () => {
+    test(`${p.save}: comes after the pre-gate and its report upload, and before the final Rust check`, () => {
       const save = indexOf(s => s.id === p.save);
-      const failing = [
-        indexOf(s => s.name === 'Run the engine pre-gate'),
-        indexOf(s => (s.name ?? '').startsWith('Fail when the Rust addon is missing')),
-      ];
-      for (const f of failing) {
-        expect(f).toBeGreaterThanOrEqual(0);
-        expect(save).toBeGreaterThan(f);
-      }
+      expect(save).toBeGreaterThan(indexOf(s => s.id === 'pregate'));
+      expect(save).toBeGreaterThan(indexOf(s => s.name === 'Upload the report'));
       expect(save).toBeGreaterThan(indexOf(s => s.id === p.restore));
+      expect(save).toBeLessThan(indexOf(s => s.id === 'rustcheck'));
     });
   }
+
+  test('the final Rust check stays the last step, so its failure still means every step before it passed', () => {
+    // scripts/engine-pregate-issue.ts reads a failed rustcheck as "only the known Rust gap"; a step after it would hide its own failure there.
+    expect(steps().at(-1)!.id).toBe('rustcheck');
+  });
+
+  test('a save, or the check before it, never fails the job, never hangs it, and skips a cancelled run', () => {
+    for (const id of ['lmesave', 'embedready', 'embedsave']) {
+      const s = byId(id);
+      expect(s['continue-on-error']).toBe(true);
+      expect(s['timeout-minutes']).toBe(5);
+      expect(s.if!.startsWith('${{ !cancelled() && ')).toBe(true);
+      expect(s.if).not.toContain('always()');
+    }
+    const ready = byId('embedready');
+    expect(ready.if).toBe("${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedcheck.outcome == 'success' && steps.pregate.outcome == 'success' }}");
+    expect(ready.env).toEqual({ RESTORED: '${{ steps.embedcheck.outputs.rows }}' });
+    expect(ready.run).toContain('scripts/engine-pregate-cache-check.ts save "$HOME/.cache/gbrain-engine-pregate" --dims 384 --restored "$RESTORED"');
+    expect(indexOf(s => s.id === 'embedready')).toBeLessThan(indexOf(s => s.id === 'embedsave'));
+  });
 
   test('no other step caches these paths with a post-job save that a failed job skips', () => {
     const plain = steps().filter(s => s.uses?.startsWith('actions/cache@'));
@@ -194,11 +210,11 @@ function runDownload(cached: string | null, served: string, opts: { bunHash?: bo
   }
 }
 
-/** Evaluate a step's `if:`, the `always() && a != 'x' && b == 'y'` form the save steps use. */
+/** Evaluate a step's `if:`, the `${{ !cancelled() && a != 'x' && b == 'y' }}` form the save steps use (never cancelled here). */
 function evalIf(cond: string, ctx: Record<string, string>): boolean {
-  return cond.split('&&').every(term => {
+  return cond.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '').split('&&').every(term => {
     term = term.trim();
-    if (term === 'always()') return true;
+    if (term === '!cancelled()') return true;
     const m = /^([\w.-]+)\s*(==|!=)\s*'([^']*)'$/.exec(term);
     if (!m) throw new Error(`unknown condition ${term}`);
     const v = ctx[m[1]!] ?? '';
@@ -263,34 +279,122 @@ describe('engine pre-gate dataset download', () => {
 });
 
 describe('engine pre-gate embedding cache check', () => {
-  /** Run the check step's script against a cache directory holding `file` (null: no cache restored). */
-  function runCheck(file: ((path: string) => void) | null) {
+  const ROOT = new URL('../..', import.meta.url).pathname;
+  const DIMS = 384;
+  /** A cache in gbrain-evals' EmbeddingCache shape (eval/runner/longmemeval-cache.ts): WAL mode, float32 blobs. */
+  function openCache(f: string): Database {
+    const db = new Database(f);
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('CREATE TABLE IF NOT EXISTS embeddings (model TEXT NOT NULL, text_hash TEXT NOT NULL, vector BLOB NOT NULL, dims INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (model, text_hash))');
+    return db;
+  }
+  const vec = (fill: (i: number) => number, n = DIMS) => {
+    const v = new DataView(new ArrayBuffer(n * 4));
+    for (let i = 0; i < n; i++) v.setFloat32(i * 4, fill(i), true);
+    return new Uint8Array(v.buffer);
+  };
+  const put = (db: Database, key: string, blob: Uint8Array, dims = DIMS) =>
+    db.query('INSERT OR REPLACE INTO embeddings VALUES (?, ?, ?, ?, 0)').run('m', key, blob, dims);
+  /** A closed cache file with `rows` good vectors. */
+  const goodCache = (rows: number) => (f: string) => { const db = openCache(f); for (let i = 0; i < rows; i++) put(db, `t${i}`, vec(j => i + j / 1000)); db.close(); };
+  /**
+   * A cache whose last rows are still in its WAL, as the pre-gate leaves it (it never closes the cache): the files are
+   * copied while the writer is open. `damage` then edits the copied WAL.
+   */
+  const walCache = (damage?: (wal: Buffer) => void) => (f: string) => {
+    const src = mkdtempSync(join(tmpdir(), 'pregate-wal-'));
+    try {
+      const db = openCache(join(src, 'c.sqlite'));
+      db.exec('PRAGMA wal_autocheckpoint = 0');
+      put(db, 'a', vec(j => j));
+      put(db, 'b', vec(j => -j));
+      writeFileSync(f, readFileSync(join(src, 'c.sqlite')));
+      const wal = readFileSync(join(src, 'c.sqlite-wal'));
+      damage?.(wal);
+      writeFileSync(`${f}-wal`, wal);
+      db.close();
+    } finally {
+      rmSync(src, { recursive: true, force: true });
+    }
+  };
+  /** Run a step's script against a cache directory holding `file` (null: no cache restored). */
+  function runStep(id: string, file: ((path: string) => void) | null, env: Record<string, string> = {}) {
     const home = mkdtempSync(join(tmpdir(), 'pregate-embed-'));
     try {
       const dir = join(home, '.cache', 'gbrain-engine-pregate');
       const f = join(dir, 'embed-all-minilm-384.sqlite');
       if (file) { mkdirSync(dir, { recursive: true }); file(f); }
-      const r = Bun.spawnSync(['bash', '-c', byId('embedcheck').run!], { env: { PATH: process.env.PATH!, HOME: home } });
-      let kept = false;
-      try { kept = readFileSync(f).length > 0; } catch { kept = false; }
-      return { code: r.exitCode, kept };
+      const out = join(home, 'github-output');
+      writeFileSync(out, '');
+      const r = Bun.spawnSync(['bash', '-c', byId(id).run!], { cwd: ROOT, env: { PATH: process.env.PATH!, HOME: home, GITHUB_OUTPUT: out, ...env } });
+      let rows = -1;
+      try { const db = new Database(f, { readonly: true }); rows = (db.query('SELECT count(*) AS n FROM embeddings').get() as { n: number }).n; db.close(); } catch { rows = -1; }
+      const outputs = Object.fromEntries(readFileSync(out, 'utf8').split('\n').filter(Boolean).map(l => l.split('=') as [string, string]));
+      let wal = false;
+      try { wal = readFileSync(`${f}-wal`).length > 0; } catch { wal = false; }
+      return { code: r.exitCode, kept: rows >= 0, rows, wal, outputs, stdout: r.stdout.toString() };
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
   }
+  const check = (file: ((path: string) => void) | null) => runStep('embedcheck', file);
 
   test('a damaged cache file is removed and the step passes, so the run starts from an empty cache', () => {
-    expect(runCheck(f => writeFileSync(f, 'not a database, just damaged bytes '.repeat(200)))).toEqual({ code: 0, kept: false });
+    expect(check(f => writeFileSync(f, 'not a database, just damaged bytes '.repeat(200)))).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
   });
 
-  test('a good cache file is kept, and no restored cache is fine', () => {
-    const good = (f: string) => { const d = new Database(f); d.exec('CREATE TABLE t (x)'); d.exec('INSERT INTO t VALUES (1)'); d.close(); };
-    expect(runCheck(good)).toEqual({ code: 0, kept: true });
-    expect(runCheck(null).code).toBe(0);
+  test('a vector cut short, one that holds NaN or one of another width is damage too, though quick_check passes it', () => {
+    const cases: Array<(db: Database) => void> = [
+      db => put(db, 'short', new Uint8Array(4)),
+      db => put(db, 'nan', vec(j => (j === 7 ? NaN : j))),
+      db => put(db, 'inf', vec(j => (j === 0 ? Infinity : j))),
+      db => put(db, 'wide', vec(j => j, 768), 768),
+    ];
+    for (const bad of cases) {
+      const r = check(f => { goodCache(3)(f); const db = new Database(f); bad(db); db.close(); });
+      expect(r).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
+      expect(r.stdout).toContain('::warning::The restored embedding cache is damaged');
+    }
+  });
+
+  test('a damaged WAL is damage, though SQLite would quietly drop it and quick_check passes', () => {
+    const damages: Array<(wal: Buffer) => void> = [
+      wal => { wal[32 + 24 + 100] ^= 0xff; },
+      wal => { wal[0] = 0; },
+      wal => { wal[12] ^= 0x01; },
+    ];
+    for (const d of damages) expect(check(walCache(d))).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
+    // A WAL cut inside a frame.
+    expect(check(f => { walCache()(f); const w = readFileSync(`${f}-wal`); writeFileSync(`${f}-wal`, w.subarray(0, w.length - 10)); })).toMatchObject({ code: 0, kept: false });
+  });
+
+  test('a good cache is kept with its row count, a whole WAL is folded into the file, and no restored cache is fine', () => {
+    expect(check(goodCache(5))).toMatchObject({ code: 0, kept: true, rows: 5, outputs: { rows: '5' } });
+    expect(check(walCache())).toMatchObject({ code: 0, kept: true, rows: 2, wal: false, outputs: { rows: '2' } });
+    expect(check(null)).toMatchObject({ code: 0, outputs: { rows: '0' } });
   });
 
   test('the check runs after the restore and before the pre-gate opens the cache', () => {
     expect(indexOf(s => s.id === 'embedcheck')).toBeGreaterThan(indexOf(s => s.id === 'embedcache'));
     expect(indexOf(s => s.id === 'pregate')).toBeGreaterThan(indexOf(s => s.id === 'embedcheck'));
+  });
+
+  describe('before the save', () => {
+    const ready = (file: ((path: string) => void) | null, restored: string) => runStep('embedready', file, { RESTORED: restored });
+
+    test('a sound cache that gained rows is saved, with its WAL folded in', () => {
+      expect(ready(goodCache(5), '3')).toMatchObject({ code: 0, wal: false, outputs: { save: 'true', rows: '5' } });
+      expect(ready(walCache(), '0')).toMatchObject({ code: 0, wal: false, outputs: { save: 'true', rows: '2' } });
+    });
+
+    test('a cache with nothing new, one that shrank, a damaged one or a missing count is not saved', () => {
+      expect(ready(goodCache(5), '5').outputs.save).toBe('false');
+      expect(ready(goodCache(5), '9').outputs.save).toBe('false');
+      expect(ready(f => { goodCache(5)(f); const db = new Database(f); put(db, 'nan', vec(() => NaN)); db.close(); }, '0').outputs.save).toBe('false');
+      expect(ready(walCache(w => { w[32 + 24 + 100] ^= 0xff; }), '0').outputs.save).toBe('false');
+      expect(ready(goodCache(5), '').outputs.save).toBe('false');
+      expect(ready(null, '0').outputs.save).toBe('false');
+      for (const r of [ready(goodCache(5), '5'), ready(null, '0')]) expect(r.code).toBe(0);
+    });
   });
 });

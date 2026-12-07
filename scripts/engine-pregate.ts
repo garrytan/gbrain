@@ -1018,12 +1018,24 @@ export function embedResponseProblem(got: unknown, count: number, width?: number
 }
 
 /**
+ * The cached vector for `text`, or null (a miss, embedded again and stored over the bad row) when the cache cannot
+ * read it or it is not `width` finite numbers. A restored cache is checked before the run, so this is the last guard.
+ */
+export function cachedVector(cache: EmbedCacheLike, text: string, width?: number): number[] | null {
+  let v: number[] | null;
+  try { v = cache.get(text, 'document'); } catch { return null; }
+  if (!v || v.length === 0 || (width !== undefined && v.length !== width)) return null;
+  return v.every(x => Number.isFinite(x)) ? v : null;
+}
+
+/**
  * An OpenAI-compatible /v1/embeddings endpoint on loopback that answers from the shared embedding cache and sends
  * only misses to the local Ollama. Every gbrain child (init's embedding check, import, serve) and the in-process
  * query embedding go through it as OLLAMA_BASE_URL, so a text is embedded once across engines and nights.
  * Given the model's digest, it checks that digest before and after each miss batch and refuses the batch, caching
  * nothing, when the local model changed during the run: the cache namespace names that digest. It checks the whole
- * upstream response before it caches any vector (embedResponseProblem); a malformed response caches nothing.
+ * upstream response before it caches any vector (embedResponseProblem); a malformed response caches nothing. A cached
+ * vector that is the wrong width or not finite is a miss (cachedVector).
  */
 export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string, digest?: string, width?: number): { url: string; stop(): void; misses(): number; dims(): number[] } {
   const upstream = ollamaUrl.replace(/\/+$/, '');
@@ -1055,7 +1067,7 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?
         return Response.json({ error: { message: `this proxy serves only ${model}, not ${body.model}` } }, { status: 400 });
       }
       const inputs = Array.isArray(body.input) ? body.input : [body.input];
-      const vectors = inputs.map(text => cache.get(text, 'document'));
+      const vectors = inputs.map(text => cachedVector(cache, text, width));
       const missing = inputs.map((_, i) => i).filter(i => vectors[i] === null);
       if (missing.length > 0) {
         misses += missing.length;

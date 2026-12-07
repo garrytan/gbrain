@@ -151,8 +151,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: 30
         run: bun run rust:build
-      # The caches restore here and save in separate steps at the end of the job: actions/cache saves only when the
-      # job succeeds, and the last step fails while the Rust engine is not checked, so nothing was ever saved (#11167).
+      # The caches restore here and save in separate steps just before the final check: actions/cache saves only when
+      # the job succeeds, and the last step fails while the Rust engine is not checked, so nothing was ever saved (#11167).
       - name: Restore the LongMemEval-S dataset
         id: lmecache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
@@ -206,21 +206,12 @@ jobs:
           key: ${{ format('{0}{1}', steps.model.outputs.embed, github.run_id) }}
           restore-keys: |
             ${{ steps.model.outputs.embed }}
-      # A damaged cache file is removed here, so the run rebuilds it from empty and never saves the damage again.
+      # A damaged cache is removed here, so the run rebuilds it from empty and never saves the damage again. The check
+      # reads the WAL and every vector, not only the SQLite structure (scripts/engine-pregate-cache-check.ts).
       - name: Check the restored embedding cache
         id: embedcheck
         timeout-minutes: 5
-        run: |
-          set -uo pipefail
-          dir="$HOME/.cache/gbrain-engine-pregate"
-          for f in "$dir"/*.sqlite; do
-            [ -e "$f" ] || continue
-            if ! CACHE_FILE="$f" bun --no-env-file -e 'const { Database } = require("bun:sqlite"); const r = new Database(process.env.CACHE_FILE).query("PRAGMA quick_check").get(); process.exit(r && Object.values(r)[0] === "ok" ? 0 : 1)'; then
-              echo "::warning::The restored embedding cache failed its integrity check; this run starts with an empty cache."
-              rm -rf "$dir"
-              break
-            fi
-          done
+        run: bun --no-env-file scripts/engine-pregate-cache-check.ts restore "$HOME/.cache/gbrain-engine-pregate" --dims 384
       - name: Run the engine pre-gate
         id: pregate
         timeout-minutes: 90
@@ -245,6 +236,36 @@ jobs:
             .context/engine-pregate/report.md
             .context/engine-pregate/lme-rows-*.json
           if-no-files-found: warn
+      # Saved even when a step above failed, so the next run starts warm, and before the final check, which must stay
+      # the last step. Never over an exact hit (a re-run of the same run), and only once the input is good: a dataset
+      # this run downloaded and checked, and an embedding cache that is sound and gained rows (embedready). A failed
+      # save never fails the job, so the final check still runs and the issue job still reads its result.
+      - name: Save the LongMemEval-S dataset
+        id: lmesave
+        if: ${{ !cancelled() && steps.lmecache.outputs.cache-hit != 'true' && steps.lmedownload.outcome == 'success' && steps.lmedownload.outputs.downloaded == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
+          key: ${{ steps.lmecache.outputs.cache-primary-key }}
+      - name: Check the embedding cache before saving it
+        id: embedready
+        if: ${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedcheck.outcome == 'success' && steps.pregate.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          RESTORED: ${{ steps.embedcheck.outputs.rows }}
+        run: bun --no-env-file scripts/engine-pregate-cache-check.ts save "$HOME/.cache/gbrain-engine-pregate" --dims 384 --restored "$RESTORED"
+      - name: Save the embedding cache
+        id: embedsave
+        if: ${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedready.outputs.save == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.cache/gbrain-engine-pregate
+          key: ${{ steps.embedcache.outputs.cache-primary-key }}
       # Keep this the last step: the issue job reads its failure as "every step before it passed".
       - name: Fail when the Rust addon is missing or the Rust engine was not checked
         id: rustcheck
@@ -261,25 +282,6 @@ jobs:
             echo "::error::$(jq -r 'if .rust.expected then .rust.expected + ". Rust engine: FAIL. " + .rust.detail else "Rust engine: FAIL. " + (.rust.detail // "report.json has no Rust status") end' "$OUT/report.json" 2>/dev/null || echo 'Rust engine: FAIL. no report was written')"
             exit 1
           fi
-      # Saved even when a step above failed, so the next run starts warm. Never over an exact hit (a re-run of the same
-      # run), and only once the input is good: a dataset this run downloaded and checked, and an embedding cache the
-      # pre-gate opened and ran on to its report (it exits non-zero when it cannot open the cache), so a damaged cache
-      # is never saved again under a new key.
-      - name: Save the LongMemEval-S dataset
-        id: lmesave
-        if: always() && steps.lmecache.outputs.cache-hit != 'true' && steps.lmedownload.outcome == 'success' && steps.lmedownload.outputs.downloaded == 'true'
-        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
-        with:
-          path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
-          key: ${{ steps.lmecache.outputs.cache-primary-key }}
-      - name: Save the embedding cache
-        id: embedsave
-        if: always() && steps.embedcache.outputs.cache-hit != 'true' && steps.pregate.outcome == 'success'
-        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
-        with:
-          path: ~/.cache/gbrain-engine-pregate
-          key: ${{ steps.embedcache.outputs.cache-primary-key }}
-
   # Pre-gate only: nightly-watch does not watch this workflow. scripts/engine-pregate-issue.ts updates the standing
   # known-red issue only when the report proves the run failed on the known Rust refusal alone; anything else, a
   # missing report included, opens a new issue.
