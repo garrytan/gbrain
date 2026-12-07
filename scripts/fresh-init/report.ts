@@ -13,7 +13,10 @@ export function classify(exit: number, output: string): Pick<ProbeRow, 'status' 
     return Object.values(obj).map(typed).find(Boolean);
   }
   let code: string | undefined;
-  try { code = typed(JSON.parse(output)); } catch { /* Non-JSON CLI crashes retain their exit code. */ }
+  try { code = typed(JSON.parse(output)); } catch {
+    // CLI diagnostics can append usage or notices after the JSON envelope.
+    for (const line of output.split('\n')) { try { code = typed(JSON.parse(line)); if (code) break; } catch { /* Plain diagnostic line. */ } }
+  }
   const refused = code && /capability|unsupported|refus|not_supported|unknown_flag/.test(code);
   if (refused) return { status: 'refused', code };
   return { status: exit === 0 && !/"isError"\s*:\s*true/.test(output) ? 'pass' : 'fail', code: code ?? String(exit) };

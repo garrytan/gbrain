@@ -22,6 +22,7 @@ describe('fresh-init diagnostic report', () => {
   });
   test('typed refusals keep their operator code', () => {
     expect(classify(1, '{"code":"engine_capability_missing","message":"not served"}')).toEqual({ status: 'refused', code: 'engine_capability_missing' });
+    expect(classify(2, '{"code":"unknown_flag"}\nusage: init')).toEqual({ status: 'refused', code: 'unknown_flag' });
     expect(classify(1, 'ordinary crash')).toEqual({ status: 'fail', code: '1' });
     expect(classify(0, '{"isError":true,"code":"engine_unsupported"}')).toEqual({ status: 'refused', code: 'engine_unsupported' });
   });
