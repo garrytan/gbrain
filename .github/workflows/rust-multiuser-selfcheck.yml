@@ -166,3 +166,11 @@ jobs:
           GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
           GUARD_LIST: scripts/multiuser-access-guard-units.txt
         run: scripts/ci-rust-multiuser-access-guards.sh
+
+      # Required privacy-fix proof in the existing access-guards lane. No continue-on-error or skip condition.
+      - name: Privacy entity write and readback are atomic (B2 C2 D2 F2)
+        env:
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RUST_ARM: '1'
+          GBRAIN_TEST_RUST_MU_ARM: env
+        run: bun test --timeout=180000 test/privacy-entity-atomicity.test.ts

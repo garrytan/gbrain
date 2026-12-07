@@ -84,3 +84,11 @@ Set CARGO_TARGET_DIR outside /code. After each rust:build, prune rust/target/{re
 - Real cargo-deny output after the serde_json bump: `advisories ok`; full check: `advisories ok, bans ok, licenses ok, sources ok`.
 - Current master 04f7bbadbb still locks serde_json 1.0.154 and pin-project-lite 0.2.19. Carry serde_json 1.0.157 as a parts/master sync item; the fix is not exclusive to multi-user code.
 - Correction: rust-served-set.tsv is a review-owned membership inventory, not an output of a checked-in membership generator. The file and runner are absent on master. Its reader permits an omitted empty reason column. A canonical formatter now removes trailing whitespace without changing membership; a fail-first test enforces that format. Do not describe the old tabs as a verified master generator behavior.
+
+## Required privacy atomicity gate
+
+The existing Rust multi-user access self-check workflow's access-guards job now runs test/privacy-entity-atomicity.test.ts as a required step. No new lane, continue-on-error, skip condition, typed-refusal conversion or threshold change. The addon and native multi-user env arm are mandatory. Its companion workflow-contract test pins this wiring.
+
+The proof checks per-entity atomicity, not all-five-entities atomicity: entities 1-2 may commit whole; a fault in entity 3's timeline must leave entity 3 absent, stop 4-5, and the successful retry must produce all five whole without copies. An ordinary unsupported refusal cannot pass; the retry must report written. Failed reads throw and fail the proof.
+
+Fail-first: current trunk c4c1d9bfe0 fails with entity 3 left as page, 0 timeline, 1 links and reports written; identical fixture passes on the existing, unmerged L4 atomic fix bd7be94ff5 with PGLite and multi-user Rust. This proof worktree uses the trunk's native addon; the privacy fix is TypeScript. L4 is NOT merged or accepted by this evidence. The trunk gate is intentionally red until the authorized privacy fix intake. Do not relax it to make the lane green.
