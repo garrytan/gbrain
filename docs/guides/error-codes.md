@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 963 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 969 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -157,6 +157,10 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="derived_cap_exhausted"></a>[`derived_cap_exhausted`](../reference/error-codes-catalog.md#derived_cap_exhausted) | server | 1 | Paid work stopped at the cost cap derived from its estimate; the run is resumable. |
 | <a id="destination_not_ready"></a>[`destination_not_ready`](../reference/error-codes-catalog.md#destination_not_ready) | host_only | 1 | The destination brain is not initialized for this operation. |
 | <a id="dirty_tree"></a>[`dirty_tree`](../reference/error-codes-catalog.md#dirty_tree) | caller | 1 | Commit or stash canonical skill edits before optimization. |
+| <a id="document_encrypted"></a>[`document_encrypted`](../reference/error-codes-catalog.md#document_encrypted) | caller | 1 | Document conversion refused an encrypted or password-protected file, so nothing was written. |
+| <a id="document_limit_exceeded"></a>[`document_limit_exceeded`](../reference/error-codes-catalog.md#document_limit_exceeded) | caller | 1 | Document conversion or image decoding refused the file because it exceeded a resource safety budget (input bytes, decompression ratio, archive entries, overlapping extents, XML/SVG nodes or depth, image pixels, or output bytes), so nothing was written. |
+| <a id="document_unreadable"></a>[`document_unreadable`](../reference/error-codes-catalog.md#document_unreadable) | caller | 1 | Document conversion refused a corrupted, truncated, or malformed container or XML/SVG payload, so nothing was written. |
+| <a id="document_unsupported"></a>[`document_unsupported`](../reference/error-codes-catalog.md#document_unsupported) | caller | 1 | Document conversion refused an unsupported format, container feature (such as ZIP64, multi-disk spans, non-DEFLATE codecs, symlinks, path traversal, or a spoofed extension), or a binary type without an installed converter, so nothing was written. |
 | <a id="effect_not_failed"></a>[`effect_not_failed`](../reference/error-codes-catalog.md#effect_not_failed) | caller | 1 | Only a failed, non-running embedding effect can be explicitly retried. |
 | <a id="embedding_budget_below_worst_case"></a>[`embedding_budget_below_worst_case`](../reference/error-codes-catalog.md#embedding_budget_below_worst_case) | unavailable | 1 | The embedding migration cap is below its worst-case cost; nothing was changed. |
 | <a id="embedding_configuration"></a>[`embedding_configuration`](../reference/error-codes-catalog.md#embedding_configuration) | host_only | 1 | The brain's embedding configuration is invalid. |
@@ -331,6 +335,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="skill_candidate_invalid"></a>[`skill_candidate_invalid`](../reference/error-codes-catalog.md#skill_candidate_invalid) | caller | 1 | The optimized candidate changed protected frontmatter or has an empty/invalid body. |
 | <a id="skill_not_found"></a>[`skill_not_found`](../reference/error-codes-catalog.md#skill_not_found) | caller | 1 | No authorized published skill matches this key. |
 | <a id="skill_retention_capacity"></a>[`skill_retention_capacity`](../reference/error-codes-catalog.md#skill_retention_capacity) | caller | 1 | Retained skill revisions exceed this source storage budget. |
+| <a id="slug_conflict"></a>[`slug_conflict`](../reference/error-codes-catalog.md#slug_conflict) | caller | 1 | Document admission refused to overwrite an existing unrelated page at the target slug, so nothing was written. |
 | <a id="slug_root_mode_mismatch"></a>[`slug_root_mode_mismatch`](../reference/error-codes-catalog.md#slug_root_mode_mismatch) | caller | 1 | A managed sync of a subdirectory source ran under one slug-root mode while the source pins the other (sources.config.slug_root_mode), so its checkpoint did not advance. |
 | <a id="source_binding_required"></a>[`source_binding_required`](../reference/error-codes-catalog.md#source_binding_required) | caller | 1 | A write needs an explicit source binding on this MCP server (--source-guard). |
 | <a id="source_changed"></a>[`source_changed`](../reference/error-codes-catalog.md#source_changed) | caller | 1 | The source changed during the operation; nothing was committed. |
@@ -347,6 +352,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="split_bad_ratio"></a>[`split_bad_ratio`](../reference/error-codes-catalog.md#split_bad_ratio) | caller | 1 | Split bad ratio. |
 | <a id="split_unparseable"></a>[`split_unparseable`](../reference/error-codes-catalog.md#split_unparseable) | caller | 1 | Split unparseable. |
 | <a id="storage_error"></a>[`storage_error`](../reference/error-codes-catalog.md#storage_error) | server | 1 | Reading or writing durable storage failed. |
+| <a id="svg_active_content"></a>[`svg_active_content`](../reference/error-codes-catalog.md#svg_active_content) | caller | 1 | The SVG guard refused an SVG containing active or unsafe constructs (DOCTYPE/ENTITY declarations, scripts, event handlers, animations, external references, or disallowed elements), so nothing was written. |
 | <a id="sync_admission_restricted"></a>[`sync_admission_restricted`](../reference/error-codes-catalog.md#sync_admission_restricted) | host_only | 1 | `sync.admission` is not `normal`, so managed sync admits less than it classifies: `imports_only` admits no deletes and no keep_db writes (they wait as `paused_deletes` and `paused_keep_db`), and `classify_only` writes and stamps nothing. |
 | <a id="sync_cursor_replaced"></a>[`sync_cursor_replaced`](../reference/error-codes-catalog.md#sync_cursor_replaced) | caller | 1 | Another sync run of the source replaced the managed-sync cursor before this checkpoint published, so the checkpoint had nothing left to publish. |
 | <a id="sync_deadline_stalled"></a>[`sync_deadline_stalled`](../reference/error-codes-catalog.md#sync_deadline_stalled) | server | 1 | A gbrain sync reached its progress-aware deadline having committed nothing (no page written, deleted or renamed, no cursor advanced), so it stopped as a stall instead of extending. |

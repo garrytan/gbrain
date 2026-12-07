@@ -1,0 +1,7 @@
+**Add a zero-dependency document converter registry with ZIP, XML, SVG, and HEIC/AVIF bomb guards across capture, import, and inbox ingestion.**
+
+### Added
+- Introduce a priority-ordered `DocumentConverterRegistry` with zero-dependency converters for `.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.svg`, opt-in `.html`, and plain text, backed by serializer-owned frontmatter and GBrain structured-fence neutralization.
+- Add three-stage decompression and parser guards using Bun `zlib.inflateRawSync` `maxOutputLength` caps, overlapping-extent and ZIP64 checks, an XXE-proof UTF-8 XML parser, Choice D1 active-content SVG stripping with safe `<foreignObject>` text extraction, and a container-aware ISOBMFF pixel-bomb guard for HEIC/HEIF/AVIF images plus a pre-decode base64 size cap in `image-loader.ts`.
+- Wire automatic document conversion into `gbrain capture --file` before the streaming threshold, single-file `gbrain import <file>` and opt-in `gbrain import <dir> --convert-documents` via dedicated converted-document admission that preserves original binaries byte-identical on both repo-less and managed git-backed brains, and private `0600` content-addressed `.snapshots/` inbox handoff with recoverable `.pending/` ack-before-archive semantics.
+- Register structured error codes (`document_limit_exceeded`, `document_encrypted`, `document_unreadable`, `document_unsupported`, `svg_active_content`, and `slug_conflict`) and runtime limits (`ingestion.zip_max_ratio` and `ingestion.max_image_pixels`).
