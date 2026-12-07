@@ -6,7 +6,7 @@ continuation of the original 43-row class count.
 
 A remote caller reaches a brain through `gbrain serve`, and the brain server answers the engine members in
 `OWNER_IPC_REMOTE_READS` (`src/core/rust-engine/owner-ipc/routes.ts`) over owner IPC. The merge rule: each of those
-answers must equal what the same read answers in process for the same remote caller. This page says which of the 286
+answers must equal what the same read answers in process for the same remote caller. This page says which of the 285
 members a served parity case already proves, and where the proof for each other member goes.
 
 The table is [served-remote-proof-inventory.tsv](served-remote-proof-inventory.tsv): one row per member. Do not edit
@@ -21,11 +21,10 @@ it by hand: `scripts/served-remote-proof-inventory.ts` writes it.
 | exclusion candidate | 0 | 0 | 0 |
 | held | 1 | 1 | 2 |
 | excluded | 0 | 1 | 1 |
-| list | 0 | 1 | 1 |
-| total | 133 | 153 | 286 |
+| total | 133 | 152 | 285 |
 
 The original 43-row class figure is not used as a count source. The checked-in table measures 132 literal `a1 row`
-HAND entries, 133 HAND members, 152 TYPED members, and one separately classified `list` member.
+HAND entries, 133 HAND members and 152 TYPED members. The TSV header is not an inventory row.
 
 - Of the 282 proven members, 76 are reached through a production operation inside the case; the case does not name
   them in its `methods`.
