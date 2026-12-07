@@ -98,6 +98,16 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks',
   'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn',
   'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',
+  // The reads of the remote search, entity, get_backlinks, rank_entities and memory_recall operations
+  // (test/rust-owner-ipc-remote.test.ts runs each one): the freshness notice, the referrer reads, the entity card and
+  // name variant reads, the rank reads and the fact recall reads.
+  'countInboundLinks', 'countLivePagesInSource', 'countReferrerRows', 'countWorldFacts', 'findExactSlug', 'hasGuestSource',
+  'listFactsForRelevance', 'listNameVariantCardCandidates', 'listPageStatusByRef', 'listPagesTitledIn', 'listReferrerTargetSources',
+  'listRelationshipNoteRows', 'listVisibleNameVariantCandidates', 'matchSavedFacts', 'rankEntities', 'readEntityAliasRows',
+  'readEntityCardRows', 'readEntityInboundEdges', 'readEntityNewestFacts', 'readIdentitySiblingCandidates', 'readLinkContextMatches',
+  'readLinkContextOriginPages', 'readMentionIndexStatus', 'readNotifierStatusRows', 'readOwnMemberFactIds', 'readPageAliasRows',
+  'readPageTitle', 'readPageTrustRows', 'readRankCoverage', 'readReferrerGroupRows', 'readReferrerPageDetails', 'readReferrerRows',
+  'readReferrerTargetCounts', 'readScopeSourceConfigs', 'readVisibleVariantPages', 'wordLexemes',
 ]);
 
 /** The capability family a member belongs to, for the refusal's `reason`. */
