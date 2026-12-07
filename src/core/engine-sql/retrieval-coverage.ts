@@ -99,11 +99,11 @@ function couldAffectFilter(relevance: CoverageRelevance): SqlFragment {
  * on every search while the read itself took a fraction of that. The unclassed count stays a plain statement.
  */
 async function countInScope(raw: CountRead, scope: ProjectionReadinessScope, relevance: CoverageRelevance,
-  join: SqlFragment, where: SqlFragment, classed = false): Promise<ScopedCount | null> {
+  join: SqlFragment, where: SqlFragment, classed = false, orderBy: SqlFragment = sqlFragment``): Promise<ScopedCount | null> {
   const could = couldAffectFilter(relevance);
   const top = relevance.exactTopPageId;
   const capped = (filter: SqlFragment) => sqlFragment`(SELECT count(*) FROM (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join}
-        WHERE p.deleted_at IS NULL AND ${where} AND ${scopeFilter(scope)} AND ${filter} LIMIT ${COVERAGE_COUNT_CAP}) c)::int`;
+        WHERE p.deleted_at IS NULL AND ${where} AND ${scopeFilter(scope)} AND ${filter} ${orderBy}LIMIT ${COVERAGE_COUNT_CAP}) c)::int`;
   // The two image classes are image pages only, so this count reads image pages, not the whole scope.
   const images = classed ? sqlFragment`,
         ${capped(sqlFragment`p.page_kind = 'image' AND ${could} AND ${trustedSql(projectionClassSql('p', 's'))} IN ('sealable','reimport')`)} AS could_affect_images` : sqlFragment``;
@@ -122,11 +122,18 @@ async function countInScope(raw: CountRead, scope: ProjectionReadinessScope, rel
   }
 }
 
-/** The pending pages the readiness probe found (unsealed, needing work) in the same scope. */
+/**
+ * The pending pages the readiness probe found (unsealed, needing work) in the same scope.
+ * Each bounded read is ordered by the `idx_pages_projection_waiting` key under `LIMIT` (matching `probeProjectionReadiness`):
+ * Postgres has no column-to-column selectivity for `IS DISTINCT FROM`, so an unordered bounded scan otherwise prices
+ * `idx_pages_source_id` or a sequential scan cheaper on sealed tables and after stale `pg_statistic` survives `TRUNCATE` (#11127).
+ * A count of every match up to the cap is the same in any order, so the order changes the plan, not the answer.
+ */
 export function countPendingProjectionPages(raw: CountRead, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
   // The waiting filter is the text of the v317 and v352 partial indexes' predicate, so the counts can read them.
   return countInScope(raw, scope, relevance, sqlFragment``,
-    sqlFragment`${trustedSql(waitingTextProjectionFilter('p'))} AND ${trustedSql(projectionClassSql('p', 's'))} NOT IN ('protected','archived')`, true);
+    sqlFragment`${trustedSql(waitingTextProjectionFilter('p'))} AND ${trustedSql(projectionClassSql('p', 's'))} NOT IN ('protected','archived')`, true,
+    sqlFragment`ORDER BY p.source_id, p.page_kind, p.slug `);
 }
 
 /** Pages in scope held from embedding: a held or capped budget row that still applies, on a page no `embed_skip` marker keeps out of embedding for good. */

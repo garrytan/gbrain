@@ -3,15 +3,19 @@
 ## Outside contributor? Start here
 
 <!--
-Delete this section if you're a maintainer. Which areas are open, and what
-happens after you open this: https://github.com/garrytan/gbrain/blob/master/CONTRIBUTING.md#welcome-prs
+Delete this section if you're a maintainer. Full guide:
+https://github.com/garrytan/gbrain/blob/master/CONTRIBUTING.md#welcome-prs
 -->
 
-- [ ] It's in an open area: documentation, CLI output and error messages, a bug fix with a failing test, an importer, exporter, collector or enrichment adapter, a Docker or deployment recipe, or a localization or Unicode fix.
-- [ ] It changes about 40 lines or fewer, not counting tests. (That's what the 48-hour small-fix target covers. Larger is fine; it takes longer.)
-- [ ] It stays out of the maintainer-only areas: `rust/` and storage engines, auth, access and privacy, schema migrations, `.github/` and release or install scripts, dependencies. If it doesn't, link the issue where we agreed on it: #
-- [ ] It adds no dependency and changes no default, setting or database schema.
-- [ ] Version you saw the problem on (`gbrain version`):
+**How outside PRs work:** Responsiveness is open; the code supply chain is closed. External PRs are warmly welcomed as high-signal reference implementations, repros, and design proposals—not direct merges. Accepted code fixes are re-implemented and verified internally through our full test, evaluation, security, and signed-release pipeline with full contributor credit (`Contributed by @handle`, `Co-Authored-By:` trailer, and `CHANGELOG.md`), and this PR is closed cleanly with a link to the verified fix. Direct external merges are limited to narrowly scoped, mechanically verified typo or human-readable documentation fixes (never Markdown that agents load, such as `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, or prompts) or explicitly trusted maintainers.
+
+To help us triage and rebuild your contribution quickly:
+
+- [ ] Describes what goes wrong for someone using gbrain (1–2 sentences).
+- [ ] Includes a minimal repro or failing test on current `master` (or before/after output for docs or CLI wording).
+- [ ] Version where you saw the problem (`gbrain version`):
+- [ ] Linked issue (open an issue first for `rust/` and storage engines, auth/access/privacy, schema migrations, `.github/`/release/install, dependencies, or large changes): #
+- [ ] Uses generic placeholders (`alice-example`, `acme-example`, `fund-a`) with no real personal data, secrets, or private names.
 
 ## What
 

@@ -33,14 +33,14 @@ export function supersessionSql(r: string, c: string, rKind?: string): string {
     OR ${connectorRetrySql(r, c, rKind)}))`;
 }
 
-const SYNC_PAGE_WRITE_KINDS = "'managed_sync_import','managed_sync_delete'";
+export const SYNC_PAGE_WRITE_KINDS = "'managed_sync_import','managed_sync_delete'";
 /** Caller operations that publish or remove a page's content; a tag, link, timeline or take write on the slug does not. */
-const PAGE_CONTENT_WRITES = "'put_page','edit_page','append_page','delete_page','purge_page'";
+export const PAGE_CONTENT_WRITES = "'put_page','edit_page','append_page','delete_page','purge_page'";
 /** The failed row's own intent kind: the caller's column when it has one, else one lookup by id (after the operation test, so a put_page is never detoasted). */
 const syncPageKindOf = (r: string, rKind?: string) => rKind ?? `(SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=${r}.id)`;
 
-const CONNECTOR_WRITE_KINDS = CONNECTOR_WRITE_KIND_LIST.map(kind => `'${kind}'`).join(',');
-const UUID_TEXT = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`;
+export const CONNECTOR_WRITE_KINDS = CONNECTOR_WRITE_KIND_LIST.map(kind => `'${kind}'`).join(',');
+export const UUID_TEXT = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`;
 
 /**
  * #6824: a connector retry records `retryBase`/`retryOf`/`retryAttempt` in its intent, so its digest never equals the

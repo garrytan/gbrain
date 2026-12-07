@@ -1323,6 +1323,7 @@ test/repair-embedding-effects.test.ts
 test/repair-facts-home-gst2492.test.ts
 test/repair-failed-writes-conflict-6429.test.ts
 test/repair-failed-writes-drift-w411.test.ts
+test/repair-fences-reapply-idempotency-11105.test.ts
 test/repair-fences.test.ts
 test/repair-file-drift-consumer-env-7506.test.ts
 test/repair-file-drift-deleted-6712.test.ts
@@ -1526,6 +1527,7 @@ test/tags-versions-parity.test.ts
 test/take-resolution-survives-publish.test.ts
 test/takes-vector-lifecycle-5885.serial.test.ts
 test/terminal-failures-6650.test.ts
+test/terminal-failures-scale-11104.test.ts
 test/think-remote-model.test.ts
 test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts

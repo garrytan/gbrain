@@ -40,6 +40,14 @@ describe('takes-quality DEFAULT_MODEL_PANEL ↔ recipe consistency', () => {
     }
   });
 
+  test('panel pins the 3-provider frontier defaults (Gemini 4 Neon, Opus 5.5, DeepSeek V4 Pro)', () => {
+    expect([...DEFAULT_MODEL_PANEL]).toEqual([
+      'google:gemini-4-neon',
+      'anthropic:claude-opus-5-5',
+      'deepseek:deepseek-v4-pro',
+    ]);
+  });
+
   test('panel spans three distinct providers (uncorrelated blind spots)', () => {
     const providers = new Set(DEFAULT_MODEL_PANEL.map((id) => splitProviderModelId(id).provider));
     expect(providers.size).toBe(3);

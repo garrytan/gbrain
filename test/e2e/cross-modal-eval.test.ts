@@ -46,7 +46,7 @@ afterEach(() => {
 
 function makeChatStub(scoresBySlot: Record<string, number[]>) {
   let callIdx = 0;
-  const order = ['openai:gpt-6.2-sol', 'anthropic:claude-opus-5-5', 'deepseek:deepseek-v4-pro'];
+  const order = ['google:gemini-4-neon', 'anthropic:claude-opus-5-5', 'deepseek:deepseek-v4-pro'];
   return mock(async (opts: { model?: string }) => {
     const model = opts.model ?? '';
     callIdx++;
@@ -151,7 +151,7 @@ describe('gbrain eval cross-modal — judge call shape (#4338 data boundary)', (
 describe('gbrain eval cross-modal — runner verdict contract', () => {
   test('PASS: 3 happy responses, all dims >=7', async () => {
     const chatStub = makeChatStub({
-      'openai:gpt-6.2-sol': [9, 8],
+      'google:gemini-4-neon': [9, 8],
       'anthropic:claude-opus-5-5': [8, 7],
       'deepseek:deepseek-v4-pro': [8, 8],
     });
@@ -182,7 +182,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('FAIL: one dim mean below 7', async () => {
     const chatStub = makeChatStub({
-      'openai:gpt-6.2-sol': [9, 6],
+      'google:gemini-4-neon': [9, 6],
       'anthropic:claude-opus-5-5': [8, 6],
       'deepseek:deepseek-v4-pro': [8, 6],
     });
@@ -207,7 +207,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('FAIL: min-score floor caught when one model scores <5 (Q2)', async () => {
     const chatStub = makeChatStub({
-      'openai:gpt-6.2-sol': [9, 8],
+      'google:gemini-4-neon': [9, 8],
       'anthropic:claude-opus-5-5': [8, 8],
       'deepseek:deepseek-v4-pro': [4, 8], // goal=4 trips the floor
     });
@@ -232,7 +232,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
 
   test('INCONCLUSIVE: 2 of 3 mock 5xx -> exit 2 contract (Q3)', async () => {
     const chatStub = mock(async (opts: { model?: string }) => {
-      if (opts.model === 'openai:gpt-6.2-sol') {
+      if (opts.model === 'google:gemini-4-neon') {
         return {
           text: JSON.stringify({
             scores: { goal: { score: 8 } },
@@ -242,7 +242,7 @@ describe('gbrain eval cross-modal — runner verdict contract', () => {
           stopReason: 'end',
           usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
           model: opts.model,
-          providerId: 'openai',
+          providerId: 'google',
         };
       }
       throw new Error(`mock: forced 5xx for ${opts.model}`);
