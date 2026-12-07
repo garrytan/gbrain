@@ -30,6 +30,7 @@ import { ownerWholeOperations } from '../src/core/rust-engine/owner-ipc/owner-op
 import { connectOwner, installOwnerClient, ownerConnectionFor } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
+import { loadActivationPendingSourceIds } from '../src/core/sync-policy.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { OWNER_IPC_VERSION, ownerLockPath, ownerSocketPath, readFrames } from '../src/core/rust-engine/owner-ipc/protocol.ts';
 import { localIpcSocketPath } from '../src/core/context/ipc-path.ts';
@@ -244,6 +245,17 @@ describe('two or more client processes on one owner', () => {
         expect((error as OperationError).detail).toContain(`member=${member}`);
         expect((error as OperationError).detail).toContain('via=owner_ipc');
       }
+    } finally { close(); }
+  });
+
+  // Value: protects=sync's pending-activation filter on a client of the owner: the refused store getter ends the read with the typed refusal, never an empty set that hides the pending source bindings; fails_when=writerReleaseStore is forwarded and its failure is read as "nothing pending"; why_new=the filter rethrows only a typed capability refusal; seam=none; no_claim=what the filter does on an engine that answers
+  test('loadActivationPendingSourceIds on a client rejects with engine_capability_missing instead of an empty set', async () => {
+    const { engine, close } = await clientOf(ownerSocketPath(db));
+    try {
+      const outcome = await loadActivationPendingSourceIds(engine).then(ids => ({ resolved: [...ids] }), e => e);
+      expect(outcome).toBeInstanceOf(OperationError);
+      expect((outcome as OperationError).code).toBe('engine_capability_missing');
+      expect((outcome as OperationError).detail).toContain('member=writerReleaseStore');
     } finally { close(); }
   });
 
