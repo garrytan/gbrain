@@ -119,6 +119,8 @@ export interface ServedHooks {
   /** The engine call settled: keep the outcome, add the position, answer when the caller still waits. */
   settle(call: ServedCall, ok: boolean, value: unknown): Promise<void>;
   wrapRun<T>(fn: () => T): T;
+  /** Only an uncredentialed Unix local-owner session takes the owner-socket route. */
+  trustedRoute(): 'served' | 'socket';
   /** True on a network connection (served/listener.ts); false on the owner's local socket. */
   network?: boolean;
   /** True when a member key sent the call (served/remote-registry-guard.ts cuts its source and config reads). */
@@ -450,6 +452,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
           return runUnlessGrantMoved(side.engine, token!, prepared, opts.verify, member, () => tracked && state.requests.abandon(tracked), () => (remote ? withRemoteCaller(true, inScope) : inScope())) as ReturnType<typeof fn>;
         },
+        trustedRoute: () => transport === 'unix' && principal?.kind === 'local_owner' ? 'socket' : 'served',
         staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call), memberKey: principal!.kind === 'member_token',
       };
       // A write that would wait for a replica past the budget is refused before it runs.
@@ -467,6 +470,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, refuseMalformed, onTxnFrame, closeCalls } = sessionCalls({
     side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
     afterCommit: (position, redactPositions) => replica.afterCommit(position, redactPositions), redactReplicationPositions: () => principal?.kind === 'member_token',
+    trustedRoute: () => transport === 'unix' && principal?.kind === 'local_owner' ? 'socket' : 'served',
   });
 
   // ---- frames ----
