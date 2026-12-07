@@ -187,11 +187,22 @@ async function assertBoundMemberEnabled(engine: AuthorityEngine, kind: 'token' |
   if (await boundMemberNotLive(engine, kind, id)) deny('The member this credential is bound to is disabled or removed.');
 }
 /**
+ * The member liveness half of authorizeWrite, for a caller that passed `memberLater` and checks the target's visibility
+ * itself (publication, once the page is locked): it runs that check first, then this, so a member disabled after its
+ * write was accepted is refused with the visibility answer an ungranted member gets and only then for its liveness.
+ */
+export async function assertWriteMemberLive(engine: AuthorityEngine, a: WriteAuthority): Promise<void> {
+  const { kind, id } = a.principal;
+  if (kind !== 'legacy_token' && kind !== 'oauth_client') return;
+  await assertBoundMemberEnabled(engine, kind === 'legacy_token' ? 'token' : 'client', id);
+  if (!await sameBoundMember(engine, a)) deny('The credential member differs from the admitted writer.');
+}
+/**
  * Caller holds source guards first. FOR SHARE serializes publication against revocation. `beforeMemberCheck` runs
  * read-only target validation after grant checks but before member liveness, preserving both grant refusals and the
  * hidden-page answer. Liveness remains mandatory here for admission/publication, including callers that omit validation.
  */
-export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false, beforeMemberCheck?: () => Promise<void>): Promise<void> {
+export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false, beforeMemberCheck?: () => Promise<void>, memberLater = false): Promise<void> {
   const slug = authorizedSlug(a, page);
   if (a.version !== 1 || !a.principal || !a.sourceId || !a.sourceIncarnation) deny('Missing durable write authority.');
   assertSkillWriteScopes(a.scopes, operation, a.remote);
@@ -222,8 +233,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     } else if (!operationAllowed(row.allowed_operations, granted) ||
       (row.bound_slug_prefixes != null && (!strings(row.bound_slug_prefixes) || !prefixAllowed(row.bound_slug_prefixes, slug)))) deny('The current operation or slug grant excludes this write.');
     await beforeMemberCheck?.();
-    await assertBoundMemberEnabled(engine, 'client', a.principal.id);
-    if (!await sameBoundMember(engine, a)) deny('The credential member differs from the admitted writer.');
+    if (!memberLater) await assertWriteMemberLive(engine, a);
     return;
   }
   if (a.principal.kind === 'legacy_token') {
@@ -237,8 +247,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     if (!operationAllowed(liveOperations, granted) || skillWrite(operation) && !liveOperations?.includes(operation)) deny('The current legacy operation grant excludes this write.');
     if (!hasScope(grant.scopes, 'write') || !ownSource(authSourcesFromGrant(grant).sourceId, grant.sources.kind === 'none')) deny('The current token no longer permits this source write.');
     await beforeMemberCheck?.();
-    await assertBoundMemberEnabled(engine, 'token', a.principal.id);
-    if (!await sameBoundMember(engine, a)) deny('The credential member differs from the admitted writer.');
+    if (!memberLater) await assertWriteMemberLive(engine, a);
     return;
   }
   if (a.principal.kind === 'local_cli' || a.principal.kind === 'local_stdio') {
@@ -256,7 +265,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
   deny('Application authority is unavailable through submitted write requests.');
 }
 /** `pageVisibility: false` is for a caller that checks the target's visibility itself after locking the page. */
-export async function authorizeStoredRequest(engine: AuthorityEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean } = {}): Promise<void> {
+export async function authorizeStoredRequest(engine: AuthorityEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean; memberLiveness?: 'later' } = {}): Promise<void> {
   // #5984: one membership read per source per transaction; a FOR SHARE read also answers a plain one.
   // The source lock and the writer check are sent together in lock order; a source refusal is reported first.
   await pipelined(engine, [
@@ -270,7 +279,7 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
     },
     () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock, async () => {
       if (!skillWrite(row.operation) && opts.pageVisibility !== false) await authorizePageVisibility(engine, row.authority, row.slug);
-    }),
+    }, opts.memberLiveness === 'later'),
   ]);
   if (skillWrite(row.operation)) {
     const affected = (row.authority as WriteAuthority & { skillSlugsUsed?: unknown }).skillSlugsUsed;

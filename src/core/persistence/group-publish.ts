@@ -41,7 +41,7 @@ import { SOURCE_PURGE_EPOCH_SQL } from '../engine-sql/sync-reason-reads.ts';
 import { isBulkConfigExcludedKey } from '../config-snapshot.ts';
 import { OperationError } from '../ops/contract.ts';
 import { withoutReadDeadline } from '../read-deadline.ts';
-import { authorizeStoredRequest, sharedWriterRow, storedAuthorizationReads } from './authority.ts';
+import { assertWriteMemberLive, authorizeStoredRequest, sharedWriterRow, storedAuthorizationReads } from './authority.ts';
 import { hostIdFor } from './identity.ts';
 import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwnership, joinWorktreeLease, MANAGED_MODE_SQL, sharedWorktreeBinding } from './ownership.ts';
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
@@ -431,7 +431,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       // A member's lead (authorization, knowledge guard, its locked read) only reads; the first member's
       // is sent ahead of the coordinated-write settings statement, the others with the previous member's effects.
       const lead = (i: number) => pipelined(tx, [
-        () => authorizeStoredRequest(tx, rows[i]!, true, { pageVisibility: false }),
+        () => authorizeStoredRequest(tx, rows[i]!, true, { pageVisibility: false, memberLiveness: 'later' }),
         async () => { if (!syncMember(rows[i]!)) await assertKnowledgePublicationAllowed(tx, rows[i]!, prepared[i]!.file); },
         () => tx.readPageSnapshot(rows[i]!.slug, { sourceId: rows[i]!.source_id, includeDeleted: true }),
       ]) as Promise<[unknown, unknown, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>]>;
@@ -456,6 +456,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
                 // F3: in this publication transaction the owner-only check reads the owner key FOR SHARE, so an
                 // owner change still running commits first and the check refuses with its result.
                 await authorizePageVisibility(tx, row.authority, row.slug, { lock: true });
+                await assertWriteMemberLive(tx, row.authority);
                 if ((snapshot?.page.id ?? null) !== row.page_id) throw new OperationError('page_identity_changed', 'The accepted page was deleted or recreated.', 'Read the page again and submit a new intent with a new request_id.');
                 await assertUnboundPublication(tx, row, snapshot?.page.source_path);
                 if ((snapshot?.revision ?? null) !== member.observedRevision) throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');
