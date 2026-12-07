@@ -18,7 +18,7 @@
  * The addon tests need `bun run rust:build` (rust/target/addon) and skip without it, as rust-engine-store.test.ts does.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -893,5 +893,35 @@ describe('a read with no caller record on a seeded store refuses by name while t
     expect(noteFolderRulesWritten(dir, 'seed-1')).toBe(true); // the follower's mark: the first child died before it read the line
     const restarted = await open();
     try { expect(await refusalOf(read(restarted))).toBe(REFUSED); } finally { await restarted.disconnect().catch(() => undefined); }
+  }, 60_000);
+  withAddon('(f) a rule write whose mark could not be written is told to the child that starts next, though the directory takes files again', async () => {
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-rust-folder-rules-'));
+    const { storePath } = await seedInto(primary, addon, dir, 'pglite');
+    const seed = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: { access_rules: 0, access_pending_coverage: 0 }, relations: {}, digests: true };
+    writeSeedRecord(dir, seed as unknown as SeedRecord);
+    const read = (e: BrainEngine) => () => e.listFactsByEntity('default', 'people/alice-example', { excludePrivate: true });
+    const { noteFolderRules } = await import('../src/shadow/child.ts');
+    const open = async (run: object) => {
+      const e = openRustEngine({ addon, databasePath: storePath, seeded: { folderRules: folderRulesOf(dir, 'seed-1', run) } });
+      await e.connect({ engine: 'pglite', database_path: storePath } as never);
+      return e;
+    };
+    const run = {};
+    const first = await open(run);
+    try {
+      expect(await refusalOf(read(first))).toBe('served');
+      chmodSync(dir, 0o555); // neither the follower nor the child can write the mark
+      try { noteFolderRules(dir, 'seed-1', () => first as never, run); } finally { chmodSync(dir, 0o755); }
+      expect(await refusalOf(read(first))).toBe(REFUSED);
+    } finally { await first.disconnect().catch(() => undefined); }
+    const unwritten = await open({}); // a restarted child that has not been told: the directory takes files and holds no mark
+    try { expect(await refusalOf(read(unwritten))).toBe('served'); } finally { await unwritten.disconnect().catch(() => undefined); }
+    const told = {};
+    const restarted = await open(told);
+    try {
+      noteFolderRules(dir, 'seed-1', () => restarted as never, told); // the follower tells each child it starts, first, while its mark is unwritten
+      expect(await refusalOf(read(restarted))).toBe(REFUSED);
+    } finally { await restarted.disconnect().catch(() => undefined); }
   }, 60_000);
 });

@@ -6,9 +6,11 @@
  * made after the later seed began (a write racing the reseed: that seed's counts may not include it).
  *
  * The follower writes it when it captures the write, before the line to its child is sent, so no child's death between the capture and the
- * child's own mark can lose it (follower.ts `noteFolderRules`); the child writes it again when it reads the line.
+ * child's own mark can lose it (follower.ts `noteFolderRules`); the child writes it again when it reads the line. A mark that could not be
+ * written leaves nothing on disk, so it is held where it can be: the follower tells every child it starts until the mark is written, and a
+ * child that was told, or that finds the directory unwritable (`folderRulesMarkable`), holds folder rules for the rest of its life.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MARK_FILE = 'folder-rules-written.json';
@@ -16,6 +18,15 @@ const MARK_FILE = 'folder-rules-written.json';
 /** Records, under `seedId`, that the primary's folder rules changed (at `at`). Returns false when the mark could not be written. */
 export function noteFolderRulesWritten(dir: string, seedId: string | null, at: number = Date.now()): boolean {
   try { writeFileSync(join(dir, MARK_FILE), JSON.stringify({ seed_id: seedId, at })); return true; } catch { return false; }
+}
+
+/**
+ * Whether the directory takes a file and gives it back, so a mark can be written and read. A directory that does not may have lost a mark
+ * the follower could not write, and one that takes files again later has no record of it: a child that finds it so holds folder rules.
+ */
+export function folderRulesMarkable(dir: string): boolean {
+  const probe = join(dir, `${MARK_FILE}.probe-${process.pid}`);
+  try { writeFileSync(probe, 'ok'); return readFileSync(probe, 'utf8') === 'ok'; } catch { return false; } finally { try { rmSync(probe, { force: true }); } catch { /* the probe is a stray file */ } }
 }
 
 /**

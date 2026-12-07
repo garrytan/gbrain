@@ -88,7 +88,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     dir, argv: shadowChildArgv(dir, deps.gbrainArgv), onDirty: (relation) => reconciler?.markDirty(relation),
     onAsk: (ask) => asks(ask),
     // Each new child is asked once whether the last session's seal holds; deferred, as start() runs inside a send.
-    onStart: () => { confirm = undefined; revoking = null; basis = null; setImmediate(() => { if (sealDeps) askConfirm(); }); },
+    onStart: () => { follower?.folderRulesAtChildStart(); confirm = undefined; revoking = null; basis = null; setImmediate(() => { if (sealDeps) askConfirm(); }); },
     settle: (): Promise<void> => writes?.settle(2_000) ?? Promise.resolve(), // a disable (shadow stop, a pause, the restart budget) ends the child's input only after this, like a disconnect
     ...deps.supervisor,
   });

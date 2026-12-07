@@ -98,6 +98,8 @@ export interface FollowerOptions {
    * Absent means nothing to write.
    */
   markFolderRules?: () => boolean;
+  /** How long a mark that could not be written waits before it is tried again with no write to prompt it. Default 1 s. */
+  markRetryMs?: number;
 }
 
 type RowsItem = Extract<Invalidation, { kind: 'rows' }>;
@@ -139,6 +141,7 @@ export class ShadowFollower implements InvalidationSink {
   private pendingInvalid: string | null = null;
   /** A write that may have changed the folder rules, whose mark or line to the child is not done yet (the mark failed, or the line was not accepted). */
   private pendingFolderRules = false;
+  private markTimer: ReturnType<typeof setTimeout> | null = null;
   private sentQueued = 0;
   /** The `held_from` the child was last told (`heldFrom`): null for nothing held. */
   private sentHeld: number | null = null;
@@ -163,6 +166,7 @@ export class ShadowFollower implements InvalidationSink {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.markTimer) { clearTimeout(this.markTimer); this.markTimer = null; }
     try {
       for (const batch of [...(this.current ? [this.current] : []), ...this.queue]) this.noteLost(batch, 'held_at_close');
       for (const seat of this.waiting) {
@@ -204,6 +208,22 @@ export class ShadowFollower implements InvalidationSink {
     let marked = false;
     try { marked = this.o.markFolderRules?.() ?? true; } catch { /* retried with the next batch */ }
     if (this.send({ t: 'folder_rules' }) && marked) this.pendingFolderRules = false;
+    if (!marked) this.retryMark();
+  }
+
+  /** A mark that could not be written is tried again without waiting for a write, so a directory that takes files again gets it at once. */
+  private retryMark(): void {
+    if (this.markTimer || this.closed) return;
+    this.markTimer = setTimeout(() => { this.markTimer = null; try { this.noteFolderRules([]); } catch { /* tried again */ } }, this.o.markRetryMs ?? 1_000);
+    (this.markTimer as { unref?: () => void }).unref?.();
+  }
+
+  /**
+   * A child was started: while a folder-rules write has no mark on disk, it is told first, before any read line, so a child that starts
+   * after the one that died, with no mark to find, still holds folder rules.
+   */
+  folderRulesAtChildStart(): void {
+    try { this.noteFolderRules([]); } catch { /* the follower never fails a write */ }
   }
 
   private enqueue(batch: InvalidationBatch): void {
