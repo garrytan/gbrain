@@ -162,7 +162,12 @@ export function patchConfig(h: DoctorHome, patch: (cfg: Record<string, unknown>)
 }
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-const VOLATILE_KEYS = /(^|_)(ms|pid|elapsed|duration|uptime)$|_ms$|^elapsed|^table_bytes$|^oldest_age_seconds$/i;
+/**
+ * `used_bytes` (persistence_capacity) counts the receipts' stored bytes, and the receipts hold the temp home's paths, so it
+ * grows with the length of the host's TMPDIR; the check's own tests pin how it is counted. Its message masks the same number.
+ */
+const VOLATILE_KEYS = /(^|_)(ms|pid|elapsed|duration|uptime)$|_ms$|^elapsed|^table_bytes$|^oldest_age_seconds$|^used_bytes$/i;
+const RESERVED_BYTES = /\bholds \d+ reserved bytes\b/g;
 
 export function normalizeDoctorText(text: string, roots: Record<string, string>, extra: Array<[RegExp | string, string]> = []): string {
   if (Bun.semver.order(Bun.version, MINIMUM_BUN_VERSION) < 0) {
@@ -174,7 +179,7 @@ export function normalizeDoctorText(text: string, roots: Record<string, string>,
   }
   let out = scrubPaths(text, roots);
   for (const [pattern, label] of extra) out = typeof pattern === 'string' ? out.split(pattern).join(label) : out.replace(pattern, label);
-  out = scrubTimestamps(out).replace(UUID, '<uuid>');
+  out = scrubTimestamps(out).replace(UUID, '<uuid>').replace(RESERVED_BYTES, 'holds <reserved-bytes> reserved bytes');
   // #10431: queue_health caps the frame at 200 characters, which can cut off its own closing parenthesis.
   out = out.replace(/\(most recent caller: at [^()\r\n]*\([^()\r\n]*\)(?:\)|(?=\.))/g, '(most recent caller: <frame>)');
   out = out.split(PACKAGE_VERSION).join('<version>');
