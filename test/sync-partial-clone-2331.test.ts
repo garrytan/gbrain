@@ -96,7 +96,7 @@ function oldGitBin(root: string): string {
     '#!/bin/sh',
     'echo "$*" >> "' + join(root, '..', 'old-git-calls') + '"',
     'out=$(mktemp); err=$(mktemp); trap \'rm -f "$out" "$err"\' EXIT',
-    "'" + real + "' \"$@\" >\"$out\" 2>\"$err\"; rc=$?",
+    "PATH='" + process.env.PATH + "' '" + real + "' \"$@\" >\"$out\" 2>\"$err\"; rc=$?",
     'case " $* " in',
     '  *" ls-tree "*"-l "*) oid=$(tr \'\\000\' \'\\n\' <"$out" | awk \'$4 == "BAD" { print $3; exit }\') ;;',
     '  *" cat-file --batch"*) oid=$(grep -a -m1 -E \'^[0-9a-f]{40,64} missing$\' "$out" | cut -d" " -f1) ;;',
@@ -106,6 +106,53 @@ function oldGitBin(root: string): string {
   chmodSync(join(bin, 'git'), 0o755);
   return bin;
 }
+
+test('older Git size recovery never walks unrelated tree objects', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-old-git-bounded-')), root = join(home, 'repo');
+  mkdirSync(root);
+  try {
+    git(root, 'init', '-q');
+    writeFileSync(join(root, 'missing.md'), 'missing'); writeFileSync(join(root, 'present.md'), 'present');
+    commit(root, 'bounded read');
+    const marker = promisor(root), head = git(root, 'rev-parse', 'HEAD');
+    dropObject(root, git(root, 'rev-parse', 'HEAD:missing.md'));
+    const bin = oldGitBin(root);
+    const blobs = await withEnv({ PATH: bin + ':' + process.env.PATH }, () => readTreeBlobs(root, head, ['missing.md', 'present.md']));
+    expect(blobs.get('present.md')?.size).toBe(7);
+    expect(Number.isNaN(blobs.get('missing.md')?.size)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(join(home, 'old-git-calls'), 'utf8')).not.toContain(`${head}^{tree}`);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('older Git shim delegates through a next-git PATH wrapper without recursion', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-old-git-wrapper-')), root = join(home, 'repo'), wrapper = join(home, 'wrapper');
+  mkdirSync(root); mkdirSync(wrapper);
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const original = process.env.PATH ?? '';
+  // Stop recursion after three calls so a regression fails without exhausting host processes.
+  writeFileSync(join(wrapper, 'git'), `#!/bin/sh
+n=\${GBRAIN_WRAPPER_DEPTH:-0}; [ "$n" -lt 3 ] || exit 97
+export GBRAIN_WRAPPER_DEPTH=$((n+1))
+self="\${0%/*}"; rest=""; found=""
+IFS=:
+for part in $PATH; do
+ [ "$part" = "$self" ] && continue
+ rest="\${rest:+$rest:}$part"
+ [ -z "$found" ] && [ -x "$part/git" ] && found="$part/git"
+done
+PATH="$rest" exec "$found" "$@"
+`);
+  chmodSync(join(wrapper, 'git'), 0o755);
+  try {
+    await withEnv({ PATH: wrapper + ':' + original }, async () => {
+      const bin = oldGitBin(root);
+      const expected = execFileSync(real, ['--version'], { encoding: 'utf8' }).trim();
+      const actual = execFileSync(join(bin, 'git'), ['--version'], { env: { ...process.env, PATH: bin + ':' + process.env.PATH }, encoding: 'utf8', timeout: 5000 }).trim();
+      expect(actual).toBe(expected);
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test('older Git recovers present sizes beside missing blobs without a process per path or a fetch', async () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-old-git-sizes-')), root = join(home, 'repo');
