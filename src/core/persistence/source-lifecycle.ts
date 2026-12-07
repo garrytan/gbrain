@@ -22,10 +22,10 @@ import { isWriteRequestId } from './types.ts';
 import { withCoordinatedWrite } from './context.ts';
 import { principalAttribution } from './attribution.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
-import { canonicalFilesystemPath, nativeFilesystemPath } from './root-registry.ts';
+import { canonicalFilesystemPath, checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { flushTopologyDirectory } from './topology-filesystem.ts';
-import { claimPhysicalRoot, movedPhysicalRootRefusal } from './physical-root.ts';
-import { inspectRelocatedPhysicalRoot, physicalRootMovedError, relocatePhysicalRoot } from './physical-root-record.ts';
+import { claimPhysicalRoot, foreignPhysicalRootRefusalFor, hasForeignPhysicalRoot, movedPhysicalRootRefusal } from './physical-root.ts';
+import { foreignPhysicalRootError, inspectRelocatedPhysicalRoot, physicalRootMovedError, relocatePhysicalRoot } from './physical-root-record.ts';
 import { sourceCheckoutMissingRefusal } from './verb-errors.ts';
 import { assertWriterAdminState, WRITER_INSPECTION_HINT } from './admin-intent.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
@@ -42,6 +42,7 @@ export interface SourceLifecycleInput {
   createDirectory?:boolean;
   expiredOnly?:boolean;
   requireGitContent?:boolean;
+  allowDuplicateImport?:boolean;
   expectedAdminState?:string;
   automaticClaim?:boolean;
 }
@@ -66,7 +67,7 @@ function retireSuperseded(row:TopologyChange):OperationError{
 /** A prior receipt of this request_id, replayed; a retire admission (#8984) returns null so the run resumes. */
 /** The arguments a lifecycle request id is bound to (its receipt digest). */
 export function topologyIntent(input:SourceLifecycleInput):Record<string,unknown>{
-  return {...input,requestId:undefined,dryRun:undefined,automaticClaim:undefined};
+  return {...input,requestId:undefined,dryRun:undefined,automaticClaim:undefined,allowDuplicateImport:undefined};
 }
 
 function replayTopologyChange(row:TopologyChange|null):Record<string,unknown>|null{
@@ -81,10 +82,9 @@ function localRoot(path:string,create=false):{source:string;worktree:string}{
   const source=create?canonicalFilesystemPath(resolve(path)):realpathSync(resolve(path));
   if(existsSync(source)&&!statSync(source).isDirectory()) throw opError('invalid_params','Source path must be a directory.',
     'The path names a file. Pass the directory that holds the source content, then rerun the command; nothing was changed.');
-  let worktree=source;
   let ancestor=source;while(!existsSync(ancestor))ancestor=dirname(ancestor);
   assertLinkedWorktreeIntact(ancestor);
-  try{worktree=realpathSync(discoverGitRoot(ancestor));}catch{/* directory source */}
+  const worktree=existsSync(source)&&checkoutGitMetadata(source)?(()=>{try{return realpathSync(discoverGitRoot(source));}catch{return source;}})():source;
   return {source,worktree};
 }
 
@@ -138,7 +138,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
 }):Promise<Record<string,unknown>>{
   if(!['add','claim','archive','restore','remove','purge','rebind','reclone'].includes(input.operation)) throw opError('invalid_params','Unknown source lifecycle operation.',
     'Use one of: add, claim, archive, restore, remove, purge, rebind, reclone.');
-  for(const key of ['dryRun','refederate','confirmDestructive','createDirectory','expiredOnly','requireGitContent'] as const) if(input[key]!==undefined&&typeof input[key]!=='boolean') throw opError('invalid_params',`${key} must be a boolean.`,`Pass ${key} as true or false, or omit it.`);
+  for(const key of ['dryRun','refederate','confirmDestructive','createDirectory','expiredOnly','requireGitContent','allowDuplicateImport'] as const) if(input[key]!==undefined&&typeof input[key]!=='boolean') throw opError('invalid_params',`${key} must be a boolean.`,`Pass ${key} as true or false, or omit it.`);
   for(const key of ['path','name','expectedIncarnation','requestId','remoteUrl'] as const) if(input[key]!==undefined&&(typeof input[key]!=='string'||input[key]!.length>8192)) throw opError('invalid_params',`${key} must be a bounded string.`,`Pass ${key} as a string of at most 8192 characters, or omit it.`);
   if(input.config!==undefined&&(!input.config||Array.isArray(input.config)||typeof input.config!=='object'||Buffer.byteLength(JSON.stringify(input.config))>8192)) throw opError('invalid_params','Source configuration must be a bounded object.',
     'Pass the source configuration as one JSON object whose serialized form is at most 8192 bytes.');
@@ -169,6 +169,13 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     `Pass the canonical directory for '${input.sourceId}' (the one the command in fix reports, or its verified successor), then rerun the ${input.operation}.`,
     {fix:ownerStatusFix(input.sourceId)});
   const [before]=await engine.executeRaw<SourceState>('SELECT id,incarnation,archived,local_path,config,name,last_commit FROM sources WHERE id=$1',[input.sourceId]);
+  let duplicateImport: { entries: import('../duplicate-import-check.ts').PriorDirectoryImport[]; truncated_sources: number } | null = null;
+  if(input.operation==='add'&&root&&!input.createDirectory&&(!before||before.local_path===null)){
+    const {findPriorDirectoryImport,duplicateImportRefusal,boundDuplicateImportReceipt}=await import('../duplicate-import-check.ts');
+    const priorImports=await findPriorDirectoryImport(engine,root.source,input.sourceId);
+    if(priorImports.length>0&&!input.allowDuplicateImport) throw duplicateImportRefusal(input.sourceId,root.source,priorImports);
+    if(priorImports.length>0) duplicateImport=boundDuplicateImportReceipt(priorImports);
+  }
   // #8984: idempotency is per principal, so a request_id another CLI registration admitted against an earlier incarnation
   // (the registration was replaced since) refuses too; one bound to this incarnation still resumes under the new registration.
   const [superseded]=prior?[prior]:['remove','purge'].includes(input.operation)?await engine.executeRaw<TopologyChange>(`SELECT * FROM persistence_topology_changes
@@ -203,14 +210,28 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     if(own?.local_path&&own.owner_host_id===hostIdFor(engine)&&own.coordination_path&&!existsSync(own.local_path))
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(input.sourceId,own.local_path);
   }
-  if(input.dryRun) await inspectTopologyPhysicalRoot(engine,input.sourceId,root?.worktree,{relocation:input.operation==='rebind',operation:input.operation});
-  if(input.dryRun) return {dry_run:true,operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,path:root?.source??before?.local_path??null,manifest_required:manifestRequired};
+  if(input.dryRun) {
+    try { await inspectTopologyPhysicalRoot(engine,input.sourceId,root?.worktree,{relocation:input.operation==='rebind',operation:input.operation,requestedPath:root?.source}); }
+    catch(error) {
+      if(input.automaticClaim&&error instanceof OperationError&&error.detail==='foreign_ownership_marker') throw foreignPhysicalRootError();
+      throw error;
+    }
+  }
+  if(input.dryRun) return {dry_run:true,operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,path:root?.source??before?.local_path??null,manifest_required:manifestRequired,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})};
   return withTopologyLocks(engine,input.sourceId,async bindings=>{
     // Hash canonical bytes while holding native exclusion, without a database
     // connection checked out. The final transaction rejects new pending mirrors.
     const manifests=new Map<string,WorktreeManifest>();
     let missingCheckout:string|undefined;
-    for(const path of new Set([...bindings.map(binding=>binding.local_path!).filter(Boolean),...(root?[root.worktree]:[])])) {
+    const currentBinding=bindings.find(binding=>binding.source_id===input.sourceId);
+    const sameBinding=!!root&&!!currentBinding?.local_path&&containsPath(currentBinding.local_path,root.worktree)
+      &&nativeFilesystemPath(join(currentBinding.local_path,currentBinding.relative_path))===nativeFilesystemPath(root.source);
+    if((input.operation==='add'||input.operation==='claim')&&root
+      &&!bindings.some(binding=>binding.local_path&&containsPath(binding.local_path,root.worktree))
+      &&await hasForeignPhysicalRoot(engine,root.worktree)) throw foreignPhysicalRootError();
+    // A re-claim of a source its binding already covers (a hoisted pre-upgrade binding at the enclosing checkout) installs
+    // nothing at root.worktree, so only the bound worktree is hashed, as the dry run assumes.
+    for(const path of new Set([...bindings.map(binding=>binding.local_path!).filter(Boolean),...(root&&!(input.operation==='claim'&&sameBinding)?[root.worktree]:[])])) {
       if(!existsSync(path)) {
         if(input.operation==='add'&&input.createDirectory&&path===root?.worktree)continue;
         // #5219: retiring may skip a vanished checkout; the transaction proves the source is empty and its sole member.
@@ -225,7 +246,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       manifests.set(path,manifest);
     }
     // #6099: a rebind compares the new directory in the scope of the current checkout's manifest (Git-tracked files for a Git checkout).
-    const currentRoot=bindings.find(binding=>binding.source_id===input.sourceId)?.local_path;
+    const currentRoot=currentBinding?.local_path;
     if(input.operation==='rebind'&&root&&currentRoot&&currentRoot!==root.worktree&&manifests.has(currentRoot)&&manifests.has(root.worktree)
       &&storedManifestScope(manifests.get(currentRoot))!==storedManifestScope(manifests.get(root.worktree)))
       manifests.set(root.worktree,worktreeManifest(root.worktree,{progress:humanManifestProgress(),scope:storedManifestScope(manifests.get(currentRoot))}));
@@ -293,9 +314,6 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         user_message:`Removing source '${input.sourceId}' deletes its pages from the brain. Its files on disk stay. Do you want to go ahead?`}});
     if(missingCheckout) await assertRetirableWithoutCheckout(tx,input.sourceId,missingCheckout);
     const worktrees=bindings.map(binding=>binding.worktree_id);
-    const currentBinding=bindings.find(binding=>binding.source_id===input.sourceId);
-    const sameBinding=!!root&&!!currentBinding?.local_path&&currentBinding.local_path===root.worktree
-      &&nativeFilesystemPath(join(currentBinding.local_path,currentBinding.relative_path))===nativeFilesystemPath(root.source);
     if(input.operation==='claim'&&currentBinding&&!sameBinding)
       throw opError('writer_transfer_required','The source already has a different canonical binding. Use rebind or verified ownership transfer.',
         `Source '${input.sourceId}' is already bound to another directory or host; nothing was claimed. Inspect the binding with the command in fix. Moving it (gbrain sources set-path on this host, or a writer transfer between hosts) is a topology change for the user to decide.`,
@@ -387,7 +405,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       return {operation:input.operation,source_id:input.sourceId,source_incarnation:incarnation,invalidated_requests:invalidated,
         ...(missingCheckout?{retired_without_checkout:missingCheckout}:{}),...(contentReceipts.length?{content_receipts:contentReceipts}:{}),
         ...(root?{local_path:root.source}:{}),...(['remove','purge'].includes(input.operation)?{storage_retained:true,local_path:ownedSourcePath??null,pages_deleted:pagesDeleted}:{}),
-        ...(input.operation==='add'?{name:input.name??source?.name??input.sourceId,config:redactSourceConfig({...source?.config,...input.config}),id:input.sourceId}: {})};
+        ...(input.operation==='add'?{name:input.name??source?.name??input.sourceId,config:redactSourceConfig({...source?.config,...input.config}),id:input.sourceId,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})}: {})};
     },principalAttribution({kind:'local_cli',id:principal}));
     if(admission) await admission.after(tx,String(result.source_incarnation));
     const row=await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:source?.incarnation??String(result.source_incarnation),worktrees},result);
@@ -403,6 +421,8 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     // first-write claim keeps it path-free, since a remote page write can reach it.
     if(error instanceof OperationError&&error.detail==='physical_root_moved'&&root&&!input.automaticClaim)
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine))??error;
+    if(error instanceof OperationError&&error.detail==='foreign_ownership_marker'&&root&&!input.automaticClaim&&(input.operation==='add'||input.operation==='claim'))
+      throw await foreignPhysicalRootRefusalFor(engine,root.worktree,{sourceId:input.sourceId,operation:input.operation,requestedPath:root.source})??error;
     throw error;
   });
 }

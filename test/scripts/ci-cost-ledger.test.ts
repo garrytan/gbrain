@@ -175,9 +175,55 @@ describe("runLedger", () => {
     const wf = readFileSync(join(import.meta.dir, "../../.github/workflows/ci-health.yml"), "utf8");
     expect(wf).toMatch(/schedule:\s*\n\s*- cron:/);
     const step = /- name: CI cost ledger[\s\S]*?run: (.*)\n/.exec(wf);
-    expect(step?.[1]).toBe('bun scripts/ci-cost-ledger.ts --repo "$GITHUB_REPOSITORY" --report-only --step-summary --max-requests 500');
+    expect(step?.[1]).toBe('bun scripts/ci-cost-ledger.ts --repo "$GITHUB_REPOSITORY" --report-only --step-summary --max-requests 850');
     expect(step?.[0]).toContain("GH_TOKEN: ${{ github.token }}");
     expect(JSON.parse(readFileSync(join(import.meta.dir, "../../scripts/ci-cost-baseline.json"), "utf8")).threshold).toBe(0.2);
+  });
+
+  it("pickSample never returns empty when budget > 0 even if budget is smaller than the weighted group count", () => {
+    const runs: Run[] = [
+      ...Array.from({ length: 12 }, (_, i) => run("Test", "workflow_dispatch", "success", T0 + i * 1000)),
+      ...Array.from({ length: 10 }, (_, i) => run("E2E Tests", "workflow_dispatch", "success", T0 + i * 1000)),
+      ...Array.from({ length: 8 }, (_, i) => run("Test", "push", "success", T0 + i * 1000)),
+      ...Array.from({ length: 40 }, (_, i) => run(`Other-${i}`, "schedule", "success", T0 + i * 1000)),
+    ];
+    // 43 groups total, tracked weight adds extra; budget=10 used to binary-search lo=0 and return [].
+    const picked = pickSample(runs, 10);
+    expect(picked).toHaveLength(10);
+    // Tracked green groups must be prioritized first.
+    const names = new Set(picked.map((r) => `${r.name}|${r.event}`));
+    expect(names.has("Test|workflow_dispatch")).toBe(true);
+    expect(names.has("E2E Tests|workflow_dispatch")).toBe(true);
+    expect(names.has("Test|push")).toBe(true);
+  });
+
+  it("tracks workflow_dispatch medians for Test and E2E Tests and prints a Partial warning when budget leaves unread groups", async () => {
+    const runs: Run[] = [];
+    const jobs: Record<number, Job[]> = {};
+    for (let i = 0; i < 6; i++) {
+      const t = run("Test", "workflow_dispatch", "success", T0 + i * 10_000);
+      runs.push(t);
+      jobs[t.id] = [job(["ubicloud-standard-4-ubuntu-2404"], 600)];
+      const e = run("E2E Tests", "workflow_dispatch", "success", T0 + i * 10_000 + 1);
+      runs.push(e);
+      jobs[e.id] = [job(["ubicloud-standard-8-ubuntu-2404"], 600)];
+    }
+    for (let i = 0; i < 20; i++) {
+      const o = run(`Extra-${i}`, "schedule", "success", T0 + i * 1000);
+      runs.push(o);
+      jobs[o.id] = [job(["ubicloud-standard-2-ubuntu-2404"], 60)];
+    }
+    // Tight budget (18 total: ~8 listing + ~10 jobs) forces fallback sampling; must NOT return $0.00/week and must flag Partial.
+    const tight = await runLedger(["--repo", "o/r", "--days", "7", "--until", new Date(until).toISOString(), "--max-requests", "18"], { http: fakeHttp(runs, jobs), readFile: () => "" });
+    expect(tight.report).not.toContain("Total: $0.00/week");
+    expect(tight.report).toContain("Partial:");
+    expect(tight.report).toMatch(/\| Test \| workflow_dispatch \| \d+ \| \$0\.025 \|/);
+    expect(tight.report).toMatch(/\| E2E Tests \| workflow_dispatch \| \d+ \| \$0\.050 \|/);
+
+    // Zero budget left after listing must explicitly report Partial rather than silent $0.00/week.
+    const zero = await runLedger(["--repo", "o/r", "--days", "7", "--until", new Date(until).toISOString(), "--max-requests", "5"], { http: fakeHttp(runs, jobs), readFile: () => "" });
+    expect(zero.report).toContain("Partial:");
+    expect(zero.report).toContain("exhausted");
   });
 
   it("--write-baseline writes the tracked medians", async () => {

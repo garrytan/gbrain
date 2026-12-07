@@ -17,12 +17,13 @@ import type { Page } from '../types.ts';
 import { decodeDeepResearchAnchor, decodeDeepResearchId, deepResearchPageUrl } from '../deep-research-id.ts';
 import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { neutralizesBody, pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, quotesBody, readQuarantined, unverifiedOriginNotice } from './get-page-projection.ts';
+import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
 import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
-import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, inlineBodyBytes, parseBodyRequest, partialBodyStrips, readPartialBody, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
+import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { MIN_TRUST_PARAM } from '../eligibility/policy.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { getPageKnownAsOf, KNOWN_AS_OF_PARAM } from './known-as-of.ts';
 import { AS_OF_PARAM, getPageAsOf } from './valid-time-read.ts';
 import { currentValidTime } from '../valid-time.ts';
@@ -124,43 +125,31 @@ const get_page: Operation = {
     as_of: AS_OF_PARAM,
   },
   handler: async (ctx, p) => {
-    if (p.as_of !== undefined) return getPageAsOf(ctx, p);
-    if (p.known_as_of !== undefined) return getPageKnownAsOf(ctx, p);
-    const slug = p.slug as string;
+    const rawSlug = p.slug as string;
+    const anchorInfo = typeof rawSlug === 'string' ? inspectSlugLineAnchor(rawSlug) : { kind: 'none' as const };
+    if (p.as_of !== undefined) return anchorInfo.kind === 'none' ? getPageAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, anchorInfo, getPageAsOf);
+    if (p.known_as_of !== undefined) return anchorInfo.kind === 'none' ? getPageKnownAsOf(ctx, p) : readHistoricalWithLineAnchor(ctx, p, anchorInfo, getPageKnownAsOf);
     const fuzzy = (p.fuzzy as boolean) || false;
     const includeDeleted = (p.include_deleted as boolean) === true;
-    // Large pages: resolve the body mode first, so a malformed selector fails before any read.
-    const bodyRequest = parseBodyRequest(ctx, p);
-    const contentOnly = p.content_only === true;
-    const includeContent = p.include_content === true;
-    const includeTimelineEntries = (p.include_timeline_entries as boolean) === true;
-    // #4329: honor a per-call source_id (pre-fix it was silently dropped).
-    // resolveRequestedScope (inside federatedSearchScope) enforces the remote
-    // caller's grant on the explicit value.
+    const contentOnly = p.content_only === true, includeContent = p.include_content === true, includeTimelineEntries = (p.include_timeline_entries as boolean) === true;
+    const plainReq = anchorInfo.kind === 'none' ? parseBodyRequest(ctx, p) : undefined;
     const sourceIdParam = parseSourceIdParam(p.source_id, 'get_page', { allowAll: true });
-    // #1393: route BOTH the exact-match read and the fuzzy resolveSlugs through
-    // the canonical precedence ladder (federated array > scalar > nothing). The
-    // exact path previously used scalar `ctx.sourceId` only, so a remote client
-    // with a federated `allowedSources` grant (and no single ctx.sourceId) got
-    // an UNSCOPED exact lookup — a cross-source read of any page by slug. getPage
-    // now honors sourceIds[] (both engines), so the same scope closes both paths.
-    // #3242: federatedSearchScope (not bare sourceScopeOpts) so an unqualified
-    // read sees pages in `federated: true` sources, matching search/query.
+    // #1393/#3242/#4329/#4620: federated scope + live source check + private exclusion before any read.
     const sourceOpts = federatedSearchScope(ctx, sourceIdParam);
-    // #4620: an explicit source_id must name a live source (after the grant check).
     await assertExplicitSourceLive(ctx, sourceIdParam);
     const fuzzyScope = sourceOpts;
-
-    // #4352 remediation: untrusted callers never read `visibility: private`
-    // bodies — the same resolveExcludePrivatePages gate search/recall/entity
-    // already apply (trusted local + the operator opt-outs resolve to false).
-    // A gated private page behaves exactly like a missing one (no existence
-    // oracle), composing with — not replacing — the source-grant scope above.
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-
-    let snapshot = await ctx.engine.readPageSnapshot(slug, { includeDeleted, excludePrivate, ...sourceOpts, resolveAlias: true });
-    let page = snapshot?.page ?? null;
-    if (page && excludePrivate && isPrivatePageForCaller(page)) page = null;
+    const resolved = anchorInfo.kind === 'none' ? null : await resolveSlugLineAnchor(ctx, p, rawSlug, anchorInfo, { includeDeleted, excludePrivate, sourceIdParam, sourceOpts });
+    const slug = resolved ? resolved.slug : rawSlug;
+    const req = (resolved?.bodyRequest ?? plainReq)!;
+    let snapshot: PageSnapshot | null = resolved?.snapshot ?? null;
+    let page: Page | null = resolved?.page ?? null;
+    const precheckedReadable = resolved?.readable;
+    if (!page) {
+      snapshot = await (await import('./get-page-twin.ts')).resolvePreferredPageSnapshot(ctx, slug, { snapshot: await ctx.engine.readPageSnapshot(slug, { includeDeleted, excludePrivate, ...sourceOpts, resolveAlias: true }), sourceIdParam, sourceOpts, includeDeleted, excludePrivate, minTrust: p.min_trust });
+      page = snapshot?.page ?? null;
+      if (page && excludePrivate && isPrivatePageForCaller(page)) page = null;
+    }
     let resolved_slug: string | undefined = page && page.slug !== slug ? page.slug : undefined;
 
     if (!page && fuzzy) {
@@ -193,16 +182,14 @@ const get_page: Operation = {
           // gbrain-allow-unscoped-getpage: read-only diagnostic existence probe —
           // deliberately spans all sources to name where the slug lives.
           const elsewhere = await ctx.engine.getPage(slug, { includeDeleted });
-          if (elsewhere && !(excludePrivate && isPrivatePage(elsewhere))) {
-            elsewhereSource = elsewhere.source_id;
-          }
+          if (elsewhere && !(excludePrivate && isPrivatePage(elsewhere)) && !(await isPageHiddenByRederive(ctx.engine, elsewhere, { includeDeleted }))) elsewhereSource = elsewhere.source_id;
         } catch {
           // Diagnostic only — a probe failure must never mask the real error.
         }
       }
       throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam, elsewhereSource });
     }
-    const readable = await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
+    const readable = precheckedReadable ?? await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
 
     // v0.37.0 (D11): op-layer write-back for the `last_retrieved_at` stale
@@ -242,29 +229,29 @@ const get_page: Operation = {
     // Read-only, over the same visibility-filtered body the reader gets.
     const lineGrammar = p.grammar_diagnostics !== true ? undefined : await (await import('../line-grammar-report.ts')).grammarDiagnosticsForPage(ctx.engine, page, visibleBody);
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true); // #6259
-    unverifiedOriginNotice(ctx, page, readable.trust);
+    unverifiedOriginNotice(ctx, page, readable.trust); const quoteFlags = await resolvePageQuoteFlags(ctx, page, readable.trust); // GST-4961
     const fenceHeld = (await (await import('../generations/fence.ts')).fenceHoldEntries(ctx.engine, [page.source_id], { slug: page.slug }).catch(() => [])).map(({ source_id: _s, slug: _g, ...hold }) => hold); const fileHeld = { ...(held ? { file_held: fileHeldField(held, isUntrustedReader) } : {}), ...(fenceHeld.length ? { fence_held: fenceHeld } : {}) };
     const segmented = isSegmentedPage(page);
     // GBRA-217 (B7): a current page not in force today says so; a page with no valid_from / valid_until reads as before.
     const validTime = currentValidTime(page.frontmatter as Record<string, unknown> | null);
     const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, () => pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam }));
-    const whole = bodyRequest.mode === 'full'
-      || (bodyRequest.mode === 'auto' && !segmented && bodyBytes(visibleBody) <= await inlineBodyBytes(ctx));
+    const whole = req.mode === 'full'
+      || (req.mode === 'auto' && !segmented && bodyBytes(visibleBody) <= await inlineBodyBytes(ctx));
     if (!whole) {
-      const partial = await readPartialBody(ctx, { page, visibleBody, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, pin, quote: quotesBody(ctx, page, readable.trust), neutralize: neutralizesBody(ctx, page),
+      const partial = await readPartialBody(ctx, { page, visibleBody, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, pin, ...quoteFlags,
         extras: { ...(quarantined ? { quarantined } : {}), ...(timelineEntries ? { timeline_entries: timelineEntries } : {}), ...fileHeld,
-          ...(resolved_slug ? { resolved_slug } : {}), ...(content_flag ? { content_flag } : {}), ...(validTime ? { valid_time: validTime } : {}) } }, bodyRequest);
-      const strips = partialBodyStrips(ctx, { page, visibleBody, pin, revision: snapshot!.revision }, bodyRequest);
+          ...(resolved_slug ? { resolved_slug } : {}), ...(content_flag ? { content_flag } : {}), ...(validTime ? { valid_time: validTime } : {}) } }, req);
+      const strips = partialBodyStrips(ctx, { page, visibleBody, pin, revision: snapshot!.revision }, req);
       const out = lineGrammar ? { ...partial, line_grammar: lineGrammar } : partial;
       return strips ? keepRoomBody(out, strips) : out;
     }
-    if (segmented) throw await segmentedFullReadError(ctx, page, bodyRequest, { ...pin, revision: snapshot!.revision });
+    if (segmented) throw await segmentedFullReadError(ctx, page, req, { ...pin, revision: snapshot!.revision });
     const projected = projectGetPage(visibleBody, {
-      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, quote: quotesBody(ctx, page, readable.trust), neutralize: neutralizesBody(ctx, page),
+      revision: snapshot!.revision, tags, includeContent, contentOnly, resolved_slug, content_flag, quarantined, trust: readable.trust, ...quoteFlags, remote: ctx.remote !== false,
       ...(timelineEntries ? { timeline_entries: timelineEntries } : {}),
       ...fileHeld,
     });
-    if (ctx.remote !== false) await assertFullReadFits(ctx, visibleBody, projected, bodyRequest);
+    if (ctx.remote !== false) await assertFullReadFits(ctx, visibleBody, projected, req);
     const withValidTime = validTime ? { ...projected, valid_time: validTime } : projected;
     return keepRoomBody(lineGrammar ? { ...withValidTime, line_grammar: lineGrammar } : withValidTime, bodyStripsFor(ctx, page, visibleBody));
   },
@@ -327,14 +314,14 @@ const fetch_page: Operation = {
     const segmented = isSegmentedPage(page);
     const visibleBody = ctx.remote === false || segmented ? page : await stripPrivacyFencesForRemoteReader(ctx, page);
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true);
-    unverifiedOriginNotice(ctx, page, readable.trust);
+    unverifiedOriginNotice(ctx, page, readable.trust); const quoteFlags = await resolvePageQuoteFlags(ctx, page, readable.trust); // GST-4961
     if (!quarantined?.body_omitted && (segmented || (ctx.remote !== false && bodyBytes(visibleBody) > await inlineBodyBytes(ctx)))) {
       const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, missing);
-      return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, quote: quotesBody(ctx, page, readable.trust), neutralize: neutralizesBody(ctx, page) }, id, identity ? decodeDeepResearchAnchor(id) : null);
+      return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, ...quoteFlags }, id, identity ? decodeDeepResearchAnchor(id) : null);
     }
-    const meta = quotedPageMeta(page, quotesBody(ctx, page, readable.trust), tags);
+    const meta = quotedPageMeta(page, quoteFlags.quote, tags);
     return { id: identity ? id : page.slug, title: meta.title,
-      text: projectFetchText(visibleBody as Page, tags, quarantined, readable.trust, quotesBody(ctx, page, readable.trust), neutralizesBody(ctx, page)),
+      text: projectFetchText(visibleBody as Page, tags, quarantined, readable.trust, quoteFlags.quote, quoteFlags.neutralize),
       // Pages have no public http home; a stable brain-local URI satisfies
       // the contract's citation slot without inventing a fake web URL.
       url: deepResearchPageUrl(page.source_id, page.slug),
@@ -343,7 +330,7 @@ const fetch_page: Operation = {
         type: page.type,
         source_id: page.source_id,
         updated_at: page.updated_at,
-        tags: meta.tags, ...(quarantined ? { quarantined } : {}), ...readable.trust, ...(quotesBody(ctx, page, readable.trust) ? { quoted: 'transcript' } : {}),
+        tags: meta.tags, ...(quarantined ? { quarantined } : {}), ...readable.trust, ...(quoteFlags.quote ? { quoted: 'transcript' } : {}),
       },
     };
   },
@@ -355,7 +342,7 @@ const put_page: Operation = {
   name: 'put_page',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3 pages: put_pages.',
+  description: 'Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3: put_pages.',
   params: {
     ...AGENT_CONTENT_PARAMS,
     slug: { type: 'string', description: 'Page slug.', required: true },
@@ -391,7 +378,8 @@ const put_page: Operation = {
     }
     if (ctx.remote !== false && typeof p.slug === 'string') await assertLargePageAdmission(ctx.engine, p.slug, sourceId, p);
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
-    return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(result => withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result)).then(result => withImplicitPlacement(ctx, sourceId, p, result));
+    const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');
+    return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
   },
   cliHints: { name: 'put', positional: ['slug'], stdin: 'content' },
 };
@@ -494,7 +482,7 @@ const restore_page: Operation = {
       }
       return { dry_run: true, action: 'restore_page', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'restore_page', params: p });
+    return submitPageMutation(ctx, { operation: 'restore_page', params: p, includeDanglingLinks: true });
   },
   cliHints: { name: 'restore', positional: ['slug'] },
 };
@@ -743,7 +731,7 @@ const capture: Operation = {
       }
       return { dry_run: true, action: 'capture', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'capture', params: p });
+    return submitPageMutation(ctx, { operation: 'capture', params: p, includeDanglingLinks: true });
   },
 };
 

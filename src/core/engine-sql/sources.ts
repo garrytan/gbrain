@@ -14,6 +14,18 @@ import { sqlFragment, trustedSql } from './fragment.ts';
 import { renderFragment } from './fragment.ts';
 import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_PRESENT_SQL } from '../access/owner-only.ts';
 
+function parseSourceConfig(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+    } catch {
+      return {};
+    }
+  }
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+}
+
 export async function listAllSources(exec: LegacyUnscopedRead, opts?: {
   includeArchived?: boolean;
   localPathOnly?: boolean;
@@ -39,7 +51,7 @@ export async function listAllSources(exec: LegacyUnscopedRead, opts?: {
       name: (r.name as string | null) ?? null,
       local_path: (r.local_path as string | null) ?? null,
       last_sync_at: r.last_sync_at ? new Date(r.last_sync_at as string) : null,
-      config: typeof r.config === 'string' ? JSON.parse(r.config) : ((r.config as Record<string, unknown> | null) ?? {}),
+      config: parseSourceConfig(r.config),
     }));
   }
 
@@ -197,6 +209,93 @@ export async function countDefaultSourceSplit(exec: RawQuery): Promise<DefaultSo
 export async function markSourceSynced(exec: SqlExecutor, sourceId: string): Promise<boolean> {
   const rows = await exec.executeRaw<{ id: string }>('UPDATE sources SET last_sync_at = now() WHERE id = $1 RETURNING id', [sourceId]);
   return rows.length > 0;
+}
+
+/**
+ * One distinct directory a live page of another live source was imported from (`listImportOriginDirs`): the page's
+ * `file://` origin with its last path segment removed, and the source's checkout path.
+ */
+export interface ImportOriginDirRow { source_id: string; dir_uri: string; local_path: string | null }
+
+/** Up to `IMPORT_SAMPLE_LIMIT` slugs in slug order, each row carrying the number of slugs that matched in all (`total`). */
+export interface SlugSampleRow { total: number; slug: string }
+
+/** How many slugs the duplicate-import reads sample per source. */
+export const IMPORT_SAMPLE_LIMIT = 5; // the two samples below say `LIMIT 5` in constant text; keep them in step
+
+/**
+ * The distinct (source, origin directory) pairs of the live pages whose importer-recorded `source_uri` is a `file://` URI,
+ * in every live (non-archived) source except `excludeSourceId` (GST-4957 registration check, as master issued it through
+ * `executeRaw`). The directory is the URI without its last `/` or `\` segment (a URI ending in a separator keeps it). The
+ * statement states no order, so the caller sorts. Unscoped on master.
+ */
+export async function listImportOriginDirs(exec: RawQuery, excludeSourceId: string): Promise<ImportOriginDirRow[]> {
+  return exec.executeRaw<ImportOriginDirRow>(
+    `SELECT DISTINCT p.source_id,
+            regexp_replace(p.source_uri, '[/\\\\][^/\\\\]+$', '') AS dir_uri,
+            s.local_path
+       FROM pages p
+       JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
+      WHERE p.deleted_at IS NULL
+        AND p.source_id <> $1
+        AND p.source_uri LIKE 'file://%'`,
+    [excludeSourceId],
+  );
+}
+
+/**
+ * The live pages of one source whose origin directory (as `listImportOriginDirs` derives it) is one of `dirUris`: the
+ * first `IMPORT_SAMPLE_LIMIT` slugs in slug order, each row with the count of all of them. No rows when none match.
+ * Unscoped on master.
+ */
+export async function sampleImportedDirSlugs(exec: RawQuery, sourceId: string, dirUris: string[]): Promise<SlugSampleRow[]> {
+  return exec.executeRaw<SlugSampleRow>(
+    `WITH matched AS (
+       SELECT slug FROM pages
+        WHERE source_id = $1
+          AND deleted_at IS NULL
+          AND regexp_replace(source_uri, '[/\\\\][^/\\\\]+$', '') = ANY($2::text[])
+     )
+     SELECT (SELECT count(*)::int FROM matched) AS total, slug
+       FROM matched
+      ORDER BY slug
+      LIMIT 5`,
+    [sourceId, dirUris],
+  );
+}
+
+/**
+ * The live pages of one source that a legacy `default` page repeats: same slug and the same non-null `content_hash`, the
+ * `default` copy live with no `source_uri` and `default` itself live (not archived) and never synced (no `last_sync_at`,
+ * no `last_commit`). The first `IMPORT_SAMPLE_LIMIT` slugs in slug order, each row with the count of all of them.
+ * Unscoped on master.
+ */
+export async function sampleDefaultHashTwinSlugs(exec: RawQuery, targetSourceId: string): Promise<SlugSampleRow[]> {
+  return exec.executeRaw<SlugSampleRow>(
+    `WITH shared AS (
+       SELECT p1.slug
+         FROM pages p1
+         JOIN pages p2
+           ON p2.slug = p1.slug
+          AND p2.source_id = 'default'
+          AND p2.deleted_at IS NULL
+          AND p2.source_uri IS NULL
+          AND p2.content_hash IS NOT NULL
+          AND p2.content_hash = p1.content_hash
+         JOIN sources sd
+           ON sd.id = 'default'
+          AND sd.archived IS NOT TRUE
+          AND sd.last_sync_at IS NULL
+          AND sd.last_commit IS NULL
+        WHERE p1.source_id = $1
+          AND p1.deleted_at IS NULL
+     )
+     SELECT (SELECT count(*)::int FROM shared) AS total, slug
+       FROM shared
+      ORDER BY slug
+      LIMIT 5`,
+    [targetSourceId],
+  );
 }
 
 /** A source with a local path and its archived flag (`listLocalPathSources`). */

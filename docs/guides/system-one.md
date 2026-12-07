@@ -26,7 +26,7 @@ by default: **dream triage** (`triage`) and **contradiction proposals**
 (`conflict`). They use the pinned `typesafe:jev-1.13.0` and their shipped
 reference calibrations. The other seven slots stay off, because on our eval
 sets they either did not help or could not pass the safety gate
-([`docs/eval/system-one/`](../eval/system-one/)). The default-on set is
+([`internal/docs/eval/system-one/`](../../internal/docs/eval/system-one/)). The default-on set is
 exactly the set `gbrain decide enable --recommended` turns on; both come
 from the same reference calibration rows.
 
@@ -271,6 +271,17 @@ The sweep only compares facts that belong to an entity; a fact saved without
 one is skipped as `no_entity`. When `gbrain decide status` shows a large
 `no_entity` share, link those facts with `gbrain facts relink`
 ([guide](facts-relink.md)); linked facts are queued for the next sweep.
+
+By default the sweep compares each fact with up to five neighbours in a
+model-calibrated cosine band with no upper cap: `voyage:voyage-4@1024` uses
+`min: 0.70, max: null` and `openai:text-embedding-3-large@1536` uses
+`min: 0.65, max: null`; other embedding models or widths keep
+`min: 0.80, max: null`. Setting `decide.slots.conflict.cosine_bands` replaces
+the entire JSON override map, so include any existing `<provider:model>@<dims>`
+entries you want to keep (for example,
+`gbrain config set decide.slots.conflict.cosine_bands '{"voyage:voyage-4@1024": {"min": 0.80, "max": null}}'`).
+Post-`forget` similar-fact checks and the overnight review lane keep the
+`0.80` floor.
 
 ```bash
 gbrain decide sweep --slot conflict [--since <fact id>] [--source <id>] [--json]   # run the sweep now
@@ -605,6 +616,7 @@ stored.
 
 ```bash
 gbrain decide receipts [--slot <slot>] [--since <hours>] [--json]    # aggregates only
+gbrain decide receipts --reliability [--slot <slot>] [--since <hours>] [--json]  # per-slot & per-model reliability rollup
 gbrain decide receipts --slot evidence --what-if-threshold 0.4       # replay a threshold, no provider call
 ```
 
@@ -693,7 +705,7 @@ cause, a fix command and a link to a row here.
 | <a id="reranker_not_jev"></a>`reranker_not_jev` | `rerank` is on but `search.reranker.model` is not a TypeSafe model, so it behaves as off. | `gbrain decide enable rerank`. |
 | <a id="slot_unavailable"></a>`slot_unavailable` | The slot is not included in this build. | `gbrain decide status`; upgrade when the slot ships. |
 | <a id="llm_capability"></a>`llm_capability` | The `llm:` route cannot enforce structured output or report its model identity. | Use a structured-output route: `gbrain config set decide.slots.<slot>.provider llm:<provider:model>`. |
-| <a id="no_recorded_win"></a>`no_recorded_win` | `enable --recommended` found no slot with a recorded win and a passing reference calibration for your model. Nothing changed. | See [`docs/eval/system-one/`](../eval/system-one/); enable a single slot with `gbrain decide enable <slot>`. |
+| <a id="no_recorded_win"></a>`no_recorded_win` | `enable --recommended` found no slot with a recorded win and a passing reference calibration for your model. Nothing changed. | See [`internal/docs/eval/system-one/`](../../internal/docs/eval/system-one/); enable a single slot with `gbrain decide enable <slot>`. |
 
 Receipt skip reasons (`error_reason` on skipped or error rows) also include
 `egress`, `late`, `timeout`, `rate_limited`, `provider_error`, `mixed_model`,
@@ -778,4 +790,4 @@ measured latency sample, and reports p50/p95/p99, the added latency per turn,
 the outcome mix and the deadline miss rate. It calls no provider.
 
 Row and summary fields: [`docs/eval-bench.md`](../eval-bench.md#system-one-arms---decide).
-Protocols and verdicts: [`docs/eval/system-one/`](../eval/system-one/).
+Protocols and verdicts: [`internal/docs/eval/system-one/`](../../internal/docs/eval/system-one/).

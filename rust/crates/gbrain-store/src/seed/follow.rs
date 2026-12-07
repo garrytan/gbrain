@@ -620,6 +620,9 @@ impl<'a> Apply<'a> {
         if !self.deleted.is_empty() {
             drop_dependent_entries(tx, self.relation, &self.deleted)?;
         }
+        if self.relation == "guest_promotions" {
+            remove_core::sweep_marked_promotions(tx)?;
+        }
         self.result.unmapped_columns = self.unmapped.into_iter().collect();
         self.result.losses = self.losses.0;
         Ok(self.result)
@@ -829,6 +832,18 @@ impl<'a> Apply<'a> {
     }
 
     fn import(&mut self, tx: &mut dyn KvWrite, todo: &Todo) -> Result<Outcome> {
+        // An older call never replaces the record of a newer row of the same promotion tuple.
+        if self.relation == "guest_promotions"
+            && remove_core::promotion_shadowed(&*tx, &todo.row, self.generation)?
+        {
+            // The row's id is still one the primary used: the counter moves past it, as its import would.
+            super::raise_counter(
+                tx,
+                crate::guest_promotions::NEXT_GUEST_PROMOTION_ID,
+                todo.row.req_id("id")?,
+            )?;
+            return Ok(Outcome::Skipped);
+        }
         match (self.follow.replace, self.follow.remove) {
             (Replace::Custom(custom), _) => (custom.store)(
                 tx,
@@ -850,11 +865,24 @@ impl<'a> Apply<'a> {
         }
     }
 
+    /// Whether a row with identity `id` holds the unique natural keys of the relation. A row of an allow rule
+    /// holds its key only while it is live: the Postgres index is partial (`WHERE removed_at IS NULL`), so any
+    /// number of revoked rules share a key, whatever their `removed_at`. A null column is not in an identity.
+    fn holds_keys(&self, id: &Identity) -> bool {
+        match self.relation {
+            "trust_allow_rules" => !id.contains_key("removed_at"),
+            _ => true,
+        }
+    }
+
     /// Whether the row takes a unique natural key its old version did not hold.
     fn moves_key(&self, todo: &Todo) -> bool {
         let Some(old) = &todo.old else {
             return false;
         };
+        if !self.holds_keys(&todo.fresh) {
+            return false;
+        }
         self.follow.unique.iter().any(|set| {
             set.iter().any(|col| todo.fresh.contains_key(*col))
                 && set.iter().any(|col| old.get(*col) != todo.fresh.get(*col))
@@ -911,7 +939,9 @@ impl<'a> Apply<'a> {
                 found.keys_of[i].push(id);
             }
             for (set, index) in unique.iter().zip(&mut by_key) {
-                if set.iter().any(|col| todo.fresh.contains_key(*col)) {
+                if self.holds_keys(&todo.fresh)
+                    && set.iter().any(|col| todo.fresh.contains_key(*col))
+                {
                     let values = set.iter().map(|col| text(&todo.fresh, col)).collect();
                     let next = found.first_row.len();
                     let id = *index.entry(values).or_insert(next);
@@ -931,7 +961,7 @@ impl<'a> Apply<'a> {
             }
             let mut keys: Vec<usize> = by_held.get(&entry.identity).copied().into_iter().collect();
             for (set, index) in unique.iter().zip(&by_key) {
-                if !index.is_empty() {
+                if !index.is_empty() && self.holds_keys(&entry.identity) {
                     let values: KeyValues =
                         set.iter().map(|col| text(&entry.identity, col)).collect();
                     keys.extend(index.get(&values));
@@ -1143,18 +1173,33 @@ impl Store {
     /// be sure the store is the one that file names.
     /// The id of the seed that owns the brain directory `dir`, or `None` when no seed has written to it, read without
     /// opening the store: `FORMAT` and the format record are checked as an open checks them, then the seed record is
-    /// read from a read-only record file. Nothing is written, and a store at an older native format is read as it is
-    /// (an open would upgrade it first). Errors: `format_unknown`, `store_io` for a record file that is missing or was
-    /// not closed cleanly, `store_locked` while a writable handle has it open.
+    /// read from a read-only record file. No record is written, and a store at an older native format is read as it
+    /// is (an open would upgrade it first). A record file that was not closed cleanly is repaired first by redb's own
+    /// recovery, which changes no record and no format number (`RedbReadOnlyKv::open_path_recovering`), so the
+    /// admission never has to ask through a writable open of the store. Errors: `format_unknown`, `store_io` for a
+    /// record file that is missing, `store_locked` while a writable handle has it open, `store_corrupt` for a seed record
+    /// with no format record (the usual open would set such a store up as a new brain).
     pub fn stored_seed_id_at(dir: &std::path::Path) -> Result<Option<String>> {
         crate::format::read(dir)?;
-        let kv = crate::redb_kv::RedbReadOnlyKv::open_path(&dir.join(crate::format::RECORDS_FILE))?;
+        let kv = crate::redb_kv::RedbReadOnlyKv::open_path_recovering(
+            &dir.join(crate::format::RECORDS_FILE),
+        )?;
         let read = crate::kv::Kv::snapshot(&kv)?;
-        if let Some(stored) = get_json::<crate::StoredFormat>(&*read, &keys::meta("format"))? {
+        let stored = get_json::<crate::StoredFormat>(&*read, &keys::meta("format"))?;
+        if let Some(stored) = &stored {
             crate::format::check_version(stored.format_version)?;
         }
-        Ok(get_json::<SeedManifest>(&*read, &keys::meta(MANIFEST))?
-            .map(|manifest| manifest.seed_id))
+        let manifest = get_json::<SeedManifest>(&*read, &keys::meta(MANIFEST))?;
+        if stored.is_none() && manifest.is_some() {
+            // The format record is the first record any store gets: a seed record without one is a damaged store, and
+            // the usual open that follows this answer would set it up as a new brain.
+            return Err(StoreError::new(
+                crate::error::STORE_CORRUPT,
+                "the store holds a seed record but no format record, so its records are damaged; the seed check \
+                 wrote no record",
+            ));
+        }
+        Ok(manifest.map(|manifest| manifest.seed_id))
     }
 
     pub fn stored_seed_id(&self) -> Result<Option<String>> {
@@ -1260,6 +1305,7 @@ const DEPENDENTS: &[(&str, &[Dependent])] = &[
                 &[("synthesis_page_id", "id"), ("take_page_id", "id")],
             ),
             ("page_facts_reconcile", &[("page_id", "id")]),
+            ("chronicle_page_state", &[("page_id", "id")]),
             ("entity_identities", &[("page_id", "id")]),
             (
                 "link_relationships",
@@ -1273,6 +1319,8 @@ const DEPENDENTS: &[(&str, &[Dependent])] = &[
                     ("origin_page_id", "id"),
                 ],
             ),
+            ("guest_marks", &[("page_id", "id")]),
+            ("guest_promotions", &[("guest_page_id", "id")]),
         ],
     ),
     (

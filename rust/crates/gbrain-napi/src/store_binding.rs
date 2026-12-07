@@ -8,7 +8,7 @@
 //!   store codes in the README;
 //! - a call made while the brain is closed rejects with `store_closed`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ use serde_json::Value;
 use crate::binding::{Pool, spawn};
 use crate::error::TaskError;
 use crate::pool;
+use crate::store_bind::bind_into;
 
 type Slot = Arc<Mutex<Option<Arc<Store>>>>;
 
@@ -31,6 +32,54 @@ const CLOSE_WAIT: Duration = Duration::from_secs(30);
 
 pub(crate) fn task_error(error: StoreError) -> TaskError {
     TaskError::new(error.code, error.message)
+}
+
+/// Runs one store call for a member and encodes its result as JSON for JavaScript (`Brain::run`),
+/// on the pool thread inside the task's panic boundary (`error::guard`). On a bound transaction
+/// that has ended (`store_closed`) or that a panic left rollback-only (`invalid_state`, "the
+/// transaction is aborted: ..."), the member does not run: a member that answers from memory
+/// (`getBrainIdentity`, the cycle listing's instant) is refused like one that reads a record, as
+/// PGLite and Postgres refuse every statement there. A panic in the member, or while its result is
+/// encoded, leaves a bound transaction rollback-only before it goes on to the boundary: a statement
+/// the member ran before the panic has merged, and nothing after the panic may commit it
+/// (`Store::abort_after_panic`, memory only).
+pub(crate) fn call_store_encoded<T: Serialize>(
+    store: &Store,
+    work: impl FnOnce(&Store) -> Result<T, StoreError>,
+) -> Result<Value, TaskError> {
+    call_store_encoded_unchecked(store, |s| {
+        s.check_transaction()?;
+        work(s)
+    })
+}
+
+/// `call_store_encoded` without the transaction check, for the members that end a transaction or
+/// its context and so must run on an aborted or ended one: `rollbackTransaction` and
+/// `clearWriteTrust` (`Brain::run_unchecked`).
+pub(crate) fn call_store_encoded_unchecked<T: Serialize>(
+    store: &Store,
+    work: impl FnOnce(&Store) -> Result<T, StoreError>,
+) -> Result<Value, TaskError> {
+    guarded(store, || {
+        let value = work(store).map_err(task_error)?;
+        serde_json::to_value(value).map_err(|e| {
+            TaskError::new(
+                gbrain_store::error::STORE_CORRUPT,
+                format!("a result could not be encoded: {e}"),
+            )
+        })
+    })
+}
+
+/// Runs `work`; on a panic, marks a bound transaction rollback-only and goes on unwinding.
+fn guarded<T>(store: &Store, work: impl FnOnce() -> Result<T, TaskError>) -> Result<T, TaskError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(result) => result,
+        Err(payload) => {
+            store.abort_after_panic();
+            std::panic::resume_unwind(payload)
+        }
+    }
 }
 
 /// Decodes a JSON argument. `null` and a missing argument are the same thing.
@@ -70,6 +119,9 @@ pub struct BrainOpenOptions {
     /// A fresh brain records the write gate's scan baseline under this detector version (the
     /// TypeScript `WRITE_GATE_DETECTOR_VERSION`).
     pub write_gate_detector_version: Option<u32>,
+    /// False: the directory must already hold a brain; nothing is created and the open rejects `store_missing`.
+    /// Absent or true creates a missing brain, as before.
+    pub create_missing: Option<bool>,
     /// Leave a store that holds a seed record at the format number it has, instead of moving it to the seeded-store
     /// number (`OpenOptions::keep_seed_format`). The shadow seed passes it when it opens a store it may resume.
     pub keep_seed_format: Option<bool>,
@@ -82,28 +134,47 @@ pub struct Brain {
     /// Bumped by every `close`. An `open` still queued when `close` is called sees a newer value
     /// and refuses, so a close never resolves while a queued open can still take the brain's lock.
     closes: Arc<AtomicU64>,
+    /// True while a `bind` on this handle is running, so a second one is refused at once.
+    binding: Arc<AtomicBool>,
 }
 
 impl Brain {
     /// Runs `work` on the pool against the open store. The store handle is taken now, on the
-    /// calling thread, so calls run against the brain that was open when they were made.
+    /// calling thread, so calls run against the brain that was open when they were made. On a
+    /// bound transaction that has ended or is rollback-only, `work` does not run
+    /// (`call_store_encoded`).
     pub(crate) fn run<'env, T: Serialize + Send + 'static>(
         &self,
         env: &'env Env,
         work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
     ) -> napi::Result<Object<'env>> {
+        self.run_with(env, work, call_store_encoded)
+    }
+
+    /// `run` without the transaction check, for `rollbackTransaction` and `clearWriteTrust`.
+    pub(crate) fn run_unchecked<'env, T: Serialize + Send + 'static>(
+        &self,
+        env: &'env Env,
+        work: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> napi::Result<Object<'env>> {
+        self.run_with(env, work, call_store_encoded_unchecked)
+    }
+
+    fn run_with<'env, T: Serialize + Send + 'static, W>(
+        &self,
+        env: &'env Env,
+        work: W,
+        call: fn(&Store, W) -> Result<Value, TaskError>,
+    ) -> napi::Result<Object<'env>>
+    where
+        W: FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    {
         let store = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         spawn(env, &self.pool, move || {
             let store = store.ok_or_else(|| {
                 TaskError::new(gbrain_store::error::STORE_CLOSED, "the brain is not open")
             })?;
-            let value = work(&store).map_err(task_error)?;
-            serde_json::to_value(value).map_err(|e| {
-                TaskError::new(
-                    gbrain_store::error::STORE_CORRUPT,
-                    format!("a result could not be encoded: {e}"),
-                )
-            })
+            call(&store, work)
         })
     }
 
@@ -114,23 +185,20 @@ impl Brain {
 
     /// Runs `open` on this handle's pool and makes the store it returns this handle's store: how a
     /// handle comes to run on a store bound to a transaction (`families/transactions.rs`). Rejects
-    /// `invalid_state` when this handle is already open. `run` then works unchanged.
+    /// `invalid_state` when this handle is already open or binding, and `store_closed` when `close`
+    /// was called on it after the bind was queued. `run` then works unchanged. The wait inside
+    /// `open` does not hold the handle's slot (`store_bind.rs`).
     pub(crate) fn bind<'env>(
         &self,
         env: &'env Env,
         open: impl FnOnce() -> Result<Store, StoreError> + Send + 'static,
     ) -> napi::Result<Object<'env>> {
         let slot = self.slot.clone();
+        let binding = self.binding.clone();
+        let closes = self.closes.clone();
+        let closes_at_call = closes.load(Ordering::SeqCst);
         spawn(env, &self.pool, move || {
-            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.is_some() {
-                return Err(TaskError::new(
-                    gbrain_store::error::INVALID_STATE,
-                    "this handle already has a brain open; close it first",
-                ));
-            }
-            *guard = Some(Arc::new(open().map_err(task_error)?));
-            Ok(Value::Null)
+            bind_into(&slot, &binding, &closes, closes_at_call, open)
         })
     }
 }
@@ -144,6 +212,7 @@ impl Brain {
             pool: pool.pool.clone(),
             slot: Arc::new(Mutex::new(None)),
             closes: Arc::new(AtomicU64::new(0)),
+            binding: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -202,6 +271,9 @@ impl Brain {
                         .push(("chunk_strategy".into(), strategy));
                 }
                 opts.write_gate_detector_version = options.write_gate_detector_version;
+                if let Some(create) = options.create_missing {
+                    opts.create_missing = create;
+                }
                 opts.keep_seed_format = options.keep_seed_format.unwrap_or(false);
             }
             // Holding the slot while opening makes a second `open` on this handle wait, then see

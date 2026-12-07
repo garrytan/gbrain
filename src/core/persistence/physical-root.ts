@@ -7,7 +7,7 @@ import { repairWedgedReservation, resolveCoordinationLock } from './coordination
 import { canonicalFilesystemPath } from './root-registry.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { ownershipReservationMissingError } from './owner-marker.ts';
-import { adoptTransferredRootStamp, assertNoPhysicalRootOverlap, assertPhysicalRoot, assertPhysicalRootStamp, describeMovedPhysicalRoot, lostReservationStamp, PHYSICAL_ROOT_MARKER, physicalRootDeviceChange, physicalRootError,
+import { adoptTransferredRootStamp, assertNoPhysicalRootOverlap, assertPhysicalRoot, assertPhysicalRootStamp, describeForeignPhysicalRoot, describeMovedPhysicalRoot, foreignPhysicalRootError, foreignPhysicalRootRefusal, lostReservationStamp, PHYSICAL_ROOT_MARKER, physicalRootDeviceChange, physicalRootError,
   physicalRootMovedError, physicalRootMovedRefusal, readPhysicalRootReservation, readPhysicalRootStamp, reservePhysicalRootRecord, restampPhysicalRootDevice, samePhysicalBirth, writePhysicalRootStamp,
   type MovedPhysicalRoot, type PhysicalRootReservation } from './physical-root-record.ts';
 import type { WriterAdminStore } from '../engine-sql/writer-admin.ts';
@@ -61,13 +61,27 @@ export async function reservePhysicalRoot(tx: SqlEngine, path: string, opts: Phy
   // A copied marker without its original sibling reservation is not a new root; a moved checkout is named, path-free (#8625).
   // #10260: a stamp that still identifies this exact directory lost only its reservation, which the plain self-transfer re-creates.
   if (!previous && existsSync(join(root, PHYSICAL_ROOT_MARKER))) throw await movedPhysicalRoot(tx, root, opts.hostId) ? physicalRootMovedError()
-    : lostReservationStamp(root, { brainId }) ? ownershipReservationMissingError() : physicalRootError();
+    : lostReservationStamp(root, { brainId }) ? ownershipReservationMissingError() : describeForeignPhysicalRoot(root, brainId) ? foreignPhysicalRootError() : physicalRootError();
+  if (!previous) {
+    if (describeForeignPhysicalRoot(root, brainId)) throw foreignPhysicalRootError();
+    assertNoPhysicalRootOverlap(root);
+  }
   const reservation = previous ?? reservePhysicalRootRecord(root, { brainId, worktreeId, hostId: opts.hostId, coordinationPath });
-  if (reservation.brainId !== brainId || reservation.worktreeId !== worktreeId || reservation.coordinationPath !== coordinationPath) throw physicalRootError();
+  if (reservation.brainId !== brainId) throw foreignPhysicalRootError();
+  if (reservation.worktreeId !== worktreeId || reservation.coordinationPath !== coordinationPath) throw physicalRootError();
   const owner = await facts.worktree(worktreeId);
   if (owner ? owner.owner_host_id !== opts.hostId : reservation.hostId !== opts.hostId) throw physicalRootError('Another host owns or has prepared this physical checkout.');
   assertNoPhysicalRootOverlap(root);
   return reservation;
+}
+export async function hasForeignPhysicalRoot(tx: SqlEngine, root: string): Promise<boolean> {
+  const brainId = await sqlPhysicalRootFacts(tx).brainId();
+  return Boolean(brainId && describeForeignPhysicalRoot(root, brainId));
+}
+export async function foreignPhysicalRootRefusalFor(tx: SqlEngine, root: string, exit: { sourceId: string; operation: 'add' | 'claim'; requestedPath?: string }): Promise<OperationError | null> {
+  const brainId = await sqlPhysicalRootFacts(tx).brainId();
+  const foreign = brainId && describeForeignPhysicalRoot(root, brainId);
+  return foreign ? foreignPhysicalRootRefusal(foreign, exit) : null;
 }
 /**
  * #8625: the file evidence of a moved checkout at `path`, accepted only when this brain recorded it: the stamp's brain,

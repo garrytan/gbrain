@@ -23,6 +23,163 @@ export const CONFLICT_INSTRUCTIONS = 'How does `fact` relate to `candidate`, an 
 /** Neighbours judged per swept fact, and the cosine floor they must clear. */
 export const CONFLICT_NEIGHBOURS = 5;
 export const CONFLICT_MIN_COSINE = 0.8;
+/** S9-only per-embedding-model cosine band overrides: JSON {"provider:model@dims": {"min": 0..1, "max": (min..1 | null)}}. */
+export const S9_CONFLICT_BANDS_KEY = 'decide.slots.conflict.cosine_bands';
+
+export interface S9ConflictBand {
+  min: number;
+  /** Exclusive upper bound (`similarity < max`), or `null` for unbounded above. */
+  max: number | null;
+}
+
+export type S9ConflictBandSource = 'override' | 'calibrated' | 'default';
+
+export interface ResolvedS9ConflictBand extends S9ConflictBand {
+  key: string;
+  source: S9ConflictBandSource;
+}
+
+export const DEFAULT_S9_CONFLICT_BAND: Readonly<S9ConflictBand> = {
+  min: CONFLICT_MIN_COSINE,
+  max: null,
+};
+
+/**
+ * Live-calibrated S9-only cosine bands keyed by `<provider:model>@<dims>`
+ * (gbrain-evals#759, 50x2 explicit + implicit contradiction benchmark:
+ * voyage-4@1024 -> 100.0% recall, 87.0% precision, 0.971 F2;
+ * text-embedding-3-large@1536 -> 100.0% recall, 95.2% precision, 0.990 F2).
+ * Uncalibrated/unknown models and other widths fall back to DEFAULT_S9_CONFLICT_BAND.
+ */
+export const CALIBRATED_S9_CONFLICT_BANDS: Readonly<Record<string, Readonly<S9ConflictBand>>> = {
+  'voyage:voyage-4@1024': { min: 0.7, max: null },
+  'openai:text-embedding-3-large@1536': { min: 0.65, max: null },
+};
+
+const S9_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
+  'azure-openai': 'openai',
+  voyageai: 'voyage',
+};
+
+const S9_ROUTER_PROVIDERS = new Set(['openrouter']);
+
+const S9_BARE_MODEL_PROVIDERS: Readonly<Record<string, string>> = {
+  'voyage-4': 'voyage',
+  'text-embedding-3-large': 'openai',
+};
+
+function canonicalizeS9EmbeddingModel(normalizedModel: string): { transport: string; canonical: string; bare: string | null } {
+  // Match gateway parseModelId separator rules: colon wins over slash, slash also separates provider/model.
+  const colon = normalizedModel.indexOf(':');
+  const sepIdx = colon !== -1 ? colon : normalizedModel.indexOf('/');
+  if (sepIdx === -1) {
+    const provider = S9_BARE_MODEL_PROVIDERS[normalizedModel];
+    return provider
+      ? { transport: normalizedModel, canonical: `${provider}:${normalizedModel}`, bare: normalizedModel }
+      : { transport: normalizedModel, canonical: normalizedModel, bare: null };
+  }
+  const provider = normalizedModel.slice(0, sepIdx).trim();
+  const rest = normalizedModel.slice(sepIdx + 1).trim();
+  if (!provider || !rest) {
+    return { transport: normalizedModel, canonical: normalizedModel, bare: null };
+  }
+  const transport = `${provider}:${rest}`;
+  let resolvedProvider = S9_PROVIDER_ALIASES[provider] ?? provider;
+  let resolvedModel = rest;
+  if (S9_ROUTER_PROVIDERS.has(provider)) {
+    const slash = rest.indexOf('/');
+    if (slash > 0 && slash < rest.length - 1) {
+      const nestedProvider = rest.slice(0, slash);
+      const nestedModel = rest.slice(slash + 1);
+      const mappedNested = S9_PROVIDER_ALIASES[nestedProvider] ?? nestedProvider;
+      if (S9_BARE_MODEL_PROVIDERS[nestedModel] === mappedNested) {
+        resolvedProvider = mappedNested;
+        resolvedModel = nestedModel;
+      }
+    }
+  }
+  const canonical = `${resolvedProvider}:${resolvedModel}`;
+  const bare = S9_BARE_MODEL_PROVIDERS[resolvedModel] === resolvedProvider ? resolvedModel : null;
+  return { transport, canonical, bare };
+}
+
+function isValidBandEntry(entry: unknown): entry is S9ConflictBand {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  const { min, max } = entry as { min?: unknown; max?: unknown };
+  if (typeof min !== 'number' || !Number.isFinite(min) || min < 0 || min > 1) return false;
+  if (max === null || max === undefined) return true;
+  return typeof max === 'number' && Number.isFinite(max) && max > min && max <= 1;
+}
+
+export function validateS9ConflictBandsValue(raw: string): string | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return 'must be a JSON object mapping "<model>@<dims>" to { "min": 0..1, "max": (min..1 | null) }'; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return 'must be a JSON object mapping "<model>@<dims>" to { "min": 0..1, "max": (min..1 | null) }';
+  }
+  for (const [key, entry] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!/^[^\s@]+@[1-9]\d*$/.test(key.trim())) {
+      return `has invalid band key '${key}' (expected "<provider:model>@<dims>")`;
+    }
+    if (!isValidBandEntry(entry)) {
+      return `has invalid band for '${key}' (expected { "min": 0..1, "max": null | number in (min, 1] })`;
+    }
+  }
+  return null;
+}
+
+export function parseS9ConflictBandOverrides(raw: string | null | undefined): Record<string, S9ConflictBand> {
+  const out: Record<string, S9ConflictBand> = {};
+  if (!raw?.trim()) return out;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return out; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+  for (const [k, entry] of Object.entries(parsed as Record<string, unknown>)) {
+    const key = k.trim().toLowerCase();
+    if (!/^[^\s@]+@[1-9]\d*$/.test(key) || !isValidBandEntry(entry)) continue;
+    const rawMax = (entry as { max?: number | null }).max;
+    out[key] = { min: entry.min, max: rawMax === undefined ? null : rawMax };
+  }
+  return out;
+}
+
+export function resolveS9ConflictBand(
+  embeddingModel: string | null | undefined,
+  dims: number | null | undefined,
+  overrides?: Readonly<Record<string, S9ConflictBand>>,
+): ResolvedS9ConflictBand {
+  const normalizedModel = embeddingModel?.trim().toLowerCase() ?? '';
+  if (!normalizedModel || typeof dims !== 'number' || !Number.isInteger(dims) || dims <= 0) {
+    return { key: 'unknown', min: DEFAULT_S9_CONFLICT_BAND.min, max: DEFAULT_S9_CONFLICT_BAND.max, source: 'default' };
+  }
+  const key = `${normalizedModel}@${dims}`;
+  const { transport, canonical, bare } = canonicalizeS9EmbeddingModel(normalizedModel);
+  const transportKey = `${transport}@${dims}`;
+  const canonicalKey = `${canonical}@${dims}`;
+  const isCalibrated = Object.hasOwn(CALIBRATED_S9_CONFLICT_BANDS, canonicalKey);
+  const bareKey = isCalibrated && bare ? `${bare}@${dims}` : null;
+  if (overrides) {
+    // Exact-key override always wins; transport-normalized, canonical, and bare fallbacks apply only to
+    // calibrated model@dims pairs so uncalibrated models preserve exact-key-only matching.
+    const candidates = isCalibrated ? [key, transportKey, canonicalKey, bareKey] : [key];
+    for (const candidateKey of candidates) {
+      if (candidateKey && Object.hasOwn(overrides, candidateKey)) {
+        const ov = overrides[candidateKey]!;
+        return { key, min: ov.min, max: ov.max ?? null, source: 'override' };
+      }
+    }
+  }
+  if (isCalibrated) {
+    const cal = CALIBRATED_S9_CONFLICT_BANDS[canonicalKey]!;
+    return { key, min: cal.min, max: cal.max, source: 'calibrated' };
+  }
+  return { key, min: DEFAULT_S9_CONFLICT_BAND.min, max: DEFAULT_S9_CONFLICT_BAND.max, source: 'default' };
+}
+
+export function inS9ConflictBand(similarity: number, band: S9ConflictBand = DEFAULT_S9_CONFLICT_BAND): boolean {
+  return similarity >= band.min && (band.max === null || similarity < band.max);
+}
+
 /** The watermark only advances past facts created at least this long ago (commit-order lag). */
 export const CONFLICT_WATERMARK_LAG_MS = 60_000;
 export const DEFAULT_PROPOSAL_FLOOR = 0.5;
@@ -127,9 +284,10 @@ export function eligibleCandidate(
   fact: { id: number; source_id: string; entity_slug: string | null; visibility: string },
   c: { id: number; source_id: string; entity_slug: string | null; visibility: string; expired_at: Date | string | null; valid_until: Date | string | null; source_markdown_slug: string | null; similarity: number },
   nowMs: number,
+  band: S9ConflictBand = DEFAULT_S9_CONFLICT_BAND,
 ): boolean {
   return c.id !== fact.id && c.source_id === fact.source_id && c.entity_slug === fact.entity_slug && c.visibility === fact.visibility
     && c.expired_at === null && (c.valid_until === null || new Date(c.valid_until).getTime() > nowMs)
     && (!c.source_markdown_slug || c.source_markdown_slug === fact.entity_slug)
-    && c.similarity >= CONFLICT_MIN_COSINE;
+    && inS9ConflictBand(c.similarity, band);
 }

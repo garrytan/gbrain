@@ -27,7 +27,7 @@ import { budgetRowAppliesFilter } from '../page-size-policy.ts';
 import { embeddingsDisabled } from '../embedding-disabled.ts';
 import { projectionClassSql, textClassSql } from '../page-state/projection-class.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
-import { servedTextProjectionFilter } from './safe-chunks.ts';
+import { ACTIVATION_SERVED_REVISION } from './safe-chunks.ts';
 import type { ProjectionReadinessScope } from './projection-readiness.ts';
 
 /** Counts stop here (one bounded scan per call); a capped count reports `capped`. */
@@ -63,6 +63,18 @@ export interface RetrievalCoverage {
 }
 
 export interface ProjectionRebuildProgress { done: number; total: number; pages_per_second: number | null }
+
+/**
+ * Whether a pending-projection zero is inconclusive because the scan hit `COVERAGE_COUNT_CAP`
+ * before inspecting later pages in index order (unless an uncapped exact-top-hit check already
+ * ruled out impact). Checks `pending_projection >= COVERAGE_COUNT_CAP` when present so a cap
+ * tripped only by `embedding_held` does not mask an uncapped pending count.
+ */
+export function isPendingProjectionCappedZero(coverage: RetrievalCoverage | undefined): boolean {
+  if (!coverage || coverage.capped !== true || coverage.top_hit_exact === true) return false;
+  if (coverage.could_affect?.pending_projection !== 0) return false;
+  return coverage.pending_projection === undefined || coverage.pending_projection >= COVERAGE_COUNT_CAP;
+}
 
 export interface ScopedCount {
   total: number; could_affect: number; capped: boolean;
@@ -123,7 +135,7 @@ export function coverageScopeFilters(scope: ProjectionReadinessScope, params: un
  * on every search while the read itself took a fraction of that. The unclassed count stays a plain statement.
  */
 async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance,
-  join: string, where: string, classed = false): Promise<ScopedCount | null> {
+  join: string, where: string, classed = false, orderBy = ''): Promise<ScopedCount | null> {
   const params: unknown[] = [];
   const filters = coverageScopeFilters(scope, params);
   params.push(relevance.imageArm, relevance.all, relevance.types, relevance.patterns, relevance.pageIds);
@@ -133,15 +145,17 @@ async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: Proj
   const top = relevance.exactTopPageId;
   if (top !== null) params.push(top);
   try {
+    const classGuard = classed ? ` AND ${projectionClassSql('p', 's')} NOT IN ('protected','archived')` : '';
     const [row] = await engine.executeRaw<{ total: number | string; could_affect: number | string; could_affect_images?: number | string; top_counted?: boolean | null }>(
       `SELECT count(*)::int AS total,
         count(*) FILTER (WHERE ${could})::int AS could_affect${classed ? `,
         count(*) FILTER (WHERE ${could} AND x.class IN ('sealable','reimport'))::int AS could_affect_images` : ''}${top === null ? '' : `,
-        EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join} WHERE p.id = $${n + 1}::int AND p.deleted_at IS NULL AND ${where}) AS top_counted`}
-      FROM (SELECT p.id, p.type, p.page_kind, lower(COALESCE(p.title, '') || ' ' || p.slug) AS haystack${classed ? `, ${projectionClassSql('p', 's')} AS class` : ''}
-        FROM pages p JOIN sources s ON s.id = p.source_id ${join}
-        WHERE p.deleted_at IS NULL AND ${where} AND ${filters.join(' AND ')}
-        LIMIT ${COVERAGE_COUNT_CAP}) x`,
+        EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join} WHERE p.id = $${n + 1}::int AND p.deleted_at IS NULL AND ${where}${classGuard}) AS top_counted`}
+      FROM (SELECT p.id, p.type, p.page_kind, lower(COALESCE(p.title, '') || ' ' || p.slug) AS haystack${classed ? `, cls.class AS class` : ''}
+        FROM pages p JOIN sources s ON s.id = p.source_id ${join}${classed ? `
+        CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS class OFFSET 0) cls` : ''}
+        WHERE p.deleted_at IS NULL AND ${where}${classed ? ` AND cls.class NOT IN ('protected','archived')` : ''} AND ${filters.join(' AND ')}
+        ${orderBy ? `${orderBy} ` : ''}LIMIT ${COVERAGE_COUNT_CAP}) x`,
       params,
       classed ? { jitOff: true } : undefined,
     );
@@ -154,10 +168,17 @@ async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: Proj
   }
 }
 
-/** The pending pages the readiness probe found (unsealed, needing work) in the same scope. */
+/**
+ * The pending pages the readiness probe found (unsealed, needing work) in the same scope.
+ * Ordered by the `idx_pages_projection_waiting` key under `LIMIT` (matching `probeProjectionReadiness`):
+ * Postgres has no column-to-column selectivity for `IS DISTINCT FROM`, so an unordered bounded scan
+ * otherwise prices `idx_pages_source_id` or a sequential scan cheaper on sealed tables and after stale
+ * `pg_statistic` survives `TRUNCATE`.
+ */
 export function countPendingProjections(engine: Pick<BrainEngine, 'executeRaw'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
   return countInScope(engine, scope, relevance, '',
-    `NOT ${servedTextProjectionFilter('p')} AND ${projectionClassSql('p', 's')} NOT IN ('protected','archived')`, true);
+    `p.text_projection_revision IS DISTINCT FROM p.knowledge_revision AND p.text_projection_revision IS DISTINCT FROM '${ACTIVATION_SERVED_REVISION}'::uuid`,
+    true, 'ORDER BY p.source_id, p.page_kind, p.slug');
 }
 
 /**

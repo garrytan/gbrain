@@ -297,7 +297,7 @@ for (const kind of testBackends()) {
       const fact = await dispatchToolCall(engine, 'remember', { fact: 'Harbor ledger notes canaryhotfact', provenance: 'fixture' }, { remote: false, sourceId: 'default' });
       expect(fact.isError).toBeFalsy();
       const hot = async (tool: string, args: Record<string, unknown>, stdioMember?: string) => {
-        const out = await dispatchToolCall(engine, tool, args, { remote: true, transport: 'stdio', sourceId: 'default', takesHoldersAllowList: ['world'],
+        const out = await dispatchToolCall(engine, tool, args, { remote: true, transport: 'stdio', sourceId: 'default', takesHoldersAllowList: ['world'], hotMemoryOn: true,
           metaHook: getBrainHotMemoryMeta, sessionId: `hot-${tool}-${stdioMember ?? 'unbound'}`, ...(stdioMember ? { stdioMember } : {}) });
         return { isError: out.isError === true, all: JSON.stringify(out) };
       };

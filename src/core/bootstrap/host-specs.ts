@@ -208,6 +208,16 @@ export const CLAUDE_HOOK_SUBCOMMAND: Record<ClaudeHookEvent, string> = {
 export const CLAUDE_HOOK_OUTPUT_CAP_CHARS = 10000;
 
 /**
+ * Local conservative cap on Codex `SessionStart` decoded `additionalContext`
+ * in UTF-8 bytes, aligned with Codex's documented ~2,500 approximate-token
+ * default (`ceil(UTF-8 bytes / 4)`, `APPROX_BYTES_PER_TOKEN = 4`;
+ * learn.chatgpt.com/docs/hooks, openai/codex#22861, openai/codex#34393).
+ * Provisional as of 2026-12-07 pending a live versioned Codex CLI probe;
+ * enforced client-side without adding unknown keys to Codex `hooks.json`.
+ */
+export const CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES = 10000;
+
+/**
  * Default per-event `timeout` (SECONDS — the settings-file unit) written by
  * the hook installer. Each sits above the command's own self-deadline
  * (session-start ≤1.5s, user-prompt ≤800ms) so the harness timeout is the

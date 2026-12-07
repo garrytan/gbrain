@@ -465,7 +465,11 @@ fn import_profile(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Out
         accuracy: row.f32("accuracy")?,
         partial_rate: row.f32("partial_rate")?,
         grade_completion: row.f32("grade_completion")?.unwrap_or(1.0),
-        domain_scorecards: need(row, "domain_scorecards", row.json("domain_scorecards")?)?,
+        domain_scorecards: need(
+            row,
+            "domain_scorecards",
+            row.exact_json("domain_scorecards")?,
+        )?,
         pattern_statements: need(
             row,
             "pattern_statements",

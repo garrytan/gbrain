@@ -20,6 +20,7 @@
 use crate::env::iso;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::generations::needs_rederive::{is_marked, page_marked};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
 use crate::page_columns::PageColumns;
@@ -69,6 +70,18 @@ pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Resul
     tx.delete(&key(page.id))
 }
 
+/// Resets a page's cached `emotional_weight` to `0.0` without moving `salience_touched_at`,
+/// matching SQL `markNeedsRederive` when a take on that page is marked (#10924).
+pub(crate) fn clear_emotional_weight(tx: &mut dyn KvWrite, page_id: u64) -> Result<()> {
+    if let Some(mut rec) = record(&*tx, page_id)?
+        && rec.emotional_weight != 0.0
+    {
+        rec.emotional_weight = 0.0;
+        put_json(tx, &key(page_id), &rec)?;
+    }
+    Ok(())
+}
+
 /// Adds `emotional_weight` and `salience_touched_at` to a page that has a record. A page without
 /// one reads its `PAGE_ROW_DEFAULTS` values (weight 0, no touch time), as the column defaults do.
 pub(crate) fn page_columns(
@@ -76,16 +89,33 @@ pub(crate) fn page_columns(
     page: &PageRecord,
     columns: &mut PageColumns,
 ) -> Result<()> {
-    if let Some(rec) = record(read, page.id)? {
+    if !page_has_marked_take(read, page.id)?
+        && let Some(rec) = record(read, page.id)?
+    {
         columns.set("emotional_weight", json!(real_out(rec.emotional_weight)));
         columns.set("salience_touched_at", json!(iso(rec.touched_at_us)));
     }
     Ok(())
 }
 
+/// True when `page_id` owns any take row marked in `needs_rederive` (`pageHasMarkedTakeSql`).
+/// Keeps cached `emotional_weight` and `salience_touched_at` hidden even if an in-flight
+/// recomputation writes stale weight back after the mark commits (#10924).
+fn page_has_marked_take(read: &dyn KvRead, page_id: u64) -> Result<bool> {
+    for t in page_takes(read, page_id)? {
+        if is_marked(read, "takes", t.id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The `emotional_weight` a page reads, as `page_columns` reports it: the stored weight, else the
 /// column default 0. The `'salience'` order of `listEnrichCandidates` sorts on it.
 pub(crate) fn emotional_weight(read: &dyn KvRead, page_id: u64) -> Result<f64> {
+    if page_has_marked_take(read, page_id)? {
+        return Ok(0.0);
+    }
     Ok(real_out(weight_of(record(read, page_id)?)))
 }
 
@@ -247,16 +277,20 @@ impl Live<'_> {
     }
 }
 
-/// The page's active takes the read counts.
+/// The page's active takes the read counts. A take marked in `needs_rederive` is not one
+/// (`rederiveHiddenSql('takes', 't')` on the SQL join; the read has already left out a marked page).
 fn counted_takes(
     read: &dyn KvRead,
     page_id: u64,
     holders: &Option<Vec<Option<String>>>,
 ) -> Result<Vec<TakeRecord>> {
-    Ok(page_takes(read, page_id)?
-        .into_iter()
-        .filter(|t| t.active && listed(holders, &t.holder))
-        .collect())
+    let mut counted = Vec::new();
+    for take in page_takes(read, page_id)? {
+        if take.active && listed(holders, &take.holder) && !is_marked(read, "takes", take.id)? {
+            counted.push(take);
+        }
+    }
+    Ok(counted)
 }
 
 impl Store {
@@ -274,16 +308,16 @@ impl Store {
                 continue;
             }
             let tags: BTreeSet<&str> = page.tags.iter().map(String::as_str).collect();
-            let takes: Vec<Value> = page_takes(&*read, page.id)?
-                .into_iter()
-                .filter(|t| t.active)
-                .map(|t| {
-                    json!({
+            let mut takes = Vec::new();
+            for t in page_takes(&*read, page.id)? {
+                if t.active && !crate::generations::take_hidden_by_rederive(&*read, t.id, page.id)?
+                {
+                    takes.push(json!({
                         "holder": t.holder, "weight": real_out(t.weight), "kind": t.kind,
                         "active": t.active,
-                    })
-                })
-                .collect();
+                    }));
+                }
+            }
             out.push(json!({
                 "slug": page.slug, "source_id": page.source_id, "tags": tags, "takes": takes,
             }));
@@ -361,11 +395,12 @@ impl Store {
                 || (opts.exclude_briefings && page.slug.starts_with("briefings/"))
                 || !listed(&opts.source_ids, &page.source_id)
                 || !live.passes(&page)?
+                || page_marked(&*read, page.id)?
                 || private_hidden(&mut owner_only, &*read, &page, &opts.exclude_private)?
             {
                 continue;
             }
-            let rec = if restricted {
+            let rec = if restricted || page_has_marked_take(&*read, page.id)? {
                 None
             } else {
                 record(&*read, page.id)?
@@ -432,6 +467,7 @@ impl Store {
             if !seen.insert(page.id)
                 || !listed(&input.source_ids, &page.source_id)
                 || (input.live && !live.passes(&page)?)
+                || page_marked(&*read, page.id)?
                 || private_hidden(&mut owner_only, &*read, &page, &input.exclude_private)?
                 || !trust.admits(
                     &*read,
@@ -443,7 +479,7 @@ impl Store {
                 continue;
             }
             let count = counted_takes(&*read, page.id, &input.holders)?.len();
-            let emotional = if restricted {
+            let emotional = if restricted || page_has_marked_take(&*read, page.id)? {
                 0.0
             } else {
                 f64::from(weight_of(record(&*read, page.id)?)) * 5.0

@@ -270,6 +270,7 @@ acceptance never run for a remote caller.
 | S7 decision deadline / segment map | 60 s per transcript; top 8 windows, 300-char quotes | no |
 | S8 source windows / coverage floor | 3 per claim; 0.25 of the claim's content words | no (`GROUNDING_MAX_WINDOWS`, `GROUNDING_KEYWORD_FLOOR`) |
 | S8 deadlines | 30 s per page, 10 min per dream phase | no |
+| S9 conflict neighbour cosine band | calibrated defaults: `voyage:voyage-4@1024` `[0.70, null)`, `openai:text-embedding-3-large@1536` `[0.65, null)`; uncalibrated fallback `[0.80, null)` (`CONFLICT_MIN_COSINE`; `similar-active.ts` and `review-lane.ts` stay at 0.80) | `decide.slots.conflict.cosine_bands` (JSON map of `"<provider:model>@<dims>"` to `{"min": 0..1, "max": null}` or an exclusive upper bound in `(min, 1]`) |
 | S4 k | per slot lane | documented with each slot |
 | S2 wait for the intent answer | 250 ms (measured: 39% of live Jev answers arrive after 150 ms, 3% after 250 ms; docs/eval/system-one/) | `decide.slots.intent.wait_ms` |
 | S4 k | min(10, evidence count), shrunk to fit 32k | no (`ANSWERABLE_MAX_K`) |

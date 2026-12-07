@@ -262,7 +262,7 @@ fn import_token(tx: &mut dyn KvWrite, row: &Row, losses: &mut Losses) -> Result<
         name: row.req("name")?,
         token_hash: row.req("token_hash")?,
         scopes: row.text_array("scopes")?,
-        permissions: crate::jsonb::order(need(row, "permissions", row.json("permissions")?)?),
+        permissions: need(row, "permissions", row.exact_json("permissions")?)?,
         source_grant: row.text("source_grant"),
         source_id: row.text("source_id"),
         federated_read: row.text_array("federated_read")?,

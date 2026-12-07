@@ -1010,15 +1010,18 @@ describe('v0.41.27.0 — sync_freshness git short-circuit', () => {
       await import('../src/core/git-head.ts');
     const { chunkerStamp } = await import('../src/core/chunkers/code.ts');
     currentChunkerVersion = chunkerStamp();
+    const { _setGitDetachedProbeForTests } = await import('../src/core/git-head.ts');
     _setGitHeadProbeForTests(null);
     _setGitCleanProbeForTests(null);
+    _setGitDetachedProbeForTests(null);
   });
 
   afterAll(async () => {
-    const { _setGitHeadProbeForTests, _setGitCleanProbeForTests } =
+    const { _setGitHeadProbeForTests, _setGitCleanProbeForTests, _setGitDetachedProbeForTests } =
       await import('../src/core/git-head.ts');
     _setGitHeadProbeForTests(null);
     _setGitCleanProbeForTests(null);
+    _setGitDetachedProbeForTests(null);
   });
 
   test('case 1: stale + HEAD match + clean tree + chunker match + localOnly=true → ok', async () => {
@@ -1184,18 +1187,28 @@ describe('v0.41.27.0 — sync_freshness git short-circuit', () => {
     expect(result.details?.stale_count).toBe(1);
   });
 
-  test('case 8: stale + matching HEAD + DIRTY tree + chunker match + localOnly=true → warn (dirty gate fires)', async () => {
+  test('case 8: stale + matching HEAD + DIRTY tree + sync.include_working_tree + localOnly=true → warn (dirty gate fires)', async () => {
     const { checkSyncFreshness } = await import('../src/commands/doctor.ts');
-    const { _setGitHeadProbeForTests, _setGitCleanProbeForTests } =
+    const { _setGitHeadProbeForTests, _setGitCleanProbeForTests, _setGitDetachedProbeForTests } =
       await import('../src/core/git-head.ts');
     _setGitHeadProbeForTests(() => 'abc');
     _setGitCleanProbeForTests(() => false);  // dirty
+    _setGitDetachedProbeForTests(() => false);  // attached HEAD
 
-    const result = await checkSyncFreshness(makeStubEngine([
+    const engine = makeStubEngine([
       { id: 'wip', name: '', local_path: '/tmp/wip',
         last_sync_at: agoMs(30 * 60 * 60 * 1000),
         last_commit: 'abc', chunker_version: currentChunkerVersion },
-    ]), { localOnly: true });
+    ]);
+    // Without sync.include_working_tree on an attached HEAD, sync does not import working-tree edits.
+    const attached = await checkSyncFreshness(engine, { localOnly: true });
+    expect(attached.status).toBe('ok');
+    expect(attached.details?.unchanged_count).toBe(1);
+    expect(attached.details?.stale_count).toBe(0);
+
+    // With sync.include_working_tree=true, the dirty gate fires.
+    engine.getConfig = async (key: string) => (key === 'sync.include_working_tree' ? 'true' : null);
+    const result = await checkSyncFreshness(engine, { localOnly: true });
 
     expect(result.status).toBe('warn');
     expect(result.details?.unchanged_count).toBe(0);
@@ -1933,15 +1946,18 @@ describe('sync_freshness — clone-unavailable content-lag fallback', () => {
       await import('../src/core/git-head.ts');
     const { chunkerStamp } = await import('../src/core/chunkers/code.ts');
     currentChunkerVersion = chunkerStamp();
+    const { _setGitDetachedProbeForTests } = await import('../src/core/git-head.ts');
     _setGitHeadProbeForTests(null);
     _setGitCleanProbeForTests(null);
+    _setGitDetachedProbeForTests(null);
   });
 
   afterAll(async () => {
-    const { _setGitHeadProbeForTests, _setGitCleanProbeForTests } =
+    const { _setGitHeadProbeForTests, _setGitCleanProbeForTests, _setGitDetachedProbeForTests } =
       await import('../src/core/git-head.ts');
     _setGitHeadProbeForTests(null);
     _setGitCleanProbeForTests(null);
+    _setGitDetachedProbeForTests(null);
   });
 
   test('F1: quiet source, clone gone, content predates last sync → ok', async () => {

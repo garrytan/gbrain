@@ -1,6 +1,6 @@
 //! The facts write-path, repair and fence-cycle reads and the fence adoption write: `listLivePageTitles`,
 //! `listPageAliasNames`, `listCaptureDuplicateCandidates`, `computeFactFingerprints`, `listOversizedStaleFacts`,
-//! `listLivePersonTitles`, `listFenceRowClaims`, `adoptFactIntoFence`, `readSourceCheckoutPath`, `listPageStates` and
+//! `listLivePersonTitles`, `listLiveEntityPages`, `listFenceRowClaims`, `adoptFactIntoFence`, `readSourceCheckoutPath`, `listPageStates` and
 //! `countSegmentedVersionsOfPage`.
 //!
 //! One `#[napi] impl Brain` block; each method runs one `gbrain_store::facts::write_path` call on the pool through
@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use crate::store_binding::{Brain, required};
 use gbrain_store::facts::write_path::{
-    AdoptFactArgs, CaptureDuplicateArgs, OversizedStaleArgs, PageSlugArgs, SourceSlugsArgs,
+    AdoptFactArgs, CaptureDuplicateArgs, EntityPagesArgs, OversizedStaleArgs, PageSlugArgs,
+    SourceSlugsArgs,
 };
 
 #[napi]
@@ -80,6 +81,19 @@ impl Brain {
         self.run(env, move |s| {
             let a: SourceSlugsArgs = required(args, "listLivePersonTitles args")?;
             s.list_live_person_titles(&a)
+        })
+    }
+
+    /// `listLiveEntityPages(args)`: resolves `[{ slug, title, type, world_readable }]`.
+    #[napi]
+    pub fn list_live_entity_pages<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: EntityPagesArgs = required(args, "listLiveEntityPages args")?;
+            s.list_live_entity_pages(&a)
         })
     }
 

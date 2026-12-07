@@ -9,13 +9,13 @@
  */
 import { cliRenderContext, renderNotice, type Action, type Notice } from './agent-output.ts';
 import { renderCliNotices } from './agent-markers.ts';
-import { isInteractive } from './interaction.ts';
+import { isHumanTerminal } from './interaction.ts';
 import type { GBrainConfig } from './config.ts';
 import type { ExplicitReadBinding } from './ops/contract.ts';
 import { configReadiness } from './readiness.ts';
 import { affectsRecall, type DegradedStage } from './types.ts';
 import type { RerankFailedReason } from './search/rerank.ts';
-import type { RetrievalCoverage } from './search/retrieval-coverage.ts';
+import { isPendingProjectionCappedZero, type RetrievalCoverage } from './search/retrieval-coverage.ts';
 import { localTranscriptsFix } from './transcripts.ts';
 
 // ── degraded recall (F3) ───────────────────────────────────────────────────
@@ -196,9 +196,10 @@ export function degradedRecallNotice(
 ): Notice | null {
   const entries = stages.map(s => (typeof s === 'string' ? { stage: s } : s));
   const pendingTotal = opts.coverage?.pending_projection, pendingCould = opts.coverage?.could_affect?.pending_projection;
-  const pendingCounted = typeof pendingTotal === 'number' && typeof pendingCould === 'number';
+  const pendingCappedZero = isPendingProjectionCappedZero(opts.coverage);
+  const pendingCounted = typeof pendingTotal === 'number' && typeof pendingCould === 'number' && !pendingCappedZero;
   const names = [...new Set(entries
-    .filter(s => affectsRecall(s) && (s.stage as string) in DEGRADED_STAGE_GUIDANCE && !(s.stage === 'projection_pending' && pendingCould === 0))
+    .filter(s => affectsRecall(s) && (s.stage as string) in DEGRADED_STAGE_GUIDANCE && !(s.stage === 'projection_pending' && pendingCould === 0 && !pendingCappedZero))
     .map(s => s.stage as RecallStage))];
   if (names.length === 0) return null;
   const pairs = [...new Set(entries.filter(s => names.includes(s.stage as RecallStage)).map(s => `${s.stage}:${s.reason ?? ''}`))].sort();
@@ -569,14 +570,15 @@ export function hiddenTakesNotice(hidden: { pages: string[]; count: number }, ro
  * stdout, and a `--json` invocation keeps stdout for its document (stderr).
  * Never throws.
  */
-export function writeCliNotices(notices: readonly Notice[]): void {
+export function writeCliNotices(notices: readonly Notice[], opts: { tty?: boolean } = {}): void {
   try {
     if (notices.length === 0) return;
     const rendered = notices.map(n => renderNotice(n, cliRenderContext()));
     const args = process.argv.slice(2);
     const end = args.indexOf('--');
     const json = (end < 0 ? args : args.slice(0, end)).some(a => a === '--json' || a === '--json=true');
-    const out = renderCliNotices(rendered, { json: false, tty: isInteractive(), stdoutIsData: json });
+    const tty = opts.tty ?? isHumanTerminal({ streamIsTTY: (json ? process.stderr.isTTY : process.stdout.isTTY) === true });
+    const out = renderCliNotices(rendered, { json: false, tty, stdoutIsData: json });
     if (out.stdout) process.stdout.write(out.stdout);
     if (out.stderr) process.stderr.write(out.stderr);
   } catch { /* coaching never breaks a command */ }

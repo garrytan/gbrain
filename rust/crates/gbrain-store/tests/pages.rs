@@ -7,8 +7,8 @@ use common::{TempDir, open};
 use gbrain_store::cli_reads::import::{PageTrustKey, PageTrustLookup};
 use gbrain_store::error::*;
 use gbrain_store::pages::{
-    PageFilters, PageInput, PageTrustRestore, PutPageOptions, ReadScope, VersionReasonStamp,
-    VersionsOptions,
+    PageFilters, PageInput, PageTrustRestore, PruneByIdSpec, PutPageOptions, ReadScope,
+    VersionReasonStamp, VersionsOptions, validate_slug,
 };
 use gbrain_store::{Store, sources::SourceInput};
 use serde_json::{Value, json};
@@ -846,6 +846,175 @@ fn the_holding_prune_keeps_the_newest_five_versions_and_marks_the_gap() {
     assert_eq!(store.prune_holding_page_versions(-1).unwrap(), 0);
 }
 
+#[test]
+fn prune_inline_versions_by_id_deletes_exactly_the_named_inline_versions_of_the_live_page() {
+    let dir = TempDir::new("pages-prune-by-id");
+    let store = open(&dir);
+    let page = put(&store, "notes/history", "held");
+    let page_id = page["id"].as_i64().unwrap();
+    let source = page["source_id"].as_str().unwrap().to_string();
+    let ids: Vec<i64> = (0..8)
+        .map(|_| {
+            store.create_version("notes/history", None).unwrap()["id"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    let kept = || -> Vec<i64> {
+        store
+            .get_versions("notes/history", &VersionsOptions::default())
+            .unwrap()
+            .iter()
+            .map(|v| v["id"].as_i64().unwrap())
+            .collect()
+    };
+    let spec = |v: Value| -> PruneByIdSpec {
+        let mut base = json!({"pageId": page_id, "sourceId": source, "slug": "notes/history", "versionIds": []});
+        base.as_object_mut()
+            .unwrap()
+            .extend(v.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    };
+    let before = kept();
+    // Nothing named, the wrong slug or source, the wrong type fence and an unknown page delete nothing.
+    assert_eq!(
+        store.prune_inline_versions_by_id(&spec(json!({}))).unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(
+                json!({"versionIds": [ids[0]], "slug": "notes/moved"})
+            ))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(
+                json!({"versionIds": [ids[0]], "sourceId": "other"})
+            ))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(json!({"versionIds": [ids[0]], "type": "person"})))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(json!({"versionIds": [ids[0]], "pageId": 987_654})))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(json!({"versionIds": [ids[0]], "pageId": -1})))
+            .unwrap(),
+        0
+    );
+    assert_eq!(kept(), before);
+    // keep spares the newest versions: of ids[0] (oldest) and ids[7] (newest) with keep 7, only the oldest goes.
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(
+                json!({"versionIds": [ids[0], ids[7], 424_242], "keep": 7})
+            ))
+            .unwrap(),
+        1
+    );
+    assert_eq!(kept(), ids[1..].iter().rev().copied().collect::<Vec<_>>());
+    // The type fence passes when it names the page's type; the named ids go, the others stay, and a repeat deletes none.
+    let named = json!({"versionIds": [ids[2], ids[3], ids[3]], "type": "note"});
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(named.clone()))
+            .unwrap(),
+        2
+    );
+    assert_eq!(kept(), vec![ids[7], ids[6], ids[5], ids[4], ids[1]]);
+    assert_eq!(store.prune_inline_versions_by_id(&spec(named)).unwrap(), 0);
+    // A soft-deleted page keeps every version.
+    store.soft_delete_page("notes/history", None).unwrap();
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(json!({"versionIds": [ids[1]]})))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn prune_inline_versions_by_id_never_touches_an_agent_policy_page() {
+    let dir = TempDir::new("pages-prune-by-id-policy");
+    let store = open(&dir);
+    let page_id = store
+        .put_page(
+            "policy/agent",
+            &PageInput {
+                page_type: "agent_policy".into(),
+                ..input("policy/agent", "rules")
+            },
+            &PutPageOptions::default(),
+        )
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let ids: Vec<i64> = (0..3)
+        .map(|_| {
+            store.create_version("policy/agent", None).unwrap()["id"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    let spec: PruneByIdSpec = serde_json::from_value(json!({
+        "pageId": page_id, "sourceId": "default", "slug": "policy/agent", "versionIds": ids
+    }))
+    .unwrap();
+    assert_eq!(store.prune_inline_versions_by_id(&spec).unwrap(), 0);
+    assert_eq!(
+        store
+            .get_versions("policy/agent", &VersionsOptions::default())
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn no_version_prune_touches_an_agent_policy_page() {
+    let dir = TempDir::new("pages-policy-prune");
+    let store = open(&dir);
+    let policy = |slug: &str| PageInput {
+        page_type: "agent_policy".into(),
+        ..input(slug, "rules")
+    };
+    let page_id = store
+        .put_page(
+            "policy/agent",
+            &policy("policy/agent"),
+            &PutPageOptions::default(),
+        )
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    for _ in 0..8 {
+        store.create_version("policy/agent", None).unwrap();
+    }
+    let count = || {
+        store
+            .get_versions("policy/agent", &VersionsOptions::default())
+            .unwrap()
+            .len()
+    };
+    let before = count();
+    assert!(before > 5);
+    assert_eq!(store.prune_holding_page_versions(page_id).unwrap(), 0);
+    assert_eq!(count(), before);
+}
+
 fn trust_of(store: &Store, slug: &str) -> (String, Option<Value>) {
     let rows = store
         .read_page_trust_rows(&PageTrustLookup {
@@ -1247,5 +1416,27 @@ fn an_alias_read_follows_a_rename_alias_and_an_exact_slug_wins() {
     assert_eq!(
         read("notes/old", json!({"resolveAlias": true})).as_deref(),
         Some("notes/old")
+    );
+}
+
+#[test]
+fn a_decomposed_slug_is_stored_composed_and_read_by_its_composed_spelling() {
+    let dir = TempDir::new("pages-nfc-slug");
+    let store = open(&dir);
+    // "people/zoe\u{308}-example" (e + combining diaeresis), and an uppercase "E\u{301}" that lowercases then composes.
+    let stored = put(&store, "people/zoe\u{308}-example", "Zoe.");
+    assert_eq!(stored["slug"], json!("people/zo\u{eb}-example"));
+    let snapshot = store
+        .read_page_snapshot("people/zo\u{eb}-example", &ReadScope::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot["page"]["slug"], json!("people/zo\u{eb}-example"));
+    assert_eq!(
+        validate_slug("Notes/CAFE\u{301}").unwrap(),
+        "notes/caf\u{e9}"
+    );
+    assert_eq!(
+        validate_slug("Unicode/I\u{307}").unwrap(),
+        "unicode/i\u{307}"
     );
 }

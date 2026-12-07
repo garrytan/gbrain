@@ -22,7 +22,7 @@ import postgres from '#postgres'
 import { reservedTransactions, type ReservedTransactions } from './postgres-engine/reserved-transactions.ts';
 import { holdSearchConnection } from './search/connection-budget.ts';
 import { traceSqlOptions } from './sql-trace.ts';
-import { tlsRequiredDefaultError, withPgTls } from './pg-tls.ts';
+import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { hasPostgresCancellationCapability, postgresCancellationUnavailable, reserveWithCancellation } from './postgres-engine/cancellation.ts';
 import { runBoundedStatement, runDeadlineRead } from './postgres-engine/bounded-statement.ts';
 import { needsJitOff, runJitOffStatement } from './postgres-engine/jit-off-statement.ts';
@@ -70,6 +70,7 @@ import type {
 } from './types.ts';
 import { DREAM_VERDICT_TTL_SECONDS, clampSearchLimit, type CycleLockFilter, type TransactionOptions } from './engine.ts';
 import { transactionAborted, withTransactionAbort, type Discardable } from './postgres-engine/transaction-abort.ts';
+import { rlsScopeBindingEnabled as isRlsScopeBindingEnabled } from './postgres-engine/rls-scope-binding.ts';
 import { readWriteTransactions, retryReadOnlyAutocommit } from './postgres-engine/read-write-transactions.ts';
 import { searchLimitCap } from './search/eval-pool-depth.ts';
 import { executeRawJsonb, type SqlValue } from './sql-query.ts';
@@ -125,10 +126,10 @@ import { resolveBoostMap, resolveHardExcludes } from './search/source-boost.ts';
 import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, keywordPhraseFactorSql } from './search/sql-ranking.ts';
 import { commonOrTokens, narrowedOrFallbackText, readOrTokenShares } from './search/keyword-or-narrow.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
-import { RARE_TERM_CHUNK_CAP, rankOrFallbackByRarity, rareTermPagesSql, type RareTermPages } from './search/keyword-or-rarity.ts';
-import { buildKeywordChunkMatch, keywordCandidatesSql, KEYWORD_RANK_CANDIDATES, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS } from './search/keyword-chunk-match.ts';
+import { RARE_TERM_CHUNK_CAP, rankOrFallbackByRarity, rareTermPagesSql, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
+import { buildKeywordChunkMatch, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS } from './search/keyword-chunk-match.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privateLinkOriginFilterFragment, privateTimelineEventFilterFragment, privateFactFilterForReader, privatePagesFilterForCaller } from './search/private-visibility.ts';
-import { deletedPageProjectionHiddenSql } from './eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from './eligibility/sql.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './ai/defaults.ts';
 import { readStoredEmbeddingIdentity } from './stored-embedding-identity.ts';
 import { assertEmbeddedEmbedding, embeddedSchemaEmbedding, embeddedSettingsRecord, isEmbeddedEngine, settingsConnectionOptions } from './embedded-engine.ts';
@@ -317,7 +318,7 @@ export function getPostgresSchema(
 
 /** Runs `fn` unless the request's signal already fired, as `executeRaw` and `decideRead` do (GBRA-156): an aborted request sends no statement. */
 async function whenNotAborted<T>(fn: () => Promise<T>): Promise<T> { throwIfRequestAborted(); return fn(); }
-
+const DISCONNECT_EPOCH = Symbol('disconnectEpoch'); const disconnectEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[DISCONNECT_EPOCH] ?? 0; const bumpDisconnectEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[DISCONNECT_EPOCH] = disconnectEpochOf(e) + 1; };
 export class PostgresEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
   private vectorIterativeScan?: Promise<boolean>;
@@ -474,8 +475,7 @@ export class PostgresEngine implements BrainEngine {
   // backstopped by RLS. This is defense-in-depth layer 2; the app-layer
   // source filters (sourceScopeOpts) remain layer 1 and stay mandatory.
   private get rlsScopeBindingEnabled(): boolean {
-    const v = process.env.GBRAIN_RLS_SCOPE_BINDING;
-    return v === '1' || v === 'true';
+    return isRlsScopeBindingEnabled();
   }
 
   private async withScopedReadTransaction<T>(
@@ -610,10 +610,10 @@ export class PostgresEngine implements BrainEngine {
         opts.prepare = prepare;
       }
       const instanceOpts = embedded ? { ...opts, ...settingsConnectionOptions(url) } : opts;
-      this._sql = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance'));
-      await db.checkPoolAndLoadSharedTypes(this._sql, url, { persisted: !embedded }).catch(async (e: unknown) => { throw (await tlsRequiredDefaultError(url, e, instanceOpts)) ?? e; });
-      await db.setSessionDefaults(this._sql);
-      this._connectionStyle = 'instance';
+      const connectEpoch = disconnectEpochOf(this); const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance')); this._sql = pool;
+      try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); await db.setSessionDefaults(pool); }
+      catch (e: unknown) { if (this._sql === pool) { this._sql = null; await db.endFailedPool(pool); } throw (await postgresSecurityConnectError(url, e, instanceOpts)) ?? e; }
+      if (this._sql !== pool || disconnectEpochOf(this) !== connectEpoch) { if (this._sql === pool) { this._sql = null; await db.endFailedPool(pool); } throw Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' }); } this._connectionStyle = 'instance';
 
       // v0.30.1: instance-owned ConnectionManager wraps the read pool we just
       // built. Parent inheritance (T5/X1): worker engines pass their parent's
@@ -654,7 +654,7 @@ export class PostgresEngine implements BrainEngine {
     this.vectorIterativeScan = undefined;
     this.keywordStatementTimeout = undefined;
     if (this._disconnectPromise) return this._disconnectPromise;
-    const work = this.disconnectInternal();
+    bumpDisconnectEpoch(this); const work = this.disconnectInternal();
     this._disconnectPromise = work;
     try { await work; }
     finally { if (this._disconnectPromise === work) this._disconnectPromise = null; }
@@ -680,7 +680,7 @@ export class PostgresEngine implements BrainEngine {
     // semantics; the CLI-exit drain is where residuals flush). Guarded so a
     // no-op disconnect (never connected / already torn down) skips the drain.
     if (open) await drainBackgroundWorkBeforeDisconnect();
-    // v0.30.1: tear down the direct pool first if the manager owns one.
+    bumpDisconnectEpoch(this); // v0.30.1: tear down the direct pool first if the manager owns one.
     if (this.connectionManager) {
       await this.connectionManager.disconnect();
       this.connectionManager = null;
@@ -688,8 +688,8 @@ export class PostgresEngine implements BrainEngine {
     if (this._sql) {
       // #1972: gbrain-owned hard bound so a PgBouncer drain that never settles
       // can't block teardown until the CLI's 10s force-exit truncates stdout.
-      await db.endPoolBounded(this._sql);
-      this._sql = null;
+      const s = this._sql; this._sql = null;
+      await db.endPoolBounded(s);
       // After this point, _connectionStyle stays 'instance' so a second
       // disconnect() is a no-op rather than falling through and clearing
       // the unrelated module-level db singleton.
@@ -1373,6 +1373,9 @@ export class PostgresEngine implements BrainEngine {
   listLocalPathSources() { return this.ownRawRead(exec => sourcesImpl.listLocalPathSources(exec)); }
   listSourceRoutingRows() { return this.ownRawRead(exec => sourcesImpl.listSourceRoutingRows(exec)); }
   countDefaultSourceSplit() { return this.ownRawRead(exec => sourcesImpl.countDefaultSourceSplit(exec)); }
+  listImportOriginDirs(excludeSourceId: string) { return this.ownRawRead(exec => sourcesImpl.listImportOriginDirs(exec, excludeSourceId)); }
+  sampleImportedDirSlugs(sourceId: string, dirUris: string[]) { return this.ownRawRead(exec => sourcesImpl.sampleImportedDirSlugs(exec, sourceId, dirUris)); }
+  sampleDefaultHashTwinSlugs(targetSourceId: string) { return this.ownRawRead(exec => sourcesImpl.sampleDefaultHashTwinSlugs(exec, targetSourceId)); }
   readSourceRow(sourceId: string) { return this.ownRawRead(exec => sourcesImpl.readSourceRow(exec, sourceId)); }
   // autocommitSql keeps executeRaw's read-only-default retry (#7183); refuseAborted keeps executeRaw's refusal of a cancelled request, which sends no UPDATE.
   markSourceSynced(sourceId: string) { return sourcesImpl.markSourceSynced(refuseAborted(this.autocommitSql), sourceId); }
@@ -1645,31 +1648,36 @@ export class PostgresEngine implements BrainEngine {
     // enable_seqscan of a relaxed or chunk-driven attempt are one settings statement
     // (postgres-engine/search-settings.ts).
     const statementTimeout = await this.keywordStatementTimeoutSetting();
-    const runKeyword = (queryText: string, relaxed = false, rankText = queryText) => this.keywordTimeouts.run(opts?.keywordTimeoutCache === true, this,
-      [statementTimeout, relaxed, rawQuery, collapseWebsearchDashRuns(queryText), collapseWebsearchDashRuns(rankText), params.slice(1), opts?.sourceIds ?? null, opts?.sourceId ?? null, ...(opts?.orFill ? ['any-word fill'] : [])], () =>
-      this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, (tx) => {
+    const runScoped = <T>(cb: (tx: ReturnType<typeof postgres>) => Promise<T>, settings?: Readonly<Record<string, string>>) =>
+      this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, cb, { alwaysTransaction: true, jitOff: true, settings });
+    const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>) => Promise<void>) => {
+      const exec = (runAfter: boolean) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async (tx) => {
         const boundParams = params.map((v, i) => i === 0 ? collapseWebsearchDashRuns(queryText) : i === rankIdx && !opts?.rankQuery ? collapseWebsearchDashRuns(rankText) : v);
-        return tx.unsafe(rawQuery, boundParams as Parameters<typeof tx.unsafe>[1]);
-      }, { alwaysTransaction: true, jitOff: true, settings: relaxed || candidates !== pageJoin ? { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS } : { statement_timeout: statementTimeout, ...KEYWORD_STATEMENT_SETTINGS } }));
+        const rows = await tx.unsafe<Record<string, unknown>[]>(rawQuery, boundParams as Parameters<typeof tx.unsafe>[1]);
+        if (runAfter && after) await after(tx);
+        return rows;
+      }, { alwaysTransaction: true, jitOff: true, settings: relaxed || candidates !== pageJoin ? { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS } : { statement_timeout: statementTimeout, ...KEYWORD_STATEMENT_SETTINGS } });
+      return this.keywordTimeouts.run(opts?.keywordTimeoutCache === true, this,
+        [statementTimeout, relaxed, rawQuery, collapseWebsearchDashRuns(queryText), collapseWebsearchDashRuns(rankText), params.slice(1), opts?.sourceIds ?? null, opts?.sourceId ?? null, ...(opts?.orFill ? ['any-word fill'] : [])],
+        () => exec(true), () => exec(false));
+    };
     const strict = opts?.orFill ? [] : await runKeyword(query);
     if (Number(strict[0]?.bounded_rows) >= KEYWORD_RANK_CANDIDATES) opts?.onKeywordIncomplete?.('candidate_budget');
-    // D2 fix (fix/title-retrieval-arm): when the strict AND finds nothing,
-    // retry ONCE with OR-of-terms through the SAME scoped wrapper (a fresh
-    // scoped transaction, so RLS scope binding applies identically). Opt-in
-    // via SearchOpts.orFallback (Reviewer F1): only hybridSearch's recall arm
-    // relaxes; precision consumers keep the strict-AND contract. #7491: the
-    // identifier probe and the relaxed-row tag (#3617 follow-up) live in
-    // search/keyword-identifier-probe.ts.
     return keywordArmRows<Record<string, unknown>>({ query, strict, orFallback: opts?.orFallback, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, onIncomplete: opts?.onKeywordIncomplete,
       runProbe: (match, rank) => runKeyword(match, true, rank),
-      runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => read(scopedRead(this.engineSqlOn(tx))), { alwaysTransaction: true, jitOff: true, settings }), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
+      runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
       runRelaxed: async (orQuery) => {
         const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p), query, ftsLang);
         const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
-        const rows = await runKeyword(narrowed ?? orQuery, true, orQuery);
+        const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common);
+        let rarityRows: RareTermPages[] | undefined;
+        const rows = await runKeyword(narrowed ?? orQuery, true, orQuery, rareTerms ? async (tx) => {
+          // silent-read-ok: best-effort rarity ordering; rankOrFallbackByRarity falls back to relaxed rows on failure
+          rarityRows = rareTerms.length ? await tx.unsafe<RareTermPages[]>(rareTermPagesSql(ftsLang), [rareTerms, RARE_TERM_CHUNK_CAP]).catch(() => []) : [];
+        } : undefined);
         if (narrowed || Number(rows[0]?.bounded_rows) >= KEYWORD_RANK_CANDIDATES) opts?.onKeywordIncomplete?.('candidate_budget');
         return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, runRare: q => runKeyword(q, true, orQuery),
-          readTermPages: terms => this.executeRaw<RareTermPages>(rareTermPagesSql(ftsLang), [terms.filter(t => !common.has(t)), RARE_TERM_CHUNK_CAP]) });
+          readTermPages: terms => rarityRows !== undefined ? Promise.resolve(rarityRows) : runScoped(tx => tx.unsafe<RareTermPages[]>(rareTermPagesSql(ftsLang), [terms.filter(t => !common.has(t)), RARE_TERM_CHUNK_CAP]), { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }) });
       } });
   }
 
@@ -1681,10 +1689,10 @@ export class PostgresEngine implements BrainEngine {
    */
   /** Cat 40 Hard F2 strict keyword count and keyword-mode pages; SQL in engine-sql/keyword-pages.ts. */
   async countKeywordPages(query: string, opts?: SearchOpts & { timeoutMs?: number }): Promise<number> {
-    return keywordPagesImpl.countKeywordPages((read, settings) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => read(scopedRead(this.engineSqlOn(tx))), { alwaysTransaction: true, jitOff: true, settings }), query, opts, { statementTimeout: await this.keywordStatementTimeoutSetting(), statementSettings: KEYWORD_STATEMENT_SETTINGS, timeoutMs: opts?.timeoutMs });
+    return keywordPagesImpl.countKeywordPages((read, settings) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => read(scopedRead(this.engineSqlOn(tx))), { alwaysTransaction: true, jitOff: true, settings }), query, opts, { statementTimeout: await this.keywordStatementTimeoutSetting(), statementSettings: KEYWORD_STATEMENT_SETTINGS, preferIndex: true, timeoutMs: opts?.timeoutMs });
   }
   async searchKeywordPages(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow): Promise<SearchResult[]> {
-    return keywordPagesImpl.searchKeywordPages((read, settings) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => read(scopedRead(this.engineSqlOn(tx))), { alwaysTransaction: true, jitOff: true, settings }), query, opts, page, { statementTimeout: await this.keywordStatementTimeoutSetting(), statementSettings: KEYWORD_STATEMENT_SETTINGS });
+    return keywordPagesImpl.searchKeywordPages((read, settings) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, tx => read(scopedRead(this.engineSqlOn(tx))), { alwaysTransaction: true, jitOff: true, settings }), query, opts, page, { statementTimeout: await this.keywordStatementTimeoutSetting(), statementSettings: KEYWORD_STATEMENT_SETTINGS, preferIndex: true });
   }
 
   async searchTitles(query: string, opts?: SearchOpts): Promise<SearchResult[]> {
@@ -1800,45 +1808,40 @@ export class PostgresEngine implements BrainEngine {
     // FTS config name (e.g. 'english', 'pt_br'). Validated by getFtsLanguage()
     // — safe to interpolate into raw SQL.
     const ftsLang = getFtsLanguage();
-
-    const rawQuery = `
-      SELECT
-        p.slug, p.id as page_id, p.title, p.type, p.source_id,
-        p.effective_date, p.effective_date_source,
-        CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
-          THEN p.frontmatter->>'message_id' END AS message_id, p.frontmatter->>'thread_id' AS thread_id,
-        CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
-          THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
-        cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
-        ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $1)) * ${sourceFactorCase} AS score,
-        false AS stale
-      FROM content_chunks cc
+    const chunkFilters = `${detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''} ${languageClause} ${symbolKindClause}`;
+    const score = `ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $1)) * ${sourceFactorCase}`;
+    // Unbounded chunk-grain ranking has no candidate cap, so keep the page join planner-selectable.
+    // Fence the FTS chunk scan only for unfiltered, unscoped excludePrivate callers so selective source/page
+    // filters can still drive the join instead of scanning all matching chunks across other sources.
+    const fenceRemoteChunks = !!(opts?.excludePrivate && !sourceClause && !typeClause && !typesClause && !afterDateClause && !beforeDateClause);
+    const chunkFrom = fenceRemoteChunks
+      ? `(-- chunk-visibility-ok: joined to pages p under visibilityClause (chunkAlias: 'cc') immediately below
+          SELECT cc.id, cc.page_id, cc.search_vector, cc.body_generation FROM content_chunks cc
+          WHERE cc.search_vector @@ websearch_to_tsquery('${ftsLang}', $1) ${chunkFilters} OFFSET 0) cc`
+      : `content_chunks cc`;
+    const candidates = `SELECT p.id AS page_id, cc.id AS chunk_id, ${score} AS score
+      FROM ${chunkFrom}
       JOIN pages p ON p.id = cc.page_id
       JOIN sources s ON s.id = p.source_id
-      WHERE cc.search_vector @@ websearch_to_tsquery('${ftsLang}', $1)
+      WHERE ${fenceRemoteChunks ? '1=1' : `cc.search_vector @@ websearch_to_tsquery('${ftsLang}', $1) ${chunkFilters}`}
         ${typeClause}
         ${typesClause}
         ${excludeSlugsClause}
-        ${detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''}
-        ${languageClause}
-        ${symbolKindClause}
         ${afterDateClause}
         ${beforeDateClause}
         ${sourceClause}
         ${hardExcludeClause}
-        ${visibilityClause}
-      ORDER BY score DESC, page_id ASC, chunk_id ASC
-      LIMIT ${limitParam}
-      OFFSET ${offsetParam}
-    `;
+        ${visibilityClause}`;
+    const rawQuery = keywordChunksQuerySql(candidates, limitParam, offsetParam);
 
     // RLS scope binding + search-only timeout. alwaysTransaction: master
     // already wrapped this in sql.begin() for the transaction-local timeout;
     // scope, JIT off and the timeout are one settings statement.
     const statementTimeout = await this.keywordStatementTimeoutSetting();
+    const settings = { statement_timeout: statementTimeout, ...KEYWORD_STATEMENT_SETTINGS };
     const rows = await this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId,
       tx => tx.unsafe(rawQuery, params as Parameters<typeof tx.unsafe>[1]),
-      { alwaysTransaction: true, jitOff: true, settings: { statement_timeout: statementTimeout } });
+      { alwaysTransaction: true, jitOff: true, settings });
     return rows.map(rowToSearchResult);
   }
 
@@ -1965,6 +1968,9 @@ export class PostgresEngine implements BrainEngine {
   async supersedingPageSlugs(pageIds: number[], policy?: PageReadPolicy) { return searchReadsImpl.supersedingPageSlugs(this.searchRead, pageIds, policy); }
   async aliasCanonicalRefs(refs: Array<{ slug: string; source_id: string }>, policy?: PageReadPolicy) { return searchReadsImpl.aliasCanonicalRefs(this.searchRead, refs, policy); }
   async pageCollapseFacts(ids: number[], bodyIds: number[]) { return searchReadsImpl.pageCollapseFacts(this.searchRead, ids, bodyIds); }
+  private get twinRead() { return unscopedExecutor(refuseAborted(this.engineSql), 'page twin reads: master engine.executeRaw, unscoped'); }
+  async readPageTwinCandidates(slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }) { return searchReadsImpl.readPageTwinCandidates(this.twinRead, slug, opts); }
+  async readPageTwinMeta(ids: readonly number[]) { return searchReadsImpl.readPageTwinMeta(this.twinRead, ids); }
   async slugsEndingIn(sourceId: string, word: string) { return searchReadsImpl.slugsEndingIn(this.searchRead, sourceId, word); }
   async generatedPagesIn(ids: number[]) { return searchReadsImpl.generatedPagesIn(this.searchRead, ids); }
   async livePageIdsAt(refs: Array<{ slug: string; source_id: string }>) { return searchReadsImpl.livePageIdsAt(this.searchRead, refs); }
@@ -2535,7 +2541,7 @@ export class PostgresEngine implements BrainEngine {
       ? sql`AND source_id = ANY(${opts.sourceIds})`
       : sql`AND (${opts?.sourceId ?? null}::text IS NULL OR source_id = ${opts?.sourceId ?? null})`;
     // Provenance/entity page gates and the deleted-page hide, BEFORE DISTINCT ON: the caller gets the newest value they may see.
-    const privacy = sql.unsafe(`AND ${deletedPageProjectionHiddenSql('facts', 'facts')}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`);
+    const privacy = sql.unsafe(`AND ${deletedPageProjectionHiddenSql('facts', 'facts')} AND ${rederiveHiddenSql('facts', 'facts')}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`);
     const visibility = opts?.visibility ? sql`AND visibility = ANY(${opts.visibility})` : sql``;
     const rows = await sql<OntologyValue[]>`
       SELECT DISTINCT ON (dimension)
@@ -2561,7 +2567,7 @@ export class PostgresEngine implements BrainEngine {
     const rows = await sql<{ dimension: string; entities: number; observations: number }[]>`
       SELECT dimension, count(DISTINCT entity_slug)::int AS entities, count(*)::int AS observations
       FROM facts
-      WHERE dimension IS NOT NULL AND expired_at IS NULL AND ${sql.unsafe(NOT_CONVERSATION_SLOT_SQL)} ${scope}
+      WHERE dimension IS NOT NULL AND expired_at IS NULL AND ${sql.unsafe(rederiveHiddenSql('facts', 'facts'))} AND ${sql.unsafe(NOT_CONVERSATION_SLOT_SQL)} ${scope}
       GROUP BY dimension ORDER BY entities DESC, dimension`;
     return rows.map((r) => ({ dimension: r.dimension, entities: Number(r.entities), observations: Number(r.observations) }));
   }
@@ -2574,7 +2580,7 @@ export class PostgresEngine implements BrainEngine {
       : sql`AND (${opts?.sourceId ?? null}::text IS NULL OR source_id = ${opts?.sourceId ?? null})`;
     // Same page gates as getOntology, inside the CTE so a conflict
     // that only exists because of a hidden provenance is never reported.
-    const privacy = sql.unsafe(`AND ${deletedPageProjectionHiddenSql('facts', 'facts')}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`);
+    const privacy = sql.unsafe(`AND ${deletedPageProjectionHiddenSql('facts', 'facts')} AND ${rederiveHiddenSql('facts', 'facts')}${opts?.excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}${opts?.excludeDiary ? ` AND NOT starts_with(COALESCE(source_markdown_slug, ''), 'life/diary/')` : ''}`);
     const visibility = opts?.visibility ? sql`AND visibility = ANY(${opts.visibility})` : sql``;
     const rows = await sql<{ entity_slug: string; dimension: string; values: OntologyConflict['values'] }[]>`
       WITH cur AS (
@@ -2638,7 +2644,7 @@ export class PostgresEngine implements BrainEngine {
   ): Promise<RawData[]> {
     const sql = this.sql;
     const privacy = opts?.excludePrivate ? sql.unsafe(`AND ${privatePagesFilterForCaller('p')}`) : sql``;
-    const alive = opts?.includeDeleted ? sql`` : sql`AND p.deleted_at IS NULL`; // raw_data follows the page soft-delete
+    const alive = opts?.includeDeleted ? sql`` : sql.unsafe(`AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`); // raw_data follows the page soft-delete and its needs_rederive mark
     const sourceIds = opts?.sourceIds && opts.sourceIds.length > 0 ? opts.sourceIds : undefined;
     const sourceId = sourceIds ? undefined : opts?.sourceId;
     let rows;
@@ -3431,7 +3437,7 @@ export class PostgresEngine implements BrainEngine {
    *   audit calls are best-effort and never block the reconnect (CODEX #8).
    */
   async reconnect(ctx?: { error?: unknown }): Promise<void> {
-    if (!this._savedConfig || this._reconnecting) return;
+    if (!this._savedConfig || this._reconnecting || this._disconnectPromise) return;
     if (this._connectionStyle !== 'instance') {
       // Module-singleton: never tear down the shared pool. db.connect() is
       // idempotent (no-op when the singleton is alive — the common #1745 path).
@@ -3470,7 +3476,7 @@ export class PostgresEngine implements BrainEngine {
     // worker into a respawn loop (#1593 root-cause). Holding the old pool until
     // the new one validates keeps the engine usable; postgres.js pools self-heal
     // on the next query once Postgres is back, and batchRetry's backoff retries.
-    const oldSql = this._sql;
+    const oldSql = this._sql; const disconnectEpoch = disconnectEpochOf(this);
     const oldManager = this.connectionManager;
     try {
       this._sql = null; // force connect() to build a fresh pool, not reuse
@@ -3483,13 +3489,12 @@ export class PostgresEngine implements BrainEngine {
         logPoolRecovery('reconnect_succeeded');
       } catch { /* best-effort */ }
     } catch (err) {
-      // Rebuild failed: tear down the half-built pool (if any) and restore the
-      // prior live pool + manager so the engine stays usable.
-      if (this._sql && this._sql !== oldSql) {
-        try { await this._sql.end({ timeout: 5 }); } catch { /* swallow */ }
-      }
-      this._sql = oldSql;
-      this.connectionManager = oldManager;
+      // Rebuild failed: only clean up half-built pool and restore prior pool if no disconnect() superseded this reconnect.
+      if (disconnectEpochOf(this) !== disconnectEpoch || this._disconnectPromise !== null) {
+        if (oldSql) await db.endFailedPool(oldSql);
+        if (oldManager && oldManager !== this.connectionManager) oldManager.retire();
+      } else { if (this._sql && this._sql !== oldSql) { try { await this._sql.end({ timeout: 5 }); } catch { /* swallow */ } }
+        this._sql = oldSql; this.connectionManager = oldManager; }
       try {
         logPoolRecovery('reconnect_failed', err);
       } catch { /* best-effort */ }

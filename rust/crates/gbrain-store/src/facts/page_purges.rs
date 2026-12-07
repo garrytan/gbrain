@@ -31,10 +31,19 @@ use crate::error::{Result, StoreError};
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::PageRecord;
+use crate::persistence::all_requests;
 use crate::sources::require_source;
 use crate::{get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+/// What a scoped `deletePagePurgeTombstones` clears: the tombstones of one purge request and those holding one of the
+/// content hashes (an empty hash list names none, as the SQL's `content_hash=ANY(NULL)` does).
+#[derive(Debug, Clone, Default)]
+pub struct PagePurgeScope {
+    pub request_id: Option<String>,
+    pub content_hashes: Option<Vec<String>>,
+}
 
 /// The byte after `keys::FACT` that marks a page purge row.
 const ROW: u8 = 0x0C;
@@ -129,6 +138,46 @@ pub(crate) fn source_purges(
         .into_iter()
         .map(|(_, r)| (r.slug, r.purged_at_us))
         .collect())
+}
+
+/// Every tombstone of one source, or of all sources when `source_id` is `None`, with its source and content hash, in
+/// key order.
+fn purge_rows(
+    read: &dyn KvRead,
+    source_id: Option<&str>,
+    op: &str,
+) -> Result<Vec<(String, String, PagePurgeRecord)>> {
+    let prefix = match source_id {
+        Some(source) => source_prefix(source),
+        None => vec![keys::FACT, ROW],
+    };
+    let mut rows = Vec::new();
+    let mut failed = None;
+    scan_prefix(read, &prefix, false, &mut |k, v| {
+        // The key is `F 0x0C source \0 content_hash \0`.
+        let mut parts = k[2..].split(|b| *b == 0);
+        let (Some(source), Some(hash)) = (parts.next(), parts.next()) else {
+            return true;
+        };
+        match serde_json::from_slice::<PagePurgeRecord>(v) {
+            Ok(record) => rows.push((
+                String::from_utf8_lossy(source).into_owned(),
+                String::from_utf8_lossy(hash).into_owned(),
+                record,
+            )),
+            Err(e) => {
+                failed = Some(e);
+                return false;
+            }
+        }
+        true
+    })?;
+    match failed {
+        Some(e) => Err(StoreError::invalid(format!(
+            "{op}: corrupt page purge record: {e}"
+        ))),
+        None => Ok(rows),
+    }
 }
 
 /// The shadow seed (`seed.rs`): stores a tombstone copied from another engine, with its request id and time. `false`
@@ -261,6 +310,110 @@ impl Store {
     pub fn count_page_purge_tombstones(&self, source_id: &str, slug: &str) -> Result<u64> {
         let rows = source_purges(&*self.read()?, source_id, "countPagePurgeTombstones")?;
         Ok(rows.iter().filter(|(s, _)| s == slug).count() as u64)
+    }
+
+    /// `listPagePurgeTombstones`: `{ content_hash, slug }` of the source's tombstones, newest first (equal times in
+    /// content-hash order), up to `limit`.
+    pub fn list_page_purge_tombstones(
+        &self,
+        source_id: &str,
+        limit: i64,
+    ) -> Result<Vec<serde_json::Value>> {
+        let op = "listPagePurgeTombstones";
+        no_nul(op, &[("sourceId", source_id)])?;
+        let limit = usize::try_from(limit)
+            .map_err(|_| StoreError::invalid(format!("{op}: LIMIT must not be negative")))?;
+        let mut rows = purge_rows(&*self.read()?, Some(source_id), op)?;
+        rows.sort_by_key(|(_, _, r)| std::cmp::Reverse(r.purged_at_us));
+        Ok(rows
+            .into_iter()
+            .take(limit)
+            .map(|(_, hash, r)| serde_json::json!({ "content_hash": hash, "slug": r.slug }))
+            .collect())
+    }
+
+    /// `listPagePurgeRows`: `{ source_id, slug, content_hash, request_id, purged_at }` of the tombstones of the source
+    /// (of every source when `source_id` is `None`), newest first (equal times in source and content-hash order), up
+    /// to `limit`; `purged_at` as ISO text.
+    pub fn list_page_purge_rows(
+        &self,
+        source_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<serde_json::Value>> {
+        let op = "listPagePurgeRows";
+        no_nul(op, &[("sourceId", source_id.unwrap_or(""))])?;
+        let limit = usize::try_from(limit)
+            .map_err(|_| StoreError::invalid(format!("{op}: LIMIT must not be negative")))?;
+        let mut rows = purge_rows(&*self.read()?, source_id, op)?;
+        rows.sort_by_key(|(_, _, r)| std::cmp::Reverse(r.purged_at_us));
+        Ok(rows
+            .into_iter()
+            .take(limit)
+            .map(|(source, hash, r)| {
+                serde_json::json!({ "source_id": source, "slug": r.slug, "content_hash": hash,
+                    "request_id": r.request_id, "purged_at": crate::env::iso(r.purged_at_us) })
+            })
+            .collect())
+    }
+
+    /// `deletePagePurgeTombstones`: removes the source's tombstones under the slug and returns each one's request id
+    /// (null when it has none), in content-hash order. With a `scope` it removes only the tombstones the scope names:
+    /// those of its request (the client request id, or the id of the request row that wrote them) and those holding one
+    /// of its content hashes; a tombstone cleared by content hash alone reports no request id. The caller holds the
+    /// source's write lock: the store admits one write transaction at a time.
+    pub fn delete_page_purge_tombstones(
+        &self,
+        source_id: &str,
+        slug: &str,
+        scope: Option<&PagePurgeScope>,
+    ) -> Result<Vec<Option<String>>> {
+        let op = "deletePagePurgeTombstones";
+        no_nul(op, &[("sourceId", source_id), ("slug", slug)])?;
+        let wanted = match scope.and_then(|s| s.request_id.as_deref()) {
+            None => None,
+            Some(text) if is_uuid(text) => Some(text.to_lowercase()),
+            Some(_) => {
+                return Err(StoreError::invalid(format!(
+                    "{op}: requestId is not a UUID"
+                )));
+            }
+        };
+        self.write(|tx| {
+            // The request rows of this source admitted under the client request id: a tombstone names either id.
+            let rows: BTreeSet<String> = match &wanted {
+                None => BTreeSet::new(),
+                Some(w) => all_requests(&*tx)?
+                    .into_iter()
+                    .filter(|r| r.source_id == source_id && r.request_id.to_lowercase() == *w)
+                    .map(|r| r.id.to_lowercase())
+                    .collect(),
+            };
+            let mut requests = Vec::new();
+            for (_, hash, record) in purge_rows(&*tx, Some(source_id), op)? {
+                if record.slug != slug {
+                    continue;
+                }
+                let by_request = wanted.as_ref().is_some_and(|w| {
+                    record
+                        .request_id
+                        .as_deref()
+                        .map(str::to_lowercase)
+                        .is_some_and(|id| id == *w || rows.contains(&id))
+                });
+                let by_hash = scope
+                    .and_then(|s| s.content_hashes.as_ref())
+                    .is_some_and(|hashes| hashes.contains(&hash));
+                if scope.is_none() || by_request || by_hash {
+                    tx.delete(&row_key(source_id, &hash))?;
+                    requests.push(if scope.is_none() || by_request {
+                        record.request_id
+                    } else {
+                        None
+                    });
+                }
+            }
+            Ok(requests)
+        })
     }
 
     fn write_page_purges(&self, op: &str, row: &PagePurgeUpsert, keep_time: bool) -> Result<()> {

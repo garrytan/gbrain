@@ -153,7 +153,7 @@ describe('local title cut plan (postgres)', () => {
     expect(plan).not.toContain('pages_pkey');
   });
 
-  test('a term on every page walks pages_pkey and stops at the cap', async () => {
+  test('a term on every page walks pages_pkey and stops at the cap, and top_pages avoids a second Seq Scan on pages', async () => {
     const cut: string[] = [];
     await engine.searchTitles('filler', { limit: 50, onKeywordIncomplete: r => { cut.push(r); } });
     expect(cut).toEqual(['candidate_budget']);
@@ -161,5 +161,30 @@ describe('local title cut plan (postgres)', () => {
     expect(plan).toMatch(/Limit/);
     expect(plan).toContain('pages_pkey');
     expect(plan).not.toContain('idx_pages_search');
+
+    const statement = buildSearchTitlesStatement('filler', { limit: 50 }, POSTGRES_DIALECT);
+    const fullPlan = (await engine.executeRaw<{ 'QUERY PLAN': string }>(`EXPLAIN ${statement.sql}`, statement.params))
+      .map(r => r['QUERY PLAN'])
+      .join('\n');
+    expect(fullPlan).not.toMatch(/Seq Scan on pages\b/);
+  });
+
+  test('per-word rarity probes stop at LIMIT $3 and skip ranking when a word is common (#7082)', async () => {
+    const statement = buildSearchTitlesStatement('filler', { limit: 50 }, { ...POSTGRES_DIALECT, relaxed: true, rareOnly: true });
+    const [row] = await engine.transaction(async (tx) => {
+      await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
+      return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: any }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${statement.sql}`, statement.params);
+    });
+    const walk = (n: any): any[] => [n, ...(n.Plans ?? []).flatMap(walk)];
+    const allNodes = walk(row!['QUERY PLAN'][0]!.Plan);
+    const rareScanRows = allNodes
+      .filter(n => n['Relation Name'] === 'pages' && (n['Actual Loops'] ?? 0) > 0)
+      .reduce((s, n) => s + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+    // Common word ("filler" on 11,996 pages) must stop at limit (50), not scan all 11,996 titles
+    expect(rareScanRows).toBeLessThanOrEqual(60);
+    // And an OR retry pairing a common word with a rare word still ranks the rare word first
+    const orRows = await engine.searchTitles('filler zorbex nomatchword', { limit: 50 });
+    expect(orRows.length).toBeGreaterThanOrEqual(4);
+    expect(orRows.slice(0, 4).every(r => r.title.startsWith('Zorbex ledger'))).toBe(true);
   });
 });

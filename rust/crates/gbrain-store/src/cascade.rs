@@ -33,13 +33,18 @@ pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Resul
     crate::raw_files::remove_page_rows(tx, page)?;
     crate::vectors::remove_page_rows(tx, page)?;
     crate::embeddings::remove_page_rows(tx, page)?;
+    crate::page_extraction_state::remove_page_rows(tx, page)?;
+    crate::guest_marks::remove_page_rows(tx, page)?;
+    crate::guest_promotions::remove_page_rows(tx, page)?;
     crate::wanted_links::remove_page_rows(tx, page)?;
     crate::link_queries::link_temporal::remove_page_rows(tx, page)?;
     crate::edge_proposals::remove_page_rows(tx, page)?;
     crate::facts::reconcile::remove_page_rows(tx, page)?;
     crate::page_ops::remove_page_rows(tx, page)?;
     crate::entity_identities::remove_page_rows(tx, page)?;
+    crate::chronicle_state::remove_page_rows(tx, page)?;
     crate::mention_state::remove_page_rows(tx, page)?;
+    crate::trust::label_guards::remove_page_rows(tx, page)?;
     crate::secret_store::remove_page_rows(tx, page)?;
     Ok(())
 }
@@ -60,6 +65,7 @@ pub(crate) fn remove_chunk_rows(
 
 pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
     crate::facts::remove_source_rows(tx, source_id)?;
+    crate::chronicle_state::remove_source_rows(tx, source_id)?;
     crate::aliases::remove_source_rows(tx, source_id)?;
     crate::code_edges::remove_source_rows(tx, source_id)?;
     crate::link_queries::remove_source_rows(tx, source_id)?;

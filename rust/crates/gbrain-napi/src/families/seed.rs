@@ -9,6 +9,7 @@ use napi_derive::napi;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+use crate::binding::Pool;
 use crate::store_binding::{Brain, required};
 use gbrain_store::error::StoreError;
 use gbrain_store::seed::{DigestInput, KeyInput, SeedRow, fact_fingerprints};
@@ -191,6 +192,37 @@ impl Brain {
             let primary_max: BTreeMap<String, Option<String>> =
                 required(primary_max, "allocatorCheck primaryMax")?;
             s.allocator_check(&seed_id, &primary_max)
+        })
+    }
+
+    /// `allocatorAdvance(seedId, primaryFloor)`: raises every id counter to at least the floor, the
+    /// primary's highest id as text, and resolves the `allocatorCheck` report taken after the
+    /// write. `primaryFloor` is `{ [relation]: text | null }`; a counter is never lowered.
+    #[napi]
+    pub fn allocator_advance<'env>(
+        &self,
+        env: &'env Env,
+        seed_id: String,
+        primary_floor: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let floors: BTreeMap<String, Option<String>> =
+                required(primary_floor, "allocatorAdvance primaryFloor")?;
+            s.allocator_advance(&seed_id, &floors)
+        })
+    }
+}
+
+#[napi]
+impl Pool {
+    /// `seedPlan()` without a store: the same plan `Brain#seedPlan()` resolves, built from the
+    /// compiled-in lists. It opens no store, takes no lock and starts no writer, so it answers while
+    /// a shadow child holds the store. The swap plan reads it to count gaps on the primary; it is
+    /// advisory, and the run's count behind the fence, through the store's own `seedPlan`, decides.
+    #[napi(js_name = "seedPlan")]
+    pub fn seed_plan(&self) -> napi::Result<Value> {
+        serde_json::to_value(gbrain_store::seed::plan()).map_err(|e| {
+            napi::Error::from_reason(format!("the seed plan could not be encoded: {e}"))
         })
     }
 }

@@ -6,8 +6,9 @@ import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
+import { INCLUDE_META_PARAM, includeFullMeta, recallDeliveredField, shouldKeepDeliveryMeta } from '../lean-meta.ts';
 import { withFactDateHeaders } from '../search/evidence-date.ts';
-import { fenceTranscriptRows, fenceTranscriptText, neutralizeTranscriptRows, quoteFacts } from '../search/transcript-quote.ts';
+import { fenceTranscriptText, quoteFacts, quoteSearchRows } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
 import { readHolders } from './context.ts';
 /**
@@ -24,7 +25,7 @@ import { readHolders } from './context.ts';
  * from '../operations.ts' here (cycle).
  */
 
-import type { Operation, OperationContext } from './contract.ts';
+import type { Operation, OperationContext, ParamDef } from './contract.ts';
 import type { Notice } from '../agent-output.ts';
 import { OperationError, opError, verbError } from './contract.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
@@ -212,6 +213,7 @@ const extract_facts: Operation = {
       ...(r.withdrawn_skipped ? { withdrawn_skipped: r.withdrawn_skipped } : {}),
       ...(r.refused?.length ? { refused: r.refused } : {}),
       ...(r.would_dedup_same_page ? { would_dedup_same_page: r.would_dedup_same_page } : {}),
+      ...(r.dedup_vetoed ? { dedup_vetoed: r.dedup_vetoed } : {}),
       ...hintAccounting,
     };
   },
@@ -232,7 +234,7 @@ async function quoteRecall<F extends { id: number; fact: string; source?: string
   if (ctx.remote === false) return { facts, withheld: false, results };
   const recount = delivery ? { count: (text: string) => countEvidenceTokens(text, delivery.tokenizer), delivery } : undefined;
   const quoted = await quoteFacts(ctx.engine, facts.map((f, i) => ({ ...f, ...redacted[i] })), true).catch(() => null);
-  return { facts: quoted ?? [], withheld: quoted === null && facts.length > 0, results: fenceTranscriptRows(neutralizeTranscriptRows(results, delivery?.date_header === true), recount, true) };
+  return { facts: quoted ?? [], withheld: quoted === null && facts.length > 0, results: await quoteSearchRows(ctx.engine, results, { header: delivery?.date_header === true, recount, untrusted: true }) };
 }
 
 /** A delivered fact's typed claim; a quoted fact's claim strings are fenced like its text (quoteFacts), the value is a number. */
@@ -302,14 +304,14 @@ const recall: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { retrieval: { localVerbatim: ['facts'] } },
-  description: 'Read facts by entity, since or session_id; `query` also searches pages. Remote callers: world facts only. One card: entity; reasoning: synthesize.',
+  description: 'Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.',
   params: {
-    entity: { type: 'string', description: 'Entity slug; its facts.' },
-    question: { type: 'string', description: 'Rank facts by relevance to it.' },
+    entity: { type: 'string', description: 'Entity slug.' },
+    question: { type: 'string', description: 'Rank facts by relevance.' },
     query: { type: 'string', description: 'Search pages and rank facts.' },
-    budget_tokens: { type: 'number', description: 'Token budget; facts pack first.' },
+    budget_tokens: { type: 'number', description: 'Token budget (facts first).' },
     budget_policy: { type: 'string', enum: ['facts_first', 'query_first'], description: 'Default facts_first.', fullSurfaceOnly: true },
-    source_id: { type: 'string', description: 'One readable source.' },
+    source_id: { type: 'string', description: 'One source.' },
     source_ids: { ...SOURCE_IDS_PARAM, fullSurfaceOnly: true },
     since: { type: 'string', description: 'ISO 8601 or "8 hours ago".' },
     include_undated: { type: 'boolean', description: 'With since: also facts with no event date saved inside the window.', fullSurfaceOnly: true },
@@ -321,6 +323,7 @@ const recall: Operation = {
     include_pending: { type: 'boolean', description: 'Pending count.', fullSurfaceOnly: true },
     return_unit: { type: 'string', enum: ['chunk', 'window', 'section', 'page', 'auto'], description: 'results[] unit (see search).', fullSurfaceOnly: true },
     return_window: { type: 'number', description: 'Window 1-3.', fullSurfaceOnly: true },
+    include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
     max_chars: { type: 'integer', minimum: MEMORY_RECALL_MAX_CHARS.min, description: `Cap on fact (then results) text, ${MEMORY_RECALL_MAX_CHARS.min}-${MEMORY_RECALL_MAX_CHARS.max}; whole items only, truncated says if cut.`, fullSurfaceOnly: true },
   },
@@ -601,6 +604,7 @@ const recall: Operation = {
     const budgetPacking = recallBudgetPacking(p.budget_policy, queryText, budgetTokens, { rows, packedFacts, searchResults, packedResults }, recallResultCost(delivery)), contested: ContestedLookup = {};
 
     let observedUnavailable = false;
+    const fullMeta = includeFullMeta(ctx, p);
     const out = {
       facts: await withDecideContested(ctx.engine, await withFactDateHeaders(ctx.engine, await stampRowTrust(ctx.engine, 'facts', packedFacts.map(r => ({ // #5575 A6 trust labels; GBRA-216 dp contested
         id: r.id,
@@ -647,19 +651,16 @@ const recall: Operation = {
       protocol_version: MEMORY_VERBS_VERSION,
       ...(queryText
         ? {
-            results: packedResults.map(r => ({
-              slug: r.slug,
-              title: r.title,
-              chunk: r.chunk_text,
-              evidence: r.evidence,
-              create_safety: r.create_safety,
-              provenance: r.slug,
-              // #4830: a row without a source takes the scope's single source; a federated read leaves it absent.
-              ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}),
-              ...(r.delivered ? { delivered: r.delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
-              ...(r.relational ? { relational: r.relational } : {}),
-              ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
-            })),
+            results: packedResults.map(r => {
+              const delivered = recallDeliveredField(r.delivered, fullMeta);
+              return {
+                slug: r.slug, title: r.title, chunk: r.chunk_text, evidence: r.evidence, create_safety: r.create_safety, provenance: r.slug,
+                ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}), // #4830: scalar source or absent on federated
+                ...(delivered ? { delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
+                ...(r.relational ? { relational: r.relational } : {}),
+                ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
+              };
+            }),
             ...(searchDegraded ? { search_degraded: searchDegraded } : {}),
             ...(searchDegraded ? {} : await searchAnswerFeedback(ctx, 'recall', packedResults)),
           }
@@ -668,7 +669,7 @@ const recall: Operation = {
         ? { budget_tokens: budgetTokens, budget_used: budgetUsed, dropped_count: droppedCount }
         : {}),
       ...(budgetPacking ? { budget_packing: budgetPacking } : {}),
-      ...(delivery ? { delivery } : {}),
+      ...(delivery && (fullMeta || shouldKeepDeliveryMeta(delivery)) ? { delivery } : {}),
     };
     recordRecallOutcome(out);
     if (!pageSearchCounted) recordLookupTelemetry(ctx.engine, RECALL_TELEMETRY_MODE);
@@ -691,16 +692,15 @@ async function readEntityFacts<R extends { valid_from?: Date | string | null; cr
 
 const AMBIGUOUS_ENTITY_SUGGESTION = 'These are different entities in different sources. Pass source_id to read one, or link them with entity_identity_link if they are the same.';
 
-/** Parse an `entities` param (comma-string or array) to a trimmed name list. */
-function parseEntityList(v: unknown): string[] {
-  if (Array.isArray(v)) return v.filter((x) => typeof x === 'string' && x.trim()).map((x) => (x as string).trim());
+const ENTITIES_ANY_OF: ParamDef[] = [{ type: 'array', items: { type: 'string' } }, { type: 'string' }];
+function parseEntityList(v: unknown, op = 'context_pack'): string[] {
+  if (v === undefined || v === null) return [];
   if (typeof v === 'string') return v.split(',').map((s) => s.trim()).filter(Boolean);
-  return [];
+  if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v.map((x) => x.trim()).filter(Boolean);
+  throw verbError('invalid_params', `${op}: entities must be an array of strings or a comma-separated string.`, 'Pass entities as a string array or comma-separated string.');
 }
 
-// #4761: the budget packers price the RENDERED line (+ its newline), never the
-// raw fields — see renderCardLine & co. in context/turn-context.ts. packToBudget
-// treats budget <= 0 as NO CAP, so a sub-floor budget must drop explicitly.
+// #4761: price the RENDERED line (+ newline), never raw fields; packToBudget treats <= 0 as uncapped, so drop explicitly.
 const lineCost = (line: string) => estimateTokens(line + '\n');
 const dropAll = <T>(items: T[]) => ({ items: [] as T[], meta: { budget: 0, used: 0, dropped: items.length, kept: 0 } });
 
@@ -727,10 +727,10 @@ const context_pack: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { retrieval: { localVerbatim: ['facts'] } },
-  description: 'Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.',
+  description: 'Core memory, cards, threads, facts (max 8 entities, zero LLM). Call at session start or compaction.',
   params: {
-    entities: { type: 'string', description: 'Comma-separated names or slugs (max 8).' },
-    budget_tokens: { type: 'number', description: 'Token budget; cards pack first.' },
+    entities: { type: 'string', anyOf: ENTITIES_ANY_OF, description: 'Slugs/names as array or CSV (max 8).' },
+    budget_tokens: { type: 'number', description: 'Token cap.' },
     since: { type: 'string', description: 'Open-thread events after this ISO time.', fullSurfaceOnly: true },
     session_id: { type: 'string', description: 'Opaque session id.', fullSurfaceOnly: true },
     include_private: { type: 'boolean', description: 'Local trusted callers only.', fullSurfaceOnly: true },
@@ -798,7 +798,7 @@ const context_pack: Operation = {
         entities: names,
         sources: walk.sources,
         entityRefs: refs,
-        sessionId: typeof p.session_id === 'string' ? p.session_id : undefined,
+        sessionId: typeof p.session_id === 'string' ? p.session_id : ctx.sessionId,
         includePrivate,
         maxEntities: PACK_DEFAULT_MAX_ENTITIES,
         eligibility,
@@ -931,7 +931,7 @@ const context_pack: Operation = {
         ...(c.references_unavailable ? { references_unavailable: c.references_unavailable } : {}),
       })),
       open_threads,
-      facts: (ctx.remote === false ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
+      facts: (ctx.remote === false ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
         fact: f.fact,
         kind: f.kind,
         entity_slug: f.entity_slug,
@@ -944,6 +944,8 @@ const context_pack: Operation = {
         provenance: f.provenance,
         ...(f.trust_tier ? { trust_tier: f.trust_tier, origin: f.origin } : {}),
         ...(f.quoted ? { quoted: f.quoted } : {}),
+        ...(f.lane ? { lane: f.lane } : {}),
+        ...(f.reinforced_days ? { reinforced_days: f.reinforced_days } : {}),
       })),
       entity_facts: entityFacts.map((f) => ({
         source_id: f.source_id, slug: f.slug, fact_id: String(f.id), fact: f.fact, kind: f.kind, entity_slug: f.entity_slug, valid_from: f.valid_from,
@@ -980,7 +982,7 @@ const delta: Operation = {
     since: { type: 'string', description: 'ISO 8601 start time.' },
     since_slug: { type: 'string', description: 'Legacy: next_cursor.slug.', fullSurfaceOnly: true },
     cursor: { type: 'string', description: 'next_cursor.cursor (exact).' },
-    entities: { type: 'string', description: 'Entities for thread events (max 8).', fullSurfaceOnly: true },
+    entities: { type: 'string', anyOf: ENTITIES_ANY_OF, description: 'Entities for thread events (array or CSV, max 8).', fullSurfaceOnly: true },
     budget_tokens: { type: 'number', description: 'Token budget; pages pack first.' },
     session_id: { type: 'string', description: 'Session id; keeps a cursor.' },
     include_private: { type: 'boolean', description: 'Local trusted callers only.', fullSurfaceOnly: true },
@@ -1044,10 +1046,7 @@ const delta: Operation = {
     // gets the shared 'remote' sentinel — never collapsed into 'local'. GST-359: plus the person an attested or audience call serves.
     const clientId = ctx.remote === false ? null : callerSessionKey(ctx.auth?.clientId?.trim() || 'remote');
     const includePrivate = p.include_private === true && ctx.remote === false;
-    const budgetTokens =
-      typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0
-        ? Math.floor(p.budget_tokens)
-        : null;
+    const budgetTokens = typeof p.budget_tokens === 'number' && Number.isFinite(p.budget_tokens) && p.budget_tokens > 0 ? Math.floor(p.budget_tokens) : null;
     const explicitSlug = typeof p.since_slug === 'string' ? p.since_slug : undefined;
     const read = sessionId ? await readDeltaSessionState(ctx.engine, sourceId, clientId, sessionId) : null;
 
@@ -1057,9 +1056,11 @@ const delta: Operation = {
     type Pos = import('../context/delta-cursor.ts').DeltaPosition;
     const start: Pos | null = cur.resolveDeltaStart({ cursorPos, explicitSince, explicitSlug, session: read?.status === 'loaded' ? read.state : null });
     const stateful = sessionId !== null;
+    const allEntityNames = parseEntityList(p.entities, 'delta');
+    const entityNames = allEntityNames.slice(0, PACK_DEFAULT_MAX_ENTITIES);
     const retryArgs: Record<string, unknown> = {
       ...(stateful ? { session_id: sessionId } : { cursor: start ? cur.encodeDeltaCursor(start) : undefined }),
-      ...(typeof p.entities === 'string' ? { entities: p.entities } : {}),
+      ...(typeof p.entities === 'string' ? { entities: p.entities } : allEntityNames.length ? { entities: allEntityNames } : {}),
       ...(budgetTokens !== null ? { budget_tokens: budgetTokens } : {}),
       ...(includePrivate ? { include_private: true } : {}),
     };
@@ -1115,7 +1116,7 @@ const delta: Operation = {
       since: effectiveSince,
       ...(start.pages.slug !== undefined ? { sinceSlug: start.pages.slug } : {}),
       factsAfter: start.facts,
-      entities: parseEntityList(p.entities),
+      entities: entityNames,
       sessionId: sessionId ?? undefined,
       includePrivate,
       maxEntities: PACK_DEFAULT_MAX_ENTITIES,
@@ -1250,7 +1251,7 @@ const delta: Operation = {
     // structured arrays reflect — the assembler's render predates both.
     let text = renderDelta(pages, facts, threads, effectiveSince);
     const diff = p.beliefs === true ? await (await import('../belief/changes.ts')).deltaBeliefs(ctx.engine, { sourceId, since: effectiveSince, until: horizon,
-      remote: !includePrivate, worldOnly: (await import('../search/private-visibility.ts')).worldOnlyFacts(ctx.remote), takesHolders: readHolders(ctx), entities: parseEntityList(p.entities) }, budgetTokens !== null ? beliefBudget : null, text, TURN_CONTEXT_ENVELOPE) : null;
+      remote: !includePrivate, worldOnly: (await import('../search/private-visibility.ts')).worldOnlyFacts(ctx.remote), takesHolders: readHolders(ctx), entities: allEntityNames }, budgetTokens !== null ? beliefBudget : null, text, TURN_CONTEXT_ENVELOPE) : null;
     if (diff) text = diff.text;
     const budgetUsed = budgetTokens !== null ? estimateTokens(text) : undefined;
 
@@ -1343,7 +1344,7 @@ function deltaArgv(args: Record<string, unknown>): string[] {
     if (v === undefined) continue;
     const flag = `--${k.replace(/_/g, '-')}`;
     if (v === true) argv.push(flag);
-    else argv.push(flag, String(v));
+    else argv.push(flag, Array.isArray(v) ? JSON.stringify(v) : String(v));
   }
   return argv;
 }
@@ -1489,13 +1490,7 @@ async function keylessKeywordRows(
   ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, stages: DegradedStageEntry[],
 ): Promise<SearchResult[]> {
-  const rows = dedupResults(await ctx.engine.searchKeyword(queryText, { limit, excludePrivate, requireSafeChunks: ctx.remote !== false, ...searchScope,
-    onKeywordIncomplete: reason => { stages.push({ stage: 'keyword_candidates_incomplete', reason }); } }));
-  // #3783 — direct FTS path: every row is a keyword hit by construction.
-  markKeywordHits(rows);
-  stampEvidenceSafe(rows);
-  await stampContentFlags(ctx.engine, rows, { ...searchScope, excludePrivate });
-  return rows;
+  return (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages);
 }
 
 /** Keyless recall routes a planned multi-relation question through the relational chain when the planner is on. */

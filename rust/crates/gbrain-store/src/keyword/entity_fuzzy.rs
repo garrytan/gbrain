@@ -20,6 +20,7 @@ use crate::Store;
 use crate::cli_reads::entities::is_retired;
 use crate::cli_reads::pg_text::pg_lower;
 use crate::error::Result;
+use crate::generations::needs_rederive::page_marked;
 use crate::pages::all_pages;
 use serde::Serialize;
 
@@ -54,7 +55,11 @@ impl Store {
         let read = self.read()?;
         let mut rows: Vec<(f32, FuzzyEntityCandidate)> = Vec::new();
         for page in all_pages(&*read)? {
-            if page.source_id != source_id || page.deleted_at_us.is_some() || is_retired(&page) {
+            if page.source_id != source_id
+                || page.deleted_at_us.is_some()
+                || is_retired(&page)
+                || page_marked(&*read, page.id)?
+            {
                 continue;
             }
             let by_title = trgm_similarity(&pg_lower(&page.title), title);

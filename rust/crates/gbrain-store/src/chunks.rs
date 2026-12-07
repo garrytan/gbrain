@@ -938,6 +938,15 @@ pub(crate) fn read_segment_view(read: &dyn KvRead, page_id: u64) -> Result<Segme
     Ok(get_json(read, &segment_view_key(page_id))?.unwrap_or_default())
 }
 
+/// A page's body generation (`read_segment_view(..).generation`) without decoding its offsets.
+pub(crate) fn read_segment_generation(read: &dyn KvRead, page_id: u64) -> Result<u64> {
+    #[derive(Deserialize)]
+    struct Generation {
+        generation: u64,
+    }
+    Ok(get_json::<Generation>(read, &segment_view_key(page_id))?.map_or(0, |view| view.generation))
+}
+
 impl ChunkRecord {
     /// PGLite's `body_generation IS NULL OR body_generation <= page.body_generation`.
     pub(crate) fn visible_at(&self, generation: u64) -> bool {

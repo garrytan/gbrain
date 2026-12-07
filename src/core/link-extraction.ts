@@ -16,7 +16,7 @@ import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 import { maskLinksFence } from './links-fence.ts';
-import { targetTakesVerb } from './link-target-roles.ts';
+import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, isThirdPartyPostLinkSubject, locateLinkSpan } from './link-target-roles.ts';
 import { inSuppressedRange, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
@@ -34,9 +34,19 @@ import { isIdentityEntity, sameEntityName } from './entities/resolve.ts';
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
 import { inferLinkTypeFromPack, frontmatterLinkTypeFromPack, ownsAttendanceInference } from './schema-pack/link-inference.ts';
 import { PageRegexBudget } from './schema-pack/redos-guard.ts';
-import { UNIT_VERB_RULES, typingUnitEnabled, unitOfRule, unitVerbVeto, type TypingUnit } from './link-typing-units.ts';
+import { UNIT_VERB_RULES, clauseBefore, typingUnitEnabled, unitOfRule, unitVerbVeto, type TypingUnit } from './link-typing-units.ts';
 import { deriveTemporalEvidence, rowKey, type DerivedTransition } from './link-temporal-evidence.ts';
 import { buildRelationshipState, relationSemantics, type AssertionTense, type Stint } from './link-validity.ts';
+import {
+  attendanceEvidenceRanges as attendanceEvidenceRangesImpl,
+  attendanceNameKey,
+  escapeSqlLike,
+  extractPlainTextBodyAttendees,
+  isAttendanceOriginPage,
+  isExplicitAttendanceRef,
+  isTranscriptLikeOrigin,
+  parseAttendanceEntry,
+} from './attendance-extraction.ts';
 
 /**
  * #3190: the slice of a schema-pack manifest link extraction consumes.
@@ -278,7 +288,7 @@ const QUALIFIED_WIKILINK_RE = new RegExp(
  *
  * Adapted from PR #1233 (rayers).
  */
-const WIKILINK_GENERIC_RE = /\[\[([^|\]#\n[]+?)(?:#[^|\]]*?)?(?:\|([^\]]+?))?\]\]/g;
+const WIKILINK_GENERIC_RE = /\[\[([^|\]#\n[]+?)(?:#[^|\]\n]*?)?(?:\|([^\]\n]+?))?\]\]/g;
 
 /**
  * Issue #972 (codex [P2]): a markdown link whose LABEL contains a wikilink,
@@ -559,7 +569,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
  * so stripping the trailing run is lossless. Applied to passes 2a/2b/2c.
  */
 function stripEscapedPipeTail(slug: string): string {
-  return slug.replace(/\\+$/, '');
+  return slug.replace(/\\+$/, '').trim();
 }
 
 /**
@@ -704,6 +714,8 @@ export interface ExtractPageLinksOptions {
   regexBudget?: PageRegexBudget;
   /** extractBodyLinks: extract only references starting in content[start, end), shifting offsets by `offset`. */
   window?: { start: number; end: number; offset: number };
+  /** Frontmatter metadata used to classify meeting/transcript attendance origin pages in extractBodyLinks. */
+  frontmatter?: Record<string, unknown>; plainColonMinSpeakers?: number;
 }
 
 /** The authored reference of a wikilink at `idx`: a slug path, or a bare name keyed by its basename. */
@@ -740,7 +752,7 @@ type TypeFor = (ctx: string, targetSlug: string, idx?: number, sourceId?: string
  * The per-occurrence typer of extractPageLinks. Order: a typed relation line (stated type), then the active pack's
  * inference rules, then meeting attendance, then inferLinkType's verb rules and role priors, then unit post-passes.
  */
-function makeTypeFor(content: string, pageType: PageType, opts: ExtractPageLinksOptions, attendancePending: Set<number>, attendanceResolved: Set<number>): TypeFor {
+function makeTypeFor(slug: string, content: string, pageType: PageType, opts: ExtractPageLinksOptions, attendancePending: Set<number>, attendanceResolved: Set<number>): TypeFor {
   // #3190: pack-aware verb inference. Pack-declared verbs win (page-type
   // bindings, then pack regexes under the shared per-page ReDoS budget);
   // the in-code inferLinkType stays the fall-through for everything the
@@ -756,9 +768,10 @@ function makeTypeFor(content: string, pageType: PageType, opts: ExtractPageLinks
   // fenced `## Timeline` never opens a range). idx is the link's position in
   // `content` (stripCodeBlocks and the wikilink mask are length-preserving,
   // so indices line up); idx < 0 / undefined keeps the old behavior.
+  const isAttendancePage = isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
   const suppressedRanges = rolePriorSuppressedRanges(stripCodeBlocks(content));
   const roleText = opts.roleText ?? roleTriggerText(content);
-  const attendanceRanges = attendanceEvidenceRanges(content);
+  const attendanceRanges = isAttendancePage ? attendanceEvidenceRanges(content) : [];
   const statedType = statedRelationTypes(content, { ...opts.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
   return (ctx, targetSlug, idx, sourceId, bodyReference = true) => {
     const explain = opts.explain;
@@ -767,32 +780,33 @@ function makeTypeFor(content: string, pageType: PageType, opts: ExtractPageLinks
       return canonicalAttendance ? { linkType, canonicalAttendance } : { linkType };
     };
     const stated = bodyReference ? statedType(idx) : undefined; // a typed relation line wins (core/line-grammar.ts)
-    if (stated && !(stated === 'attended' && pageType === 'meeting')) return decide(stated, { stated });
+    if (stated && !(stated === 'attended' && isAttendancePage)) return decide(stated, { stated });
     const targetType = opts.targetType?.(targetSlug, sourceId);
     if (pack) {
       const packVerb = inferLinkTypeFromPack(pack, pageType as string, ctx, packBudget, targetType);
-      if (packVerb && (packOwnsAttendance || packVerb !== 'attended' || pageType !== 'meeting')) {
-        if (packVerb === 'attended' && pageType === 'meeting'
+      if (packVerb && (packOwnsAttendance || packVerb !== 'attended' || !isAttendancePage)) {
+        if (packVerb === 'attended' && isAttendancePage
           && (opts.targetType ? targetType !== 'person' : !targetSlug.startsWith('people/'))) return decide('mentions', { packRule: packVerb });
         return decide(packVerb, { packRule: packVerb });
       }
     }
-    if (pageType === 'meeting') {
-      if (!bodyReference) return decide('mentions', { rule: 'page.meeting' });
-      if (packOwnsAttendance && pack?.link_types.some(lt => lt.name === 'attended' && (lt.inference?.page_type || lt.inference?.target_type))) return decide('mentions', { rule: 'page.meeting', packRule: 'attended' });
-      if (idx !== undefined && hasAttendanceEvidence(attendanceRanges, idx)) {
+    if (isAttendancePage) {
+      const inEvidence = bodyReference && idx !== undefined && hasAttendanceEvidence(attendanceRanges, idx);
+      if (inEvidence && !(packOwnsAttendance && pack?.link_types.some(lt => lt.name === 'attended' && (lt.inference?.page_type || lt.inference?.target_type)))) {
         attendancePending.add(idx);
         if (!opts.targetType || targetType !== undefined) attendanceResolved.add(idx);
+        if (opts.targetType ? targetType === 'person' : targetSlug.startsWith('people/')) {
+          return decide('attended', { rule: 'page.meeting.attendance' }, true);
+        }
       }
-      if ((opts.targetType ? targetType === 'person' : targetSlug.startsWith('people/'))
-        && idx !== undefined && hasAttendanceEvidence(attendanceRanges, idx)) {
-        return decide('attended', { rule: 'page.meeting.attendance' }, true);
+      if (pageType === 'meeting') {
+        if (packOwnsAttendance && pack?.link_types.some(lt => lt.name === 'attended' && (lt.inference?.page_type || lt.inference?.target_type))) return decide('mentions', { rule: 'page.meeting', packRule: 'attended' });
+        return decide('mentions', { rule: 'page.meeting' });
       }
-      return decide('mentions', { rule: 'page.meeting' });
     }
     const suppressPrior = idx !== undefined && idx >= 0 && inSuppressedRange(suppressedRanges, idx);
-    const trace = traceLinkType(pageType, ctx, suppressPrior ? undefined : roleText, targetSlug,
-      opts.targetType ? targetType ?? null : undefined, bodyReference && idx !== undefined && idx >= 0 ? excerptAnchor(content, idx, 240) : undefined, roleText, !!explain);
+    const trace = traceLinkTypeImpl(pageType, ctx, suppressPrior ? undefined : roleText, targetSlug,
+      opts.targetType ? targetType ?? null : undefined, bodyReference && idx !== undefined && idx >= 0 ? excerptAnchor(content, idx, 240) : undefined, roleText, !!explain, slug);
     const { type, ...why } = trace;
     if (pack?.link_types.some(lt => lt.name === type && (lt.inference?.page_type || lt.inference?.target_type))) return decide('mentions', { ...why, packRule: type });
     return decide(type, why);
@@ -837,7 +851,8 @@ export async function extractPageLinks(
   resolver: SlugResolver,
   opts: ExtractPageLinksOptions = {},
 ): Promise<PageLinksResult> {
-  const body = await extractBodyLinks(slug, content, pageType, resolver, opts);
+  const bodyOpts = opts.frontmatter ? opts : { ...opts, frontmatter };
+  const body = await extractBodyLinks(slug, content, pageType, resolver, bodyOpts);
   const fm = await frontmatterLinks(slug, frontmatter, pageType, resolver, opts);
   return { candidates: dedupeCandidates([...body.links.map(link => link.candidate), ...fm.candidates]), unresolved: fm.unresolved,
     attendanceComplete: body.attendanceComplete && fm.attendanceComplete };
@@ -861,10 +876,11 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   let pass = 0;
   const candidates = { push: (candidate: LinkCandidate, idx: number) => links.push({ pass, index: idx + shift, candidate }) };
 
+  const isAttendancePage = isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
   const attendancePending = new Set<number>();
   const attendanceResolved = new Set<number>();
   const attendanceAmbiguous = new Set<number>();
-  const typeFor = makeTypeFor(content, pageType, opts, attendancePending, attendanceResolved);
+  const typeFor = makeTypeFor(slug, content, pageType, opts, attendancePending, attendanceResolved);
 
   // 1. Markdown entity refs.
   for (const [refPass, refs] of entityRefPasses(content).entries()) for (const ref of refs) {
@@ -973,7 +989,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       const personTargets = targets.filter(target => opts.targetType
         ? opts.targetType(target) === 'person' : target.startsWith('people/'));
       const uniquePerson = personTargets.length === 1;
-      if (pageType === 'meeting' && opts.targetType && !uniquePerson
+      if (isAttendancePage && opts.targetType && !uniquePerson
         && targets.filter(target => opts.targetType!(target) !== undefined).length > 1) attendanceAmbiguous.add(idx);
       const authoredRef = wikilinkAuthoredRef(ref.slug, idx + shift);
       for (const target of bareDirect) {
@@ -1063,6 +1079,23 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       context,
       linkSource: 'markdown',
     }, m.index);
+  }
+  if (isAttendancePage && resolver.resolveAttendance && !ownsAttendanceInference(opts.pack ?? null)) {
+    pass = 6;
+    const isTranscriptLike = isTranscriptLikeOrigin({ type: pageType, slug, frontmatter: opts.frontmatter });
+    for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike, plainColonMinSpeakers: opts.plainColonMinSpeakers })) {
+      if (!inWindow(item.index)) continue;
+      const target = await resolver.resolveAttendance(item.raw, 'people');
+      if (!target || target === slug) continue;
+      if (opts.targetType && opts.targetType(target) !== 'person') continue;
+      candidates.push({
+        targetSlug: target,
+        linkType: 'attended',
+        canonicalAttendance: true,
+        context: item.context,
+        linkSource: 'markdown',
+      }, item.index);
+    }
   }
   return { links, attendanceComplete: [...attendancePending].every(index => attendanceResolved.has(index) && !attendanceAmbiguous.has(index)) };
 }
@@ -1160,7 +1193,7 @@ export function extractMarkdownLinks(content: string, positions = false): { name
     const rawPath = match[1].trim();
     if (rawPath.includes('://')) continue;
     const hashIdx = rawPath.indexOf('#');
-    const pagePath = hashIdx >= 0 ? rawPath.slice(0, hashIdx) : rawPath;
+    const pagePath = stripEscapedPipeTail(hashIdx >= 0 ? rawPath.slice(0, hashIdx) : rawPath);
     if (!pagePath) continue;
     const relTarget = pagePath.endsWith('.md') ? pagePath : pagePath + '.md';
     const pipeIdx = match[0].indexOf('|');
@@ -1172,70 +1205,7 @@ export function extractMarkdownLinks(content: string, positions = false): { name
 }
 
 export function attendanceEvidenceRanges(content: string): Array<[number, number]> {
-  const comments: Array<[number, number]> = [];
-  let visible = '', afterComment = 0;
-  const masked = stripCodeBlocks(content, { onHtmlComment(start, end) {
-    comments.push([start, end]);
-    visible += content.slice(afterComment, start) + content.slice(start, end).replace(/[^\r\n]/g, ' ');
-    afterComment = end;
-  } });
-  visible += content.slice(afterComment);
-  const lines: Array<{ text: string; start: number; end: number }> = [];
-  let start = 0;
-  for (const text of visible.split('\n')) {
-    lines.push({ text, start, end: start + text.length });
-    start += text.length + 1;
-  }
-  const list = (text: string) => {
-    let count = 0;
-    const rest = text.replace(/\[\[[^\[\]\n]+\]\]|\[[^\[\]\n]+\]\([^\s()\n]+\)/g, () => { count++; return ''; });
-    return count > 0 && /^[\s,;.&]*$/.test(rest);
-  };
-  const ranges: Array<[number, number]> = [];
-  let section: { valid: boolean; entries: Array<[number, number]> } | undefined;
-  const finishSection = () => {
-    if (section?.valid) ranges.push(...section.entries);
-    section = undefined;
-  };
-  let frontmatter = lines[0]?.text.trim() === '---';
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (frontmatter) {
-      if (i > 0 && /^(?:---|\.\.\.)\s*$/.test(line.text)) frontmatter = false;
-      continue;
-    }
-    if (!masked.slice(line.start, line.end).trim()) {
-      if (section && line.text.trim()) section.valid = false;
-      continue;
-    }
-    if (/^#{1,2}[ \t]/.test(line.text)) finishSection();
-    if (/^##[ \t]+(?:Attendees|Participants)[ \t]*\r?$/i.test(line.text)) {
-      section = { valid: true, entries: [] };
-      continue;
-    }
-    if (section) {
-      if (!line.text.trim()) continue;
-      if (/^(?: {4}|\t)/.test(line.text)
-        || !list(line.text.replace(/^[ \t]*[-*+][ \t]+/, ''))) section.valid = false;
-      section.entries.push([line.start, line.end]);
-      continue;
-    }
-    const inline = /^(?:(?:Attendees|Participants):|\*\*(?:Attendees|Participants):\*\*|\*\*(?:Attendees|Participants)\*\*:)[ \t]*(.*)$/i.exec(line.text);
-    if (inline && list(inline[1])) ranges.push([line.start, line.end]);
-  }
-  finishSection();
-  const admitted: Array<[number, number]> = [];
-  let commentIndex = 0;
-  for (const [start, end] of ranges) {
-    let cursor = start;
-    while (commentIndex < comments.length && comments[commentIndex][1] <= start) commentIndex++;
-    for (let i = commentIndex; i < comments.length && comments[i][0] < end; i++) {
-      if (comments[i][0] > cursor) admitted.push([cursor, comments[i][0]]);
-      cursor = Math.max(cursor, comments[i][1]);
-    }
-    if (cursor < end) admitted.push([cursor, end]);
-  }
-  return admitted;
+  return attendanceEvidenceRangesImpl(content);
 }
 
 export function hasAttendanceEvidence(ranges: ReadonlyArray<readonly [number, number]>, index: number): boolean {
@@ -1304,14 +1274,14 @@ function excerpt(s: string, idx: number, width: number): string {
 //   - Possessive time: "his time at", "her time at", "their time at", "my time at".
 //   - Role noun forms: "role at", "tenure as", "stint as", "position at".
 //   - Promoted/staff-engineer forms: "promoted to (staff|senior|principal) engineer at".
-const WORKS_AT_RE = /\b(?:joined\b[^.\n]{0,80}?\bas (?:an? |the )?(?:senior |staff |principal |lead |founding |chief )?(?:engineer|developer|designer|product manager|engineering manager|manager|director|head of [a-z]+|scientist|researcher|analyst|employee|operator|cto|ceo|coo|cfo|cmo|vp)|CEO of|CTO of|COO of|CFO of|CMO of|CRO of|VP at|VP of|VPs? Engineering|VPs? Product|works at|worked at|working at|employed by|employed at|joined as|joined the team|engineer at|engineer for|director at|director of|head of|heads up .{0,20} at|leads engineering|leads product|leads the .{0,20} (?:team|org) at|manages engineering at|manages product at|running (?:engineering|product|design) at|currently at|previously at|previously worked at|spent .* (?:years|months) at|stint at|stint as|tenure at|tenure as|role at|position at|(?:senior|staff|principal|lead|backend|frontend|full-?stack|ML|data|security) engineer at|promoted to (?:senior|staff|principal|lead) .{0,20} at|(?:his|her|their|my) time at)\b/i;
+const WORKS_AT_RE = /\b(?:joined\b(?:[^.\n]|\.(?!\s|$)){0,80}?\bas (?:an? |the )?(?:senior |staff |principal |lead |founding |chief )?(?:engineer|developer|designer|product manager|engineering manager|manager|director|head of [a-z]+|scientist|researcher|analyst|employee|operator|cto|ceo|coo|cfo|cmo|vp)|CEO of|CTO of|COO of|CFO of|CMO of|CRO of|VP at|VP of|VPs? Engineering|VPs? Product|works at|worked at|working at|employed by|employed at|joined as|joined the team|(?:(?:general|managing|founding|venture|operating|investment|VC|senior) )?partner at|(?:general|managing|founding|venture|operating|investment|VC) partner of|(?:principal|associate) at|engineer at|engineer for|director at|director of|head of|heads up .{0,20} at|leads engineering|leads product|leads the .{0,20} (?:team|org) at|manages engineering at|manages product at|running (?:engineering|product|design) at|currently at|previously at|previously worked at|spent .* (?:years|months) at|stint at|stint as|tenure at|tenure as|role at|position at|(?:senior|staff|principal|lead|backend|frontend|full-?stack|ML|data|security) engineer at|promoted to (?:senior|staff|principal|lead) .{0,20} at|(?:his|her|their|my) time at)\b/i;
 
 // Investment context. Order patterns from most-specific to least to keep
 // regex efficient. Includes funding-round verbs ("led the seed", "led X's
 // Series A"), narrative verbs ("invests in", "investing in"), historical
 // ("early investor in", "first check"), and portfolio framing ("portfolio
 // company", "portfolio includes").
-const INVESTED_RE = /\b(?:invested in|invests in|investing in|invest in|investment in|investments in|backed by|funding from|funded by|raised from|led the (?:seed|Series|round|investment|round)|led .{0,30}(?:Series [A-Z]|seed|round|investment)|participated in (?:the )?(?:seed|Series|round)|wrote (?:a |the )?check|first check|early investor|portfolio (?:company|includes)|term sheet for)\b/i;
+const INVESTED_RE = /\b(?:invested in|invests in|investing in|invest in|investment in|investments in|backed by|funding from|funded by|raised from|led the (?:seed(?: round)?|Series(?: [A-Z])?(?: round)?|round|investment)|led .{0,30}(?:Series [A-Z](?: round)?|seed(?: round)?|round|investment)|participated in (?:the )?(?:seed(?: round)?|Series(?: [A-Z])?(?: round)?|round)|wrote (?:a |the )?check|first check|early investor|portfolio (?:company|includes)|term sheet for)\b/i;
 // "board seat at/in/on": its own rule (same verb, same precedence) so U3 can require an investor prior for it.
 const BOARD_SEAT_RE = /\bboard seat (?:at|in|on)\b/i;
 
@@ -1333,7 +1303,7 @@ const FOUNDED_RE = /\b(?:founded|co-?founded|started the company|incorporated|fo
 //     narratives where the direct "advises" verb isn't used.
 //   - Advisor-qualified: "strategic advisor to|at", "technical advisor to|at",
 //     "security advisor to|at", "product advisor to|at", "industry advisor".
-const ADVISES_RE = /\b(?:advises|advised|advisor (?:to|at|for|of)|advisory (?:board|role|position|capacity|engagement|partnership|contract|relationship|work)|board advisor|on .{0,20} advisory board|joined .{0,20} advisory board|in an? advisory (?:capacity|role|position)|as an? (?:advisor|security advisor|technical advisor|strategic advisor|industry advisor|product advisor|board advisor|senior advisor)|(?:strategic|technical|security|product|industry|senior|board) advisor (?:to|at|for|of)|consults for|consulting role (?:at|with))\b/i;
+const ADVISES_RE = /\b(?:advises|advised by|advised|advisor (?:to|at|for|of)|advisory (?:board|role|position|capacity|engagement|partnership|contract|relationship|work)|board advisor|on .{0,20} advisory board|joined .{0,20} advisory board|in an? advisory (?:capacity|role|position)|as an? (?:advisor|security advisor|technical advisor|strategic advisor|industry advisor|product advisor|board advisor|senior advisor)|(?:strategic|technical|security|product|industry|senior|board) advisor (?:to|at|for|of)|consults for|consulting role (?:at|with))\b/i;
 
 // Chinese link type patterns for CJK entity mentions.
 // NOTE: These patterns are Chinese-only (zh). Japanese and Korean link
@@ -1409,39 +1379,36 @@ const coordinated = (between: string) => {
   return !lead.trim() && gaps.length > 0 && gaps.every(gap => CONNECTOR_RE.test(gap));
 };
 const GLOBAL_VERB_RULES = VERB_RULES.map(r => ({ ...r, re: new RegExp(r.re.source, `${r.re.flags.replace('g', '')}g`) })); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- recompiles the module's own literal VERB_RULES patterns
-interface Attachment { rule: VerbRule | null; suppressed: string[]; otherLink: boolean }
-function attachedVerb(context: string, targetSlug?: string, anchor?: number, explain = false, investorPrior: () => boolean = () => false, targetType?: string | null): Attachment | undefined {
-  const fromAnchor = targetSlug && anchor !== undefined ? context.indexOf(targetSlug, anchor) : -1;
-  const at = fromAnchor >= 0 ? fromAnchor : targetSlug ? context.indexOf(targetSlug) : -1;
-  if (at < 0) return undefined;
-  const open = context.lastIndexOf('[', at);
-  const linkStart = open >= 0 && at - open <= 120 ? (context[open - 1] === '[' ? open - 1 : open) : at;
-  const close = context.slice(at).search(/\)|\]\]/);
-  const linkEnd = close >= 0 ? at + close + (context[at + close] === ')' ? 1 : 2) : at + targetSlug!.length;
+interface Attachment { rule: VerbRule | null; suppressed: string[]; otherLink: boolean; otherSubject: boolean }
+function attachedVerb(context: string, targetSlug?: string, anchor?: number, explain = false, investorPrior: () => boolean = () => false, targetType?: string | null, pageType?: PageType, pageSlug?: string): Attachment | undefined {
+  const span = locateLinkSpan(context, targetSlug, anchor);
+  if (!span) return undefined;
+  const [linkStart, linkEnd] = span;
   const suppressed: string[] = [];
   let rule: VerbRule | null = null;
-  let otherLink = false;
+  let otherLink = false; let otherSubject = false;
   for (const r of GLOBAL_VERB_RULES) {
     if (!ruleOn(r)) continue;
     for (const m of context.matchAll(r.re)) {
-      const start = m.index ?? 0; const end = start + m[0].length;
-      if ((end <= linkStart && LINK_MARK_RE.test(context.slice(end, linkStart)) && !coordinated(context.slice(end, linkStart)))
-        || (start >= linkEnd && (LINK_MARK_RE.test(context.slice(linkEnd, start)) || /^\s*(?:(?:with|at|to|for|of|in|on)\s+)?\[/i.test(context.slice(end))))) {
-        otherLink = true;
-        if (explain) suppressed.push(`${r.id}:other-link`);
-        continue;
+      const start = m.index ?? 0; const end = start + m[0].length; const head = start < linkStart && end > linkEnd ? context.slice(start, linkStart) : null; // non-null: the match spans the link ("led [X]'s Series A")
+      const between = end <= linkStart ? context.slice(end, linkStart) : start >= linkEnd ? context.slice(linkEnd, start) : '';
+      if ((end <= linkStart && (LINK_MARK_RE.test(m[0]) || (LINK_MARK_RE.test(between) && !coordinated(between)))) || (head !== null && LINK_MARK_RE.test(head))
+        || (start >= linkEnd && (LINK_MARK_RE.test(between) || LINK_MARK_RE.test(m[0]) || /^\s*(?:[:—–-]\s*)?(?:(?:with|at|to|for|of|in|into|on)\s+)?\[/i.test(context.slice(end))))) {
+        if (start >= linkEnd && !LINK_MARK_RE.test(between) && isThirdPartyPostLinkSubject(r.verb, m[0], between)) otherSubject = true;
+        otherLink = true; if (explain) suppressed.push(`${r.id}:other-link`); continue;
       }
+      if (between && hasSentenceBreak(between)) { if (explain) suppressed.push(`${r.id}:other-sentence`); continue; }
+      if (end <= linkStart && isPassiveInvestmentBefore(r.verb, m[0], between)) { otherSubject = true; if (explain) suppressed.push(`${r.id}:passive-direction`); continue; }
+      if (start >= linkEnd && isPostLinkObjectVerb(r.verb, m[0], between, context.slice(end), pageSlug, pageType)) { if (isThirdPartyPostLinkSubject(r.verb, m[0], between)) otherSubject = true; if (explain) suppressed.push(`${r.id}:post-link-object`); continue; }
+      if ((end <= linkStart || head !== null) && (isDelegatedRelativeClause(pageType, clauseBefore(context, start), pageSlug, m[0], r.verb) || crossesDelegatedClause(head ?? between))) { otherSubject = true; if (explain) suppressed.push(`${r.id}:other-subject`); continue; }
       const veto = unitVerbVeto({ rule: r, context, start, end, investorPrior, linkStart, linkEnd });
       if (veto) { suppressed.push(veto); continue; }
-      // #6191: a target that cannot take the verb (works_at toward a meeting or person) skips the rule.
-      if (!targetTakesVerb(r.verb, targetSlug, targetType)) { if (explain) suppressed.push(`${r.id}:target-role`); continue; }
+      if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { if (explain) suppressed.push(`${r.id}:target-role`); continue; }
       if (rule) { suppressed.push(`${r.id}:outranked`); break; }
-      rule = r;
-      if (!explain) return { rule, suppressed, otherLink };
-      break;
+      rule = r; if (!explain) return { rule, suppressed, otherLink, otherSubject }; break;
     }
   }
-  return { rule, suppressed: [...new Set(suppressed)], otherLink };
+  return { rule, suppressed: [...new Set(suppressed)], otherLink, otherSubject };
 }
 
 /** Why inferLinkType chose a type: the rule, how it attached, what it suppressed, and the prior. */
@@ -1482,6 +1449,9 @@ export function inferLinkType(pageType: PageType, context: string, globalContext
 
 /** inferLinkType with its reasons. `pageText` is the whole page (role priors read `globalContext`, which timeline links do not get). */
 export function traceLinkType(pageType: PageType, context: string, globalContext?: string, targetSlug?: string, targetType?: string | null, anchor?: number, pageText?: string, explain = false): LinkTypeTrace {
+  return traceLinkTypeImpl(pageType, context, globalContext, targetSlug, targetType, anchor, pageText, explain);
+}
+function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: string, targetSlug?: string, targetType?: string | null, anchor?: number, pageText?: string, explain = false, pageSlug?: string): LinkTypeTrace {
   const out = (type: string, rule: string | null, attachment: LinkTypeTrace['attachment'] = 'none', suppressed: string[] = [], prior: string | null = null): LinkTypeTrace =>
     ({ type, rule, attachment, suppressed, prior, unit: unitOfRule(rule) ?? unitOfRule(suppressed.find(id => id.startsWith('unit.'))) });
   if (pageType === 'media') {
@@ -1500,7 +1470,7 @@ export function traceLinkType(pageType: PageType, context: string, globalContext
   // (then the Chinese rules), over the verbs that belong to this link: in
   // "works at [A] and also advises [B]", A is works_at and B advises.
   const investorPrior = () => pageType === 'person' && PARTNER_ROLE_RE.test(pageText ?? globalContext ?? '');
-  const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType);
+  const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType, pageType, pageSlug ?? currentPageSlug());
   if (attached?.rule) return out(attached.rule.verb, attached.rule.id, 'attached', attached.suppressed);
   const suppressed = attached?.suppressed ?? [];
   if (attached === undefined) {
@@ -1509,7 +1479,7 @@ export function traceLinkType(pageType: PageType, context: string, globalContext
       for (const m of context.matchAll(r.re)) {
         const veto = unitVerbVeto({ rule: r, context, start: m.index ?? 0, end: (m.index ?? 0) + m[0].length, investorPrior });
         if (veto) { suppressed.push(veto); continue; }
-        if (!targetTakesVerb(r.verb, targetSlug, targetType)) { suppressed.push(`${r.id}:target-role`); continue; }
+        if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { suppressed.push(`${r.id}:target-role`); continue; }
         return out(r.verb, r.id, 'window', suppressed);
       }
     }
@@ -1524,7 +1494,7 @@ export function traceLinkType(pageType: PageType, context: string, globalContext
   // also sit on boards ("board seat at portfolio company") which a naive
   // employee/advisor match would mis-classify; keep investor first so those
   // phrasings resolve correctly.
-  if (pageType === 'person' && globalContext && targetSlug?.startsWith('companies/')) {
+  if (pageType === 'person' && globalContext && !attached?.otherSubject && targetSlug?.startsWith('companies/') && edgeTakesVerb(pageType, 'works_at', targetSlug, targetType)) {
     if (PARTNER_ROLE_RE.test(globalContext)) return out('invested_in', 'prior.investor', attachment, suppressed, 'prior.investor');
     if (ADVISOR_ROLE_RE.test(globalContext)) return out('advises', 'prior.advisor', attachment, suppressed, 'prior.advisor');
     if (EMPLOYEE_ROLE_RE.test(globalContext)) return out('works_at', 'prior.employee', attachment, suppressed, 'prior.employee');
@@ -1644,8 +1614,8 @@ export const FRONTMATTER_LINK_MAP: FrontmatterFieldMapping[] = [
     dirHint: ['companies', 'funds', 'people'] },
   { fields: ['lead'], pageType: 'deal', type: 'led_round', direction: 'incoming',
     dirHint: ['companies', 'funds', 'people'] },
-  // Meeting pages
-  { fields: ['attendees'], pageType: 'meeting', type: 'attended', direction: 'incoming', dirHint: 'people' },
+  // Meeting and transcript pages
+  { fields: ['attendees', 'participants', 'people', 'speakers'], pageType: 'meeting', type: 'attended', direction: 'incoming', dirHint: 'people' },
   // Any page type
   { fields: ['sources'], type: 'discussed_in', direction: 'incoming', dirHint: ['source', 'media'] },
   { fields: ['source'], type: 'source', direction: 'outgoing', dirHint: '' /* already slug-shaped */ },
@@ -1810,24 +1780,37 @@ export function makeResolver(
 
   return {
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
-      let value = name.trim();
-      const colon = value.indexOf(':');
-      if (colon !== -1 && isValidSourceId(value.slice(0, colon))) {
-        if (value.slice(0, colon) !== (opts.sourceId ?? 'default')) return null;
-        value = value.slice(colon + 1);
-      }
+      const sourceId = opts.sourceId ?? 'default';
+      const parsed = parseAttendanceEntry(name);
+      if (parsed.negative || parsed.generic || (parsed.sourcePrefix && parsed.sourcePrefix !== sourceId)) return null;
       const hints = Array.isArray(dirHint) ? dirHint : dirHint ? [dirHint] : [];
-      const cacheKey = JSON.stringify([opts.sourceId ?? 'default', value, hints]);
+      const cacheKey = JSON.stringify([sourceId, name.trim(), hints]);
       if (attendanceCache.has(cacheKey)) return attendanceCache.get(cacheKey)!;
-      const slugs = value.includes('/') ? [value] : [...new Set(hints.flatMap(hint =>
-        [normalizeBasename(value), slugifySegment(value)].map(form => `${hint}/${form}`)))];
-      const matches = await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages
+      const lookupName = parsed.explicitSlug ?? parsed.name ?? '';
+      const email = parsed.email ?? '';
+      if (!lookupName && !email) return null;
+      const foldedName = lookupName && !lookupName.includes('/') ? attendanceNameKey(lookupName) : '';
+      const slugs = !lookupName ? [] : lookupName.includes('/') ? [lookupName] : [...new Set(hints.flatMap(hint =>
+        [normalizeBasename(lookupName), slugifySegment(lookupName), foldedName.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-')]
+          .filter(Boolean).map(form => `${hint}/${form}`)))];
+      const firstPrefix = parsed.isSingleWord && foldedName ? `${escapeSqlLike(foldedName)} %` : '';
+      const foldSql = (expr: string) => `trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(${expr}, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))`;
+      const jbArr = (f: string) => `CASE WHEN jsonb_typeof(frontmatter->'${f}')='array' THEN frontmatter->'${f}' WHEN jsonb_typeof(frontmatter->'${f}')='string' THEN jsonb_build_array(frontmatter->>'${f}') ELSE '[]'::jsonb END`;
+      const emailMatchSql = `($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4)))`;
+      const exactSql = `(slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('aliases')}) al WHERE lower(al)=lower($3) OR ${foldSql('al')}=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6)))))`;
+      const hasEmailSql = `(EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE trim(em) LIKE '%@%'))`;
+      const matches = await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>(`SELECT slug,
+        ${emailMatchSql} AS by_email, ${exactSql} AS exact, ${hasEmailSql} AS has_email
+        FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
-          AND (slug=ANY($2::text[]) OR lower(title)=lower($3)
-            OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array'
-              THEN frontmatter->'aliases' ELSE '[]'::jsonb END) alias WHERE lower(alias)=lower($3))) LIMIT 2`,
-      [opts.sourceId ?? 'default', slugs, value]);
-      const resolved = matches.length === 1 ? matches[0].slug : null;
+          AND (${exactSql} OR ${emailMatchSql} OR ($5::text <> '' AND ${foldSql('title')} LIKE $5 ESCAPE '\\'))
+        ORDER BY by_email DESC, exact DESC, slug ASC
+        LIMIT 4`,
+      [sourceId, slugs, lookupName, email, firstPrefix, foldedName]);
+      const emailHits = matches.filter(r => r.by_email === true);
+      let resolved: string | null = null;
+      if (emailHits.length === 1) resolved = emailHits[0].slug;
+      else if (emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
       if (attendanceCache.size >= attendanceCacheLimit) attendanceCache.clear();
       attendanceCache.set(cacheKey, resolved);
       return resolved;
@@ -1973,7 +1956,7 @@ export function unwrapWikilink(value: string): string {
   if (!match) return value;
   // Take the link target: drop |alias, then #heading / ^block suffixes.
   const target = match[1].split('|')[0].split('#')[0].split('^')[0];
-  return target.trim();
+  return stripEscapedPipeTail(target.trim());
 }
 
 export interface UnresolvedFrontmatterRef {
@@ -2037,61 +2020,62 @@ export async function extractFrontmatterLinks(
   const legacyMappings = FRONTMATTER_LINK_MAP.map(mapping => ({
     ...mapping, fields: mapping.fields.filter(field => !overriddenFields.has(field)),
   }));
+  const attendanceOrigin = isAttendanceOriginPage({ type: pageType, slug, frontmatter });
   for (const mapping of [...legacyMappings, ...packMappings]) {
-    if (mapping.pageType && mapping.pageType !== pageType) continue;
+    const isCanonicalAttendanceMapping = mapping.type === 'attended' && mapping.direction === 'incoming';
+    if (mapping.pageType && (isCanonicalAttendanceMapping ? !attendanceOrigin : mapping.pageType !== pageType)) continue;
     for (const field of mapping.fields) {
       const value = frontmatter[field];
       if (value == null) continue;
       const entries = Array.isArray(value) ? value : [value];
 
       for (const entry of entries) {
-        // Extract the name to resolve. Strings pass through; objects use
-        // the `name` / `slug` / `title` field in that preference order.
         let name: string | null = null;
+        let lookupValue: string | null = null;
         let contextExtra = '';
         if (typeof entry === 'string') {
           name = entry;
+          lookupValue = entry;
         } else if (entry && typeof entry === 'object') {
           const obj = entry as Record<string, unknown>;
-          const n = obj.name ?? obj.slug ?? obj.title;
-          if (typeof n === 'string') {
+          const nonEmpty = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null;
+          const slugPref = isCanonicalAttendanceMapping ? nonEmpty(obj.slug) : null;
+          const email = isCanonicalAttendanceMapping ? nonEmpty(obj.email) : null;
+          const n = nonEmpty(obj.name) ?? nonEmpty(obj.slug) ?? nonEmpty(obj.title);
+          if (n) {
             name = n;
-            // Carry interesting object fields (role, title) into the context.
+            lookupValue = slugPref ?? (email && !n.includes('<') && !n.includes('@') ? `${n} <${email}>` : n);
             const extras: string[] = [];
             if (typeof obj.role === 'string') extras.push(obj.role);
             if (typeof obj.title === 'string' && obj.title !== n) extras.push(obj.title);
             if (extras.length > 0) contextExtra = ` (${extras.join(', ')})`;
+          } else if (email) {
+            name = email;
+            lookupValue = email;
           }
         }
-        if (!name) continue;   // skip numbers, nulls, malformed objects
+        if (!name || !lookupValue) continue;
+        const hasExplicitSlugField = Boolean(entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).slug === 'string' && String((entry as Record<string, unknown>).slug).trim());
+        const canonicalAttendance = isCanonicalAttendanceMapping;
+        const parsedAttendance = canonicalAttendance ? parseAttendanceEntry(lookupValue) : null;
+        if (parsedAttendance && !hasExplicitSlugField && (parsedAttendance.negative || parsedAttendance.generic)) continue;
 
-        // Accept Obsidian `[[wikilink]]` values in frontmatter link fields by
-        // unwrapping to the bare target before resolution. Bare titles pass
-        // through unchanged; the original `name` is preserved for the
-        // unresolved report and edge context.
-        const linkTarget = unwrapWikilink(name);
-        const canonicalAttendance = mapping.type === 'attended' && mapping.direction === 'incoming';
+        const linkTarget = unwrapWikilink(lookupValue);
+        const allowBasename = globalBasename && !parsedAttendance?.sourcePrefix;
         let resolved = await (canonicalAttendance && resolver.resolveAttendance
           ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
-          : resolver.resolve(linkTarget, mapping.dirHint, globalBasename ? { globalBasename, selfSlug: slug } : undefined));
-        if (!resolved && globalBasename && !(canonicalAttendance && resolver.resolveAttendance)
-          && typeof resolver.resolveBasenameMatches === 'function') {
-          // Issue #972 follow-up: extend global_basename resolution to
-          // frontmatter link fields. resolve() can't reach a bare-title
-          // wikilink value (e.g. `sources: "[[2025-12-25_mentor-extraction]]"`)
-          // — it has no '/', so the slug-direct getPage is skipped, and the
-          // field's dirHint may name folders that don't exist in this brain,
-          // so the dir-scoped exact + fuzzy steps miss too. When
-          // link_resolution.global_basename is on, fall back to the SAME
-          // basename index the body bare-wikilink pass uses. Unique-match-only:
-          // ambiguous basenames (e.g. archive duplicates, generic hubs like
-          // `_index`) stay unresolved rather than create a wrong edge.
-          const matches = (await resolver.resolveBasenameMatches(linkTarget))
-            .filter((s) => s !== slug);
+          : parsedAttendance?.sourcePrefix
+            ? Promise.resolve(null)
+            : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
+        if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
+          && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
+          const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
+          if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
+          const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
           if (matches.length === 1) resolved = matches[0];
         }
         if (!resolved) {
-          if (mapping.type === 'attended') attendanceComplete = false;
+          if (mapping.type === 'attended' && (hasExplicitSlugField || isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name))) attendanceComplete = false;
           unresolved.push({ field, name });
           continue;
         }

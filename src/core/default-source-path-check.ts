@@ -52,6 +52,8 @@ export interface DefaultSourcePathInput {
   collidingSourceId: string | null;
   /** Live default-source pages whose source_path also names a live page of collidingSourceId. */
   sharedPages?: number;
+  /** Managed persistence mode for colliding checkouts: true, false, or 'unknown' when the mode could not be read. */
+  managed?: boolean | 'unknown';
 }
 
 export interface DefaultSourcePathAssessment {
@@ -62,7 +64,7 @@ export interface DefaultSourcePathAssessment {
 export function assessDefaultSourcePath(
   input: DefaultSourcePathInput,
 ): DefaultSourcePathAssessment {
-  const { defaultSource, livePages, fileBackedPages, repoPath, repoPathIsDir, collidingSourceId, sharedPages = 0 } = input;
+  const { defaultSource, livePages, fileBackedPages, repoPath, repoPathIsDir, collidingSourceId, sharedPages = 0, managed = false } = input;
   if (!defaultSource) {
     // No `default` row at all is a different, more fundamental problem than
     // this check's scope — leave it to whatever check owns sources-table
@@ -127,6 +129,39 @@ export function assessDefaultSourcePath(
   }
   const rootResolvable = Boolean(repoPath) && repoPathIsDir;
   if (rootResolvable && collidingSourceId) {
+    const sharedNote = sharedPages > 0
+      ? ` ${sharedPages} default-source page(s) share a file path with a live "${collidingSourceId}" page: an earlier ` +
+        `write-through under another spelling of this path (a symlink, a trailing slash, a case or /private alias) or a shared checkout may have ` +
+        `written them into "${collidingSourceId}"'s tree, where its sync imported them as its own pages. Compare those files ` +
+        'with their default-source pages before deleting anything; nothing was changed.'
+      : '';
+    if (managed === 'unknown') {
+      return {
+        status: 'warn',
+        message:
+          `default source has local_path: null and sync.repo_path (${repoPath}) is, or lies inside, source ` +
+          `"${collidingSourceId}"'s own working tree for ${livePages} default-source page(s), and persistence mode could not be read. ` +
+          'Inspect read-only with `gbrain sources writer status --probe --json` before choosing a repair; nothing was changed.' +
+          sharedNote,
+      };
+    }
+    if (managed) {
+      return {
+        status: 'warn',
+        message:
+          `default source has local_path: null and sync.repo_path (${repoPath}) is, or lies inside, source ` +
+          `"${collidingSourceId}"'s own working tree: on a managed brain, managed persistence can materialize the ${livePages} default-source page(s) ` +
+          `into that checkout through the default writer binding, so a sync of "${collidingSourceId}" can import tracked files a second time. ` +
+          'On a managed brain `gbrain sources set-path default <path>` is a manifest-checked rebind that requires matching the current binding\'s manifest, so pointing it at an empty directory does not repair this. ' +
+          'Inspect read-only first (`gbrain sources writer status default --json` and ' +
+          `\`gbrain sources writer status ${collidingSourceId} --json\`). ` +
+          `For confirmed default-only folders that are not tracked by "${collidingSourceId}" (list default-source pages with \`gbrain list --source default --json\`), declaring them under storage.db_only in "${collidingSourceId}"'s gbrain.yml ` +
+          'and adding them to its .gitignore prevents future tracking and re-import; .gitignore alone does not untrack already-tracked files ' +
+          '(see docs/guides/shared-checkout-git.md#untrack for guarded dry-run untracking after declarations are committed). ' +
+          'Ask the user before moving, untracking, or deleting anything; nothing was changed.' +
+          sharedNote,
+      };
+    }
     return {
       status: 'warn',
       message:
@@ -135,12 +170,7 @@ export function assessDefaultSourcePath(
         `unscoped write-through for the ${livePages} default-source page(s), so \`gbrain put\`/` +
         '`gbrain capture` writes never reach disk. Fix with `gbrain sources set-path default <path>` ' +
         '(non-destructive pointer repair).' +
-        (sharedPages > 0
-          ? ` ${sharedPages} default-source page(s) share a file path with a live "${collidingSourceId}" page: an earlier ` +
-            `write-through under another spelling of this path (a symlink, a trailing slash, a case or /private alias) may have ` +
-            `written them into "${collidingSourceId}"'s tree, where its sync imported them as its own pages. Compare those files ` +
-            'with their default-source pages before deleting anything; nothing was changed.'
-          : ''),
+        sharedNote,
     };
   }
   if (rootResolvable) {

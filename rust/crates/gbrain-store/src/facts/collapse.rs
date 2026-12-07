@@ -49,7 +49,7 @@ fn btrim(text: &str) -> &str {
 
 /// `NULLIF(btrim(frontmatter ->> key), '')`.
 fn field(page: &PageRecord, key: &str) -> Option<String> {
-    let text = page.frontmatter.get(key).and_then(jsonb_field_text)?;
+    let text = page.frontmatter.field_text(key)?;
     let trimmed = btrim(&text);
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
@@ -99,6 +99,9 @@ impl Store {
         let body_ids: BTreeSet<i64> = body_ids.iter().copied().collect();
         let mut out = Vec::new();
         for id in ids {
+            if crate::generations::page_marked(&*read, id)? {
+                continue;
+            }
             let Some(page) = read_page_by_id(&*read, id)? else {
                 continue;
             };

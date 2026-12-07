@@ -3,13 +3,13 @@
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 The native store and addon provide explicit transaction handles, savepoints, commit, rollback and page-key
-holds (`crates/gbrain-napi/src/families/transactions.rs`). The TypeScript side is not landed: the current
-`src/core/rust-engine/store-members/transactions.ts` exports no BrainEngine member, so `engine.transaction`,
-`engine.transactionDirect`, `engine.lockPageKeys`, `readTransactionSettings` and `applyTransactionSettings` refuse
-with `engine_capability_missing` on this landing. The JavaScript callback, gating, re-entry and disconnect behaviour
-below is the intended adapter contract, not BrainEngine behaviour available now.
+holds (`crates/gbrain-napi/src/families/transactions.rs`). `src/core/rust-engine/store-members/transactions.ts`
+serves them as `engine.transaction`, `engine.transactionDirect`, `engine.lockPageKeys`, `readTransactionSettings`,
+`applyTransactionSettings` and `declarePersistence`. The JavaScript callback, gating, re-entry and disconnect behaviour
+below is that adapter's contract. `beginSnapshotRead` is not served and refuses with `engine_capability_missing`, so
+the `transactions` capability is not reported even though these individual members are served.
 
-`engine.transaction(fn, opts?)`, `engine.transactionDirect(fn)` and `engine.lockPageKeys(keys)` are meant to run on
+`engine.transaction(fn, opts?)`, `engine.transactionDirect(fn)` and `engine.lockPageKeys(keys)` run on
 the Rust engine with PGLite's observable behaviour. `fn` gets a transaction engine (a clone of the
 engine); every member called on it reads the transaction's own writes, and the whole transaction
 becomes visible to the brain in one commit, or not at all.
@@ -58,16 +58,18 @@ becomes visible to the brain in one commit, or not at all.
     - Inside a transaction, a setting reads back what was last applied in it. The six write trust
       settings and the three attribution settings (`gbrain.write_request`,
       `gbrain.write_principal_kind`, `gbrain.write_principal_id`) go to the write context on the
-      transaction's handle ([`write_trust.md`](write_trust.md)). `gbrain.write_sources`,
-      `gbrain.git_protocol`, `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on
-      the transaction in TypeScript (`RustTransactionScope.settings`).
-      `gbrain.git_protocol` and `gbrain.persistence_protocol` stay on the transaction in
-      TypeScript (`RustTransactionScope.settings`).
+      transaction's handle ([`write_trust.md`](write_trust.md)). The store also holds
+      `gbrain.guest_note` and the managed writer scope settings (`gbrain.write_sources`,
+      `gbrain.git_protocol`, `gbrain.topology_change`), and its managed writer guard reads them there,
+      but the engine does not forward those: `gbrain.write_sources`, `gbrain.git_protocol`,
+      `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on the transaction in
+      TypeScript (`RustTransactionScope.settings`), and `gbrain.guest_note` and
+      `gbrain.topology_change` refuse with `engine_capability_missing`.
     - Any other custom name Postgres accepts, `gbrain` and one or more simple identifiers
       (`^gbrain(\.[a-z_][a-z0-9_]*)+$`), stays on the transaction too, unless schema SQL reads it.
       The names the schema's triggers and functions read and no store writer reads yet
-      (`gbrain.materializing_revision`, `writer_quiesced`, `topology_change`, `refresh_barrier`,
-      `trust_generation_bumped`, `guest_note`, `graduation_run`) refuse, so a caller never sets
+      (`gbrain.materializing_revision`, `refresh_barrier`,
+      `trust_generation_bumped`, `graduation_run`, `shadow_capture_n`) refuse, so a caller never sets
       one that changes Postgres and nothing here.
     - `plan_cache_mode` stays on the transaction too, for the belief batch probe
       (`readLedgerSource` with `batch`). It reads `auto` when unset, inside a transaction or not,
@@ -75,6 +77,29 @@ becomes visible to the brain in one commit, or not at all.
       lower case) or throws `invalid value for parameter "plan_cache_mode": "<value>"`. The store
       has no planner, so the setting changes nothing else.
     - They end with the transaction. A savepoint rollback restores them; a release keeps them.
+    - On a rollback-only transaction every read and apply refuses with the store's aborted error
+      (`invalid_state`, "the transaction is aborted: ..."; 25P02 on PGLite and Postgres), custom
+      and planner names included, and changes nothing. Only a malformed name is refused first, as
+      PGLite and Postgres check the name before they send the statement; an invalid planner value
+      or a name this engine does not keep (`engine_capability_missing`, below) gets the aborted
+      error, as the statement that would check it never runs. A call checks the
+      store (`checkTransaction`, or the write trust members, which check first) and only then reads
+      or changes the settings it keeps, with no wait between the check and the change.
+    - Settings calls on one transaction take effect in the order they were made, as statements on
+      one connection do: a read, apply or savepoint made while an apply runs waits for it, so a
+      read made right after an apply sees all of it and the later of two applies of one name wins.
+      The names and values are copied when the public call is made, before it waits for admission
+      (and on the owner client's rerun of the election), so a caller may reuse its arrays. A copy that
+      fails (an array the caller revoked) ends the call as a rejection, not a throw. A read answers the
+      names it copied; PGLite and Postgres size their answer by the array as it is when the read returns.
+      Known gaps, unchanged from before this ordering and closed by a follow-up that gives each
+      transaction one call queue: on Rust, a write that awaits work of its own before it sends its
+      statement (a `putPage` with a `source_path` reads the source first) is ordered by when that
+      statement is sent, so a trust change made while it waits takes effect first and the page is
+      stored under the later tier, where PGLite and Postgres keep the tier from when the write was
+      called; and a parent's settings call made while a nested transaction opens or rolls back can
+      be saved or restored in part, because the savepoint saves and restores the trust settings
+      and the settings map in separate steps.
     - Outside a transaction an apply keeps nothing, as a lone `set_config(..., true)` on PGLite.
     - A name never set reads `null`. A name set before on the engine reads `''`, as Postgres
       keeps a placeholder for it on the connection.
@@ -109,9 +134,10 @@ read-only transaction`. A transaction becomes read-only two ways:
 - `opts.readOnly` at `transaction(fn, opts)`, Postgres's `BEGIN READ ONLY`. PGLite ignores
   `opts.readOnly`; this one is a deliberate divergence from it. Reads inside see a stable snapshot,
   and the commit writes nothing.
-- `beginSnapshotRead({ readOnly: true })` inside the transaction, Postgres's `SET TRANSACTION READ
-  ONLY`. Writes made before it stay and commit; every write after it refuses. Postgres and PGLite
-  refuse the same writes (`test/engine-parity/transaction-settings.test.ts`).
+- Native `txBrain.setTransactionReadOnly()` inside the transaction, Postgres's `SET TRANSACTION READ
+  ONLY`. Writes made before it stay and commit; every write after it refuses. The BrainEngine member
+  `beginSnapshotRead({ readOnly: true })` still refuses on Rust; Postgres and PGLite serve it
+  (`test/engine-landing-members.test.ts`).
 
 ## How it works
 
@@ -121,6 +147,7 @@ read-only transaction`. A transaction becomes read-only two ways:
 | `txBrain.savepoint()` | the new savepoint depth (1, 2, ...) | `SAVEPOINT` |
 | `txBrain.releaseSavepoint(depth)` / `rollbackSavepoint(depth)` | `null`; only the innermost savepoint can end, any other depth is `invalid_state` | `RELEASE` / `ROLLBACK TO` |
 | `txBrain.setTransactionReadOnly()` | `null`; every later write rejects `read_only_transaction`. `store_closed` once the transaction ended | `SET TRANSACTION READ ONLY` |
+| `txBrain.checkTransaction()` | `null` while the transaction can run a statement; `invalid_state` ("the transaction is aborted: ...") once it is rollback-only, `store_closed` once it ended. Memory only. Every member on a bound store makes the same check before it runs, except `rollbackTransaction` and `clearWriteTrust`, which end the transaction and its context; the transaction settings and the transaction's end call it. The addon loader refuses an addon without it, or with an `abortedTransactionRevision` below the one its source needs (`rust_engine_addon_mismatch`, `engine_abi`) | an aborted transaction's refusal (25P02) |
 | `txBrain.commitTransaction()` | the new commit version; releases the remaining savepoints | `COMMIT` |
 | `txBrain.rollbackTransaction()` | `null`; a no-op once the transaction ended | `ROLLBACK` |
 | `txBrain.holdPageKeys(keys, hinted)` | every held `[sourceId, slug]`, sorted | `pg_advisory_xact_lock` per key |
@@ -133,6 +160,44 @@ scan merges the layers with the base in key order, in both directions, and a pen
 stored record. A statement that fails drops only its own layer, so the caller can catch the error
 and carry on, as with a Postgres statement inside a transaction. A statement that succeeds merges
 into the innermost savepoint, or into the base when there is none.
+
+Some failures cannot be undone in place, so they leave the transaction rollback-only, as Postgres
+leaves a transaction after an error ("current transaction is aborted", SQLSTATE 25P02):
+
+- a statement, savepoint change, commit or page-key change that panics (in JavaScript the call
+  rejects with `internal_error`);
+- a store member that panics after its statements returned, including while the binding encodes its
+  result for JavaScript (the binding's panic boundary calls `Store::abort_after_panic`, since a
+  statement it ran has already merged);
+- a statement's merge into the base that fails part way;
+- id counters that cannot be written back after a failed statement or a savepoint rollback.
+
+While a statement merges into the base, the transaction counts as rollback-only, so a merge that
+stops part way (a store error or a panic) leaves it marked; the mark is cleared when the merge ends.
+From then on every read, write, savepoint and commit on the transaction is refused with
+`invalid_state`, and so is every `readTransactionSettings` or `applyTransactionSettings` call, an invalid planner
+value or a name this engine does not keep included (item 12 above); only `rollbackTransaction` (or dropping the handle) ends it, and the rollback
+keeps nothing the transaction wrote. A panic changes only memory while it unwinds: the running
+statement's layer is dropped and the transaction is marked, with no store call. The id counters
+the statement raised stay in memory, and the rollback writes them forward, so no id is reused.
+After a failed statement, a raised counter that no open savepoint wrote goes back into the base as a
+raise (`raise_counter`), not a direct write, so the id sequence keeps allocating inside a savepoint
+and under concurrent writers. With concurrent writers, a transaction's next id is the larger of the
+shared counter and any raise it has staged, since the shared counter does not see staged writes. An
+id sequence that has reached the largest id refuses the next id with `invalid_state` and does not
+wrap. A
+panic after the store's commit is durable (while the engine publishes the seeded format) does not
+change the result: the commit is reported, even when the panic's payload panics as it is dropped
+and that second payload panics as well (it is never dropped).
+
+Known limits: if the store's own commit panics, the outcome is unknown, as with a lost Postgres
+COMMIT, and that commit's counter floors can be lost. A plain read on another thread can see a
+running statement's uncommitted writes (only vector search waits for the statement). A native
+`Brain` that runs a transaction on a pool of more than one worker can commit before a panicked
+statement on another worker marks the transaction rollback-only. Every shipped path runs the
+transaction on one worker (`TRANSACTION_POOL_THREADS = 1` in `src/core/rust-engine.ts`, pinned by
+`test/rust-engine-transaction-pool-pin.test.ts`); the fix is tracked before the Rust engine can be
+switched on by default and before a multi-user Rust server.
 
 Page-key locks are kept in memory, per layer. The store has a single writer, so no lock record is
 written; the `w` (lock queue) key tag stays reserved. A scan callback must not call the store

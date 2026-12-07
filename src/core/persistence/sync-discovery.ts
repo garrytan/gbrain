@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, realpathSync, type Stats } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts } from '../../commands/sync.ts';
@@ -16,6 +16,7 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import { databaseOnlyPageSql } from './unbound-pages.ts';
 import { validateSlug } from '../utils.ts';
 import { resolveSlugRootMode } from '../sync-anchor.ts';
+import { assertManagedRepoPathApplicable, syncContentDirectory, syncNotApplicableError } from '../sync-applicability.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { unboundBindCommand } from './unbound-source.ts';
@@ -38,6 +39,7 @@ import { gitChildEnv } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { sourceDbOnlyVerdict } from './source-storage.ts';
+import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from './root-registry.ts';
 import { dbOnlyVerdict, storageConfigFromYaml, unresolvedDbOnlyIn } from '../storage-config.ts';
 import { movedDriftHolds, prescreenSyncEntries, type SyncDriftSide } from './sync-prescreen.ts';
 import { sliceEntries, type SyncSliceCursor, type SyncSliceState } from './sync-slices.ts';
@@ -191,6 +193,10 @@ export function syncFilePath(root: string, path: string, maxBytes = SYNC_READ_BO
 /** GBRA-130 A-7: the per-file refusals of a path that is not a readable regular file inside its root (the freeze holds that file `file_unreadable`). */
 export const UNREADABLE_SYNC_FILE = 'unreadable_sync_file';
 const unreadableSyncFile = (error: OperationError): OperationError => Object.assign(error, { detail: UNREADABLE_SYNC_FILE });
+/** True when `root` exists on disk and is a directory; fail-closed on missing or unmounted checkouts. */
+export function isExistingSyncRoot(root: string): boolean {
+  try { return statSync(root).isDirectory(); } catch { return false; } // silent-read-ok: fail closed — missing or unreadable checkout root keeps holds
+}
 export function readSyncFile(root: string, path: string): Buffer | null {
   const absolute = syncFilePath(root, path);
   try { return absolute === null ? null : readFileSync(absolute); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
@@ -277,15 +283,12 @@ export function readManagedSyncRows(engine: BrainEngine, sourceId: string): Prom
     getWorktreeBinding(engine, sourceId)]);
 }
 /** #7973: the checkout's Git top level; a registered root with no Git checkout at or above it is a plain directory, which `gbrain sync` imports without Git. */
-function managedGitTopLevel(root: string, sourceId: string): string {
-  try { return realpathSync(syncGit(root, ['rev-parse', '--show-toplevel']).trim()); }
-  catch (error) {
-    for (let dir = root; ; dir = dirname(dir)) { if (existsSync(join(dir, '.git'))) throw error; if (dir === dirname(dir)) break; }
-    throw opError('sync_not_applicable', `The managed Git sync path does not apply to source ${sourceId}: ${root} is a plain directory, not a Git checkout.`,
+function managedGitTopLevel(root: string, sourceId: string, lastCommit: string | null): string {
+  if (!belongsToGitCheckout(root) && !hasOwnGitFile(root) && !enclosingRepoHasCommit(root, lastCommit)) throw opError('sync_not_applicable', `The managed Git sync path does not apply to source ${sourceId}: ${root} is a plain directory, not a Git checkout.`,
       `Run gbrain sync --source ${sourceId} without --repo or --src-subpath; it imports the directory's files without Git (a file removed from it keeps its page). Nothing was synced.`,
       { reason: 'plain_directory', fix: { argv: ['gbrain', 'sync', '--source', sourceId], consent: [], actor: 'agent', requires_exclusive: false,
         why: 'Sync imports a plain-directory source the way gbrain import does on a repo-less brain.' } });
-  }
+  return realpathSync(syncGit(root, ['rev-parse', '--show-toplevel']).trim());
 }
 /**
  * Validate the current owner and source without enumerating a new manifest. `rows`: `readManagedSyncRows` started by a
@@ -328,7 +331,10 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
     { fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Shows the root the owner registered, to compare with the directory on disk.' } });
   assertConfiguredSyncRoot(root, source.local_path);
-  const gitRoot = managedGitTopLevel(root, sourceId);
+  if (opts.repoPath) await assertManagedRepoPathApplicable(engine, opts);
+  const contentDir = await syncContentDirectory(engine, { sourceId, repoPath: root });
+  if (contentDir) throw syncNotApplicableError(contentDir, opts);
+  const gitRoot = managedGitTopLevel(root, sourceId, source.last_commit);
   const requested = realpathSync(opts.srcSubpath ? resolve(opts.repoPath ?? gitRoot, opts.srcSubpath) : opts.repoPath ?? root);
   if (realpathSync.native(requested) !== realpathSync.native(root) || !isWriteTargetContained(realpathSync.native(root), realpathSync.native(gitRoot))) throw opError('source_changed', 'Sync path does not match this source binding.',
     `The repository path or source subpath given for ${sourceId} does not resolve to its registered root. Run gbrain sync --no-pull --source ${sourceId} without --repo or --src-subpath so it uses the registered root.`,

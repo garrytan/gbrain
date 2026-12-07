@@ -99,6 +99,7 @@ async function runResolverHealth(ctx: DoctorContext): Promise<Check[]> {
 export const resolverHealthEntry: DoctorEntry = {
   name: 'resolver_health',
   emits: ['resolver_health'],
+  scopeAllOnly: true,
   run: runResolverHealth,
 };
 
@@ -136,6 +137,7 @@ export const retrievalReflexEntry: DoctorEntry = {
   name: 'retrieval_reflex_health',
   emits: ['retrieval_reflex_health', 'volunteer_channels', 'memory_verbs_usage'],
   engineChecks: ['volunteer_channels'],
+  scopeAllOnly: true,
   run: runRetrievalReflex,
 };
 
@@ -180,7 +182,7 @@ async function runSkillConformance(ctx: DoctorContext): Promise<Check[]> {
   // `requires:`. Currency is filesystem-only; preconditions need the engine
   // and skip cleanly without one.
   if (scope === 'all' && skillsDir) {
-    checks.push(foreignSkillsCheck(ctx, 'skill_currency') ?? skillCurrencyCheck(skillsDir));
+    checks.push(foreignSkillsCheck(ctx, 'skill_currency') ?? skillCurrencyCheck(skillsDir, { source: ctx.skillsDirResolution.source }));
     checks.push(await skillPreconditionsCheck(skillsDir, engine));
   }
   return checks;
@@ -195,6 +197,7 @@ export const skillConformanceEntry: DoctorEntry = {
     'skill_currency',
     'skill_preconditions',
   ],
+  scopeAllOnly: true,
   run: runSkillConformance,
 };
 

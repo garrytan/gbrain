@@ -38,7 +38,7 @@ import { disposePersistenceConsumer } from '../../src/core/persistence/service.t
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
 import {
-  archiveRustSource, createRustSource, newRustBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
+  archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
 } from './rust-arm.ts';
 
 /** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
@@ -200,6 +200,25 @@ export async function createSource(engine: BrainEngine, backend: ParityBackend, 
   }
 }
 
+/**
+ * Fixture: set a page's `updated_at` to an exact microsecond time (`iso`), for cases that need two pages written in the
+ * same millisecond. BrainEngine has no write that takes a page time, so the SQL arms set it with harness-only SQL. The
+ * Rust store has no such write either: its arm keeps the microsecond time of each write, so a case writes the pages in
+ * the order its stamps put them, and the Rust order matches.
+ */
+export async function stampUpdatedAt(engine: BrainEngine, backend: ParityBackend, sourceId: string, slug: string, iso: string): Promise<void> {
+  switch (backend) {
+    case 'rust':
+      return;
+    case 'pglite':
+    case 'postgres':
+      await engine.executeRaw('UPDATE pages SET updated_at = $3::text::timestamptz WHERE source_id = $1 AND slug = $2', [sourceId, slug, iso]);
+      return;
+    default:
+      return assertNever(backend);
+  }
+}
+
 /** Fixture: archive a source (BrainEngine has no typed "archive source"). Harness-only SQL, as in `createSource`. */
 export async function archiveSource(engine: BrainEngine, backend: ParityBackend, id: string): Promise<void> {
   switch (backend) {
@@ -213,6 +232,15 @@ export async function archiveSource(engine: BrainEngine, backend: ParityBackend,
     default:
       return assertNever(backend);
   }
+}
+
+/**
+ * Fixture: record a live page's file origin, as an importer does. The SQL arms use the typed `refreshPageOrigin`; the Rust
+ * engine does not serve that member yet, so its arm writes the same record through the store.
+ */
+export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend, slug: string, refresh: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
+  if (backend === 'rust') return refreshRustPageOrigin(engine, slug, refresh);
+  await engine.refreshPageOrigin(slug, refresh);
 }
 
 /**

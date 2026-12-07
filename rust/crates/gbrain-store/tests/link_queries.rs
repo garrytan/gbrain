@@ -238,6 +238,100 @@ fn replace_derived_links_preserve_existing_keeps_unchanged_rows() {
 }
 
 #[test]
+fn replace_derived_links_accepts_meeting_and_transcript_attendance_origins_only() {
+    let b = Brain::new("lq-attendance-origins");
+    let (_, person_rev) = b.page("people/alice-example", "default", "person");
+    let inc = b.incarnation("default");
+
+    let put_with_fm = |slug: &str, page_type: &str, fm: Value| -> String {
+        let input: PageInput = serde_json::from_value(json!({
+            "type": page_type,
+            "title": slug,
+            "compiled_truth": "Attendees: Alice Example",
+            "frontmatter": fm,
+        }))
+        .unwrap();
+        let options: PutPageOptions =
+            serde_json::from_value(json!({"sourceId": "default", "index": false})).unwrap();
+        b.store.put_page(slug, &input, &options).unwrap()["knowledge_revision"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let make_item = |origin_slug: &str, origin_rev: &str| -> DerivedItem {
+        serde_json::from_value(json!({
+            "origin": {
+                "slug": origin_slug,
+                "sourceId": "default",
+                "expectedRevision": origin_rev,
+                "sourceIncarnation": inc,
+            },
+            "producers": ["markdown", "frontmatter"],
+            "rows": [{
+                "from_slug": "people/alice-example",
+                "to_slug": origin_slug,
+                "from_source_id": "default",
+                "to_source_id": "default",
+                "link_type": "attended",
+                "link_source": "markdown",
+                "origin_slug": origin_slug,
+                "origin_source_id": "default",
+                "context": "Attendees: Alice Example",
+            }],
+            "includeFrontmatter": true,
+            "preserveExisting": true,
+            "expectedEndpoints": [{
+                "slug": "people/alice-example",
+                "sourceId": "default",
+                "revision": person_rev,
+            }],
+        }))
+        .unwrap()
+    };
+
+    let admitted = [
+        ("meetings/m1", "meeting", json!({})),
+        ("transcripts/t1", "transcript", json!({})),
+        ("conversations/c1", "conversation", json!({})),
+        ("calls/k1", "call", json!({})),
+        ("sources/s1", "source", json!({"subtype": "transcript"})),
+        ("transcripts/s2", "source", json!({})),
+        ("notes/n1", "note", json!({"legacy_type": "meeting"})),
+    ];
+    for (slug, page_type, fm) in admitted {
+        let rev = put_with_fm(slug, page_type, fm);
+        let result = b
+            .store
+            .replace_derived_links(&[make_item(slug, &rev)])
+            .unwrap();
+        assert_eq!(result, vec![json!({"created": 1, "removed": 0})], "{slug}");
+    }
+
+    // Ordinary notes and plain sources without transcript/meeting markers are still refused.
+    for (slug, page_type, fm) in [
+        ("notes/ordinary", "note", json!({})),
+        (
+            "sources/plain-article",
+            "source",
+            json!({"subtype": "article"}),
+        ),
+        ("companies/acme-example", "company", json!({})),
+    ] {
+        let rev = put_with_fm(slug, page_type, fm);
+        let err = b
+            .store
+            .replace_derived_links(&[make_item(slug, &rev)])
+            .unwrap_err();
+        assert!(
+            err.message.starts_with("attendance_origin:"),
+            "{slug}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
 fn remove_by_pages_and_source_and_list_link_sources() {
     let b = Brain::new("lq-sources");
     b.source("other");
@@ -825,7 +919,8 @@ fn long_page_sizes_count_served_bodies_in_characters_and_bytes() {
         id
     };
     // A timeline of [[:space:]] alone counts nothing; U+00A0 is not in the class, so it counts.
-    // The separator (TIMELINE_SEPARATOR) is 21 ASCII characters.
+    // The separator (TIMELINE_SEPARATOR) is 21 ASCII characters. Without the timeline the characters stay the
+    // compiled truth's, but the bytes still count the whole timeline (the read returns it).
     let spaces = put("notes/spaces", "default", "h\u{e9}llo", " \n\t", true);
     let euro = put("notes/euro", "default", "ab", "x\u{20ac}", true);
     let nbsp = put("notes/nbsp", "default", "", "\u{a0}", true);
@@ -857,9 +952,9 @@ fn long_page_sizes_count_served_bodies_in_characters_and_bytes() {
     assert_eq!(
         sizes(false, default_scope),
         json!([
-            { "id": euro, "chars": 2, "bytes": 2 },
-            { "id": spaces, "chars": 5, "bytes": 6 },
-            { "id": nbsp, "chars": 0, "bytes": 0 },
+            { "id": euro, "chars": 2, "bytes": 2 + 4 },
+            { "id": spaces, "chars": 5, "bytes": 6 + 3 },
+            { "id": nbsp, "chars": 0, "bytes": 2 },
         ])
     );
     // Without a source clause the other source's sealed page is read too.

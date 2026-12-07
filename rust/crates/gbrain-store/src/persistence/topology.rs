@@ -21,25 +21,25 @@ const TOPOLOGY_STATES: &[&str] = &["recovering", "committed", "failed"];
 
 /// One stored topology change.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct TopologyChangeRecord {
-    id: String,
-    principal_id: String,
-    request_id: String,
-    digest: String,
-    operation: String,
-    source_id: String,
-    source_incarnation: Option<String>,
-    worktree_ids: Vec<String>,
-    state: String,
+pub(crate) struct TopologyChangeRecord {
+    pub(crate) id: String,
+    pub(crate) principal_id: String,
+    pub(crate) request_id: String,
+    pub(crate) digest: String,
+    pub(crate) operation: String,
+    pub(crate) source_id: String,
+    pub(crate) source_incarnation: Option<String>,
+    pub(crate) worktree_ids: Vec<String>,
+    pub(crate) state: String,
     #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
-    recovery: Option<Value>,
-    recovery_bytes: i64,
-    intent_bytes: i64,
-    terminal_bytes: i64,
+    pub(crate) recovery: Option<Value>,
+    pub(crate) recovery_bytes: i64,
+    pub(crate) intent_bytes: i64,
+    pub(crate) terminal_bytes: i64,
     #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
-    outcome: Option<Value>,
-    created_at_us: i64,
-    updated_at_us: i64,
+    pub(crate) outcome: Option<Value>,
+    pub(crate) created_at_us: i64,
+    pub(crate) updated_at_us: i64,
 }
 
 /// `insertTopologyChange(input)`.
@@ -67,7 +67,7 @@ pub struct TopologyChangeInsert {
     pub outcome: Option<Value>,
 }
 
-fn change_key(principal_id: &str, request_id: &str) -> Vec<u8> {
+pub(crate) fn change_key(principal_id: &str, request_id: &str) -> Vec<u8> {
     let mut key = vec![keys::PERSISTENCE, super::TOPOLOGY];
     key.extend_from_slice(principal_id.as_bytes());
     key.push(0);
@@ -83,7 +83,7 @@ fn principal_prefix(principal_id: &str) -> Vec<u8> {
 }
 
 /// The row as `SELECT *` returns it (times as ISO text; the TypeScript member makes them Dates).
-fn to_row(r: &TopologyChangeRecord) -> Value {
+pub(crate) fn to_row(r: &TopologyChangeRecord) -> Value {
     json!({
         "id": r.id,
         "principal_id": r.principal_id,
@@ -102,6 +102,50 @@ fn to_row(r: &TopologyChangeRecord) -> Value {
         "created_at": iso(r.created_at_us),
         "updated_at": iso(r.updated_at_us),
     })
+}
+
+/// Every topology change record, in key order.
+pub(crate) fn all_change_records(read: &dyn KvRead) -> Result<Vec<TopologyChangeRecord>> {
+    let mut rows = Vec::new();
+    let mut bad = false;
+    scan_prefix(
+        read,
+        &[keys::PERSISTENCE, super::TOPOLOGY],
+        false,
+        &mut |_, v| {
+            match serde_json::from_slice::<TopologyChangeRecord>(v) {
+                Ok(r) => rows.push(r),
+                Err(_) => bad = true,
+            }
+            !bad
+        },
+    )?;
+    if bad {
+        return Err(StoreError::invalid(
+            "a topology change record is not readable",
+        ));
+    }
+    Ok(rows)
+}
+
+fn check_byte_counts(recovery_bytes: i64, intent_bytes: i64, terminal_bytes: i64) -> Result<()> {
+    for (column, value) in [
+        ("recovery_bytes", recovery_bytes),
+        ("intent_bytes", intent_bytes),
+        ("terminal_bytes", terminal_bytes),
+    ] {
+        if value < 0 {
+            return Err(violation(format!("{column} must not be negative")));
+        }
+    }
+    Ok(())
+}
+
+/// Writes one topology change record back under its key. The three byte counts carry
+/// `CHECK (... >= 0)`, so a record with a negative one is refused here for every writer.
+pub(crate) fn put_change_record(tx: &mut dyn KvWrite, r: &TopologyChangeRecord) -> Result<()> {
+    check_byte_counts(r.recovery_bytes, r.intent_bytes, r.terminal_bytes)?;
+    put_json(tx, &change_key(&r.principal_id, &r.request_id), r)
 }
 
 /// The stopped retire requests writer status lists (`readWriterStatusRows`,
@@ -184,15 +228,11 @@ pub(crate) fn insert_topology_change_in(
             input.state
         )));
     }
-    for (column, value) in [
-        ("recovery_bytes", input.recovery_bytes),
-        ("intent_bytes", input.intent_bytes),
-        ("terminal_bytes", input.terminal_bytes),
-    ] {
-        if value < 0 {
-            return Err(violation(format!("{column} must not be negative")));
-        }
-    }
+    check_byte_counts(
+        input.recovery_bytes,
+        input.intent_bytes,
+        input.terminal_bytes,
+    )?;
     let key = change_key(&principal_id, &request_id);
     if get_json::<TopologyChangeRecord>(&*tx, &key)?.is_some() {
         return Err(violation(format!(
@@ -411,6 +451,15 @@ fn all_changes(read: &dyn KvRead) -> Result<Vec<TopologyChangeRecord>> {
 /// record, oldest first. `admission` is a recovering change with no recovery record; `automatic`
 /// is one whose outcome says `expired_only` (as text, `true`).
 pub(crate) fn recovering_topology_rows_in(read: &dyn KvRead) -> Result<Vec<Value>> {
+    let mut rows = recovering_topology_changes_in(read)?;
+    rows.truncate(20);
+    Ok(rows)
+}
+
+/// The graduation drain's topology blocker read (`engine-sql/graduation-drain.ts`
+/// `listGraduationTopologyRecoveries`): every change that is recovering or holds a recovery
+/// record, oldest first, in the row shape `recovering_topology_rows_in` returns.
+pub(crate) fn recovering_topology_changes_in(read: &dyn KvRead) -> Result<Vec<Value>> {
     let has_recovery = |r: &TopologyChangeRecord| r.recovery.as_ref().is_some_and(|v| !v.is_null());
     let mut rows: Vec<TopologyChangeRecord> = all_changes(read)?
         .into_iter()
@@ -419,7 +468,6 @@ pub(crate) fn recovering_topology_rows_in(read: &dyn KvRead) -> Result<Vec<Value
     rows.sort_by_key(|r| r.created_at_us);
     Ok(rows
         .iter()
-        .take(20)
         .map(|r| {
             let expired_only = r.outcome.as_ref().and_then(|o| o.get("expired_only"));
             let automatic = match expired_only {
@@ -481,6 +529,39 @@ impl Store {
         request_ids: &[String],
     ) -> Result<Vec<Value>> {
         find_topology_changes_in(&*self.read()?, principal_id, request_ids)
+    }
+
+    /// `readTopologyChangeDigest(requestId, sourceId)`: the digest of a topology change with this
+    /// request id for this source, whichever principal recorded it, or `None` (the replay read of
+    /// `sources add`, src/core/source-default-search.ts). The SQL has no ORDER BY; (principal,
+    /// request id) is unique, so this takes the first in key order.
+    pub fn read_topology_change_digest(
+        &self,
+        request_id: &str,
+        source_id: &str,
+    ) -> Result<Option<String>> {
+        let request_id = uuid_param(request_id, "requestId")?;
+        let mut found: Option<Result<String>> = None;
+        scan_prefix(
+            &*self.read()?,
+            &[keys::PERSISTENCE, super::TOPOLOGY],
+            false,
+            &mut |_, v| {
+                match serde_json::from_slice::<TopologyChangeRecord>(v) {
+                    Ok(r) if r.request_id == request_id && r.source_id == source_id => {
+                        found = Some(Ok(r.digest));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        found = Some(Err(StoreError::invalid(format!(
+                            "a topology change record: {e}"
+                        ))));
+                    }
+                }
+                found.is_none()
+            },
+        )?;
+        found.transpose()
     }
 }
 

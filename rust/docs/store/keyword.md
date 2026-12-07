@@ -28,7 +28,9 @@ rankers (`keyword/rank.rs`). Their signatures are listed in the `keyword.rs` hea
 
 Every keyword member except `findByTitleFuzzy` refuses:
 
-- a text search configuration other than `english` (`getFtsLanguage()`);
+- a text search configuration other than `english` (`getFtsLanguage()`): the keyword index holds English postings.
+  The query-time readers in other families (the saved-facts match, `wordLexemes`, the facts keyword arms) also
+  serve `german` (`keyword/stem_german.rs`); a configuration without a Snowball port refuses everywhere;
 - a date bound (`afterDate`, `beforeDate`) that is not an ISO date or date-time
   (`YYYY-M-D[( |T|t)H:MM[:SS[.f…]][Z|z|±HH[:MM]]]`) or that is outside the calendar. A fraction of any length rounds
   to the nearest microsecond, a tie to the even one, as Postgres's `rint` does, and may carry into the next second.
@@ -81,9 +83,10 @@ a page named in `owner_only_marks` is hidden too, and under either form a mark k
 owner-only source is gone. `remove_page` writes the marks the SQL delete trigger writes (v322): when the page being
 deleted is itself owner-only lineage (strict form), it marks that page and each concept or question that names it as a
 `concept-provenance` `synthesized_from` input, so a derivative stays hidden after its owner-only input is deleted for
-good, even when the source is later flipped off. The marks live under `M owner_only_mark/pages/<page id>`. Removing
-only the provenance link, or turning the owner-only flag off with nothing deleted, records no mark, as in SQL. The
-store keeps no `derivation_inputs`, so a page that only that table ties to an owner-only row is not hidden by it. The
+good, even when the source is later flipped off. The marks live under `M owner_only_mark/<table>/<row id>`; a page delete
+also marks the page's takes and timeline rows and every row derived from them through `derivation_inputs`. Removing
+only the provenance link, or turning the owner-only flag off with nothing deleted, records no mark, as in SQL. A page
+whose recorded inputs reach an owner-only row, transitively, is hidden too ([facts.md, "Derivation inputs"](facts.md#derivation-inputs-generationsderivation_inputsrs)). The
 engine serves no source delete yet, so a page is deleted by `deletePage`, `deletePages` or `purgeDeletedPages` here.
 
 `ownerOnlyMarkTriggers` (doctor's `owner_only_marks_triggers`, `owner_only_marks.rs` `owner_only_mark_state`) reads the
@@ -141,8 +144,8 @@ exists, every
 write handle chain in `lib.rs` `write_chain`): `K` chunk records mark the chunk; `P` page records mark the page, with
 the record stored before the statement's first write of the key; `M page_search_timeline/<id>`, `b 0x05 page_id` and
 `E page_id ...` mark the page. Other keys mark nothing. The flush at the end of each OCC attempt or bound statement
-resolves the touched set and rebuilds each touched document's postings through the inner handle
-(`keyword/index.rs` `reindex_chunk`, `reindex_page`). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
+resolves the touched set, stages each touched document's postings through the inner handle
+(`keyword/index.rs` `stage_chunk`, `stage_page`; pending records below) and runs the store's upkeep (below). The wrapper forwards `allocate`, `raise_counter`, `add_i64` and
 `counter_below`, and so must every wrapper inside it.
 
 The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
@@ -154,10 +157,76 @@ The postings (`keyword/index.rs`, numbers big-endian, `len` two bytes):
 | `R 0x03 len trigram page_id` | empty: one raw pg_trgm trigram of the page's title (`trgm.rs`, CRC-compacted for multibyte characters), soft-deleted pages included |
 | `R 0x04 len basename page_id` | empty: the page's slug basename, for the handle arm (a basename over 65,535 bytes has none) |
 | `R 0x05 page_id chunk_index`, `R 0x06 page_id` | the forward record: the postings the document owns, `kind(1) len(2) text` each |
+| `R 0x07 page_id chunk_index`, `R 0x08 page_id` | a pending record (store format 13): the document's whole posting set as the last write left it, `kind(1) len(2) text vlen(2) value` each; a write that removes a term, or leaves the document with more than 512 postings (on a store with one writer, a record over 32 KiB), writes the postings instead |
+| `R 0x09` | the pending count: how many pending records exist (an `add_i64` counter) |
+| `R 0x0A` | the pre-fold cursor: the posting key after which the next pre-fold step starts (store format 20); absent when the walk starts at the first pending entry |
 
 The postings are the output of the same `chunk_vector` and page vector code the scan reads, so the store has one
 tokenizer. A vector past the tsvector size cap has no postings and matches nothing, as in the scan. A reindex deletes
 the postings the forward record lists and the new vector lacks, and writes only the entries that changed.
+
+Pending records (`keyword/pending.rs`, store format 13). The postings are keyed by text, so rewriting one page's
+postings used to put or delete a few hundred keys spread over the whole record file, and the copy-on-write tree
+rewrote one leaf per key before the write's disk sync. A write instead stages each touched document. It writes the
+document's pending record, unless the document's effective postings already equal the new set, and adds one to the
+pending count for a new record. Only a write that adds terms or changes positions stages. A write that removes a term
+the stored postings hold (an edit, a purge, a delete) writes the document's postings at once and drops its pending
+record, so no removed text stays in a live keyword record. A document with more than 512 postings
+(`STAGE_MAX_POSTINGS`, which keeps what a read decodes to at most 512 pending records of 512 postings) is not staged
+either: its write goes to the postings at once. On a store with one writer neither is a document whose pending record
+would be over 32 KiB (`STAGE_MAX_BYTES`), so the pre-fold's decode cache, which keeps each pending record three times,
+holds about 50 MiB at most with 512 records pending. That bound covers the records this build stages on one writer:
+records staged with concurrent writers, or by a format-14 build before the upgrade, can be wider, and the cache holds
+more until they retire. A document's effective postings are its pending set when it has one, else its
+postings. Every reader of the postings (`Postings::read`, the basename and title-trigram reads) drops the pending
+documents from the posting lists, ignores their forward records and adds their pending entries, so each member answers
+exactly as when every write rewrote its postings. A build batch writes a document's postings directly and drops its
+pending record. `verify` checks a pending document's set against the set rebuilt from its records, and the pending count
+against the number of pending records.
+
+What moves the pending records into the postings depends on the store (`lib.rs` `write_under` picks the
+`keyword::Upkeep` of each write; `Kv::occ_stats` is `Some` only on the concurrent-writes store):
+
+- One writer, a write with its own commit or a statement of an explicit transaction (every save the TypeScript import
+  makes, and a bulk import): the flush runs one pre-fold step (`keyword/prefold.rs`) after it stages.
+  The step walks the posting keys of every pending document together, in key order, after the cursor record (`R 0x0A`;
+  from the first key when it is absent). For each
+  key it reads the stored value and puts the pending value when they differ. Forward records are not written during
+  the walk. A step visits at most `ceil(pending entries / 128)` keys (`PREFOLD_SLICES`; at least 16, at most 8,192)
+  and spends at most 256 units in the commit (`PREFOLD_BUDGET`: 1 per key put, 1 for a changed cursor record, and for
+  a retirement 1 plus 1 per started 4 KB of the forward record plus 2). A document retires when every one of its
+  posting keys holds its pending value: its full forward record is put and its pending record dropped
+  (`drop_pending`). A retirement that costs more than the whole budget runs in a step that put no key, so no record
+  waits forever. The step writes the cursor record in the same commit: after the last key it visited, or deleted
+  when the walk took every entry. A full fold and a rebuild delete it too. A document that loses the term of the posting key
+  it holds deletes it, and once the write has staged every touched document it is put back at the largest pending
+  posting key before it (deleted when there is none), with one scan of the pending records per write however many
+  documents the write drops, so no removed text stays in it and the next step starts at the next live entry; an edit that keeps that term keeps the record. Repeated
+  edits of one document, even ones that replace every word, never send the walk back to its start. Because the cursor
+  is a record, a process that opens the brain for each save goes on where the last one stopped. The `Store` keeps a
+  decode cache and the waiting retirements (`PrefoldHint`); the cache is checked byte for byte against the records
+  the write reads, each waiting retirement is checked against the record before it runs, and both are dropped when
+  a write fails, so they cost time, never a result. Nothing folds every pending record at once. When 512 records are pending (`SW_PENDING_LIMIT`), a document
+  with no pending record writes its postings at once; so does a document whose pending record would be over 32 KiB,
+  so a retirement costs at most 11 units (1 plus up to 8 for the forward record, plus 2).
+  A statement's step is part of the statement's writes, cursor record included, so a rolled-back statement,
+  savepoint or transaction loses it and leaves no key; the next step starts from the cursor as it was before the
+  statement and redoes the undone work at once.
+- Concurrent writers: the write that brings the count to 64 (`FOLD_AT`) folds every pending record into the postings
+  and forward records (a reindex, as above) and deletes the pending records, in the same transaction. A brain opened
+  this way after one-writer use may hold up to 512 pending records and folds them on its first write.
+
+A pending document's posting keys are the terms its forward record lists plus the pending terms a step put early.
+Readers ignore them while the pending record exists. Whatever replaces or drops a pending record (an edit, a purge, a
+delete, a direct write, a rebuild) first deletes the keys of terms that neither the forward record nor the new postings
+hold (`pending::clear_prefolded`), so no stale key remains. This is store format 20; a build that stops at format 14
+refuses the brain.
+
+Why: a fold of 64 wide documents wrote about 2,300 scattered 4 KB pages in one commit, and on a disk that limits random
+writes its sync took over a second. A walk in key order puts keys that share leaves. A slice per step, not the full
+budget, lets the pending set grow dense enough that neighbouring keys share leaves: a walk that spent the full budget
+on every step kept the set sparse and wrote about 190 pages per save. A crash or a failed write loses the step with
+the write.
 
 The postings serve a read when the state in its snapshot is complete and of `INDEX_VERSION`, and
 `GBRAIN_RUST_KEYWORD_SCAN=1` is not set. A member reads the postings of every lexeme of its match, rank and phrase
@@ -369,10 +438,21 @@ term rarity with `rankOrFallbackByRarity`) and the store answers each statement:
 - `searchKeywordArm(match, rank, options)`: chunks matching `websearch_to_tsquery(match)`, scored with
   `ts_rank(vector, websearch_to_tsquery(rank))` × phrase factor × source factor, the best chunk per page, the
   `innerLimit` (`min((offset + limit) × 3, cap × 3)`) inner window, then `offset` and `limit`.
+  `websearch_to_tsquery` separates words on ASCII whitespace and on the non-ASCII characters of PGLite's
+  `[[:space:]]` class (U+0085, U+2000-U+200A except U+2007, U+2028, U+2029, U+205F, U+3000), as the repository's
+  PGLite (0.4.3) does; PostgreSQL 18 reads only ASCII whitespace there, so the goldens taken from PGLite 0.5.16
+  (PostgreSQL 18.6) hold none of these characters.
 - `keywordRareTermPages(terms, cap)`: per term, the pages holding it, up to `RARE_TERM_CHUNK_CAP` chunks.
 - the slug handles go through `searchKeywordPages` with `handlesOnly`.
 
-The core BM25 member (`store-members/search.ts`) is gone; its napi method and `Store::search_keyword` stay, unused.
+The search and query ops check the `where` filter once more on their finished rows (`keepFrontmatterMatches`), since
+some arms add pages outside the filtered statements. `filterPageIdsByFrontmatter(ids, where)` (`keyword/frontmatter_ids.rs`)
+answers that check: the ids, ascending, whose page frontmatter holds every key, by the same `frontmatter_holds` rule as
+the keyword and vector filters. Like the SQL (`SELECT p.id FROM pages p WHERE p.id = ANY($1)` plus the containment
+clauses), it reads every page row, a soft-deleted one included.
+
+The core BM25 member (`store-members/search.ts`) is gone. Since store format 14 its napi method `searchKeyword` and
+`Store::search_keyword` answer as `searchKeywordArm(query, query, opts)`, and the BM25 word postings they read are gone.
 
 ## CJK queries
 
@@ -444,7 +524,7 @@ The page vector is not stored; `keyword/titles.rs` rebuilds the one PGLite last 
 - `searchKeywordChunks` lets image chunks match, as both SQL engines do; the paging members keep text chunks only.
 - `where` compares a JSON number with a number through f64, where Postgres compares `numeric` exactly; numbers past
   2^53 can match differently.
-- `message_id` is blank when it is only ASCII `[[:space:]]`, as the SQL trims it; other Unicode spaces count as text.
+- `message_id` is blank when it is only `[[:space:]]` as PGLite reads it (U+0085, U+2003 and U+3000 count; U+00A0 does not), as the SQL trims it.
 - Lexemes of 2047 bytes or more are dropped from the vector, as in PG (`MAXSTRLEN`).
 - `searchTitles` trigger form: PGLite's trigger reads the timeline entries that exist when the page row is written;
   the store approximates that with the entries created no later than `updated_at`. A NULL timeline reads the lead

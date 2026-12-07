@@ -72,6 +72,19 @@ describe('composeSessionStartWithSections', () => {
     expect(out.quiet).toBe(false);
     expect(out.text).not.toContain(first.text);
   });
+
+  test('at_risk uses its short fallback whole before dropping when core leaves tight room', () => {
+    const atRisk: SessionStartSection = {
+      name: 'at_risk',
+      text: 'Needs you this week:\n' + '- overdue item for acme-example '.repeat(60),
+      fallback: 'at_risk: 3 items need you; call at_risk.',
+    };
+    const core = 'c'.repeat(CLAUDE_HOOK_OUTPUT_CAP_CHARS - 400);
+    const out = composeSessionStartWithSections(core, [atRisk], [COACH], new Set([COACH]));
+    expect(out.text).toContain(atRisk.fallback!);
+    expect(out.text).not.toContain(COACH);
+    expect((out.text + '\n').length).toBeLessThanOrEqual(CLAUDE_HOOK_OUTPUT_CAP_CHARS);
+  });
 });
 
 describe('first-session outcome log', () => {

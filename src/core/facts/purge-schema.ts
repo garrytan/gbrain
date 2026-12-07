@@ -87,6 +87,45 @@ CREATE TABLE IF NOT EXISTS needs_rederive (
 ${RLS('needs_rederive')}
 `;
 
+/** `needs_rederive.derived_id` as a bigint when it is a non-negative signed 64-bit row id (0..=9223372036854775807), else NULL: the cast never fails. */
+export const rederiveRowIdSql = (alias: string) => `CASE WHEN ${alias}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${alias}.derived_id ~ '^[1-9][0-9]{18}$' AND ${alias}.derived_id <= '9223372036854775807') THEN ${alias}.derived_id::bigint END`;
+
+/** The source of the row a `needs_rederive` mark names (a take's and a timeline row's is its page's); NULL when the row is gone or is not in one of these four tables. */
+export function rederiveOwnerSql(alias: string): string {
+  const id = rederiveRowIdSql(alias);
+  return `CASE ${alias}.derived_table
+    WHEN 'pages' THEN (SELECT rop.source_id FROM pages rop WHERE rop.id = ${id})
+    WHEN 'facts' THEN (SELECT rof.source_id FROM facts rof WHERE rof.id = ${id})
+    WHEN 'takes' THEN (SELECT rop.source_id FROM takes rot JOIN pages rop ON rop.id = rot.page_id WHERE rot.id = ${id})
+    WHEN 'timeline_entries' THEN (SELECT rop.source_id FROM timeline_entries roe JOIN pages rop ON rop.id = roe.page_id WHERE roe.id = ${id})
+  END`;
+}
+
+/**
+ * #10924: moves each mark filed under a source other than its row's own to that source. Releases before the fix filed
+ * a cross-source mark under the purged input's source, so deleting that source cascaded the mark away and the derived
+ * row became readable again. `scopeParam` (for example `$1`) limits the statement to marks filed under one source.
+ * Re-running it changes nothing.
+ */
+export function rehomeNeedsRederiveSql(scopeParam?: string): string {
+  return `UPDATE needs_rederive nr SET source_id = resolved.owner_source_id
+    FROM (SELECT n.derived_table, n.derived_id, ${rederiveOwnerSql('n')} AS owner_source_id
+            FROM needs_rederive n${scopeParam ? ` WHERE n.source_id = ${scopeParam}` : ''}) resolved
+   WHERE nr.derived_table = resolved.derived_table AND nr.derived_id = resolved.derived_id
+     AND nr.source_id IS DISTINCT FROM resolved.owner_source_id
+     AND EXISTS (SELECT 1 FROM sources s WHERE s.id = resolved.owner_source_id)`;
+}
+
+/**
+ * #10924: clears cached `pages.emotional_weight` on any page that owns a `needs_rederive`-marked take so a marked take
+ * cannot keep inflating salience scores until the next recomputation. Idempotent.
+ */
+export function clearMarkedTakeEmotionalWeightSql(): string {
+  return `UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
+    WHERE id IN (SELECT DISTINCT t.page_id FROM needs_rederive nr JOIN takes t ON t.id = ${rederiveRowIdSql('nr')} WHERE nr.derived_table = 'takes')
+      AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`;
+}
+
 /**
  * The guards. Installed by the migration only (facts and takes are created by
  * migrations, not schema.sql). Each serializes with a purge through a shared

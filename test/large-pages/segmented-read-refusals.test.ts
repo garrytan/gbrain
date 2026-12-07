@@ -115,7 +115,7 @@ for (const kind of testBackends()) {
     test('entity builds the same card from the segmented lead as from the inline body', async () => {
       expect(content().indexOf('Met Bob Example')).toBeLessThan(EXCERPT_LEAD_BYTES);
       for (const remote of [false, true]) {
-        const [inline, segmented] = await Promise.all((['inline', 'segmented'] as const).map(s => call(s, 'entity', { name: 'Zara Example' }, remote)));
+        const [inline, segmented] = await Promise.all((['inline', 'segmented'] as const).map(s => call(s, 'entity', { name: 'Zara Example', ...(remote ? { include_meta: true } : {}) }, remote)));
         expect(segmented.found).toBe(true);
         expect(segmented.card.identity_excerpt?.length).toBeGreaterThan(0);
         const comparable = (r: Record<string, any>) => {

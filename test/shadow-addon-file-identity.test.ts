@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { addonPath, cachedManifestPath, loadRustEngineAddonSync, type RustAddonLoaderDeps } from '../src/core/rust-engine/addon-loader.ts';
-import { RUST_ENGINE_ABI } from '../src/core/rust-engine/addon-manifest.ts';
+import { RUST_ABORTED_TRANSACTION_REVISION, RUST_ENGINE_ABI } from '../src/core/rust-engine/addon-manifest.ts';
 import { addonFileSha256, buildEpochInputs, computeRunningInputs, resetRunningInputsCache } from '../src/shadow/epoch-inputs.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -26,6 +26,9 @@ const sha = (path: string): string => createHash('sha256').update(readFileSync(p
 /** Runs `fn` with the process override naming `file` too: the cache key reads it, and so did the digest reader before it took the loaded file. */
 const inEnv = (file: string, fn: () => void): Promise<void> => withEnv({ GBRAIN_RUST_ENGINE_ADDON: file }, async () => fn());
 
+/** The loader refuses an addon whose Brain lacks checkTransaction or that reports an older aborted-transaction revision; the fakes are current. */
+class CurrentBrain { checkTransaction(): Promise<void> { return Promise.resolve(); } }
+
 /** A scratch addon file and loader deps that "load" it without native code: the loader's own env names the file, and dlopen returns a fake addon. */
 function scratchAddon(onDlopen: (path: string) => void = () => {}): { dir: string; file: string; deps: Partial<RustAddonLoaderDeps> } {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-addon-identity-'));
@@ -34,7 +37,7 @@ function scratchAddon(onDlopen: (path: string) => void = () => {}): { dir: strin
   writeFileSync(file, 'addon bytes A');
   const deps: Partial<RustAddonLoaderDeps> = {
     env: { GBRAIN_RUST_ENGINE_ADDON: file }, target: 't',
-    dlopen: (path) => { onDlopen(path); return { engineAbi: RUST_ENGINE_ABI, target: 't', engineBuild: 'b', catalogVersion: 3, formatVersions: [] }; },
+    dlopen: (path) => { onDlopen(path); return { engineAbi: RUST_ENGINE_ABI, abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION, target: 't', engineBuild: 'b', catalogVersion: 3, formatVersions: [], Brain: CurrentBrain }; },
   };
   return { dir, file, deps };
 }
@@ -90,7 +93,7 @@ describe('the epoch records the digest of the addon the process loaded (finding 
   test('a load the loader did not make names no file, so it has no digest', async () => {
     const { file } = scratchAddon();
     await inEnv(file, () => {
-      const built = { ok: true as const, addon: { engineAbi: RUST_ENGINE_ABI, target: 't', engineBuild: 'b', catalogVersion: 3, formatVersions: [] } };
+      const built = { ok: true as const, addon: { engineAbi: RUST_ENGINE_ABI, abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION, target: 't', engineBuild: 'b', catalogVersion: 3, formatVersions: [], Brain: CurrentBrain } };
       expect(buildEpochInputs('seed-1', built).rust_addon_sha256).toBe('unreadable');
       expect(addonFileSha256(undefined)).toBeNull();
       expect(sha(file)).toHaveLength(64); // the file itself is readable: only its link to a load is missing
@@ -150,13 +153,16 @@ describe('the loaded file is the file that was checked and the code that runs (p
       const file = addonPath(rustDir, eb, RELEASE_T, digest);
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, b);
-      writeFileSync(cachedManifestPath(rustDir, '9.9.9.9'), JSON.stringify({ gbrain_version: '9.9.9.9', engine_abi: RUST_ENGINE_ABI, engine_build: eb, targets: { [RELEASE_T]: { asset: `gbrain-engine-rust-${RELEASE_T}.node`, sha256: digest, bytes: b.length } } }));
+      const manifestPath = cachedManifestPath(rustDir, '9.9.9.9');
+      const stagedManifest = `${manifestPath}.tmp`;
+      writeFileSync(stagedManifest, JSON.stringify({ gbrain_version: '9.9.9.9', engine_abi: RUST_ENGINE_ABI, engine_build: eb, targets: { [RELEASE_T]: { asset: `gbrain-engine-rust-${RELEASE_T}.node`, sha256: digest, bytes: b.length } } }));
+      renameSync(stagedManifest, manifestPath);
       return file;
     };
     const file = install(bytes, build);
     const deps: Partial<RustAddonLoaderDeps> = {
       env: {}, rustDir, version: '9.9.9.9', target: RELEASE_T, computeDigest: (path) => sha(path),
-      dlopen: () => ({ engineAbi: RUST_ENGINE_ABI, target: RELEASE_T, engineBuild: JSON.parse(readFileSync(cachedManifestPath(rustDir, '9.9.9.9'), 'utf8')).engine_build, catalogVersion: 3, formatVersions: [] }),
+      dlopen: () => ({ engineAbi: RUST_ENGINE_ABI, abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION, target: RELEASE_T, engineBuild: JSON.parse(readFileSync(cachedManifestPath(rustDir, '9.9.9.9'), 'utf8')).engine_build, catalogVersion: 3, formatVersions: [], Brain: CurrentBrain }),
     };
     return { rustDir, file, deps, install };
   }

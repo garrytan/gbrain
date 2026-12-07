@@ -17,7 +17,10 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { __setPickerTransportForTests, PickerHttpError, type PickerRequest } from '../src/core/skills/resolver/router-http.ts';
+import { __setPickerTransportForTests, PickerHttpError, type PickerRequest } from '@gskills/core/testing';
+import { CJK_SLUG_CHARS } from '../src/core/cjk.ts';
+const CJK_RE = new RegExp(`[${CJK_SLUG_CHARS}]`, 'g');
+const estimateTokens = (s: string) => { if (!s) return 0; const cjk = s.match(CJK_RE)?.length ?? 0; return cjk + Math.ceil((s.length - cjk) / 4); };
 import { buildSkillIndex, resolveSkills } from '../src/core/skills/resolver/index.ts';
 import { parsePickerReply, PICKER_DESCRIPTION_CHARS, PICKER_FULL_CATALOG_MAX, PICKER_MAX_OUTPUT_TOKENS, PICKER_PICKS, PICKER_PROMPT_VERSION, PICKER_REASONING_OUTPUT_TOKENS, PICKER_SHORTLIST, pickerPrompt, readRouterSpend, routerTimeoutMs } from '../src/core/skills/resolver/router.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
@@ -106,14 +109,58 @@ describe('parsePickerReply', () => {
     expect(parsePickerReply('Draft:\n```json\n{"needed": true, "skills": ["a"]}\n```\nFinal: []', known)).toEqual({ needed: false, ids: [] });
     expect(parsePickerReply('Draft:\n```json\n{"needed": true, "skills": ["a"]}\n```\nNote {unmatched\nFinal: {"needed": false, "skills": []}', known)).toEqual({ needed: false, ids: [] });
   });
+
+  test('clean conversational abstentions without JSON or known skill ids parse as abstain while unsafe replies stay parse_failed', () => {
+    const realistic = new Set(['acme:notes', 'calendar-sync', 'email-triage']);
+    expect(parsePickerReply('No skill is needed for this message.', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('No skills are needed — just a quick greeting.', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('None of the skills apply to this message.', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('None of the listed skills are needed here.', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('No relevant skills apply here!', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('```\nNo skill needed.\n```', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('```json\n[].\n```', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('{"needed": false, "skills": []}.', realistic)).toEqual({ needed: false, ids: [] });
+    // Safety: mentioning a known skill id or bare name, containing '{' or '[', non-abstention text, or rambling prose stays parse_failed.
+    expect(parsePickerReply('No skill needed, maybe calendar-sync?', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the skills except acme:notes apply.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the skills except notes apply.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill needed {"needed": true, "skills": [', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill needed: ["calendar-sync"]', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the above are true about Lisbon.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No, I cannot help with that.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill ' + 'explanation '.repeat(30), realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nActually, use calendar-sync.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```text\n[]\n```\nWait, {"needed": true, "skills": ["calendar-sync"', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\n[]\n```\nWait, {"needed": true, "skills": ["calendar-sync"', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nActually try something else.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nMore text\n```\nDone\n```', realistic)).toEqual({ code: 'parse_failed' });
+    // Slash and non-ASCII skill IDs in JSON catalogs must still be caught by mentionsKnownSkill, and hedged prose must fall back.
+    const slashIds = new Set(['ops/calendar', 'café/résumé']);
+    expect(parsePickerReply('No skills except ops/calendar apply.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill needed: ops/calendar.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skills needed for café/résumé.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skills are required; run /calendar-sync.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill is strictly needed, but the assistant could prep for the meeting.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the skills fit exactly; maybe the calendar one.', realistic)).toEqual({ code: 'parse_failed' });
+  });
 });
 
 describe('the picker prompt version', () => {
+  test('pickerPrompt v3 leads with positive routing and drops default-deny over-abstention phrases', () => {
+    expect(PICKER_PROMPT_VERSION).toBe(3);
+    const p = pickerPrompt([{ id: 'acme:people', description: 'Look up a person' }]);
+    expect(p).toContain('"needed": true');
+    expect(p).not.toContain('Set "needed": false and "skills": [] unless');
+    expect(p).not.toContain('group-chat chatter');
+    expect(p).not.toContain('stray keyword');
+    expect(p.indexOf('"needed": true')).toBeLessThan(p.indexOf('Abstain'));
+  });
   test('the request shape a model can be trained on is pinned to PICKER_PROMPT_VERSION', () => {
     const shape = JSON.stringify({ prompt: pickerPrompt([{ id: 'gbrain:people', description: 'Look up a person' }, { id: 'gbrain:bare', description: '' }]), PICKER_DESCRIPTION_CHARS, PICKER_MAX_OUTPUT_TOKENS, PICKER_REASONING_OUTPUT_TOKENS, PICKER_PICKS });
     const pinned: Record<number, string> = {
       1: '8e10264d1ba3604ae0e96028efba13474c9350982bd7b35d22ce16ac23ae9f11',
       2: 'c63e7063353c47dca069c097cf0ddcc9bb68f0787e710aa28e61eaf971741034',
+      3: 'a0ee50837837f0c0b58c4a4146d0eac538a09605f9b33e88becfd7c4cbb4cbbb',
     };
     expect({ version: PICKER_PROMPT_VERSION, sha256: createHash('sha256').update(shape).digest('hex') }).toEqual({ version: PICKER_PROMPT_VERSION, sha256: pinned[PICKER_PROMPT_VERSION]! });
   });
@@ -630,7 +677,9 @@ describe('a compat: model on an OpenAI-compatible endpoint', () => {
       return (await readRouterSpend(h)).charged_usd;
     };
     const body = { chat_template_kwargs: { note: 'x'.repeat(3000) } };
-    expect(await spent({ router_extra_body: body }) - await spent({})).toBeCloseTo(Buffer.byteLength(JSON.stringify(body)) / 1e6, 6);
+    const delta = await spent({ router_extra_body: body }) - await spent({});
+    expect(delta).toBeCloseTo(Math.ceil(estimateTokens(JSON.stringify(body)) * 1.25) / 1e6, 5);
+    expect(delta).toBeGreaterThan(0);
   });
 
   test('partial or non-finite token counts keep the whole reservation, and the ledger stays a number', async () => {
@@ -785,7 +834,7 @@ describe('the daily spend cap', () => {
     let reserved = -1;
     __setPickerTransportForTests(async (req) => {
       reserved = (await readRouterSpend(h)).charged_usd;
-      return { text: '{"needed": true, "skills": ["gbrain:people"]}', refused: false, usage: { input: 0, cacheRead: 0, cacheWrite: req.system.length + req.message.length, output: req.maxTokens } };
+      return { text: '{"needed": true, "skills": ["gbrain:people"]}', refused: false, usage: { input: 0, cacheRead: 0, cacheWrite: estimateTokens(req.system) + estimateTokens(req.message), output: req.maxTokens } };
     });
     await turn(h, '会议纪要'.repeat(200));
     const settled = (await readRouterSpend(h)).charged_usd;
@@ -962,7 +1011,7 @@ describe('the picker and deprecated skills', () => {
     const out = (await resolveSkills({ message: 'alpha-widget reconciliation', harness: 'claude-code' }, { home: h, catalogs: ['c'], router: true })).output;
     expect(seenReq!.cacheSystem).toBe(false);
     const p = canonicalLookup('anthropic:claude-haiku-5-5')!;
-    const estIn = Buffer.byteLength(seenReq!.system) + Buffer.byteLength(seenReq!.message) + 64;
+    const estIn = Math.ceil((estimateTokens(seenReq!.system) + estimateTokens(seenReq!.message) + 64) * 1.25);
     const expectedBase = Math.round(((estIn * p.input + PICKER_MAX_OUTPUT_TOKENS * p.output) / 1e6) * 1e6) / 1e6;
     const withWriteSurcharge = Math.round(((estIn * p.cache_write! + PICKER_MAX_OUTPUT_TOKENS * p.output) / 1e6) * 1e6) / 1e6;
     expect(out.router?.est_usd).toBe(expectedBase);

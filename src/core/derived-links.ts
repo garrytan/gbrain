@@ -10,6 +10,7 @@ import { replaceWantedLinks, type WantedLinksReplacement } from './wanted-links-
 import { applyTemporalEvidence, relationshipKeysForOrigin, type TemporalBody } from './link-temporal-apply.ts';
 import { primeRelationSemantics } from './link-semantics-pack.ts';
 import { effectiveRangesEnabled, LINK_EXTRACTION_GENERATION_KEY, type LineGrammarSettings } from './line-grammar.ts';
+import { isAttendanceOriginPage } from './attendance-extraction.ts';
 
 export interface DerivedLinkOrigin {
   slug: string;
@@ -299,7 +300,7 @@ async function publishDerivedLinks(tx: BrainEngine, origin: DerivedLinkOrigin, p
     && row.to_slug === origin.slug && row.to_source_id === origin.sourceId
     && (row.from_slug !== origin.slug || row.from_source_id !== origin.sourceId));
   if (reversed.length) {
-    if (snapshot.page.type !== 'meeting' || reversed.some(row => row.link_source !== 'frontmatter' && !opts.expectedEndpoints?.some(endpoint =>
+    if (!isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter }) || reversed.some(row => row.link_source !== 'frontmatter' && !opts.expectedEndpoints?.some(endpoint =>
       endpoint.slug === row.from_slug && endpoint.sourceId === row.from_source_id))) {
       throw new TypeError('Canonical attendance requires a meeting origin and revision-bound person endpoints');
     }

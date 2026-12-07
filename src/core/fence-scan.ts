@@ -259,7 +259,7 @@ function fenceRunStart(s: string, start: number, end: number): number {
 }
 
 /** The opener run (e.g. "```") when the line opens a fenced code block. */
-function fenceOpenerAt(s: string, start: number, end: number): string | null {
+export function fenceOpenerAt(s: string, start: number, end: number): string | null {
   const p = fenceRunStart(s, start, end);
   if (p === -1) return null;
   const c = s[p]!;
@@ -278,7 +278,7 @@ function opensFenceAsLong(s: string, start: number, end: number, opener: string)
   return !!inner && inner[0] === opener[0] && inner.length >= opener.length;
 }
 
-function closesFence(s: string, start: number, end: number, opener: string): boolean {
+export function closesFence(s: string, start: number, end: number, opener: string): boolean {
   const p = fenceRunStart(s, start, end);
   if (p === -1 || s[p] !== opener[0]) return false;
   let q = p;
@@ -286,6 +286,19 @@ function closesFence(s: string, start: number, end: number, opener: string): boo
   if (q - p < opener.length) return false;
   for (let k = q; k < end; k++) if (s[k] !== ' ' && s[k] !== '\t') return false;
   return true;
+}
+
+/**
+ * Advance CommonMark code-fence state across one line (no trailing `\n`; optional `\r` stripped):
+ * returns the next open fence run (`null` when outside) and whether this line opened or closed a fence.
+ */
+export function stepCodeFence(line: string, open: string | null): { open: string | null; isFenceLine: boolean } {
+  const end = line.endsWith('\r') ? line.length - 1 : line.length;
+  if (open !== null) {
+    return closesFence(line, 0, end, open) ? { open: null, isFenceLine: true } : { open, isFenceLine: false };
+  }
+  const opened = fenceOpenerAt(line, 0, end);
+  return opened !== null ? { open: opened, isFenceLine: true } : { open: null, isFenceLine: false };
 }
 
 function pushInlineCodeRanges(s: string, start: number, end: number, out: Array<[number, number]>): void {
@@ -365,6 +378,13 @@ export function countOutsideCode(body: string, needle: string, code?: MarkdownCo
   return n;
 }
 
+export function repeatsOutsideCode(body: string, marker: string, code?: MarkdownCodeMap): boolean {
+  if (!body.includes(marker)) return false;
+  code ??= scanMarkdownCode(body);
+  const first = indexOfOutsideCode(body, marker, 0, code);
+  return first !== -1 && indexOfOutsideCode(body, marker, first + marker.length, code) !== -1;
+}
+
 /**
  * Offset where an unclosed fenced code block opens (it runs to EOF), or -1.
  * Fence writers insert a new fence above it so the fence is not rendered as
@@ -442,9 +462,10 @@ export function locateOutsideCode(
   body: string,
   begin: string,
   end: string,
+  code?: MarkdownCodeMap,
 ): { beginIdx: number; endIdx: number } {
   if (!body.includes(begin) && !body.includes(end)) return { beginIdx: -1, endIdx: -1 };
-  const code = scanMarkdownCode(body);
+  code ??= scanMarkdownCode(body);
   const beginIdx = indexOfOutsideCode(body, begin, 0, code);
   return { beginIdx, endIdx: indexOfOutsideCode(body, end, beginIdx + begin.length, code) };
 }

@@ -1,7 +1,7 @@
 import type { PageReadScope, PageReadPolicy } from '../types.ts';
 import { privatePagesFilterForCaller } from './private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { pageEligibleSql } from '../eligibility/sql.ts';
+import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 
 /** Preserve unrestricted local reads while retaining source-only restrictions. */
 export function hasReadPolicy(scope?: PageReadPolicy): boolean {
@@ -12,7 +12,7 @@ export function hasReadPolicy(scope?: PageReadPolicy): boolean {
 /** Callers supply fixed SQL aliases; all policy values are bound parameters. */
 export function pageReadFilter(
   alias: string,
-  scope: PageReadScope | undefined,
+  scope: (PageReadScope & { includeQuarantined?: boolean }) | undefined,
   params: unknown[],
   live = false,
 ): string {
@@ -28,7 +28,8 @@ export function pageReadFilter(
   if (scope?.minTrust || scope?.suppressFlagged) clauses.push(pageEligibleSql(alias, { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }));
   if (live) clauses.push(
     `${alias}.deleted_at IS NULL`,
-    quarantineFilterFragment(alias),
+    rederiveHiddenSql('pages', alias),
+    ...(scope?.includeQuarantined ? [] : [quarantineFilterFragment(alias)]),
     `EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${alias}.source_id AND NOT read_source.archived)`,
   );
   return clauses.length ? clauses.join(' AND ') : 'TRUE';

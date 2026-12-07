@@ -407,11 +407,10 @@ pub(crate) fn writer_release_rows_in(
                     .iter()
                     .take(*limit)
                     .map(|p| {
-                        // octet_length of a NULL (segmented) body is NULL, and so is the sum.
+                        // octet_length of a NULL (segmented) body is NULL, and so is the sum. The
+                        // frontmatter counts as `frontmatter::text`, with Postgres's digits.
                         let bytes = p.compiled_truth.as_deref().map(|truth| {
-                            truth.len()
-                                + p.timeline.len()
-                                + Value::Object(p.frontmatter.clone()).to_string().len()
+                            truth.len() + p.timeline.len() + p.frontmatter.pg_text().len()
                         });
                         json!({
                             "slug": p.slug,

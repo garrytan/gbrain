@@ -30,11 +30,10 @@ import { corpusSpoolDir, parseWbFileName } from '../core/context/corpus-segments
 import { freezeSessionSource, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
 import { loadCoreBlock } from '../core/core-memory.ts';
 import { opError } from '../core/ops/contract.ts';
-import { atRiskLineFromEngine, coreTrustIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
+import { atRiskLineFromEngine, coreTrustIdentity, isV2CoreIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
 import type { TurnContextResult } from '../core/context/turn-context.ts';
 import { attachBrief, briefEnabled, resetBriefLedger, sessionStartBrief, SESSION_BRIEF_CUTOFF_MS, withBriefDeadline } from '../core/context/proactive-brief.ts';
 import { proactiveEligibility } from '../core/eligibility/registry.ts';
-import { readHotMemorySessionOnly } from '../core/facts/meta-hook.ts';
 import { fitSessionStartSections, type SessionStartSection } from '../core/context/session-start-sections.ts';
 import type { FirstSessionLane } from '../core/onboard/first-session.ts';
 
@@ -68,7 +67,7 @@ async function serveCorpusDir(engine: BrainEngine): Promise<string> {
 async function coreForSession(engine: BrainEngine, sourceId: string): Promise<TurnContextResult['core'] | null> {
   try {
     const block = await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true });
-    return { text: block.text, revision: block.revision, chars_used: block.chars_used, chars_limit: block.chars_limit, truncated: block.truncated };
+    return { text: block.text, revision: block.revision, chars_used: block.chars_used, chars_limit: block.chars_limit, truncated: block.truncated, pages: block.pages.map((p) => ({ source_id: p.source_id, slug: p.slug, chars: p.chars })) };
   } catch {
     return null;
   }
@@ -109,17 +108,20 @@ export function makeContextPackIpcHandler(
     // array is a CONFIRMED empty manifest and settles the poll.
     const sessionSource = typeof req.sourceId === 'string' && req.sourceId.trim() ? req.sourceId : defaultSource;
     if (req.coreOnly === true) {
-      // #5575 ENG-11: the trust identity is read before the core content; a
-      // client memo whose identity still matches is revalidated without assembly.
-      const identity = await coreTrustIdentity(engine);
+      // #5575 ENG-11 + sb2-01 A1: the v2 trust identity (brain, sources, trust
+      // policy generation/eligibility, and world withdrawal digest) is read
+      // before the core content; a client memo whose v2 identity still matches
+      // is revalidated without assembly, and an unreadable identity fails closed.
+      const identity = await coreTrustIdentity(engine, sessionSource);
       // The OpenClaw lane reads the pressure gate on the same fetch; it checks remember's availability itself.
       const pressure = await readPressureGate(engine, true).catch(() => null);
       const learned = await learnedLineFromEngine(engine, sessionSource);
       const atRisk = req.atRisk === true && opts.firstSessionLane === 'owner' ? await atRiskLineFromEngine(engine, sessionSource) : null;
       const base = { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(pressure ? { pressure } : {}), ...(learned ? { learned } : {}), ...(atRisk ? { atRisk } : {}) };
-      if (identity !== null && identity === req.coreIdentity) return { ...base, coreTrust: { identity, unchanged: true } };
+      if (identity === null) return base;
+      if (isV2CoreIdentity(identity) && identity === req.coreIdentity) return { ...base, coreTrust: { identity, unchanged: true } };
       const core = await coreForSession(engine, sessionSource);
-      return { ...base, ...(core ? { core } : {}), ...(core && identity !== null ? { coreTrust: { identity, unchanged: false } } : {}) };
+      return { ...base, ...(core ? { core } : {}), ...(core ? { coreTrust: { identity, unchanged: false } } : {}) };
     }
     // #6268: the transport's bound-source check [CX2-10] already refuses a
     // foreign sourceId; the handler refuses too (direct callers), never
@@ -238,7 +240,6 @@ export function makeContextPackIpcHandler(
       sourceId: sessionSource,
       entities,
       sessionId: sessionId ?? undefined,
-      sessionOnly: await readHotMemorySessionOnly(engine),
       since: state?.last_wake_at ?? undefined,
       maxEntities: PUSH_PACK_MAX_ENTITIES,
       deadlineMs: CONTEXT_PACK_SERVER_BUDGET_MS,

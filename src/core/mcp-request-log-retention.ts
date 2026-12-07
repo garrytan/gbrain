@@ -1,8 +1,8 @@
 /**
- * Request-log retention (#6770 rewrite; proposed by @lubosxyz): the opt-in
- * prune of `mcp_request_log` rows older than
- * `cycle.purge.mcp_request_log_retention_days` (unset, 0 or off = off; never
- * fewer than 30 days, so every built-in 30-day usage window stays complete).
+ * Request-log retention (#6770 rewrite; proposed by @lubosxyz): prunes
+ * `mcp_request_log` rows older than `cycle.purge.mcp_request_log_retention_days`
+ * (default 90 days; 0 or off disables retention; never fewer than 30 days, so
+ * every built-in 30-day usage window stays complete).
  *
  * Each batch is ONE statement: pick the oldest rows past the cutoff (index
  * order on created_at, FOR UPDATE SKIP LOCKED so two prunes never take the
@@ -29,6 +29,7 @@ import { AUDIT_LOG_OPERATIONS } from './mcp-usage.ts';
 
 export const MCP_LOG_RETENTION_KEY = 'cycle.purge.mcp_request_log_retention_days';
 export const MCP_LOG_LAST_PRUNE_KEY = 'cycle.purge.mcp_request_log_last_prune';
+export const DEFAULT_MCP_LOG_RETENTION_DAYS = 90;
 export const MIN_MCP_LOG_RETENTION_DAYS = 30;
 export const MAX_MCP_LOG_RETENTION_DAYS = 3650;
 export const MCP_LOG_PRUNE_BATCH = 2_000;
@@ -37,21 +38,24 @@ export const MCP_LOG_PRUNE_MAX_BATCHES = 200;
 export const MCP_LOG_PRUNE_TICK_MS = 60 * 60_000;
 export const MCP_LOG_PRUNE_RESIDENT_BUDGET_MS = 3_000;
 
-const OFF_VALUES = new Set(['', '0', 'off']);
+const OFF_VALUES = new Set(['0', 'off']);
 
-/** Days in effect, or null when retention is off (unset, 0, off, or an unreadable value). */
+/** Days in effect (default 90 when unset), or null when explicitly off (0/off, or a legacy blank row) or unreadable. */
 export function parseMcpLogRetentionDays(raw: string | null | undefined): number | null {
-  const text = raw?.trim().toLowerCase() ?? '';
-  if (OFF_VALUES.has(text)) return null;
+  if (raw === null || raw === undefined) return DEFAULT_MCP_LOG_RETENTION_DAYS;
+  const text = raw.trim().toLowerCase();
+  if (text === '' || OFF_VALUES.has(text)) return null;
   const days = Number(text);
   return Number.isInteger(days) && days >= MIN_MCP_LOG_RETENTION_DAYS && days <= MAX_MCP_LOG_RETENTION_DAYS ? days : null;
 }
 
 /** `config set` refusal text, or null when the value is valid. */
 export function mcpLogRetentionRefusal(value: string): string | null {
-  if (OFF_VALUES.has(value.trim().toLowerCase()) || parseMcpLogRetentionDays(value) !== null) return null;
+  const text = value.trim().toLowerCase();
+  if (OFF_VALUES.has(text)) return null;
+  if (text !== '' && parseMcpLogRetentionDays(text) !== null) return null;
   return `${MCP_LOG_RETENTION_KEY} must be a whole number of days from ${MIN_MCP_LOG_RETENTION_DAYS} to ${MAX_MCP_LOG_RETENTION_DAYS} ` +
-    `(or 0 / off for no retention); nothing was written. Example: gbrain config set ${MCP_LOG_RETENTION_KEY} 90`;
+    `(or 0 / off for no retention; default is ${DEFAULT_MCP_LOG_RETENTION_DAYS}); nothing was written. Example: gbrain config set ${MCP_LOG_RETENTION_KEY} 90`;
 }
 
 /** Retention in effect; a config read failure reads as off. */

@@ -1,7 +1,7 @@
 /** Trusted local administration, shared by direct CLI and its authenticated resident proxy. */
 import { isAbsolute, join } from 'node:path';
 import { claimedWorktreeRoot, inspectClaimedPhysicalRoot } from './topology-locks.ts';
-import { movedPhysicalRootRefusal } from './physical-root.ts';
+import { foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { UNSUPPORTED_MANAGED_BULK_WRITERS } from './maintenance.ts';
@@ -140,15 +140,25 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
   // #8625: a moved checkout at the root the claim reserves is named with its exit.
   const worktree = claimedWorktreeRoot(root);
   if (params.dry_run) {
-    if (worktree) await inspectClaimedPhysicalRoot(engine, sourceId, worktree, 'claim', existingHostIdFor(engine));
+    if (worktree) await inspectClaimedPhysicalRoot(engine, sourceId, worktree, 'claim', existingHostIdFor(engine), root);
     return { dry_run: true, action: 'writer_claim', source_id: sourceId, path: root, current: await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)), ...notice };
   }
   const expectedState = await requireWriterAdminIntent(engine, 'writer_claim', params);
   try { return { claimed: true, binding: await claimWorktree(engine, sourceId, root, undefined, expectedState), ...notice }; }
   catch (error) {
+    if (worktree && error instanceof OperationError && error.detail === 'foreign_ownership_marker' && !error.fix)
+      throw await foreignPhysicalRootRefusalFor(engine, worktree, { sourceId, operation: 'claim', requestedPath: root }) ?? error;
     if (!(error instanceof OperationError) || error.detail !== 'physical_root_moved' || !worktree) throw error;
     throw await movedPhysicalRootRefusal(engine, worktree, { sourceId, operation: 'claim' }, existingHostIdFor(engine)) ?? error;
   }
+}
+
+function optionalPositiveInt(value: unknown, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw invalid(`${flag} requires a positive whole number of pages.`, `Pass a positive integer to ${flag}, e.g. gbrain extract --stale ${flag} 10.`);
+  }
+  return value;
 }
 
 export async function runPersistenceAdministration(engine: BrainEngine, operation: PersistenceAdminOperation,
@@ -201,16 +211,17 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       ...(waitDrainMs !== undefined ? { waitDrainMs } : {}), ...(fetchTimeoutMs !== undefined ? { fetchTimeoutMs } : {}) }) };
   }
   if (operation === 'writer_extract_stale') {
-    keys(params, ['source_id', 'dry_run', 'catch_up', 'source_mode', 'retry_held']);
+    keys(params, ['source_id', 'dry_run', 'catch_up', 'source_mode', 'retry_held', 'limit']);
     const writer = currentVerifiedLocalWriter();
     if (!writer || writer.remote || writer.principal.kind !== 'local_cli') throw trustedCliRequired('Stale extraction requires a trusted CLI registration.');
     const { managedPersistenceEnabled } = await import('./ownership.ts');
     if (!await managedPersistenceEnabled(engine)) throw new OperationError('writer_coordinator_required', 'Owner-delegated stale extraction requires activated managed persistence.', WRITER_INSPECTION_HINT);
     const sourceId = params.source_id === undefined ? undefined : source(params.source_id);
+    const maxPages = optionalPositiveInt(params.limit, '--limit');
     // #6803 (D2): the CLI validated --source before the hand-off; only the owner can see whether a source is named db.
     if (params.source_mode === 'db') await (await import('../../commands/extract-stale-options.ts')).assertStaleSourceModeUnambiguous(engine, ['--stale', '--source', 'db', ...(sourceId ? ['--source-id', sourceId] : [])]);
     return { ...await (await import('./links-maintenance.ts')).runManagedStaleExtraction(engine,
-      { sourceId, dryRun: params.dry_run === true, catchUp: params.catch_up === true, retryHeld: params.retry_held === true }) };
+      { sourceId, dryRun: params.dry_run === true, catchUp: params.catch_up === true, retryHeld: params.retry_held === true, ...(maxPages !== undefined ? { maxPages } : {}) }) };
   }
   if (operation === 'writer_reindex_code') return (await import('./reindex-administration.ts')).runAuthenticatedCodeReindex(engine, params);
   if (operation === 'writer_embed_facts') return (await import('./embed-facts-administration.ts')).runAuthenticatedFactEmbedding(engine, params, config);

@@ -18,7 +18,8 @@ Tag `B` (`keys::EMBEDDING_STATE`); ids are u64 BE, chunk indexes u32 BE.
 - `B 'c' <page id> <chunk index>` holds a chunk vector.
 - `B 't' <take id>` holds a take vector.
 - `B 'g'` holds the vector generation (u64 BE). Every vector write or delete raises it by one in the same
-  transaction.
+  transaction, and so does a statement that writes no vector but changes the chunk id at a place that holds
+  one (`keyed_index::KeyedWriter::flush`), since the vector search caches each vector's chunk id.
 - `B 's' <page id>` holds the page's embedding signature (`pages.embedding_signature`), UTF-8.
 - `B 'k' <take id>` holds the take's `claim_rev` at the time its vector was written (u64 BE).
 - `B 'b' <page id>` holds the page's embedding ledger row (`page_embedding_budget`), JSON. It goes with the
@@ -68,11 +69,12 @@ and otherwise kept. `sealChunks` (replace) writes what it is given.
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.getEmbeddingsByChunkIds(ids)` | `[{ id, embedding }]` for visible chunks of sealed pages with a vector; the member builds the `Map` and checks the column name | `getEmbeddingsByChunkIds` |
-| `brain.countStaleChunks(opts)` / `brain.sumStaleChunkChars(opts)` | chunks (or their characters) with no vector, or with a vector on a page whose signature differs from `signature`, on live, non-`embed_skip` pages | `countStaleChunks`, `sumStaleChunkChars` |
-| `brain.listStaleChunks(opts)` | one keyset page of stale chunks, by page id and chunk index, or by `updated_desc` with its cursor; 2000 rows by default | `listStaleChunks` |
+| `brain.countStaleChunks(opts)` / `brain.sumStaleChunkChars(opts)` | chunks (or their characters) with no vector, or with a vector on a page whose signature differs from `signature`, on live, non-`embed_skip` pages without an applying embedding hold (`pageBudgetLimitedFilter`; see [embed-stale-work.md](embed-stale-work.md)) | `countStaleChunks`, `sumStaleChunkChars` |
+| `brain.listStaleChunks(opts)` | one keyset page of stale chunks (held pages left out, as above), by page id and chunk index, or by `updated_desc` with its cursor; 2000 rows by default | `listStaleChunks` |
 | `brain.setPageEmbeddingSignature(slug, { sourceId?, signature })` | writes the signature; a missing page is a no-op | `setPageEmbeddingSignature` |
+| `brain.readPageProvenanceComplete(slug, sourceId, model, dims)` | true when the page (in an unarchived source) has at least one chunk of its sealed projection that is visible at the page's body generation and every such chunk holds a vector in the target space (`in_current_space`: the label names the model or its bare tail, the text hash is the text's, the width is `dims`). A missing page or source, an unsealed page and `dims` null answer false. The shell refuses a column other than `embedding` | `readPageProvenanceComplete` (`engine-sql/embedding-provenance.ts`) |
 | `brain.invalidateStaleSignatureEmbeddings(opts)` | drops the vectors outside the target space (`currentSpaceChunkPredicate`) on pages whose signature differs; returns how many | `invalidateStaleSignatureEmbeddings` |
-| `brain.invalidateContentDriftEmbeddings(opts)` | drops the vectors whose text hash no longer matches the text; returns how many | `invalidateContentDriftEmbeddings` |
+| `brain.invalidateContentDriftEmbeddings(opts)` | drops the vectors whose text hash no longer matches the text, on pages without an applying embedding hold; returns how many | `invalidateContentDriftEmbeddings` |
 | `brain.readEmbeddingStateCounts(opts)` | the state counts in `ops` or `full` mode | `readEmbeddingStateCounts` |
 | `brain.listEmbeddingStateRows(opts)` | per-page state rows, ordered by state, source and slug, then limited | `listEmbeddingStateRows` |
 | `brain.getChunksWithEmbeddings(slug, opts)` | chunk rows with vectors, in every source unless `sourceId` names one; the member refuses a result that spans two pages | `getChunksWithEmbeddings` |
@@ -125,9 +127,16 @@ and `src/core/page-state/projections.ts`).
 | `lockEmbeddingSwitch()` | nothing: the store write that installs is exclusive, so the switch cannot flip inside it | `SELECT ... FOR SHARE` on the `embedding_disabled` config row |
 | `brain.installChunkEmbeddings(pageId, rows)` | stores each row's vector on the page's chunk with that id while the chunk still holds the row's text; any other row is skipped. A row with no model keeps the chunk's old one | the batch `UPDATE ... FROM jsonb_to_recordset` |
 
-The store has one vector column, `embedding`, and no image vectors. The members refuse another column, an
-image row and a row with no vector, so a vector never lands in the wrong space. The store keeps a sha256
+The store has one vector column, `embedding`, of 32-bit floats, and no image vectors. The members refuse another column, an
+image row and a row with no vector, so a vector never lands in the wrong space. `installChunkEmbeddings` also
+refuses (`engine_capability_missing`, before any write) a `halfvec` descriptor (Postgres rounds to half precision; the
+store keeps float32). The store refuses the whole batch (`invalid_argument`, as upsertChunks) when any row's vector
+length differs from the width upsertChunks takes (the config `embedding_dimensions`, 1536 when unset), so the two
+writes never leave the store with two widths that vector search cannot compare, and when any component is not a
+finite 32-bit float (1e40; PGLite refuses it with 22003), so such a value is never stored as another. The descriptor's `dimensions` is not
+compared (see Known edges). A refused batch writes nothing, so no chunk is ever marked complete from a short vector. The store keeps a sha256
 text hash where PGLite keeps md5; both answer "the text has not changed since the vector was computed".
+`readEmbeddingCompletion` receives only the column's name, so it checks the name alone; it writes nothing.
 
 ## Vector catalog
 
@@ -137,8 +146,10 @@ text hash where PGLite keeps md5; both answer "the text has not changed since th
 | Brain method | Returns | Members |
 |---|---|---|
 | `brain.readChunkVectorColumn({ name })` | `{ exists, dims }` for `embedding`: the width of the first stored chunk vector, else the config `embedding_dimensions`; with neither, `{ exists: false, dims: null }`. `embedding_image` and `embedding_multimodal`: always `{ exists: true, dims: 1024 }`. Any other column: `{ exists: false, dims: null }` | `readChunkVectorColumn` |
+| `brain.readEmbeddingColumnTypmod(table)` / `readEmbeddingSignatureCensus()` / `countUnembeddedLiveFacts(excluded)` / `countSynopsisTierPages()` / `countEmbedSkipNullChunks()` / `readFalseStampedChunkCounts(signature, model)` | the `gbrain migrate embeddings --status` census: `[{ dim }]` with the one store width for `content_chunks`, `facts`, `query_cache` and `takes` (none for another table or before a width); live pages per stored signature, the five largest groups (ties by signature, none last); unexpired facts with no vector outside the excluded sources; live pages whose stored contextual mode is `per_chunk_synopsis`; chunks with no vector on `embed_skip` pages, deleted pages too; and the #4305 false stamps: live pages stamped `signature` (no `embed_skip`, no applying budget hold) with an embedded chunk of a set model that matches neither `model` nor its bare tail at the signature's width, with every embedded chunk of those pages and their text length in characters |
 | `brain.readEmbeddingIdentity()` | `{ model, dimensions }` with the same width; the model is the first chunk vector's, else the config `embedding_model`; null with no width | `readEmbeddingIdentity` |
 | `brain.hasStoredVectors({ name })` | whether `content_chunks`, `facts` or `takes` holds a vector (a take's only at its current claim revision); `query_cache` is always false | `hasStoredVectors` |
+| (no call) `invalidateQueryCacheRows(sourceId?)` | 0: the store keeps no query cache, so a schema-pack mutation's cache invalidation deletes nothing | `invalidateQueryCacheRows` |
 
 `listEmbeddingStores` is answered in TS (every table of `PRIMARY_EMBEDDING_TABLES`).
 `readChunkColumnTypes` (doctor embedding_column_registry) is answered in TS from `readChunkVectorColumn`: each
@@ -152,8 +163,6 @@ is still refused on write.
 
 ## Known edges
 
-- The stale queue keeps a held or capped page (`budgetLimited` is not kept). The plan then refuses the page
-  from its ledger row, so no money is spent on it, but each embedding run lists it again.
 - `reservePageSpend`'s embedding branch, `listBudgetLimitedPages` and `readPageSizeStates` are still raw SQL,
   so a Rust brain refuses them (`engine_capability_missing`). `holdPageEmbedding` and `readPageSizeRows` are
   served from the ledger row.
@@ -163,8 +172,10 @@ is still refused on write.
   row. A chunk whose occurrence a deferred retire closed is not read. The served reads (`getEmbeddingsByChunkIds`,
   `cosinesByChunkIds`, sealed `getChunksWithEmbeddings`) keep `chunkVisibleFilter`, the generation alone (`visible_at`).
 - A segmented page counts as having no chunkless content.
-- Segment chunks get no pending stamp.
 - `ops` mode counts `embedded` exactly; `unstamped_created_at_min` is null.
 - `moveDisplacedChunksAndPrune` (PGLite's re-index of displaced chunks) is not done.
+- The default `embedding` descriptor carries the placeholder `dimensions: 1536` on every brain (`normalizeEngineColumn`:
+  the SQL engines cast with a bare `::vector`, which never reads it), so `installChunkEmbeddings` does not compare the
+  descriptor's `dimensions`; the configured width (1536 when unset) is the check, as for upsertChunks.
 - The install path's zero-norm chunk update (`page-state/projections.ts`) is still raw SQL, so a Rust brain
   refuses a page with a zero-norm vector (`engine_capability_missing`).

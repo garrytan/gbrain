@@ -88,6 +88,9 @@ function buildEnv(opts?: CliSpawnOpts): Record<string, string> {
   if (opts?.home !== undefined) {
     env.HOME = opts.home;
     env.GBRAIN_HOME = opts.home;
+    delete env.CLAUDE_CONFIG_DIR;
+    delete env.CODEX_HOME;
+    delete env.XDG_CONFIG_HOME;
   }
   if (opts?.env) {
     for (const [k, v] of Object.entries(opts.env)) {

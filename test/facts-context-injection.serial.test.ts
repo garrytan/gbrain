@@ -55,11 +55,19 @@ describe('_meta injection on dispatch', () => {
     expect(r._meta?.brain_hot_memory).toBeDefined();
   });
 
-  test('remote=true filters to world-only facts', async () => {
+  test('remote=true omits _meta.brain_hot_memory by default and filters to world-only facts when opted in', async () => {
+    const lean = await dispatchToolCall(engine, 'get_stats', {}, {
+      remote: true,
+      sourceId: 'default',
+      metaHook: getBrainHotMemoryMeta,
+    });
+    expect(lean.isError).toBeFalsy();
+    expect(lean._meta?.brain_hot_memory).toBeUndefined();
     const r = await dispatchToolCall(engine, 'get_stats', {}, {
       remote: true,
       sourceId: 'default',
       metaHook: getBrainHotMemoryMeta,
+      includeMeta: true,
     });
     expect(r.isError).toBeFalsy();
     const bhm = r._meta?.brain_hot_memory as { facts: { fact: string }[] } | undefined;

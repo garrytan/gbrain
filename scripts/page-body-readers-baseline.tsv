@@ -154,7 +154,8 @@ src/core/cycle/phantom-redirect.ts	mergeIntoCanonicalFile	call:contentHash	META	
 src/core/cycle/phantom-redirect.ts	mergeIntoCanonicalFile	field	SEGW	canonical asserted inline by tryRedirectPhantom before the merge
 src/core/cycle/phantom-redirect.ts	phantomHasResidue	field	SEGW	phantom stubs are small; segmented page: getter throws page_body_segmented
 src/core/cycle/phantom-redirect.ts	tryRedirectPhantom	field	SEGW	canonical target asserted inline before the disk fence append; per-phantom throw is logged and the walk continues
-src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	call:contentHash	META	
+src/core/cycle/propose-takes.ts	proposalKey	call:contentHash	META	prose-only cache key over publicBody(body).trim()
+src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	call:contentHash	META	legacy full-body fallback hash for unchanged pre-upgrade rows
 src/core/cycle/propose-takes.ts	ProposeTakesPhase.process	field	STREAM	
 src/core/cycle/propose-takes.ts	listCandidatePages	sql	STREAM	
 src/core/cycle/synthesize-child-verify.ts	readTranscript	field	INLINE	a segmented conversation transcript is skipped: the child writes unverified and postprocessing verifies
@@ -498,6 +499,7 @@ src/core/persistence/origin-twins.ts	readOriginClaimants	sql	STREAM	#6948 twin v
 src/core/persistence/overwritten-edits.ts	CONTENT_COLUMNS	sql	STREAM	selects body_storage beside the inline body columns; a segmented version or page has NULL bodies and its overwrite is reported unknown (reason segmented), never compared or restored
 src/core/persistence/overwritten-edits.ts	overwriteContent	field	STREAM	returns null for a segmented row (body_storage segmented or NULL compiled_truth); the scan reports that overwrite unknown (reason segmented)
 src/core/persistence/overwritten-edits.ts	overwriteDigest	field	STREAM	inline content only: called on overwriteContent results, which are null for a segmented row
+src/core/persistence/page-advisories.ts	scanDanglingLinksForCommittedWrite	field	INLINE	segmented pages are skipped via isSegmentedPage before reading inline body fields
 src/core/persistence/page-advisories.ts	lineGrammarAdvisory	field	STREAM	
 src/core/persistence/page-advisories.ts	preparePageAdvisories	field	STREAM	
 src/core/persistence/page-append.ts	prepareAppendMutation	call:serializePageToMarkdown	SEGW	inline append, or a segmented page the splice declined within PAGE_MAX_BYTES (materializedSnapshot); over it the append refuses page_body_segmented
@@ -507,6 +509,7 @@ src/core/persistence/page-append.ts	regionTail	field	INLINE	inline branch; a seg
 src/core/persistence/page-append.ts	splicedPageFile	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments
 src/core/persistence/page-edit.ts	applyPageEdits	call:serializePageToMarkdown	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	applyPageEdits	field	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
+src/core/persistence/page-edit.ts	applyPageSectionEdit	field	SEGW	inline section edit on materialized snapshot; segmented pages take prepareSegmentedEditMutation -> locateSegmentedSectionEdit first
 src/core/persistence/page-edit.ts	assertSegmentedFencesCompile	field	NONE	the fields hold only the stored fence text laid out at its lines (scanCanonicalFences input); no page body is read
 src/core/persistence/page-edit.ts	pageSegments	call:serializePageToMarkdown	SEGW	
 src/core/persistence/page-edit.ts	pageSegments	field	SEGW	
@@ -675,6 +678,7 @@ src/core/search/entity-anchor.ts	entityAnchoredPages	sql	STREAM
 src/core/search/evidence-delivery.ts	deliverEvidence	field	STREAM	inline pages: the fence overlay over the whole body; a segmented page (no body) skips it and is planned from windows (search/segmented-evidence.ts)
 src/core/search/evidence-delivery.ts	selectLongPages	sql	META	sizes a segmented page from its NULL body (0), so it is never selected as a long page; moves to body_bytes
 src/core/search/exact-scan.ts	buildExactBatchStatement	sql	META	#7191: octet_length of the body columns (stored size, never the body) decides an unreadable page
+src/core/search/operator-meetings.ts	meetingBody	field	INLINE	GST-4961: the operator-authored meeting check reads an inline body only; a segmented or unread body (body_storage, bodyUnread) answers null before any field is read, so that page stays quoted
 src/core/search/provenance-demotion.ts	applyGeneratedDemotion	field	LEAD	
 src/core/search/read-enrichment.ts	readAliases	sql	NONE	not the page body: SELECT * FROM pages used for identity columns
 src/core/search/read-enrichment.ts	readChainHop	sql	META	SELECT * FROM pages by id; protectedBodyFilter(ev) reads body_flags for a segmented page
@@ -722,6 +726,7 @@ src/core/utils.ts	contentHash	field	META	hashes a whole inline page; a segmented
 src/core/utils.ts	contentHashLegacy	field	META	legacy formula over an inline page; segmented: getter throws
 src/core/utils.ts	rowToPage	field	INLINE	installs throwing body getters on a segmented row (guardSegmentedBody); inline rows copy the columns
 src/core/utils.ts	rowToStalePage	field	STREAM	listStalePagesForExtraction lists inline pages only (segmented skipped in SQL, still counted stale)
+src/core/verbs/conformance.ts	seedMatchesRun	field	INLINE	synthetic conformance seed page from MCP get_page JSON; inline by construction
 src/core/verbs/entity-card-identity.ts	excerptSource	field	LEAD	inline pages only; a segmented page reads truthLead (EXCERPT_LEAD_BYTES)
 src/core/verbs/entity-card.ts	CARD_ROW_COLUMNS	sql	LEAD	boundedBodyPrefixSql AS compiled_truth
 src/core/verbs/entity-names.ts	lookupOne	field	LEAD	bounded prefix rows

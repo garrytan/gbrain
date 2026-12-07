@@ -10,7 +10,9 @@ description = "Record store for the gbrain Rust engine: redb behind a narrow key
 [dependencies]
 redb = "4.6"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# `raw_value`: a record keeps a jsonb column's Postgres text when f64 would change its digits
+# (jsonb_exact.rs). Not `arbitrary_precision`: see that module.
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 getrandom = "0.3"
 sha2 = "0.10"
 # Slugs in one normal form, lowercase then Unicode NFC (`validate_slug`, as `normalizeSlug` in src/core/utils.ts).
@@ -25,6 +27,9 @@ libc = "0.2"
 
 [features]
 fjall = ["dep:fjall"]
+# Test probes for the binding's own tests (`Store::probe_panic_in_statement`); off by default, so the
+# addon does not hold them.
+test-probes = []
 
 [dev-dependencies]
 gbrain-sim = { path = "../gbrain-sim" }

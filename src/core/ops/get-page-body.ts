@@ -33,10 +33,12 @@
  * 'full', anything else 'auto'.
  */
 import type { Page } from '../types.ts';
-import { storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
+import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
-import { readHolders } from './context.ts';
+import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
+import { readPageEvents } from '../belief/page-at-time.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError, OperationError } from './contract.ts';
@@ -47,21 +49,25 @@ import { deepResearchPageUrl, encodeDeepResearchId } from '../deep-research-id.t
 import { encodedFrameBytes, EGRESS_CAP_CONFIG_KEYS, egressTransport, FRAME_RESERVE_BYTES, resultByteCap } from '../egress-budget.ts';
 import { DEFAULT_INLINE_BODY_BYTES, chunkDocumentSpan, readPageDocument, spanHoldsChunk, type PageDocument } from '../page-window/document.ts';
 import {
-  DEFAULT_CONTEXT_LINES, DEFAULT_OUTLINE_LIMIT, DEFAULT_WINDOW_BYTES, MAX_CONTEXT_LINES, MAX_OUTLINE_LIMIT, MAX_WINDOW_BYTES,
+  DEFAULT_CONTEXT_LINES, DEFAULT_OUTLINE_LIMIT, DEFAULT_WINDOW_BYTES, HEADING_MAX_CHARS, MAX_CONTEXT_LINES, MAX_OUTLINE_LIMIT, MAX_WINDOW_BYTES,
   decodeCursor, encodeCursor, pageOutline, sha256Hex, totalLines, windowAround, windowForBytes, windowForLines, windowFrom,
   type PageOutline, type WindowSlice, type WindowView,
 } from '../page-window/window.ts';
 import {
   markdownDigest, markdownHead, readViewLines, segmentedBodyStrips, segmentedMarkdownDocument, segmentedOutline, segmentedReadDocument, tailDigest, type SegmentedDocument,
 } from '../page-window/segmented.ts';
-import { confirmBodyPin, hiddenBefore, openSegmentedBody, type BodyPin } from '../page-body/read-range.ts';
+import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, type BodyPin } from '../page-body/read-range.ts';
+import { OUTLINE_MAX_HEADINGS, type FactsSlot, type OutlineHeading } from '../page-body/segmenter.ts';
 import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
+import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-quote.ts';
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
 import { chunkGenerationProbe, chunkManifestReads } from '../search/safe-chunks.ts';
-import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSection, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
+import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
+import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
+export { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor };
 
 export const BODY_MODES = ['auto', 'full', 'none', 'outline', 'window'] as const;
 export type BodyMode = typeof BODY_MODES[number];
@@ -127,6 +133,8 @@ export interface BodyRequest {
   legacyThin: boolean;
   /** section or grep (#7180): one part of the read view instead of a window. */
   slice?: SliceRequest;
+  /** slug#line=N[-M] deep-link anchor (sb2-09). */
+  lineAnchor?: ParsedLineAnchor;
 }
 
 const SELECTOR_EXAMPLE = { slug: 'notes/acme-example-log', body: 'window', lines: { from: 1, count: 200 } };
@@ -134,16 +142,30 @@ const SELECTOR_EXAMPLE = { slug: 'notes/acme-example-log', body: 'window', lines
 function int(v: unknown): v is number { return typeof v === 'number' && Number.isSafeInteger(v); }
 
 /** Validate and resolve the body-mode params; throws invalid_params naming the conflict. */
-export function parseBodyRequest(ctx: Pick<OperationContext, 'remote' | 'transport' | 'thinClient'>, p: Record<string, unknown>): BodyRequest {
+export function parseBodyRequest(ctx: Pick<OperationContext, 'remote' | 'transport' | 'thinClient'>, p: Record<string, unknown>, lineAnchor?: ParsedLineAnchor): BodyRequest {
   const bad = (param: string, message: string, example: unknown = SELECTOR_EXAMPLE) => invalidParam(ctx, 'get_page', param, message, { example });
   const body = p.body;
   if (body !== undefined && (typeof body !== 'string' || !(BODY_MODES as readonly string[]).includes(body))) {
     throw invalidParam(ctx, 'get_page', 'body', `get_page: body must be one of ${BODY_MODES.join(', ')}.`, { choices: BODY_MODES, example: 'none' });
   }
+  if (lineAnchor) {
+    const anchorExample = { slug: `${lineAnchor.baseSlug}#line=${lineAnchor.start}` };
+    if (p.section !== undefined) throw bad('section', 'get_page: slug#line= anchor cannot be combined with section.', anchorExample);
+    if (p.grep !== undefined) throw bad('grep', 'get_page: slug#line= anchor cannot be combined with grep.', anchorExample);
+    if (p.lines !== undefined) throw bad('lines', 'get_page: slug#line= anchor cannot be combined with explicit lines.', anchorExample);
+    if (p.bytes !== undefined) throw bad('bytes', 'get_page: slug#line= anchor cannot be combined with explicit bytes.', anchorExample);
+    if (p.around_chunk_id !== undefined) throw bad('around_chunk_id', 'get_page: slug#line= anchor cannot be combined with around_chunk_id.', anchorExample);
+    if (p.view !== undefined && p.view !== 'read') throw bad('view', "get_page: slug#line= anchor reads view 'read' only (frontmatter in view: 'markdown' shifts line numbers).", anchorExample);
+    if (body !== undefined && body !== 'auto' && body !== 'window') throw bad('body', `get_page: slug#line= anchor returns a line window; it cannot be combined with body: '${body}'.`, anchorExample);
+    if (p.include_content === true) throw bad('include_content', 'get_page: slug#line= anchor returns a line window; it cannot be combined with include_content.', anchorExample);
+    if (p.content_only === true) throw bad('content_only', 'get_page: slug#line= anchor returns a line window; it cannot be combined with content_only.', anchorExample);
+  }
   const slice = parseSliceRequest(ctx, p);
   if (slice) return { mode: 'window', view: 'read', contextLines: DEFAULT_CONTEXT_LINES, outlineFrom: 0, legacyThin: false, slice };
   const selectors: Selector[] = [];
-  if (p.lines !== undefined) {
+  if (lineAnchor) {
+    selectors.push({ kind: 'lines', from: lineAnchor.lines.from, count: lineAnchor.lines.count });
+  } else if (p.lines !== undefined) {
     const l = p.lines as Record<string, unknown> | null;
     if (!l || typeof l !== 'object' || !int(l.from) || !int(l.count) || l.from < 1 || l.count < 1) {
       throw bad('lines', 'get_page: lines must be { from: <1-based line>, count: <lines> } with positive integers.', { from: 1, count: 200 });
@@ -206,7 +228,82 @@ export function parseBodyRequest(ctx: Pick<OperationContext, 'remote' | 'transpo
     outlineFrom = p.outline_from;
   }
   return { mode, ...(usable[0] ? { selector: usable[0] } : {}), ...(usable.length > 1 ? { fallbacks: usable.slice(1) } : {}), ...(ignored.length ? { ignored } : {}), view, ...(maxBytes !== undefined ? { maxBytes } : {}), contextLines, outlineFrom,
-    legacyThin: typeof body !== 'string' && ctx.thinClient === true && !includeContent && !contentOnly && !selectors.length };
+    ...(lineAnchor ? { lineAnchor } : {}),
+    legacyThin: !lineAnchor && typeof body !== 'string' && ctx.thinClient === true && !includeContent && !contentOnly && !selectors.length };
+}
+
+export interface LineAnchorResolution {
+  slug: string;
+  bodyRequest?: BodyRequest;
+  snapshot?: PageSnapshot;
+  page?: Page;
+  readable?: NonNullable<Awaited<ReturnType<typeof pageTrustForRead>>>;
+}
+
+/**
+ * Historical `as_of` / `known_as_of` read when the slug carries `#line=`: for
+ * `known_as_of`, resolve any authorized historical literal slug first under the
+ * historical read policy (preserving `coverage_from` for real literals and
+ * hiding unauthorized ones), and refuse as an anchor/history conflict only when
+ * no literal exists. `as_of` rejects `#` in slugs via `validatePageSlug` and
+ * refuses `#line=` anchors directly.
+ */
+export async function readHistoricalWithLineAnchor(
+  ctx: OperationContext,
+  p: Record<string, unknown>,
+  anchorInfo: Exclude<SlugLineAnchorResult, { kind: 'none' }>,
+  reader: (ctx: OperationContext, p: Record<string, unknown>) => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  if (p.as_of === undefined) {
+    try {
+      return await reader(ctx, p);
+    } catch (err) {
+      const code = err instanceof OperationError ? (err.canonical ?? err.code) : undefined;
+      if (code === 'coverage_from') {
+        if (ctx.remote !== false || (err instanceof OperationError && (err.reason === 'backfill_only' || err.reason === 'backfill_incomplete'))) throw err;
+        const rawSlug = String(p.slug);
+        const scope = federatedSearchScope(ctx, parseSourceIdParam(p.source_id, 'get_page', { allowAll: true }));
+        if (await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: true, ...scope, resolveAlias: true })) throw err;
+        const sources = scope.sourceId ? [scope.sourceId] : scope.sourceIds?.length ? scope.sourceIds : ['default'];
+        for (const src of sources) {
+          if ((await readPageEvents(ctx.engine, src, rawSlug, new Date())).length > 0) throw err;
+        }
+      } else if (code !== 'not_found' && code !== 'page_not_found') {
+        throw err;
+      }
+    }
+  }
+  if (anchorInfo.kind === 'invalid') {
+    throw invalidParam(ctx, 'get_page', 'slug', anchorInfo.reason, { example: 'docs/auth-spec#line=42' });
+  }
+  const param = p.as_of !== undefined ? 'as_of' : 'known_as_of';
+  const exampleVal = p.as_of !== undefined ? '2026-01-01' : '2026-01-01T00:00:00Z';
+  throw invalidParam(ctx, 'get_page', param, `get_page: slug#line= anchors read the current page's read projection and cannot be combined with ${param}.`, { example: { slug: anchorInfo.anchor.baseSlug, [param]: exampleVal } });
+}
+
+/** Resolve `slug#line=N[-M]`: exact authorized literal slug wins before anchor stripping and conflict checks. */
+export async function resolveSlugLineAnchor(
+  ctx: OperationContext,
+  p: Record<string, unknown>,
+  rawSlug: string,
+  anchorInfo: Exclude<SlugLineAnchorResult, { kind: 'none' }>,
+  opts: { includeDeleted: boolean; excludePrivate: boolean; sourceIdParam: string | undefined; sourceOpts: { sourceId?: string; sourceIds?: string[] } },
+): Promise<LineAnchorResolution> {
+  const { resolvePreferredPageSnapshot } = await import('./get-page-twin.ts');
+  const litSnap = await resolvePreferredPageSnapshot(ctx, rawSlug, {
+    snapshot: await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: opts.includeDeleted, excludePrivate: opts.excludePrivate, ...opts.sourceOpts, resolveAlias: true }),
+    sourceIdParam: opts.sourceIdParam, sourceOpts: opts.sourceOpts, includeDeleted: opts.includeDeleted, excludePrivate: opts.excludePrivate, minTrust: p.min_trust,
+  });
+  let litPage = litSnap?.page ?? null;
+  if (litPage && opts.excludePrivate && isPrivatePageForCaller(litPage)) litPage = null;
+  const litReadable = litPage ? await pageTrustForRead(ctx, litPage, p.min_trust) : null;
+  if (litPage && litReadable) {
+    return { slug: rawSlug, bodyRequest: parseBodyRequest(ctx, p), snapshot: litSnap!, page: litPage, readable: litReadable };
+  }
+  if (anchorInfo.kind === 'invalid') {
+    throw invalidParam(ctx, 'get_page', 'slug', anchorInfo.reason, { example: 'docs/auth-spec#line=42' });
+  }
+  return { slug: anchorInfo.anchor.baseSlug, bodyRequest: parseBodyRequest(ctx, p, anchorInfo.anchor) };
 }
 
 export async function inlineBodyBytes(ctx: Pick<OperationContext, 'engine' | 'config'>): Promise<number> {
@@ -463,26 +560,55 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
  * range always covers the window. A remote caller gets it only while nothing hidden precedes the window's end: stored
  * offsets would otherwise measure the hidden text.
  */
-async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument, win: WindowSlice, revision: string):
+async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument, win: WindowSlice, revision: string, exactOnly = false):
   Promise<{ revision: string; byte_start: number; byte_end: number } | undefined> {
   const remote = ctx.remote !== false;
   if (doc.segments) {
     const seg = doc.segments;
     const { rows, truthBytes, bodyBytes } = seg.body;
+    const atEof = win.byte_end >= seg.total;
+    const hiddenTimelineAtEof = atEof && seg.timelineByte < 0 && bodyBytes > truthBytes;
+    const isExactUnit = (u: { row: number; bytes: number }) => {
+      if (u.row < 0) return false;
+      const row = rows[u.row]!;
+      return u.bytes === row.byteLen && !row.hasFacts;
+    };
     /** Stored offset of read-view byte `p`: a window start (the unit holding p) or end (the unit holding p - 1). */
-    const map = (p: number, side: 'start' | 'end') => {
-      if (p >= seg.total) return bodyBytes;
+    const map = (p: number, side: 'start' | 'end'): number | undefined => {
+      if (p >= seg.total) {
+        if (exactOnly && hiddenTimelineAtEof) return undefined;
+        return bodyBytes;
+      }
       const u = seg.units[seg.unitAt(side === 'end' ? Math.max(0, p - 1) : p)];
       if (!u) return 0;
-      if (u.row < 0) return truthBytes;
+      if (u.row < 0) return exactOnly ? undefined : truthBytes;
       const row = rows[u.row]!;
       if (u.bytes === row.byteLen && !row.hasFacts) return row.byteStart + Math.min(row.byteLen, p - u.start);
+      if (exactOnly) return undefined;
       const last = rows[u.last ?? u.row]!;
       return side === 'start' ? row.byteStart : last.byteStart + last.byteLen;
     };
-    if (remote && await hiddenBefore(ctx.engine, seg.body, win.byte_end, 'projected')) return undefined;
+    if (remote && (hiddenTimelineAtEof || await hiddenBefore(ctx.engine, seg.body, atEof ? seg.total + 1 : win.byte_end, 'projected'))) return undefined;
+    if (exactOnly) {
+      if (hiddenTimelineAtEof) return undefined;
+      if (win.byte_end > win.byte_start) {
+        const sIdx = seg.unitAt(win.byte_start);
+        const eIdx = atEof ? seg.units.length - 1 : seg.unitAt(Math.max(0, win.byte_end - 1));
+        if (sIdx < 0 || eIdx < sIdx) return undefined;
+        for (let k = sIdx; k <= eIdx; k++) {
+          if (!isExactUnit(seg.units[k]!)) return undefined;
+        }
+      } else if (atEof && bodyBytes > 0) {
+        for (let k = 0; k < seg.units.length; k++) {
+          if (!isExactUnit(seg.units[k]!)) return undefined;
+        }
+      }
+    }
     const start = map(win.byte_start, 'start');
-    return { revision, byte_start: start, byte_end: Math.max(start, map(win.byte_end, 'end')) };
+    const end = map(win.byte_end, 'end');
+    if (start === undefined || end === undefined) return undefined;
+    if (exactOnly && Math.max(start, end) - start !== win.byte_end - win.byte_start) return undefined;
+    return { revision, byte_start: start, byte_end: Math.max(start, end) };
   }
   const { truth, timeline } = await inlineRegions(ctx.engine, page.id);
   const truthBytes = Buffer.byteLength(truth, 'utf8'), bodyBytes = truthBytes + Buffer.byteLength(timeline, 'utf8');
@@ -492,11 +618,69 @@ async function editTarget(ctx: OperationContext, page: Page, doc: WindowDocument
     const at = (p: number) => p <= truthBytes ? p : p < truthBytes + Buffer.byteLength(TIMELINE_SEPARATOR) ? truthBytes : p - Buffer.byteLength(TIMELINE_SEPARATOR);
     return { revision, byte_start: at(win.byte_start), byte_end: at(win.byte_end) };
   }
-  if (remote) return undefined;
+  if (remote || exactOnly) return undefined;
   const timelineAt = doc.inline!.timelineByte;
   const inTruth = timelineAt < 0 || win.byte_end <= timelineAt - Buffer.byteLength(TIMELINE_SEPARATOR);
   const inTimeline = timelineAt >= 0 && win.byte_start >= timelineAt;
   return { revision, byte_start: inTimeline ? truthBytes : 0, byte_end: inTruth ? truthBytes : bodyBytes };
+}
+
+/**
+ * Count ATX headings matching `heading` across one region of a segmented page without reading segment texts
+ * when manifest outlines are complete and CommonMark-aligned (keeping early section reads O(section) in segmentedReadWork.bytes).
+ */
+async function countSegmentedSectionMatches(
+  ctx: OperationContext,
+  doc: WindowDocument,
+  heading: string,
+  region: 'truth' | 'timeline',
+  timelineCutoffByte?: number,
+): Promise<number> {
+  const seg = doc.segments;
+  if (!seg) return 1;
+  const want = normalizeSectionHeading(heading);
+  const { body } = seg;
+  const layout = await projectedLayout(ctx.engine, body);
+  const visibleRows = body.rows
+    .map((row, i) => ({ row, i }))
+    .filter(({ row, i }) => row.region === region && layout.rowStart[i]! >= 0);
+  const canUseOutline = !body.stale
+    && body.flags.outline_commonmark === true
+    && want.length < HEADING_MAX_CHARS
+    && visibleRows.every(({ row }) => row.outlineCount < OUTLINE_MAX_HEADINGS);
+  if (!canUseOutline) {
+    return (await scanMarkdownSectionsStream(doc.stream(), {
+      targetHeading: heading,
+      timelinePolicy: region === 'timeline' ? 'continue-if-unmatched' : 'stop',
+    })).matches.length;
+  }
+  const withHeadings = visibleRows.filter(({ row }) => row.outlineCount > 0);
+  if (withHeadings.length === 0) return 0;
+  const rows = await ctx.engine.readBodyManifestOutline(
+    body.pageId,
+    withHeadings.map(({ row }) => row.occurrenceId),
+    body.generation,
+  );
+  const byOcc = new Map(rows.map(m => [Number(m.occurrence_id), m]));
+  const toJson = (v: unknown) => typeof v === 'string' ? JSON.parse(v) as unknown : v;
+  const cutoff = timelineCutoffByte !== undefined && (seg.timelineByte < 0 || timelineCutoffByte < seg.timelineByte)
+    ? timelineCutoffByte : undefined;
+  let count = 0;
+  for (const { row, i } of withHeadings) {
+    const m = byOcc.get(row.occurrenceId);
+    if (!m) continue;
+    const slots = (toJson(m.facts_slots) ?? []) as FactsSlot[];
+    const facts = layout.rowFacts[i] ?? [];
+    for (const h of (toJson(m.outline) ?? []) as OutlineHeading[]) {
+      if (cutoff !== undefined) {
+        let byte = layout.rowStart[i]! + h.proj_byte;
+        slots.forEach((slot, k) => { if (slot.proj_byte <= h.proj_byte) byte += facts[k] ?? 0; });
+        if (byte >= cutoff) continue;
+      }
+      if (normalizeSectionHeading(h.text) === want) count++;
+    }
+  }
+  return count;
 }
 
 /** next_cursor plus `next`, the exact call that reads on (the starter surface does not advertise `cursor`; dispatch accepts it). */
@@ -561,10 +745,33 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   };
   if (req.slice) {
     const budget = await sliceCharBudget(ctx);
-    const sliced = req.slice.kind === 'section'
-      ? await readSection(page, doc.stream(), req.slice.heading, budget, wrap)
-      : await readGrep(doc.stream(), req.slice.term, req.slice.context, budget, wrap);
-    return confirmed({ ...out, ...sliced });
+    if (req.slice.kind === 'grep') {
+      const sliced = await readGrep(doc.stream(), req.slice.term, req.slice.context, budget, wrap);
+      return confirmed({ ...out, ...sliced });
+    }
+    const { fields, hit, matchCount } = await readSectionWithSpan(
+      page, doc.stream(), req.slice.heading, budget, wrap,
+      { stopAfterFirstMatch: Boolean(doc.segments) },
+    );
+    const target = hit.inTimeline ? undefined : await editTarget(ctx, page, doc, {
+      text: '', byte_start: hit.byteStart, byte_end: hit.byteEnd, line_start: hit.lineStart, line_end: hit.lineEnd,
+    }, revision, true);
+    let totalMatches = matchCount;
+    if (doc.segments) {
+      totalMatches = await countSegmentedSectionMatches(
+        ctx,
+        doc,
+        req.slice.heading,
+        hit.inTimeline ? 'timeline' : 'truth',
+        !hit.inTimeline && hit.endedAtTimeline ? hit.byteEnd : undefined,
+      );
+    }
+    return confirmed({
+      ...out,
+      ...fields,
+      ...(target ? { edit_target: target } : {}),
+      ...(totalMatches > 1 ? { duplicate_headings_count: totalMatches } : {}),
+    });
   }
 
   if (mode === 'none') return confirmed(await noneResult(ctx, page, out, doc.total > 0));
@@ -644,18 +851,47 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   const startCursor = sel?.kind === 'cursor' ? decodeCursor(sel.raw) : null;
   const cursorReads = startCursor !== null && startCursor.page_id === page.id && startCursor.view === req.view && startCursor.revision === revision;
   let maxBytes = await windowBudget(ctx, req.maxBytes ?? (cursorReads ? startCursor.max_bytes : undefined), DEFAULT_WINDOW_BYTES);
+  const finishWindow = async () => {
+    const res = await confirmed(out);
+    if (typeof res.notice === 'string') {
+      ctx.emitNotice?.({ code: 'line_anchor_past_eof', kind: 'info', why: res.notice });
+    }
+    return res;
+  };
   for (let attempt = 0; ; attempt++) {
-    const win = await select(maxBytes);
+    let win = await select(maxBytes);
     if (!win) return confirmed({ ...out, truncated: true });
+    if (
+      req.lineAnchor?.focusLine !== undefined
+      && sel?.kind === 'lines'
+      && typeof size.total_lines === 'number'
+      && req.lineAnchor.focusLine <= size.total_lines
+      && win.line_end < req.lineAnchor.focusLine
+    ) {
+      win = await doc.lines(req.lineAnchor.focusLine, LINE_ANCHOR_CONTEXT + 1, maxBytes);
+    }
     out.window = { ...win, text: wrap(win.text) };
+    if (req.lineAnchor && sel?.kind === 'lines') {
+      out.line_start = win.line_start;
+      out.line_end = win.line_end;
+      if (req.lineAnchor.focusLine !== undefined) out.focus_line = req.lineAnchor.focusLine;
+      const totalLineCount = typeof size.total_lines === 'number' ? size.total_lines : 0;
+      if (req.lineAnchor.start > totalLineCount) {
+        out.notice = `Line ${req.lineAnchor.start} is past end of page (${totalLineCount} lines) at revision ${revision}; search again for a current line anchor.`;
+      } else if (req.lineAnchor.focusLine === undefined && req.lineAnchor.end !== undefined && req.lineAnchor.end > totalLineCount) {
+        out.notice = `Lines ${req.lineAnchor.start}-${req.lineAnchor.end} extend past end of page (${totalLineCount} lines) at revision ${revision}; search again for a current line anchor.`;
+      } else {
+        delete out.notice;
+      }
+    }
     const target = markdown || typeof win.byte_start !== 'number' ? undefined : await editTarget(ctx, page, doc, win, revision);
     if (target) out.edit_target = target; else delete out.edit_target;
     out.truncated = win.byte_start > 0 || win.byte_end < doc.total;
     if (win.byte_end < doc.total) setNext(out, page, encodeCursor({ page_id: page.id, revision, view: req.view, offset: win.byte_end, max_bytes: cursorMax }), markdown);
     else { delete out.next_cursor; delete out.next; }
-    if (!Number.isFinite(cap) || attempt >= 6) return confirmed(out);
+    if (!Number.isFinite(cap) || attempt >= 6) return finishWindow();
     const frame = encodedFrameBytes({ content: [{ type: 'text', text: JSON.stringify(out) }] }) + ENVELOPE_RESERVE_BYTES - FRAME_RESERVE_BYTES;
-    if (frame <= cap || win.byte_end - win.byte_start <= 1) return confirmed(out);
+    if (frame <= cap || win.byte_end - win.byte_start <= 1) return finishWindow();
     maxBytes = Math.max(1, Math.floor((win.byte_end - win.byte_start) * (cap / frame) * 0.9));
   }
 }

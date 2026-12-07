@@ -501,7 +501,7 @@ impl Store {
                 continue;
             }
             rows.push(SiblingCandidateRow {
-                identity: p.frontmatter.get("identity").and_then(arrow_text),
+                identity: p.frontmatter.field_text("identity"),
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
@@ -668,8 +668,8 @@ impl Store {
     }
 
     /// `readIgnoredPrivacyLabelPages(sourceId, scope)`: the live pages of the source in the scope
-    /// that carry a privacy label key, no `readable_by` and no folder rule (`folder_rule_ids IS
-    /// NULL`, [`stamped`]). The caller applies the label rule
+    /// that carry a privacy label key, no `readable_by` and no folder rule or pending folder prefix
+    /// (`NOT folderRestrictedSql(p)`, [`stamped`], [`pending_covers`]). The caller applies the label rule
     /// (`ignoredPrivacyLabels`) and the limit.
     pub fn read_ignored_privacy_label_pages(
         &self,
@@ -710,7 +710,7 @@ impl Store {
             }
             rows.push(LabelPageRow {
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             });
         }
         Ok(rows)
@@ -768,7 +768,7 @@ impl Store {
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
                 probe_hits: hits,
             })
             .collect())
@@ -821,7 +821,7 @@ impl Store {
                 slug: p.slug,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             });
         }
         Ok(rows)
@@ -874,7 +874,7 @@ impl Store {
             .find(|p| p.source_id == source_id && p.slug == slug && p.deleted_at_us.is_none())
             .map(|p| LabelPageRow {
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             }))
     }
 
@@ -1066,7 +1066,7 @@ impl Store {
                 source_id: p.source_id,
                 title: p.title,
                 page_type: p.page_type,
-                frontmatter: p.frontmatter,
+                frontmatter: p.frontmatter.into_inner(),
             })
             .collect())
     }
@@ -1240,7 +1240,7 @@ fn card_row(read: &dyn KvRead, p: PageRecord) -> Result<EntityCardRow> {
         compiled_truth: bounded_body_prefix(read, &p)?,
         updated_at: iso(p.updated_at_us),
         last_retrieved_at: crate::page_ops::retrievals::last_retrieved_us(read, p.id)?.map(iso),
-        frontmatter: Value::Object(p.frontmatter),
+        frontmatter: Value::Object(p.frontmatter.into_inner()),
         slug: p.slug,
         source_id: p.source_id,
         title: p.title,

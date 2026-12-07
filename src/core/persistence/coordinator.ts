@@ -52,6 +52,7 @@ import { headCommit, landedCommit, PENDING_IMPORT, SYNC_HELD } from './pending-i
 import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, sharedFileAudienceReason, type SharedFileAudienceReason, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, databaseRefusal, ownerExceptionFailure, stagingFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
 import { SYNC_CURSOR_REPLACED, SYNC_PASS_SUPERSEDED } from './sync-checkpoint-replaced.ts';
 import { fenceFailureDetail } from '../fence-repair/refusal.ts';
+import { editFailureDetail } from './page-edit.ts';
 import { withdrawalFailureDetail } from '../facts/withdrawal.ts';
 import { faultPoint, withFaultPoints } from './fault-points.ts';
 import { recordPublicationFenceTrend } from '../fence-repair/census-store.ts';
@@ -244,7 +245,8 @@ function requestError(error: unknown): PublicationFailure {
       ?? stagingFailureDetail(error)
       ?? (error.code === 'source_changed' ? sourceChangedDetail(error.message) : undefined)
       // A shared-file audience refusal keeps its closed reason, so the stored response names the same cause.
-      ?? sharedFileAudienceDetail(error);
+      ?? sharedFileAudienceDetail(error)
+      ?? (editFailureDetail(error) as PublicationFailure['detail'] | undefined);
     return { code: error.code, message: error.message, ...(detail ? { detail } : {}) };
   }
   const refusal = databaseRefusal(error);

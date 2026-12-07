@@ -111,7 +111,13 @@ The old release's updater must only ever see the candidate:
   `HTTPS_PROXY` sends the GitHub hosts to a local TLS server whose certificate a
   per-run CA signs (`NODE_EXTRA_CA_CERTS`), tunnels only `registry.npmjs.org`
   to the internet for dependencies, and refuses every other host. Refused hosts
-  are listed in the receipt (`interposition.denied`).
+  are listed in the receipt (`interposition.denied`). Pinned external GitHub
+  release tarballs declared in active refs' `package.json` or `bun.lock`
+  (excluding `garrytan/gbrain`) are fetched once server-side across GitHub
+  release-asset hosts, SHA-512 verified against `bun.lock` when present, cached
+  under the shared archive directory, and served as `200` over the local TLS
+  proxy (logged distinctly with `external_dep`); unlisted `github.com` paths
+  still return `404`.
 
 Every from-version installs and upgrades through these paths today, so no
 from-version is listed as un-interposable. The binary updater
@@ -212,8 +218,8 @@ exact hit) are separate steps that cannot fail a cell: a slow cache costs fresh
 downloads, never a cancelled cell whose own run passed. A restore that did not
 finish is deleted before the cells run, so a half-extracted archive is never
 used or saved. A full run is 4 cell jobs per
-from-version, each about four minutes on `ubicloud-standard-4`, plus the
-plan, summary and issue jobs on `ubicloud-standard-2`. With the stable window
+from-version, each about four minutes, plus the
+plan, summary and issue jobs, all on GitHub-hosted `ubuntu-latest`. With the stable window
 (on 2026-11-16, candidate v0.60.729.0: 14 from-versions) that is 56 cell jobs
 and 112 cells, about 900 vCPU-minutes, against 20 cell jobs (5 from-versions,
 about 330 vCPU-minutes) before it. The window adds at most one from-version

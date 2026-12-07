@@ -7,7 +7,6 @@
 //! unmanaged atom of that origin at the new hash. The origin slug is the atom's `source_slug` while any page row holds
 //! it, else the slug a `rename` alias moved it to (`atomOriginSlugSql`). Rows come back origin-gone first, then by id.
 
-use super::fm_text;
 use crate::Store;
 use crate::aliases::read_slug_alias;
 use crate::error::Result;
@@ -21,12 +20,15 @@ use std::collections::{BTreeSet, HashMap};
 const MANAGED_ATOMS_OP: &str = "managed-atoms";
 
 fn fm_nonempty(page: &PageRecord, key: &str) -> Option<String> {
-    fm_text(&page.frontmatter, key).filter(|v| !v.is_empty())
+    page.frontmatter.field_text(key).filter(|v| !v.is_empty())
 }
 
 /// `regexp_replace(COALESCE(source_hash, ''), '^pending:', '')`.
 fn stripped_hash(page: &PageRecord) -> String {
-    let raw = fm_text(&page.frontmatter, "source_hash").unwrap_or_default();
+    let raw = page
+        .frontmatter
+        .field_text("source_hash")
+        .unwrap_or_default();
     raw.strip_prefix("pending:")
         .map(str::to_string)
         .unwrap_or(raw)
@@ -91,7 +93,7 @@ impl Store {
             let origin = by_slug
                 .get(&(a.source_id.as_str(), live_slug.as_str()))
                 .copied();
-            let managed = fm_text(&a.frontmatter, "managed_extraction").as_deref() == Some("true");
+            let managed = a.frontmatter.field_text("managed_extraction").as_deref() == Some("true");
             let atom_hash = stripped_hash(a);
             let origin_hash = origin.and_then(|o| o.content_hash.clone());
             let class = match origin {
@@ -109,18 +111,21 @@ impl Store {
                     let atom_at_new = |m: Option<bool>, stripped: bool| {
                         live_atoms.iter().filter(move |r| {
                             r.source_id == a.source_id
-                                && fm_text(&r.frontmatter, "source_slug")
+                                && r.frontmatter
+                                    .field_text("source_slug")
                                     .is_some_and(|s| slugs.contains(&s.as_str()))
                                 && m.is_none_or(|unmanaged| {
                                     unmanaged
-                                        == (fm_text(&r.frontmatter, "managed_extraction")
+                                        == (r
+                                            .frontmatter
+                                            .field_text("managed_extraction")
                                             .as_deref()
                                             != Some("true"))
                                 })
                                 && if stripped {
                                     stripped_hash(r) == new_hash
                                 } else {
-                                    fm_text(&r.frontmatter, "source_hash").as_deref()
+                                    r.frontmatter.field_text("source_hash").as_deref()
                                         == Some(new_hash.as_str())
                                 }
                         })

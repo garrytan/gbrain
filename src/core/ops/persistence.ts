@@ -138,7 +138,7 @@ async function quotedOutcome(outcome: Record<string, unknown>, slug: string): Pr
   return { ...outcome, ...fenced(outcome, ['bullet']), ...(entry ? { entry: { ...entry, ...fenced(entry, ['summary', 'detail']) } } : {}), quoted: 'transcript' };
 }
 
-async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: WriteHealthFacts): Promise<Record<string, unknown>> {
+async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: WriteHealthFacts, opts?: { includeDanglingLinks?: boolean }): Promise<Record<string, unknown>> {
   const { receiptFor } = await import('../persistence/journal.ts');
   const { gitReceiptState, publicEffectsForRequest } = await import('../persistence/effect-journal.ts');
   const { receiptDeliveredHint } = await import('../persistence/connector-errors.ts');
@@ -168,10 +168,21 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   // GBRA-217: a reason whose Git effect was superseded is reported as not committed.
   const settled = await (await import('../persistence/change-reason.ts')).settledReasonRecorded(ctx.engine, row);
   if (settled) ctx.emitNotice?.(settled.notice);
+  const danglingLinks = opts?.includeDanglingLinks === true && row.state === 'committed'
+    ? await (await import('../persistence/page-advisories.ts')).danglingLinksForCommittedWrite(ctx, row)
+    : undefined;
   const outcome = settled ? { ...receipt.outcome, reason_recorded: settled.recorded } : receipt.outcome;
+  const rawIntent = row.intent as { preconditions?: { expected_revision?: unknown }; expected_revision?: unknown } | null;
+  const expectedRev = typeof rawIntent?.preconditions?.expected_revision === 'string' ? rawIntent.preconditions.expected_revision
+    : typeof rawIntent?.expected_revision === 'string' ? rawIntent.expected_revision : null;
+  const revisionHint = (row.state === 'failed' || row.state === 'conflict') && (row.error_code === 'revision_conflict' || row.error_code === 'revision_changed') && row.slug && expectedRev
+    ? await (await import('./put-page-revision-source.ts')).findMatchingRevisionSource(ctx, row.source_id, row.slug, expectedRev)
+    : null;
+  const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
   return {
     ...receipt,
     ...(ctx.remote !== false && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
+    ...(danglingLinks ? { dangling_links: danglingLinks } : {}),
     operation: row.operation, source_id: row.source_id, slug: row.slug,
     ...await liveSearchable(ctx, { request_id: row.request_id, state: row.state, source_id: row.source_id, slug: row.slug, searchable: row.outcome?.searchable }),
     ...(mismatch ? { owner_build: mismatch } : {}),
@@ -180,7 +191,8 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     ...(diagnostic ? { write_error: row.error_code, write_error_message: diagnostic.message, write_error_reason: diagnostic.reason, suggestion: diagnostic.suggestion } : {}),
     ...(terminal ? { diagnosis: { category: terminal.category, public_category: terminal.public_category, code: terminal.code, class: terminal.class, safe_actions: terminal.safe_actions, needs_human: terminal.needs_human,
       ...(terminal.human_reason ? { human_reason: terminal.human_reason } : {}), escalate: terminal.escalate, historical: terminal.historical,
-      fix: renderAction(terminal.action, render) } } : {}),
+      fix: revisionFix ?? renderAction(terminal.action, render) } } : {}),
+    ...(revisionHint ? { suggestion: revisionHint.suggestion, fix: revisionHint.fix } : {}),
     ...(withdrawn ? { withdrawn } : {}),
     ...(checkpoint ? { detail: checkpoint.detail, suggestion: checkpoint.suggestion, docs: checkpoint.docs } : {}),
     effects: (await publicEffectsForRequest(ctx.engine, row.id)).map(effect => {
@@ -249,7 +261,25 @@ export const persistenceOperations: Operation[] = [
         row = await hostOperatorReceipt(ctx, access, id);
         if (!row) throw missing(callerSource(ctx));
       }
-      const receipt = { ...await publicReceipt(ctx, row, (await writeHealthFacts(ctx.engine, [row])).get(row.id)), ...await approvedProposal(ctx, principal, row) };
+      let receipt: Record<string, unknown> = { ...await publicReceipt(ctx, row, (await writeHealthFacts(ctx.engine, [row])).get(row.id), { includeDanglingLinks: true }), ...await approvedProposal(ctx, principal, row) };
+      if (ctx.remote === false && row.state === 'committed' && (row.operation === 'forget' || row.operation === 'forget_fact')) {
+        const affected = (row.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string; pages?: string[]; pages_truncated?: boolean } } | null)?._affected_withdrawal;
+        if (affected?.visibility === 'world') {
+          try {
+            const { findStaleCompiledViewsForWithdrawal } = await import('../context/compiled-core.ts');
+            const storedPages = Array.isArray(affected.pages) ? affected.pages : [];
+            const mergedPages = [...new Set([...storedPages, ...(row.slug ? [row.slug] : [])])];
+            const stale = await findStaleCompiledViewsForWithdrawal(ctx.engine, {
+              sourceId: row.source_id,
+              subject: affected.pages_truncated ? '*' : (affected.subject ?? '*'),
+              visibility: 'world',
+              pages: mergedPages,
+            });
+            if (stale.length > 0) receipt = { ...receipt, stale_compiled_views: stale };
+          } catch { // silent-read-ok: best-effort local compiled-view warning on receipt read must never fail get_write_request
+          }
+        }
+      }
       if (params.applied !== true) return receipt;
       const applied = await (await import('../persistence/write-applied.ts')).readWriteApplied(ctx.engine, row).catch(() => null);
       return applied ? { ...receipt, applied } : receipt;
@@ -327,7 +357,7 @@ export const persistenceOperations: Operation[] = [
     idempotent: true,
     outputRedaction: 'no_stored_text',
     description: 'Cancel your accepted write before it publishes; returns the receipt.',
-    params: { request_id: requestParam },
+    params: { request_id: { ...requestParam, description: 'Sent or receipt id.' } },
     scope: 'write', mutating: true, area: 'pages',
     cliHints: { name: 'cancel-write-request', positional: ['request_id'] },
     handler: async (ctx, params) => {

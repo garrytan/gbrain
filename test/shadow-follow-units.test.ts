@@ -286,8 +286,8 @@ describe('follow child', () => {
 
   test('a displaced page makes every relation that hangs off a page dirty, not only tags', () => {
     expect(displacedClosure('pages')).toEqual(['pages', 'tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data',
-      'wanted_links', 'takes', 'synthesis_evidence', 'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions',
-      'files', 'code_edges_chunk', 'code_edges_symbol']);
+      'wanted_links', 'takes', 'synthesis_evidence', 'page_facts_reconcile', 'chronicle_page_state', 'entity_identities', 'link_relationships', 'link_transitions',
+      'guest_marks', 'guest_promotions', 'files', 'code_edges_chunk', 'code_edges_symbol']);
     expect(displacedClosure('links')).toEqual(['links']);
   });
 
@@ -1378,7 +1378,7 @@ describe('relation-level writes in the readiness evidence', () => {
     child.handle(rpc(++id, 'watermark', { valid: true, since: t + 200 })); // a full pass repairs every displaced relation
     await child.close();
     expect(lines.filter((l) => l.t === 'dirty')).toHaveLength(displacedClosure('pages').length); // every relation is still rechecked
-    expect(displacedClosure('pages')).toHaveLength(17);
+    expect(displacedClosure('pages')).toHaveLength(20);
     const epoch = readFollowerFile(dir)!.lag.epoch;
     expect(lagP99(epoch)).toBe(2 ** lagBucket(90_000)); // the tail still decides p99, so criterion 1 still fails
     expect(epoch.reduce((a, b) => a + (b ?? 0), 0)).toBe(192); // 190 writes, the apply, and one sample for the displacement

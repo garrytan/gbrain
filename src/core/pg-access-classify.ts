@@ -35,7 +35,10 @@
 import {
   getCode,
   getMessage,
+  isFilesystemError,
+  isNonConnectionSqlstate,
   isRetryableConnError,
+  quotesPath,
 } from './retry-matcher.ts';
 import { redactConnectionInfo } from './audit/redact-connection-info.ts';
 import { redactUrlsInText } from './url-redact.ts';
@@ -59,7 +62,7 @@ export type PgAccessReason =
   | 'permission_denied'   // 28000 / 42501 (RLS or missing GRANT)
   | 'tenant_not_found'    // Supavisor "Tenant or user not found"
   | 'ssl_required'        // server demands SSL / pg_hba no-encryption reject
-  | 'pool_exhausted'      // 53300 / EMAXCONNSESSION / slot exhaustion
+  | 'pool_exhausted'      // 53300 / EMAXCONN / EMAXCONNSESSION / slot exhaustion
   | 'conn_refused'        // ECONNREFUSED
   | 'dns_failed'          // ENOTFOUND / EAI_AGAIN
   | 'network_unreachable' // ENETUNREACH / EHOSTUNREACH / ETIMEDOUT / CONNECT_TIMEOUT
@@ -71,6 +74,10 @@ export type PgAccessReason =
   | 'storage_corrupt'     // XX000/XX001/XX002: torn TOAST value, catalog/tuple damage (#5216, #4738)
   | 'storage_interrupted' // XX000 relation-file open/read failed with EINTR ("Interrupted system call"): a host I/O fault, not damaged data
   | 'tls_required_default' // postgres_tls_required: gbrain's TLS default met a non-local server without TLS
+  | 'tls_cert_untrusted'   // postgres_tls_cert_untrusted: TLS server certificate or hostname failed verification
+  | 'tls13_unsupported'    // postgres_tls13_unsupported: endpoint rejected the required TLS 1.3 minimum
+  | 'md5_auth_refused'     // postgres_md5_auth_refused: server requested legacy MD5 password auth
+  | 'channel_binding_required' // postgres_channel_binding_required: channel_binding=require could not negotiate SCRAM-SHA-256-PLUS
   | 'unknown';
 
 export type PgAccessFix =
@@ -165,7 +172,11 @@ interface ReasonRow {
   codes?: string[];
   /** Code-prefix matches (e.g. every 08xxx connection SQLSTATE). */
   codePrefixes?: string[];
+  /** Exact GBrainError.problem matches (survive wrapping even when SQLSTATE is absent or docs paths appear in fix). */
+  problems?: string[];
   patterns?: RegExp[];
+  /** Ignore regex pattern hits when the message quotes a filesystem path (S-70, e.g. ENOENT notes/EMAXCONN.md). */
+  ignorePatternsWithPath?: boolean;
   /** Left out only on a row for a gbrain-coded error (or one naming `advice`): its advice is that code's error-registry suggestion. */
   remediation?: string;
   /** The error-registry code whose suggestion advises a row matched on a raw Postgres message, whose SQLSTATE has no registry entry. */
@@ -189,6 +200,47 @@ const REASON_ROWS: ReadonlyArray<ReasonRow> = [
     reason: 'tls_required_default',
     transient: false,
     codes: ['postgres_tls_required'],
+  },
+  {
+    reason: 'tls_cert_untrusted',
+    transient: false,
+    codes: [
+      'postgres_tls_cert_untrusted',
+      'SELF_SIGNED_CERT_IN_CHAIN',
+      'DEPTH_ZERO_SELF_SIGNED_CERT',
+      'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+      'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+      'CERT_HAS_EXPIRED',
+      'CERT_NOT_YET_VALID',
+      'ERR_TLS_CERT_ALTNAME_INVALID',
+      'HOSTNAME_MISMATCH',
+    ],
+    patterns: [
+      /self[- ]signed certificate/i,
+      /unable to verify the first certificate/i,
+      /certificate has expired/i,
+      /hostname\/ip does not match certificate/i,
+    ],
+    advice: 'postgres_tls_cert_untrusted',
+  },
+  {
+    reason: 'tls13_unsupported',
+    transient: false,
+    codes: ['postgres_tls13_unsupported', 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'ERR_SSL_UNSUPPORTED_PROTOCOL'],
+    patterns: [/TLSV1_ALERT_PROTOCOL_VERSION|UNSUPPORTED_PROTOCOL/i],
+    advice: 'postgres_tls13_unsupported',
+  },
+  {
+    reason: 'md5_auth_refused',
+    transient: false,
+    codes: ['postgres_md5_auth_refused', 'POSTGRES_MD5_AUTH_REFUSED'],
+    advice: 'postgres_md5_auth_refused',
+  },
+  {
+    reason: 'channel_binding_required',
+    transient: false,
+    codes: ['postgres_channel_binding_required', 'POSTGRES_CHANNEL_BINDING_REQUIRED'],
+    advice: 'postgres_channel_binding_required',
   },
   {
     reason: 'storage_interrupted',
@@ -254,16 +306,18 @@ const REASON_ROWS: ReadonlyArray<ReasonRow> = [
   {
     reason: 'ssl_required',
     transient: false,
-    patterns: [/no pg_hba\.conf entry.*no encryption/i, /ssl (?:connection )?(?:is )?required/i, /server does not support ssl/i, /self[- ]signed certificate/i],
-    remediation: 'The server requires SSL. Append ?sslmode=require to your database_url (gbrain db-repair --yes --apply-rewrites can do this).',
+    patterns: [/no pg_hba\.conf entry.*no encryption/i, /ssl (?:connection )?(?:is )?required/i, /server does not support ssl/i],
+    remediation: 'The server requires SSL. Add sslmode=verify-full (or sslmode=require for a server without a trusted CA) to your database_url (gbrain db-repair --yes --apply-rewrites can do this).',
     fix: { kind: 'rewrite_config_url', to: 'append_sslmode' },
   },
   {
     reason: 'pool_exhausted',
     transient: true,
     codes: ['53300'],
-    patterns: [/EMAXCONNSESSION/i, /too many clients already/i, /max.*clients?.*in session mode/i, /remaining connection slots are reserved/i],
-    remediation: `Connection slots are exhausted: the pooler client limit is below the sum of every gbrain process's pool. Keep each long-running process (serve, autopilot, jobs work) at export GBRAIN_POOL_SIZE=${RESIDENT_POOL_FLOOR} or more and run fewer of them (share one gbrain serve --http), or raise the pooler limit; one-shot CLI commands may use GBRAIN_POOL_SIZE=2. See docs/ENGINES.md#pool-sizing.`,
+    problems: ['Cannot connect to database (pool exhausted)'],
+    patterns: [/EMAXCONNSESSION/i, /(?:\(EMAXCONN\)|\bEMAXCONN\s*:)/i, /max client connections reached/i, /too many clients already/i, /max.*clients?.*in session mode/i, /remaining connection slots are reserved/i],
+    ignorePatternsWithPath: true,
+    remediation: `Connection slots are exhausted: the pooler client limit is below the sum of every gbrain process's pool (GBRAIN_POOL_SIZE, plus GBRAIN_DIRECT_POOL_SIZE where a direct route is configured). Keep each long-running process (serve, autopilot, jobs work) at export GBRAIN_POOL_SIZE=${RESIDENT_POOL_FLOOR} or more and run fewer of them (share one gbrain serve --http), or raise the pooler limit; one-shot CLI commands may use GBRAIN_POOL_SIZE=2. See docs/ENGINES.md#pool-sizing.`,
     fix: { kind: 'set_env', name: 'GBRAIN_POOL_SIZE', value: String(RESIDENT_POOL_FLOOR), why: `the floor for a long-running process; when processes x ${RESIDENT_POOL_FLOOR} exceeds the pooler limit, run fewer processes instead of going lower` },
   },
   {
@@ -365,6 +419,11 @@ const ACCESS_REASONS: ReadonlySet<PgAccessReason> = new Set([
   'permission_denied',
   'tenant_not_found',
   'ssl_required',
+  'tls_required_default',
+  'tls_cert_untrusted',
+  'tls13_unsupported',
+  'md5_auth_refused',
+  'channel_binding_required',
   'pool_exhausted',
   'conn_refused',
   'dns_failed',
@@ -409,14 +468,19 @@ function looksLikeSqlstate(code: string | undefined): string | undefined {
 /** Classify a THROWN error into a redacted, remediable diagnosis. Never throws. */
 export function classifyPgAccessError(err: unknown, ctx?: PgAccessContext): PgAccessDiagnosis {
   const code = getCode(err);
+  const problem = err && typeof err === 'object' && typeof (err as { problem?: unknown }).problem === 'string'
+    ? (err as { problem: string }).problem
+    : undefined;
   const rawMessage = getMessage(err);
   const message = redact(rawMessage);
+  const hasPathOrFs = quotesPath(rawMessage) || isFilesystemError(err) || isNonConnectionSqlstate(code);
 
   for (const row of REASON_ROWS) {
     const codeHit =
       (code && row.codes?.includes(code)) ||
-      (code && row.codePrefixes?.some((p) => code.startsWith(p)));
-    const patternHit = row.patterns?.some((re) => re.test(rawMessage));
+      (code && row.codePrefixes?.some((p) => code.startsWith(p))) ||
+      (problem !== undefined && row.problems?.includes(problem));
+    const patternHit = !(row.ignorePatternsWithPath && hasPathOrFs) && row.patterns?.some((re) => re.test(rawMessage));
     if (!codeHit && !patternHit) continue;
     return {
       reason: row.reason,

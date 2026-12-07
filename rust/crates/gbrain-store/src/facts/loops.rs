@@ -62,8 +62,7 @@ pub(crate) struct LoopRecord {
     pub(crate) counterparty_source_id: Option<String>,
     pub(crate) counterparty_email: Option<String>,
     pub(crate) summary: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub(crate) evidence: Value,
+    pub(crate) evidence: crate::jsonb_exact::Exact<Value>,
     pub(crate) thread_id: Option<String>,
     pub(crate) page_slug: Option<String>,
     pub(crate) due_at_us: Option<i64>,
@@ -389,7 +388,7 @@ impl Store {
                     counterparty_source_id: input.counterparty_source_id.clone(),
                     counterparty_email: input.counterparty_email.clone(),
                     summary: input.summary.clone(),
-                    evidence: jsonb::order(input.evidence.clone()),
+                    evidence: jsonb::order(input.evidence.clone()).into(),
                     thread_id: input.thread_id.clone(),
                     page_slug: input.page_slug.clone(),
                     due_at_us,
@@ -443,7 +442,7 @@ impl Store {
             r.counterparty_slug = input.counterparty_slug.clone().or(r.counterparty_slug);
             r.counterparty_email = input.counterparty_email.clone().or(r.counterparty_email);
             r.summary = input.summary.clone();
-            r.evidence = jsonb::order(input.evidence.clone());
+            r.evidence = jsonb::order(input.evidence.clone()).into();
             r.page_slug = input.page_slug.clone().or(r.page_slug);
             r.due_at_us = due_at_us.or(r.due_at_us);
             r.confidence = confidence;
@@ -816,7 +815,7 @@ pub(crate) fn probe_loops(read: &dyn KvRead, f: EachRow) -> Result<()> {
                     ProbeCell::opt_text(l.counterparty_email.as_deref()),
                 ),
                 ("summary", ProbeCell::text(&l.summary)),
-                ("evidence", ProbeCell::jsonb(&l.evidence)),
+                ("evidence", ProbeCell::exact(&l.evidence)),
                 ("thread_id", ProbeCell::opt_text(l.thread_id.as_deref())),
                 ("page_slug", ProbeCell::opt_text(l.page_slug.as_deref())),
                 ("status", ProbeCell::text(&l.status)),

@@ -2210,6 +2210,17 @@
         ],
         "flagOnScopes": []
       },
+      "listImportOriginDirs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listKnownNames#person": {
         "flagOffLanes": [
           "pool"
@@ -3312,6 +3323,28 @@
         ],
         "flagOnScopes": []
       },
+      "sampleDefaultHashTwinSlugs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "sampleImportedDirSlugs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "sealChunks#default": {
         "flagOffLanes": [
           "tx"
@@ -4316,6 +4349,7 @@
         "listGuestSourceIds": "none",
         "listHeldFenceCells": "none",
         "listIdentityDecisions": "none",
+        "listImportOriginDirs": "none",
         "listKnownNames": "direct",
         "listLinkSources": "direct",
         "listLiveChunksByIds": "none",
@@ -4492,6 +4526,8 @@
         "readPageSnapshotsBatch": "direct",
         "readPageTitle": "none",
         "readPageTrustRows": "none",
+        "readPageTwinCandidates": "none",
+        "readPageTwinMeta": "none",
         "readPageVersionEdition": "none",
         "readPendingProposalSummary": "none",
         "readPersistenceBrainId": "none",
@@ -4576,8 +4612,10 @@
         "runMigration": "none",
         "runUnsafe": "none",
         "runVectorAttempt": "direct",
+        "sampleDefaultHashTwinSlugs": "none",
         "sampleEffectiveDateSources": "none",
         "sampleEffectiveDates": "none",
+        "sampleImportedDirSlugs": "none",
         "sealChunks": "none",
         "sealImportedPage": "none",
         "sealSegmentedPage": "none",
@@ -4634,6 +4672,7 @@
         "traverseGraph": "none",
         "traversePaths": "none",
         "traversePathsDetailed": "none",
+        "twinRead": "none",
         "unsetConfig": "none",
         "updatePageContextualRetrievalState": "none",
         "updateSlug": "none",

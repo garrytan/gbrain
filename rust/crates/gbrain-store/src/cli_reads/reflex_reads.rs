@@ -86,6 +86,9 @@ fn live_pages_in(
         if p.deleted_at_us.is_some() || !source_ids.contains(&p.source_id) || !wanted(&p)? {
             continue;
         }
+        if crate::generations::page_marked(read, p.id)? {
+            continue;
+        }
         if let Some(policy) = policy
             && page_hidden(read, &p, policy)?
         {
@@ -167,7 +170,7 @@ impl Store {
         for p in pages {
             out.push(ReflexPageRow {
                 compiled_truth: bounded_body_prefix(&*read, &p)?,
-                frontmatter: Value::Object(p.frontmatter),
+                frontmatter: Value::Object(p.frontmatter.into_inner()),
                 slug: p.slug,
                 source_id: p.source_id,
                 title: p.title,

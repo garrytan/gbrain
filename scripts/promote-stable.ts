@@ -137,6 +137,7 @@ export interface SoakRun {
   conclusion?: string | null;
   path?: string | null;
   head_sha?: string | null;
+  event?: string | null;
 }
 
 export interface TagFields {

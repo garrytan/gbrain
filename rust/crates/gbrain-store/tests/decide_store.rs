@@ -461,6 +461,130 @@ fn slots(v: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A clock that never moves: a receipt and every read after it share one tick, as a PGLite or
+/// Postgres read in the receipt's own transaction (or a PGLite read in its millisecond) does.
+struct Frozen;
+
+impl Env for Frozen {
+    fn now_micros(&self) -> i64 {
+        T0
+    }
+    fn new_uuid(&self) -> String {
+        "00000000-0000-4000-8000-000000000000".into()
+    }
+}
+
+#[test]
+fn a_zero_window_holds_a_receipt_of_the_reads_own_tick_and_a_negative_one_holds_nothing() {
+    let dir = TempDir::new("decide-store");
+    let kv = RedbKv::open_path(&dir.path().join("records.redb")).unwrap();
+    let store = Store::open_kv(Arc::new(kv), Arc::new(Frozen), OpenOptions::default()).unwrap();
+    store
+        .insert_decide_receipts(&[
+            with_model(receipt("z1", "conflict", "kept"), "m-1"),
+            with_reason(
+                with_model(receipt("z2", "conflict", "error"), "m-2"),
+                "mixed_model",
+            ),
+            with_reason(receipt("z3", "conflict", "skipped"), "no_entity"),
+        ])
+        .unwrap();
+    // One hour holds all three, so the reads below see the rows.
+    assert_eq!(
+        store.decide_conflict_no_entity_counts(1.0).unwrap(),
+        json!({ "receipts": 3, "skipped": 1 })
+    );
+    assert_eq!(
+        store.list_decide_replay_receipts("conflict", 1.0).unwrap()[0]["decision_id"],
+        "z1"
+    );
+    // Zero hours is `created_at >= now() - 0` in src/core/engine-sql/decide-store.ts: a receipt
+    // stamped in the read's own tick (a read in the receipt's transaction) is inside it.
+    for hours in [0.0, -0.0] {
+        assert_eq!(
+            store.decide_conflict_no_entity_counts(hours).unwrap(),
+            json!({ "receipts": 3, "skipped": 1 })
+        );
+        assert_eq!(
+            store
+                .list_decide_receipt_stats(None, hours)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            store
+                .list_decide_receipt_stats(Some("conflict"), hours)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            slots(&store.decide_slot_usage(hours).unwrap()),
+            ["conflict"]
+        );
+        assert_eq!(
+            store
+                .list_decide_replay_receipts("conflict", hours)
+                .unwrap()[0]["decision_id"],
+            "z1"
+        );
+        assert_eq!(
+            store
+                .list_decide_resolved_models(hours)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            store.list_decide_mixed_model_decisions(hours).unwrap()[0]["slot"],
+            "conflict"
+        );
+    }
+    // Below zero the window starts after the read's own tick, so nothing is in it.
+    for hours in [-1.0, f64::from(i32::MIN)] {
+        let empty = json!([]);
+        assert_eq!(store.list_decide_receipt_stats(None, hours).unwrap(), empty);
+        assert_eq!(
+            store
+                .list_decide_receipt_stats(Some("conflict"), hours)
+                .unwrap(),
+            empty
+        );
+        assert_eq!(store.decide_slot_usage(hours).unwrap(), empty);
+        assert_eq!(
+            store.decide_conflict_no_entity_counts(hours).unwrap(),
+            json!({ "receipts": 0, "skipped": 0 })
+        );
+        assert_eq!(
+            store
+                .list_decide_replay_receipts("conflict", hours)
+                .unwrap(),
+            empty
+        );
+        assert_eq!(store.list_decide_resolved_models(hours).unwrap(), empty);
+        assert_eq!(
+            store.list_decide_mixed_model_decisions(hours).unwrap(),
+            empty
+        );
+    }
+    // A fraction, a window outside int4 or a NUL byte is still refused at or below zero hours.
+    for refused in [
+        store.decide_slot_usage(-0.5).err(),
+        store.decide_slot_usage(f64::from(i32::MIN) - 1.0).err(),
+        store.list_decide_receipt_stats(Some("a\0b"), 0.0).err(),
+        store.list_decide_replay_receipts("a\0b", 0.0).err(),
+    ] {
+        assert_eq!(refused.expect("refused").code, INVALID_ARGUMENT);
+    }
+}
+
 #[test]
 fn receipt_windows_follow_the_clock_in_every_read() {
     let dir = TempDir::new("decide-store");
@@ -1274,7 +1398,9 @@ fn a_qualification_replaces_three_columns_and_stamps_the_time() {
     assert_eq!(one["qualification"], "{\"pass\":true}");
     assert_eq!(one["policy_fingerprint"], "fp-1");
     assert_eq!(one["qualified_at"], json!(iso(stamp)));
-    // A second call replaces all three, null included, and restamps.
+    // A second call replaces all three, null included, and restamps. Its stamp is the clock as the call begins:
+    // a write reads the clock for its own bookkeeping too, so the stamp is not a fixed step after the first.
+    let restamp = clock.0.load(Ordering::SeqCst);
     store
         .store_decide_qualification(1.0, &qualification(Value::Null, None, Some("fp-2")))
         .unwrap();
@@ -1282,7 +1408,7 @@ fn a_qualification_replaces_three_columns_and_stamps_the_time() {
     assert_eq!(two["action_precision_lb"], Value::Null);
     assert_eq!(two["qualification"], Value::Null);
     assert_eq!(two["policy_fingerprint"], "fp-2");
-    assert_eq!(two["qualified_at"], json!(iso(stamp + 1)));
+    assert_eq!(two["qualified_at"], json!(iso(restamp)));
     // The other row, and an id with no row, are untouched and not an error.
     store
         .store_decide_qualification(99.0, &qualification(json!(1), Some("q"), Some("p")))
@@ -1311,11 +1437,12 @@ fn retiring_stamps_and_clears_retired_at_and_says_whether_the_row_exists() {
     // Every other column is kept.
     assert_eq!(retired["qualification"], "q");
     assert_eq!(retired["threshold"], json!(0.8));
-    // Retiring again restamps; bringing it back clears the stamp.
+    // Retiring again restamps (with the clock as the call begins); bringing it back clears the stamp.
+    let restamp = clock.0.load(Ordering::SeqCst);
     assert!(store.set_decide_calibration_retired(1.0, true).unwrap());
     assert_eq!(
         store.get_decide_calibration(1.0).unwrap()["retired_at"],
-        json!(iso(stamp + 1))
+        json!(iso(restamp))
     );
     assert!(store.set_decide_calibration_retired(1.0, false).unwrap());
     assert_eq!(

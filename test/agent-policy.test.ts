@@ -6,19 +6,16 @@
  *    policy_confirm_required envelope that tells the user what to run (d4); reserved approval keys refuse every plain
  *    config writer; remote callers never write a policy page (policy_owner_only); policy_check answers a remote caller
  *    on a default config; a fence in any other page, or text in a rule note, never changes a decision; capabilities
- *    reports a hidden-but-callable op as callable and never asks for a regrant (d7); the brain-first line is gated by
- *    the connection's surface (d10) and the mute path removes it; agent_policy saved versions are never pruned.
+ *    reports a hidden-but-callable op as callable and never asks for a regrant (d7); agent_policy saved versions are
+ *    never pruned.
  * 2. Fails when: an agent or a TTY-less process can approve, a reserved key is writable, a remote write lands on a
  *    policy page, a remote check comes back empty, an injected fence or note changes a decision, a callable op is
- *    reported as needing a grant, the line shows on a surface that cannot reach policy_check or survives the mute,
- *    or a prune drops policy history.
+ *    reported as needing a grant, or a prune drops policy history.
  * 3. Real seams: in-memory PGLite (repo-less, keyless), MCP dispatchToolCall with remote=true, the real page write
  *    path, the real error envelope renderer.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -28,14 +25,13 @@ import { acceptRevision, applyPolicyChange, readApproval, resolvePolicy, POLICY_
 import { evaluatePolicy } from '../src/core/policy/evaluate.ts';
 import { copyMigrationConfig } from '../src/commands/migrate-engine.ts';
 import { callerScopes, checkPolicy } from '../src/core/policy/check.ts';
-import { ownerSessionProof, terminalAuthorityProblem, withOwnerProof, type TerminalProbe } from '../src/core/policy/authority.ts';
+import { assertConfigKeyWritable, ownerSessionProof, terminalAuthorityProblem, withOwnerProof, type TerminalProbe } from '../src/core/policy/authority.ts';
 import { parsePolicyFence, renderPolicyFence, type PolicyRule } from '../src/core/policy/fence.ts';
 import { ruleFromArgs } from '../src/commands/policy.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { SCOPE_READ_ACCESS, withReadMode } from '../src/core/access/scope-read.ts';
 import { findPreset } from '../src/core/policy/presets.ts';
 import { policyOperations } from '../src/core/ops/policy.ts';
-import { renderPolicyLine, POLICY_LINE_LEAD } from '../src/core/setup/policy-line.ts';
 import { pruneHoldingPageVersions } from '../src/core/page-state/versions.ts';
 import { runPolicyValidDoctor } from '../src/commands/doctor/checks/policy-valid.ts';
 import { envelopeFor, caught } from './helpers/agent-envelope.ts';
@@ -334,35 +330,15 @@ describe('capabilities (d7)', () => {
   });
 });
 
-describe('brain-first policy line (d10 and the mute path)', () => {
-  test('the line is gated by what the connection can reach', () => {
-    expect(renderPolicyLine({ kind: 'cli', launcher: 'gbrain' })).toContain('gbrain policy check <verb>');
-    expect(renderPolicyLine({ kind: 'mcp', server: 'gbrain', surface: 'full' })).toContain('policy_check');
-    expect(renderPolicyLine({ kind: 'mcp', server: 'gbrain', surface: 'starter' })).toContain('request_tools {"surface":"full"}');
-    expect(renderPolicyLine({ kind: 'mcp', server: 'gbrain', surface: 'verbs' })).toBeNull();
-    for (const access of [{ kind: 'cli', launcher: 'gbrain' }, { kind: 'mcp', server: 'gbrain' }] as const) expect(renderPolicyLine(access)!.startsWith(POLICY_LINE_LEAD)).toBe(true);
-  });
-
-  test('on adds the line at setup; off (and the default) removes it from installed blocks at upgrade', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'gbrain-policy-line-'));
-    const file = join(home, '.codex', 'AGENTS.md');
-    mkdirSync(join(home, '.codex'), { recursive: true });
-    mkdirSync(join(home, '.gbrain'), { recursive: true });
-    writeFileSync(file, '# house rules\n');
-    const setLine = (v: string | null) => writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', ...(v ? { brain_first: { policy_line: v } } : {}) }));
-    await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
-      const { installerBrainFirst, brainFirstTargetAt } = await import('../src/core/setup/brain-first.ts');
-      const { refreshPolicyLineBlocks } = await import('../src/core/setup/brain-first-upgrade-notice.ts');
-      setLine(null);
-      installerBrainFirst({ target: brainFirstTargetAt('codex', file), access: { kind: 'mcp', server: 'gbrain', surface: 'full' }, writer: 'test' });
-      expect(readFileSync(file, 'utf8')).not.toContain(POLICY_LINE_LEAD);
-      setLine('on');
-      expect(refreshPolicyLineBlocks()).toHaveLength(1);
-      expect(readFileSync(file, 'utf8')).toContain(POLICY_LINE_LEAD);
-      setLine('off');
-      expect(refreshPolicyLineBlocks()).toHaveLength(1);
-      expect(readFileSync(file, 'utf8')).not.toContain(POLICY_LINE_LEAD);
-      expect(readFileSync(file, 'utf8')).toContain('# house rules');
-    });
+describe('reserved config key authority fallback', () => {
+  test('non-policy reserved prefixes refuse writes without advising gbrain config set', () => {
+    let err: unknown;
+    try { assertConfigKeyWritable('rules.confirmed.example'); } catch (e) { err = e; }
+    const e = err as { code?: string; suggestion?: string; message?: string };
+    expect(e?.code).toBe('policy_approval_reserved');
+    expect(e?.suggestion).toBeDefined();
+    expect(e?.suggestion).not.toContain('gbrain config set');
+    expect(e?.suggestion).toContain('plain config writers cannot change it');
   });
 });
+

@@ -111,7 +111,8 @@ fn generations(tx: &mut dyn KvWrite) -> Result<()> {
             )));
         }
         for item in old.items {
-            seed_item(tx, id, &item.item_key, &item.action, item.preimage).map_err(refuse)?;
+            let preimage = item.preimage.map(|v| crate::jsonb::ordered(&v).into());
+            seed_item(tx, id, &item.item_key, &item.action, preimage).map_err(refuse)?;
         }
         tx.delete(&key)?;
     }

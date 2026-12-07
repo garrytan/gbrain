@@ -67,7 +67,9 @@ import {
 } from './schema-pack-checks.ts';
 import { managedPersistenceEnabled } from '../../core/persistence/ownership.ts';
 import { checkSynopsisTierCoverage } from './checks/synopsis-coverage.ts';
-import { brainScorePlanFix, checkError } from './check-fix.ts';
+import { embeddingsDisabled } from '../../core/embedding-disabled.ts';
+import { formatDoctorBrainScoreCheck } from './brain-score.ts';
+import { checkError } from './check-fix.ts';
 import type { RenderContext } from '../../core/agent-output.ts';
 
 // Same alias the local doctor keeps for its own freshness checks; the alias
@@ -205,13 +207,7 @@ export async function doctorReportRemote(
   // 3. Brain score (#4592: same scope as the connection count above)
   try {
     const health = await engine.getHealth({ sourceIds: opts.sourceIds });
-    const score = health.brain_score ?? 0;
-    checks.push({
-      name: 'brain_score',
-      status: score >= 70 ? 'ok' : score >= 50 ? 'warn' : 'fail',
-      message: `Brain score ${score}/100`,
-      ...(score >= 70 ? {} : { fix: brainScorePlanFix() }),
-    });
+    checks.push(formatDoctorBrainScoreCheck(health, await embeddingsDisabled(engine), { breakdown: false }));
   } catch (e) {
     checks.push(checkError('brain_score', 'compute', e));
   }
@@ -301,13 +297,10 @@ export async function doctorReportRemote(
   // doctor's check at the same name. Runs server-side; the result is
   // returned to the thin-client over MCP.
   try {
-    const { findMisroutedPages } = await import('../../core/multi-source-drift.ts');
+    const { findMisroutedPages, loadMultiSourceDriftSources } = await import('../../core/multi-source-drift.ts');
     // Source isolation: a scoped caller's roster (and the sample slugs the
     // walk returns) stays inside its grant; unscoped = brain-wide.
-    const sources = await engine.executeRaw<{ id: string; local_path: string | null }>(
-      `SELECT id, local_path FROM sources ${opts.sourceIds ? 'WHERE id = ANY($1::text[])' : ''}`,
-      opts.sourceIds ? [opts.sourceIds] : undefined,
-    );
+    const sources = await loadMultiSourceDriftSources(engine, opts.sourceIds);
     const nonDefaultWithPath = sources.filter(s => s.id !== 'default' && s.local_path);
     if (sources.length > 1 && nonDefaultWithPath.length > 0) {
       const result = await findMisroutedPages(

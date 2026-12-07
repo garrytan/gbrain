@@ -200,7 +200,7 @@ describe('referrer previews carry trust: context_pack newer mentions and entity 
     `INSERT INTO write_gate_receipts (target_table, target_id, source_id, content_hash, tier, detector_version, verdict, reason_families)
      VALUES ('pages', $1, 'default', md5($1), 'agent_written', 1, 'flag', ARRAY['standing_instruction']::text[]) ON CONFLICT DO NOTHING`, [String(await pageId(slug))]);
   const entityRows = async (opts: Record<string, unknown> = local) => {
-    const r = await dispatchToolCall(engine, 'entity', { name: 'Alice Example' }, opts as never);
+    const r = await dispatchToolCall(engine, 'entity', { name: 'Alice Example', include_meta: true }, opts as never);
     expect(r.isError).toBeFalsy();
     const card = JSON.parse(r.content[0].text).card;
     return { count: card.referenced_by_count as number,

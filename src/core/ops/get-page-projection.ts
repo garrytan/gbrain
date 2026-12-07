@@ -11,6 +11,7 @@ import { resolveReadEligibility, type ReadEligibility } from '../eligibility/pol
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
+import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
 /**
  * #6259: how a get_page reader sees a page the content-quality gate hid as junk.
@@ -90,6 +91,17 @@ export function neutralizesBody(ctx: Pick<OperationContext, 'remote' | 'thinClie
   return ctx.remote !== false && ctx.thinClient !== true && isQuotedPageType(page.type);
 }
 
+/**
+ * GST-4961: quotesBody and neutralizesBody for one read of get_page or fetch, except that a `meeting` page verified as the
+ * operator's own notes (search/operator-meetings.ts: stored trust, source, frontmatter and body, read here) is neither
+ * quoted nor summarized for its type. A page that fails any gate, or whose check fails, reads as before.
+ */
+export async function resolvePageQuoteFlags(ctx: Pick<OperationContext, 'engine' | 'remote' | 'thinClient'>, page: Page, trust: TrustFields | undefined): Promise<{ quote: boolean; neutralize: boolean }> {
+  const quote = quotesBody(ctx, page, trust);
+  if (!quote || page.type !== 'meeting' || !await isOperatorAuthoredMeetingPage(ctx.engine, page, trust)) return { quote, neutralize: neutralizesBody(ctx, page) };
+  return { quote: false, neutralize: false };
+}
+
 /** Wraps quarantined text for an untrusted reader as external data (eligibility/labels.ts). */
 function enveloped(text: string, fields: TrustFields | undefined): string {
   return text ? renderTrustedText(text, { trust_tier: 'external_untrusted', origin: fields?.origin ?? 'quarantined' }) : text;
@@ -137,6 +149,8 @@ export interface GetPageProjectionOpts {
    */
   neutralize?: boolean;
   readingContent?: boolean;
+  /** Strip host local file: source_uri from remote get_page projections so local paths never leak over MCP. */
+  remote?: boolean;
 }
 
 /**
@@ -189,8 +203,10 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
     };
   }
   const text = o.includeContent && !omitted ? content() : undefined;
+  const redactFileUri = o.remote === true && typeof visibleBody.source_uri === 'string' && /^file:/i.test(visibleBody.source_uri.trim());
   return {
     ...visibleBody,
+    ...(redactFileUri ? { source_uri: null } : {}),
     revision,
     tags: shownTags,
     ...(text === undefined ? {} : { content: text }),

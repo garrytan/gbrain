@@ -74,8 +74,7 @@ pub(crate) struct ProfileRecord {
     pub accuracy: Option<f32>,
     pub partial_rate: Option<f32>,
     pub grade_completion: f32,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub domain_scorecards: Value,
+    pub domain_scorecards: crate::jsonb_exact::Exact<Value>,
     pub pattern_statements: Vec<String>,
     pub voice_gate_passed: bool,
     pub voice_gate_attempts: i16,
@@ -459,7 +458,7 @@ impl Store {
                 accuracy,
                 partial_rate,
                 grade_completion,
-                domain_scorecards: domain_scorecards.clone(),
+                domain_scorecards: domain_scorecards.clone().into(),
                 pattern_statements: pattern_statements.clone(),
                 voice_gate_passed,
                 voice_gate_attempts,
@@ -539,7 +538,10 @@ pub(crate) fn purge_probe_rows(
                     "pattern_statements",
                     ProbeCell::text_array(&r.pattern_statements),
                 ),
-                ("domain_scorecards", ProbeCell::jsonb(&r.domain_scorecards)),
+                (
+                    "domain_scorecards",
+                    ProbeCell::text(&r.domain_scorecards.pg_text()),
+                ),
             ],
             source_id: Some(r.source_id),
         })

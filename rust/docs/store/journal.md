@@ -94,7 +94,7 @@ replay read `readWriteRequestsByRequestIds` (one `brain.readWriteRequest` per di
 (`readSourceMembership`, `findTopologyChanges`, `readLedgerSource`) are served from the persistence
 rows in [persistence.md](persistence.md). The journal calls most of them inside `transaction`. The consumer row
 members (`listHostConsumerRows`, `probeLiveConsumerRows`, `renewConsumerRow`, `deleteConsumerRow`) keep no
-stored state; see "Members with no stored state" there. `stampWorktreeHeartbeats` stamps the
+stored state; see "TypeScript members with no stored state" there. `stampWorktreeHeartbeats` stamps the
 worktree rows of "Worktree bindings" there.
 
 Gaps on the take path (`test/engine-parity/take-proposals.test.ts`, 3 equal / 5 refused on Rust). Three raw-SQL

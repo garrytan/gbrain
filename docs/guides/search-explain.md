@@ -41,12 +41,23 @@ Each row's `score_details`:
 A stage the search did not run is reported as `not_run` or `skipped` with a
 reason, never as an invented value.
 
+When `explain: true` is set, each returned row also carries `missing_terms`
+(the query's non-stopword terms and identifiers absent from that row), and
+`_meta.retrieval.term_evidence` includes `missing_from_results`, `query_terms`,
+and `matched_in_results`. On normal calls (`explain` omitted or `false`),
+`search` and `query` attach `_meta.retrieval.term_evidence` (`{ "missing_from_results": [...] }`)
+only when at least one row is returned and at least one query term is absent from
+every returned row — clean hits and empty 0-result responses omit it completely
+to keep payload size unchanged, and `--explain` prints a `missing from results:`
+header line whenever terms are missing.
+
 ## See where the time went
 
-Every `search` and `query` response carries its stage timings in
-`_meta.retrieval.timings` (MCP and thin clients; never in the result text),
-and `gbrain search --explain` / `gbrain query --explain` print them as the
-first header line, on empty and degraded responses too:
+Every `search` and `query` response with `include_meta: true` (and every
+thin-client or local CLI call by default) carries its stage timings in
+`_meta.retrieval.timings` (never in the result text; lean remote MCP omits it),
+and `gbrain search --explain` / `gbrain query --explain` print them in the
+header block, on empty and degraded responses too:
 
 ```text
 timings: 74ms total — setup 1, lexical 12, relational 0, embed 0, vector 16, fuse 26, post_fusion 9, rerank 2, alias_fanout 0, anchoring 0, facts_arm 5, response 3, other 0 (overlapped: keyword_arm 12, title_arm 12)
@@ -67,9 +78,11 @@ All values are integer milliseconds.
 ### The whole CLI call and what it spent
 
 `gbrain search --json --timings` and `gbrain query --json --timings` print
-`{ "results": [...], "timings_ms": {...}, "cost": {...}, "keyword_matches": {...} }` instead of the bare
-result array (plain `--json` is unchanged); without `--json`, `--timings`
-adds one `timings:` line on stderr.
+`{ "results": [...], "timings_ms": {...}, "cost": {...}, "keyword_matches": {...}, "term_evidence": {...} }`
+instead of the bare result array (plain `--json` is unchanged; `term_evidence`
+is omitted on clean hits); without `--json`, `--timings` adds one `timings:`
+line on stderr. Whenever query terms are absent from the returned rows, CLI
+`search` and `query` also print a `Missing from results:` line on stderr.
 
 `keyword_matches` is how many pages contain the query's words (a literal
 match, the set `gbrain search --match keyword` lists), in one of three forms:
@@ -100,7 +113,7 @@ reported none for counts its request estimate and is tallied in
 `estimated_token_calls`. `usd` comes from the shipped price tables and is
 left out when a model is not priced. Failed calls count (a provider can bill
 them); a call a budget guard refused was never sent and does not. A
-keyword-only search reads `{ "calls": 0, "estimated_usd": 0 }`.
+keyword-only search reads `{ "calls": 0, "estimated_usd": 0 }` (omitted on lean remote MCP when `calls` is 0; pass `include_meta: true` to include it).
 
 ## Diagnose a missing page
 

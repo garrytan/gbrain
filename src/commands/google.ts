@@ -24,6 +24,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { randomBytes } from 'node:crypto';
 
 import { CredentialError, isCredentialError } from '../core/creds/errors.ts';
+import { isHumanStderr, isHumanStdout } from '../core/interaction.ts';
 import {
   credentialId,
   grantGeneration,
@@ -125,9 +126,9 @@ export function appendGoogleHeartbeat(
 
 // ── The GCP checklist ([SHOW USER] block the harness relays verbatim) ───────
 
-/** Fences the lines a harness relays to the user verbatim. */
-function showUserFence(lines: readonly string[]): string[] {
-  return ['[SHOW USER]', ...lines, '[/SHOW USER]'];
+/** Fences the lines a harness relays to the user verbatim (plain lines on a human terminal). */
+function showUserFence(lines: readonly string[], human = false): string[] {
+  return human ? [...lines] : ['[SHOW USER]', ...lines, '[/SHOW USER]'];
 }
 
 /**
@@ -135,7 +136,7 @@ function showUserFence(lines: readonly string[]): string[] {
  * private Google app (its own project, no review, no weekly sign-out), the
  * three clicks, and what to paste back.
  */
-export function personalSetupBlock(account: string): string {
+export function personalSetupBlock(account: string, opts: { human?: boolean } = {}): string {
   return [
     ...showUserFence([
       `Connect Google to gbrain for ${account} — one-time setup (about 2 minutes).`,
@@ -147,14 +148,14 @@ export function personalSetupBlock(account: string): string {
       '3. Click "Download JSON" on the client it shows, and hand that file back here.',
       '',
       'Each Google account needs its own link: the app only works for the account that created it.',
-    ]),
+    ], opts.human),
     '',
     `Then run:  gbrain google connect --personal --account ${account} --client-json <path-to-downloaded-json>`,
     `(or paste the JSON contents via stdin:  gbrain google connect --personal --account ${account} --client-json -)`,
   ].join('\n');
 }
 
-export function gcpChecklistBlock(): string {
+export function gcpChecklistBlock(opts: { human?: boolean } = {}): string {
   return [
     ...showUserFence([
       'Fastest: Google Personal mode makes your own private Google app in one click (about 2 minutes).',
@@ -184,14 +185,14 @@ export function gcpChecklistBlock(): string {
       '',
       'Heads up for the next step: Google will show "Google hasn\'t verified this app."',
       'That is YOUR app — click Advanced → Continue.',
-    ]),
+    ], opts.human),
     '',
     'Then run:  gbrain google connect --client-json <path-to-downloaded-json>',
     '(or paste the JSON contents via stdin:  gbrain google connect --client-json -)',
   ].join('\n');
 }
 
-function consentBlock(url: string, mode: 'loopback' | 'paste', accountHint?: string): string {
+function consentBlock(url: string, mode: 'loopback' | 'paste', accountHint?: string, opts: { human?: boolean } = {}): string {
   const after =
     mode === 'loopback'
       ? 'After approving, the browser shows "Connected" and this command finishes on its own.'
@@ -204,7 +205,7 @@ function consentBlock(url: string, mode: 'loopback' | 'paste', accountHint?: str
       '',
       'You may see "Google hasn\'t verified this app" — it\'s your own app: Advanced → Continue.',
       after,
-    ]),
+    ], opts.human),
   ].join('\n');
 }
 
@@ -568,7 +569,7 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
         { provider: 'google', scopes: scopesForServices(f.services), client_kind: 'cli' },
         fetchImpl,
       );
-      process.stderr.write(consentBlock(session.consent_url, 'loopback', f.account) + '\n');
+      process.stderr.write(consentBlock(session.consent_url, 'loopback', f.account, { human: isHumanStderr() }) + '\n');
       if (!f.noBrowser && !sniffHeadless()) openBrowser(session.consent_url);
       const claim = await pollClaim(base, session, { timeoutMs: f.timeoutMs }, fetchImpl);
       // Malformed relay expiry parses to NaN, which Math.max propagates and
@@ -646,6 +647,9 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
     const creds = await resolveClientCreds(vault, f);
     if (!creds) {
       const checklist = f.personal ? personalSetupBlock(f.account!) : gcpChecklistBlock();
+      const humanChecklist = !f.json && isHumanStdout()
+        ? (f.personal ? personalSetupBlock(f.account!, { human: true }) : gcpChecklistBlock({ human: true }))
+        : checklist;
       emit(
         f.json,
         {
@@ -659,7 +663,7 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
             ...(f.personal ? { url: personalModeSetupUrl(f.account) } : {}),
           },
         },
-        [checklist],
+        [humanChecklist],
       );
       setCliExitVerdict(2);
       return;
@@ -715,7 +719,7 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
       });
       const block = consentBlock(url, 'paste', accountHint);
       if (process.stdin.isTTY) {
-        process.stderr.write(block + '\n');
+        process.stderr.write(consentBlock(url, 'paste', accountHint, { human: isHumanStderr() }) + '\n');
         const pasted = await readLineSafe('Paste the full redirect URL here: ', '', f.timeoutMs);
         if (pasted.trim() === '') throw new CredentialError('consent_timeout');
         const parsed = parsePastedRedirect(pasted, state);
@@ -765,7 +769,7 @@ export async function runGoogleConnect(args: string[]): Promise<void> {
         codeChallenge: pkce.challenge,
         ...(accountHint ? { loginHint: accountHint } : {}),
       });
-      process.stderr.write(consentBlock(url, 'loopback', accountHint) + '\n');
+      process.stderr.write(consentBlock(url, 'loopback', accountHint, { human: isHumanStderr() }) + '\n');
       if (!f.noBrowser) openBrowser(url);
       const code = await loop.codePromise;
       const tokens = await exchangeCode(

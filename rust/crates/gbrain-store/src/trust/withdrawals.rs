@@ -9,7 +9,7 @@
 //! Deleting a source removes its withdrawals (`ON DELETE CASCADE`, [`remove_source_rows`]). A slug
 //! rename does not move them; the rename callers move them with `moveFactWithdrawalSubject`.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1, withdrawal_fingerprints};
 use crate::access_rules::{AccessRuleRecord, COVERAGE, PendingCoverageRecord, RULE, each};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
@@ -73,6 +73,21 @@ fn key(parts: &[&str]) -> Vec<u8> {
     let mut key = keys::text(keys::TRUST, parts);
     key.insert(1, WITHDRAWAL);
     key
+}
+
+/// Whether any withdrawal of the source has this subject (`hasFactWithdrawalForSubject`), read from one snapshot.
+pub(crate) fn has_subject_withdrawal(
+    read: &dyn KvRead,
+    source_id: &str,
+    subject: &str,
+) -> Result<bool> {
+    let prefix = source_prefix(source_id);
+    let mut found = false;
+    scan_prefix(read, &prefix, false, &mut |k, _| {
+        found = split(k, prefix.len()).is_some_and(|(_, s, _)| s == subject);
+        !found
+    })?;
+    Ok(found)
 }
 
 /// `t 0x01 source \0`: every withdrawal of a source.
@@ -162,16 +177,17 @@ pub(crate) fn source_withdrawals(read: &dyn KvRead, source_id: &str) -> Result<V
     }
 }
 
-/// Every withdrawal of `source_id` at `visibility` whose fingerprint is `claim`'s fingerprint or
-/// its v1 fingerprint, as its subject and the time it was made: the rows
-/// `gbrain_preserve_fact_withdrawal` reads.
+/// Every withdrawal of `source_id` at `visibility` whose hash is one of `claim`'s
+/// [`withdrawal_fingerprints`], as its subject and the time it was made: the rows
+/// `gbrain_preserve_fact_withdrawal` reads. A Postgres primary on `en_US.utf8` matches its own
+/// locale's fingerprints, and a shadow seed copies those hashes as they are, so they match here too.
 pub(crate) fn withdrawals_of(
     read: &dyn KvRead,
     source_id: &str,
     visibility: &str,
     claim: &str,
 ) -> Result<Vec<(String, i64)>> {
-    let hashes = [fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+    let hashes = withdrawal_fingerprints(claim);
     let mut prefix = key(&[source_id, visibility]);
     prefix.push(0);
     let mut found = Vec::new();
@@ -197,7 +213,8 @@ pub(crate) fn withdrawals_of(
 
 /// `EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $source AND w.visibility =
 /// $visibility AND w.fact_hash IN (gbrain_fact_fingerprint(claim), gbrain_fact_fingerprint_v1(claim))
-/// AND (w.subject = '*' OR w.subject = entity))`: a NULL entity matches only `*`.
+/// AND (w.subject = '*' OR w.subject = entity))`, over every [`withdrawal_fingerprints`] hash: a NULL
+/// entity matches only `*`.
 pub(crate) fn withdrawn_claim(
     read: &dyn KvRead,
     source_id: &str,
@@ -205,7 +222,7 @@ pub(crate) fn withdrawn_claim(
     claim: &str,
     entity: Option<&str>,
 ) -> Result<bool> {
-    for hash in [fact_fingerprint(claim), fact_fingerprint_v1(claim)] {
+    for hash in withdrawal_fingerprints(claim) {
         for who in std::iter::once("*").chain(entity) {
             if at(read, &[source_id, visibility, who, &hash])?.is_some() {
                 return Ok(true);
@@ -554,13 +571,7 @@ impl Store {
             &[("sourceId", source_id), ("subject", subject)],
         )?;
         let read = self.read()?;
-        let prefix = source_prefix(source_id);
-        let mut found = false;
-        scan_prefix(&*read, &prefix, false, &mut |k, _| {
-            found = split(k, prefix.len()).is_some_and(|(_, s, _)| s == subject);
-            !found
-        })?;
-        Ok(found)
+        has_subject_withdrawal(&*read, source_id, subject)
     }
 
     /// `readSourcePurgeFlags`: whether the source has a fact purge tombstone (the fact purge

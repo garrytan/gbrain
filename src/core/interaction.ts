@@ -12,6 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fstatSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { isConsoleLogOnStderr } from './cli-force-exit.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 
 export interface InteractiveProbe {
@@ -22,8 +23,10 @@ export interface InteractiveProbe {
 /** Process-scoped markers only: a variable set inside an agent's child process, never a user-level home dir. */
 export const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID'] as const;
 
+const ambientEnv = (env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv => env ?? process.env;
+
 /** The first agent-process marker present in env, or null. Never CODEX_HOME (a human's shell sets it). */
-export function agentProcessMarker(env: NodeJS.ProcessEnv = process.env): string | null {
+export function agentProcessMarker(env: NodeJS.ProcessEnv = ambientEnv()): string | null {
   for (const k of AGENT_MARKERS) if (env[k]) return k;
   return null;
 }
@@ -39,7 +42,7 @@ const AGENT_CHILD_MARKER_VARS = ['GBRAIN_JOB_CHILD', 'GBRAIN_JOB_CHILD_CLI', 'GB
  * A marker can only add a refusal; its absence never proves the owner is at the keyboard.
  */
 export function ownerWriteAgentMarker(given?: NodeJS.ProcessEnv): string | null {
-  const env = given ?? process.env;
+  const env = ambientEnv(given);
   const direct = agentProcessMarker(env);
   if (direct) return direct;
   for (const k of AGENT_CHILD_MARKER_VARS) if (env[k]) return k;
@@ -74,7 +77,7 @@ function noteForcedNonInteractive(cause: string): void {
 }
 
 export function isInteractive(probe: InteractiveProbe = {}): boolean {
-  const env = probe.env ?? process.env;
+  const env = ambientEnv(probe.env);
   const stdinTTY = probe.stdinIsTTY ?? process.stdin.isTTY === true;
   const stdoutTTY = probe.stdoutIsTTY ?? process.stdout.isTTY === true;
   if (!stdinTTY || !stdoutTTY) return false;
@@ -84,6 +87,45 @@ export function isInteractive(probe: InteractiveProbe = {}): boolean {
   if (cause === null) return true;
   noteForcedNonInteractive(cause);
   return false;
+}
+
+export interface HumanTerminalProbe {
+  /** Whether the stream being written to is a TTY (pass stdout or stderr). Defaults to stdout. */
+  streamIsTTY?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * True when output written to `streamIsTTY` reaches an interactive human
+ * terminal rather than a pipe, capture, CI runner, or agent harness. Unlike
+ * `isInteractive()` (which gates stdin prompts), a human viewing a TTY with
+ * redirected stdin still gets plain output without `[AGENT]` blocks, while
+ * `CI`, any agent marker (Claude Code, Codex, OpenClaw, gbrain's own agent
+ * children, delegated serve calls), or explicit `GBRAIN_AGENT_OUTPUT=1` /
+ * `GBRAIN_NON_INTERACTIVE=1` preserves agent directives.
+ */
+export function isHumanTerminal(probe: HumanTerminalProbe = {}): boolean {
+  const env = ambientEnv(probe.env);
+  const streamTTY = probe.streamIsTTY ?? process.stdout.isTTY === true;
+  if (!streamTTY) return false;
+  if (truthy(env.GBRAIN_AGENT_OUTPUT)) return false;
+  if (truthy(env.GBRAIN_NON_INTERACTIVE)) return false;
+  if (truthy(env.GBRAIN_INTERACTIVE)) return true;
+  if (truthy(env.CI)) return false;
+  return ownerWriteAgentMarker(probe.env) === null;
+}
+
+/** True when stdout (or stderr while the `--json` guard routes `console.log` there) is a human TTY. */
+export function isHumanStdout(env?: NodeJS.ProcessEnv): boolean {
+  return isHumanTerminal({
+    streamIsTTY: (isConsoleLogOnStderr() ? process.stderr.isTTY : process.stdout.isTTY) === true,
+    env,
+  });
+}
+
+/** True when stderr is an interactive human terminal (no agent marker or override). */
+export function isHumanStderr(env?: NodeJS.ProcessEnv): boolean {
+  return isHumanTerminal({ streamIsTTY: process.stderr.isTTY === true, env });
 }
 
 export type LineRead = { kind: 'line'; text: string } | { kind: 'eof' } | { kind: 'timeout' };

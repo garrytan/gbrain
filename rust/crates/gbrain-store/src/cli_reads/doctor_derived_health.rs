@@ -15,6 +15,9 @@ use serde_json::{Map, Value, json};
 use super::doctor_derived::{LiveSources, in_scope, rebuildable};
 use super::pg_text::{fm_text, jsonb_text};
 use crate::Store;
+use crate::kv::scan_prefix;
+use crate::persistence::{HousekeepingRow, turn_key};
+use crate::sources::read_source;
 
 /// `BODY_RECHECK_GROUPS` (`src/core/engine-sql/doctor-derived.ts`).
 const BODY_RECHECK_GROUPS: usize = 200;
@@ -30,6 +33,70 @@ use crate::kv::KvRead;
 use crate::links::out_links;
 use crate::page_body::health::{has_published_pem, segmented_body};
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
+
+/// The `managed-atoms` page checkpoints the recheck treats as a reuse (`REUSED_MANAGED_CTE`,
+/// `src/core/engine-sql/doctor-derived.ts`): `(source_id, page_id, content_hash, atoms_sh)` of each
+/// whole, unheld, failure-free page entry of the live source incarnation whose `atomsContentHash`
+/// (the hash the atoms were extracted at) differs from the `contentHash` the page held then.
+/// Fields read as `->>` text: a string as it is, any other value as jsonb text, null or absent as
+/// no value. `atoms_sh` is the first 16 characters.
+fn reused_managed(read: &dyn KvRead) -> Result<HashSet<(String, u64, String, String)>> {
+    let prefix = turn_key("managed-atoms", "")?;
+    let mut entries: Vec<Value> = Vec::new();
+    let mut failure = None;
+    scan_prefix(read, &prefix, false, &mut |_key, v| {
+        match serde_json::from_slice::<HousekeepingRow>(v) {
+            Ok(record) => {
+                entries.push(record.completed_keys.get(0).cloned().unwrap_or(Value::Null))
+            }
+            Err(e) => failure = Some(crate::error::StoreError::from(e)),
+        }
+        failure.is_none()
+    })?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    let mut out = HashSet::new();
+    for entry in entries {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let text = |key: &str| fm_text(entry, key);
+        let (Some(source_id), Some(content_hash), Some(atoms_hash)) = (
+            text("sourceId"),
+            text("contentHash"),
+            text("atomsContentHash"),
+        ) else {
+            continue;
+        };
+        if text("kind").as_deref() != Some("page")
+            || text("failure").is_some()
+            || text("partial").is_some()
+            || text("held").is_some()
+            || atoms_hash == content_hash
+        {
+            continue;
+        }
+        let Some(page_id) = text("pageId")
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|id| id.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let live = read_source(read, &source_id)?.is_some_and(|source| {
+            text("incarnation").as_deref() == Some(source.incarnation.as_str())
+        });
+        if live {
+            out.insert((
+                source_id,
+                page_id,
+                content_hash,
+                atoms_hash.chars().take(16).collect(),
+            ));
+        }
+    }
+    Ok(out)
+}
 
 /// The config key the backfill migration stamps (`embedding_pending_since_backfilled_at`).
 const BACKFILLED_KEY: &str = "embedding_pending_since_backfilled_at";
@@ -54,12 +121,14 @@ fn nested_text(frontmatter: &Map<String, Value>, outer: &str, key: &str) -> Opti
 
 /// `frontmatter ->> 'captured_via' LIKE 'life-chronicle:%'`.
 fn life_chronicle(page: &PageRecord) -> bool {
-    fm_text(&page.frontmatter, "captured_via").is_some_and(|v| v.starts_with("life-chronicle:"))
+    page.frontmatter
+        .field_text("captured_via")
+        .is_some_and(|v| v.starts_with("life-chronicle:"))
 }
 
 /// `type = 'concept' AND frontmatter ->> 'synthesized_by' IS NOT NULL`.
 fn synthesized_concept(page: &PageRecord) -> bool {
-    page.page_type == "concept" && fm_text(&page.frontmatter, "synthesized_by").is_some()
+    page.page_type == "concept" && page.frontmatter.field_text("synthesized_by").is_some()
 }
 
 /// Whether `page` is live and exists (soft-deleted pages stay in `pages`).
@@ -191,7 +260,7 @@ fn moved_to_private(read: &dyn KvRead, source: &str, slug: Option<&str>) -> Resu
     };
     for new in renamed_to(read, source, slug)? {
         if let Some(page) = read_page(read, source, &new)?
-            && fm_text(&page.frontmatter, "visibility").as_deref() == Some("private")
+            && page.frontmatter.field_text("visibility").as_deref() == Some("private")
         {
             return Ok(true);
         }
@@ -203,7 +272,7 @@ fn moved_to_private(read: &dyn KvRead, source: &str, slug: Option<&str>) -> Resu
 /// is private.
 fn looser_atom(read: &dyn KvRead, atom: &PageRecord) -> Result<bool> {
     let source = atom.source_id.as_str();
-    let origin = fm_text(&atom.frontmatter, "source_slug");
+    let origin = atom.frontmatter.field_text("source_slug");
     let visible_origin = match origin.as_deref() {
         None => false,
         Some(slug) => {
@@ -228,10 +297,14 @@ fn looser_concept(read: &dyn KvRead, concept: &PageRecord) -> Result<bool> {
             continue;
         };
         let source = input.source_id.as_str();
-        if fm_text(&input.frontmatter, "visibility").is_none_or(|v| v == "private") {
+        if input
+            .frontmatter
+            .field_text("visibility")
+            .is_none_or(|v| v == "private")
+        {
             return Ok(true);
         }
-        let origin = fm_text(&input.frontmatter, "source_slug");
+        let origin = input.frontmatter.field_text("source_slug");
         if let Some(slug) = origin.as_deref() {
             let mut slugs = vec![slug.to_string()];
             if let Some(alias) = read_slug_alias(read, source, slug)?
@@ -241,7 +314,7 @@ fn looser_concept(read: &dyn KvRead, concept: &PageRecord) -> Result<bool> {
             }
             for at in slugs {
                 if let Some(page) = read_page(read, source, &at)?
-                    && fm_text(&page.frontmatter, "visibility").as_deref() == Some("private")
+                    && page.frontmatter.field_text("visibility").as_deref() == Some("private")
                 {
                     return Ok(true);
                 }
@@ -313,10 +386,13 @@ impl Store {
     /// `source_hash` (a `pending:` marker only on a managed atom, which sheds it) and a
     /// `source_slug` naming a live inline page of its source, whose 16-character hash is no live
     /// page's `content_hash` prefix in that source: `{ page_id, sh, n }` per (page, hash), by page
-    /// id then hash in byte order, at most [`BODY_RECHECK_GROUPS`].
+    /// id then hash in byte order, at most [`BODY_RECHECK_GROUPS`]. A managed atom a run reused at
+    /// the page's current content ([`reused_managed`]) is not drift and is left out;
+    /// [`Store::count_reused_managed_atoms`] counts it.
     pub fn list_body_recheck_groups(&self) -> Result<Vec<Value>> {
         let read = self.read()?;
         let pages = all_pages(&*read)?;
+        let reused = reused_managed(&*read)?;
         let live_pages = || pages.iter().filter(|p| p.deleted_at_us.is_none());
         let hashes: HashSet<(&str, String)> = live_pages()
             .filter_map(|p| {
@@ -324,9 +400,14 @@ impl Store {
                 Some((p.source_id.as_str(), hash.chars().take(16).collect()))
             })
             .collect();
-        let inline: BTreeMap<(&str, &str), u64> = live_pages()
+        let inline: BTreeMap<(&str, &str), (u64, Option<&str>)> = live_pages()
             .filter(|p| !crate::chunks::segmented(p))
-            .map(|p| ((p.source_id.as_str(), p.slug.as_str()), p.id))
+            .map(|p| {
+                (
+                    (p.source_id.as_str(), p.slug.as_str()),
+                    (p.id, p.content_hash.as_deref()),
+                )
+            })
             .collect();
         let mut groups: BTreeMap<(u64, String), u64> = BTreeMap::new();
         for atom in live_pages().filter(|p| p.page_type == "atom") {
@@ -347,10 +428,22 @@ impl Store {
                 continue;
             };
             let source = atom.source_id.as_str();
-            let Some(&page_id) = inline.get(&(source, slug.as_str())) else {
+            let Some(&(page_id, page_hash)) = inline.get(&(source, slug.as_str())) else {
                 continue;
             };
             if hash.chars().count() != 16 || hashes.contains(&(source, hash.clone())) {
+                continue;
+            }
+            if managed
+                && page_hash.is_some_and(|content_hash| {
+                    reused.contains(&(
+                        source.to_string(),
+                        page_id,
+                        content_hash.to_string(),
+                        hash.clone(),
+                    ))
+                })
+            {
                 continue;
             }
             *groups.entry((page_id, hash)).or_default() += 1;
@@ -360,6 +453,58 @@ impl Store {
             .take(BODY_RECHECK_GROUPS)
             .map(|((page_id, sh), n)| json!({ "page_id": page_id, "sh": sh, "n": n }))
             .collect())
+    }
+
+    /// `countReusedManagedAtoms()`: how many live managed atoms with a `source_hash` (a `pending:`
+    /// prefix shed) of 16 characters that is no live page's `content_hash` prefix in their source,
+    /// whose `source_slug` names a live page of that source (any body storage), a managed-atoms run
+    /// reused at the page's current content ([`reused_managed`]). The groups of
+    /// [`Store::list_body_recheck_groups`] leave these out; the recheck counts them as unchanged.
+    pub fn count_reused_managed_atoms(&self) -> Result<u64> {
+        let read = self.read()?;
+        let pages = all_pages(&*read)?;
+        let reused = reused_managed(&*read)?;
+        if reused.is_empty() {
+            return Ok(0);
+        }
+        let live_pages = || pages.iter().filter(|p| p.deleted_at_us.is_none());
+        let hashes: HashSet<(&str, String)> = live_pages()
+            .filter_map(|p| {
+                let hash = p.content_hash.as_deref()?;
+                Some((p.source_id.as_str(), hash.chars().take(16).collect()))
+            })
+            .collect();
+        let by_slug: BTreeMap<(&str, &str), &PageRecord> = live_pages()
+            .map(|p| ((p.source_id.as_str(), p.slug.as_str()), p))
+            .collect();
+        let mut count = 0;
+        for atom in live_pages().filter(|p| p.page_type == "atom") {
+            let fm = &atom.frontmatter;
+            if fm_text(fm, "managed_extraction").as_deref() != Some("true") {
+                continue;
+            }
+            let Some(hash) = fm_text(fm, "source_hash") else {
+                continue;
+            };
+            let hash = hash.strip_prefix("pending:").unwrap_or(&hash).to_string();
+            let Some(slug) = fm_text(fm, "source_slug").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let source = atom.source_id.as_str();
+            let Some(page) = by_slug.get(&(source, slug.as_str())) else {
+                continue;
+            };
+            if hash.chars().count() != 16 || hashes.contains(&(source, hash.clone())) {
+                continue;
+            }
+            let Some(content_hash) = page.content_hash.as_deref() else {
+                continue;
+            };
+            if reused.contains(&(source.to_string(), page.id, content_hash.to_string(), hash)) {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// `readBodyRecheckPage(pageId)`: `{ body_storage, compiled_truth, timeline }` of the page with
@@ -406,7 +551,7 @@ impl Store {
                     "timeline": v.timeline.as_deref(),
                     "title": v.title,
                     "type": v.page_type,
-                    "frontmatter": crate::jsonb::order_map(v.frontmatter),
+                    "frontmatter": crate::jsonb::order_map(v.frontmatter.into_inner()),
                     "tags": v.tags,
                 })
             })
@@ -599,7 +744,7 @@ impl Store {
             if page.deleted_at_us.is_some() || !in_scope(scope, &page.source_id) {
                 continue;
             }
-            let visibility = fm_text(&page.frontmatter, "visibility");
+            let visibility = page.frontmatter.field_text("visibility");
             let derived_event = page.page_type == "event" && life_chronicle(&page);
             let concept = synthesized_concept(&page);
             if page.page_type != "atom" && !concept && !derived_event {

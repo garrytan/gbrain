@@ -34,6 +34,8 @@ const READER = `gbrain_seg_rls_reader_${tag}`;
 const LEGACY = `gbrain_seg_rls_legacy_${tag}`;
 const WRITER = `gbrain_seg_rls_writer_${tag}`;
 const KEYWORD = `gbrain_seg_rls_keyword_${tag}`;
+const NO_NR_GRANT = `gbrain_seg_rls_no_nr_grant_${tag}`;
+const NO_NR_POLICY = `gbrain_seg_rls_no_nr_policy_${tag}`;
 const SOURCES = { 'src-a': 'alphaneedle', 'src-b': 'bravoneedle' } as const;
 const slugOf = (id: string) => `notes/ledger-${id}`;
 const PAGE_BODY_RLS_TABLES = ['page_body_manifest', 'page_body_staging_parts', 'page_body_staging_texts', 'page_body_stagings', 'page_derivation_spend',
@@ -43,7 +45,7 @@ const SEARCH_SIDE_TABLES = ['config', 'timeline_entries'];
 
 /** The SQL between the recipe markers in docs/ENGINES.md, for `role`. */
 function docsRecipe(role: string): string {
-  const doc = readFileSync(join(import.meta.dir, '../../docs/ENGINES.md'), 'utf8');
+  const doc = readFileSync(join(import.meta.dir, '../../docs/reference/engines-internals.md'), 'utf8');
   const block = /<!-- gbrain:segmented-rls-recipe:begin[^>]*-->\s*\`\`\`sql\n([\s\S]*?)\`\`\`\s*<!-- gbrain:segmented-rls-recipe:end -->/.exec(doc);
   if (!block) throw new Error('docs/ENGINES.md has no segmented-rls-recipe block');
   return block[1]!.replaceAll('<reader-role>', role);
@@ -80,7 +82,7 @@ const sourcesOf = (hits: Array<{ source_id?: unknown }>) => [...new Set(hits.map
       await operations.find(o => o.name === 'get_page')!.handler(ctx, { slug: slugOf(id), source_id: id, body: 'none' });
     }
     expect(Number((await engine.executeRaw<{ n: number }>('SELECT count(DISTINCT page_id)::int AS n FROM page_view_digests'))[0]!.n)).toBe(2);
-    for (const role of [OPEN, READER, LEGACY, KEYWORD]) {
+    for (const role of [OPEN, READER, LEGACY, KEYWORD, NO_NR_GRANT, NO_NR_POLICY]) {
       await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
       await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
     }
@@ -90,7 +92,7 @@ const sourcesOf = (hits: Array<{ source_id?: unknown }>) => [...new Set(hits.map
     if (engine) {
       for (const p of policies) await engine.executeRaw(`DROP POLICY IF EXISTS ${p.name} ON ${p.table}`);
       for (const t of forced) await engine.executeRaw(`ALTER TABLE ${t} NO FORCE ROW LEVEL SECURITY`);
-      for (const role of [OPEN, READER, LEGACY, KEYWORD, WRITER]) {
+      for (const role of [OPEN, READER, LEGACY, KEYWORD, WRITER, NO_NR_GRANT, NO_NR_POLICY]) {
         await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => undefined);
         await engine.executeRaw(`DROP ROLE IF EXISTS ${role}`);
       }
@@ -115,6 +117,38 @@ const sourcesOf = (hits: Array<{ source_id?: unknown }>) => [...new Set(hits.map
     });
     expect(counts).toEqual(Object.fromEntries(['pages', ...PAGE_BODY_RLS_TABLES].map(t => [t, 0])));
     expect(Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_segment_texts'))[0]!.n)).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('needs_rederive fails closed for restricted roles without SELECT (42501) or with SELECT and no RLS policy (zero rows)', async () => {
+    const baseTables = ['pages', 'content_chunks', 'sources', 'timeline_entries', 'config'];
+    for (const role of [NO_NR_GRANT, NO_NR_POLICY]) {
+      await engine.executeRaw(`GRANT SELECT ON ${baseTables.join(', ')} TO ${role}`);
+      for (const t of baseTables) {
+        await engine.executeRaw(`CREATE POLICY ${role}_open ON ${t} FOR SELECT TO ${role} USING (true)`);
+        policies.push({ name: `${role}_open`, table: t });
+      }
+    }
+    await engine.executeRaw(`GRANT SELECT ON needs_rederive TO ${NO_NR_POLICY}`);
+    await engine.executeRaw(
+      `INSERT INTO needs_rederive (derived_table, derived_id, reason, source_id) VALUES ('pages', $1, 'input_purged', 'src-a') ON CONFLICT (derived_table, derived_id) DO NOTHING`,
+      [String(pageIds['src-a'])],
+    );
+    try {
+      const noGrantCode = await asRole(engine, NO_NR_GRANT, tx => tx.searchKeyword(SOURCES['src-a'], { sourceId: 'src-a' }))
+        .then(() => null, (e: { code?: string }) => e.code);
+      expect(noGrantCode).toBe('42501');
+
+      // With SELECT on needs_rederive but RLS enabled and no permissive SELECT policy,
+      // reads must fail closed rather than treating needs_rederive as empty and leaking marked pages.
+      const noPolicySeen = await asRole(engine, NO_NR_POLICY, async tx => ({
+        markedKeyword: await tx.searchKeyword(SOURCES['src-a'], { sourceId: 'src-a' }),
+        unmarkedKeyword: await tx.searchKeyword(SOURCES['src-b'], { sourceId: 'src-b' }),
+        list: await tx.listPages({ sourceId: 'src-a' }),
+      }));
+      expect(noPolicySeen).toEqual({ markedKeyword: [], unmarkedKeyword: [], list: [] });
+    } finally {
+      await engine.executeRaw(`DELETE FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = $1`, [String(pageIds['src-a'])]);
+    }
   }, 120_000);
 
   describe('the docs/ENGINES.md recipe', () => {
@@ -178,14 +212,36 @@ const sourcesOf = (hits: Array<{ source_id?: unknown }>) => [...new Set(hits.map
     }, 120_000);
 
     test('B2: a role holding the pre-Wave-B grant set (no page_body_manifest) fails title search with permission_denied', async () => {
-      await engine.executeRaw(`GRANT SELECT ON pages, content_chunks, sources, timeline_entries, config TO ${LEGACY}`);
-      for (const t of ['pages', 'content_chunks', 'sources', 'timeline_entries', 'config']) {
+      await engine.executeRaw(`GRANT SELECT ON pages, content_chunks, sources, timeline_entries, config, needs_rederive TO ${LEGACY}`);
+      for (const t of ['pages', 'content_chunks', 'sources', 'timeline_entries', 'config', 'needs_rederive']) {
         await engine.executeRaw(`CREATE POLICY ${LEGACY}_open ON ${t} FOR SELECT TO ${LEGACY} USING (true)`);
         policies.push({ name: `${LEGACY}_open`, table: t });
       }
       const failure = await asRole(engine, LEGACY, tx => tx.searchTitles('ledger', { sourceId: 'src-a' })).then(() => null, (e: { code?: string }) => e.code);
       expect(failure).toBe('42501');
       expect(sourcesOf(await asRole(engine, LEGACY, tx => tx.searchKeyword(SOURCES['src-a'], { sourceId: 'src-a' })))).toEqual(['src-a']);
+    }, 120_000);
+
+    test('under the recipe, a scoped reader hides needs_rederive-marked pages in its source and still sees unmarked pages', async () => {
+      await engine.executeRaw(
+        `INSERT INTO needs_rederive (derived_table, derived_id, reason, source_id) VALUES ('pages', $1, 'input_purged', 'src-a') ON CONFLICT (derived_table, derived_id) DO NOTHING`,
+        [String(pageIds['src-a'])],
+      );
+      try {
+        await withEnv({ GBRAIN_RLS_SCOPE_BINDING: undefined }, async () => {
+          const hidden = await asRole(engine, READER, async tx => ({
+            alpha: sourcesOf(await tx.searchKeyword(SOURCES['src-a'])),
+            bravo: sourcesOf(await tx.searchKeyword(SOURCES['src-b'])),
+            titles: sourcesOf(await tx.searchTitles('ledger')),
+          }), 'src-a');
+          expect(hidden).toEqual({ alpha: [], bravo: [], titles: [] });
+          // Another scoped reader (src-b) still reads its own unmarked page.
+          const other = await asRole(engine, READER, tx => tx.searchKeyword(SOURCES['src-b']), 'src-b');
+          expect(sourcesOf(other)).toEqual(['src-b']);
+        });
+      } finally {
+        await engine.executeRaw(`DELETE FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = $1`, [String(pageIds['src-a'])]);
+      }
     }, 120_000);
 
     test('a role holding only the recipe grant (no timeline_entries) keeps Postgres keyword search, and its stale flag stays false', async () => {

@@ -29,7 +29,15 @@ describe('connectEngineForServe', () => {
   test('no config throws no_brain with the keyless-init fix instead of exiting', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-engine-connect-none-'));
     try {
-      await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      await withEnv({
+        HOME: home,
+        GBRAIN_HOME: home,
+        CLAUDE_CONFIG_DIR: undefined,
+        CODEX_HOME: undefined,
+        XDG_CONFIG_HOME: undefined,
+        DATABASE_URL: undefined,
+        GBRAIN_DATABASE_URL: undefined,
+      }, async () => {
         const err = await connectEngineForServe(hooks()).then(() => null, (e: unknown) => e as { code?: string; fix?: { argv?: string[] } });
         expect(err?.code).toBe('no_brain');
         expect(err?.fix?.argv).toEqual(['gbrain', 'init', '--pglite', '--no-embedding']);

@@ -1,5 +1,7 @@
 # The brain store: privacy policy stops (known Rust stops)
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store").
 
 This is the census of the reads that stop on a Rust brain when the caller's privacy policy is wider than the
@@ -16,18 +18,35 @@ The census comes from reading the code. It was not built or run against `cd8eac4
   below stops on the CLI.
 - An MCP caller (`remote: true`) builds its access record from the bound credential
   (`src/core/access/caller.ts:285-308`).
-- A member with `callerReaders` serves a record that carries only reader identity and private-readable grants. A
-  record widened by folder-rule readers, lineage or a labelled-only grant stops.
+- A member with `callerReaders` serves a record that carries reader identity, private-readable grants, the folder rules
+  the caller satisfies, a labelled-only grant and a member's lineage read (row 32e-b-2, `callerReference` in
+  `private-provenance.ts`). The page policy judges the lineage read with the owner read rule and, for a labelled-only
+  caller, with the labelled-only conjunct and its origin walk; the fact policy serves a labelled-only grant (a fact is read
+  on the caller's own member page, and with lineage on also on a provenance page that names it or whose every origin does) and a member's lineage read (row 32e-b-4: `provenanceLineage` in the policy; `search` is served with lineage on too, through its saved-facts arm). The remote read floor of a labelled-only caller (`remoteReadFloorSql`, used by `search`, `list_pages` and `recall` when no source is named) is served by `storePageTextPolicy`.
+  An audience of several identities (an ordinary one or a labelled-only one) is served for `readPageSnapshot` and the `listFacts*` reads
+  (row 32e-b-5): the policy carries `PrivacyPolicy.audience`, one entry per identity, and the store reads a page, or the pages of a fact, only
+  when every identity may read it (`caller_access_allows`, `facts/privacy.rs`); a labelled-only audience has no member page, so it reads no fact,
+  as on PGLite and Postgres. `storePageTextPolicy` and `storePrivacyPolicy` serve it only for a read that opts in with `audience: true`; every other
+  member still stops for an audience of several identities, fail closed, as does an audience with an attested actor or an owner read. The floors (`storeFloorPolicy`,
+  `storeRemoteFloor`) read no identity for an ordinary member, so an ordinary audience is served by them; a labelled-only audience of several identities stops at the floor
+  (`matchFloorRecord` has no form for it). `test/rust-private-reads-policy.test.ts` pins what is served and what still stops, and
+  `test/engine-parity/labelled-only-floor-stops.test.ts` and `test/engine-parity/hidden-exact-identity.test.ts` read each audience on every arm.
 - `storePrivacyPolicy` (fact policy) stops at `private-provenance.ts:166`. `storePageTextPolicy` and `storePagePolicy`
   stop at `:271` after `judgeWidenedCaller` (`:293`).
-- `storeFloorPolicy` (the remote provenance floor) stops at `:179` for a labelled-only grant or an owner read.
+- The `private-provenance.ts` line numbers in this file are those of `cd8eac4d0c` and have moved. On the current branch
+  the `refuseMember` stops are at `:275` (`storePrivacyPolicy`), `:297` (`storeFloorPolicy`), `:341` and `:350`
+  (`storeMemberReadPolicy`), `:401` (`storeOwnerReachPolicy`), `:419` (`storeOwnerReadPolicy`, not exported; it is
+  reached through `storeMemberReadPolicy` for the brain owner), and `:498`-`:592` (`storePagePolicy` and
+  `storePageTextPolicy`, after `judgeWidenedCaller` at `:714`). Find a stop by its function name, not its line.
+- `storeFloorPolicy` (the remote provenance floor) serves a labelled-only grant and a caller record that holds a pending folder prefix (row 32e-b-5, `matchFloorRecord` in `private-provenance.ts`), and an owner read; it stops for a labelled-only audience of several identities.
 - `storeMemberReadPolicy` stops at `:192` when the member whose page a save lands on meets a folder rule, and at
   `:201` for any other policy it does not model. `storeOwnerReadPolicy` stops at `:219`.
 
 ## Widened-caller stops (MCP only)
 
-On MCP each of these serves a caller with only identity and grants, and stops for a caller with folder-rule readers,
-lineage or a labelled-only grant. On the plain CLI none of them is asked for a policy.
+On MCP each of these serves a caller with identity, grants, the folder rules it satisfies, a labelled-only grant and a
+member's lineage read, where the member opts in with `callerReaders`; the fact reads in the table below are served under lineage too (row 32e-b-4); the floor members in the next section are served for a labelled-only caller and a caller with a pending prefix too (row 32e-b-5). A member that does not opt in still stops for a caller with folder-rule readers, lineage or a labelled-only
+grant. On the plain CLI none of them is asked for a policy.
 
 | Store member | File:line (cd8eac4d0c) | Reached from | Stops at |
 | --- | --- | --- | --- |
@@ -42,10 +61,10 @@ lineage or a labelled-only grant. On the plain CLI none of them is asked for a p
 
 | Store member | File:line (cd8eac4d0c) | Reached from | Stops when |
 | --- | --- | --- | --- |
-| `readReplacementTarget` | `facts-remember.ts:106`, policy `facts-remember.ts:108` | a remote fact save that replaces a fact (`src/core/facts/single-prepare.ts:202`), only with `excludePrivate` | a labelled-only grant or an owner read (`private-provenance.ts:179`) |
-| `readClaimWithdrawal` | `facts-remember.ts:120`, policy `facts-remember.ts:121` | a remote save that meets a withdrawal (`src/core/facts/single-prepare.ts:102`), only with `excludePrivate` | a labelled-only grant or an owner read (`private-provenance.ts:179`) |
-| `findActiveSingleFact` | `facts-purge.ts:75`, policy `facts-purge.ts:76` | a remote fact save with no page slug (`src/core/facts/single-prepare.ts:141-142`) | a labelled-only grant or an owner read (`private-provenance.ts:179`) |
-| `readLiveFactEntityPage` | `facts-rest.ts:31`, policy `facts-rest.ts:33` (remote read floor, no `callerReaders`) | subject inference for a remote save (`src/core/facts/subject-infer.ts:254`) | a labelled-only grant only; the floor reads no other identity (`private-provenance.ts:271`) |
+| `readReplacementTarget` | `facts-remember.ts:106`, policy `facts-remember.ts:108` | a remote fact save that replaces a fact (`src/core/facts/single-prepare.ts:202`), only with `excludePrivate` | a floor rendering that matches none of `storeFloorPolicy`'s reference forms, including a labelled-only audience of several identities, an owner that is also labelled-only, or a relaxed privacy setting (row 32e-b-5; `private-provenance.ts`, `storeFloorPolicy` and `matchFloorRecord`) |
+| `readClaimWithdrawal` | `facts-remember.ts:120`, policy `facts-remember.ts:121` | a remote save that meets a withdrawal (`src/core/facts/single-prepare.ts:102`), only with `excludePrivate` | a floor rendering that matches none of `storeFloorPolicy`'s reference forms, including a labelled-only audience of several identities, an owner that is also labelled-only, or a relaxed privacy setting (row 32e-b-5; `private-provenance.ts`, `storeFloorPolicy` and `matchFloorRecord`) |
+| `findActiveSingleFact` | `facts-purge.ts:75`, policy `facts-purge.ts:76` | a remote fact save with no page slug (`src/core/facts/single-prepare.ts:141-142`) | a floor rendering that matches none of `storeFloorPolicy`'s reference forms, including a labelled-only audience of several identities, an owner that is also labelled-only, or a relaxed privacy setting (row 32e-b-5; `private-provenance.ts`, `storeFloorPolicy` and `matchFloorRecord`) |
+| `readLiveFactEntityPage` | `facts-rest.ts:31`, policy `facts-rest.ts:33` (remote read floor, no `callerReaders`) | subject inference for a remote save (`src/core/facts/subject-infer.ts:254`) | a remote page-floor rendering that matches none of `storePageTextPolicy`'s reference forms; supported labelled-only callers are served, with the caller record's pending prefixes forwarded (`private-provenance.ts:395-412`) |
 | `readMemberPageWithdrawal` | `facts-remember.ts:114`, policy `facts-remember.ts:115` | a remote save onto a member page (`src/core/facts/single-prepare.ts:64` and `:92`) | the page's member (not the caller) meets a folder rule (`private-provenance.ts:192`), or an owner read the store does not model (`:201`, `:219`) |
 
 ## Managed clone stop

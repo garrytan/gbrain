@@ -10,7 +10,7 @@
  * assign each to the bin (shard) with the current minimum total. Worst-
  * case makespan is within 4/3 of optimal. Runs in O(n log n).
  *
- * Weights live in scripts/test-weights.json — committed, mined from real
+ * Weights live in .context/shard-weights/ (or GBRAIN_SHARD_WEIGHTS_DIR), restored
  * CI run logs via scripts/mine-shard-weights.ts. Files absent from the
  * weights map fall back to the corpus p75 (not zero — that would
  * favor unknown new files into the smallest shard, defeating balance).
@@ -52,7 +52,26 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
-const DEFAULT_WEIGHTS_PATH = resolve(REPO_ROOT, "scripts/test-weights.json");
+export const SHARD_WEIGHTS_DIR_ENV = "GBRAIN_SHARD_WEIGHTS_DIR";
+export const DEFAULT_SHARD_WEIGHTS_DIR = ".context/shard-weights";
+export const LANE_WEIGHT_FILES = {
+  unit: "test-weights.json",
+  serial: "serial-weights.json",
+  e2e: "e2e-weights.json",
+  "pg-arms": "postgres-arm-weights.json",
+  "pg-arms-postgres-only": "postgres-arm-weights-postgres-only.json",
+  stress: "stress-iteration-weights.json",
+} as const;
+export type WeightLane = keyof typeof LANE_WEIGHT_FILES;
+
+export function shardWeightsDir(root: string = REPO_ROOT): string {
+  const override = process.env[SHARD_WEIGHTS_DIR_ENV]?.trim();
+  return override ? resolve(override) : resolve(root, DEFAULT_SHARD_WEIGHTS_DIR);
+}
+
+export function defaultWeightsPath(lane: WeightLane = "unit", root: string = REPO_ROOT): string {
+  return join(shardWeightsDir(root), LANE_WEIGHT_FILES[lane]);
+}
 
 /**
  * test.yml's unit matrix size, also e2e.yml's coverage-full-unit matrix;
@@ -107,11 +126,12 @@ export const MEMORY_HEAVY_UNIT_FILES: readonly string[] = [
 export type WeightMap = Map<string, number>;
 
 /**
- * test.yml's unit partition with each shard's mined weight (`root`'s scripts/test-weights.json): the plan
- * test/scripts/unit-shard-budget.test.ts and the ci:ubicloud gate both hold to UNIT_SHARD_BUDGET_MS.
+ * test.yml's unit partition with each shard's mined weight (`root`'s cached test-weights.json, falling back to
+ * uniform weights on a cold cache): the plan test/scripts/unit-shard-budget.test.ts and the ci:ubicloud gate
+ * both hold to UNIT_SHARD_BUDGET_MS.
  */
 export function unitShardPlan(root: string): { shard: number; files: string[]; ms: number }[] {
-  const weights = loadWeights(join(root, "scripts/test-weights.json"));
+  const weights = loadWeights(defaultWeightsPath("unit", root));
   return unitShards(root).map((files, i) => ({ shard: i + 1, files, ms: Math.round(predictedWeight(files, weights).totalMs) }));
 }
 
@@ -127,7 +147,7 @@ export class WeightsLoadError extends Error {
  * Throws WeightsLoadError on malformed JSON or non-object shape — the
  * caller decides whether to fall through to defaults or surface.
  */
-export function loadWeights(path: string = DEFAULT_WEIGHTS_PATH): WeightMap {
+export function loadWeights(path: string = defaultWeightsPath("unit")): WeightMap {
   if (!existsSync(path)) {
     console.error(`warning: weights missing at ${path}; using uniform fallback weights`);
     return new Map();
@@ -373,13 +393,21 @@ async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   const positional: string[] = [];
   let weightsPath: string | undefined;
+  let lane: WeightLane = "unit";
   let fallbackOnError = false;
   let sumOnly = false;
   let spreadMemoryHeavy = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--weights" && argv[i + 1] && !argv[i + 1]!.startsWith("--")) weightsPath = argv[++i];
-    else if (arg === "--fallback-on-error") fallbackOnError = true;
+    else if (arg === "--lane" && argv[i + 1] && !argv[i + 1]!.startsWith("--")) {
+      const next = argv[++i]!;
+      if (!(next in LANE_WEIGHT_FILES)) {
+        console.error(`error: unknown lane ${next}`);
+        return 2;
+      }
+      lane = next as WeightLane;
+    } else if (arg === "--fallback-on-error") fallbackOnError = true;
     else if (arg === "--sum") sumOnly = true;
     else if (arg === "--spread-memory-heavy") spreadMemoryHeavy = true;
     else if (arg.startsWith("--")) {
@@ -387,6 +415,7 @@ async function main(): Promise<number> {
       return 2;
     } else positional.push(arg);
   }
+  weightsPath ??= defaultWeightsPath(lane);
   if (sumOnly) {
     if (positional.length !== 0) {
       console.error("usage: bun run scripts/sharding.ts --sum [--weights PATH]  (reads the shard's file list from stdin)");

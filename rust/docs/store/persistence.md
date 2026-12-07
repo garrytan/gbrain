@@ -171,6 +171,7 @@ lifecycle retry finds its earlier receipt. Rows are never deleted on this engine
 | `brain.insertTopologyChange(row)` | the stored `TopologyChange`. `constraint_violation` for a state the table refuses, a negative byte count, a malformed UUID, or a request id the principal already used | `insertTopologyChange` |
 | `brain.readTopologyChange(principalId, requestId)` | the `TopologyChange` or `null` | `readTopologyChange` |
 | `brain.findTopologyChanges(principalId, requestIds)` | `[{ request_id }]` for each listed request id the principal used | `findTopologyChanges` |
+| `brain.readTopologyChangeDigest(requestId, sourceId)` | the `digest` of the change with this request id for this source, whichever principal recorded it, or `null`. A request id that is not a uuid refuses | `readTopologyChangeDigest` (source-default-search.ts, the `sources add` replay) |
 | `brain.listTopologyRecoveries(hostId, after, limit)` | the changes with a recovery whose `recovery.worktreeId` names a worktree host `hostId` owns, after id `after` when given (null: from the start), in id order, at most `limit`. A host id, cursor or `worktreeId` that is not a uuid refuses with the uuid syntax message; a `worktreeId` that names no worktree, or one another host owns, is left out | `listTopologyRecoveries` (topology-recovery.ts `recoverSourceTopologies`) |
 
 The counter charges that go with a lifecycle receipt, and the settle, supersede and release updates,
@@ -186,7 +187,7 @@ The consumer's housekeeping after a write (`persistence-housekeeping.ts`).
 | `brain.claimHousekeepingTurn({ op, hostId, intervalMs, leaseMs, consumerKinds, consumerLiveMs })` | `true` when the turn is free (no row, or a stamp older than the interval after a finished turn, or than the lease while one is held); the row is then leased to the caller. No resident consumer is ever live here, so none blocks a claim | `claimHousekeepingTurn` |
 | `brain.completeHousekeepingTurn({ op, hostId })` | marks a leased turn done; any other row is left as it is | `completeHousekeepingTurn` |
 | `brain.readReceiptBudget(retentionKey, floorDays)` | `{ retention, used, cutoff }`: the config value, the brain counter's terminal bytes, and now minus `floorDays` | `readReceiptBudget` |
-| `brain.listCompactableReceipts(retentionDays)` | compactable receipts completed more than `retentionDays` ago that are not an unresolved caller refusal, oldest first, at most 100. The open-sync-cursor and newest-sync-receipt exclusions never match (no managed-sync rows, no worktree) | `listCompactableReceipts` |
+| `brain.listCompactableReceipts(retentionDays)` | compactable receipts completed more than `retentionDays` ago with every effect committed and not an unresolved caller refusal, oldest completion first (`(completed_at, sequence)`), at most 100. The open-sync-cursor and newest-sync-receipt exclusions never match (no managed-sync rows, no worktree) | `listCompactableReceipts` |
 | `brain.readReceiptCompactionWindow(hours)`, `brain.listReceiptCompactionCandidates(states, cutoff, maxSequence)`, `brain.countKeptFailedReceipts(cutoff)` | the `repair receipt-compaction` reads: now minus `hours` as a UTC ISO time with microseconds and the newest request sequence as text (null on an empty journal); the receipts in `states` with no recovery, not compacted, completed before `cutoff`, at or below `maxSequence` and with every effect committed, leaving out a receipt of a managed-sync run whose cursor is not done or a pass whose outcome is `open`, oldest first; and the count of failed, conflicted and cancelled receipts before `cutoff`. The newest-sync-receipt exclusion never matches (no worktree). `repair receipt-compaction` (`src/core/repair/receipt-compaction.ts:55-97`) reads these with `executeRaw`, which a Rust brain refuses with `raw_sql`; no TypeScript member calls these methods | `readReceiptCompactionWindow`, `listReceiptCompactionCandidates`, `countKeptFailedReceipts` |
 | `brain.listReservationsAfter(after, limit)` | `{ id, sequence, compacted }` past `after`, in sequence order | `listReservationsAfter` |
 | `brain.listTrueUpRequests(ids)` | the terminal requests among `ids`, in no set order, with `effect_bytes` (the request's effect rows summed as `EFFECT_BYTES_SQL` sums them, as text) and `unfinished` (an effect is `queued` or `running`) | `listTrueUpRequests` |
@@ -202,7 +203,8 @@ The consumer's housekeeping after a write (`persistence-housekeeping.ts`).
 | `brain.listQueuedPageProjections(filter)` | the queued jobs of unsegmented pages a rebuild can take now (`{ jobs, pages }`), with `filter` `{ sourceId?, slug?, slugs?, keys?, after?, limit, model, dims, staleText?, served? }` as `listQueuedPageProjections` (engine-sql/projection-rebuild.ts) reads it; `served: 'waiting'` keeps the pages the activation has not served | `listQueuedPageProjections` |
 | `brain.readProjectionJobReason(key)` | the job's reason, or `null` (the rebuild deletes the job with `deleteProjectionJob` above) | `readProjectionJobReason` |
 | `brain.readChunkKeepState(pageId, model, dims)` / `brain.clearUnkeptChunkVectors(pageId, model, dims, currentIds)` | the chunk ids whose vector the rebuild keeps for the model and dimensions; the clear drops the vector of every other chunk of the page, in one write | `readChunkKeepState`, `clearUnkeptChunkVectors` |
-| `brain.hasDrainableProjectionJob()` | whether a job of a live inline page of an active source is queued with a reason other than `rebuild_failed`. The BrainEngine member `hasDrainableProjectionJob` is classified `persistence_journal` (`members/persistence.ts:55`) and refuses on a Rust brain, so no TypeScript member passes the `media` option to this method | `hasDrainableProjectionJob` |
+| `brain.readChunkInputHashes(pageId)` / `brain.clearChunkEmbeddingsByIds(pageId, ids)` / `brain.writeChunkInputHashes(pageId, ids, hashes)` | the contextual-mode proof (`page-state/contextual-proof.ts`): every stored chunk of the page with its recorded embedding input hash; the named chunks' vector and embedding record cleared and marked pending now; each named chunk's input hash recorded (the first hash given for an id wins; lists of different length are refused). The TS member refuses a vector column other than `embedding`. |
+| `brain.hasDrainableProjectionJob()` | whether a job of a live inline page of an active source is queued with a reason other than `rebuild_failed`; the TypeScript member refuses the `media` option | `hasDrainableProjectionJob` |
 | `brain.readChunkRowsFingerprint(pageId)` | an opaque text that changes when the page's chunk rows (their ids and indexes) change: the row count and the sha256 of the `id:index` pairs. It is compared only with itself, never with the Postgres `hashtext` sum | `readChunkRowsFingerprint` |
 | `brain.deleteUnkeptChunks(pageId, keptIds)` | every chunk row of the page whose id is not in `keptIds` deleted | `deleteUnkeptChunks` |
 | `brain.listStaleChunkVectors(pageId, model, dims, currentIds)` | in chunk order, the ids of the page's chunks that hold a vector the page no longer accepts: another model (or the bare name at other dimensions), embedded from other text, or not in `currentIds` | `listStaleChunkVectors` |
@@ -240,6 +242,7 @@ their parent's op and fingerprint, so deleting a parent deletes its paths in the
 | `brain.readOpCheckpointRecord(op, fingerprint, freshWithinDays)` | `{ completed_keys, updated_at, fresh }` or null: the parent's JSON as stored, its stamp in ISO 8601 with milliseconds (truncated, as `to_char(.., 'MS')` truncates), and whether the stamp is within `freshWithinDays` of the store clock (null when not given) | `readOpCheckpointRecord` (the repair cursor, `loadApprovedSet`) |
 | `brain.writeOpCheckpointRecord(op, fingerprint, completedKeys)` | the parent's JSON replaced and stamped now; null deletes the parent and its paths. A payload that is not an array, or that holds NUL in any string or key, refuses with `invalid_argument` | `writeOpCheckpointRecord` (the repair cursor, `saveApprovedSet`, `clearApprovedSet`) |
 | `brain.listOrphanConnectorCheckpoints(loadable, before, minAgeDays, stateOp, limit)`, `brain.countConnectorCheckpointsKeyed(keys)`, `brain.deleteOrphanConnectorCheckpoint(op, fingerprint, updatedAt, loadable, before, minAgeDays, stateOp)` | the connector checkpoint parents (`managed-connector`, `managed-connector-retry`) no source can load and no pending connector request names, their count by key, and the delete of one still-orphaned row at an unchanged stamp; `rust/docs/store/repair-bookkeeping.md` | `listOrphanConnectorCheckpoints`, `countConnectorCheckpointsKeyed`, `deleteOrphanConnectorCheckpoint` (`gbrain repair connector-checkpoints`) |
+| `brain.addSoakCounterEvent(op, day, kind, n)` | null: the day's parent (fingerprint `day`) created as `[{ day, kind: n }]`, or its first record's `kind` set to its integer value (0 when absent) plus `n`, stamped now; a value that is not an int4, or a sum past one, refuses and leaves the row | `addSoakCounterEvent` (`recordSoakEvent`, engine-sql/soak-counters.ts) |
 | `brain.purgeStaleCheckpoints(ttlDays)` | how many parents it deleted: each `d 0x02` parent (housekeeping turns included) stamped more than `ttlDays` days ago that no exemption keeps, with its paths. The exemptions read the rows as they were before the purge. A `ttlDays` that is not a finite number refuses with `invalid_input` | `purgeStaleCheckpoints` (the cycle's purge phase, `bookkeeping-gc.ts`) |
 
 The trust scan's cursor (`trust_scan`, `v1`) is one of these parents, written and read by its own members
@@ -331,6 +334,15 @@ NUL byte reads nothing and refuses a write with `invalid_input`.
 
 `replaceOpCheckpointRow` is the compare-and-replace these rows offer: it lands only on the row the caller read.
 
+Two connector rows have their own store writes (`persistence/connector_attempts.rs`), each one store transaction:
+
+| JS | Resolves | Mirrors |
+| --- | --- | --- |
+| `brain.recordConnectorSyncAttempt(sourceId, at, seed)` | `false` for an unknown source; otherwise `true` after it stamps the source's first connector sync attempt: a missing `managed-connector-state` row (keyed `connectorStateKey`, the SHA-256 of the sorted compact `{ incarnation, sourceId }`) is created with `seed`, a row whose first record has no `first_attempt_at` gets `at` there, and a stamped row is left as it is | `recordConnectorSyncAttempt` (`engine-sql/connector-attempts.ts`) |
+| `brain.writeConnectorDbCursor(key, record)` | the `connector-db-cursor` row `key`: created as `record`, or rewritten as `[{ version: 1, state, last_run }]` with `last_run` kept only when `record` has no `last_run` key (a JSON null is a value, as jsonb `->` reads it) | `writeConnectorDbCursor` (`engine-sql/connector-db-cursor.ts`) |
+
+Both write in jsonb key order, so the rows read back as the same JSON text as on the SQL engines.
+
 ## Commit notifier
 
 The resident commit notifier's host lease, host source list, per-source rows and freshness reads
@@ -391,9 +403,9 @@ request is bound to a worktree here, so an unstamped consumer has no owner host 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.readWriterVersionCutoff()` | the brain's creation time as ISO text, `null` without a format record | `readWriterVersionCutoff` |
-| `brain.listWriterVersions(limit)` | per role, the latest request of each host and principal (a consumer only for a committed request), newest first (null times first, ties by role, host, principal), at most `limit` | `listWriterVersions` |
-| `brain.recentWriterVersions(days)` | the committed requests published in the last `days`, grouped per role, host, principal and version with a `requests` count; admitters count from the cutoff by admission, consumers by publication; newest first. A `days` out of range refuses as `readSegmentedGateEvidence` does | `recentWriterVersions` |
-| `brain.readSegmentedGateEvidence(days)` | every writer seen in the last `days`, grouped per role, host, principal, version and segment-reader mark, with `requests`, `first_seen` and `last_seen`, newest first: admitters in any state, consumers of committed requests published in the window (the worktree owner for an unstamped host) and importers per ingest log row (`ingest:<source_type>`, from the `logIngest` writer stamp). No consumer row is stored here, so no `resident` row is answered. A `days` that is not finite or past the interval's 32-bit day field refuses with `interval out of range`, and a window start before 4714 BC (or past this clock's range) with `timestamp out of range`, as the SQL refuses them | `readSegmentedGateEvidence` (writer-versions.ts `segmentedGateEvidence`) |
+| `brain.listWriterVersions(limit)` | per role, the latest request of each host and principal (a consumer only for a committed request), newest first (null times first, ties by role, host with no host first, principal, in byte order; of requests with one latest time, the lowest request id names the version), at most `limit` | `listWriterVersions` |
+| `brain.recentWriterVersions(days)` | the committed requests published in the last `days`, grouped per role, host, principal and version with a `requests` count; admitters count from the cutoff by admission, consumers by publication; newest first, ties by role, host with no host first, principal and version in byte order. A `days` out of range refuses as `readSegmentedGateEvidence` does | `recentWriterVersions` |
+| `brain.readSegmentedGateEvidence(days)` | every writer seen in the last `days`, grouped per role, host, principal, version and segment-reader mark, with `requests`, `first_seen` and `last_seen`, newest first (ties by role, host with no host first, principal, version and mark, in byte order): admitters in any state, consumers of committed requests published in the window (the worktree owner for an unstamped host) and importers per ingest log row (`ingest:<source_type>`, from the `logIngest` writer stamp). No consumer row is stored here, so no `resident` row is answered. A `days` that is not finite or past the interval's 32-bit day field refuses with `interval out of range`, and a window start before 4714 BC (or past this clock's range) with `timestamp out of range`, as the SQL refuses them | `readSegmentedGateEvidence` (writer-versions.ts `segmentedGateEvidence`) |
 
 ## Purge effect statements
 
@@ -409,6 +421,25 @@ purge runs in a store transaction, which holds the writer until it ends. Rows co
 | `brain.listGitEffectsCarryingReason({ sourceId, needle, escaped, foldedJson })` | the source's Git effects whose data, as jsonb text lowered as Postgres `lower()` does, holds one of the three needles | `listGitEffectsCarryingReason` |
 | `brain.listPageGitEffectsForStrip({ sourceId, slug })` | the slug's Git effects whose data holds a `commit_line`, `commit_trailers` or `commit_trailer` key (a JSON null counts) | `listPageGitEffectsForStrip` |
 | `brain.setPurgeEffectData({ effectId, data })` | replaces one effect's data (`data` is JSON text); an id no effect holds changes nothing, an id that is not a bigint or data with a NUL refuses as Postgres does | `setPurgeEffectData` |
+
+## The page purge's journal statements
+
+The journal statements of a page purge's sweep and intent redaction (`persistence/journal_redaction.rs`,
+src/core/engine-sql/page-purge-journal.ts). Every statement reads or writes the request, effect or counter records, so each
+is a store call. A request keeps its source and slug, so each read is one scan of the request records. Matching follows
+Postgres: the lowered text of a jsonb column is `lower()` of its text form (a SQL NULL and a JSON null are the empty text), an
+empty needle matches every request, and the chunk's needles arrive lowercased. A malformed uuid or bigint argument refuses as
+Postgres does. Sequences travel as text (a bigint). `lockWriteRequestsById` takes no row lock: the store admits one write
+transaction at a time, so the purge's transaction already holds the writer.
+
+| JS | Resolves | Mirrors |
+| --- | --- | --- |
+| `brain.listRequestsForSlugs(sourceId, slugs, limit, after)` | the source's requests under one of the slugs that are not compacted and still hold an intent, with a sequence past `after`, in numeric sequence order, at most `limit`; rows are `{ id, principal_kind, principal_id, sequence }` | `listRequestsForSlugs` |
+| `brain.readJournalCeiling(sourceId)` | the source's highest request sequence as text; `null` when it has no request | `readJournalCeiling` |
+| `brain.sweepJournalChunk({ sourceId, needles, after, ceiling, limit, ids, exclude })` | the source's requests with `after < sequence <= ceiling` (no bound for a null `ceiling`), among `ids` when given and but for `exclude`, in sequence order, at most `limit`; of that chunk only the requests whose intent, outcome, error detail or error message holds a needle, or that are still pending (queued, deferred, running, recovering, or holding a recovery record), come back with the 0-based indexes of the needles they hold (`hits`); `scanned` is the chunk's size and `last` its last sequence (`null` when empty) | `sweepJournalChunk` |
+| `brain.readEffectBytes(requestId)` | the bytes the request's effect rows hold on its receipt; 0 when it has none | `readEffectBytes` |
+| `brain.redactWriteRequestRow({ id, terminalReservation, outcome, errorDetail })` | removes the request's intent and error message, marks it compacted and replaces its terminal reservation, outcome and error detail (`outcome` and `errorDetail` are JSON text, `null` stores none); an id no request has changes nothing | `redactWriteRequestRow` |
+| `brain.releaseTerminalBytes(key, bytes)` | lowers the counter's `terminal_bytes` by `bytes` but never below zero; a key no counter has changes nothing | `releaseTerminalBytes` |
 
 ## Effect scans
 
@@ -426,6 +457,21 @@ for type bigint`), a fractional limit with the same bigint syntax message and a 
 | `brain.listEffectRecoveries(hostId, after, limit)` | `[]`: the effect recovery writer has not landed here, so no effect carries a recovery | `listEffectRecoveries` |
 | `brain.selectClaimableEffect(hostId, deadOwners)` | the effect row the worker claims next, or `null` (see "Effect worker") | `selectClaimableEffect` |
 
+
+## Effect retry reads
+
+The reads `gbrain sources writer retry-effects` makes before it authorizes one more attempt
+(`engine-sql/effect-retry.ts`; store side `persistence/effect_retry_reads.rs`). Each returns the rows
+`SELECT *` returns (`RequestRecord::to_row`, `EffectRecord::to_row`). A request or row id that is not a
+UUID refuses, as the SQL's `::uuid` casts do; an effect id that is not a bigint refuses likewise. The
+retry's requeue still runs raw SQL, so on this engine only the preview (`--dry-run`) completes.
+
+| JS | Resolves | Mirrors |
+| --- | --- | --- |
+| `brain.readSourceRequestById(sourceId, id)` | the request row `id` of the source, or `null` | `readSourceRequestById` |
+| `brain.listSourceRequestsByRequestId(sourceId, requestId)` | at most two request rows of the source admitted under the client request id, by sequence (two mean the id is ambiguous) | `listSourceRequestsByRequestId` |
+| `brain.listRetryTrackedEffects(requestRowId, parkedOnly, failedCodes)` | the request's effects a retry tracks, by kind bytewise: a Git or withdrawal-mirror effect with `parked` or `retried` data; unless `parkedOnly`, a failed effect (an embedding effect only when it failed `source_changed`) and an embedding effect with `parked` data; a failed Git effect with a code in `failedCodes` | `listRetryTrackedEffects` |
+| `brain.lockEffectRow(id)` | effect row `id`, or `null`; the store write is already exclusive, so `FOR UPDATE` takes nothing | `lockEffectRow` |
 
 ## Publication effects
 
@@ -520,8 +566,9 @@ syntax message.
 
 `brain.probeIdleWork(spec)` answers the consumer's idle probe (`persistence-idle-probe.ts`):
 `{ work, projection_work, projection_last, high_water }`. `spec` holds `hostId`, `excludedRoots`,
-`publishing`, `retryingTopologies`, `laneRoots`, the projection `cursor`, `abandonedBefore` and
-`foregroundPriority`. `work` is true when one of these holds:
+`publishing`, `retryingTopologies`, `laneRoots`, the projection `cursor`, `abandonedBefore`,
+`foregroundPriority` and `effectsPaused` (a maintenance pass holds the effect worker off: no effect row
+counts as due, recovering or abandoned work while it is set; writes are unaffected). `work` is true when one of these holds:
 
 - a write the claim may take (`queued`, or `deferred` with its refresh released) is claimable (the
   claim rules above, with `excludedRoots` and `laneRoots`) and is not blocked for writer pool capacity,
@@ -542,6 +589,85 @@ recovering (unless it is in `retryingTopologies`); or a deferred write's refresh
 "Owner scans"). A worktree row is read as described in "Worktree rows". `projection_last` is the last key window row
 (`null` when the window is empty) and `high_water` is the newest job's `updated_at` text. A host id that
 is not a uuid refuses with the uuid cast message.
+
+## Head-blocker probe
+
+`brain.readHeadBlockerRows({ ids, hostId, priority })` answers `readHeadBlockerRows` (`engine-sql/head-blocker.ts`):
+one row per request in `ids` that is `queued`, in no fixed order. `claimable` is the claim rules above for
+a consumer on `hostId`, with no excluded or lane roots. `earlier` lists, by sequence, the requests ahead of it
+that it may not pass, each as `{ request_id, state, claim_phase, execution_token, claim_lapsed,
+publication_started, recovery, principal_kind, principal_id }`, or is `null` when there is none: the pending
+requests of the same worktree (of the same source incarnation when the request has no worktree) under the
+queued-sync rule with `priority`, and the released deferred ones. `backoff_until` is the stored
+`next_attempt_at` while it is later than now. A request on a worktree also answers `owner_host_id` and
+`worktree_state` from the worktree row, `fence` (the first refresh of the worktree that is fenced, merged or
+recovery-required, as `{ id, state }`), `effect_recovery` (the effects of the worktree that hold a recovery
+record, by id), `mirrors` (the ids of its unsettled withdrawal mirrors that cover the request's slug),
+`request_recovery` (the requests of the worktree that hold a recovery record, by sequence) and, for a
+managed-sync row with `priority` on, `ahead` (the running or recovering foreground requests queued after it).
+A request with no worktree has `null` in all of these, as Postgres answers a null worktree. An id or a host id
+that is not a uuid refuses with the uuid cast message.
+
+`brain.readRecoveringHeadRow(id)` answers `readRecoveringHeadRow`: `{ ref, owner_host_id }`, the request's
+recovery record (the shape of one `request_recovery` entry) and the owner of its worktree, or `null` when the
+request holds no recovery record, has no worktree, or its worktree row is gone.
+
+## Graduation blockers
+
+The engine graduation drain's blocker reads (`engine-sql/graduation-drain.ts`, called by
+`graduationBlockers` in `src/core/persistence/graduation-drain.ts`), in
+`gbrain-store/src/persistence/graduation_blockers.rs`. Failback (`gbrain engine swap --to postgres`)
+drains a Rust primary through this check. Each read takes one snapshot and writes nothing.
+
+| JS | Resolves | Mirrors |
+| --- | --- | --- |
+| `brain.listGraduationPendingRequests()` | `{ request_id, source_id, operation, state, recovering, blocked_reason, owner_host_id }` for each request that is `queued`, `deferred`, `running` or `recovering`, or holds a recovery record, by `sequence`. `owner_host_id` is the owner of the request's worktree, null when it names none or the worktree is gone | `listGraduationPendingRequests` |
+| `brain.listGraduationTopologyRecoveries()` | every topology change that is recovering or holds a recovery record, oldest first, as `{ id, operation, source_id, request_id, admission, automatic }` (the shape of the writer-release read, with no 20-row cap) | `listGraduationTopologyRecoveries` |
+| `brain.listGraduationEffectRecoveries()` | `{ id, kind, state, error_code, source_id, request_id }` for each effect that holds a recovery record, by id; `source_id` is the request's when the effect names none, and an effect whose request is gone is left out (the inner join) | `listGraduationEffectRecoveries` |
+| `brain.listForeignHostBindings(hostId)` | `{ worktree_id, host_id, source_id }` for each host binding of another host, by worktree then host (lower-case uuid text order); `source_id` is the byte-first source bound to the worktree, null when none is. An id that is not a uuid refuses | `listForeignHostBindings` |
+| `brain.listDanglingOauthClients()` | the clients bound to a source id no source record holds, by client id in byte order, as `{ client_id, client_name, bound_source_id }`. Removing a source clears its clients' binding (`remove_source_rows`), so the list is empty unless the store is damaged | `listDanglingOAuthClients` |
+
+`hasOAuthBoundSourceColumn` answers true with no store call (every client record keeps the field).
+`listPreviewHashCheckpoints(op, previewHash)` reads `brain.listOpCheckpointRecords(op)` and keeps the rows
+whose first record's `preview_hash`, as text, is `previewHash`, by fingerprint in byte order.
+
+## Checkpoint validation
+
+The managed sync checkpoint's three reads (`engine-sql/checkpoint-validation.ts`), over the request
+records. `brain.readIncompleteSyncReceipt({ worktreeId, runId, superseded, ranges })` answers the
+request id of the receipt that blocks the run's checkpoint, or `null`: a request with a recovery
+record, else an open (`queued`, `running`, `recovering`) page receipt of the run (`managed_sync_import`
+or `managed_sync_delete`), else a non-committed page receipt of the run with no committed receipt of
+the same source and run at the same index, that is not in `superseded` and, when it is `failed`,
+`cancelled` or `conflict` with no recovery record, is not inside a settled `ranges` pair (inclusive).
+`brain.readIncompleteSyncReceiptRows(spec)` takes the same spec and answers up to 20 blocking
+receipts by sequence as `{ request_id, slug, state, code, index, recovery }`.
+`brain.readOpenPassWork({ worktreeId, selfRequestId, ownRecovery })` answers the first request with
+a recovery record (not the stamp's own when `ownRecovery`), else the first other open
+`managed_sync_import`, `managed_sync_delete` or `managed_sync_checkpoint` request, or `null`. A
+request matches the worktree through the `worktree_id` stored beside the record. A native request
+that names a worktree stores it there (`insertWriteRequest` accepts a worktree id once its
+`persistence_worktrees` row exists, see "Worktree rows"), so these reads do find the recovery
+records, open page receipts and open pass work of a worktree's requests, as Postgres does. They
+answer `null` or an empty list only for a worktree none of whose requests holds one, and for a
+request that names no worktree. The statements fix no order inside a probe; the store answers in
+sequence order. A worktree or own-request id that is not a uuid refuses with the uuid cast message, and a stored
+index that is not an integer refuses with the integer cast message. The caller maps a statement
+timeout to `checkpoint_validation_timeout`; the store has none.
+
+`brain.listWorktreeBlockerRequests` and `brain.listOpenPassCheckpointBlockers` (the doctor's checkpoint blocker map) read the same
+requests and are described in [cli-reads-doctor-terminal.md](cli-reads-doctor-terminal.md), "Open-pass blockers".
+
+## Identity-downgrade read
+
+`brain.readIdentityDowngradeRows({ op, sourceIds })` answers `readIdentityDowngradeRows`
+(`engine-sql/sync-status-reads.ts`) from the op's checkpoint rows. A row whose fingerprint is the
+decimal id of a page reads when that page is soft-deleted at the record's `old_deleted_at` (parsed as
+`::timestamptz` parses ISO with `Z` or the Postgres text form), the record has no `disposition`, the
+page is in the record's `source_id`, and, when `sourceIds` is given, in one of them. Text that is not a
+time refuses with the cast's message. Rows order by `recorded_at`, then the fingerprint, in byte order.
+`new_slugs` lists the live pages of the old page's source at the record's `to` path, in byte order, or
+is `null` when there is none. Pages are read one at a time, once per source that an open record names.
 
 ## No-op embedding settle
 
@@ -620,6 +746,8 @@ store keeps the three rows and refuses what the tables' keys, foreign keys and C
 | `brain.isSourceClaimed(sourceId)` | whether a binding names the source at its current incarnation | `isSourceClaimed` |
 | `brain.listHostWorktrees(hostId)` | host `hostId`'s bindings with their worktree's owner: the claim's overlap read | the claim's overlap statement |
 | `brain.readWorktree(id)`, `brain.readHostBinding(worktreeId, hostId)` | `{ owner_host_id, state }`; `{ local_path, coordination_path }`; `null` when absent | the physical-root reads |
+| `brain.listHostRepositoryRoots(hostId)` | `[{ local_path, source_id }]`: each host binding of `hostId`, joined to the source bindings of its worktree (`source_id` null with none), by local path in byte order, then source id | `listHostRepositoryRoots` (doctor `foreign_writers`) |
+| `brain.listPendingGitEffectPaths(hostId)` | `[{ rel, source_path, worktree_path }]`: each queued or running `git` effect whose data names a `relative_path`, with its source's local path and its worktree's local path on `hostId` (null without a host or a binding), at most 10,000, in effect order (Postgres sets none) | `listPendingGitEffectPaths` (doctor `foreign_writers`) |
 | `brain.insertWorktree(row)`, `brain.insertHostBinding(row)`, `brain.insertSourceBinding(row)` | the row is stored with the column defaults the SQL relies on. `constraint_violation` for a taken key, an unknown worktree, or a state or Git-durability value the CHECK refuses | the claim's three `INSERT`s |
 | `brain.stampWorktreeHeartbeats(hostId)` | the number of worktrees `hostId` owns, each stamped now | `stampWorktreeHeartbeats` |
 | `brain.listHostRootBindings(hostId)` | one row per source bound under a worktree `hostId` binds, `topology_generation` as text | the first half of `listManagedRootBindings` |
@@ -685,7 +813,8 @@ below. The store answers four of them natively in `persistence/writer_status.rs`
 
 - `readWriterDiagnosticRows(abandonedCutoff, excludedOrigins)`: the request, counter and claim row
   sets of the diagnostics block. A running claim untouched since the cutoff is abandoned. A cutoff
-  that is not an ISO time refuses, as the SQL cast does.
+  that is not an ISO time refuses, as the SQL cast does. The blocker list also holds a request
+  that carries a recovery record, whatever its state.
 - `readWriterStatusRows(hostId, sourceId)`: the source bindings with the host's root, and the
   stopped retire requests.
 - `listOnboardingSources(sourceId)`: the active sources of the onboarding preflight.
@@ -693,6 +822,34 @@ below. The store answers four of them natively in `persistence/writer_status.rs`
   quiescing, by id.
 
 `listActiveWorktreeRefreshRows(sourceId)` has no store method; no file under `src/` or `crates/` names it.
+
+The status's queue and movement reads, three of them shared with the persistence doctor checks
+(`src/core/engine-sql/doctor-persistence.ts`), are answered by `persistence/writer_status_queue.rs`:
+
+- `listStalledCatchupRows(sourceIds, stallMs)`: per source, the queued `writer_busy` effects that
+  carry `busy_since`, how many waited longer than `stallMs`, the oldest `busy_since` and the most
+  `busy_retries`. A `busy_since` that is not a time, or a `busy_retries` that is not an integer,
+  refuses as the SQL cast does.
+- `listParkedGroupRows(sourceIds)`: the parked targets of the unsettled `targets_parked` Git effects
+  per source, target error code and former binding (`binding_changed`, `source_replaced`, or null
+  while the effect's binding holds), with the counts, the least rule, the worktrees, the first five
+  request ids and the source's current worktree.
+- `listSourceBindingsForMovement(sourceIds)`: each source binding whose source still has the bound
+  incarnation, with its worktree's owner.
+- `readSourceMovementRows(binding)` (`src/core/engine-sql/applied-watermark-reads.ts`): one
+  binding's managed-sync watermark (the newest committed completion under the incarnation, a null
+  completion first as `DESC` sorts it, and the queued or running managed-sync requests with the
+  oldest), its head unfinished request (the running one first, then by sequence) and its git hold
+  summary counters.
+- `countParkedEffects(sourceIds)` and `listParkedEffects(sourceIds)`: the unsettled effects that
+  recorded a parked target, counted, and the first 20 by id with their request row and whether the
+  binding they were parked under is gone.
+- `listGitPushHoldRows(codes, sourceIds)`: the held Git effects (queued, running or failed, no
+  recovery, not settled) whose code, or a parked effect's first parked target code, is one of
+  `codes`, per source and worktree: the worktree's first host path, whether the source is bound
+  elsewhere now, the retrying and parked counts, the codes and the oldest request.
+- `readLiveSyncJobId(sourceId)`: the active `sync` job, outside the drain lease queue, with a live
+  lock that drains the source (by `sourceId`, `source_id`, or else `repoPath`), oldest started first.
 
 Text keys sort in byte order on every engine (`COLLATE "C"` in the SQL). Ages are whole
 milliseconds, rounded as `EXTRACT(EPOCH ...)*1000` cast to bigint rounds.
@@ -765,9 +922,48 @@ The native store has the calls: each read is one `brain.publicationJournalRows({
 
 A counter release below zero is `constraint_violation`, as the CHECK (>= 0) refuses it; a missing
 counter row changes nothing. recoverPublication and upgradeRecoveryStaging move the counters through
-`addPersistenceCounters` ("Writer release"). No function `requireManagedPersistence` exists in `src/`; the
-`managed_persistence` capability is named only in `engine-capabilities.ts` and in the classification of
-`readOwnerHostBinding` (`members/persistence.ts:28`), and the Rust engine does not report it.
+`addPersistenceCounters` ("Writer release"). A bound write is admitted through `requireManagedPersistence` (`journal.ts`
+admission), which a user's Rust brain refuses while `managed_persistence` is held; the managed-mode
+families beside this one are in `managed-mode.md`. The owner pending-wait read in `owner-activity.ts` stays raw SQL.
+
+## Upkeep
+
+`persistenceUpkeepStore()` (`src/core/engine-sql/persistence-upkeep.ts`, store `persistence/upkeep.rs`, one
+`persistenceUpkeep(op, args)` binding) carries the write journal's upkeep statements:
+
+- Receipt compaction (`compactReceipt` in `src/core/persistence/journal.ts`): `lockCompactionReceipt` answers the
+  request row with `eligible_age` (null for a receipt with no completion time when a cutoff is given, as SQL's NULL
+  comparison is), `open_cursor` (a `managed-sync` checkpoint of its run whose cursor is not done) and `open_pass` (a
+  `managed-sync-pass` checkpoint of its pass whose telemetry outcome is `open`), or null; `hasUnfinishedEffect`,
+  `requestEffectBytes` (`EFFECT_BYTES_SQL` summed, as text), `newestSyncReceiptId` (the worktree's newest committed
+  `managed_sync_*` request by completion time, then sequence), `markReceiptCompacted` (no intent, no error message,
+  compacted, the reservation given; `updated_at` unchanged) and `releaseTerminalBytes` (each named counter once, never
+  below zero). `limitCompactionWaits` sets Postgres's transaction-local waits and changes nothing here: the store
+  runs one write transaction at a time.
+- Effect claim upkeep (`rearmWithheldTargets` and `effectClaimKeeper` in `src/core/persistence/effect-journal.ts`):
+  `lockRearmableEffects` is `REARMABLE_SQL` (the same rule as `hasRearmableTargets`), in id order; `rearmEffect`
+  queues an unclaimed effect with no recovery again, due now, with the data given; `renewHeldEffectClaim` renews a
+  running claim under its token for two minutes, also while the effect holds a recovery record.
+
+- The preparation-attempt counters (`floorPreparationAttempts`, `chargePreparationAttempt` in journal.ts): a floor
+  raises a queued or running request's count to the limit; a charge adds one to a request running under the token and
+  answers the new count (null when no claim matched).
+- A write receipt's health facts (`writeHealthFacts`): `readHealthFacts(roots)` answers each root, a worktree id or
+  `db:<source incarnation>`, with its head request (the first pending one by sequence: queued, running or recovering, a
+  held recovery record or, on a worktree, a released deferred write), the first started sequences, and the recovery,
+  owner and inspection flags, as the SQL's lateral join does. An uppercase worktree id matches no row, as `w.id::text`
+  does not.
+- The segment sweep's owned sources (`sweepSegmentStorage`): `listOwnedBoundSources(hostId)`, the sources bound to an
+  active worktree that host owns, in source id order.
+- An effect attempt (effects.ts): `nextScanSlug` is the next slug of the source in byte order (soft-deleted pages
+  included, as the SQL reads `pages` unfiltered), `effectRecovering` whether the effect holds a recovery record (null
+  for no effect), and `recordSkippedTarget` appends to the effect's `skipped` list under its claim token while the list
+  is shorter than the limit. `recordFailure`'s source read is the existing `readSourceMembership`.
+- The queue vacuum (`vacuumPersistenceQueues`) runs on PGLite only, so a Rust brain answers 0 with no store call, as
+  Postgres does (`test/persistence-upkeep-rust-noop.test.ts`).
+
+Pinned by `test/engine-parity/receipt-compaction-step.test.ts`, `test/engine-parity/effect-claim-upkeep.test.ts` and
+`test/engine-parity/journal-upkeep-steps.test.ts`.
 
 ## Members with no stored state
 
@@ -776,5 +972,5 @@ counter row changes nothing. recoverPublication and upgradeRecoveryStaging move 
 | `readLedgerSource(sourceId, opts?)` | refuses: classified `persistence_journal` (`members.ts:321`) and not exported from `store-members/` | The native `brain.readLedgerSource` (`crates/gbrain-napi/src/families/belief_ledger.rs:215`) exists; no TypeScript member calls it. |
 | `listHostConsumerRows(hostId, opts?)`, `probeLiveConsumerRows(probe, opts?)` | not BrainEngine members on this tree; they appear only in the typed-read list of `src/core/statement-deadline.ts:108-119` | The store keeps no consumer heartbeat rows and has no method of these names. |
 | `renewConsumerRow(renewal, opts?)`, `deleteConsumerRow(key, opts?)` | no file under `src/` or `crates/` names them | The store keeps no consumer heartbeat rows. `stampWorktreeHeartbeats` is a native method (`crates/gbrain-napi/src/families/worktrees.rs:215`); no TypeScript member calls it. |
-| `lockEffectGuard(worktreeId)` | refuses: classified `persistence_journal` (`members/persistence.ts:48`) | No store method of that name. |
+| `lockEffectGuard(worktreeId)` | served (`store-members/effect-worker.ts`): `null` with no worktree; otherwise `brain.readWorktreeOwner(worktreeId)` as `{ owner_host_id, state }`, or `null` when no worktree has the id; a non-uuid id refuses as `::uuid` does | The store runs one write at a time, so the SQL guard's share locks have nothing to wait for. |
 | `requireSynchronousCommit()` | refuses: classified `transactions` (`members/foundation.ts:8`) | A store commit makes every write durable before it returns (`kv.rs` `commit`), so the store has no asynchronous commit to turn off. |

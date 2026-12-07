@@ -76,18 +76,41 @@ jobs:
       exists: ${{ steps.v.outputs.exists }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
       - id: v
         name: Read VERSION and check for an existing complete release
         env:
           GH_TOKEN: ${{ github.token }}
+          GBRAIN_REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING || 'false' }}
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           # Complete = release exists AND carries every asset the self-updater
           # can request. A partial release must NOT short-circuit, so a re-run
-          # can repair it.
-          assets="$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" \
-            --json assets --jq '[.assets[].name] | sort | join(",")' 2>/dev/null || true)"
+          # can repair it. Transient API/CDN read failures abort instead of
+          # treating an intact release as missing.
+          sums_tmp="$(mktemp -d)"
+          trap 'rm -rf "$sums_tmp"' EXIT
+          assets=""
+          view_err=""
+          if view_err="$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json assets 2>&1 > "$sums_tmp/assets.json")"; then
+            if ! assets="$(jq -esr 'if length == 1 and (.[0] | type == "object") and (.[0].assets | type == "array") and all(.[0].assets[]; (type == "object") and (.name | type == "string") and (.name | length > 0)) then ([.[0].assets[].name] | sort | join(",")) else error("malformed assets payload") end' "$sums_tmp/assets.json" 2>/dev/null)"; then
+              echo "::error::Failed to parse assets JSON from GitHub release v$version; refusing to treat a malformed API response as a missing release." >&2
+              exit 1
+            fi
+          else
+            case "$view_err" in
+              *"release not found"*|*"Not Found"*)
+                assets=""
+                ;;
+              *)
+                echo "::error::Failed to query GitHub release v$version ($view_err); refusing to treat a transient API error as a missing release." >&2
+                exit 1
+                ;;
+            esac
+          fi
           # A subset check: later jobs may attach more assets (gbrain-eval-gates.pin.json,
           # .github/workflows/eval-gates-pin.yml), and an extra asset must not read as incomplete.
           expected="gbrain-darwin-arm64,gbrain-darwin-arm64.tar.xz,gbrain-engine-rust-darwin-arm64.node,gbrain-engine-rust-linux-x64-glibc.node,gbrain-engine-rust.sha256.json,gbrain-linux-x64,gbrain-linux-x64.tar.xz,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"
@@ -96,6 +119,85 @@ jobs:
           for name in "${names[@]}"; do
             case ",$assets," in *",$name,"*) ;; *) complete=false ;; esac
           done
+          # Checksum manifest (always published since v0.60.808.0; pre-SHA256SUMS
+          # historical tags cannot be republished via workflow_dispatch because
+          # ci-gate / scripts/release-gate.ts rejects non-master refs and any
+          # master HEAD that is not the release commit) plus positive digest
+          # evidence and cryptographic verification of SHA256SUMS.mldsa65.sig
+          # so an interrupted partial repair with a corrupt/0-byte/stale manifest
+          # or signature cannot be skipped as complete.
+          case ",$assets," in *",SHA256SUMS,"*) ;; *) complete=false ;; esac
+          if [ "$complete" = "true" ]; then
+            downloaded_asset_matches() {
+              local asset_name="$1"
+              local local_file="$2"
+              [ -f "$local_file" ] || return 1
+              local expected_digest=""
+              expected_digest="$(jq -r --arg n "$asset_name" 'first(.assets[] | select(.name == $n) | .digest // empty)' "$sums_tmp/assets.json" 2>/dev/null || true)"
+              # Require positive sha256 digest evidence from the release API before
+              # accepting a downloaded manifest/signature (size alone or missing
+              # metadata cannot distinguish a transient CDN error from a broken release).
+              [[ "$expected_digest" =~ ^sha256:[0-9a-fA-F]{64}$ ]] || return 1
+              local expected_hex=""
+              local actual_hex=""
+              expected_hex="$(printf '%s' "${expected_digest#sha256:}" | tr '[:upper:]' '[:lower:]')"
+              actual_hex="$(sha256sum "$local_file" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+              [ "$actual_hex" = "$expected_hex" ] || return 1
+              local expected_size=""
+              expected_size="$(jq -er --arg n "$asset_name" 'first(.assets[] | select(.name == $n) | .size) | select(type == "number")' "$sums_tmp/assets.json" 2>/dev/null || true)"
+              if [ -n "$expected_size" ]; then
+                local actual_size=""
+                actual_size="$(wc -c < "$local_file" | tr -d '[:space:]')"
+                [ "$actual_size" = "$expected_size" ] || return 1
+              fi
+              return 0
+            }
+            dl_ok=false
+            for _ in 1 2 3; do
+              rm -f "$sums_tmp/SHA256SUMS"
+              if gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir "$sums_tmp" --pattern SHA256SUMS --clobber 2>/dev/null && downloaded_asset_matches SHA256SUMS "$sums_tmp/SHA256SUMS"; then
+                dl_ok=true
+                break
+              fi
+              sleep 2
+            done
+            if [ "$dl_ok" != "true" ]; then
+              echo "::error::Failed to download published SHA256SUMS matching release API metadata for v$version after 3 attempts; aborting instead of rebuilding an existing release." >&2
+              exit 1
+            fi
+            sig_args=()
+            case ",$assets," in
+              *",SHA256SUMS.mldsa65.sig,"*)
+                sig_dl_ok=false
+                for _ in 1 2 3; do
+                  rm -f "$sums_tmp/SHA256SUMS.mldsa65.sig"
+                  if gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir "$sums_tmp" --pattern SHA256SUMS.mldsa65.sig --clobber 2>/dev/null && downloaded_asset_matches SHA256SUMS.mldsa65.sig "$sums_tmp/SHA256SUMS.mldsa65.sig"; then
+                    sig_dl_ok=true
+                    break
+                  fi
+                  sleep 2
+                done
+                if [ "$sig_dl_ok" != "true" ]; then
+                  echo "::error::Failed to download published SHA256SUMS.mldsa65.sig matching release API metadata for v$version after 3 attempts; aborting instead of rebuilding an existing release." >&2
+                  exit 1
+                fi
+                sig_args=(--sig "$sums_tmp/SHA256SUMS.mldsa65.sig")
+                ;;
+            esac
+            verify_rc=0
+            bun scripts/release-sign-mldsa65.ts --verify-published \
+              --tag "v$version" \
+              --sums "$sums_tmp/SHA256SUMS" \
+              --digests-json "$sums_tmp/assets.json" \
+              --expected-assets "$expected" \
+              "${sig_args[@]}" || verify_rc=$?
+            if [ "$verify_rc" -eq 2 ]; then
+              complete=false
+            elif [ "$verify_rc" -ne 0 ]; then
+              echo "::error::Published release verification for v$version failed unexpectedly (exit $verify_rc); aborting instead of rebuilding an existing release." >&2
+              exit "$verify_rc"
+            fi
+          fi
           if [ "$complete" = "true" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "Release v$version already published with all assets — nothing to do."
@@ -467,8 +569,63 @@ jobs:
             bundle/gbrain-skill-resolver.mjs
             bundle/gbrain-skill-resolver.mjs.sha256
 
-  release:
+  # Isolated ML-DSA-65 release manifest signing job (GST-5003).
+  # Runs with contents: read only, no id-token, no bun install (uses Bun's built-in
+  # node:crypto exclusively), and inside the master-restricted release-signing
+  # environment so workflow_dispatch from arbitrary branches cannot read the secret.
+  sign:
     needs: [version, ci-gate, build, skill-resolver-bundle, rust-addon-package]
+    if: needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.addon_dry_run && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-signing
+    permissions:
+      contents: read
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ needs.ci-gate.outputs.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          path: artifacts
+      - id: sign
+        name: Build SHA256SUMS, sign with ML-DSA-65, and verify against pinned keyring
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY: ${{ secrets.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY }}
+          GBRAIN_RELEASE_MLDSA65_KEY_ID: ${{ vars.GBRAIN_RELEASE_MLDSA65_KEY_ID }}
+          GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY: ${{ secrets.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY }}
+          GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID: ${{ vars.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID }}
+          GBRAIN_REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING }}
+        run: |
+          set -euo pipefail
+          bun scripts/release-sign-mldsa65.ts \
+            --tag "v$RELEASE_VERSION" \
+            --out-dir release-sums \
+            --github-output "$GITHUB_OUTPUT" \
+            --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64 \
+            --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64.tar.xz \
+            --file artifacts/gbrain-linux-x64/gbrain-linux-x64 \
+            --file artifacts/gbrain-linux-x64/gbrain-linux-x64.tar.xz \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust-linux-x64-glibc.node \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust-darwin-arm64.node \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust.sha256.json \
+            --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs \
+            --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: release-sums
+          path: release-sums/
+          if-no-files-found: error
+
+  release:
+    needs: [version, ci-gate, build, skill-resolver-bundle, rust-addon-package, sign]
     if: needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.addon_dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -481,12 +638,57 @@ jobs:
           # Full history and tags: the notes list reads the fragments every
           # release commit since the previous v* tag folded.
           fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           path: artifacts
       - name: Check the skill resolver bundle against its sha256
         working-directory: artifacts/gbrain-skill-resolver.mjs
         run: sha256sum -c gbrain-skill-resolver.mjs.sha256
+      - name: Verify SHA256SUMS and ML-DSA-65 signature before upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_SIGNED: ${{ needs.sign.outputs.signed }}
+          GBRAIN_REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING }}
+        run: |
+          set -euo pipefail
+          test -f artifacts/release-sums/SHA256SUMS
+          if [ "$RELEASE_SIGNED" = "true" ]; then
+            test -s artifacts/release-sums/SHA256SUMS.mldsa65.sig
+          else
+            test ! -e artifacts/release-sums/SHA256SUMS.mldsa65.sig
+            existing_assets=""
+            if existing_assets="$(gh release view "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name] | join("\n")' 2>&1)"; then
+              if grep -Fxq SHA256SUMS.mldsa65.sig <<< "$existing_assets"; then
+                echo "::error::Refusing unsigned repair of v$RELEASE_VERSION because SHA256SUMS.mldsa65.sig is already published on this release." >&2
+                exit 1
+              fi
+            else
+              case "$existing_assets" in
+                *"release not found"*|*"Not Found"*) ;;
+                *)
+                  echo "::error::Failed to inspect existing release v$RELEASE_VERSION before unsigned upload ($existing_assets)." >&2
+                  exit 1
+                  ;;
+              esac
+            fi
+          fi
+          bun scripts/release-sign-mldsa65.ts \
+            --verify-only \
+            --tag "v$RELEASE_VERSION" \
+            --out-dir artifacts/release-sums \
+            --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64 \
+            --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64.tar.xz \
+            --file artifacts/gbrain-linux-x64/gbrain-linux-x64 \
+            --file artifacts/gbrain-linux-x64/gbrain-linux-x64.tar.xz \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust-linux-x64-glibc.node \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust-darwin-arm64.node \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust.sha256.json \
+            --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs \
+            --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs.sha256
       - name: Extract CHANGELOG entry for release notes
         # env-bound, not inlined into the script: VERSION comes from master so
         # it isn't attacker-reachable today, but a `${{ }}` inside `run:` is
@@ -531,6 +733,7 @@ jobs:
             artifacts/gbrain-engine-rust/gbrain-engine-rust.sha256.json
             artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs
             artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs.sha256
+            artifacts/release-sums/SHA256SUMS*
       # [C1 = D6-A] `latest-stable` is the alpha channel's ref: the alpha
       # update check follows it, and so does anyone who pins it by hand. The
       # install surfaces (the README paste block, the BOOTSTRAP_FOR_AGENTS.md
@@ -609,8 +812,11 @@ jobs:
           jq -e '.rust_addon.installed == true and .rust_addon.override == false and .probe.ok == true' "$work/status.json"
           echo "the published addon installed and opened a Rust brain"
 
-  # The production soak on the new tag's exact tree. Its search speed gate decides
-  # whether this release may reach stable (docs/RELEASING.md#search-speed-gate).
+  # Immediate production soak on important releases only (folded important:
+  # changelog fragment or unpromoted merged stable:important PR). Routine batch
+  # releases are covered by production-soak-schedule.yml (daily 22:17 UTC)
+  # and stable-daily.yml, cutting per-release soak volume while preserving R74
+  # promotion SLAs (docs/RELEASING.md#search-speed-gate).
   # A workflow_dispatch from GITHUB_TOKEN starts a run, unlike its tag push.
   soak:
     needs: [version, ci-gate, release]
@@ -618,13 +824,75 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write  # dispatch production-soak.yml (scoped to this job only)
+      contents: read
+      actions: write      # dispatch production-soak.yml (scoped to this job only)
+      pull-requests: read # search merged stable:important PRs
     steps:
-      - name: Dispatch the production soak on v${{ needs.version.outputs.version }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ needs.ci-gate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Dispatch the production soak on v${{ needs.version.outputs.version }} when important
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: gh workflow run production-soak.yml -R "$GITHUB_REPOSITORY" --ref "v$RELEASE_VERSION"
+        run: |
+          set -euo pipefail
+          reason=""
+          if git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            while IFS= read -r path; do
+              [ -n "$path" ] || continue
+              [[ "$path" =~ ^changelog\.d/[^/]+\.md$ ]] || continue
+              [ "$path" = "changelog.d/README.md" ] && continue
+              if git show "HEAD^:${path}" | awk '
+                NR == 1 && $0 == "---" { in_fm = 1; next }
+                in_fm && $0 == "---" { in_fm = 0; next }
+                in_fm && /^important:[[:space:]]*(security|regression|data-loss|blocker)([[:space:]]|$)/ { found = 1 }
+                END { exit(found ? 0 : 1) }
+              '; then
+                reason="important fragment ${path}"
+                break
+              fi
+            done < <(git diff --name-only --diff-filter=D HEAD^ HEAD -- changelog.d)
+          fi
+
+          if [ -z "$reason" ]; then
+            since="$(date -u -d '14 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-14d +%Y-%m-%d)"
+            q="repo:${GITHUB_REPOSITORY} is:pr is:merged label:\"stable:important\" merged:>=${since}"
+            encoded_q="$(printf '%s' "$q" | jq -sRr @uri)"
+            stable_commit="$(git rev-parse --verify 'refs/tags/stable^{commit}' 2>/dev/null || true)"
+            if search_json="$(gh api "search/issues?q=${encoded_q}&per_page=50")"; then
+              while IFS= read -r pr_num; do
+                [ -n "$pr_num" ] || continue
+                if ! pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_num}")"; then
+                  echo "::warning::Could not inspect stable:important PR #${pr_num}; dispatching production soak conservatively."
+                  reason="PR #${pr_num} lookup failed (conservative dispatch)"
+                  break
+                fi
+                merge_sha="$(printf '%s' "$pr_json" | jq -r '.merge_commit_sha // ""')"
+                [ -n "$merge_sha" ] || continue
+                git merge-base --is-ancestor "$merge_sha" HEAD 2>/dev/null || continue
+                if [ -n "$stable_commit" ] && git merge-base --is-ancestor "$merge_sha" "$stable_commit" 2>/dev/null; then
+                  continue
+                fi
+                reason="unpromoted stable:important PR #${pr_num}"
+                break
+              done < <(printf '%s' "$search_json" | jq -r '.items[]?.number // empty')
+            else
+              echo "::warning::Could not query stable:important PRs (GitHub API error); dispatching production soak conservatively."
+              reason="important-PR lookup failed (conservative dispatch)"
+            fi
+          fi
+
+          if [ -n "$reason" ]; then
+            echo "Dispatching production soak for v${RELEASE_VERSION} (${reason})."
+            gh workflow run production-soak.yml -R "$GITHUB_REPOSITORY" --ref "v${RELEASE_VERSION}"
+            printf 'Dispatched production-soak.yml on v%s (%s).\n' "$RELEASE_VERSION" "$reason" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipping immediate soak for routine release v${RELEASE_VERSION}; covered by daily production-soak schedule (22:17 UTC) and stable-daily."
+            printf 'Routine release v%s has no important fragment or unpromoted stable:important PR; immediate soak skipped (covered by the daily 22:17 UTC soak schedule).\n' "$RELEASE_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # [G7/S3#4] Publishes the rendered agent-workspace template repo (the
   # GitHub "Use this template" door) from CI ONLY — no human pushes it by

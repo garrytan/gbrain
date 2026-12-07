@@ -186,8 +186,10 @@ fn own_row(entry: &TimelineRecord) -> Value {
     })
 }
 
-/// Deletes the entry's `E` key and its `D` key when that key still names the entry.
+/// Deletes the entry's `E` key and its `D` key when that key still names the entry, after the
+/// owner-only mark of an owner-only entry (v322's trigger on `timeline_entries`).
 fn delete_entry(tx: &mut dyn KvWrite, entry: &TimelineRecord) -> Result<()> {
+    crate::timeline::mark_entry_before_delete(tx, entry)?;
     tx.delete(&keys::timeline(entry.page_id, &entry.date, entry.id))?;
     let dedup = entry.dedup_key();
     if tx.get(&dedup)?.and_then(|b| keys::be8(&b)) == Some(entry.id) {
@@ -246,7 +248,7 @@ impl Store {
             .map(|page| {
                 json!({
                     "slug": page.slug,
-                    "frontmatter": Value::Object(page.frontmatter),
+                    "frontmatter": Value::Object(page.frontmatter.into_inner()),
                     "created_at": iso(page.created_at_us),
                     "updated_at": iso(page.updated_at_us),
                 })

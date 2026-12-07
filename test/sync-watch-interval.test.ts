@@ -5,7 +5,7 @@
  * boundary without starting a sync loop or touching a brain.
  */
 import { describe, expect, test } from 'bun:test';
-import { parseSyncFlags } from '../src/commands/sync/args.ts';
+import { parseSyncFanoutFlags, parseSyncFlags } from '../src/commands/sync/args.ts';
 
 describe('sync watch interval', () => {
   test('keeps the default and accepts a positive integer number of seconds', () => {
@@ -24,5 +24,18 @@ describe('sync watch interval', () => {
     if (caseName === 'flag-shaped') args.push('--watch');
     expect(() => parseSyncFlags(args))
       .toThrow(expect.objectContaining({ code: 'invalid_params', message: expect.stringContaining('--interval requires a value') }));
+  });
+});
+
+describe('sync --all source cap (#8951)', () => {
+  test('--parallel N caps the sources run at once', () => {
+    expect(parseSyncFanoutFlags(['--all', '--parallel', '2'], true).maxSources).toBe(2);
+  });
+  test('--max-sources wins over --parallel, in either order', () => {
+    expect(parseSyncFanoutFlags(['--all', '--parallel', '2', '--max-sources', '3'], true).maxSources).toBe(3);
+    expect(parseSyncFanoutFlags(['--all', '--max-sources', '3', '--parallel', '5'], true).maxSources).toBe(3);
+  });
+  test('neither flag leaves the cap to the dispatcher default', () => {
+    expect(parseSyncFanoutFlags(['--all'], true).maxSources).toBeUndefined();
   });
 });

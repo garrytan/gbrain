@@ -32,6 +32,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHANGELOG_FRAGMENT_DIR, FRAGMENT_DIR, ID, parseNoticeFragment } from './build-behavior-changes.ts';
 import { MANIFEST, SURFACES, type PublicSurface, type Surface } from './build-public-surface.ts';
+import { resolveMergeBase, runGitFetch, withShallowFetchLock } from './lib/git-merge-base.ts';
 
 export const DEPRECATION_DIR = 'deprecations.d';
 export const GOLDEN_DIRS = ['test/fixtures/goldens/cli/', 'test/fixtures/agent-contract/'];
@@ -81,13 +82,17 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   let fetchError = '';
   const fetch = (seconds: number, ...args: string[]): 'ok' | 'timeout' | 'failed' => {
     fetchError = '';
-    const r = spawnSync('git', ['fetch', '--no-tags', '--quiet', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], timeout: fetchTimeout(seconds) * 1000, killSignal: 'SIGKILL' });
-    if (r.status === 0) return 'ok';
-    if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') return 'timeout';
-    fetchError = (r.stderr ?? '').split('\n').map(l => l.trim()).filter(Boolean).slice(-4).join(' / ').slice(-600);
-    return 'failed';
+    const timeout = fetchTimeout(seconds);
+    const lockWait = Math.max(timeout, fetchTimeout(30) * 2 + 10);
+    const locked = withShallowFetchLock(root, lockWait, () => runGitFetch(root, timeout, args));
+    if (!locked.acquired) {
+      fetchError = 'timed out waiting for gbrain-deepen.lock';
+      return 'timeout';
+    }
+    fetchError = locked.value.error;
+    return locked.value.outcome;
   };
-  const logFetchError = (result: string | null) => { if (result === 'failed' && fetchError) log(`git: ${fetchError}`); };
+  const logFetchError = (result: string | null) => { if ((result === 'failed' || result === 'timeout') && fetchError) log(`git: ${fetchError}`); };
   const ref = env.GBRAIN_SURFACE_BASE_REF || 'origin/master';
   if (!git('rev-parse', '--verify', '-q', `${ref}^{commit}`).ok) {
     if (env.CI === 'true') {
@@ -98,29 +103,18 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
     log(`GBRAIN_CHECK_SKIPPED: base ref ${ref} unavailable`);
     return 0;
   }
-  let mergeBase = git('merge-base', ref, 'HEAD');
-  let deepened: ReturnType<typeof fetch> | null = null;
-  if (!mergeBase.ok && git('rev-parse', '--is-shallow-repository').out.trim() === 'true') {
-    const tip = git('rev-parse', `${ref}^{commit}`).out.trim();
-    const parents = git('cat-file', '-p', 'HEAD').out.split('\n').filter(l => l.startsWith('parent ')).map(l => l.slice('parent '.length));
-    if (parents.includes(tip)) mergeBase = { ok: true, out: tip, err: '' };
-    for (const depth of [200, 2000]) {
-      if (mergeBase.ok || deepened === 'timeout') break;
-      deepened = fetch(30, '--filter=blob:none', `--deepen=${depth}`, 'origin', git('rev-parse', 'HEAD').out.trim(), tip);
-      mergeBase = git('merge-base', ref, 'HEAD');
-    }
-  }
-  if (!mergeBase.ok) {
+  const mb = resolveMergeBase({ root, ref, timeoutSeconds: fetchTimeout(30) });
+  if (!mb.ok) {
     if (env.CI === 'true') {
-      log(`FAIL: check-public-surface: no merge base between HEAD and ${ref}, ${deepened === 'timeout' ? `because the fetch that deepens the clone timed out after ${fetchTimeout(30)} s` : 'even after deepening the clone'}.`);
-      logFetchError(deepened);
+      log(`FAIL: check-public-surface: no merge base between HEAD and ${ref}, ${mb.deepened === 'timeout' ? `because the fetch that deepens the clone timed out after ${mb.timeoutSeconds} s` : 'even after deepening the clone'}.`);
+      if (mb.fetchError) log(`git: ${mb.fetchError}`);
       log('Fix:  fetch more history in the workflow (actions/checkout fetch-depth: 0)');
       return 1;
     }
     log(`GBRAIN_CHECK_SKIPPED: no merge base between HEAD and ${ref}`);
     return 0;
   }
-  const base = mergeBase.out.trim();
+  const base = mb.base;
   let unreadable: { path: string; error: string } | null = null;
   const onBase = (path: string) => {
     const listed = git('ls-tree', '-z', '--name-only', base, '--', path);

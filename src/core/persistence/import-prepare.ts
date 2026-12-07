@@ -2,6 +2,8 @@ import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileS
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { tagImportOriginUri } from '../duplicate-import-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page } from '../types.ts';
@@ -15,7 +17,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
-import { isWriteTargetContained } from '../path-confine.ts';
+import { isWriteTargetContained, realpathOrResolve } from '../path-confine.ts';
 import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
@@ -119,7 +121,7 @@ export function reservedSkillPathRefusal(path: string): OperationError | null {
     `${path} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
 }
 
-export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string } {
+export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string; frontmatter_recovery?: { quoted: boolean; comment_value: boolean } } {
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
   let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
@@ -135,7 +137,12 @@ export function managedImportContent(sourcePath: string, bytes: Buffer, activePa
   const slug = parsed.slug || expected;
   if (!slug) throw opError('invalid_params', 'The filename produces no usable slug; add a slug in frontmatter.',
     `Rename ${sourcePath} to a name with letters or digits, or add a slug: line to its frontmatter, then import again.`);
-  return { slug, content };
+  const recovery = screen.status === 'importable' && screen.parsed
+    ? { quoted: !!screen.parsed.errors?.some(e => e.code === 'YAML_PARSE' && e.recoverable),
+        comment_value: !!screen.parsed.warnings?.some(w => w.code === 'FRONTMATTER_COMMENT_VALUE') }
+    : null;
+  const frontmatter_recovery = recovery && (recovery.quoted || recovery.comment_value) ? recovery : undefined;
+  return { slug, content, ...(frontmatter_recovery ? { frontmatter_recovery } : {}) };
 }
 
 /**
@@ -262,12 +269,17 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const code = isCodeFilePath(p.sourcePath);
   const image = isImageFilePath(p.sourcePath);
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
+  const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)
+    && (!snapshot?.page.source_uri || snapshot.page.source_uri.startsWith('file:'))
+    ? pathToFileURL(realpathOrResolve(p.inputPath)).href
+    : undefined;
   const result = image
-    ? await importImageFile(engine, p.inputPath, p.sourcePath, { ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare })
+    ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
-    ? await importCodeFile(engine, p.sourcePath, content, { ...source, noEmbed: true, prepare })
+    ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
     : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
+      ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);
   if (!prepared) throw opError('invalid_params', result.error ?? 'The file could not be prepared.',

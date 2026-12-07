@@ -36,6 +36,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `persistence-validation.yml` | `convergence` selected on pull requests by `scripts/ci-convergence-scope.sh` (test.yml `changes`; never by `package.json` alone) | Named exception | Every merge-queue run and every push to master; the nightly cell runs in `convergence-nightly.yml` |
 | `openclaw-skill-resolver-bench.yml` | The skill-resolver plugin's labelled-set bench in a real OpenClaw gateway (`scripts/bench/openclaw-skill-resolver-real.ts`), idle and loaded: dispatch only (run by hand after a resolver change), reports numbers and gates nothing | Named exception | Itself (a manual dispatch) |
 | `convergence-nightly.yml` | The convergence gate's nightly cell (2,000 pages, 50 ms, 20 kills, run-id seed): schedule and dispatch only, outside `test-status`; the PR cell (200 pages, 10 ms, 6 kills, seed 6650) runs in `persistence-validation.yml` | Named exception | Itself (nightly Convergence schedule) |
+| `engine-pregate-nightly.yml` | Report-only check that PGLite, Postgres and Rust each work from a fresh `gbrain init` (import smoke test, the memory-verb conformance checks over the CLI and MCP, 48 LongMemEval-S questions against `scripts/engine-pregate-baseline.json`): schedule and dispatch, plus pull requests that change the workflow, `scripts/engine-pregate.ts`, `scripts/engine-pregate-issue.ts` or the baseline; outside `test-status`, and it fails only when the Rust addon is missing, this run did not build it, or the Rust engine did not get a working brain: its import smoke test did not write and read back a page, or retrieval scored no question, gave no usable score or stopped early (`Rust engine: FAIL` in the report; a Rust pass needs no error, no degraded arm and every arm scored on every question; the known `persistence_journal` import refusal on master is named as expected, still fails, and is reported as expected only when nothing else in the Rust run failed; nightly-watch does not watch this workflow; its own `issue` job runs `scripts/engine-pregate-issue.ts` after a red scheduled run, which updates the standing `Nightly known-red: Engine pre-gate nightly` issue only when the report proves the known refusal is the only failure (PGLite and Postgres with no verb-suite error and every search arm present, scored on every question and not degraded) and opens a new issue for anything else, a missing or unreadable report included); each engine's questions share a 15-minute budget, every gbrain call ends by one run deadline and each snapshot restore is killed past its 180 s limit, so the report lands inside the 90-minute step | Named exception | Itself (nightly Engine pre-gate schedule) |
 | `persistence-validation.yml` | `SOAK_OPERATIONS` 2,500 vs 10,000 | Named exception | Every push to master and the nightly Test schedule |
 | `persistence-validation.yml` | Crash robot `--robot-scope=pr` (Postgres lease-bound seams skipped, 820 s PGLite and 620 s Postgres ceilings) vs `full` (1200 s PGLite, 880 s Postgres; [ceilings](#crash-robot-ceilings)); the nightly adds that day's exploration seeds | Named exception | The full-ci dispatch, every push to master (same fixed list, so it may reuse that run) and the nightly Test schedule |
 | `native-locks.yml` | `inputs.scope` (OpenClaw, musl, Windows probes, cross-target cells) | Named exception | Every push to master and the nightly Test schedule (`full`) |
@@ -49,6 +50,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `heavy-tests.yml` | `opencode-door-canary` | Named exception: schedule-only, non-gating canary | Itself |
 | `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
+| `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
 | `scale-tier.yml` | Path- or label-gated 10k on pull requests | Named exception | Nightly Scale tier schedule (10k-50k) |
 | `upgrade-matrix.yml` | Pull requests run N-1 and N-50, keyless repo-less cells only, against the head; the full matrix (N-1, N-10, N-50, 30 days, stable × both engines × keys × brain shapes) is schedule and dispatch only, and those refuse any ref but master ([docs](ci-upgrade-matrix.md)) | Named exception | Nightly Upgrade matrix schedule |
 | `semgrep.yml` | PR diff scan vs full-tree scan | Named exception | Weekly Semgrep schedule |
@@ -57,8 +59,9 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state | Not a test scope: merge-process automation | — |
 | `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the Rust engine agent | — |
 | `harness-check.yml` | `pull_request` only; a missing `HARNESS_EVALS_READ_TOKEN` skips the job (succeeds with a notice); a fork head is refused | Named exception: advisory, non-required check ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
-| `full-ci.yml` | `full-ci` label, same-repository head; the label comes off once both dispatches are accepted | Not a test scope: dispatches the full profile on the head | — |
+| `full-ci.yml` | `full-ci` label, non-draft same-repository head (`ready_for_review` included); refuses failed cheap-tier heads, skips duplicate active/passed full dispatches, and removes the label once both workflows are dispatched or covered | Not a test scope: dispatches the full profile on the head | — |
 | `test.yml`, `scale-tier.yml` | `dynamic-ci` filter (Trunk Dynamic CI) on pull requests; its gated jobs run unless the verdict is exactly `'false'` | Named exception ([below](#trunk-dynamic-ci)): pull requests only, Learning mode skips nothing | The full-ci dispatch, every push to master, the merge queue and the nightly schedules, which never run the filter |
+| `test.yml`, `e2e.yml`, `persistence-validation.yml`, `stress.yml` | Shard-weight cache jobs/steps (`prepare-pg-arms-weights` off pull requests; `save-shard-weights`, `save-pg-arms-weights`, and `stress.yml` `result` cache save on `master` pushes and schedules) | Named exception: pull requests restore read-only (and skip pg-arms); `master` pushes and schedules save updated rolling weights | Every non-reused push to master and nightly schedules |
 
 ## Full CI on pull requests
 
@@ -77,12 +80,18 @@ The full suite runs on the exact head before merge, with the same shape as a
 push to master: every unit shard, serial, slow, both PostgreSQL arms and the
 whole E2E corpus. A maintainer adds the `full-ci` label (a label needs triage
 access, so contributors cannot add one). `full-ci.yml` then dispatches Test
-and E2E on the head branch and removes the label once both dispatches were
-accepted, so a later push does not start a full run nobody asked for. A refused
-or failed dispatch leaves the label on, where it shows. To gate a later head, add
-the label again at that head. A head that moved after the label was added keeps
-the label, and the push that moved it dispatches and removes it. A fork's branch
-is never dispatched. A thread that wants the full suite
+and E2E on the head branch and removes the label once both workflows are
+dispatched or already covered on that exact head, so a later push does not
+start a full run nobody asked for. Draft pull requests are skipped (a draft
+carrying `full-ci` dispatches on `ready_for_review`), a failed cheap-tier
+`pull_request` Test run on
+the head refuses dispatch until it passes, and an already-active (carrying
+non-skipped full-profile jobs) or already-passed full-profile `workflow_dispatch`
+run on the head skips duplicate dispatch for that workflow (except Test when
+`macos-validation` forces a macOS run). A refused or failed dispatch leaves the label on, where it shows.
+To gate a later head, add the label again at that head. A head that moved after
+the label was added keeps the label, and the push that moved it dispatches and
+removes it. A fork's branch is never dispatched. A thread that wants the full suite
 earlier, for a risky change, dispatches it itself:
 `gh workflow run test.yml --ref <branch> && gh workflow run e2e.yml --ref <branch>`.
 
@@ -236,16 +245,19 @@ complete full-suite run of the same workflow (`scripts/ci-reuse.ts`, in Test
 - Its latest attempt completed with success.
 - Its single `full-suite` (or `e2e-full-suite`) job succeeded in that attempt.
 - Its `tree.json` matches the run (id, attempt, commit, event, workflow,
-  profile `full`).
+  profile `full`; an earlier attempt number is accepted only when the latest
+  attempt carried over that exact `full-suite` / `e2e-full-suite` job with an
+  unchanged `started_at`).
 - The recorded tree equals both the push tree and the tree of the run's head.
 
 The push must be a merge commit or a one-parent commit. A merge commit tries the
 runs on its merged head first, newest first, then other heads with the same
 tree. A one-parent commit (a squashed landing, a hand revert, a direct push) has
 no merged head, so its tree alone decides. The heads with that tree are the
-heads GitHub names for the commit, each with its first parents that still have
-the tree (a merge of master that changed no file leaves the full run on the
-commit before it), and the heads of recent dispatch and push runs. Every run on
+heads GitHub names for the commit, each with its parent commits (all parents,
+breadth-first up to 40 commits) that still have the tree (a merge of master
+that changed no file leaves the full run on the commit before it), and the
+heads of recent dispatch and push runs (checked in parallel batches). Every run on
 those heads is read, and the newest one decides, as in the
 [remote gate](#remote-gate-reuse): if that run failed or is still running, the
 push runs in full; a cancelled run, or one that skipped its full job, is passed
@@ -518,9 +530,37 @@ the same profile and costs the same per run; the merge queue is inert, so it
 adds nothing today. If the added median PR wall time exceeds 15 minutes over
 a week, the agent on release duty records it on the CI health issue.
 
+## Rust addon required
+
+`.github/workflows/rust-addon-required.yml` runs one job, `rust-addon-required`, on every pull request to master
+and every push to master, on a 4-vCPU Ubicloud runner with a 40-minute limit. Unlike `rust-engine.yml` it has no
+path filter, so a head that does not touch the Rust engine still proves the addon builds and loads. It takes the
+Linux x64 addon `rust-engine.yml` saved for the same `rust/` tree, else the one it saved itself, else it builds
+with `bun run rust:build`. Then it runs, one Bun process per file, the files that load the addon and that no other
+workflow runs (the list is in the workflow's test step; the PostgreSQL files run against its service container),
+every `test/engine-parity/*.test.ts` file with the Rust arm (`GBRAIN_TEST_RUST_ARM=1`), and the Rust arm of four
+parity files outside that directory that the unit suite runs without it. A build first deletes any addon the
+restored build directory holds, so only that build's output passes. A missing addon fails the job. Each file's
+Bun process writes a JUnit report, and `scripts/ci-rust-addon-lane-verdict.ts` passes the file only when the
+process exits 0 and its own report shows the file finished with no failure and at least one test run, so a summary
+printed by a nested Bun process never counts. Every count in the report must match the test results under it, so a
+counter with no result behind it, or a test outside the file, fails. An addon file must also show its addon tests
+ran: no test skipped and at least the file's test count run, or, for the two files that skip tests by engine kind,
+a run of both named addon tests on each engine and in each Postgres pool block, or, for `whoami-shared-owner-change`,
+a test run in its Rust block. `rust-engine-shadow`, where only one of 107 tests needs the addon, also names that test.
+A change that removes a test from an addon file lowers that count in the workflow. A parity file must prove its Rust arm ran: the harness's `[rust arm] <file>:` line with at
+least one case, or, for the four files outside the directory, a test run in the describe block that exists only on
+the Rust arm. `coverage.test.ts` opens no engine and needs no such proof. It is outside `cheap-tier` and `test-status`; the
+repository owner marks it required in branch protection. A new pull request head cancels the run for the old one;
+every push to master keeps its own run.
+
+Measured by hand on 2026-12-03 against master at `0dd1ac2958` on an 8-core machine: the test step's 79 files
+(16 lanes and 63 parity files) took 151 seconds with a 4-process pool, and a cold addon build took 3 minutes
+25 seconds. The four parity files added later took under 8 seconds each. In CI a head with an addon cache hit took 4 to 5 minutes; expect about 12 to 15 minutes on a cold build.
+
 ## Harness check
 
-`.github/workflows/harness-check.yml` runs on every pull request to master from a branch of this repository, on a 4-vCPU Ubicloud runner with a 45-minute limit. It is not a required check. It fetches only the commit `HARNESS_EVALS_PIN` names from [harness-evals](https://github.com/garrytan/harness-evals) (a depth-1 fetch; a full clone took about two minutes) (`7e8d872edb`, harness-evals v0.0.136, main on 2026-11-10), builds the gbrain sidecar image for the pull request's head commit with harness-evals' `scripts/build-gbrain-image.sh` (the keyword target: gbrain at that commit run from source, four keyword PGLite brains over the messy-company-v1 corpus, the install bundle from `gbrain skillpack scaffold`, `compile-context` and `gbrain setup`; no key anywhere), and runs the keyless rungs of `scripts/gbrain-check.ts` against that image with `--no-build`: the fake harness through harness-evals' real runner and its world's gbrain tap, one trial on the starter surface, one on the verbs surface, one with the gbrain-docs bundle mounted, one on the company brain under scope `sources` with two members, plus a direct probe of the company brain that calls search, query, recall and list_pages for each member under that member's `source_ids` (15 members, 479 calls, 3,140 rows over 28 sources in the sample run at this pin). It gates on one number: the count of pages or rows returned to a member whose grant does not hold their source (cross-scope). The job fails when that count is not zero, when the scoped probe did not run, or when no `check.json` was written (the image did not build or the check did not finish); every other failed assertion of gbrain-check (a tool count off harness-evals' pin, a missing search tool or verb, a retrieval that misses the known dev page, an install bundle or view digest, the Hermes context, the installer's brain-first block or per-turn hook files) is a `::warning::` in the job log and a line in the job summary, so a pull request that changes the tool list or the install output is told and not blocked. The only secret it reads is `HARNESS_EVALS_READ_TOKEN`, a fine-grained token with Contents: read on the private harness-evals repository; it reads no model key and runs no paid trial (the metering proxy runs with placeholder keys the fake harness never uses). When the secret is not set, the job's first step writes a `::notice::` and a "skipped" job summary naming the missing secret, every later step is skipped, and the job succeeds. A pull request from a fork is refused before that check: the image build fetches the commit from this repository, where a fork's commit does not exist. The artifact `harness-check-keyless` holds `summary.md`, `keyless/check.json` (every assertion and the evidence behind it, including `evidence.scoped` the gate reads) and `trials.jsonl`; never a trial's state or a token file.
+`.github/workflows/harness-check.yml` runs on every pull request to master from a branch of this repository, on `ubuntu-latest` with a 45-minute limit. It is not a required check. It fetches only the commit `HARNESS_EVALS_PIN` names from [harness-evals](https://github.com/garrytan/harness-evals) (a depth-1 fetch; a full clone took about two minutes) (`7e8d872edb`, harness-evals v0.0.136, main on 2026-11-10), builds the gbrain sidecar image for the pull request's head commit with harness-evals' `scripts/build-gbrain-image.sh` (the keyword target: gbrain at that commit run from source, four keyword PGLite brains over the messy-company-v1 corpus, the install bundle from `gbrain skillpack scaffold`, `compile-context` and `gbrain setup`; no key anywhere), and runs the keyless rungs of `scripts/gbrain-check.ts` against that image with `--no-build`: the fake harness through harness-evals' real runner and its world's gbrain tap, one trial on the starter surface, one on the verbs surface, one with the gbrain-docs bundle mounted, one on the company brain under scope `sources` with two members, plus a direct probe of the company brain that calls search, query, recall and list_pages for each member under that member's `source_ids` (15 members, 479 calls, 3,140 rows over 28 sources in the sample run at this pin). It gates on one number: the count of pages or rows returned to a member whose grant does not hold their source (cross-scope). The job fails when that count is not zero, when the scoped probe did not run, or when no `check.json` was written (the image did not build or the check did not finish); every other failed assertion of gbrain-check (a tool count off harness-evals' pin, a missing search tool or verb, a retrieval that misses the known dev page, an install bundle or view digest, the Hermes context, the installer's brain-first block or per-turn hook files) is a `::warning::` in the job log and a line in the job summary, so a pull request that changes the tool list or the install output is told and not blocked. The only secret it reads is `HARNESS_EVALS_READ_TOKEN`, a fine-grained token with Contents: read on the private harness-evals repository; it reads no model key and runs no paid trial (the metering proxy runs with placeholder keys the fake harness never uses). When the secret is not set, the job's first step writes a `::notice::` and a "skipped" job summary naming the missing secret, every later step is skipped, and the job succeeds. A pull request from a fork is refused before that check: the image build fetches the commit from this repository, where a fork's commit does not exist. The artifact `harness-check-keyless` holds `summary.md`, `keyless/check.json` (every assertion and the evidence behind it, including `evidence.scoped` the gate reads) and `trials.jsonl`; never a trial's state or a token file.
 
 Measured by hand on 2026-10-26 against master at `b06ac32b` (0.60.465.0) on a 2-core, 7 GB Linux machine (Docker 29.9.2, bun 1.4.4): image build 359 s, check 59 s (30 assertions passed, 0 failed, 0 pin diffs, cross-scope pages 0), 457 s end to end. A CI runner is not measured yet. The pin moved to v0.0.59 on 2026-10-31: v0.0.9 failed to build its image against master once `gbrain setup hermes --instructions-only` began writing the shell-hooks allowlist lock; v0.0.59 against the train R head (`32f1748a`) built and passed (37 assertions, 0 failed, 0 pin diffs, cross-scope pages 0, check 62 s).
 

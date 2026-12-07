@@ -357,7 +357,144 @@ for (const kind of testBackends()) {
         segmentedReadWork.bytes = 0;
         const r = await get({ slug: 'logs/days-segmented', section: 'Day 2' });
         expect(r.section.heading_path).toEqual(['Day 2']);
+        expect(r.edit_target).toMatchObject({ revision: none.revision });
+        expect(r.edit_target.byte_end).toBeGreaterThan(r.edit_target.byte_start);
+        expect(r.duplicate_headings_count).toBeUndefined();
         expect(segmentedReadWork.bytes).toBeLessThan(Number(none.size.total_bytes) / 4);
+      });
+
+      test('section returns edit_target and duplicate_headings_count symmetrically on inline and segmented pages (and withholds remote edit_target past hidden fences)', async () => {
+        // Inline duplicate heading: notes/sections has two ## Goals headings (plus one ignored in code fence)
+        for (const remote of [false, true]) {
+          const dup = await get({ slug: 'notes/sections', section: 'goals' }, remote);
+          expect(dup.duplicate_headings_count).toBe(2);
+          expect(dup.edit_target).toMatchObject({ revision: dup.revision });
+          expect(dup.edit_target.byte_start).toBeGreaterThan(0);
+          expect(dup.edit_target.byte_end).toBeGreaterThan(dup.edit_target.byte_start);
+
+          const unique = await get({ slug: 'notes/sections', section: 'appendix' }, remote);
+          expect(unique.duplicate_headings_count).toBeUndefined();
+          expect(unique.edit_target).toMatchObject({ revision: unique.revision });
+        }
+        // Privacy & precision invariant: section read withholds edit_target whenever projected != stored
+        // (remote past hidden fences, AND local inline pages where editTarget would otherwise widen to whole truth).
+        const privRemote = await get({ slug: 'notes/private-bits', section: 'Closing' }, true);
+        expect(privRemote.edit_target).toBeUndefined();
+        const privLocal = await get({ slug: 'notes/private-bits', section: 'Closing' }, false);
+        expect(privLocal.edit_target).toBeUndefined();
+
+        // Segmented page with duplicate headings reports duplicate_headings_count without reading all segments
+        await engine.setConfig('pages.segmented_storage', 'on');
+        const dupSegDoc = [
+          '---\ntitle: Dup Seg\ntype: note\n---',
+          '## Summary\n\nFirst summary.\n',
+          ...Array.from({ length: 220 }, (_, d) => `## Block ${d}\n\n` + Array.from({ length: 100 }, (_, i) => `- ${d}.${i} alice-example note line padding for segmenting`).join('\n') + '\n'),
+          '## Summary\n\nSecond summary.\n',
+        ].join('\n');
+        await importSegmented(engine, 'logs/dup-segmented', dupSegDoc);
+        const dupNone = await get({ slug: 'logs/dup-segmented', body: 'none' });
+        segmentedReadWork.bytes = 0;
+        const dupSeg = await get({ slug: 'logs/dup-segmented', section: 'Summary' }, true);
+        expect(dupSeg.duplicate_headings_count).toBe(2);
+        expect(dupSeg.edit_target).toMatchObject({ revision: dupNone.revision, byte_start: 0 });
+        expect(segmentedReadWork.bytes).toBeLessThan(Number(dupNone.size.total_bytes) / 4);
+      });
+
+      test('section reads headings inside timeline with timeline-local heading_path and omits truth edit_target, and respects CommonMark nested fences', async () => {
+        // Inline page with standard ## Timeline heading and nested subheading past <!-- timeline -->
+        const tlDoc = [
+          '---',
+          'title: Timeline Read',
+          'type: note',
+          '---',
+          '# Top Truth',
+          '',
+          '## Overview',
+          '',
+          '````markdown',
+          '```',
+          '## Fake Timeline',
+          '~~~',
+          '````',
+          '',
+          '## Real Sibling',
+          '',
+          'Still in truth.',
+          '',
+          '<!-- timeline -->',
+          '',
+          '## Timeline',
+          '',
+          '### Q1',
+          '',
+          '- 2026-01-15: Launched alpha.',
+          '',
+        ].join('\n');
+        await importFromContent(engine, 'notes/timeline-section-read', tlDoc, { noEmbed: true });
+        for (const remote of [false, true]) {
+          const tl = await get({ slug: 'notes/timeline-section-read', section: 'Timeline' }, remote);
+          expect(tl.section.heading).toBe('Timeline');
+          expect(tl.section.heading_path).toEqual(['Timeline']);
+          expect(tl.section.text).toContain('2026-01-15: Launched alpha.');
+          expect(tl.edit_target).toBeUndefined();
+
+          const q1 = await get({ slug: 'notes/timeline-section-read', section: 'Q1' }, remote);
+          expect(q1.section.heading_path).toEqual(['Timeline', 'Q1']);
+          expect(q1.edit_target).toBeUndefined();
+
+          const sib = await get({ slug: 'notes/timeline-section-read', section: 'Real Sibling' }, remote);
+          expect(sib.section.text).toContain('Still in truth.');
+          expect(sib.edit_target).toBeDefined();
+        }
+
+        // Segmented page with nested 4-backtick fence containing fake duplicate ## Summary + real ## Timeline
+        await engine.setConfig('pages.segmented_storage', 'on');
+        const segNested = [
+          '---\ntitle: Nested Fence Seg\ntype: note\n---',
+          '## Summary\n\nReal summary.\n',
+          '````markdown\n```\n## Summary\n~~~\n````\n',
+          ...Array.from({ length: 240 }, (_, d) => `## Block ${d}\n\n` + Array.from({ length: 100 }, (_, i) => `- ${d}.${i} alice-example nested fence padding for segmenting`).join('\n') + '\n'),
+          '<!-- timeline -->\n\n## Timeline\n\n- 2026-03-01: Segmented timeline event.\n',
+        ].join('\n');
+        await importSegmented(engine, 'logs/nested-fence-seg', segNested);
+        const segSum = await get({ slug: 'logs/nested-fence-seg', section: 'Summary' }, true);
+        expect(segSum.duplicate_headings_count).toBeUndefined();
+        expect(segSum.edit_target).toBeDefined();
+        const segTl = await get({ slug: 'logs/nested-fence-seg', section: 'Timeline' }, true);
+        expect(segTl.section.heading_path).toEqual(['Timeline']);
+        expect(segTl.section.text).toContain('Segmented timeline event.');
+        expect(segTl.edit_target).toBeUndefined();
+
+        // CRLF headings on a segmented page match between live scanner and manifest outline
+        const segCrlf = [
+          '---\r\ntitle: CRLF Seg\r\ntype: note\r\n---',
+          '## Recap\r\n\r\nFirst CRLF recap.\r\n',
+          ...Array.from({ length: 240 }, (_, d) => `## Part ${d}\r\n\r\n` + Array.from({ length: 100 }, (_, i) => `- ${d}.${i} alice-example crlf padding line for segmenting`).join('\r\n') + '\r\n'),
+          '## Recap\r\n\r\nSecond CRLF recap.\r\n',
+        ].join('\r\n');
+        await importSegmented(engine, 'logs/crlf-seg', segCrlf);
+        const crlfRead = await get({ slug: 'logs/crlf-seg', section: 'Recap' }, true);
+        expect(crlfRead.duplicate_headings_count).toBe(2);
+      });
+    });
+
+    describe('slug#line=N[-M] anchors', () => {
+      test('bare #line=N and range #line=N-M match across inline and segmented pages and reject conflicts', async () => {
+        for (const anchor of ['#line=42', '#line=42-60']) {
+          for (const remote of [false, true]) {
+            const seg = await get({ slug: `logs/days-segmented${anchor}` }, remote);
+            const inl = await get({ slug: `logs/days-inline${anchor}` }, remote);
+            expect(seg.body_storage).toBe('segmented');
+            expect(seg.line_start).toBe(inl.line_start);
+            expect(seg.line_end).toBe(inl.line_end);
+            expect(seg.focus_line).toBe(inl.focus_line);
+            expect(seg.window.text).toBe(inl.window.text);
+          }
+        }
+        for (const extra of [{ section: 'Goals' }, { grep: 'widget' }, { lines: { from: 1, count: 2 } }, { view: 'markdown' }, { body: 'full' }]) {
+          const err = await refusal(get({ slug: 'notes/sections#line=5', ...extra }, true));
+          expect({ extra, code: err.code }).toEqual({ extra, code: 'invalid_params' });
+        }
       });
     });
   });

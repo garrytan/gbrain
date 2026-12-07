@@ -65,22 +65,45 @@ use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+mod binding_reads;
 mod checkpoint_rows;
+mod checkpoint_validation;
+mod connector_attempts;
 mod connector_orphans;
+mod diagnostic_checkpoints;
 mod dream_reads;
+mod effect_retry_reads;
 mod effect_scans;
 mod effect_worker;
 pub(crate) mod effects;
 mod embedding_candidates;
+mod freshness;
+mod git_durability;
+mod git_effects;
 mod git_holds;
+mod graduation_blockers;
+mod group_publish_store;
+mod head_blocker;
 mod housekeeping;
+mod identity_downgrade;
 mod idle_probe;
 mod image_seal;
+mod journal_redaction;
+mod lane_head;
+#[cfg(test)]
+mod lane_head_tests;
 #[cfg(test)]
 mod lease_order_tests;
+mod managed_connector_store;
+#[cfg(test)]
+mod managed_connector_store_tests;
+mod managed_sync_run_store;
+mod managed_sync_status;
+mod managed_sync_store;
 mod noop_settle;
 mod notifier;
 mod op_checkpoint;
+mod pass_blockers;
 
 /// Whether an `op_checkpoints` parent row (`op`, `fingerprint`) exists. A part holding NUL names no row.
 pub(crate) fn op_checkpoint_exists(read: &dyn KvRead, op: &str, fingerprint: &str) -> Result<bool> {
@@ -97,17 +120,22 @@ mod publication;
 mod purge_effects;
 mod receipt_compaction;
 mod receipt_list;
+mod refresh_store;
+mod retained_sources;
 mod retention_purge;
+mod sync_conversions;
 mod sync_orphan_reads;
 mod sync_pass_pages;
 mod sync_run_reads;
 pub(crate) mod topology;
+mod topology_store;
 pub(crate) use topology::purge_probe_rows as purge_probe_topology_rows;
 mod worktree_admission;
 #[cfg(test)]
 mod worktree_claim_tests;
 mod worktree_rows;
 mod worktrees;
+pub(crate) use worktrees::worktree_owner_host;
 pub(crate) use worktrees::{brain_managed_in, is_brain_mode_key};
 
 /// Whether the source holds a worktree binding at its current incarnation (the doctor's `bound`).
@@ -116,22 +144,36 @@ pub(crate) fn is_source_claimed(read: &dyn KvRead, source_id: &str) -> Result<bo
 }
 mod write_claim_terms;
 mod writer_status;
+mod writer_status_queue;
 mod writer_versions;
+pub use checkpoint_validation::{IncompleteSyncReceiptSpec, OpenPassWorkSpec};
 pub use connector_orphans::OrphanBounds;
-pub use effect_worker::{EffectClaim, EffectSettle, LinksRearm, Settle};
-pub(crate) use effects::all_effects;
+pub use diagnostic_checkpoints::HeldHitQuery;
+pub use effect_worker::{CoalescedGitClaim, EffectClaim, EffectSettle, LinksRearm, Settle};
 pub use effects::{PublicationEffectsSpec, QueuedEffect, WithdrawalEffectsSpec};
+pub(crate) use effects::{all_effects, request_effects};
+pub use git_durability::{GitDurabilityRead, GitDurabilityWrite};
+pub use git_effects::{GitClaimRef, GitEffectRead, GitEffectWrite};
+pub use head_blocker::HeadBlockerSpec;
 pub use housekeeping::{HousekeepingClaim, HousekeepingTurn, TrueUpReservation};
 pub(crate) use housekeeping::{HousekeepingRow, turn_key};
+pub use identity_downgrade::IdentityDowngradeSpec;
 pub use idle_probe::IdleProbeSpec;
 pub use image_seal::{ImageSealChunkRef, ImageSealPageRef, ImageSealRow};
+pub use journal_redaction::{RedactRequestArgs, SweepChunkArgs};
+pub use lane_head::{LaneHeadSpec, TransientCharge};
 pub use noop_settle::NoopSettleCandidateSpec;
 pub(crate) use notifier::remove_source_rows as remove_notifier_source_rows;
 pub use notifier::{
     NotifierCoverage, NotifierLeaseClaim, NotifierStateError, NotifierStatePatch, WantedMarkerInput,
 };
+pub use op_checkpoint::AtomGenerationBump;
+pub use pass_blockers::{OpenPassBlockersSpec, WorktreeBlockersSpec};
+pub use topology_store::{TopologyRead, TopologyWrite};
 mod trust_scan_cursor;
+mod upkeep;
 
+pub use group_publish_store::{GroupRead, GroupWrite};
 pub(crate) use op_checkpoint::{
     delete_op_checkpoint_in, list_op_checkpoint_records_in, op_checkpoint_completed_keys,
 };
@@ -153,6 +195,7 @@ pub use purge_effects::{
     GitEffectsCarryingArgs, PageGitEffectsArgs, PurgeEffectDataArgs, PurgeGitEffectRow,
 };
 pub use receipt_list::{IncarnationRequestFilter, WriteRequestListFilter};
+pub use refresh_store::{RefreshRead, RefreshWrite};
 pub use retention_purge::{
     ExpiredPage, ExpiringOrigin, ManagedPurgeCandidate, PurgeFailureRow, ReleasedPurgeOrigin,
 };
@@ -696,7 +739,7 @@ pub(crate) fn write_counter(
 }
 
 /// The distinct keys of a `key=ANY($n::text[])` match, in byte order (`COLLATE "C"`).
-fn distinct_keys(keys: &[String]) -> Vec<String> {
+pub(crate) fn distinct_keys(keys: &[String]) -> Vec<String> {
     let mut out = keys.to_vec();
     out.sort();
     out.dedup();
@@ -945,8 +988,10 @@ pub struct ClaimStamp {
     pub phase_json: Option<String>,
 }
 
-fn lease_end(now: i64, lease_ms: f64) -> i64 {
-    now + (lease_ms * 1000.0).round() as i64
+/// `now() + $N::double precision * interval '1 millisecond'`: a lease no 64-bit microsecond timestamp can hold
+/// refuses, and never saturates or wraps into a deadline in the past.
+pub(crate) fn lease_end(now: i64, lease_ms: f64) -> Result<i64> {
+    effect_worker::after(now, effect_worker::delay_us(lease_ms)?)
 }
 
 /// `gbrain_guard_deferred_request`'s refusal of a claim of a deferred row whose holds are not released.
@@ -1010,7 +1055,7 @@ pub(crate) fn stamp_write_claim_in(
     record.extra.insert("execution_token".into(), json!(token));
     record.extra.insert(
         "claim_expires_at".into(),
-        json!(iso(lease_end(now, stamp.lease_ms))),
+        json!(iso(lease_end(now, stamp.lease_ms)?)),
     );
     record
         .extra
@@ -1284,7 +1329,7 @@ pub(crate) fn renew_write_claim_in(
     record.updated_at_us = now;
     record.extra.insert(
         "claim_expires_at".into(),
-        json!(iso(lease_end(now, stamp.lease_ms))),
+        json!(iso(lease_end(now, stamp.lease_ms)?)),
     );
     if let Some(phase) = phase {
         record.extra.insert("claim_phase".into(), phase);

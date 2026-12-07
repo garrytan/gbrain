@@ -49,10 +49,11 @@ const DAY_US: i128 = 86_400_000_000;
 /// The write states still in flight, and the states of a write that ended without committing (`readPendingWriteHealth`).
 const PENDING_STATES: &[&str] = &["queued", "deferred", "running", "recovering"];
 const ENDED_UNCOMMITTED: &[&str] = &["conflict", "failed", "cancelled"];
-/// The `timestamptz` range in Unix microseconds: 4714-11-24 BC 00:00:00 UTC up to (not including)
-/// 294277-01-01 UTC, Postgres's `MIN_TIMESTAMP` and `END_TIMESTAMP` moved from the 2000 epoch.
-const TIMESTAMP_MIN_US: i128 = -212_760_172_800_000_000;
-const TIMESTAMP_END_US: i128 = 9_224_318_016_000_000_000;
+/// The `timestamptz` range in Unix microseconds: 4714-11-24 BC 00:00:00 UTC (Julian day 0) up to (not
+/// including) 294277-01-01 UTC, Postgres's `MIN_TIMESTAMP` and `END_TIMESTAMP` moved from the 2000
+/// epoch to the Unix epoch (add 946,684,800 s).
+pub(crate) const TIMESTAMP_MIN_US: i128 = -210_866_803_200_000_000;
+pub(crate) const TIMESTAMP_END_US: i128 = 9_224_318_016_000_000_000;
 /// The statuses `readClientOpUsage` counts as a successful request.
 const SUCCESS_STATUSES: [&str; 3] = ["success", "success_with_warnings", "accepted_pending"];
 
@@ -958,6 +959,18 @@ pub(crate) fn remove_rollup(tx: &mut dyn KvWrite, token_name: &str) -> Result<bo
 mod tests {
     use super::*;
     use crate::test_support::store;
+
+    #[test]
+    fn a_day_count_cutoff_stops_at_the_earliest_postgres_timestamp() {
+        // 2,440,588 days before the Unix epoch is Julian day 0, 4714-11-24 BC: the first timestamp.
+        assert_eq!(
+            days_before("op", 0, Some(2_440_588.0)).unwrap(),
+            Some(-210_866_803_200_000_000)
+        );
+        let err = days_before("op", 0, Some(2_440_589.0)).unwrap_err();
+        assert_eq!(err.code, INVALID_ARGUMENT);
+        assert_eq!(err.message, "op: timestamp out of range");
+    }
 
     fn bucket(
         date: &str,
