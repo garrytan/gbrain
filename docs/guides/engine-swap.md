@@ -537,13 +537,16 @@ inside the fence leaves no run owning the primary.
 A run approved before the brain used managed storage (its record says `managed` false, or has no `managed` field
 because an older build wrote it) is not approved for a managed brain. Its `--resume` asks the user to read the managed
 plan and its known losses (`gbrain engine swap --to rust --plan`) and approve that plan for the run with
-`gbrain engine swap --to rust --resume --expect <hash>`. The record then says `managed` and names the plan hash and
-its known losses it was approved for, and every managed check of the run still applies (the switch, and a seed plan
+`gbrain engine swap --to rust --resume --expect <hash>`. The record then says `managed` and stores the approved plan
+hash and a digest of its known losses, and every managed check of the run still applies (the switch, and a seed plan
 that copies the managed-mode tables). This is the way out for a run that stopped with the fence up on an older build.
-The approval is written only after the resume's plan checks pass: a refused `--resume --expect` leaves the run
-unapproved. A later bare `--resume` accepts the approval only while the managed losses are the ones approved; when they
-changed, it asks for approval of the current plan again. A managed record without that approval (an earlier build)
-is accepted only when its plan hash is the current plan's. `--status` shows the plan the run was approved for.
+The approval is written only after the resume's pre-run plan checks pass: a `--resume --expect` those checks refuse
+leaves the run unapproved. A check the run itself makes later (for example, that the build's seed plan copies the
+managed-mode tables) can still refuse after the approval is written; the run then stays approved and stopped. A later
+bare `--resume` accepts the approval only while the digest of the managed losses matches; when the losses changed, it
+asks for approval of the current plan again. A managed record without that digest (an earlier build) is accepted only
+when its plan hash is the current plan's; when the hash changed, the refusal says so and does not claim the losses
+changed. `--status` shows the plan the run was approved for.
 
 A `--resume` of a run whose brain is now managed is refused the same way. The refusal names the run and its recorded
 state, and says whether the write fence is up now (it reads the fence, not the record, because the fence commits before

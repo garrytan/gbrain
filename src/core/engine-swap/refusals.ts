@@ -234,15 +234,24 @@ export function managedResumeError(cause: OperationError, run: { run_id: string;
  * `engine_swap_refused` / `managed_storage` for a `--resume` of a run whose approval did not read the brain as managed (the
  * record's `managed` is false, or missing on a record an older build wrote) while the brain is managed now. The run never
  * moves a managed brain on that approval, so the user approves the managed plan for this run: `--resume --expect <hash>`
- * with the current plan's hash records `managed` and continues. Every other managed check still runs.
+ * with the current plan's hash records `managed` and continues. Every other managed check still runs. Only a record with a
+ * losses digest (`managed_approval`) can say the losses changed; a managed record an earlier build wrote has none, and its
+ * plan hash also binds readiness, routes and policy, so it says only that the plan hash changed.
  */
 export function managedReapprovalError(run: { run_id: string; state: string; plan_hash: string; managed?: boolean; managed_approval?: { plan_hash: string } }, planHash: string, fence: ResumeFence): OperationError {
   const row = SWAP_RECOVERY.managed_storage;
   const where = fenceWhere(run.state, fence);
   const approved = run.managed === true ? (run.managed_approval?.plan_hash ?? run.plan_hash) : null;
-  const why = approved
-    ? `A swap run of this brain is recorded (run ${run.run_id}, plan ${run.plan_hash}). ${where} It was approved for the managed plan ${approved}, and what a managed brain loses on the Rust engine has changed since; the current plan is ${planHash}.`
-    : `A swap run of this brain is recorded (run ${run.run_id}, plan ${run.plan_hash}). ${where} Its approval did not read this brain as managed, and the brain uses managed storage now; the current plan is ${planHash} and names what a managed brain loses on the Rust engine.`;
+  const digested = run.managed_approval !== undefined;
+  const recorded = `A swap run of this brain is recorded (run ${run.run_id}, plan ${run.plan_hash}). ${where}`;
+  const why = !approved
+    ? `${recorded} Its approval did not read this brain as managed, and the brain uses managed storage now; the current plan is ${planHash} and names what a managed brain loses on the Rust engine.`
+    : digested
+      ? `${recorded} It was approved for the managed plan ${approved}, and what a managed brain loses on the Rust engine has changed since; the current plan is ${planHash}.`
+      : `${recorded} It was approved for the managed plan ${approved}, and the plan hash changed since; the record, written by an earlier build, does not say which managed losses were approved. The current plan is ${planHash}.`;
+  const said = !approved ? 'The run was approved before this brain used managed storage.'
+    : digested ? 'The run was approved for an earlier managed plan, and the managed losses have changed.'
+      : 'The run was approved for an earlier managed plan and the plan hash changed; the record does not say which managed losses were approved.';
   return opError('engine_swap_refused', approved
     ? `The resume is refused: the recorded run was approved for another managed plan. ${where}`
     : `The resume is refused: this brain uses managed storage, and the recorded run was not approved for a managed brain. ${where}`,
@@ -250,7 +259,7 @@ export function managedReapprovalError(run: { run_id: string; state: string; pla
     { reason: 'managed_storage', why, docs: row.anchor, detail: row.authority,
       fix: { ask_user: true, argv: ['gbrain', 'engine', 'swap', '--to', 'rust', '--resume', '--expect', planHash, '--json'], consent: [], actor: 'user',
         requires_exclusive: true, docs: row.anchor, verify: ENGINE_STATUS_VERIFY, why,
-        user_message: `${where} ${approved ? 'The run was approved for an earlier managed plan, and the managed losses have changed.' : 'The run was approved before this brain used managed storage.'} Read the managed plan and its known losses (gbrain engine swap --to rust --plan), then approve plan ${planHash} for this run?` } });
+        user_message: `${where} ${said} Read the managed plan and its known losses (gbrain engine swap --to rust --plan), then approve plan ${planHash} for this run?` } });
 }
 
 /** `invalid_params` for `--resume` of a run that already succeeded: nothing is left to resume, and a resume never reports

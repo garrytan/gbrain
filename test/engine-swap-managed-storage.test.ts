@@ -36,7 +36,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { MANAGED_RUST_LOSSES } from '../src/core/engine-swap/plan.ts';
+import { managedLossesDigest, MANAGED_RUST_LOSSES } from '../src/core/engine-swap/plan.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
@@ -47,6 +47,7 @@ import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { noSeedGaps, readinessReadyFor } from './helpers/swap-ready-status.ts';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { swapRecordPath, SWAP_RECORD_VERSION } from '../src/core/engine-swap/record.ts';
@@ -302,7 +303,7 @@ interface Resumed { code: number; doc: Record<string, any> | null; stdout: strin
  * `gbrain engine swap --to rust --resume` (plus `extra`) on `engine`, with a run record in `state` under a fresh GBRAIN_HOME.
  * The run itself is never reached: the first state it would start throws, and `started` says whether it did.
  */
-async function resumeRecorded(engine: BrainEngine, record: Record<string, unknown>, extra: string[] = [], env: Record<string, string> = {}): Promise<Resumed> {
+async function resumeRecorded(engine: BrainEngine, record: Record<string, unknown>, extra: string[] = [], env: Record<string, string> = {}, argv?: string[]): Promise<Resumed> {
   const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-'));
   const config = { engine: 'pglite' as const, database_path: join(gh, 'brain.pglite') };
   mkdirSync(join(gh, '.gbrain'), { recursive: true });
@@ -316,7 +317,7 @@ async function resumeRecorded(engine: BrainEngine, record: Record<string, unknow
       recordPath = swapRecordPath(shadowBrainKey(toEngineConfig(config as never))!);
       mkdirSync(dirname(recordPath), { recursive: true });
       writeFileSync(recordPath, JSON.stringify({ version: SWAP_RECORD_VERSION, plan_hash: 'abcd1234abcd1234', policy_hash: 'p', brain: { key: 'k', engine: 'pglite', database_path: config.database_path }, rust_store: '', shadow_dir: '', started_at: '2026-11-22T00:00:00Z', updated_at: '2026-11-22T00:00:00Z', error: null, ...record }));
-      return runEngineSwap(['--to', 'rust', '--resume', ...extra, '--json'], {
+      return runEngineSwap(argv ?? ['--to', 'rust', '--resume', ...extra, '--json'], {
         openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
         readShadowStatus: async () => null, resolveBrain: () => 'host', env, home: '', now: new Date('2026-11-22T00:00:00Z'),
         run: { brainInUse: () => false, beforeState: () => { started = true; throw new Error('the run started'); }, addonCheck: async () => null },
@@ -675,10 +676,74 @@ describe(`engine swap refuses a managed brain unless this build's Rust can hold 
       expect(r.doc!.fix.argv).toEqual(['gbrain', 'engine', 'swap', '--to', 'rust', '--resume', '--expect', hash, '--json']);
       expect(String(r.doc!.why)).toContain('abcd1234abcd1234');
       expect(r.after!.managed_approval).toEqual((record as { managed_approval?: unknown }).managed_approval);
+      // Only a record with a losses digest can say the losses changed. A record an earlier build wrote has no digest:
+      // the plan hash also binds readiness, routes and policy, so it says only that the plan hash changed.
+      const legacy = (record as { managed_approval?: unknown }).managed_approval === undefined;
+      for (const text of [String(r.doc!.why), String(r.doc!.fix.user_message)]) {
+        if (legacy) {
+          expect(text).toContain('plan hash changed');
+          expect(text).toContain('does not say which managed losses were approved');
+          expect(text).not.toContain('losses have changed');
+          expect(text).not.toContain('loses on the Rust engine has changed');
+        } else {
+          expect(text).not.toContain('plan hash changed');
+        }
+      }
+      if (!legacy) {
+        expect(String(r.doc!.why)).toContain('what a managed brain loses on the Rust engine has changed');
+        expect(String(r.doc!.fix.user_message)).toContain('the managed losses have changed');
+      }
     }
     // A run started on the current managed plan is not asked again: the resume reads the plan and its checks decide.
     const current = await resumeRecorded(engine, { run_id: '00000000-0000-4000-8000-00000000e5b3', state: 'planned', managed: true, plan_hash: hash }, [], ON);
     expect(current.doc!.reason).toBe('no_shadow');
+  });
+
+  // The approval binds the losses, not the plan hash: a run approved for a plan whose hash differs (readiness, routes or
+  // policy moved) but that named the same losses is not asked again, and the record keeps the approval it has.
+  test('a bare --resume of a run approved for a managed plan with the same losses digest and another plan hash is not asked again, and the approval stays as recorded', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const plan = JSON.parse((await swapPlan(engine, true, ON)).stdout) as { plan_hash: string; managed_known_losses: string[] };
+    expect(plan.managed_known_losses.length).toBeGreaterThan(0);
+    const approval = { plan_hash: 'abcd1234abcd1234', losses_digest: managedLossesDigest(plan.managed_known_losses), at: '2026-11-21T00:00:00Z' };
+    expect(approval.plan_hash).not.toBe(plan.plan_hash);
+    const r = await resumeRecorded(engine, { run_id: '00000000-0000-4000-8000-00000000e5b4', state: 'planned', managed: true, plan_hash: 'abcd1234abcd1234', managed_approval: approval }, [], ON);
+    expect(r.started).toBe(false);
+    expect(r.doc!.reason).toBe('no_shadow');
+    expect(r.after!.managed).toBe(true);
+    expect(r.after!.managed_approval).toEqual(approval);
+    expect(r.after!.updated_at).toBe('2026-11-22T00:00:00Z');
+  });
+
+  test('a run started on a managed plan records the full approval: that plan hash, the digest of its losses in order, and the start time', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-swap-start-'));
+    try {
+      const deps = { recordPath: join(dir, 'run.json'), primary: { kind: 'pglite' }, config: { database_path: join(dir, 'brain.pglite') }, brainKey: 'k',
+        rustStore: join(dir, 'store'), shadowDir: dir, now: () => new Date('2026-11-22T00:00:00Z') } as unknown as SwapRunDeps;
+      const losses = ['loss one', 'loss two'];
+      const record = startRecord(deps, 'feed1234feed1234', 'policyhash', true, undefined, losses);
+      const written = JSON.parse(readFileSync(deps.recordPath, 'utf8'));
+      for (const r of [record, written]) {
+        expect(r.managed).toBe(true);
+        expect(r.managed_approval).toEqual({ plan_hash: 'feed1234feed1234', losses_digest: managedLossesDigest(losses), at: '2026-11-22T00:00:00.000Z' });
+      }
+      expect(managedLossesDigest(losses)).not.toBe(managedLossesDigest([...losses].reverse()));
+      rmSync(deps.recordPath);
+      const unmanaged = startRecord(deps, 'feed1234feed1234', 'policyhash', false, undefined, losses);
+      expect('managed_approval' in unmanaged).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('--status shows the managed plan a run was approved for, and a run with no managed approval shows no approval line', async () => {
+    const approval = { plan_hash: 'feed1234feed1234', losses_digest: '0123456789abcdef', at: '2026-11-21T00:00:00Z' };
+    const shown = await resumeRecorded(engine, { run_id: '00000000-0000-4000-8000-00000000e5b5', state: 'planned', managed: true, managed_approval: approval }, [], {}, ['--status']);
+    expect(shown.code).toBe(0);
+    expect(shown.stdout.split('\n')).toContain('  approved for the managed plan feed1234feed1234 at 2026-11-21T00:00:00Z');
+    const plain = await resumeRecorded(engine, { run_id: '00000000-0000-4000-8000-00000000e5b6', state: 'planned', managed: false }, [], {}, ['--status']);
+    expect(plain.code).toBe(0);
+    expect(plain.stdout).not.toContain('approved for the managed plan');
   });
 
   test('--resume of a run that already succeeded is refused with nothing to resume, on an unmanaged brain and on a managed one', async () => {
