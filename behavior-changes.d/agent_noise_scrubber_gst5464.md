@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Fact extraction and ambient writeback now scrub OpenClaw wrapper metadata, empty check-ins, and multi-signal assistant tool-capability self-talk deterministically before calling an extraction model, while leaving archived conversation transcripts untouched. Archived OpenClaw scheduled-job (cron) day pages are still archived as before, but gbrain extract-conversation-facts now skips them by default without deleting previously extracted facts. Opt specific jobs or all jobs back in anytime with gbrain config set facts.extract_cron_jobs <job,...|all> or pass --include-cron on one run. Turn the pre-extraction scrubber off or switch it to count-only shadow mode brain-wide (reaching hooks and workers through both config planes, and also bypassing the default cron skip unless --include-cron is passed) with gbrain config set facts.agent_noise_scrubber off or shadow.

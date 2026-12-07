@@ -52,6 +52,8 @@ import type { GBrainConfig } from '../config.ts';
 import type { AuthInfo } from '../ops/contract.ts';
 import { validateTtlConfig } from './ttl-parse.ts';
 
+export { resolveNoiseScrubberConfigFromFile } from './noise-scrubber-config.ts';
+
 export const AUTO_WRITEBACK_KEY = 'memory.auto_writeback';
 export const AUTO_WRITEBACK_TTL_KEY = 'memory.auto_writeback_transient_ttl';
 /** Fire-once consent-nudge sentinel (WP8). */
