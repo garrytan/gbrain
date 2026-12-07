@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { graduationVerifyInheritsPersistence } from '../persistence/ownership.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { requireRawSql } from '../rust-engine/errors.ts';
 
 /** Objects ownedContentFreshness reads that an older schema may lack; any other SQL error surfaces (#6599). */
 const OWNED_CONTENT_TABLES = [
@@ -36,6 +37,7 @@ interface OwnedContentRow {
 }
 
 async function ownedContentRows(engine: BrainEngine, sourceIds?: string[]): Promise<OwnedContentRow[]> {
+  requireRawSql(engine, 'shared content freshness');
   return engine.executeRaw<OwnedContentRow>(`SELECT s.id,s.incarnation,s.local_path,s.config,s.last_commit,p.brain_id,c.value AS receipt,
       h.local_path AS owner_root,b.relative_path,
       ((SELECT COUNT(*) FROM persistence_requests r WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation

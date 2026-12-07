@@ -679,7 +679,7 @@ src/core/onboard/onboard-propose.ts	execute_raw	2	onboard --propose PR 1b (GST-4
 src/core/onboard/propose.ts	execute_raw	9	lane 5 O2 job proposals: five bounded keyless detector reads over open_loops, meeting, email and conversation pages under the caller source scope, the prep-page probe, and the google-synced source check; +2 onboard --propose PR 1a (GST-4184): the example-title read for the owner terminal and the oldest-open-loops read for the first-unit brief, same bounded shapes; converts when the detectors get engine-sql members
 src/core/onboard/propose-accept.ts	execute_raw	2	onboard --propose PR 1a (GST-4184): propose status measures an accepted job on its own stored page refs, one bounded open_loops read (closed as done) and one bounded links read (prep pages linked since accept); converts with propose.ts when the detectors get engine-sql members
 src/core/onboard/checks.ts	sql_template	2
-src/core/onboard/impact-capture.ts	execute_raw	3
+src/core/onboard/impact-capture.ts	execute_raw	2
 src/core/onboard/mcp-onboarding.ts	execute_raw	1
 src/core/onboard/setup-history.ts	execute_raw	7	setup history import: install-receipt compare-and-swap in config and the card's archive-source counts; converts with src/core/transcripts/archive.ts
 src/core/op-checkpoint.ts	execute_raw	7
@@ -1013,7 +1013,6 @@ src/core/questions/service.ts	execute_raw	1
 src/core/questions/store.ts	execute_raw	7
 src/core/readiness.ts	execute_raw	2
 src/core/reason-trailers.ts	execute_raw	2
-src/core/reindex-consent.ts	execute_raw	1
 src/core/remediation/context.ts	execute_raw	2
 src/core/remediation/run.ts	execute_raw	1
 src/core/repair/accepted-takes.ts	execute_raw	4
