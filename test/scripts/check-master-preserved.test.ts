@@ -107,3 +107,9 @@ test('registers the master preservation guard', () => {
   const manifest = readFileSync(join(import.meta.dir, '../../scripts/guards-manifest.tsv'), 'utf8');
   expect(manifest.split('\n').some((row: string) => row.startsWith('check-master-preserved.ts\t'))).toBe(true);
 });
+test('rejects a fast-forward reset after later unrelated master progress', () => {
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base');
+  f.git('switch', '-q', 'master'); const later = f.commit('unrelated.txt', 'new');
+  f.git('update-ref', 'refs/remotes/origin/master', later); f.git('switch', '-q', 'part');
+  f.git('merge', '--no-edit', 'master'); expect(f.run().exitCode).toBe(1);
+});

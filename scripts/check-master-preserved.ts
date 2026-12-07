@@ -93,7 +93,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
   // master paths changed by the PR as well, attributed to their latest master
   // commit. Additions unique to the PR remain free; intentional edits use policy.
   const differences = git(root, 'diff', '--name-only', '--no-renames', '-z', master, head).split('\0').filter(Boolean);
-  for (const path of commits.size === 0 ? differences : []) {
+  for (const path of differences) {
     if (allow.has(path)) continue;
     const last = git(root, 'log', '-1', '--format=%H', master, '--', `:(literal)${path}`).trim();
     if (last) commits.add(last);

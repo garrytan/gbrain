@@ -1,5 +1,6 @@
 {
   "docs/TESTING.md": "Document the Rust master preservation CI check and exact-path policy.",
   "docs/ci-event-parity.md": "Classify the new PR-only preservation workflow in the existing event table.",
-  "scripts/guards-manifest.tsv": "Register the new committed-tree guard with its isolated history tests."
+  "scripts/guards-manifest.tsv": "Register the new committed-tree guard with its isolated history tests.",
+  "test/scripts/run-verify-parallel.test.ts": "Record that the guard runs in its dedicated workflow rather than worktree verification."
 }

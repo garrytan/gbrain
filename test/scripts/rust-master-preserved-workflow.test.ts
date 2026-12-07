@@ -5,7 +5,7 @@ import { load } from 'js-yaml';
 
 const text = readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved.yml'), 'utf8');
 const workflow = load(text) as {
-  on: { pull_request: { branches: string[]; paths?: string[] } };
+  on: { pull_request: { branches: string[]; types: string[]; paths?: string[] } };
   permissions: Record<string, string>;
   jobs: Record<string, { name: string; 'runs-on': string; 'timeout-minutes': number; if?: string;
     steps: { uses?: string; with?: Record<string, unknown>; run?: string; env?: Record<string, string> }[] }>;
