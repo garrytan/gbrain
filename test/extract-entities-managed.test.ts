@@ -10,6 +10,20 @@
  * as one group. Until a managed entity publishes as one write (the lane owner's ruling, part b), a name that needs a new
  * stub is refused with managed_extract_stub_unavailable before anything is written for it; the stub tests below assert
  * that refusal, and part b restores the stub halves. Synthetic content only.
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate) for the F4 and F5 tests:
+ *  - Contract (F4): the reply's backlinkCreated counts only the entity page's own edge, so a no-origin edge counts only
+ *    when it is a markdown or wikilink-resolved edge; a purged private page's frontmatter edge (its origin_page_id SET
+ *    NULL by the purge) and a frontmatter edge another live page made never answer it, while the entity page's own
+ *    frontmatter edge (origin = its own row) still does.
+ *  - Regression (F4): the no-origin arm matched any edge at all, so a purged private page's frontmatter edge leaked that
+ *    the private page existed.
+ *  - Contract (F5): a member's timeline bullet never carries `[source](source)` markup for a source page the caller
+ *    cannot read, so the publication and link maintenance derive no edge to it.
+ *  - Regression (F5): the managed path's sourceLinked ignored sourceHidden, so the bullet linked the hidden page.
+ *  - Why existing coverage misses it: the hidden-source tests assert only backlinkCreated, which the reply's readable
+ *    check already answers false, never the stored markup or the derived edge.
+ *  - Seam: the SQL arms only — these tests run the statements, never the Rust addon.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -637,6 +651,55 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
         SELECT f.id, t.id, 'mentions', '', 'frontmatter', o.id, 'related' FROM pages f, pages t, pages o
         WHERE f.slug='people/cedar-example' AND t.slug='meetings/notes' AND o.slug='private/third'`);
     } });
+  }, 180_000);
+
+  // F4: a purged private page's frontmatter edge loses its origin (links.origin_page_id ON DELETE SET NULL) but keeps
+  // its link_source, so the reply still never reports it: only the entity page's own markdown or wikilink edge answers
+  // as a no-origin backlink.
+  test('a member key\'s reply never says a backlink was made when the private page that made the only link was purged', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const handler = (name: string) => operations.find(o => o.name === name)!.handler;
+      await handler('put_page')(ctx, { slug: 'people/cedar-example', content: '---\ntype: person\ntitle: Cedar Example\n---\n\nA person.\n' });
+      await handler('put_page')(ctx, { slug: 'private/third', content: '---\ntype: note\ntitle: Third\nreadable_by: [member:alice-example]\n---\n\nPrivate notes.\n' });
+      await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field)
+        SELECT f.id, t.id, 'mentions', '', 'frontmatter', o.id, 'related' FROM pages f, pages t, pages o
+        WHERE f.slug='people/cedar-example' AND t.slug='meetings/notes' AND o.slug='private/third'`);
+      // The purge empties the edge's origin and keeps the edge, so the reply can tell it from an edge the entity page's
+      // own markdown made only by its link_source.
+      await handler('delete_page')(ctx, { slug: 'private/third', purge: true, request_id: crypto.randomUUID(),
+        expected_revision: (await engine.readPageSnapshot('private/third'))!.revision });
+      const orphaned = await engine.executeRaw<{ origin: string | null; link_source: string }>(`SELECT o.slug AS origin, l.link_source FROM links l
+        JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id LEFT JOIN pages o ON o.id=l.origin_page_id
+        WHERE f.slug='people/cedar-example' AND t.slug='meetings/notes'`);
+      expect(orphaned).toEqual([{ origin: null, link_source: 'frontmatter' }]);
+      await memberKey(engine);
+      // The gate admits no bullet, so the call makes no edge of its own.
+      const gate = spyOn(derivedGate, 'timelineRowAllowed').mockReturnValue(false);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/notes' });
+        expect({ entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.timelineAdded, e.backlinkCreated]) })
+          .toEqual({ entities: [['people/cedar-example', false, false]] });
+      } finally { gate.mockRestore(); await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
+  // F4 positive control: a frontmatter edge the readable entity page itself made (its origin is its own row) still
+  // counts, so the fix narrows the no-origin arm only, never the entity page's own edges.
+  test('a member key\'s reply still says a backlink was made when the entity page\'s own frontmatter links the source', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await operations.find(o => o.name === 'put_page')!.handler(ctx,
+        { slug: 'people/cedar-example', content: '---\ntype: person\ntitle: Cedar Example\nrelated: meetings/notes\n---\n\nA person.\n' });
+      await memberKey(engine);
+      // The gate admits no bullet, so the call makes no edge of its own; the page's own frontmatter edge is there.
+      const gate = spyOn(derivedGate, 'timelineRowAllowed').mockReturnValue(false);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/notes' });
+        expect({ entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.timelineAdded, e.backlinkCreated]) })
+          .toEqual({ entities: [['people/cedar-example', false, true]] });
+      } finally { gate.mockRestore(); await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
   // A redacted source slug names no page: the timeline entry names it as plain text, never as a `[slug](slug)` link, so
