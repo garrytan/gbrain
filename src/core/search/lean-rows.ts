@@ -39,7 +39,7 @@ import { leanDeliveredField } from '../lean-meta.ts';
 export type ResultRows = 'lean' | 'full';
 
 const KEPT_FIELDS: ReadonlySet<string> = new Set([
-  'slug', 'title', 'type', 'chunk_text', 'effective_date', 'effective_date_source', 'source_id', 'chunk_id',
+  'slug', 'title', 'type', 'chunk_text', 'effective_date', 'effective_date_source', 'source_id', 'chunk_id', 'line_start', 'line_end',
   'evidence', 'create_safety',
   'injection_suspected', 'injection_p', 'unverified', 'content_flag', 'status', 'superseded', 'superseded_by',
   'message_id', 'thread_id', 'source_subject', 'relational', 'matched_alias', 'result_type', 'fact_id', 'page_slug', 'follow_up',
@@ -54,7 +54,7 @@ const KEPT_FIELDS: ReadonlySet<string> = new Set([
   // Result-time collapse and rank priors: folded pages, an unfollowed redirect, an image page's text row.
   'collapsed', 'redirect_to', 'image_page',
   // Present only when the caller asked for `explain: true`.
-  'score_details',
+  'score_details', 'missing_terms',
 ]);
 
 /** Explicit `fields` wins; then trusted local callers get full rows; then the transport's choice (default lean). */

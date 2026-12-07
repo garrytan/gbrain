@@ -89,7 +89,28 @@ for (const kind of testBackends()) {
       const text = out.content.map(c => c.text).join('\n');
       let json: Record<string, any> = {};
       try { json = JSON.parse(out.content[0]?.text ?? ''); } catch { /* prose */ }
-      return { isError: out.isError === true, text, json, meta: out._meta, all: text + JSON.stringify(out._meta ?? {}) + JSON.stringify(out.structuredContent ?? {}) };
+      const stripTermEvidence = (res: ToolResult): Record<string, unknown> => {
+        const copy: Record<string, unknown> = { ...(res as unknown as Record<string, unknown>) };
+        if (copy._meta && typeof copy._meta === 'object') {
+          const metaCopy = { ...(copy._meta as Record<string, unknown>) };
+          if (metaCopy.retrieval && typeof metaCopy.retrieval === 'object') {
+            const retCopy = { ...(metaCopy.retrieval as Record<string, unknown>) };
+            delete retCopy.term_evidence;
+            metaCopy.retrieval = retCopy;
+          }
+          copy._meta = metaCopy;
+        }
+        return copy;
+      };
+      return {
+        isError: out.isError === true,
+        text,
+        json,
+        meta: out._meta,
+        raw: JSON.stringify(out),
+        all: text + JSON.stringify(out._meta ?? {}) + JSON.stringify(out.structuredContent ?? {}),
+        allWithoutTermEvidence: JSON.stringify(stripTermEvidence(out)),
+      };
     }
     const remember = (as: Who, fact: string, extra: Record<string, unknown> = {}) => call(as, 'remember', { fact, provenance: 'qm test', ...extra });
 
@@ -198,7 +219,24 @@ for (const kind of testBackends()) {
         for (const [op, params] of [['get_page', { slug: 'memory/members/alice-example' }], ['get_page', { slug: ACME }], ['search', { query: CANARY.alice }],
           ['search', { query: 'oolong harbor' }], ['context_pack', { query: 'harbor oolong', entities: [ACME] }], ['whoami', {}]] as const) {
           const out = await call(as, op, params as Record<string, unknown>);
-          expect(out.all).not.toContain(CANARY.alice);
+          if (op === 'search' && params.query === CANARY.alice) {
+            expect(out.allWithoutTermEvidence).not.toContain(CANARY.alice);
+            expect(out.allWithoutTermEvidence.toLowerCase()).not.toContain(CANARY.alice.toLowerCase());
+            const absent = await call(as, 'search', { query: 'canaryfactabsent' });
+            expect(absent.raw).not.toContain(CANARY.alice);
+            expect(absent.raw.toLowerCase()).not.toContain(CANARY.alice.toLowerCase());
+            const te = (out.meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence;
+            const absentTe = (absent.meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence;
+            if (Array.isArray(out.json) && out.json.length === 0) expect(te).toBeUndefined();
+            if (Array.isArray(absent.json) && absent.json.length === 0) expect(absentTe).toBeUndefined();
+            const expectedTe = absentTe === undefined
+              ? undefined
+              : JSON.parse(JSON.stringify(absentTe).replaceAll('canaryfactabsent', CANARY.alice.toLowerCase()));
+            expect(te).toEqual(expectedTe);
+          } else {
+            expect(out.all).not.toContain(CANARY.alice);
+            expect(out.all.toLowerCase()).not.toContain(CANARY.alice.toLowerCase());
+          }
         }
       }
       expect((await call(who.alice(), 'get_page', { slug: 'memory/members/alice-example' })).all).toContain(CANARY.alice);
@@ -263,7 +301,25 @@ for (const kind of testBackends()) {
         __resetHotMemoryCacheForTests();
         for (const as of [who.bob(), who.bobToken(), who.bare(), who.unbound()]) {
           for (const [op, params] of [['recall', { query: 'harbor' }], ['recall', { entity: ACME }], ['get_page', { slug: 'memory/members/alice-example' }], ['search', { query: CANARY.alice }]] as const) {
-            expect((await call(as, op, params as Record<string, unknown>)).all).not.toContain(CANARY.alice);
+            const out = await call(as, op, params as Record<string, unknown>);
+            if (op === 'search' && params.query === CANARY.alice) {
+              expect(out.allWithoutTermEvidence).not.toContain(CANARY.alice);
+              expect(out.allWithoutTermEvidence.toLowerCase()).not.toContain(CANARY.alice.toLowerCase());
+              const absent = await call(as, 'search', { query: 'canaryfactabsent' });
+              expect(absent.raw).not.toContain(CANARY.alice);
+              expect(absent.raw.toLowerCase()).not.toContain(CANARY.alice.toLowerCase());
+              const te = (out.meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence;
+              const absentTe = (absent.meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence;
+              if (Array.isArray(out.json) && out.json.length === 0) expect(te).toBeUndefined();
+              if (Array.isArray(absent.json) && absent.json.length === 0) expect(absentTe).toBeUndefined();
+              const expectedTe = absentTe === undefined
+                ? undefined
+                : JSON.parse(JSON.stringify(absentTe).replaceAll('canaryfactabsent', CANARY.alice.toLowerCase()));
+              expect(te).toEqual(expectedTe);
+            } else {
+              expect(out.all).not.toContain(CANARY.alice);
+              expect(out.all.toLowerCase()).not.toContain(CANARY.alice.toLowerCase());
+            }
           }
         }
       });
