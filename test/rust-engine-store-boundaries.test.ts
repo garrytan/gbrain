@@ -880,35 +880,35 @@ describe('check-store-boundaries.mjs', () => {
       expected: '[aliased_include]',
     },
     {
-      label: 'deciding 7a escaped module path is rejected before its decoded decoy',
+      label: 'deciding 7a escaped module hex path rejects a valid Rust source spelling',
       setup: root => {
-        writeFileSync(join(root, STORE_SRC, 'subpath.rs'), 'pub fn edge() { let _: crate::facts::FactRecord; }\n');
-        writeFileSync(join(root, STORE_SRC, 'sub\\path.rs'), 'pub fn decoy() {}\n');
-        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[path = "sub\\\\path.rs"]\nmod escaped_path;\n');
+        writeFileSync(join(root, STORE_SRC, 'ext.rs'), 'pub fn edge() { let _: crate::facts::FactRecord; }\n');
+        writeFileSync(join(root, STORE_SRC, '\\x65xt.rs'), 'pub fn decoy() {}\n');
+        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[path = "\\\\x65xt.rs"]\nmod escaped_path;\n');
         addDomain(root, 'escaped_path', 'pages');
       },
       expected: '[escaped_path_string]',
     },
     {
-      label: 'deciding 7a escaped include path is rejected before its decoded decoy',
+      label: 'deciding 7a escaped include hex path rejects a valid Rust source spelling',
       setup: root => {
-        writeFileSync(join(root, STORE_SRC, 'subpath.inc'), 'let _: crate::facts::FactRecord;\n');
-        writeFileSync(join(root, STORE_SRC, 'sub\\path.inc'), 'let _ = 0;\n');
-        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nfn reads() { include!("sub\\\\path.inc"); }\n');
+        writeFileSync(join(root, STORE_SRC, 'ext.inc'), 'let _: crate::facts::FactRecord;\n');
+        writeFileSync(join(root, STORE_SRC, '\\x65xt.inc'), 'let _ = 0;\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nfn reads() { include!("\\\\x65xt.inc"); }\n');
       },
       expected: '[escaped_path_string]',
     },
     {
       label: 'deciding 7a escaped serde path is rejected',
-      setup: root => {
-        allow(root, 'pages', 'facts');
-        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(with = "crate::facts\\\\x")] struct EscapedSerde;\n');
-      },
+      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(deserialize_with = "crate::f\\\\x61cts::de_fact")] struct EscapedSerde;\n'),
       expected: '[escaped_path_string]',
     },
     {
       label: 'deciding 7b leading absolute serde path is rejected',
-      setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(with = "::facts")] struct AbsoluteSerde;\n'),
+      setup: root => {
+        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nextern crate self as store_root;\n');
+        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(deserialize_with = "::store_root::facts::de_fact")] struct AbsoluteSerde;\n');
+      },
       expected: '[absolute_attribute_path]',
     },
     {
@@ -945,7 +945,7 @@ describe('check-store-boundaries.mjs', () => {
     {
       label: 'deciding 9 macro_use bare call crosses domains',
       setup: root => {
-        writeFileSync(join(root, STORE_SRC, 'macros.rs'), '#[macro_export]\nmacro_rules! make_fact { () => { () } }\n');
+        writeFileSync(join(root, STORE_SRC, 'macros.rs'), 'macro_rules! make_fact { () => { () } }\n');
         appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[macro_use]\nmod macros;\n');
         addDomain(root, 'macros', 'facts');
         appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nmake_fact!();\n');
@@ -964,7 +964,7 @@ describe('check-store-boundaries.mjs', () => {
   ];
 
   for (const { label, setup, expected } of decidingCases) {
-    it(`${label}: was clean on the archived checker and now fails closed`, () => {
+    it(`${label}: fails closed`, () => {
       const root = copyOfGood();
       setup(root);
       const rejected = run('--root', root);
@@ -980,6 +980,20 @@ describe('check-store-boundaries.mjs', () => {
     const identities = readFileSync(join(REPO_ROOT, STORE_SRC, 'entity_identities.rs'), 'utf8');
     expect(identities).toContain('mod float8 {');
     expect(identities).toContain('#[serde(with = "float8")]');
+  });
+
+  it('deciding 7c: rejects an unresolved bare deserializer path', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(deserialize_with = "missing_decoder")] struct MissingSerde;\n');
+    const rejected = run('--root', root);
+    expect(rejected.code).toBe(1);
+    expect(rejected.stdout).toContain('[bare_attribute_path]');
+  });
+
+  it('deciding 7c: a real default serde attribute remains supported', () => {
+    const root = copyOfGood();
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(default)] struct DefaultSerde;\n');
+    expect(run('--root', root).code).toBe(0);
   });
 
   for (const [key, source] of [
