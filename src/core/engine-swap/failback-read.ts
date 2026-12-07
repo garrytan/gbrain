@@ -34,6 +34,8 @@ export interface PageImage {
   embeddings: Array<Float32Array | null>;
 }
 export type PagePart = keyof PageImage['parts'];
+/** What a diff names: a part of the page, or `sealed` (whether the page text is searchable: same text, different seal). */
+export type PageDiffPart = PagePart | 'sealed';
 export const PAGE_PARTS: readonly PagePart[] = ['page', 'tags', 'links', 'timeline', 'chunks', 'raw', 'takes', 'files'];
 
 /** Page columns `getPage` returns that failback writes back. */
@@ -238,13 +240,14 @@ export async function readPageImage(engine: BrainEngine, ref: PageRef): Promise<
 }
 
 /** The parts of a page that differ between the two images (`page` first). Embeddings compare by `embeddingsAgree`. */
-export function differingParts(a: PageImage | null, b: PageImage | null): PagePart[] {
+export function differingParts(a: PageImage | null, b: PageImage | null): PageDiffPart[] {
   if (!a || !b) return a || b ? [...PAGE_PARTS] : [];
   const segmented = isSegmented(a) || isSegmented(b);
-  const out = PAGE_PARTS.filter(p => (p === 'page' && segmented
+  const out: PageDiffPart[] = PAGE_PARTS.filter(p => (p === 'page' && segmented
     ? canonical(withoutBody(a.parts.page)) !== canonical(withoutBody(b.parts.page))
     : canonical(a.parts[p]) !== canonical(b.parts[p])));
   if (!out.includes('chunks') && a.embeddings.some((e, i) => !embeddingsAgree(e, b.embeddings[i] ?? null))) out.push('chunks');
+  if (a.sealed !== b.sealed) out.push('sealed');
   return out;
 }
 
