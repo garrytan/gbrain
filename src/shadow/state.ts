@@ -164,6 +164,8 @@ export function writeShadowState(dir: string, state: ShadowState): void {
  */
 export function shadowStateFor(config: EngineConfig): { dir: string; state: ShadowState } | null {
   if (process.env.GBRAIN_SHADOW_CHILD === '1') return null;
+  // A Rust brain is authoritative: shadow mode copies a primary into a Rust store, and wrapping the one real copy would put a mirror over it.
+  if (config.engine === 'rust') return null;
   if (!existsSync(shadowRoot())) return null;
   const key = shadowBrainKey(config);
   if (!key) return null;
