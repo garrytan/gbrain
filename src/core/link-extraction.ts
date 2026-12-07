@@ -28,7 +28,7 @@ export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidate
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
 import { normalizeSlug } from './utils.ts';
-import { isIdentityEntity, sameEntityName } from './entities/resolve.ts';
+import { followRetirement, isIdentityEntity, sameEntityName } from './entities/resolve.ts';
 // #3190: pack-aware link typing. link-inference imports only manifest-v1
 // (zod) + redos-guard (node:vm) — no cycle back into this module.
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
@@ -1860,8 +1860,11 @@ export function makeResolver(
         // source A must not resolve to a same-slug page in source B.
         const page = await engine.getPage(candidate, opts.sourceId ? { sourceId: opts.sourceId } : undefined); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
         if (page) {
-          cache.set(cacheKey, candidate);
-          return candidate;
+          // A retired page (merged_into / superseded_by) hands over to its live page; a dead-end chain holds the candidate.
+          const live = await followRetirement(engine, opts.sourceId ?? page.source_id, candidate);
+          if (!live) continue;
+          cache.set(cacheKey, live.slug);
+          return live.slug;
         }
         // A renamed page leaves `old -> new` in slug_aliases; links written
         // against the old slug keep resolving to the page that moved.
@@ -1886,8 +1889,10 @@ export function makeResolver(
           const candidate = `${hint}/${form}`;
           const page = await engine.getPage(candidate, opts.sourceId ? { sourceId: opts.sourceId } : undefined); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
           if (page) {
-            cache.set(cacheKey, candidate);
-            return candidate;
+            const live = await followRetirement(engine, opts.sourceId ?? page.source_id, candidate);
+            if (!live) continue;
+            cache.set(cacheKey, live.slug);
+            return live.slug;
           }
         }
       }
