@@ -1,0 +1,87 @@
+/**
+ * BrainEngine parity: a quarantine hold is tied to its page by the page's permanent id (`write_gate_holds.page_id`).
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: on PGLite, Postgres and Rust, a hold written for a page that already exists carries that page's id (the id the
+ *    writer passed, or else the page found at the slug), the same hold written again re-opens one row (seen_count up, one row in
+ *    the list), the same hold written after the page was renamed still re-opens that row and takes the new slug, a hold for a slug
+ *    no page has stays unbound and dedups by slug, and a page id from another source binds nothing.
+ *  - Regression: the Rust engine dropped `page_id` from the input and answered `page_id: null` for every hold, so a hold on a
+ *    renamed page was written a second time on Rust while the SQL engines re-opened the first.
+ *  - Why existing coverage misses it: the purge and probe cases write holds by slug and never read `page_id` back, and no case
+ *    renames a page between two writes of one hold.
+ *  - Seam: none. Real engines, typed members only.
+ */
+import { describe, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const note = (title: string) => ({ type: 'note', title, compiled_truth: `${title} body`, timeline: '' }) as never;
+const hold = (sourceId: string, slug: string, page_id?: number | null) => ({
+  kind: 'fact' as const, source_id: sourceId, slug, fingerprint: 'fp-1', detector_version: 1, tier: 'agent_written',
+  reason_families: ['prompt_injection'], reasons: ['ignore previous instructions'], detector_error: false,
+  payload: { fact: 'x', kind: 'preference' }, write_origin: null, request_id: null, ...(page_id === undefined ? {} : { page_id }),
+});
+
+/** A hold as it reads back: the page binding as a comparison against the page id, never the id itself (ids differ per engine). */
+async function shape(engine: BrainEngine, id: number, pageId: number) {
+  const row = (await engine.getWriteGateHoldRow(id))!;
+  return { slug: row.slug, bound: row.page_id === null ? null : row.page_id === pageId, candidates: row.page_candidates, seen: row.seen_count, status: row.status };
+}
+
+describe('engine parity: write gate holds follow their page id', () => {
+  parityTest(
+    'a hold binds to its page, re-opens one row when written again, and follows the page through a rename',
+    { methods: ['putPage', 'getPage', 'updateSlug', 'upsertWriteGateHold', 'getWriteGateHoldRow', 'listWriteGateHoldRows', 'decideWriteGateHold'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'work');
+      await engine.putPage('notes/a', note('Alpha'));
+      const a = (await engine.getPage('notes/a'))!;
+      await engine.putPage('notes/other', note('Other'), { sourceId: 'work' });
+      const other = (await engine.getPage('notes/other', { sourceId: 'work' }))!;
+      const pageId = Number(a.id);
+
+      // Written with the page's id.
+      const byId = await engine.upsertWriteGateHold(hold('default', 'notes/a', pageId));
+      const first = await shape(engine, byId, pageId);
+      // The same hold again, now without the id: the page at the slug is found and the same row re-opens.
+      const bySlug = await engine.upsertWriteGateHold(hold('default', 'notes/a'));
+      // A decided hold is re-opened by the same content.
+      await engine.decideWriteGateHold(byId, 'dropped', 'owner');
+      const again = await engine.upsertWriteGateHold(hold('default', 'notes/a', pageId));
+      const second = await shape(engine, byId, pageId);
+
+      // The page is renamed; the same hold arrives under the new slug with the same page id.
+      await engine.updateSlug('notes/a', 'notes/b');
+      const renamed = await engine.upsertWriteGateHold(hold('default', 'notes/b', pageId));
+      const third = await shape(engine, byId, pageId);
+      const listed = (await engine.listWriteGateHoldRows({ status: 'all', limit: 50 })).map((r) => ({ slug: r.slug, bound: r.page_id === pageId }));
+
+      // A hold for a slug no page has is unbound and dedups by slug.
+      const loose = await engine.upsertWriteGateHold(hold('default', 'notes/none'));
+      const looseAgain = await engine.upsertWriteGateHold(hold('default', 'notes/none'));
+      const looseRow = await shape(engine, loose, pageId);
+      // A page id of another source binds nothing: the hold is unbound at a slug no page of its source has.
+      const foreign = await engine.upsertWriteGateHold(hold('default', 'notes/elsewhere', Number(other.id)));
+      const foreignRow = await shape(engine, foreign, pageId);
+
+      const out = {
+        sameRow: { bySlug: bySlug === byId, again: again === byId, renamed: renamed === byId },
+        first, second, third, listed,
+        loose: { sameRow: loose === looseAgain, row: looseRow },
+        foreign: { row: foreignRow, distinct: foreign !== byId && foreign !== loose },
+      };
+      expect(out.first).toEqual({ slug: 'notes/a', bound: true, candidates: null, seen: 1, status: 'held' });
+      expect(out.second).toEqual({ slug: 'notes/a', bound: true, candidates: null, seen: 3, status: 'held' });
+      expect(out.third).toEqual({ slug: 'notes/b', bound: true, candidates: null, seen: 4, status: 'held' });
+      expect(out.sameRow).toEqual({ bySlug: true, again: true, renamed: true });
+      expect(out.listed.filter((r) => r.bound)).toEqual([{ slug: 'notes/b', bound: true }]);
+      expect(out.loose).toEqual({ sameRow: true, row: { slug: 'notes/none', bound: null, candidates: null, seen: 2, status: 'held' } });
+      expect(out.foreign.row.bound).toBeNull();
+      return out;
+    },
+  );
+});
