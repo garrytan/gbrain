@@ -561,7 +561,35 @@ describe('sb2-11 PR 1: LongMemEval MemScore telemetry & resume rigor', () => {
     expect(parsed.summary?.memscore.search_latency_ms).toMatchObject({ n_expected: 1, n_observed: 1, mean: ms1.search_latency_ms });
     expect(parsed.summary?.memscore.retrieved_context_tokens).toMatchObject({ n_expected: 1, n_observed: 1, mean: ms1.retrieved_context_tokens });
     expect(parsed.summary?.memscore.complete).toBe(true);
+
+    // #3: in-place narrowing on the SAME file must be refused so disk rows and summary never diverge
+    const rNarrowSame = await runCapturing(
+      [dataset, ...BASE, '--retrieval-only', '--question-ids', idsFile, '--output', fullOut, '--resume-from', fullOut],
+      { engine },
+    );
+    expect(rNarrowSame.error).not.toBeNull();
+    expect(rNarrowSame.stderr).toContain('refusing in-place narrowing');
+    expect(splitOutput(fullOut).rows.map(r => r.question_id)).toEqual(['ms-1', 'ms-2', 'ms-3_abs']);
   }, 60_000);
+
+  test('questionContentFingerprint catches swapped haystack_session_ids (_s format), changed question_date, and changed question_type', async () => {
+    const { questionContentFingerprint } = await import('../src/eval/longmemeval/resume.ts');
+    const baseS = {
+      question_id: 's1',
+      question_type: 'single-session-user',
+      question_date: '2024-05-10',
+      question: 'Alice tea',
+      answer: 'mint tea',
+      answer_session_ids: ['sess_a'],
+      haystack_dates: ['2024-05-01', '2024-05-02'],
+      haystack_session_ids: ['sess_a', 'sess_b'],
+      haystack_sessions: [[{ role: 'user', content: 'mint' }], [{ role: 'user', content: 'other' }]],
+    };
+    const fpBase = questionContentFingerprint(baseS);
+    expect(questionContentFingerprint({ ...baseS, haystack_session_ids: ['sess_b', 'sess_a'] })).not.toBe(fpBase);
+    expect(questionContentFingerprint({ ...baseS, question_date: '2024-06-01' })).not.toBe(fpBase);
+    expect(questionContentFingerprint({ ...baseS, question_type: 'multi-session' })).not.toBe(fpBase);
+  });
 
   test('zero provider reader usage is recorded as null (not 0), and an unjudged all-abstention slice reports incomplete (missing_quality)', async () => {
     // Zero usage from provider fallback -> reader_input_tokens: null, incomplete

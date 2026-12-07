@@ -704,8 +704,16 @@ describe('buildMemScoreSummary & formatMemScoreLine (sb2-11 D1)', () => {
     const allReplay = buildMemScoreSummary([
       { ...base, question_id: 'q1', search_latency_ms: 12, retrieved_context_tokens: 300, expansion_replayed: true },
       { ...base, question_id: 'q2', search_latency_ms: 18, retrieved_context_tokens: 300, expansion_replayed: true },
-    ], { k: 5, aggregateRecall: aggRecall, retrievalOnly: true });
+    ], { k: 5, aggregateRecall: aggRecall, retrievalOnly: true, expectedExpansionReplay: true });
     expect(allReplay.complete).toBe(true);
+
+    // #7: homogeneous all-replayed rows resumed under live mode (expectedExpansionReplay: false) is incomplete
+    const replayAsLive = buildMemScoreSummary([
+      { ...base, question_id: 'q1', search_latency_ms: 12, retrieved_context_tokens: 300, expansion_replayed: true },
+      { ...base, question_id: 'q2', search_latency_ms: 18, retrieved_context_tokens: 300, expansion_replayed: true },
+    ], { k: 5, aggregateRecall: aggRecall, retrievalOnly: true, expectedExpansionReplay: false });
+    expect(replayAsLive.complete).toBe(false);
+    expect(replayAsLive.incomplete_reasons).toContain('mixed_expansion_replay');
 
     // #5: 0 reader_input_tokens (normalizeSdkUsage fallback) counts as missing, not observed 0
     const zeroUsage = buildMemScoreSummary([

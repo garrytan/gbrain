@@ -61,16 +61,22 @@ export function readJsonlRows(path: string): Array<Record<string, unknown>> {
 /** Compact content fingerprint for a single LongMemEval question + its haystack. */
 export function questionContentFingerprint(q: {
   question?: unknown;
+  question_type?: unknown;
+  question_date?: unknown;
   answer?: unknown;
   answer_session_ids?: unknown;
+  haystack_session_ids?: unknown;
   haystack_dates?: unknown;
   haystack_sessions?: unknown;
 }): string {
   return createHash('sha256')
     .update(JSON.stringify([
       q.question ?? '',
+      q.question_type ?? '',
+      q.question_date ?? '',
       q.answer ?? '',
       q.answer_session_ids ?? [],
+      q.haystack_session_ids ?? [],
       q.haystack_dates ?? [],
       q.haystack_sessions ?? [],
     ]))

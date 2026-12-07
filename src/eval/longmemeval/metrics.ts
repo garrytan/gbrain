@@ -300,6 +300,7 @@ export interface BuildMemScoreContext {
   includeAbstention?: boolean;
   retrievalOnly?: boolean;
   expectedRetrievalConfigHash?: string;
+  expectedExpansionReplay?: boolean;
   mixedConfig?: boolean;
   defaultEngineKind?: string;
 }
@@ -663,7 +664,11 @@ export function buildMemScoreSummary(
     incompleteReasons.push('missing_reader_input_tokens');
   }
   if (mixedConfig) incompleteReasons.push('mixed_run_config');
-  if (replayedLatencyRows > 0 && nonReplayedLatencyRows > 0) incompleteReasons.push('mixed_expansion_replay');
+  if (
+    (replayedLatencyRows > 0 && nonReplayedLatencyRows > 0) ||
+    (ctx.expectedExpansionReplay === false && replayedLatencyRows > 0) ||
+    (ctx.expectedExpansionReplay === true && nonReplayedLatencyRows > 0)
+  ) incompleteReasons.push('mixed_expansion_replay');
   if (mixedTokenBasis) incompleteReasons.push('mixed_token_basis');
   else if (contextTokenStats.n_observed > 0 && tokenBasis === 'unknown') incompleteReasons.push('unknown_token_basis');
   if (mixedEngine) incompleteReasons.push('mixed_engine_kind');

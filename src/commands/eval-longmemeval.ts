@@ -835,7 +835,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     const memscore: MemScoreSummary = buildMemScoreSummary(st.qaRows, {
       k: opts.topK, aggregateRecall: aggregateRecallBuckets(st.buckets), ...(qa ? { qa } : {}),
       selectedQuestionIds, selectedRecallEligibleIds, includeAbstention: opts.includeAbstention,
-      retrievalOnly: opts.retrievalOnly, expectedRetrievalConfigHash: retrievalHash, mixedConfig: st.mixedConfig,
+      retrievalOnly: opts.retrievalOnly, expectedRetrievalConfigHash: retrievalHash, expectedExpansionReplay: Boolean(opts.expansionReplayPath), mixedConfig: st.mixedConfig,
       ...(st.engineKind ? { defaultEngineKind: st.engineKind } : {}),
     });
     if (st.qaRows.length > 0) process.stderr.write(`[longmemeval] ${memscore.formatted}\n`);
@@ -972,6 +972,8 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     // timeout/kill loses at most the in-flight question; the file is compacted to one
     // row per question_id (last wins) before the summary is written.
     const sameResumeOutput = sameOutputFile(opts.outputPath, opts.resumeFromPath);
+    const outOfSlice = rawPriorRows.filter(r => r.kind !== 'by_type_summary' && typeof r.question_id === 'string' && !selectedQuestionIds.has(r.question_id)).length;
+    if (sameResumeOutput && outOfSlice > 0) { process.stderr.write(`[longmemeval] resume: refusing in-place narrowing (${outOfSlice} prior row(s) fall outside selected questions); pass a distinct --output path.\n`); fail(1); return; }
     if (sameResumeOutput) appendOutput = true;
     if (questions.length === 0 && backfill.length === 0) {
       process.stderr.write(`[longmemeval] resume: nothing to do (all questions already answered${opts.judge ? ' and judged' : ''}).\n`);
