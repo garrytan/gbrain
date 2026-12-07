@@ -471,6 +471,24 @@ describe('engine parity: C2, the timeline entry and backlink extract_entities ad
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
+
+  test('an existing page whose write a revoked key refused is never named as written when a later name is refused, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      let tokenId = '';
+      // Revoked after Kim's page is planned and before its write: the write stores nothing, then Lee's stub is refused.
+      const race = beforeWriteAfterRead(arm.engine, STUB, () => revokeLegacyTokenById(arm.engine, tokenId));
+      let refused: { outcome: string; reply: string };
+      try { refused = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example and Lee Example went well.', 'notes/lunch', id => { tokenId = id; }); }
+      finally { race.restore(); }
+      expect({ backend: arm.backend, fired: race.fired(), outcome: refused.outcome, namesKim: refused.reply.includes(STUB), namesWritten: refused.reply.includes('were written before'),
+        ...await mentionWrites(arm.engine, STUB), lee: (await arm.engine.getPage(OTHER, { sourceId: SRC })) !== null })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'permission_denied', namesKim: false, namesWritten: false, timeline: 0, links: 0, lee: false });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
 });
 
 describe('engine parity: D2, the backlink never tells the caller that a source page it cannot read exists', () => {

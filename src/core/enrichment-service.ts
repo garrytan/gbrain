@@ -395,10 +395,14 @@ async function planEntityOnce(
   // found, while the caller's grant and source still allow the write (onWrittenStub), or for a caller left as before in
   // one maintenance transaction. A refused recheck stores neither; a fault in either step refuses the name.
   if (action === 'updated') {
+    // A refused recheck wrote nothing, so the name answers as not found.
+    let done: { value: Mentioned } | null;
     try {
-      mentioned = stub ? (await onWrittenStub(engine, stub, mentionIn!, derivation.trust))?.value ?? mentioned
-        : await maintenanceTransaction(engine, mentionIn!, derivation.trust);
+      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust)
+        : { value: await maintenanceTransaction(engine, mentionIn!, derivation.trust) };
     } catch (error) { throw mentionRefusal(slug, error); }
+    if (!done) return notFound();
+    mentioned = done.value;
   }
   const { timelineAdded, backlinkCreated } = mentioned;
 
@@ -476,8 +480,10 @@ export async function enrichEntities(
   let pending: Array<{ step: ManagedEntity; name: string }> = [];
   const refused = (e: unknown, name: string) => {
     // #6262: a managed refusal stops the batch and says which entities were already written.
-    if (e instanceof OperationError && results.length) {
-      e.why = `${e.why ?? ''} ${results.length} of ${requests.length} entities were written before ${name}: ${results.map(r => r.slug).join(', ')}. Run extract_entities again on the same text once the write can commit; written entities are updated, not duplicated.`.trim();
+    // A skipped entity wrote nothing, so only the entities that were written are named.
+    const written = results.filter(r => r.action !== 'skipped');
+    if (e instanceof OperationError && written.length) {
+      e.why = `${e.why ?? ''} ${written.length} of ${requests.length} entities were written before ${name}: ${written.map(r => r.slug).join(', ')}. Run extract_entities again on the same text once the write can commit; written entities are updated, not duplicated.`.trim();
     }
     return e;
   };
