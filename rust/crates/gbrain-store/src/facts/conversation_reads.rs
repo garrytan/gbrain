@@ -66,10 +66,7 @@ use super::conversation::{
 };
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
-use super::{
-    AUDIT_ROW_SOURCES, FactRecord, entity_rows, fact_by_number, fact_fingerprint, page_rows,
-    read_fact,
-};
+use super::{AUDIT_ROW_SOURCES, FactRecord, entity_rows, fact_by_number, page_rows, read_fact};
 use crate::Store;
 use crate::aliases::read_slug_alias;
 use crate::cli_reads::reads::retired;
@@ -83,6 +80,7 @@ use crate::pages::read_page;
 use crate::persistence::read_counter;
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
+use crate::trust::withdrawals::claim_hashes;
 use crate::{get_json, keys};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -637,15 +635,20 @@ impl Store {
             {
                 continue;
             }
-            let hash = fact_fingerprint(&fact);
+            let hashes = claim_hashes(&fact);
             let entity = at(&c.entity_slugs, i);
-            let hit = match entity.as_deref() {
-                Some(e) if !e.contains('/') && !live_page(&*read, &a.source_id, e)? => {
-                    purge_hash_under(&*read, &a.source_id, &visibility, None, &hash)?
-                }
-                Some(e) => purge_hash_under(&*read, &a.source_id, &visibility, Some(e), &hash)?,
-                None => purge_hash_under(&*read, &a.source_id, &visibility, Some("*"), &hash)?,
+            let subject = match entity.as_deref() {
+                Some(e) if !e.contains('/') && !live_page(&*read, &a.source_id, e)? => None,
+                Some(e) => Some(e),
+                None => Some("*"),
             };
+            let mut hit = false;
+            for hash in &hashes {
+                if purge_hash_under(&*read, &a.source_id, &visibility, subject, hash)? {
+                    hit = true;
+                    break;
+                }
+            }
             if hit {
                 out.push(json!({ "ord": i + 1 }));
             }

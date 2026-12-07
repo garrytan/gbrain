@@ -3,7 +3,7 @@
 //! A purge tombstone says "this claim, at this visibility, about this subject, was purged from this
 //! source and may not be saved again". It lives at `F 0x0F source \0 visibility \0 subject \0
 //! fact_hash \0` with the JSON value [`PurgeRecord`]; the key is the table's primary key. `subject`
-//! `*` covers every subject. `fact_hash` is the claim's fingerprint (`gbrain_fact_fingerprint`).
+//! `*` covers every subject. `fact_hash` is the claim's fingerprint (current, v2 or v1 for a shadow-copied legacy row).
 //!
 //! Five things read it:
 //!
@@ -19,7 +19,7 @@
 //!
 //! Deleting a source removes its tombstones (`ON DELETE CASCADE`, [`remove_source_rows`]).
 
-use super::{FactRecord, fact_fingerprint, purge};
+use super::{FactRecord, purge};
 use crate::Store;
 use crate::env::is_uuid;
 use crate::error::{Result, StoreError};
@@ -27,6 +27,7 @@ use crate::keys;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
 use crate::sources::require_source;
+use crate::trust::withdrawals::claim_hashes;
 use crate::{get_json, put_json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -218,10 +219,11 @@ pub(crate) fn purged_claim(
     claim: &str,
     entity: Option<&str>,
 ) -> Result<bool> {
-    let hash = fact_fingerprint(claim);
-    for subject in std::iter::once("*").chain(entity) {
-        if exists(read, &[source_id, visibility, subject, &hash])? {
-            return Ok(true);
+    for hash in claim_hashes(claim) {
+        for subject in std::iter::once("*").chain(entity) {
+            if exists(read, &[source_id, visibility, subject, &hash])? {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -262,12 +264,14 @@ fn purged_row(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     if !has_fact_purges(read, &row.source_id)? {
         return Ok(false);
     }
-    let hash = fact_fingerprint(&row.fact);
+    let hashes = claim_hashes(&row.fact);
     let src = row.source_id.as_str();
     let vis = row.visibility.as_str();
-    for subject in std::iter::once("*").chain(row.entity_slug.as_deref()) {
-        if exists(read, &[src, vis, subject, &hash])? {
-            return Ok(true);
+    for hash in &hashes {
+        for subject in std::iter::once("*").chain(row.entity_slug.as_deref()) {
+            if exists(read, &[src, vis, subject, hash])? {
+                return Ok(true);
+            }
         }
     }
     if !purge::unbacked(read, row)? {
@@ -280,7 +284,7 @@ fn purged_row(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
         found = k[prefix.len()..]
             .split(|b| *b == 0)
             .nth(1)
-            .is_some_and(|h| h == hash.as_bytes());
+            .is_some_and(|h| hashes.iter().any(|hash| h == hash.as_bytes()));
         !found
     })?;
     Ok(found)

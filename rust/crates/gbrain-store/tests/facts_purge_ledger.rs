@@ -166,7 +166,6 @@ fn en_us_hash(claim: &str) -> String {
 }
 
 #[test]
-#[ignore = "waits for the shared fingerprint helper on master"]
 fn a_fence_row_purged_under_a_v2_fingerprint_stays_hidden() {
     let b = brain("purge-overlay-v2-fingerprint");
     // `gbrain_fact_fingerprint_v2("Alpha\u{85}Beta.")` on the primary before v353.
