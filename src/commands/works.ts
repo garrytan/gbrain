@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import type { BrainEngine } from '../core/engine.ts';
 import { opError } from '../core/ops/contract.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { createProgress } from '../core/progress.ts';
+import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import {
   PUBLISHED_WORK_OWNERSHIPS,
   PUBLISHED_WORK_ROLES,
@@ -286,6 +288,7 @@ async function runWorksImportCmd(engine: BrainEngine, args: string[]): Promise<v
   }
 
   const rawBytes = readFileSync(filePath);
+  const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   const res = await runWorksImport(engine, sourceId, {
     filePath,
     rawBytes,
@@ -295,6 +298,7 @@ async function runWorksImportCmd(engine: BrainEngine, args: string[]): Promise<v
     resumeCheckpointId: p.values.get('resume'),
     limit,
     dryRun: p.flags.has('dry-run'),
+    progress,
   }, { env: process.env });
   if (p.flags.has('json')) console.log(JSON.stringify(res, null, 2));
   else {

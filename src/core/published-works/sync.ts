@@ -369,9 +369,13 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
   const collision = explicitAliasOf || item.has_explicit_url === false
     ? null
     : await findExistingUrlCollision(ctx.engine, ctx.sourceId, item.display_url, pinnedSlug);
+  const existingAliasOf = existingRecord?.alias_of ?? null;
+  const collisionTarget = collision ? `[[${collision.source_id}:${collision.slug}]]` : null;
   let aliasOf: string | null = explicitAliasOf;
-  if (collision) {
-    if (onExisting === 'skip') {
+  if (collision && collisionTarget) {
+    if (existingAliasOf && collisionTarget === existingAliasOf) {
+      aliasOf = collisionTarget;
+    } else if (onExisting === 'skip') {
       state.adoption_candidates[item.work_key] = {
         work_key: item.work_key,
         display_url: item.display_url,
@@ -381,8 +385,9 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
         detected_at: nowIso,
       };
       return 'skipped_existing';
+    } else {
+      aliasOf = collisionTarget;
     }
-    aliasOf = `[[${collision.source_id}:${collision.slug}]]`;
   }
 
   const pinned = existingRecord
@@ -430,7 +435,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     ...(opts.confirmedRole ?? existingRecord?.confirmed_role ? { confirmed_role: opts.confirmedRole ?? existingRecord?.confirmed_role } : {}),
     ...(opts.snapshotOnly !== undefined ? { snapshot_only: opts.snapshotOnly } : existingRecord?.snapshot_only ? { snapshot_only: true } : {}),
     ...(existingRecord?.adopted_from ? { adopted_from: existingRecord.adopted_from } : {}),
-    ...(aliasOf ?? existingRecord?.alias_of ? { alias_of: aliasOf ?? existingRecord?.alias_of } : {}),
+    ...(aliasOf ? { alias_of: aliasOf } : {}),
   };
 
   const outcome = await publishConnectorPage(ctx, {

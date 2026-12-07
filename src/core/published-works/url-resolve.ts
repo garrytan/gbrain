@@ -114,18 +114,30 @@ export function assertSafePublicUrl(rawUrl: string, label?: string): URL {
       throw worksPrivateFeedRejected(safe);
     }
   }
+  const decodePathStrict = (raw: string): string => {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      throw worksPrivateFeedRejected(safe);
+    }
+  };
+  const decodedOnce = decodePathStrict(parsed.pathname);
+  const decodedTwice = decodedOnce.includes('%') ? decodePathStrict(decodedOnce) : decodedOnce;
+  const candidatePaths = [...new Set([parsed.pathname, decodedOnce, decodedTwice])];
   const host = parsed.hostname.toLowerCase();
   for (const rule of PRIVATE_FEED_HOST_PATTERNS) {
-    if (rule.hostRe.test(host) && rule.pathRe.test(parsed.pathname)) {
+    if (rule.hostRe.test(host) && candidatePaths.some((p) => rule.pathRe.test(p))) {
       throw worksPrivateFeedRejected(safe);
     }
   }
-  const segments = parsed.pathname.split('/').filter(Boolean);
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!;
-    const lower = seg.toLowerCase();
-    if (PRIVATE_PATH_SEGMENTS.has(lower) || looksLikeOpaqueSecretSegment(seg, segments[i - 1])) {
-      throw worksPrivateFeedRejected(safe);
+  for (const candidatePath of candidatePaths) {
+    const segments = candidatePath.split('/').filter(Boolean);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i]!;
+      const lower = seg.toLowerCase();
+      if (PRIVATE_PATH_SEGMENTS.has(lower) || looksLikeOpaqueSecretSegment(seg, segments[i - 1])) {
+        throw worksPrivateFeedRejected(safe);
+      }
     }
   }
   return parsed;

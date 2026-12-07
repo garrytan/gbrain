@@ -28,6 +28,7 @@ import {
   worksFeedsList,
   worksFeedsRemove,
   worksList,
+  worksRefresh,
   worksRemove,
   worksRestore,
   worksStatus,
@@ -1915,6 +1916,51 @@ for (const backend of testBackends()) {
       } finally {
         await close();
         rmSync(repoDir, { recursive: true, force: true });
+      }
+    });
+
+    test('Round 5: works refresh updates existing aliased/adopted entries and runWorksImport reports progress', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-pw-r5-'));
+      try {
+        await seedPublicEntities(engine);
+        await addSource(engine, { id: 'r5-works', publishedWorks: { record: 'database', ownerSlug: 'default:people/alice-example' } });
+        const aliasUrl = 'https://acme-example.com/essays/refresh-alias';
+        await engine.putPage('articles/refresh-alias', { type: 'media', title: 'Original Note', compiled_truth: 'Notes.', frontmatter: { url: aliasUrl } }, { sourceId: 'default' });
+        let version = 1;
+        const http: HttpFetchFn = async (req) => resp(`<html><head><title>Essay v${version}</title></head><body><article>Body v${version}.</article></body></html>`, { contentType: 'text/html', url: req.url });
+        const added = await worksAddSingle(engine, 'r5-works', { url: aliasUrl, onExisting: 'alias' }, { http });
+        expect('status' in added && added.status).toBe('added');
+        const slug = 'slug' in added ? added.slug! : '';
+        expect((await engine.getPage(slug, { sourceId: 'r5-works' }))!.title).toBe('Essay v1');
+
+        // Refreshing the aliased catalog page must update metadata rather than returning skipped_existing.
+        version = 2;
+        const refreshed = await worksRefresh(engine, 'r5-works', slug, { http });
+        expect(refreshed.status).toBe('modified');
+        const updatedPage = await engine.getPage(slug, { sourceId: 'r5-works' });
+        expect(updatedPage!.title).toBe('Essay v2');
+        expect(updatedPage!.frontmatter?.related).toEqual(['[[default:articles/refresh-alias]]']);
+
+        // Archive import emits shared progress events (start, tick, finish).
+        const file = join(tmpDir, 'urls.txt');
+        writeFileSync(file, 'https://acme-example.com/essays/p1\nhttps://acme-example.com/essays/p2\n');
+        const events: string[] = [];
+        const progress = {
+          start: (phase: string, total?: number) => { events.push(`start:${phase}:${total}`); },
+          tick: (n?: number) => { events.push(`tick:${n ?? 1}`); },
+          heartbeat: () => {},
+          finish: () => { events.push('finish'); },
+          child: () => progress,
+        };
+        const imp = await runWorksImport(engine, 'r5-works', { filePath: file, rawBytes: readFileSync(file), progress }, { http });
+        expect(imp.imported).toBe(2);
+        expect(events[0]).toBe('start:works.import:2');
+        expect(events.filter((e) => e.startsWith('tick:')).length).toBe(2);
+        expect(events.at(-1)).toBe('finish');
+      } finally {
+        await close();
+        rmSync(tmpDir, { recursive: true, force: true });
       }
     });
   });

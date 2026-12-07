@@ -133,6 +133,9 @@ describe('published-works URL resolution & secret-locator rejection', () => {
       { url: 'https://api.substack.com/feed/podcast/42/private/CANARY_SUBSTACK_AABBCCDD11223344.rss', canary: 'CANARY_SUBSTACK_AABBCCDD11223344' },
       { url: 'https://feeds.transistor.fm/private/CANARY_TRANSISTOR_8899', canary: 'CANARY_TRANSISTOR_8899' },
       { url: 'https://acme-example.com/rss/aB3dE6fG9hI2jK5lM8nO1pQ4rS7tU0vW', canary: 'aB3dE6fG9hI2jK5lM8nO1pQ4rS7tU0vW' },
+      { url: 'https://feeds.example.com/%70rivate/%35%35%30e8400-e29b-41d4-a716-446655440000.rss', canary: '446655440000' },
+      { url: 'https://feeds.example.com/%2570rivate/CANARY_DOUBLE_ENC.xml', canary: 'CANARY_DOUBLE_ENC' },
+      { url: 'https://feeds.example.com/public/%ZZbad/CANARY_MALFORMED.xml', canary: 'CANARY_MALFORMED' },
     ];
     for (const { url, canary } of canaries) {
       let caught: unknown = null;

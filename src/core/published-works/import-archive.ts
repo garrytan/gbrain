@@ -4,6 +4,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import type { ProgressReporter } from '../progress.ts';
 import { ConnectorRateLimitedError, ConnectorRunLimitError } from '../connectors/client.ts';
 import {
   createStagedConnectorGitBatch,
@@ -97,6 +98,7 @@ export interface WorksImportOpts {
   rawBytes: Uint8Array | Buffer;
   format?: ImportArchiveFormat;
   role?: PublishedWorkRole;
+  progress?: ProgressReporter;
   origin?: PublishedWorkOrigin;
   onExisting?: OnExistingPolicy;
   resumeCheckpointId?: string;
@@ -588,6 +590,8 @@ export async function runWorksImport(
         for (const slug of await reconcileWorkLinks(engine, sourceId, state, [...linkPending], managed)) linkPending.delete(slug);
       };
 
+      opts.progress?.start('works.import', parsedRows.length);
+      try {
       for (const row of parsedRows) {
         const prev = checkpoint.completed_rows[row.row_index];
         // On --resume, skip already imported/skipped rows (seeding seenKeys for dedup) and retry previously failed/held rows.
@@ -595,6 +599,7 @@ export async function runWorksImport(
           if (prev.work_key) seenKeys.add(prev.work_key);
           receipts.push(prev);
           skipped++;
+          opts.progress?.tick(1);
           continue;
         }
         if (opts.limit !== undefined && processedThisRun >= opts.limit) {
@@ -615,6 +620,7 @@ export async function runWorksImport(
             checkpoint.completed_rows[row.row_index] = r;
             receipts.push(r);
             skipped++;
+            opts.progress?.tick(1);
             continue;
           }
           seenKeys.add(workKey);
@@ -711,6 +717,10 @@ export async function runWorksImport(
           processedThisRun++;
           budget.itemsProcessed++;
         }
+        opts.progress?.tick(1);
+      }
+      } finally {
+        opts.progress?.finish(`${imported} imported, ${skipped} skipped, ${held} held, ${failed} failed`);
       }
 
       // Pages, links and catalog state land first; the archive checkpoint advances only over what they hold.

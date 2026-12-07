@@ -21,11 +21,9 @@ gbrain query "resilient cities"
 
 ### Say to your agent
 
-- "Set up a published-works catalog for my YouTube channel `@acme-channel` and link it to `people/alice-example`."
-- "Add my podcast RSS feed and blog to `my-works`, then sync and show me what was indexed."
-- "Import my archive file `archive.jsonl` into `my-works` and resume where it left off if we hit the limit."
-- "Attach `episode-transcript.vtt` to that interview page so it stays searchable even if captions disappear."
-- "Remove that old video from `my-works` so future syncs do not bring it back."
+- "Set up a published-works catalog for my YouTube channel `@acme-channel`, podcast RSS feed, and blog linked to `people/alice-example`, then sync it."
+- "Import my archive file `archive.jsonl` into `my-works` and resume from its checkpoint if it stops early."
+- "Attach `episode-transcript.vtt` to that interview page in `my-works`, or remove a video so future syncs do not bring it back."
 
 ## Managing Feeds (`gbrain works feeds`)
 
