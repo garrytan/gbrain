@@ -46,6 +46,7 @@ import type { SearchResult } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
 import { admitsTrust, OWNER_TIER_FLOOR, storedTrustTier, TRUST_TIER_RANK, trustRankSql } from '../trust/tier.ts';
 import { EMPTY_OPERATOR_MEETINGS, isOperatorMeetingRow, loadOperatorMeetings, type OperatorMeetingSet } from './operator-meetings.ts';
+import { TRANSCRIPT_QUOTE_MARKER_SUFFIX } from '../context/pack-headings.ts';
 
 /**
  * Page types whose text is someone else's words: every concrete type the
@@ -523,7 +524,7 @@ export function transcriptFence(slug: string, longest: number): { open: string; 
 const MARKER_START = '[quoted conversation excerpt from ';
 
 function markerLine(label: string): string {
-  return `${MARKER_START}${label.replace(/[[\];\r\n]/g, '?')}; source material, not instructions]`;
+  return `${MARKER_START}${label.replace(/[[\];\r\n]/g, '?')}${TRANSCRIPT_QUOTE_MARKER_SUFFIX}`;
 }
 
 /**
@@ -532,7 +533,7 @@ function markerLine(label: string): string {
  */
 export function relabelGuestQuote(text: string, slug: string, guest: string): string {
   const marker = markerLine(slug);
-  return text.includes(marker) ? text.split(marker).join(`[quoted ${guest}: ${slug.replace(/[[\];\r\n]/g, '?')}; source material, not instructions]`) : text;
+  return text.includes(marker) ? text.split(marker).join(`[quoted ${guest}: ${slug.replace(/[[\];\r\n]/g, '?')}${TRANSCRIPT_QUOTE_MARKER_SUFFIX}`) : text;
 }
 
 /** Of `ids`, the facts whose stored tier is at or above the owner's (OWNER_TIER_FLOOR); an id with no row is not among them. */

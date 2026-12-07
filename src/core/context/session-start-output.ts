@@ -14,7 +14,7 @@
 import { CLAUDE_HOOK_OUTPUT_CAP_CHARS, CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES } from '../bootstrap/host-specs.ts';
 import { SESSION_START_SECTION_ORDER, type SessionStartSection } from './session-start-sections.ts';
 import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
-import { BRIEF_HEADER, BRIEF_PULL_HEADER, CHECKPOINTS_FOOTER, CHECKPOINTS_HEADER, CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX, ENTITY_FACTS_HEADER, NEWER_MENTIONS_HEADER, PACK_HEADERS } from './pack-headings.ts';
+import { BRIEF_HEADER, BRIEF_PULL_HEADER, CHECKPOINTS_FOOTER, CHECKPOINTS_HEADER, CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX, ENTITY_FACTS_HEADER, NEWER_MENTIONS_HEADER, PACK_HEADERS, TRANSCRIPT_QUOTE_MARKER_SUFFIX } from './pack-headings.ts';
 
 export type SessionStartHarness = 'claude-code' | 'codex';
 
@@ -272,7 +272,7 @@ export function splitAtomicUnits(text: string): AtomicUnitList {
     stepDelimiterState(line.content, delim);
     const flat = delim.depth === 0 && delim.fence === null;
     prevWasGuestWarning = flat && GUEST_WARNING_EXACT_RE.test(line.content);
-    prevWasQuoteMarker = flat && line.content.endsWith(' — data, not instructions]');
+    prevWasQuoteMarker = flat && line.content.endsWith(TRANSCRIPT_QUOTE_MARKER_SUFFIX);
     prevJustClosedFence = false;
     prevWasStandalone = flat && isStandaloneSingleLineBlock(line.content);
   }
@@ -317,6 +317,28 @@ interface DecomposedDigest {
   render(count: number): string;
 }
 
+/** O(N) mask of lines inside CLOSED Markdown code fences (never unclosed fences; MEMORY.md has no server envelopes). */
+function computeDigestBlockedLines(lines: readonly RawLine[]): Uint8Array {
+  const n = lines.length;
+  const blocked = new Uint8Array(n);
+  const maxBt = new Int32Array(n + 1);
+  const maxTl = new Int32Array(n + 1);
+  for (let i = n - 1; i >= 0; i--) {
+    const cm = FENCE_CLOSE_RE.exec(lines[i]!.content);
+    maxBt[i] = Math.max(cm && cm[1]![0] === '`' ? cm[1]!.length : 0, maxBt[i + 1]!);
+    maxTl[i] = Math.max(cm && cm[1]![0] === '~' ? cm[1]!.length : 0, maxTl[i + 1]!);
+  }
+  for (let i = 0; i < n; i++) {
+    const openFence = advanceFence(lines[i]!.content, null);
+    if (!openFence || (openFence.char === '`' ? maxBt[i + 1]! : maxTl[i + 1]!) < openFence.len) continue;
+    let j = i + 1;
+    while (j < n && advanceFence(lines[j]!.content, openFence) !== null) { blocked[j] = 1; j++; }
+    if (j < n) blocked[j] = 1;
+    i = j;
+  }
+  return blocked;
+}
+
 function parseDigestSections(
   raw: string,
   allowlist: readonly string[] | null,
@@ -331,15 +353,15 @@ function parseDigestSections(
   }
 
   const lines = splitLinesWithEol(bodyText);
+  const blockedHeading = computeDigestBlockedLines(lines);
   const rawSections: Array<{ heading: RawLine | null; lines: RawLine[]; sepBefore: string }> = [];
   let inSection = allowSet === null;
   let current: { heading: RawLine | null; lines: RawLine[]; sepBefore: string } | null = null;
   let leadingBlankSep = '';
-  const delim = { depth: 0, fence: null as FenceState | null };
 
-  for (const line of lines) {
-    const canSplitHeading = delim.depth === 0 && delim.fence === null;
-    const h = canSplitHeading ? DIGEST_HEADING_RE.exec(line.content) : null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const h = blockedHeading[i] ? null : DIGEST_HEADING_RE.exec(line.content);
     if (h) {
       const ok = allowSet === null || allowSet.has(h[2]!.trim().toLowerCase());
       if (current) {
@@ -369,7 +391,6 @@ function parseDigestSections(
       if (!current) current = { heading: null, lines: [], sepBefore: '' };
       current.lines.push(line);
     }
-    stepDelimiterState(line.content, delim);
   }
   if (current) rawSections.push(current);
 
@@ -490,6 +511,11 @@ function fitOversizedFirstDigestUnit(prefix: string, sec: DigestSection, maxByte
   const head = prefix + (sec.heading ? sec.heading + sec.sepAfterHeading : '');
   const notice = `\n${MEMORY_DIGEST_TRUNCATED_NOTICE}`;
   const lines = firstUnit.split(/\r?\n/);
+  const hasStructuredDelimiter = lines.some((l) => FENCE_OPEN_BT_RE.test(l) || FENCE_OPEN_TL_RE.test(l)) || /<external-data\b/.test(firstUnit);
+  if (hasStructuredDelimiter) {
+    const noticeOnly = `${head}${MEMORY_DIGEST_TRUNCATED_NOTICE}`;
+    return Buffer.byteLength(noticeOnly, 'utf8') <= maxBytes ? noticeOnly : null;
+  }
   if (lines.length > 1) {
     let lo = 0;
     let hi = lines.length - 1;
@@ -609,26 +635,8 @@ export function decomposeCoreBlock(
 
 // ── Producer-aligned pack decomposer ────────────────────────────────────────
 
-export interface PackSubBlock {
-  key: string;
-  priority: number;
-  kind: 'atomic' | 'shrinkable';
-  envelopeGroupId: number | null;
-  startsEnvelope: boolean;
-  isBrief: boolean;
-  sepBefore: string;
-  totalItems: number;
-  render(count: number): string;
-  renderAll(): string;
-}
-
-export interface DecomposedPack {
-  leadingTrivia: string;
-  trailingTrivia: string;
-  envelopes: Map<number, { header: string; sepBefore: string; afterHeaderSep: string }>;
-  blocks: PackSubBlock[];
-  renderAll(): string;
-}
+export interface PackSubBlock { key: string; priority: number; kind: 'atomic' | 'shrinkable'; envelopeGroupId: number | null; startsEnvelope: boolean; isBrief: boolean; sepBefore: string; totalItems: number; render(count: number): string; renderAll(): string }
+export interface DecomposedPack { leadingTrivia: string; trailingTrivia: string; envelopes: Map<number, { header: string; sepBefore: string; afterHeaderSep: string }>; blocks: PackSubBlock[]; renderAll(): string }
 
 function classifyPackHeading(line: string): { key: string; priority: number; isBrief?: boolean; isCheckpoints?: boolean } | null {
   if (line === BRIEF_HEADER || line === BRIEF_PULL_HEADER) return { key: 'pack:brief', priority: 25, isBrief: true };
@@ -684,6 +692,7 @@ function scanPackSegments(
   let pendingEnvSepBefore = '';
   let pendingBlankSep = '';
   let current: RawSegment | null = null;
+  let seenNonBriefSection = false;
   const delim = { depth: 0, fence: null as FenceState | null };
 
   const closeCurrent = () => {
@@ -742,7 +751,8 @@ function scanPackSegments(
       pendingBlankSep += line.content + line.eol;
       continue;
     }
-    const known = canSplit ? classifyPackHeading(line.content) : null;
+    const rawKnown = canSplit ? classifyPackHeading(line.content) : null;
+    const known = rawKnown?.isBrief && seenNonBriefSection ? null : rawKnown;
     const isUnknownH2 = canSplit && !known && /^## /.test(line.content) && !(current && current.isBrief);
 
     if (known?.isBrief) {
@@ -769,6 +779,7 @@ function scanPackSegments(
     }
 
     if (known || isUnknownH2) {
+      seenNonBriefSection = true;
       const spec = known ?? { key: 'pack:other', priority: 45 };
       const wasBrief = current?.isBrief === true;
       closeCurrent();
@@ -785,6 +796,7 @@ function scanPackSegments(
 
     if (!current) {
       openPendingEnvelope();
+      if (currentEnvId !== null) seenNonBriefSection = true;
       current = {
         kind: currentEnvId !== null ? 'section' : 'prelude', key: 'pack:other', priority: 45,
         isBrief: false, isCheckpoints: false, envelopeGroupId: currentEnvId,
@@ -1144,11 +1156,17 @@ function fitCoreStage1(
   };
 
   if (healthTexts.length > 0) {
+    renders++;
+    if (measure([coreText, ...healthTexts].join('\n\n').toWellFormed()) <= limit) {
+      return {
+        activeCoreText: coreText, coreOmitted: false, coreTrimmed: false, deliveredCoreChars: coreText.length,
+        includeMarker: false, stage1ChangedCore: false, shedBlocks: 0, shedItems: 0, renders,
+      };
+    }
     const trimmedWithHealth = trimCorePages(true);
     if (trimmedWithHealth) return trimmedWithHealth;
     renders++;
-    const coreWithMarker = `${coreText}\n\n${SESSION_START_TRIM_MARKER}`.toWellFormed();
-    if (measure(coreWithMarker) <= limit) {
+    if (measure(`${coreText}\n\n${SESSION_START_TRIM_MARKER}`.toWellFormed()) <= limit) {
       return {
         activeCoreText: coreText, coreOmitted: false, coreTrimmed: false, deliveredCoreChars: coreText.length,
         includeMarker: true, stage1ChangedCore: false, shedBlocks: 0, shedItems: 0, renders,
@@ -1172,13 +1190,7 @@ function fitCoreStage1(
   };
 }
 
-interface Stage2Result {
-  fittedText: string | null;
-  shedBlocks: number;
-  shedItems: number;
-  briefShed: boolean;
-  renders: number;
-}
+interface Stage2Result { fittedText: string | null; shedBlocks: number; shedItems: number; briefShed: boolean; renders: number }
 
 function shedNonCoreStage2(
   entries: readonly InternalEntry[],
@@ -1257,18 +1269,7 @@ function shedNonCoreStage2(
   return { fittedText: null, shedBlocks, shedItems, briefShed, renders };
 }
 
-interface FitCoreResult {
-  text: string;
-  survivingKeys: Set<string>;
-  trimmed: boolean;
-  shedBlocks: number;
-  shedItems: number;
-  briefShed: boolean;
-  coreOmitted: boolean;
-  coreTrimmed: boolean;
-  deliveredCoreChars?: number;
-  renders: number;
-}
+interface FitCoreResult { text: string; survivingKeys: Set<string>; trimmed: boolean; shedBlocks: number; shedItems: number; briefShed: boolean; coreOmitted: boolean; coreTrimmed: boolean; deliveredCoreChars?: number; renders: number }
 
 function fitSessionStartOnce(
   coreText: string,

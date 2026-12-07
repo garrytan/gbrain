@@ -68,6 +68,7 @@ export async function coreMemoryCheck(engine: BrainEngine): Promise<Omit<Check, 
   if (withheld.length) problems.push(`${withheld.length} core page(s) withheld from delivery for sensitive content: ${withheld.map(w => `${w.source_id}:${w.slug}`).join(', ')}`);
   if (notices.length) problems.push(`${notices.length} remote edit(s) to core pages await the user's review (gbrain core diff, then gbrain core ack)`);
   let delivered: boolean | null = null;
+  let anyOmittedForCap = false;
   let omittedForCap = false;
   if (settings.enabled) {
     try {
@@ -77,7 +78,9 @@ export async function coreMemoryCheck(engine: BrainEngine): Promise<Omit<Check, 
       // Only hook-wired installs write heartbeats; with none at all, delivery is unknown rather than missing.
       if (recentStarts.length > 0) {
         delivered = recentStarts.some(e => e.core_omitted !== true && typeof e.core_chars === 'number');
-        omittedForCap = !delivered && recentStarts.some(e => e.core_omitted === true);
+        anyOmittedForCap = recentStarts.some(e => e.core_omitted === true);
+        const latest = recentStarts.reduce((best, cur) => (Date.parse(cur.ts) >= Date.parse(best.ts) ? cur : best), recentStarts[0]!);
+        omittedForCap = latest.core_omitted === true || (!delivered && anyOmittedForCap);
       }
     } catch { delivered = null; }
     if (omittedForCap) {
@@ -89,7 +92,7 @@ export async function coreMemoryCheck(engine: BrainEngine): Promise<Omit<Check, 
   const details = {
     enabled: settings.enabled, pages: usage.pages.length, chars_used: usage.chars, chars_limit: settings.maxChars, remote_edit: settings.remoteEdit,
     revision: block.revision, withheld, pending_notices: notices.length, delivered_last_7d: delivered,
-    ...(omittedForCap ? { core_omitted_last_7d: true } : {}),
+    ...(anyOmittedForCap ? { core_omitted_last_7d: true } : {}),
     bad_config: badConfig, compiled, docs: CORE_DOCS,
   };
   if (!problems.length) {

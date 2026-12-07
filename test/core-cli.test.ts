@@ -205,6 +205,22 @@ describe('core_memory doctor check', () => {
         const zeroCheck = await coreMemoryCheck(engine);
         expect(zeroCheck.status).toBe('ok');
         expect((zeroCheck.details as { delivered_last_7d?: boolean | null }).delivered_last_7d).toBe(true);
+
+        // A newer Codex omission after an earlier delivery must still warn and surface core_omitted_last_7d
+        await writeHeartbeat({
+          ts: new Date(Date.now() + 5_000).toISOString(),
+          event: 'session-start',
+          outcome: 'ok',
+          duration_ms: 9,
+          trimmed: true,
+          shed_blocks: 1,
+          shed_items: 0,
+          core_omitted: true,
+        } as Parameters<typeof writeHeartbeat>[0]);
+        const newerOmitCheck = await coreMemoryCheck(engine);
+        expect(newerOmitCheck.status).toBe('warn');
+        expect(newerOmitCheck.message).toMatch(/hook cap|omitted core/i);
+        expect((newerOmitCheck.details as { core_omitted_last_7d?: boolean }).core_omitted_last_7d).toBe(true);
       });
     } finally {
       rmSync(zeroHome, { recursive: true, force: true });
