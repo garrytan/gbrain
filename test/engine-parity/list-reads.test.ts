@@ -116,4 +116,45 @@ describe('engine parity: list reads as typed members', () => {
     expect(out.access).toEqual({ readers: true, stranger: false, missing: false, folders: true });
     return out;
   });
+
+  parityTest('the take horizon and latest grade reads return what the typed writers wrote', {
+    methods: ['putPage', 'getPage', 'addTakesBatch', 'listTakes', 'upsertTakeHorizon', 'insertTakeGrade', 'readTakeHorizonRows', 'readLatestTakeGrades'],
+  }, async (engine, backend) => {
+    await seed(engine, backend);
+    const notes = await engine.getPage('notes/a');
+    await engine.addTakesBatch([1, 2, 3].map(row_num => ({ page_id: notes!.id, row_num, claim: `claim ${row_num}`, kind: 'bet', holder: 'alice-example', weight: 0.5, since_date: '2026-01-02' })) as never);
+    const ids = (await engine.listTakes({ page_id: notes!.id })).map(t => t.id).sort((x, y) => x - y);
+    expect(ids.length).toBe(3);
+    const [t1, t2, t3] = ids as [number, number, number];
+    const empty = { horizons: await engine.readTakeHorizonRows(null), grades: await engine.readLatestTakeGrades(ids) };
+    await engine.upsertTakeHorizon({ takeId: t1, claimSha256: 'sha-1', horizonDate: '2026-06-30', basis: 'stated' });
+    await engine.upsertTakeHorizon({ takeId: t2, claimSha256: 'sha-2', horizonDate: '2026-09-01', basis: 'owner' });
+    await engine.upsertTakeHorizon({ takeId: t2, claimSha256: 'sha-2b', horizonDate: '2026-10-01', basis: 'stated_relative' });
+    const grade = (takeId: number, judgeModelId: string, verdict: 'correct' | 'incorrect', confidence: number, gradedAt: string) =>
+      engine.insertTakeGrade({ takeId, promptVersion: 'v1', judgeModelId, evidenceSignature: 'sig', verdict, confidence, applied: verdict === 'correct', gradedAt });
+    await grade(t1, 'judge-a', 'incorrect', 0.25, '2026-03-01T00:00:00.000Z');
+    await grade(t1, 'judge-b', 'correct', 0.75, '2026-04-01T00:00:00.000Z');
+    await grade(t2, 'judge-a', 'correct', 0.5, '2026-02-01T00:00:00.000Z');
+    const norm = (v: unknown) => (v instanceof Date ? v.toISOString() : v);
+    const byTake = <T extends { take_id: number | string }>(rows: T[]) => rows.map(r => ({ ...r, take_id: ids.indexOf(Number(r.take_id)) + 1 })).sort((x, y) => x.take_id - y.take_id);
+    const read = {
+      horizons: byTake(await engine.readTakeHorizonRows(null)).map(r => ({ ...r, set_at: typeof norm(r.set_at) === 'string' })),
+      one: byTake(await engine.readTakeHorizonRows([t2])).map(r => ({ ...r, set_at: typeof norm(r.set_at) === 'string' })),
+      none: await engine.readTakeHorizonRows([t3]),
+      grades: byTake(await engine.readLatestTakeGrades(ids)).map(r => ({ ...r, confidence: Number(r.confidence), graded_at: norm(r.graded_at) })),
+      gradesOf3: await engine.readLatestTakeGrades([t3]),
+    };
+    expect(empty).toEqual({ horizons: [], grades: [] });
+    expect(read.horizons.map(r => [r.take_id, r.horizon_date, r.basis, r.claim_sha256, r.claim])).toEqual([
+      [1, '2026-06-30', 'stated', 'sha-1', 'claim 1'], [2, '2026-10-01', 'stated_relative', 'sha-2b', 'claim 2'],
+    ]);
+    expect(read.one.map(r => r.take_id)).toEqual([2]);
+    expect(read.none).toEqual([]);
+    // The newest grade of each take, whatever the judge: take 1 keeps judge-b's verdict.
+    expect(read.grades.map(r => [r.take_id, r.verdict, r.confidence, r.applied, r.judge_model_id, r.prompt_version, r.graded_at])).toEqual([
+      [1, 'correct', 0.75, true, 'judge-b', 'v1', '2026-04-01T00:00:00.000Z'], [2, 'correct', 0.5, true, 'judge-a', 'v1', '2026-02-01T00:00:00.000Z'],
+    ]);
+    expect(read.gradesOf3).toEqual([]);
+    return { empty, read };
+  });
 });
