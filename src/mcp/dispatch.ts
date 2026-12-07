@@ -1416,7 +1416,7 @@ async function dispatchResolvedCall(
             'Previews the agent-facing stdio registration; the user reruns it without --dry-run (with --replace and the complete grant when a registration exists).') });
         return op.handler(ctx, safeParams);
       })
-      : await op.handler(ctx, safeParams)), { auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
+      : await op.handler(ctx, safeParams)), { engine, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
     if (emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
     // Hot memory built before a write (forget, remember, …) is never served after it, on every transport;
     // #6696 (A4): the write's receipt carries the capacity notices (60 s snapshot, at most hourly per scope).

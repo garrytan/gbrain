@@ -28,6 +28,11 @@ import { normalizeSlug } from '../../utils.ts';
 import type { PageValidator, PageValidationContext, ValidationFinding } from '../writer.ts';
 
 export const DANGLING_LINK_TARGET_CAP = 50;
+
+/** Necessary lexical check for markdown `[label](dest)` or `[[wikilink]]` syntax. */
+export function mayContainInternalLink(text: string): boolean {
+  return text.includes('[[') || text.includes('](');
+}
 export const DANGLING_LINK_SCAN_MAX_CHARS = 512 * 1024;
 export const DANGLING_LINK_TARGET_MAX_CHARS = 200;
 /** Exact qualified-wikilink source-prefix grammar shared with link-extraction.ts (lowercase alnum + hyphen, <=32 chars). */

@@ -1960,7 +1960,7 @@ for (const backend of testBackends()) {
         callerIntent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
         authority: admitAuth,
       });
-      expect(isReplayedAdmissionRow(directReplayed)).toBe(false);
+      expect(isReplayedAdmissionRow(harness.engine, directReplayed)).toBe(false);
       const directReplaySecond = await admitWrite(harness.engine, {
         principal: admitAuth.principal,
         requestId: directReplayed.request_id,
@@ -1975,7 +1975,10 @@ for (const backend of testBackends()) {
         callerIntent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
         authority: admitAuth,
       });
-      expect(isReplayedAdmissionRow(directReplaySecond)).toBe(true);
+      expect(isReplayedAdmissionRow(harness.engine, directReplaySecond)).toBe(true);
+      // Zero own symbols on returned WriteRequest rows (no hidden symbol pollution on toEqual).
+      expect(Object.getOwnPropertySymbols(directReplayed)).toEqual([]);
+      expect(Object.getOwnPropertySymbols(directReplaySecond)).toEqual([]);
 
       // 6) Surface-callable fix on core MCP surface (put_page, edit_page, get_write_request) + full + uncallable fallback
       await seedOAuthClient('core-surface-client', 'read write');
@@ -2095,6 +2098,86 @@ for (const backend of testBackends()) {
       }, { remote: true, transport: 'http', sessionId: 'sess-skip', sourceId: 'default', advisoryDedup: dedupSkip });
       const sk5Json = JSON.parse(sk5.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
       expect(sk5Json.dangling_links?.findings.map(f => f.target)).toEqual(['people/standing-miss']);
+
+      // 8) Zero own Symbols on replayed responses & advisories (no toEqual pollution) + zero-DB receipt fast path
+      const symReqId = randomUUID();
+      const firstPut = await op('put_page').handler(makeCtx({ remote: false }), {
+        slug: 'notes/no-symbol-pollution',
+        content: md('Ref [[people/sym-missing]].'),
+        request_id: symReqId,
+      }) as Record<string, unknown>;
+      const replayPut = await op('put_page').handler(makeCtx({ remote: false }), {
+        slug: 'notes/no-symbol-pollution',
+        content: md('Ref [[people/sym-missing]].'),
+        request_id: symReqId,
+      }) as Record<string, unknown>;
+      expect(Object.getOwnPropertySymbols(firstPut)).toEqual([]);
+      expect(Object.getOwnPropertySymbols(replayPut)).toEqual([]);
+      expect(Object.getOwnPropertySymbols(replayPut.dangling_links as object)).toEqual([]);
+
+      const tlReqId = randomUUID();
+      const firstTl = await op('add_timeline_entry').handler(makeCtx({ remote: false }), {
+        slug: 'notes/no-symbol-pollution',
+        date: '2026-12-06',
+        summary: 'Zero symbol check',
+        request_id: tlReqId,
+      }) as Record<string, unknown>;
+      const replayTl = await op('add_timeline_entry').handler(makeCtx({ remote: false }), {
+        slug: 'notes/no-symbol-pollution',
+        date: '2026-12-06',
+        summary: 'Zero symbol check',
+        request_id: tlReqId,
+      }) as Record<string, unknown>;
+      expect(Object.getOwnPropertySymbols(firstTl)).toEqual([]);
+      expect(Object.getOwnPropertySymbols(replayTl)).toEqual([]);
+      expect(replayTl).toEqual(firstTl);
+
+      // Receipt fast path: newly created link-free put_page executes 0 getPage calls; linked create and updated put still scan.
+      let receiptGetPageCalls = 0;
+      const countingEngine = new Proxy(harness.engine, {
+        get(target, prop, receiver) {
+          if (prop === 'getPage') {
+            return (...args: Parameters<BrainEngine['getPage']>) => {
+              receiptGetPageCalls++;
+              return target.getPage(...args);
+            };
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      const fastCleanRes = await danglingLinksForCommittedWrite(
+        { ...makeCtx({ remote: false }), engine: countingEngine },
+        {
+          state: 'committed',
+          operation: 'put_page',
+          source_id: 'default',
+          slug: 'notes/no-symbol-pollution',
+          page_id: null,
+          compacted: false,
+          outcome: { revision: firstPut.revision },
+          intent: { slug: 'notes/no-symbol-pollution', content: md('Plain text without any links.') },
+        },
+      );
+      expect(fastCleanRes).toBeUndefined();
+      expect(receiptGetPageCalls).toBe(0);
+
+      // Updated page (page_id !== null) with link-free intent.content STILL scans committedPage (e.g. preserved timeline links).
+      const updatedScanRes = await danglingLinksForCommittedWrite(
+        { ...makeCtx({ remote: false }), engine: countingEngine },
+        {
+          state: 'committed',
+          operation: 'put_page',
+          source_id: 'default',
+          slug: 'notes/no-symbol-pollution',
+          page_id: 1,
+          compacted: false,
+          outcome: { revision: (await harness.engine.readPageSnapshot('notes/no-symbol-pollution', { sourceId: 'default' }))!.revision },
+          intent: { slug: 'notes/no-symbol-pollution', content: md('Plain update without links in intent.') },
+        },
+      );
+      expect(receiptGetPageCalls).toBeGreaterThan(0);
+      expect(updatedScanRes?.findings.map(f => f.target)).toEqual(['people/sym-missing']);
     });
   });
 }

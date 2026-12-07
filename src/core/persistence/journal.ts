@@ -279,11 +279,19 @@ export function assertReplayIntent(row: WriteRequest, expectedDigest: string): W
       : { mcp: { tool: 'get_write_request', arguments: { request_id: row.client_request_id ?? row.request_id } } }) });
   return row;
 }
-const ADMITTED_REPLAY_ROW = Symbol('gbrain.admitted_replay_row');
+const REPLAYED_ADMISSION_ROWS = Symbol('gbrain.replayed_admission_rows');
+
+function replayedAdmissionRowsFor(engine: object): WeakSet<object> {
+  const existing = (engine as Record<symbol, unknown>)[REPLAYED_ADMISSION_ROWS] as WeakSet<object> | undefined;
+  if (existing) return existing;
+  const created = new WeakSet<object>();
+  Object.defineProperty(engine, REPLAYED_ADMISSION_ROWS, { value: created, enumerable: false, configurable: true });
+  return created;
+}
 
 /** True when admitWrite returned an existing journal row inside the locked admission transaction. */
-export function isReplayedAdmissionRow(row: unknown): boolean {
-  return typeof row === 'object' && row !== null && (row as Record<symbol, unknown>)[ADMITTED_REPLAY_ROW] === true;
+export function isReplayedAdmissionRow(engine: object, row: unknown): boolean {
+  return typeof row === 'object' && row !== null && replayedAdmissionRowsFor(engine).has(row);
 }
 
 export async function admitWrite(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>,
@@ -348,7 +356,7 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
       }
       const verified = assertReplayIntent(prior, fingerprint);
       const copy = { ...verified };
-      Object.defineProperty(copy, ADMITTED_REPLAY_ROW, { value: true, enumerable: false, configurable: true });
+      replayedAdmissionRowsFor(engine).add(copy);
       return copy;
     }
     // #6904: only after a replay returned, so an accepted request id reconciles whatever the schema reads.

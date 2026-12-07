@@ -48,7 +48,7 @@ import { colonSlugWindowsRefusal, isWindowsColonTarget } from './native-file-tar
 import { CALLER_CONTENT_OPERATIONS, publishesDatabaseOnly } from './page-prepare.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { liveSearchable } from './searchable.ts';
-import { copyWriteAdvisoryMarkers, markReplayedWriteResponse, withLiveDanglingLinks } from './page-advisories.ts';
+import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisories.ts';
 import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
@@ -275,7 +275,7 @@ export async function submitPageMutation(ctx: OperationContext,
     && (input.managedFileImport === true || Object.hasOwn(params, 'fence_repair') || typeof params.kind === 'string');
   const finishSettled = async (settledRow: WriteRequest, replayed = false): Promise<Record<string, unknown>> => {
     const searchable = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, settledRow), false));
-    if (!input.includeDanglingLinks) return replayed ? markReplayedWriteResponse(searchable) : searchable;
+    if (!input.includeDanglingLinks) return searchable;
     return withLiveDanglingLinks(ctx, settledRow, searchable, { internal: isInternalPut, replayed });
   };
   if (prepared.prior && cached) prepared = await preparePageAdmission(ctx, { ...input, params });
@@ -294,7 +294,7 @@ export async function submitPageMutation(ctx: OperationContext,
     if (prepared.prior) return finishSettled(await waitForWrite(ctx.engine, prepared.prior, ctx.config, waitMs()), true);
     row = await admit(prepared.admission);
   }
-  const replayedAtAdmit = isReplayedAdmissionRow(row);
+  const replayedAtAdmit = isReplayedAdmissionRow(ctx.engine, row);
   const settled = await waitForWrite(ctx.engine, row, ctx.config, waitMs());
   const response = await finishSettled(settled, replayedAtAdmit);
   emitFenceNotice(ctx, response, row.slug);
@@ -304,8 +304,9 @@ export async function submitPageMutation(ctx: OperationContext,
       deadlineAtMs: wireWaitMs !== undefined ? arrivedEpochMs + wireWaitMs : undefined,
     });
   }
-  return copyWriteAdvisoryMarkers(response, { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
-    ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) });
+  const merged = { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
+    ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) };
+  return input.includeDanglingLinks ? copyWriteAdvisoryMarkers(ctx.engine, response, merged) : merged;
 }
 
 /**
