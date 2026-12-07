@@ -1989,3 +1989,52 @@ describe('engine parity: MF2, the existing page\'s write-time recheck judges the
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
+
+describe('engine parity: should-fix, a rerun of the mention transaction starts its recheck state over', () => {
+  // onWrittenStub's `refused` flag (and the revision its attempt leaves) are set per attempt but never reset, so a
+  // rerun inherits the first attempt's refusal: a second attempt that then fails for real is swallowed as a skipped
+  // name, and the call never reports the real failure.
+  test('a first attempt refused at its recheck and a rerun that then fails for real fails the call, never skips the name, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      // The page names readers, so the recheck's live policy read (readLinkTargetPages) runs for it.
+      await arm.engine.putPage(STUB, { ...OWNER_PAGE, frontmatter: { readable_by: ['member:bob-example'] } } as never, { sourceId: SRC });
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const transaction = target.transaction!, addEntry = target.addTimelineEntry!;
+      let reran = false, disabled = false, depth = 0;
+      // The store's runner runs the mention transaction again: the first attempt's commit is refused and lost.
+      target.transaction = async function (this: unknown, ...args: unknown[]) {
+        if (depth > 0) return transaction.apply(this, args);
+        depth++;
+        try {
+          try { return await transaction.apply(this, args); }
+          catch (error) {
+            if (reran) throw error;
+            reran = true;
+            await enableMember(arm.engine, 'bob-example').catch(() => undefined); // the rerun runs as a live member
+            return await transaction.apply(this, args);
+          }
+        } finally { depth--; }
+      };
+      // The member is disabled between the plan and the write transaction, so the first attempt's recheck refuses.
+      const race = beforeWriteAfterRead(arm.engine, STUB, async () => { disabled = true; await disableMember(arm.engine, 'bob-example'); });
+      // The rerun then fails for real, in the mention step that runs after the recheck passed: an error the recheck's
+      // own catch never reclassifies.
+      target.addTimelineEntry = async function (this: unknown, ...args: unknown[]) {
+        if (reran && (args[0] as string) === STUB) throw new Error('the store could not write its records mid-rerun');
+        return addEntry.apply(this, args);
+      };
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); }
+      finally {
+        race.restore();
+        target.transaction = transaction; target.addTimelineEntry = addEntry;
+        await enableMember(arm.engine, 'bob-example').catch(() => undefined);
+      }
+      expect({ backend: arm.backend, disabled, reran, outcome: reply.outcome, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, disabled: true, reran: true, outcome: 'internal_error', timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});

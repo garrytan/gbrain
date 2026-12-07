@@ -298,6 +298,11 @@ export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, s
   let movedRevision: string | undefined;
   try {
     const value = await maintenanceTransaction(engine, async tx => {
+      // Each attempt starts its state over: a rerun (the store's OCC retry) must not inherit the refused attempt's
+      // classification or the revision a lost attempt read back, so only the attempt that commits — or the last one
+      // that failed — decides what the call reports.
+      refused = false;
+      movedRevision = undefined;
       await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }, ...alsoLock]);
       if (!await writtenAt(tx, stub.sourceId, stub.slug, stub.id).then(now => now?.revision === stub.revision)) return null;
       if (stub.authority) {
