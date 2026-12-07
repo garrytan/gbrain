@@ -28,6 +28,7 @@ import { readSwapRecord, REAL_FS, writeSwapRecord, type FailbackState, type Swap
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
 import { restoreAuthority, switchAuthority, type RouteProber, type RouteProbe } from './route.ts';
 import { copyBack, diffBrains, mismatchesOf, type FailbackDiff, type Mismatch } from './failback-copy.ts';
+import type { SwapFenceMarker } from '../rust-engine/store.ts';
 import { FACT_COLUMNS_WITHOUT_READ, failbackLosses, hashOf, isSegmented, refKey, UnboundedReadError, type FailbackLosses } from './failback-read.ts';
 
 /** The losses failback accepts and shows with counts before it writes; every other loss is named in `losses`. */
@@ -76,6 +77,14 @@ export interface FailbackDeps {
   progress?: (line: string) => void;
   /** Test-only: runs after the copy, before the verification. */
   beforeVerify?: () => Promise<void>;
+  /**
+   * Fences the Rust store against writes (rust-engine/swap-fence-op.ts `engineSwapFence` on the engine that owns it), so a
+   * write another process forwards to the owner after the last read is refused (`engine_swap_write_fenced`), never acked
+   * and then lost. Unset when `rust` is not a Rust store (tests with a stand-in engine).
+   */
+  rustFence?: (op: 'read' | 'install' | 'accept', runId: string) => Promise<SwapFenceMarker | null>;
+  /** Test-only: runs after the last read of both engines, before the switch is recorded. */
+  afterLastRead?: () => Promise<void>;
   /** Runs before the route probe: the CLI closes both engines here, so a fresh process can open the old one. */
   beforeProbe?: () => Promise<void>;
 }
@@ -218,21 +227,56 @@ function probeOk(p: RouteProbe, previous: { engine: string; database_path: strin
   return !previous.database_path || (p.database_path !== null && resolve(p.database_path) === resolve(previous.database_path));
 }
 
+/** The id of this attempt's fence on the Rust store: the run, and when the attempt started (a retry never meets its own lifted fence). */
+export function failbackFenceRun(record: SwapRecord): string {
+  return `${record.run_id}-fb-${(record.failback?.started_at ?? '').replace(/\D/g, '')}`;
+}
+
 /**
- * The switch: put the config on the old engine (unless a stop already did) and read both engines once more. A difference
- * undoes the switch; the Rust engine keeps authority. Ends with the record at `switched`.
+ * Sets (`install`) or lifts (`accept`) this attempt's fence on the Rust store; `release` lifts the fence of an earlier
+ * attempt of this swap run that stopped holding it. Lifting leaves a store this attempt did not fence as it is. A fence
+ * that is not `fenced` after `install` is refused: the store would take the write.
+ */
+async function fenceRust(deps: FailbackDeps, record: SwapRecord, op: 'install' | 'accept' | 'release'): Promise<void> {
+  if (!deps.rustFence) return;
+  const run = failbackFenceRun(record);
+  try {
+    if (op !== 'install') {
+      const marker = await deps.rustFence('read', run);
+      const earlier = op === 'release' && marker?.state === 'fenced' && marker.run_id !== run && marker.run_id.startsWith(`${record.run_id}-fb-`);
+      if (earlier) await deps.rustFence('accept', marker!.run_id);
+      if (op === 'release' || marker?.run_id !== run) return;
+    }
+    const marker = await deps.rustFence(op, run);
+    if (op === 'install' && marker?.state !== 'fenced') throw new Error(`the store reports its fence as ${marker?.state ?? 'absent'}`);
+  } catch (error) {
+    fail(record, deps, 'rust_fence_failed', 'verification_incomplete');
+    throw swapRefusal('verification_incomplete', `the Rust store fence could not be ${op === 'install' ? 'set' : 'lifted'} (${error instanceof Error ? error.message : String(error)}).`,
+      op === 'install' ? 'A write that reached the Rust store after the last read would be lost, so failback stops before it switches. Fix what the error names, then run failback again (--resume when the config already names the old engine).'
+        : `Run gbrain engine swap --to ${record.switch?.previous.engine ?? '<old engine>'} --plan, then run failback again: the old fence is lifted first. If the brain already runs on the old engine, --resume lifts it.`);
+  }
+}
+
+/**
+ * The switch: fence the Rust store (so the last read is the last word), put the config on the old engine (unless a stop
+ * already did), and read both engines once more. A difference undoes the switch and lifts the fence; the Rust engine
+ * keeps authority. Ends with the record at `switched`.
  */
 async function switchBack(deps: FailbackDeps, record: SwapRecord, configWent: boolean): Promise<void> {
   const previous = record.switch!.previous;
   const saved = { runDir: deps.runDir, runId: record.run_id };
+  await fenceRust(deps, record, 'install');
   if (!configWent) restoreAuthority(previous, saved);
-  // Nothing new routes to the Rust engine now; a write that reached it in between shows here, and the switch is undone.
+  // Nothing new routes to the Rust engine now and the store refuses writes; a write that reached it in between shows here, and the switch is undone.
   const last = mismatchesOf(await readDiff(deps));
+  await deps.afterLastRead?.();
   if (last.length) {
     switchAuthority(record.rust_store, saved);
     record.failback!.state = 'copied';
+    let lifted = '';
+    try { await fenceRust(deps, record, 'accept'); } catch (error) { lifted = ` ${(error as OperationError).message}`; }
     fail(record, deps, 'failback_mismatch', 'failback_mismatch');
-    throw swapRefusal('failback_mismatch', `${describe(last)} after the switch; the switch was undone.`,
+    throw swapRefusal('failback_mismatch', `${describe(last)} after the switch; the switch was undone.${lifted}`,
       'A writer reached the Rust engine during failback. The Rust engine keeps authority; stop that writer and run failback again.');
   }
   save(record, deps, 'switched');
@@ -258,6 +302,7 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     const at = (deps.now?.() ?? new Date()).toISOString();
     record.failback = { state: 'planned', plan_hash: plan.plan_hash, target: previous.engine, started_at: at, updated_at: at, error: null };
     save(record, deps, 'planned');
+    await fenceRust(deps, record, 'release');
     const copy = await copyBack(deps.primary, record.run_id, await readDiff(deps), deps.progress);
     record.failback.copy = { ...copy, at: (deps.now?.() ?? new Date()).toISOString() };
     save(record, deps, 'copied');
@@ -284,6 +329,8 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     await dropGraduationFence(tx);
     await setSourceState(tx, record.run_id, 'rolled_back');
   });
+  // The brain runs on the old engine now: lift the Rust store's fence (a later swap to Rust must be able to fence it again).
+  await fenceRust(deps, record, 'accept');
   await deps.beforeProbe?.();
   const probe = await deps.prober();
   record.failback!.probe = { ...probe, at: (deps.now?.() ?? new Date()).toISOString() };
