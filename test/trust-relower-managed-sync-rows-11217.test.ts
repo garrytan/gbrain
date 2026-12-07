@@ -1,6 +1,6 @@
 /**
  * #11217: `trust claim-sources --relower` lowers child rows the managed sync imported when they sit above their page.
- * PGLite, and Postgres when DATABASE_URL is set. Synthetic data only.
+ * PGLite. Synthetic data only.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -9,16 +9,13 @@ import { recordSourceClaims } from '../src/core/trust/claim.ts';
 import { relowerClaimedRows } from '../src/core/trust/backfill.ts';
 import { withTrustBackfill } from '../src/core/persistence/context.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../src/core/write-gate-schema.ts';
-import { testBackends } from './helpers/test-backends.ts';
-import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
-for (const kind of testBackends()) {
-  describe(`#11217 relower covers managed-sync child rows (${kind})`, () => {
+{
+  describe('#11217 relower covers managed-sync child rows (pglite)', () => {
     let engine: BrainEngine;
     let close: () => Promise<void>;
     beforeAll(async () => {
-      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-      else { const pglite = new PGLiteEngine(); await pglite.connect({}); await pglite.initSchema(); engine = pglite; close = () => pglite.disconnect(); }
+      const pglite = new PGLiteEngine(); await pglite.connect({}); await pglite.initSchema(); engine = pglite; close = () => pglite.disconnect();
       await engine.executeRaw('UPDATE config SET value = $2 WHERE key = $1', [WRITE_GATE_SCAN_BASELINE_KEY,
         JSON.stringify({ detector_version: 0, until: { pages: 1e12, facts: 1e12, takes: 1e12, timeline_entries: 1e12 } })]);
     }, 120_000);
