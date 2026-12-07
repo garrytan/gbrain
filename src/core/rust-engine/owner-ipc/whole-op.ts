@@ -242,12 +242,14 @@ export function forwardWholeOperation<T>(engine: object, name: WholeOperationNam
   if (callerIsRemote()) {
     return Promise.reject(ownerIpcRefusal(name, 'a remote caller\'s whole operation is not sent to the brain owner'));
   }
+  const rejoin = connection.closed ? ownerRejoinFor(connection) : undefined;
+  // A connection that is still open is checked now; the one the election finds is checked when it is known.
+  if (!rejoin) { try { requireOwnerJournal(connection, name); } catch (error) { return Promise.reject(error); } }
   const sent = args.slice();
   for (const at of PATH_ARGS[name]) if (typeof sent[at] === 'string') sent[at] = resolve(sent[at] as string);
   if (name === 'importManagedFiles' && Array.isArray(sent[0])) {
     sent[0] = (sent[0] as Array<{ filePath: string }>).map(file => ({ ...file, filePath: resolve(file.filePath) }));
   }
-  const rejoin = connection.closed ? ownerRejoinFor(connection) : undefined;
   if (!rejoin) return connection.request('fn', name, sent) as Promise<T>;
   // The owner has gone: run the election again. A new owner elsewhere takes the operation; when this process became
   // the owner it cannot run it from here, so it is not sent and the caller's retry runs it in process. An election
@@ -258,7 +260,7 @@ export function forwardWholeOperation<T>(engine: object, name: WholeOperationNam
   });
   return elected.then(() => {
     const next: OwnerConnection | undefined = ownerConnectionFor(engine);
-    if (next && !next.closed) return next.request('fn', name, sent) as Promise<T>;
+    if (next && !next.closed) { requireOwnerJournal(next, name); return next.request('fn', name, sent) as Promise<T>; }
     throw ownerGone(name, connection.hello.pid, false);
   });
 }
