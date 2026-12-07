@@ -41,7 +41,7 @@ use crate::error::{CONSTRAINT_VIOLATION, INVALID_STATE, REVISION_CONFLICT};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::page_columns::PageColumns;
 use crate::pages::{
-    PageRecord, PageText, clean, next_id, read_page, read_page_by_id, validate_slug, write_page,
+    PageRecord, PageText, all_pages, clean, next_id, read_page, read_page_by_id, validate_slug, write_page,
 };
 use crate::{Result, Store, StoreError, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -1807,6 +1807,18 @@ impl Store {
             let at = u64::try_from(generation).unwrap_or(0);
             crate::chunks::append_segment_chunks(tx, page.id, at, chunks, self.env.now_micros())
         })
+    }
+
+    /// `max(body_bytes)` over the segmented pages (`readJournalLimitRows`' last row): the largest size a flip
+    /// published, `Some(0)` when only unpublished shells exist, `None` when no page is segmented. Deleted pages count,
+    /// as the SQL statement does not filter them.
+    pub fn read_max_segmented_body_bytes(&self) -> Result<Option<i64>> {
+        let read = self.read()?;
+        let mut largest = None;
+        for page in all_pages(&*read)? {
+            largest = largest.max(segmented_body_bytes(&*read, page.id)?);
+        }
+        Ok(largest)
     }
 
     /// The stored timeline lead of page `page_id` (`""` when none was published) with the page's

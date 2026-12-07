@@ -167,6 +167,12 @@ impl Brain {
         })
     }
 
+    /// The largest `body_bytes` of any segmented page, or `null` when none is segmented.
+    #[napi]
+    pub fn read_max_segmented_body_bytes<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_max_segmented_body_bytes())
+    }
+
     /// `sealSegmentedPage(pageId, timeline, expectedRevision?)`: resolves `null`. `timeline` is the
     /// lead TypeScript sanitized; a moved `expectedRevision` refuses `revision_conflict`.
     #[napi]

@@ -84,8 +84,8 @@ export const revokeLocalWriterRow: StoreMember<[id: string], boolean> = (brain, 
 const LIMITS_PREFIX = 'persistence.limits.';
 
 /**
- * The journal's config rows, then the largest page stored in segments (key null). The store keeps no segmented pages
- * (createSegmentedPageShell refuses on this engine), so that value is null, as PGLite's `max(body_bytes)` over no rows.
+ * The journal's config rows, then the largest page stored in segments (key null): its `body_bytes` as text, or null when
+ * no page is segmented, as PGLite's `max(body_bytes)`.
  * Rows are in key order; the caller reads them into a map.
  */
 export const readJournalLimitRows: StoreMember<[], Array<{ key: string | null; value: string | null }>> = async (brain) => {
@@ -95,7 +95,8 @@ export const readJournalLimitRows: StoreMember<[], Array<{ key: string | null; v
     .filter(key => key.startsWith(LIMITS_PREFIX) || exact.has(key))
     .sort()
     .map(key => ({ key, value: all[key] }));
-  rows.push({ key: null, value: null });
+  const largest = await storeCall({ member: 'readJournalLimitRows' }, () => brain.readMaxSegmentedBodyBytes()) as number | null;
+  rows.push({ key: null, value: largest === null ? null : String(largest) });
   return rows;
 };
 
