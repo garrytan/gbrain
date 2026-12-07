@@ -36,6 +36,9 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn seeded_store_dir(name: &str) -> PathBuf {
     let dir = fresh_dir(name).join("brain");
     let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+    store
+        .configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
     assert!(store.seed_owner_only_held("seed-1").unwrap());
     assert!(
         store

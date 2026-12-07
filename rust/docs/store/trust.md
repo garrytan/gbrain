@@ -54,23 +54,28 @@ The `fact_withdrawals` ledger (src/core/facts/withdrawal-schema.ts). One record 
 
 `t 0x01 source \0 visibility \0 subject \0 fact_hash` -> `{"withdrawn_at_us": <i64>}`
 
-`fact_hash` is `gbrain_fact_fingerprint(claim)` (`trust::fingerprint::fact_fingerprint`). Rows written before v174
-hold `gbrain_fact_fingerprint_v1(claim)`, and every read matches both. Postgres rows written before v341 can hold
-`gbrain_fact_fingerprint_v2(claim)` (whitespace by the database locale); the SQL reads match that hash too. The store
-never wrote one: it folds the explicit `is_pg_space` list, which `gbrain_fact_fingerprint` folds on every engine.
-A Postgres primary on glibc `en_US.utf8` hashes a claim holding U+0085, U+1680 or one of a few letters its `lower()` maps
-(for example U+24B6) by the locale, and a shadow seed copies those ledger hashes as they are. `trust::fingerprint::withdrawal_fingerprints`
-lists every hash that names a claim: the current and v1 fingerprints and those `en_US.utf8` hashes (of both forms), once each. The
-write-time guard (`withdrawals_of`), `withdrawn_claim` (repair, label repair, open facts), the doctor embedding check and
-`listUnwithdrawnFacts` match a ledger row on any of them. The other reads here and in facts.md (`hasCoveringFactWithdrawal`,
-`isFactWithdrawn`, `readWithdrawalAnchor` and the remember reads) still match the current and v1 hashes only. Deleting a source removes its rows (the table's
-`ON DELETE CASCADE`, through `cascade::remove_source_rows`). A slug rename (`updateSlug`) moves them in its own
-transaction (`move_subject_in`, the same move `moveFactWithdrawalSubject` makes).
+`fact_hash` records the source's current or v1 fingerprint. At this schema, current normalizes punctuation
+and sentence dots before hashing; v1 lowercases and collapses whitespace. These are the two supported
+fingerprint definitions.
+
+`trust::fingerprint::WithdrawalMatcher` selects one validated fingerprint context from seed metadata.
+Unseeded native stores use the native fold. Verified `en_US.utf8` seeds use that primary's fold for
+both lookups and new local withdrawals. The matcher never unions hashes from different folds. Every
+withdrawal guard, remember refusal, discovery read, backing check and retired-fact read uses the matcher.
+An explicit supplied hash permits ledger lookup; it does not prove that two backing texts name the same claim.
+Privacy backing requires the same normalized claim under the validated fold, with punctuation variants preserved.
+
+Availability loss: a seeded store with missing, unknown or incompatible text rules refuses use until a
+verified non-destructive reseed. The store keeps its existing bytes. Older addons refuse seeded stores
+that require the new metadata. Native store format behavior does not change.
+
+Deleting a source removes its withdrawals through `cascade::remove_source_rows`. A slug rename moves
+withdrawal subjects in its own transaction through `move_subject_in`.
 
 | Member | Store method | PGLite statement |
 | --- | --- | --- |
-| `hasCoveringFactWithdrawal` | `has_covering_fact_withdrawal`: four point reads (`*` and the subject, the hash and the v1 hash of the claim) | `SELECT 1 … fact_hash IN ($3, v2($5), v1($5)) AND (subject='*' OR subject=$4)` |
-| `isFactWithdrawn` | `is_fact_withdrawn`: point reads for each visibility (the given one, or both when null), the hash and the v1 hash of the claim, and subject `*`, the entity and the member page; then the purge tombstones (hash only; `*` and the entity). A null entity or member page matches nothing | `SELECT 1 FROM fact_withdrawals … UNION ALL SELECT 1 FROM fact_purges … LIMIT 1` |
+| `hasCoveringFactWithdrawal` | `has_covering_fact_withdrawal`: point reads under `*` and the subject for the supplied hash and all forms from the validated matcher | `SELECT 1 … fact_hash IN ($3, gbrain_fact_fingerprint($5), gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4)` |
+| `isFactWithdrawn` | `is_fact_withdrawn`: point reads for each visibility (the given one, or both when null), the validated matcher's hashes of the claim, and subject `*`, the entity and the member page; then the purge tombstones (hash only; `*` and the entity). A null entity or member page matches nothing | `SELECT 1 FROM fact_withdrawals … UNION ALL SELECT 1 FROM fact_purges … LIMIT 1` |
 | `isFactPurged` | `is_fact_purged` (facts/purge_ledger.rs): point reads for subject `*` and the entity; a visibility outside the CHECK matches nothing | `SELECT 1 FROM fact_purges … AND (subject='*' OR subject=$4) LIMIT 1` |
 | `insertFactWithdrawal` | `insert_fact_withdrawal`: false when the key exists, which keeps its time | `INSERT … COALESCE($5::timestamptz, now()) ON CONFLICT DO NOTHING RETURNING` |
 | `listFactWithdrawalDates` | `list_fact_withdrawal_dates`: per claim, point reads (subject given) or a scan of source and visibility (subject null); the minimum time per row number, sorted by row number | `min(withdrawn_at) … GROUP BY row_num` (no order) |

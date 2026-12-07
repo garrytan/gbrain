@@ -32,6 +32,8 @@ export interface RustStore {
    * Every value is the column's text form (`::text`, UTC) or null. Not a BrainEngine member.
    */
   importRelation(seedId: string, relation: string, rows: SeedRow[], digests?: SeedDigest[]): Promise<SeedImportResult>;
+  /** Binds a seed to its validated source fingerprint semantics before import. */
+  configureSeedFingerprintContext(seedId: string, context: 'native-v1' | 'en-us-v1'): Promise<void>;
   /**
    * Records that the primary's owner-only held flag (a catalog comment no row shows) was set when the seed read it, so
    * this store holds too (rust/docs/store/seed.md). Resolves true when the record was written. Rejects `invalid_state`
@@ -301,6 +303,10 @@ export async function openRustStore(addon: object, databasePath: string, options
     importRelation: (seedId, relation, rows, digests) => call('importRelation', () => {
       if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
       return brain.importRelation(seedId, relation, rows, digests ?? null);
+    }),
+    configureSeedFingerprintContext: (seedId, context) => call('configureSeedFingerprintContext', () => {
+      if (typeof brain.configureSeedFingerprintContext !== 'function') throw new Error('this Rust engine addon cannot validate seed fingerprint semantics');
+      return brain.configureSeedFingerprintContext(seedId, context);
     }),
     holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => {
       if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);

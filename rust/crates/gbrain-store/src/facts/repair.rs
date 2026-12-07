@@ -34,7 +34,8 @@ use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page};
 use crate::timeline_queries::jsonb_field_text;
-use crate::trust::withdrawals::withdrawn_claim;
+use crate::trust::fingerprint::WithdrawalMatcher;
+use crate::trust::withdrawals::withdrawn_claim_with_matcher;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -457,6 +458,7 @@ impl Store {
             return Ok(0);
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let held = loop_fact_ids(&*read, op)?;
         let sources: BTreeSet<&str> = a.source_ids.iter().map(String::as_str).collect();
         let mut n = 0u64;
@@ -507,8 +509,9 @@ impl Store {
                 if !on_label_page
                     || held.contains(&f.id)
                     || !ids_under(&*read, &refs_prefix(f.id))?.is_empty()
-                    || withdrawn_claim(
+                    || withdrawn_claim_with_matcher(
                         &*read,
+                        &matcher,
                         source,
                         &f.visibility,
                         &f.fact,
@@ -542,6 +545,7 @@ impl Store {
             return Ok(out);
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let held = loop_fact_ids(&*read, op)?;
         let sources: BTreeSet<&str> = a.source_ids.iter().map(String::as_str).collect();
         for source in sources {
@@ -578,8 +582,9 @@ impl Store {
                     || f.superseded_by.is_some()
                     || held.contains(&f.id)
                     || !ids_under(&*read, &refs_prefix(f.id))?.is_empty()
-                    || withdrawn_claim(
+                    || withdrawn_claim_with_matcher(
                         &*read,
+                        &matcher,
                         source,
                         &f.visibility,
                         &f.fact,
@@ -607,6 +612,7 @@ impl Store {
             no_nul(op, &[("sourceIds", source)])?;
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let held = loop_fact_ids(&*read, op)?;
         let sources: BTreeSet<&str> = a.source_ids.iter().map(String::as_str).collect();
         let mut out = Vec::new();
@@ -653,8 +659,8 @@ impl Store {
                     "id": f.id, "source_id": f.source_id, "slug": head, "fact": f.fact,
                     "context": f.context, "entity_slug": f.entity_slug,
                     "visibility": f.visibility, "source": f.source,
-                    "withdrawn": withdrawn_claim(
-                        &*read, source, &f.visibility, &f.fact, f.entity_slug.as_deref(),
+                    "withdrawn": withdrawn_claim_with_matcher(
+                        &*read, &matcher, source, &f.visibility, &f.fact, f.entity_slug.as_deref(),
                     )?,
                     "superseded": f.superseded_by.is_some(),
                     "referenced": !ids_under(&*read, &refs_prefix(f.id))?.is_empty(),

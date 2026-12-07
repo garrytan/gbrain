@@ -6,7 +6,15 @@ use crate::chronicle_state::{ChronicleLedgerRow, ChronicleRowKey};
 use crate::env::iso;
 use crate::error::{INVALID_ARGUMENT, PAGE_NOT_FOUND, SOURCE_NOT_FOUND};
 use crate::seed::{ImportResult, SeedRow};
-use crate::test_support::store;
+use crate::test_support::store as test_store;
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
 
 const SEED: &str = "seed-1";
 const REV: &str = "0b9d2f1e-5c4a-4e8f-9a7b-3c2d1e0f9a8b";
@@ -97,7 +105,7 @@ fn key(source: &str, page: i64) -> ChronicleRowKey {
 
 #[test]
 fn a_seeded_row_keeps_every_column_and_its_original_times() {
-    let s = store();
+    let s = configured_native_store();
     seed_page(&s);
     let r = import(&s, "chronicle_page_state", vec![full_row("default", "7")]).unwrap();
     assert_eq!((r.imported, r.skipped), (1, 0));
@@ -145,7 +153,7 @@ fn a_seeded_row_keeps_every_column_and_its_original_times() {
 
 #[test]
 fn a_row_whose_source_or_page_is_not_seeded_refuses_and_writes_nothing() {
-    let s = store();
+    let s = configured_native_store();
     seed_page(&s);
     let no_source = import(&s, "chronicle_page_state", vec![full_row("missing", "7")]).unwrap_err();
     assert_eq!(no_source.code, SOURCE_NOT_FOUND);
@@ -164,7 +172,7 @@ fn an_array_with_a_null_element_refuses_and_writes_nothing() {
     // (`array_append` of an int, never NULL). The store cannot hold the NULL element, so the seed
     // stops on it with the column named, instead of dropping the element: a dropped NULL would let
     // `NOT ($n = ANY(cost_attempts))` pass where Postgres's NULL answer blocks the spend update.
-    let s = store();
+    let s = configured_native_store();
     seed_page(&s);
     for (column, value) in [
         ("cost_attempts", "{1,NULL}"),
@@ -193,7 +201,7 @@ fn an_array_with_a_null_element_refuses_and_writes_nothing() {
 fn a_multidimensional_or_bounded_array_with_a_null_element_refuses_by_name_for_a_hand_edit() {
     // `array_remove` rejects a multidimensional array and keeps an explicit lower bound, so these
     // shapes keep the named refusal but are marked for a hand edit (the seed's fix gives no SQL).
-    let s = store();
+    let s = configured_native_store();
     seed_page(&s);
     for (column, value) in [
         ("cost_attempts", "{{1,NULL},{2,3}}"),
@@ -222,7 +230,7 @@ fn a_multidimensional_or_bounded_array_with_a_null_element_refuses_by_name_for_a
 #[test]
 fn a_quoted_null_text_or_an_empty_array_is_kept() {
     // `"NULL"` in a text array is the four letters, not a NULL element; `{}` holds nothing.
-    let s = store();
+    let s = configured_native_store();
     seed_page(&s);
     let mut kept = full_row("default", "7");
     kept.insert(
@@ -243,7 +251,7 @@ fn a_quoted_null_text_or_an_empty_array_is_kept() {
 fn an_unquoted_text_element_that_only_ends_in_null_is_kept() {
     // Postgres quotes a text element with ASCII padding but prints one that starts with a no-break
     // space (U+00A0) unquoted: that element is text, not a NULL element.
-    let s = store();
+    let s = configured_native_store();
     seed_page(&s);
     let mut kept = full_row("default", "7");
     kept.insert(
@@ -260,7 +268,7 @@ fn an_unquoted_text_element_that_only_ends_in_null_is_kept() {
 
 #[test]
 fn the_runtime_upsert_refuses_with_the_same_codes() {
-    let s = store();
+    let s = configured_native_store();
     seed_page(&s);
     let upsert = |source: &str, page: i64| {
         let w: crate::chronicle_ledger::ChronicleRowInput =

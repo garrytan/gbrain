@@ -14,8 +14,16 @@ use crate::link_queries::link_temporal::{
 };
 use crate::seed::decode::timestamp_us;
 use crate::seed::{ImportResult, SeedRow};
-use crate::test_support::store;
+use crate::test_support::store as test_store;
 use serde_json::{Value, json};
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
 
 const SEED: &str = "seed-1";
 const REV: &str = "11111111-1111-4111-8111-111111111111";
@@ -61,7 +69,7 @@ fn page_row(id: &str, slug: &str) -> SeedRow {
 
 /// A store with the default source and three pages (ids 7, 9 and 11).
 fn seeded_pages() -> Store {
-    let s = store();
+    let s = configured_native_store();
     let r = import(
         &s,
         "pages",
@@ -418,7 +426,7 @@ fn purge_row(subject: &str, claim: &str) -> SeedRow {
 
 #[test]
 fn fact_purges_stop_the_claim_the_way_the_primary_does() {
-    let s = store();
+    let s = configured_native_store();
     let r = import(
         &s,
         "fact_purges",
@@ -487,7 +495,7 @@ fn fact_purges_stop_the_claim_the_way_the_primary_does() {
 
 #[test]
 fn a_fact_purge_of_an_unknown_source_or_a_bad_visibility_is_refused() {
-    let s = store();
+    let s = configured_native_store();
     let mut other = purge_row("*", "x");
     other.insert("source_id".into(), Some("wiki".into()));
     let e = s
@@ -542,7 +550,7 @@ fn token_row(id: &str, name: &str, hash: &str) -> SeedRow {
 
 #[test]
 fn access_tokens_authorize_by_hash_as_the_primary_row_says() {
-    let s = store();
+    let s = configured_native_store();
     let r = import(
         &s,
         "access_tokens",
@@ -608,7 +616,7 @@ fn access_tokens_authorize_by_hash_as_the_primary_row_says() {
 
 #[test]
 fn a_token_with_the_hash_of_another_is_refused_without_naming_the_hash() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "access_tokens",
@@ -637,7 +645,7 @@ fn a_token_with_the_hash_of_another_is_refused_without_naming_the_hash() {
 
 #[test]
 fn a_token_with_no_created_at_is_stored_at_time_zero_and_counted() {
-    let s = store();
+    let s = configured_native_store();
     let mut row = token_row(TOKEN_A, "agent-key", HASH);
     row.insert("created_at".into(), None);
     let r = import(&s, "access_tokens", vec![row]);
@@ -721,7 +729,7 @@ fn a_transition_of_another_source_than_its_from_page_is_read_and_removed_under_t
 fn a_token_array_with_a_null_element_is_refused_never_narrowed() {
     // The primary reads some grant arrays as a whole (an array with a NULL element grants nothing there). Dropping the NULL
     // element would turn that into a grant of the other elements, so the import is refused.
-    let s = store();
+    let s = configured_native_store();
     for column in ["scopes", "allowed_operations", "attest_ops"] {
         let mut with_null = token_row(TOKEN_A, "agent-key", HASH);
         with_null.insert(column.into(), Some("{get_page,NULL}".into()));

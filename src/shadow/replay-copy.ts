@@ -13,6 +13,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { quoteIdent, tableColumns } from '../core/persistence/graduation-digest.ts';
 import { copySequences } from '../core/persistence/graduation-copy.ts';
 import type { SeedImportResult, SeedPlan, SeedRow } from '../core/rust-engine/store.ts';
+import type { SeedFingerprintContext } from './seed-fingerprint-context.ts';
 import type { SeedTarget } from './seed.ts';
 import { ReplayError } from './replay-errors.ts';
 
@@ -48,6 +49,10 @@ export class SqlSeedTarget implements SeedTarget {
   constructor(readonly engine: BrainEngine, private readonly plan: SeedPlan) {}
 
   async seedPlan(): Promise<SeedPlan> { return this.plan; }
+
+  async configureSeedFingerprintContext(_seedId: string, _context: SeedFingerprintContext): Promise<void> {
+    // SQL replay copies keep the source schema's own fingerprint functions.
+  }
 
   private async columnTypes(relation: string): Promise<Map<string, string>> {
     let t = this.types.get(relation);
@@ -134,6 +139,16 @@ export class FanOutSeedTarget implements SeedTarget {
   async seedPlan(): Promise<SeedPlan> {
     this.cut.before = Date.now();
     return this.rust.seedPlan();
+  }
+
+  async configureSeedFingerprintContext(seedId: string, context: SeedFingerprintContext): Promise<void> {
+    if (!this.rust.configureSeedFingerprintContext) {
+      throw Object.assign(new Error('the Rust replay store cannot configure seed fingerprint semantics'), {
+        code: 'shadow_seed_fingerprint_context_unavailable',
+      });
+    }
+    await this.rust.configureSeedFingerprintContext(seedId, context);
+    for (const target of Object.values(this.sql)) await target.configureSeedFingerprintContext(seedId, context);
   }
 
   async importRelation(seedId: string, relation: string, rows: SeedRow[]): Promise<SeedImportResult> {

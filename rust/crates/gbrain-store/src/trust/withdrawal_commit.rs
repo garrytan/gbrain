@@ -19,7 +19,7 @@
 //! that is not an integer and a remote provenance floor the store does not model, as
 //! `memory_mutation_reads` does.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use super::fingerprint::WithdrawalMatcher;
 use super::withdrawals::{at, check_visibility};
 use crate::Store;
 use crate::embeddings::signature_key;
@@ -109,34 +109,6 @@ impl WithdrawnClaimQuery {
         Ok(!floor_hides(read, row, floor)?
             || (self.owned_page.is_some() && row.source_markdown_slug == self.owned_page))
     }
-}
-
-/// The two fingerprints of `text` (`gbrain_fact_fingerprint`, `gbrain_fact_fingerprint_v1`), once each.
-fn prints(text: &str) -> Vec<String> {
-    let (a, b) = (fact_fingerprint(text), fact_fingerprint_v1(text));
-    if a == b { vec![a] } else { vec![a, b] }
-}
-
-/// The expired facts of the claim's source and visibility whose claim has the fingerprint `hash`
-/// (either form) and that a withdrawal under `subject` reached: the `LEFT JOIN facts f` rows.
-fn reached_rows(
-    read: &dyn KvRead,
-    q: &WithdrawnClaimQuery,
-    subject: &str,
-    hash: &str,
-) -> Result<Vec<FactRecord>> {
-    let mut out = Vec::new();
-    for f in source_rows(read, &q.source_id)? {
-        if f.visibility != q.visibility
-            || f.expired_at_us.is_none()
-            || !prints(&f.fact).iter().any(|p| p == hash)
-            || !reached(read, &f, subject)?
-        {
-            continue;
-        }
-        out.push(f);
-    }
-    Ok(out)
 }
 
 impl Store {
@@ -293,19 +265,42 @@ impl Store {
         check_visibility(OP, &q.visibility)?;
         let read = self.read()?;
         // GROUP BY (subject, visibility, withdrawn_at): rows of either fingerprint with one time share a group.
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let hashes = matcher.hashes(&q.fact);
+        let backing = if q.remote_floor.is_some() {
+            source_rows(&*read, &q.source_id)?
+                .into_iter()
+                .filter(|f| {
+                    f.visibility == q.visibility
+                        && f.expired_at_us.is_some()
+                        && matcher.same_claim(&f.fact, &q.fact)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let mut groups: Vec<(String, i64, bool, bool)> = Vec::new();
         for subject in q.subjects() {
-            for hash in prints(&q.fact) {
-                let Some(when) = at(&*read, &[&q.source_id, &q.visibility, subject, &hash])? else {
+            let mut backing_state = None;
+            for hash in &hashes {
+                let Some(when) = at(&*read, &[&q.source_id, &q.visibility, subject, hash])? else {
                     continue;
                 };
-                let (mut seen, mut backed) = (false, false);
-                if let Some(floor) = &q.remote_floor {
-                    for f in reached_rows(&*read, q, subject, &hash)? {
-                        backed = true;
-                        seen = seen || q.seen(&*read, &f, floor)?;
+                let (seen, backed) = if let Some(state) = backing_state {
+                    state
+                } else {
+                    let (mut seen, mut backed) = (false, false);
+                    if let Some(floor) = &q.remote_floor {
+                        for f in &backing {
+                            if reached(&*read, f, subject)? {
+                                backed = true;
+                                seen = seen || q.seen(&*read, f, floor)?;
+                            }
+                        }
                     }
-                }
+                    backing_state = Some((seen, backed));
+                    (seen, backed)
+                };
                 match groups.iter_mut().find(|g| g.0 == subject && g.1 == when) {
                     Some(g) => {
                         g.2 |= seen;
@@ -334,19 +329,20 @@ impl Store {
             )));
         };
         let read = self.read()?;
-        let print = fact_fingerprint(&q.fact);
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let hashes = matcher.hashes(&q.fact);
         let (mut visible, mut hidden) = (false, false);
         for f in source_rows(&*read, &q.source_id)? {
             if f.visibility != q.visibility
                 || f.expired_at_us.is_none()
-                || fact_fingerprint(&f.fact) != print
+                || !matcher.same_claim(&f.fact, &q.fact)
             {
                 continue;
             }
             let mut joined = false;
             'w: for subject in q.subjects() {
-                for hash in prints(&f.fact) {
-                    if at(&*read, &[&q.source_id, &f.visibility, subject, &hash])?.is_some()
+                for hash in &hashes {
+                    if at(&*read, &[&q.source_id, &f.visibility, subject, hash])?.is_some()
                         && reached(&*read, &f, subject)?
                     {
                         joined = true;

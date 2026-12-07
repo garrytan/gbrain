@@ -159,6 +159,7 @@ pub mod verify;
 mod version_prune;
 pub mod volunteer_events;
 pub mod wanted_links;
+pub(crate) mod withdrawal_context;
 pub mod write_attribution;
 pub mod write_guards;
 pub mod write_misc;
@@ -467,6 +468,9 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptLook> {
             snapshot.other_tables().join(", ")
         )));
     }
+    if let Some(read) = snapshot.records() {
+        withdrawal_context::context(read)?;
+    }
     let class = classify_kept_records(&snapshot, on_disk.as_ref(), known)?;
     Ok(Some((class, redb_kv::KeptFile::Held(snapshot.into_held()))))
 }
@@ -579,7 +583,10 @@ thread_local! {
 /// peaked at about 1 GB that way, against about 150 MB here). A format this build does not open is
 /// left to `open_kv_in`, which refuses it.
 fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
-    let stored: Option<StoredFormat> = get_json(&*kv.snapshot()?, &keys::meta("format"))?;
+    let snapshot = kv.snapshot()?;
+    withdrawal_context::context(&*snapshot)?;
+    let stored: Option<StoredFormat> = get_json(&*snapshot, &keys::meta("format"))?;
+    drop(snapshot);
     match stored {
         Some(s) if known.contains(&s.format_version) && format::needs_upgrade(s.format_version) => {
             upgrade_format(kv).map(|_| ())
@@ -724,6 +731,20 @@ impl Store {
                 format::check_version_in(stored.format_version, known)?;
             }
         }
+        // A writable redb open changes housekeeping bytes even without a transaction.
+        // Refuse unknown seed semantics through a read-only look first. The writable
+        // snapshot checks again, so a changed manifest cannot pass admission.
+        if !options.keep_seed_format {
+            match redb_kv::look(&dir.join(format::RECORDS_FILE))? {
+                None => return Ok(None),
+                Some(redb_kv::RecordsLook::Read(snapshot)) => {
+                    if let Some(read) = snapshot.records() {
+                        withdrawal_context::context(read)?;
+                    }
+                }
+                _ => {} // Existing creation, lock and corruption checks remain authoritative.
+            }
+        }
         let Some(kv) = open_records_as(
             dir,
             options.concurrent_writes,
@@ -836,6 +857,10 @@ impl Store {
     ) -> Result<Store> {
         let snapshot = kv.snapshot()?;
         let stored: Option<StoredFormat> = get_json(&*snapshot, &keys::meta("format"))?;
+        // Before an upgrade, format repair or any open-time scan can write: an
+        // old seed manifest has no validated fingerprint semantics and must be
+        // left byte-for-byte intact for a non-destructive reseed.
+        withdrawal_context::context(&*snapshot)?;
         drop(snapshot);
         let mut held_assumed = false;
         let mut mirror_dropped_assumed = false;

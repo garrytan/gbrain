@@ -21,6 +21,14 @@ fn import(s: &Store, relation: &str, rows: Vec<SeedRow>) -> ImportResult {
     s.import_relation(SEED, relation, rows).unwrap()
 }
 
+fn configured_native_store() -> Store {
+    let store = crate::test_support::store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
+
 fn us(text: &str) -> i64 {
     timestamp_us(text).unwrap()
 }
@@ -40,7 +48,7 @@ fn log_row(id: &str, owner: (&str, &str), spend: &str, created_at: &str) -> Seed
 
 #[test]
 fn mcp_spend_log_keeps_ids_times_and_the_owner_sums() {
-    let s = crate::test_support::store();
+    let s = configured_native_store();
     let rows = || {
         vec![
             log_row(
@@ -166,7 +174,7 @@ fn reservation_rows() -> Vec<SeedRow> {
 
 #[test]
 fn mcp_spend_reservations_keep_status_times_and_every_index() {
-    let s = crate::test_support::store();
+    let s = configured_native_store();
     import(
         &s,
         "oauth_clients",
@@ -228,7 +236,7 @@ fn mcp_spend_reservations_keep_status_times_and_every_index() {
 
 #[test]
 fn a_retried_reservation_is_skipped_and_a_held_id_still_refuses_a_new_hold() {
-    let s = crate::test_support::store();
+    let s = configured_native_store();
     import(&s, "mcp_spend_reservations", reservation_rows());
     let again = import(&s, "mcp_spend_reservations", reservation_rows());
     assert_eq!((again.imported, again.skipped), (0, 4));

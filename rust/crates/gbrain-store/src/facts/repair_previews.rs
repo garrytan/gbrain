@@ -26,6 +26,7 @@ use crate::env::iso;
 use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::read_page;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,6 +191,7 @@ impl Store {
     pub fn list_ontology_fact_candidates(&self, a: &SourcesArgs) -> Result<Vec<Value>> {
         let sources = by_source(self, "listOntologyFactCandidates", &a.source_ids)?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut out: Vec<(u64, Value)> = Vec::new();
         for (_, rows) in &sources {
             for f in rows {
@@ -218,7 +220,7 @@ impl Store {
                         "dimension": dimension, "source": f.source,
                         "page": f.source_markdown_slug, "row_num": f.row_num,
                         "expired_at": f.expired_at_us.map(iso),
-                        "withdrawn": withdrawn(&*read, f)?,
+                        "withdrawn": withdrawn(&*read, &matcher, f)?,
                         "consolidated": f.consolidated_into.is_some(),
                         "duplicate": duplicate,
                     }),

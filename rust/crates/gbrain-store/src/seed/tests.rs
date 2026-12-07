@@ -10,9 +10,18 @@ use crate::facts::{md5_hex, read_fact};
 use crate::links::LinkRecord;
 use crate::links::LinkScope;
 use crate::pages::ReadScope;
-use crate::test_support::store;
+use crate::test_support::store as test_store;
 use crate::timeline::TimelineOptions;
+use crate::{get_json, keys, put_json};
 use serde_json::json;
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
 
 const SEED: &str = "seed-1";
 const REV: &str = "11111111-1111-4111-8111-111111111111";
@@ -71,7 +80,7 @@ fn page_row(id: &str, slug: &str) -> SeedRow {
 
 /// A store with the default source and two pages (ids 7 and 9).
 fn seeded_pages() -> Store {
-    let s = store();
+    let s = configured_native_store();
     let r = import(
         &s,
         "pages",
@@ -86,7 +95,7 @@ fn seeded_pages() -> Store {
 
 #[test]
 fn claim_writes_the_manifest_and_refuses_another_seed() {
-    let s = store();
+    let s = configured_native_store();
     let r = import(&s, "config", vec![row(&[("key", "k"), ("value", "v")])]);
     assert_eq!((r.imported, r.skipped), (1, 0));
     let read = s.read().unwrap();
@@ -110,7 +119,7 @@ fn claim_writes_the_manifest_and_refuses_another_seed() {
 
 #[test]
 fn claim_refuses_a_store_that_is_not_fresh() {
-    let s = store();
+    let s = test_store();
     s.write(|tx| {
         tx.put(&keys::text(keys::CONFIG, &["other"]), b"x")?;
         Ok(())
@@ -125,7 +134,7 @@ fn claim_refuses_a_store_that_is_not_fresh() {
 
 #[test]
 fn unknown_relation_and_empty_seed_id_are_refused() {
-    let s = store();
+    let s = configured_native_store();
     assert_eq!(
         s.import_relation(SEED, "nope", vec![]).unwrap_err().code,
         INVALID_ARGUMENT
@@ -137,14 +146,100 @@ fn unknown_relation_and_empty_seed_id_are_refused() {
 }
 
 #[test]
+fn an_old_manifest_cannot_be_reclassified_with_a_fingerprint_context() {
+    let s = test_store();
+    s.write(|tx| {
+        put_json(
+            tx,
+            &keys::meta(MANIFEST),
+            &SeedManifest {
+                seed_id: SEED.to_owned(),
+                fingerprint_context: None,
+                started_at_us: 1,
+                relations: Default::default(),
+            },
+        )
+    })
+    .unwrap();
+    let before = s.read().unwrap().get(&keys::meta(MANIFEST)).unwrap();
+    let err = s
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap_err();
+    assert_eq!(err.code, crate::error::SHADOW_RESEED_REQUIRED);
+    let after = s.read().unwrap().get(&keys::meta(MANIFEST)).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn fingerprint_context_is_idempotent_and_refuses_a_conflict_or_foreign_seed() {
+    let s = test_store();
+    s.configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    s.configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    assert_eq!(
+        s.configure_seed_fingerprint_context(SEED, "en-us-v1")
+            .unwrap_err()
+            .code,
+        INVALID_STATE
+    );
+    assert_eq!(
+        s.configure_seed_fingerprint_context("seed-2", "native-v1")
+            .unwrap_err()
+            .code,
+        INVALID_STATE
+    );
+}
+
+#[test]
+fn fingerprint_context_rejects_an_unsupported_value_before_claiming() {
+    let s = test_store();
+    assert_eq!(
+        s.configure_seed_fingerprint_context(SEED, "locale-v0")
+            .unwrap_err()
+            .code,
+        INVALID_ARGUMENT
+    );
+    assert_eq!(s.stored_seed_id().unwrap(), None);
+}
+
+#[test]
+fn an_old_manifest_context_read_refuses_without_changing_its_bytes() {
+    let s = test_store();
+    s.write(|tx| {
+        put_json(
+            tx,
+            &keys::meta(MANIFEST),
+            &SeedManifest {
+                seed_id: SEED.to_owned(),
+                fingerprint_context: None,
+                started_at_us: 1,
+                relations: Default::default(),
+            },
+        )
+    })
+    .unwrap();
+    let before = s.read().unwrap().get(&keys::meta(MANIFEST)).unwrap();
+    assert_eq!(
+        crate::withdrawal_context::context(&*s.read().unwrap())
+            .unwrap_err()
+            .code,
+        crate::error::SHADOW_RESEED_REQUIRED
+    );
+    let after = s.read().unwrap().get(&keys::meta(MANIFEST)).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
 fn a_failed_batch_stores_nothing() {
-    let s = store();
+    let s = configured_native_store();
     let bad = row(&[("id", "1"), ("page_id", "99"), ("tag", "x")]);
     let err = s.import_relation(SEED, "tags", vec![bad]).unwrap_err();
     assert_eq!(err.code, PAGE_NOT_FOUND);
     assert!(err.message.starts_with("tags row 0:"), "{}", err.message);
-    // The refused batch left no manifest, so another seed may still claim the store.
-    s.import_relation("seed-2", "config", vec![]).unwrap();
+    // The context claim remains durable even though its first batch failed.
+    assert_eq!(s.stored_seed_id().unwrap().as_deref(), Some(SEED));
+    s.import_relation(SEED, "config", vec![]).unwrap();
 }
 
 #[test]
@@ -176,7 +271,7 @@ fn a_batch_that_fails_after_good_rows_stores_none_of_them() {
 
 #[test]
 fn sources_are_copied_verbatim_and_retries_skip() {
-    let s = store();
+    let s = configured_native_store();
     let wiki = row(&[
         ("id", "wiki"),
         ("name", "Wiki"),
@@ -228,7 +323,7 @@ fn sources_are_copied_verbatim_and_retries_skip() {
 
 #[test]
 fn config_is_copied_and_the_schema_version_is_kept() {
-    let s = store();
+    let s = configured_native_store();
     let version = s.get_config("version").unwrap().unwrap();
     let r = import(
         &s,
@@ -329,7 +424,7 @@ fn pages_retry_skips_and_a_slug_held_by_another_id_is_refused() {
 
 #[test]
 fn pages_report_losses_and_unmapped_columns() {
-    let s = store();
+    let s = configured_native_store();
     let mut p = page_row("3", "notes/x");
     p.remove("salience_touched_at");
     p.remove("contextual_retrieval_mode");
@@ -715,7 +810,7 @@ fn takes_keep_ids_rows_and_current_vectors() {
 /// revision receipt and the columns of a derived page alias.
 #[test]
 fn the_columns_master_stores_are_kept_not_reported() {
-    let s = store();
+    let s = configured_native_store();
     let r = import(
         &s,
         "sources",
@@ -907,7 +1002,7 @@ fn job(s: &Store, slug: &str) -> crate::persistence::JobRecord {
 
 #[test]
 fn pages_keep_the_primary_projection_job() {
-    let s = store();
+    let s = configured_native_store();
     let mut p = behind_page_row("5", "notes/behind");
     p.insert("projection_job_revision".into(), Some(REV.into()));
     p.insert(
@@ -931,7 +1026,7 @@ fn pages_keep_the_primary_projection_job() {
 
 #[test]
 fn a_projection_job_without_a_primary_time_keeps_the_seed_time_and_is_a_loss() {
-    let s = store();
+    let s = configured_native_store();
     // No job columns at all: the store queues its own job at the seed time.
     let r = import(&s, "pages", vec![behind_page_row("5", "notes/a")]);
     assert_eq!(r.losses.get("projection_job_seed_time"), Some(&1));

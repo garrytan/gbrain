@@ -231,7 +231,7 @@ fn canonical_of(s: &Store, alias: &str) -> Option<String> {
 }
 
 fn aliased() -> Store {
-    let s = store();
+    let s = configured_native_store();
     s.import_relation_with_digests(
         SEED,
         "slug_aliases",
@@ -301,7 +301,7 @@ fn an_alias_swap_split_over_two_calls_does_not_end_with_the_row_silently_skipped
 
 #[test]
 fn a_row_held_without_an_entry_is_left_alone_not_displaced() {
-    let s = store();
+    let s = configured_native_store();
     // Imported without digests: the store cannot tell whose row it is.
     s.import_relation(
         SEED,

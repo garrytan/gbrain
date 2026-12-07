@@ -33,6 +33,20 @@ fn generation(value: f64) -> Result<u64, StoreError> {
 
 #[napi]
 impl Brain {
+    /// `configureSeedFingerprintContext(seedId, context)`: atomically binds a seed to the source
+    /// fingerprint semantics before any imported rows become usable.
+    #[napi]
+    pub fn configure_seed_fingerprint_context<'env>(
+        &self,
+        env: &'env Env,
+        seed_id: String,
+        context: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.configure_seed_fingerprint_context(&seed_id, &context)
+        })
+    }
+
     /// `seedPlan()`: the relations `importRelation` takes, in import order, each with the primary
     /// key columns the caller reads the table by: `[{ relation, key }]`.
     #[napi]

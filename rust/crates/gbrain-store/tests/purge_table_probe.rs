@@ -749,6 +749,9 @@ fn a_needle_naming_the_exact_digits_of_a_jsonb_number_is_still_found() {
     // A seed needs a new store, so the rows are seeded before anything else is written.
     let dir = TempDir::new("purge-table-probe-exact-digits");
     let store = open(&dir);
+    store
+        .configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
     let file = seed_row(&[
         ("id", "51"),
         ("source_id", "default"),

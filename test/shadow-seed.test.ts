@@ -254,6 +254,7 @@ describe('shadow seed under limited reads of the marks', () => {
     const base = fakeTarget(PAGES_ONLY);
     const seedTarget: SeedTarget = {
       seedPlan: () => base.seedPlan(),
+      configureSeedFingerprintContext: (id, context) => base.configureSeedFingerprintContext(id, context),
       holdOwnerOnly: async (id) => { events.push('target:holdOwnerOnly'); return base.holdOwnerOnly(id); },
       importRelation: async (id, relation, rows, digests) => { events.push(`target:importRelation:${relation}`); return base.importRelation(id, relation, rows, digests); },
     };
@@ -326,6 +327,27 @@ describe('shadow seed under limited reads of the marks', () => {
     expect(checks).toBe(2);
   });
 
+  test('a table check after fingerprint configuration reports a partial outcome before rows import', async () => {
+    await fill();
+    const wrapTx = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop !== 'executeRaw') { const value = Reflect.get(target, prop, receiver); return typeof value === 'function' ? value.bind(target) : value; }
+        return async (sql: string, params?: unknown[]) => /seed_reads_complete/.test(sql)
+          ? [{ name: 'public.links' }] : target.executeRaw(sql, params ?? []);
+      },
+    });
+    const engine = new Proxy(primary as unknown as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction((tx) => fn(wrapTx(tx)));
+        const value = Reflect.get(target, prop, receiver); return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const target = fakeTarget(PAGES_ONLY);
+    const error = await runSeed(engine, target, { primaryEngine: 'pglite' }).then(() => 'finished', e => e);
+    expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.links'], outcome: 'partial' });
+    expect(target.sent).toEqual({});
+  });
+
   test('marks that become readable after an unreadable probe restart the seed instead of being read unlocked', async () => {
     await fill();
     // The probe outside answers unreadable once; inside the snapshot the real table is readable: roll back, probe again, lock.
@@ -344,6 +366,7 @@ function fakeTarget(plan: SeedPlan): SeedTarget & { sent: Record<string, SeedRow
   return {
     sent,
     async seedPlan() { return plan; },
+    async configureSeedFingerprintContext() {},
     async holdOwnerOnly() { return true; },
     async importRelation(_seedId, relation, rows) {
       (sent[relation] ??= []).push(...rows);

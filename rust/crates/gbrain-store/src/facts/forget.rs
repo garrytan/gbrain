@@ -18,7 +18,7 @@ use super::{read_fact, time_arg, write_fact};
 use crate::Store;
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::links::no_nul;
-use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -133,7 +133,7 @@ impl Store {
         let Some(f) = read_fact(&*read, id)?.filter(|f| f.source_id == args.source_id) else {
             return Ok(None);
         };
-        let hashes = [fact_fingerprint(&f.fact), fact_fingerprint_v1(&f.fact)];
+        let hashes = WithdrawalMatcher::load(&*read)?.hashes(&f.fact);
         let mut withdrawn = false;
         for key in self.list_fact_withdrawal_keys(&f.source_id, i64::MAX)? {
             if key.visibility == f.visibility

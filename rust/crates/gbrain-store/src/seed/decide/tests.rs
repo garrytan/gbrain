@@ -11,10 +11,18 @@ use crate::eval_capture::decide_store::{
     DecideCalibrationInput, DecideReceiptInput, DecideSpendInput,
 };
 use crate::seed::{ImportResult, SeedRow};
-use crate::test_support::store;
+use crate::test_support::store as test_store;
 use crate::timeline_queries::timestamptz_text;
 use crate::{Store, keys};
 use serde_json::{Value, json};
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
 
 const SEED: &str = "seed-1";
 
@@ -40,7 +48,7 @@ fn us(text: &str) -> i64 {
 
 #[test]
 fn decide_state_keeps_the_value_and_its_time() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         row(&[
             ("key", "reranker_owner"),
@@ -99,7 +107,7 @@ fn spend_row(id: &str, at: &str, slot: &str, tokens: &str, cost: &str) -> SeedRo
 
 #[test]
 fn decide_spend_keeps_the_time_and_orders_by_it() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         spend_row("req-a", "2026-03-01 00:00:00+00", "conflict", "100", "0.25"),
         spend_row("req-b", "2026-03-02 00:00:00+00", "conflict", "50", "0.5"),
@@ -162,7 +170,7 @@ fn calibration_row(id: &str, slot: &str, created: &str) -> SeedRow {
 
 #[test]
 fn decide_calibrations_keep_ids_times_and_the_retired_mark() {
-    let s = store();
+    let s = configured_native_store();
     let mut retired = calibration_row("42", "review", "2026-03-03 00:00:00+00");
     retired.insert("retired_at".into(), Some("2026-03-04 00:00:00+00".into()));
     let rows = vec![
@@ -229,7 +237,7 @@ fn receipt_row(id: &str, at: &str, slot: &str) -> SeedRow {
 
 #[test]
 fn decision_receipts_keep_ids_and_the_time_index() {
-    let s = store();
+    let s = configured_native_store();
     let now = s.env.now_micros();
     let hours_ago = |h: i64| timestamptz_text(now - h * 3_600_000_000);
     let rows = vec![
@@ -297,7 +305,7 @@ fn proposal_row(id: &str, sweep: &str, pair: &str, new: &str, old: &str) -> Seed
 
 #[test]
 fn decide_proposals_keep_ids_state_and_both_unique_keys() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         proposal_row("31", "claim_conflicts:a", "0", "5", "9"),
         proposal_row("32", "sweep-b", "0", "5", "9"),
@@ -378,7 +386,7 @@ fn review_proposal_row(id: &str, subject: &str) -> SeedRow {
 
 #[test]
 fn decide_review_proposals_keep_ids_and_the_unique_key() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![review_proposal_row("11", "*")];
     let r = import(&s, "decide_review_proposals", rows.clone());
     assert_eq!((r.imported, r.skipped), (1, 0));
@@ -434,7 +442,7 @@ fn queue_row(a: &str, attempts: &str, next: &str) -> SeedRow {
 
 #[test]
 fn decide_review_queue_keeps_attempts_and_due_times() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         queue_row("fact:1", "2", "2026-03-01 00:00:00+00"),
         queue_row("fact:2", "5", "2026-03-01 00:00:00+00"),
@@ -477,7 +485,7 @@ fn deferred_row(fact: &str, attempts: &str, next: &str) -> SeedRow {
 
 #[test]
 fn decide_sweep_deferred_keeps_attempts_and_due_times() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         deferred_row("30", "2", "2026-03-01 00:00:00+00"),
         deferred_row("10", "1", "2026-02-01 00:00:00+00"),
@@ -549,7 +557,7 @@ fn profile_row(id: &str, generated: &str) -> SeedRow {
 
 #[test]
 fn calibration_profiles_keep_ids_times_and_the_source() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         profile_row("21", "2026-03-01 00:00:00+00"),
         profile_row("22", "2026-03-02 00:00:00.5+00"),
@@ -595,7 +603,7 @@ fn calibration_profiles_keep_ids_times_and_the_source() {
 
 #[test]
 fn calibration_profile_cost_and_agreement_are_unmapped_when_set() {
-    let s = store();
+    let s = configured_native_store();
     let r = import(
         &s,
         "calibration_profiles",
@@ -611,7 +619,7 @@ fn calibration_profile_cost_and_agreement_are_unmapped_when_set() {
 
 #[test]
 fn dream_synthesis_completions_keep_the_time() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         row(&[
             ("source_id", "default"),

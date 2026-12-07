@@ -396,7 +396,7 @@ describe('a client child records no write comparison (lane owner ruling)', () =>
     input.end();
     await done;
   }
-  const seeded = (): string => { const d = tmp(); writeSeedRecord(d, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never); return d; };
+  const seeded = (): string => { const d = tmp(); writeSeedRecord(d, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never); return d; };
 
   test('only the owner child records; a client child adds nothing, with the epoch\'s own addon and inputs, and across an A to B to A epoch rotation', async () => {
     await withEnv({ GBRAIN_HOME: tmp() }, async () => {
@@ -494,6 +494,16 @@ describe('write comparison rules (review findings)', () => {
     const comparer = fakeComparer(tmp());
     await settle(comparer, [sample({ moved: true }), sample()]);
     expect(comparer.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { moved: 1 } });
+  });
+
+  test('a replay with an old finished seed record that lacks fingerprint context is uncomparable', async () => {
+    const dir = tmp();
+    const comparer = fakeComparer(dir);
+    writeSeedRecord(dir, { version: 1, seed_id: 'old-seed', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
+
+    await settle(comparer, [sample()]);
+
+    expect(comparer.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { seed_fingerprint_context_unavailable: 1 } });
   });
 
   test('a sample from a producer of another adapter version, or of none, is uncomparable (producer_version), never comparable', async () => {
@@ -727,7 +737,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
   test('the child books what its serving process owed and it never read (the pipe dropped at that process\'s exit) as uncomparable pipe_unflushed, exactly once, settles every sample, and removes the owed file', async () => {
     await withEnv({ GBRAIN_HOME: tmp() }, async () => {
       const dir = tmp();
-      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
+      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
       writeOwed(dir, { v: 1, session: 'sess-1', serving_pid: process.pid, owed: 10, closed: true, child_exited: false });
       const input = new PassThrough();
       const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, session: 'sess-1', addonSha256: () => 'a'.repeat(64), openEngine: () => ({ ownerRole: 'owner', async connect() {}, async disconnect() {} }) as never });
@@ -747,7 +757,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
   async function childWithOwed(owed: number, lines: string[], prepare?: (dir: string) => void, over: Partial<OwedRecord> = {}) {
     return withEnv({ GBRAIN_HOME: tmp() }, async () => {
       const dir = tmp();
-      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
+      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
       writeOwed(dir, { v: 1, session: 'sess-3', serving_pid: process.pid, owed, closed: true, child_exited: false, ...over });
       prepare?.(dir);
       const input = new PassThrough();
@@ -816,7 +826,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
   }, 60_000);
 
   // S2b: a receipt (the sent count) is the only record that samples are missing, so it goes only when the whole deficit is in the lost-sample file.
-  const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never;
+  const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never;
   const OWNER = () => ({ ownerRole: 'owner', async connect() {}, async disconnect() {} }) as never;
   const stat = (dir: string) => buildFollowStatus(dir, { sample_rate: 0.1 } as never, NOW).write_comparisons;
   /** A passing tally of 1,000 comparable writes under `epoch`, so only an unsettled receipt can keep status from reading measured. */
@@ -994,7 +1004,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
     await withEnv({ GBRAIN_HOME: tmp() }, async () => {
       for (const sent of [undefined, 2, 'bad'] as const) {
         const dir = tmp();
-        writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
+        writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
         if (sent !== undefined) writeFileSync(sentPath(dir, 'sess-2'), JSON.stringify({ session: 'sess-2', sent }) + '\n');
         const input = new PassThrough();
         const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, session: 'sess-2', addonSha256: () => 'a'.repeat(64), openEngine: () => ({ ownerRole: 'owner', async connect() {}, async disconnect() {} }) as never });
@@ -1008,7 +1018,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
   test('a burst of 300 samples behind one stuck replay: 256 wait their turn, the other 44 are counted queue_full, and every one of the 300 ends in the tally (never comparable when shed)', async () => {
     await withEnv({ GBRAIN_HOME: tmp() }, async () => {
       const dir = tmp();
-      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
+      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
       const input = new PassThrough();
       let exitCode = null as number | null;
       void runShadowChild(dir, {
@@ -1049,7 +1059,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
   test('a child that reaches its exit deadline with replays still queued counts them (uncomparable, named), never drops them uncounted', async () => {
     await withEnv({ GBRAIN_HOME: tmp() }, async () => {
       const dir = tmp();
-      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
+      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
       const input = new PassThrough();
       let exitCode = null as number | null;
       // The scratch store of the first replay never opens (a slow or stuck replay); the next two wait behind it in the child's queue.
@@ -1668,7 +1678,7 @@ const OTHER_PID = process.ppid;
 describe('S2c: the shadow child settles its session', () => {
   const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
   const BASE = { loadAddon: ADDON, capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1' };
-  const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never;
+  const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never;
   const owner = () => ({ ownerRole: 'owner', async connect() {}, async disconnect() {} }) as never;
 
   test('a write line that cannot be read settles the samples its text states, once, so it cannot hold its session open (1 + 1 + 2 owed, nothing booked as lost)', async () => {
@@ -1727,7 +1737,7 @@ describe('S2c: the shadow child settles its session', () => {
 
 // Every credit site: each place a verdict is noted settles exactly the weight of the line it stands for (the weight the serving process owed, supervisor.ts sampleWeight): not less (the session would block for its whole life), not more (a false "measured").
 describe('S2c: every credit site settles exactly the weight it stands for', () => {
-  const SEED_F1 = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never;
+  const SEED_F1 = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', fingerprint_context: 'native-v1', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never;
   const INPUTS = { seed_id: 's', rust_addon_sha256: 'a', comparator_version: 1, adapter_version: 'x', capability_set_hash: null, readiness_policy_hash: 'p' } as const;
   const put = (n = 0, over: Partial<WriteEvent> = {}): WriteEvent => ({ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs([`people/credit-${n}-example`, { type: 'person', title: 'C', compiled_truth: 'C.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, ...over });
   /** The line the sampler writes for `e` carrying `dropped` earlier losses (its last field), and its weight as the serving process counts it. */

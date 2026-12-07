@@ -15,7 +15,7 @@ copied id. A write stamps the seed trust: a backfill at `user_confirmed`.
 
 Keys (tag `M`):
 
-- `M shadow_seed` holds `{ seed_id, started_at_us, relations: { <relation>: { imported, skipped, dropped } } }`, the
+- `M shadow_seed` holds `{ seed_id, fingerprint_context, started_at_us, relations: { <relation>: { imported, skipped, dropped } } }`, the
   seed that owns the store and the running totals of each relation.
 
 ## Claiming the store
@@ -31,12 +31,12 @@ moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow s
 
 ### The store format a seed writes
 
-A store the seed writes is at store format 26 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 25 today). The same
+A store the seed writes is at store format 27 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 25 today). The same
 transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
 then rewrites `FORMAT` to match (one call at a time, so concurrent calls on a store all succeed; a `FORMAT` that is missing from
-the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 26 refuses the store and cannot read it
-without the row marks the seed writes. A reseed into a new store directory writes 26 too. A store the
-previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 26 by the next writable open of this build (a store the previous build seeded at 19 is upgraded and moved to 26 the same way), except the open the
+the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 27 refuses the store and cannot read it
+without the row marks or its required fingerprint context. A reseed into a new store directory writes 27 too. A store at the earlier seeded format 26 is moved to 27 by the next writable open, but a manifest without a recognized `fingerprint_context` is refused with `shadow_reseed_required`, not inferred from its local locale or converted automatically. A store the
+previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 27 by the next writable open of this build (a store the previous build seeded at 19 is upgraded and moved to 27 the same way), except the open the
 seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
 leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
 moves the store. A refused resume therefore leaves a partial store the original build still opens. That open never
@@ -63,7 +63,7 @@ open still cannot run (another handle has the store), it asks through the open t
 then `store_locked` too, and the child asks again later. A `format_upgrade_refused` there refuses the store for the
 child, which names no evidence epoch, as for a store of another seed; but when the read-only open found the store held,
 that refusal stays `rust_store_locked` (the holder let go in between), and the next ask reads the seed read-only. A read-only open
-leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). See `docs/store/format.md`.
+leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). A seed first probes the primary's actual fingerprint functions and records either `native-v1` or `en-us-v1` atomically with its ownership claim and seeded format transition. A conflicting context, another seed id, or an old missing/unknown context is refused without importing rows. See `docs/store/format.md`.
 
 ### The owner-only held flag and a store seeded by older code
 

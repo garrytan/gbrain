@@ -70,6 +70,7 @@ function recordingTarget(plan: SeedPlan): SeedTarget & { sent: Record<string, Se
   return {
     sent,
     async seedPlan() { return plan; },
+    async configureSeedFingerprintContext() {},
     async holdOwnerOnly() { return true; },
     async importRelation(_seedId, relation, rows) {
       (sent[relation] ??= []).push(...rows);

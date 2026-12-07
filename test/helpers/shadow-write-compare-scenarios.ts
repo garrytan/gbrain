@@ -77,6 +77,14 @@ export const row5 = (doc: Partial<ShadowStatus>) => evaluateReadiness(doc as Sha
 
 /** A real tally on `dir` under a fixed epoch, and what it holds (zero counts before its first write). `pid` is the child it stands for. */
 export function tallyOn(dir: string, pid: number = process.pid) {
+  // A write replay starts from a finished seed. The real child uses the primary
+  // semantics recorded there to configure its isolated scratch store.
+  writeSeedRecord(dir, {
+    version: 1, seed_id: 'write-compare-fixture', started_at: NOW.toISOString(), finished_at: NOW.toISOString(),
+    primary_engine: 'pglite', fingerprint_context: 'native-v1', relations: {},
+    losses: { values: {}, not_copied: [], gaps: {} }, unseeded_gap_rows: {}, unseeded_gap_rows_total: 0,
+    non_terminal_jobs: 0, segmented_pages: 0, digests: true,
+  });
   const epoch = ensureEpoch(dir, { seed_id: 's', rust_addon_sha256: 'a', comparator_version: 1, adapter_version: 'x', capability_set_hash: null, readiness_policy_hash: 'p' }, NOW.getTime()).epoch_id;
   const zero = { comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {} as Record<string, number>, uncomparable_by_reason: {} as Record<string, number>, in_flight: [] as number[] };
   return { tally: new WriteTally(dir, () => epoch, () => true, pid), epoch, counts: () => readWriteTally(dir, epoch) ?? zero };
@@ -91,7 +99,7 @@ export function fakeComparer(dir: string, over: { imported?: (rows: number) => R
     // Each replay opens a fresh scratch store, so whether the Rust write ran is per store (outside-voice p16 finding 5).
     openEngine: (_addon, path) => { let wrote = false; return {
       connect: async () => { await over.connect?.(path); }, disconnect: async () => {},
-      storeFor: async () => ({ importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {}, ...over.imported?.(rows.length) }) }),
+      storeFor: async () => ({ configureSeedFingerprintContext: async () => {}, importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {}, ...over.imported?.(rows.length) }) }),
       // The copy reads another page until the Rust write runs, as a real write changes what the copy reads: a read-back equal to its preimage compares nothing.
       putPage: async () => { wrote = true; await (over.put ?? (async () => {}))(); }, getPage: async () => (wrote ? over.page ?? null : UNWRITTEN), getLinks: async () => [],
     }; },
@@ -658,7 +666,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const dir = ctx.tempDir(); const on = tallyOn(dir);
       const comparer = createWriteComparer({
         dir, tally: on.tally, alive: () => true, load: { ok: true, addon: {} } as never, scratchRoot: ctx.tempDir(),
-        openEngine: () => ({ connect: async () => {}, disconnect: async () => {}, storeFor: async () => ({ brain: {}, importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }), putPage: async () => {}, getPage: async () => null, getLinks: async () => [] }),
+        openEngine: () => ({ connect: async () => {}, disconnect: async () => {}, storeFor: async () => ({ brain: {}, configureSeedFingerprintContext: async () => {}, importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }), putPage: async () => {}, getPage: async () => null, getLinks: async () => [] }),
       });
       await settle(comparer, [{ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, producer_adapter_version: shadowAdapterVersion(), args: encodeArgs(['people/x-example', page('X Example')]), pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, moved: false }]);
       expect(on.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { addon_unavailable: 1 } });

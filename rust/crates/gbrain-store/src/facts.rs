@@ -2718,6 +2718,8 @@ fn link_supersessions(
 
 #[cfg(test)]
 mod owner_only_once_tests;
+#[cfg(test)]
+mod withdrawal_reader_locale_tests;
 
 #[cfg(test)]
 mod tests {

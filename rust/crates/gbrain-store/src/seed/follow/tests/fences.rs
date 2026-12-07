@@ -151,7 +151,7 @@ fn an_older_empty_or_smaller_interval_does_not_undo_a_newer_one() {
 
 #[test]
 fn an_interval_fence_is_a_maximum_over_the_overlapping_intervals() {
-    let s = store();
+    let s = configured_native_store();
     s.import_relation(SEED, "config", vec![]).unwrap();
     interval(&s, 5, Some("01"), Some("09"), &[]);
     interval(&s, 3, Some("04"), Some("0c"), &[]);
@@ -188,7 +188,7 @@ fn passes_leave_one_fence_per_interval_and_no_tombstones() {
 
 #[test]
 fn separate_intervals_keep_separate_fences_and_overlaps_replace_them() {
-    let s = store();
+    let s = configured_native_store();
     s.import_relation(SEED, "config", vec![]).unwrap();
     for generation in 1..=10u64 {
         interval(&s, generation, Some("01"), Some("04"), &[]);
@@ -205,7 +205,7 @@ fn separate_intervals_keep_separate_fences_and_overlaps_replace_them() {
 
 #[test]
 fn many_follower_deletes_wait_for_a_pass_that_covers_them() {
-    let s = store();
+    let s = configured_native_store();
     s.import_relation(SEED, "config", vec![]).unwrap();
     for n in 1..=30u8 {
         drop_key(&s, 4, n, &format!("k{n}"));
@@ -229,7 +229,7 @@ fn an_interval_digest_ignores_tombstones_and_fences() {
     interval(&s, 7, Some("05"), Some("0f"), &[]);
     assert!(tombstones(&s) + fences(&s) >= 2);
     // The same store without them: only `b`, at the same digest.
-    let plain = store();
+    let plain = configured_native_store();
     plain
         .import_relation_with_digests(SEED, "config", vec![config_row("b", "2")], &[dig(2)])
         .unwrap();

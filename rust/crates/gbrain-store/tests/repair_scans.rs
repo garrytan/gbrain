@@ -421,6 +421,9 @@ fn an_origin_claimants_integer_id_keeps_every_digit_a_seed_stored() {
     // would print 98765432109876540000.
     let dir = TempDir::new("origin-claimants-digits");
     let store = open(&dir);
+    store
+        .configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
     let seed_row = |pairs: &[(&str, &str)]| -> gbrain_store::seed::SeedRow {
         pairs
             .iter()

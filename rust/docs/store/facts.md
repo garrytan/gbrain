@@ -685,7 +685,7 @@ the napi family is `families/facts_forget.rs`.
 | `readFactForForget(id)` | The fact by id in any source: `id`, `source_id`, `entity_slug`, `row_num`, `source_markdown_slug`, `expired_at` (a `Date` on the TypeScript side) and `visibility`; `null` for an id below 1 or one that names nothing. |
 | `expireFactSuperseded(factId, validUntil)` | For an unexpired fact: `valid_until` = the given instant (or a bare date as its midnight UTC), else `GREATEST(valid_from, LEAST(COALESCE(valid_until, now), now))`; `expired_at` = now. A missing or expired fact is left alone. |
 | `expireFactAtDate(factId, today)` | For an unexpired fact: `valid_until` = `today` at midnight UTC, `expired_at` = now. |
-| `readWithdrawalAnchor(factId, sourceId)` | `{ withdrawn }` for a fact of `sourceId`: true when a ledger row of the source has the fact's visibility, the fact's current or v1 fingerprint, and a subject the withdrawal reaches (`facts/generations.rs` `covers_fact`: a member page's own subject, else `*`, the entity, an unbacked name key or the owned memory page). `null` when the fact is gone or in another source. |
+| `readWithdrawalAnchor(factId, sourceId)` | `{ withdrawn }` for a fact of `sourceId`: true when a ledger row of the source has the fact's visibility, a fingerprint from the store's validated `WithdrawalMatcher`, and a subject the withdrawal reaches (`facts/generations.rs` `covers_fact`: a member page's own subject, else `*`, the entity, an unbacked name key or the owned memory page). `null` when the fact is gone or in another source. |
 
 Both writes go through `write_fact`, so the trust stamp and the purge refusal apply as they do for `expireFact`.
 The TypeScript members refuse (`engine_capability_missing`) an id that is not a whole number, a `validUntil` that is not an
@@ -695,6 +695,12 @@ expires through the withdrawal ledger.
 Parity: `test/engine-parity/forget-members.test.ts` (the members one by one) and `forget-whole.test.ts` (a whole
 `forgetFactInFence` and the `forget_fact` operation). `readFactActivity` (the proposal review's candidate read) is served
 by `facts/remember_reads.rs`, below.
+
+Withdrawal matching follows the persisted seed context, not an unconditional union of native and source-locale hashes.
+The shared matcher covers every supported fingerprint form within that context. Backing reads compare normalized
+claim identity in the same context, so an unrelated public row cannot expose a private withdrawal through another fold.
+Seeded stores with unknown text rules refuse use until verified non-destructive reseed; older addons refuse stores
+that need the new context metadata. Fresh native stores retain native matching.
 
 ## Remember reads and supersession writes (`facts/remember_reads.rs`)
 

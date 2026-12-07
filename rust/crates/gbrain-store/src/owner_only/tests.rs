@@ -12,6 +12,8 @@ const SEED: &str = "seed-1";
 
 fn seeded_store() -> Store {
     let s = crate::test_support::store();
+    s.configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
     assert!(s.seed_owner_only_held(SEED).unwrap());
     let input: crate::pages::PageInput = serde_json::from_value(json!({
         "type": "note", "title": "notes/heron", "compiled_truth": "heron wading", "timeline": "",

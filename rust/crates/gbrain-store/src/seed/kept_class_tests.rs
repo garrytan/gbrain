@@ -645,7 +645,7 @@ fn an_open_that_keeps_the_format_number_never_sets_up_a_database_in_a_record_fil
 /// A plain open does not look before it opens: none of the seams of the look of an open that keeps the format number
 /// runs, and it opens the record file at its path as before.
 #[test]
-fn a_plain_open_runs_no_step_of_the_look_of_an_open_that_keeps_the_format_number() {
+fn a_plain_open_checks_seed_context_without_running_kept_classification() {
     for concurrent_writes in [false, true] {
         let case = format!("concurrent {concurrent_writes}");
         let healthy = fresh_dir(&format!("plain-no-look-{concurrent_writes}"));
@@ -672,8 +672,9 @@ fn a_plain_open_runs_no_step_of_the_look_of_an_open_that_keeps_the_format_number
             crate::AFTER_KEPT_LOOK.with(|hook| hook.borrow_mut().take().is_some()),
         ];
         assert_eq!(
-            untouched, [true; 3],
-            "{case}: a plain open ran a step of the look"
+            untouched,
+            [false, false, true],
+            "{case}: admission recovers the read-only look but never runs kept classification"
         );
         for d in [&healthy, &dir] {
             clean(d);

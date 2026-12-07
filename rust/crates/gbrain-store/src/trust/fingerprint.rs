@@ -2,8 +2,7 @@
 //! `gbrain_fact_fingerprint_v1` (src/core/facts/withdrawal-schema.ts) as Rust functions, plus the
 //! hashes the same functions give on a Postgres brain on glibc `en_US.utf8`.
 //!
-//! A copy of the facts family's fingerprint (facts.rs on the facts-sites line), which this base
-//! does not have yet. The two copies merge into one when both lines meet.
+//! WithdrawalMatcher selects one validated store fold for ledger lookup and backing identity.
 
 use sha2::{Digest, Sha256};
 
@@ -116,49 +115,66 @@ fn en_us_lower_char(c: char) -> char {
     pg_lower_char(c)
 }
 
-/// Whether a Postgres brain on glibc `en_US.utf8` can fingerprint `text` differently from this store: the text holds a
-/// code point the two folds treat apart (U+0085, U+1680, or one of [`EN_US_LOWERED`]).
-fn en_us_differs(text: &str) -> bool {
-    text.chars()
-        .any(|c| c == '\u{85}' || c == '\u{1680}' || en_us_lowered(c))
+/// Fingerprint semantics fixed by the store's validated seed context.
+///
+/// Current and v1 are versions
+/// within ONE fold. A hash from another fold is never evidence of claim identity.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WithdrawalMatcher {
+    context: crate::withdrawal_context::SeedFingerprintContext,
 }
 
-/// The fingerprints a Postgres brain on glibc `en_US.utf8` computes for `text` where they differ from `own`, the
-/// store's fingerprints of `text`: `gbrain_fact_fingerprint` (the trunk's v353 renames it `gbrain_fact_fingerprint_v2`)
-/// and `gbrain_fact_fingerprint_v1`, both of which fold by the locale. Empty when [`en_us_differs`] is false, as on
-/// PGLite. A shadow seed copies a Postgres primary's ledger hashes as they are, so a seeded row can carry either.
-fn en_us_beyond(text: &str, own: &[String]) -> Vec<String> {
-    if !en_us_differs(text) {
-        return Vec::new();
+impl WithdrawalMatcher {
+    pub(crate) fn load(read: &dyn crate::kv::KvRead) -> crate::Result<Self> {
+        Ok(Self {
+            context: crate::withdrawal_context::context(read)?,
+        })
     }
-    let mut out: Vec<String> = Vec::with_capacity(2);
-    for h in [
-        hex(&normalize_with(text, en_us_space, en_us_lower_char)),
-        hex(&collapse_with(text, en_us_space, en_us_lower_char)),
-    ] {
-        if !own.contains(&h) && !out.contains(&h) {
-            out.push(h);
+
+    pub(crate) fn normalize(&self, text: &str) -> String {
+        match self.context {
+            crate::withdrawal_context::SeedFingerprintContext::Native => fact_normalize(text),
+            crate::withdrawal_context::SeedFingerprintContext::EnUs => {
+                normalize_with(text, en_us_space, en_us_lower_char)
+            }
         }
     }
-    out
-}
 
-/// Every withdrawal ledger hash that names `text`: [`fact_fingerprint`], [`fact_fingerprint_v1`] and the `en_US.utf8`
-/// hashes of [`en_us_beyond`], once each. The write-time guard ([`withdrawals_of`]) and the withdrawn checks of repair,
-/// label repair and open facts ([`withdrawn_claim`]) and `listUnwithdrawnFacts` match a ledger row on any of them,
-/// as a primary matches its own fingerprints, so a claim forgotten on an `en_US.utf8` primary is saved expired here.
-///
-/// [`withdrawals_of`]: super::withdrawals::withdrawals_of
-/// [`withdrawn_claim`]: super::withdrawals::withdrawn_claim
-pub(crate) fn withdrawal_fingerprints(text: &str) -> Vec<String> {
-    let mut out = vec![fact_fingerprint(text)];
-    let v1 = fact_fingerprint_v1(text);
-    if v1 != out[0] {
-        out.push(v1);
+    pub(crate) fn current(&self, text: &str) -> String {
+        hex(&self.normalize(text))
     }
-    let extra = en_us_beyond(text, &out);
-    out.extend(extra);
-    out
+
+    pub(crate) fn hashes(&self, text: &str) -> Vec<String> {
+        let current = self.current(text);
+        let legacy = self.legacy(text);
+        let mut hashes = vec![current];
+        if legacy != hashes[0] {
+            hashes.push(legacy);
+        }
+        hashes
+    }
+
+    pub(crate) fn legacy(&self, text: &str) -> String {
+        match self.context {
+            crate::withdrawal_context::SeedFingerprintContext::Native => fact_fingerprint_v1(text),
+            crate::withdrawal_context::SeedFingerprintContext::EnUs => {
+                hex(&collapse_with(text, en_us_space, en_us_lower_char))
+            }
+        }
+    }
+
+    /// A caller-supplied digest permits a lookup, never a backing-text identity proof.
+    pub(crate) fn lookup_hashes(&self, text: &str, supplied: &str) -> Vec<String> {
+        let mut hashes = self.hashes(text);
+        if !hashes.iter().any(|hash| hash == supplied) {
+            hashes.push(supplied.to_owned());
+        }
+        hashes
+    }
+
+    pub(crate) fn same_claim(&self, a: &str, b: &str) -> bool {
+        self.normalize(a) == self.normalize(b)
+    }
 }
 
 /// `gbrain_fact_normalize` with whitespace by `space` and `lower()` by `lower`.
@@ -244,44 +260,29 @@ fn hex(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn en_us_fingerprints(text: &str) -> Vec<String> {
-        en_us_beyond(text, &[fact_fingerprint(text), fact_fingerprint_v1(text)])
-    }
+    use crate::withdrawal_context::SeedFingerprintContext;
 
     #[test]
-    fn a_claim_both_folds_treat_alike_has_only_the_stores_fingerprints() {
-        for text in [
-            "Acme raised 5M.",
-            "  Acme\tRAISED  ",
-            "x",
-            "",
-            "\u{1C89}\u{FEFF}",
-        ] {
-            assert!(en_us_fingerprints(text).is_empty(), "{text:?}");
-            let mut own = vec![fact_fingerprint(text), fact_fingerprint_v1(text)];
-            own.dedup();
-            assert_eq!(withdrawal_fingerprints(text), own, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn en_us_fingerprints_follow_the_locale_and_skip_the_stores_own_hashes() {
-        // U+0085 folds here and stays on en_US; U+1680 stays here and folds on en_US.
+    fn effective_fold_never_unions_cross_fold_claims() {
+        let native = WithdrawalMatcher {
+            context: SeedFingerprintContext::Native,
+        };
+        let seeded = WithdrawalMatcher {
+            context: SeedFingerprintContext::EnUs,
+        };
+        assert!(!native.same_claim("Alpha Beta", "Alpha\u{1680}Beta"));
+        assert!(!native.same_claim("Ⓐ", "ⓐ"));
+        assert!(seeded.same_claim("Alpha Beta", "Alpha\u{1680}Beta"));
+        assert!(seeded.same_claim("Ⓐ", "ⓐ"));
+        assert!(!seeded.same_claim("Alpha\u{85}Beta.", "Alpha\u{1680}Beta."));
         assert_eq!(
-            en_us_fingerprints("Alpha\u{85}Beta."),
-            vec![hex("alpha\u{85}beta"), hex("alpha\u{85}beta."),]
+            seeded.current("Alpha\u{85}Beta."),
+            "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec"
         );
         assert_eq!(
-            en_us_fingerprints("Alpha\u{1680}Beta."),
-            vec![hex("alpha beta"), hex("alpha beta.")]
+            seeded.hashes("Alpha\u{85}Beta.")[1],
+            "1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d"
         );
-        assert_eq!(en_us_lower_char('\u{24B6}'), '\u{24D0}');
-        assert_eq!(pg_lower_char('\u{24B6}'), '\u{24B6}');
-        assert_eq!(en_us_lower_char('\u{1C89}'), '\u{1C89}');
-        // A hash the store already computes is not listed again.
-        let all = withdrawal_fingerprints("Alpha\u{85}Beta.");
-        assert_eq!(all.len(), 4);
-        assert_eq!(all[0], fact_fingerprint("Alpha\u{85}Beta."));
+        assert!(seeded.same_claim("Alpha\u{85}Beta.", "Alpha\u{85}Beta"));
     }
 }

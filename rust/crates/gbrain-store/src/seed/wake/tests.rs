@@ -4,9 +4,17 @@
 use crate::env::iso;
 use crate::error::CONSTRAINT_VIOLATION;
 use crate::seed::{ImportResult, SeedRow};
-use crate::test_support::store;
+use crate::test_support::store as test_store;
 use crate::{Store, keys};
 use serde_json::{Value, json};
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
 
 const SEED: &str = "seed-1";
 const USER: &str = "0123456789abcdef0123456789abcdef";
@@ -37,7 +45,7 @@ fn sequence(s: &Store, name: &str) -> i64 {
 
 #[test]
 fn wake_crons_keep_the_name_and_time() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         row(&[
             ("name", "nightly"),
@@ -73,7 +81,7 @@ fn run_row(id: &str, name: &str, status: &str, at: &str) -> SeedRow {
 
 #[test]
 fn wake_cron_runs_keep_ids_times_and_raise_the_sequence() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "wake_crons",
@@ -129,7 +137,7 @@ fn forget_row(id: &str, user: &str, state: &str) -> SeedRow {
 
 #[test]
 fn wake_forgets_keep_ids_state_and_the_pending_index() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         forget_row("3", USER, "done"),
         forget_row("8", USER, "pending"),
@@ -163,7 +171,7 @@ fn wake_forgets_keep_ids_state_and_the_pending_index() {
 
 #[test]
 fn wake_forget_queue_meets_a_seeded_pending_row_and_takes_the_next_id() {
-    let s = store();
+    let s = configured_native_store();
     import(&s, "wake_forgets", vec![forget_row("8", USER, "pending")]);
     // The user already has a pending forget: the writer queues nothing, but takes an id.
     s.queue_wake_forget(USER, None).unwrap();
@@ -181,7 +189,7 @@ fn wake_forget_queue_meets_a_seeded_pending_row_and_takes_the_next_id() {
 
 #[test]
 fn wake_terms_acceptances_keep_the_time() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![row(&[
         ("principal_key", "member:alice"),
         ("terms_version", "0123456789abcdef"),
@@ -210,7 +218,7 @@ fn wake_terms_acceptances_keep_the_time() {
 
 #[test]
 fn mcp_request_log_rollup_keeps_the_tally_and_keys_no_token_as_empty() {
-    let s = store();
+    let s = configured_native_store();
     let rows = vec![
         row(&[
             ("token_name", "alice"),
