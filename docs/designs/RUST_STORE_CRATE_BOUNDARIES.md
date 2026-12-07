@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **685 module pairs** with
-**8,591 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,585 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,147 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
-| Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
+| Allowed direction | 385 | 6,145 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Against the order, the importer is in `core` | 50 | 324 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 106 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 191 | 1,846 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 191 | 1,843 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -200,33 +200,23 @@ is still in `gbrain-store`. After step 7 the check retires.
 `.github/workflows/rust-engine.yml`, the path-filtered Rust workflow, with
 the runner's Node and no Rust toolchain. It:
 
-1. tokenizes the crate's declared modules and literal `include!` targets, including files outside
-   `src/` and files without a `.rs` extension. Literal ordinary/raw `#[path]` and `cfg_attr`
-   path attributes retain the declaring module's owner. Comments and ordinary/raw documentation
-   strings do not create dependencies;
-2. resolves lexical module aliases, `extern crate self` aliases, explicit and glob imports,
-   non-root re-exports, raw/Unicode identifiers, attribute string paths including turbofish,
-   and literal `$crate` paths before choosing the true owner domain;
-3. checks test modules too. A nested test module keeps its enclosing domain. Root test modules
-   belong to the root facade, but importing the root namespace does not hide a referenced owner;
-4. fails on new cross-domain pairs absent from `allowlist.tsv`, on an unmapped top-level module,
-   and on missing or recursive literal source loads or computed `include!` paths. Explicit imports
-   take precedence over globs. Lexical sibling blocks do not share their private bindings.
+1. tokenizes declared modules and plain sibling module-path targets. Comments and documentation strings do not create dependencies;
+2. resolves lexical aliases, explicit and glob imports, re-exports, and strict attribute paths before choosing the owner domain;
+3. checks nested test modules under their enclosing domain and root test modules under the root facade;
+4. rejects new unallowlisted pairs, unmapped modules, missing sources, and unsupported forms with named diagnostics.
 
-The Node checker is a bounded lexical resolver, not a compiler. Unsupported escaped module,
-include, or path-bearing attribute strings fail with `escaped_path_string`; use a plain literal
-path instead. Leading-`::` attribute strings fail with `absolute_attribute_path`; use a plain
-`crate::` path. Bare attribute names resolve in the item's lexical value namespace for
-`deserialize_with`, `serialize_with`, and `default`, and module namespace for `with`. Unresolved
-bare names fail with `bare_attribute_path`. Aliased include imports, conditional bindings that
-shadow an available glob name, cross-domain exported macro use, and source loading outside
-`rust/` receive named failures instead of being ignored.
+The checker resolves ordinary imports, aliases, glob re-exports and attribute paths in declared modules. It scans macro-argument paths without treating argument tokens as bindings. Traversal has explicit work limits.
 
-The Node checker is a bounded lexical resolver, not a compiler. It does not expand macros,
-resolve type-directed method calls, or prove arbitrary configuration predicates. Its limits are
-128 nested source loads, 200,000 logical scopes, and 2,000,000 name-resolution steps. A source
-loading limit or cycle fails closed. Configuration path alternatives are scanned conservatively.
-Full compiler-backed analysis remains the route for dependencies that require macro expansion.
+**Threat model:** this guard catches honest cross-domain imports in our own code, not a hostile author. A new spelling in a banned class is a defect. A resolver gap outside those classes is a named limit unless real-tree-style code can bypass the guard.
+
+**Banned forms:** source `include!` and aliases; non-plain or non-sibling module paths; `macro_use` and `macro_export` in any form; `extern crate self`; empty `any()`/`all()` cfg predicates; cross-domain `crate::`/`$crate::` macro-body paths; macro bodies naming `include` or invoking `$metavar!`; imports of macro-generated items; and macro re-exports. Each refusal names its class. The one existing macro re-export exception is exactly `pub(super) use need;` in `src/seed/follow/remove_core.rs`. The only existing path attribute is `#[path = "jsonb_exact_tests.rs"]`. The 27 `include_str!` calls load data, not Rust source, and remain allowed.
+
+Serde path strings must fully match `^(::)?[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$`. Leading `::`, whitespace, comments, raw identifiers and escapes reject. Bare names resolve lexically; unresolved names reject. `with` uses the module namespace; `from`, `try_from`, `into` and `remote` use the type namespace; callbacks use the value namespace. `bound` and nested `serialize`/`deserialize` strings use type-text scanning: qualified paths must resolve exactly; raw identifiers, escapes and leading absolute paths reject. Prose-only keys are `doc`, `note`, `reason`, `expected`, `message`, `should_panic`, `rename`, `rename_all`, `rename_all_fields`, `alias`, `tag`, `content`, and `expecting`.
+
+The count changes from 8,591 to 8,585 on the same source tree. Six redundant site records disappear after namespace-aware candidate deduplication: `jsonb_exact_tests.rs:1 -> cli_reads`, `pages.rs:745,786 -> trust`, `facts.rs:159 -> trust`, `facts.rs:2724 -> trust`, and `generations.rs:1756 -> cli_reads`. Other records still cover these references. The same 685 owner pairs remain allowed and in use. No runtime Rust file or allowance changes.
+
+**Known limits:** this bounded scanner does not implement general macro expansion, associated-type resolution, or type-directed calls. Visibility-restricted glob re-exports (`pub(self)` and `pub(in ...)`) can falsely reject; use explicit imports. Nested lookup does not carry every consumer visibility context. Raw prefixes on keyword-shaped identifiers can falsely reject. The frozen baseline does not compare shrinkage against Git history. Windows cross-drive `isAbsolute` confinement is not checked; CI runs only on Linux. A normal `pub(in crate::...)` after an earlier macro invocation no longer becomes a false reference. Namespace keys and same-owner namespace flags now have explicit handling and regression tests.
+
 
 `--self-test` runs the fixtures under `rust/scripts/store-boundaries/fixtures`: `good` must
 pass, and each `bad-*` fixture must fail with exactly the findings in its `EXPECTED` file
@@ -365,7 +355,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `(root)` | `persistence` | 1 | `persistence::projection_queue::compact_format_2_jobs` | facade (wiring) |
 | `fingerprint_fixture` | `cli_reads` | 4 (test) | `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::lower_char` | facade tests |
 | `journal` | `persistence` | 2 | `persistence::fill_request_columns`, `persistence::guard_deferred_transition` | facade (wiring) |
-| `jsonb_exact` | `cli_reads` | 62 | `cli_reads::pg_jsonb::Jsonb`, `cli_reads::pg_jsonb::self`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_map_text`, +2 | facade (wiring) |
+| `jsonb_exact` | `cli_reads` | 61 | `cli_reads::pg_jsonb::Jsonb`, `cli_reads::pg_jsonb::self`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_map_text`, +2 | facade (wiring) |
 | `page_projection` | `persistence` | 1 | `persistence::queue_page_projection` | facade (wiring) |
 
 ### pages → access (33 module pairs, against the target order)
@@ -393,7 +383,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `pages` | `access_flag` | 1 | `access_flag::mark_restricted` | facade (call moves up) |
 | `pages` | `guest_sources` | 7 | `guest_sources::GuardOp`, `guest_sources::cap_at`, `guest_sources::guard_page` | facade (call moves up) |
 | `pages` | `owner_only_marks` | 1 | `owner_only_marks::mark_before_delete` | facade (call moves up) |
-| `pages` | `trust` | 47 | `trust::OriginStamp`, `trust::StampRow`, `trust::TrustTable`, `trust::TrustTier`, +6 | facade (call moves up) |
+| `pages` | `trust` | 45 | `trust::OriginStamp`, `trust::StampRow`, `trust::TrustTable`, `trust::TrustTier`, +6 | facade (call moves up) |
 | `pages` | `write_receipt` | 12 | `write_receipt::ActorColumns`, `write_receipt::RevisionReceipt`, `write_receipt::VersionReceipt`, `write_receipt::stamp_revision` | facade (call moves up) |
 | `pages` | `write_scope` | 1 | `write_scope::grant::page_upsert` | facade (call moves up) |
 | `pages` | `write_trust` | 4 | `write_trust::stamp_context::current` | facade (call moves up) |
@@ -506,7 +496,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `cascade` | `eval_capture` | 1 | `eval_capture::calibration_profiles::remove_source_rows` | facade (call moves up) |
 | `cascade` | `persistence` | 1 | `persistence::remove_notifier_source_rows` | facade (call moves up) |
 | `cascade` | `volunteer_events` | 3 | `volunteer_events::VolunteerEventInput`, `volunteer_events::remove_source_rows` | facade (call moves up) |
-| `generations` | `cli_reads` | 27 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::entities::arrow_text`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, +2 | facade (call moves up) |
+| `generations` | `cli_reads` | 26 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::entities::arrow_text`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, +2 | facade (call moves up) |
 | `generations` | `telemetry` | 1 | `telemetry::pg_timestamptz_text` | facade (call moves up) |
 | `list_reads` | `cli_reads` | 18 | `cli_reads::entities::arrow_text`, `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, +2 | facade (call moves up) |
 | `meeting_pages` | `cli_reads` | 7 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
@@ -868,7 +858,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `owner_only` | 63 | `owner_only::OwnerOnlyForm`, `owner_only::OwnerOnlySources` | dep facts → access |
 | `facts` | `owner_only_marks` | 1 | `owner_only_marks::mark_row_before_delete` | dep facts → access |
 | `facts` | `secret_store` | 2 | `secret_store::page_occurrence_ids`, `secret_store::purge` | dep facts → access |
-| `facts` | `trust` | 158 | `trust::OriginStamp`, `trust::StampRow`, `trust::TrustPolicy`, `trust::TrustTable`, +34 | dep facts → access |
+| `facts` | `trust` | 156 | `trust::OriginStamp`, `trust::StampRow`, `trust::TrustPolicy`, `trust::TrustTable`, +34 | dep facts → access |
 | `facts` | `write_receipt` | 12 | `write_receipt::WriteReceipt`, `write_receipt::float_distinct` | dep facts → access |
 | `memory_mutation_reads` | `owner_only` | 5 | `owner_only::OwnerOnlyForm`, `owner_only::fact_owner_only` | dep facts → access |
 | `memory_mutation_reads` | `trust` | 3 | `trust::TrustPolicy` | dep facts → access |

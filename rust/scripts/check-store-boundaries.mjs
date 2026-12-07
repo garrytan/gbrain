@@ -77,7 +77,7 @@ export function stripRust(src, literals = []) {
         const close = '"' + '#'.repeat(hashes);
         const end = src.indexOf(close, j + 1);
         const stop = end < 0 ? n : end + close.length;
-        literals.push({ t: 'STRING', value: src.slice(j + 1, end < 0 ? n : end), pos: i });
+        literals.push({ t: 'STRING', value: src.slice(j + 1, end < 0 ? n : end), raw: true, pos: i });
         blank(i, stop);
         i = stop;
         continue;
@@ -211,6 +211,7 @@ export function analyzeCrate(crateDir) {
   const crateAliases = new Set();
   const exportedMacros = new Map();
   const macroCalls = [];
+  const macroDefinitions = [];
   const activeFiles = new Set();
   let work = 0;
   const MAX_WORK = 2_000_000;
@@ -268,6 +269,7 @@ export function analyzeCrate(crateDir) {
     files.add(file);
     const { src, toks } = tokensFor(file);
     for (let i = 0; i < toks.length; i++) {
+      if (toks[i].t === 'extern' && toks[i + 1]?.t === 'crate' && toks[i + 2]?.t === 'self') diagnostic(file, toks[i].pos, 'banned_extern_self', 'extern crate self is not supported');
       if ((toks[i].t === '::' && toks[i + 1]?.t === '$') ||
           (['concat_idents', 'paste'].includes(toks[i].t) && toks[i + 1]?.t === '!')) {
         diagnostic(file, toks[i].pos, 'computed_macro_path', 'macro-computed path cannot be resolved safely');
@@ -280,6 +282,42 @@ export function analyzeCrate(crateDir) {
         else if (toks[j].t === close && --depth === 0) return j;
       }
       return toks.length - 1;
+    };
+    const scanPaths = (start, stop, current, test, extra = {}) => {
+      for (let i = start; i < stop; i++) {
+        if (toks[i].t === '#' && (toks[i + 1]?.t === '[' || (toks[i + 1]?.t === '!' && toks[i + 2]?.t === '['))) {
+          const open = toks[i + 1].t === '[' ? i + 1 : i + 2;
+          const end = matching(open, '[', ']');
+          const attr = toks.slice(open + 1, end), text = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
+          if (attr.some(t => t.t === 'macro_use')) diagnostic(file, toks[i].pos, 'banned_macro_use', 'macro_use attributes are not supported');
+          if (attr.some(t => t.t === 'macro_export')) diagnostic(file, toks[i].pos, 'banned_macro_export', 'macro_export attributes are not supported');
+          if (['cfg', 'cfg_attr'].includes(attr[0]?.t) && /\b(?:any|all)\(\)/.test(text)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
+        }
+        if (toks[i].t === 'include' && toks[i + 1]?.t === '!') diagnostic(file, toks[i].pos, 'banned_include', 'include! source loading is not supported');
+        if (toks[i].t === 'use') {
+          const tree = parseUseTree(toks, i + 1);
+          for (const p of tree.paths) addRef(current, p.segs, file, toks[i].pos, test, extra);
+          if (extra.macroBody && tree.paths.some(p => p.segs[0] === 'crate' && (p.segs.length === 1 || p.segs[1] === '*'))) diagnostic(file, toks[i].pos, 'banned_macro_domain_path', 'macro body root aliases and globs cannot prove a single domain');
+          if (tree.paths.some(p => p.segs.includes('include'))) diagnostic(file, toks[i].pos, 'aliased_include', 'include imports are not supported');
+        }
+        const absolute = toks[i].t === '::' && (i === start || !isIdent(toks[i - 1]?.t) || ['mut', 'return', 'const', 'as', 'in'].includes(toks[i - 1]?.t));
+        const first = absolute ? i + 1 : i;
+        if (!isIdent(toks[first]?.t)) continue;
+        if (!absolute && toks[first + 1]?.t !== '::') {
+          if (toks[first - 1]?.t !== '::' && toks[first - 1]?.t !== '.' && toks[first + 1]?.t !== ':' &&
+              !['mod', 'fn', 'struct', 'enum', 'type', 'trait', 'const', 'static', 'union', 'let', 'as', 'extern', 'crate'].includes(toks[first - 1]?.t)) {
+            addRef(current, [toks[first].t], file, toks[first].pos, test, { bare: true, ...extra });
+          }
+          continue;
+        }
+        if (!absolute && toks[first - 1]?.t === '::') continue;
+        const segs = absolute ? ['::', toks[first].t] : [toks[first].t];
+        let j = first + 1;
+        while (j < stop && toks[j]?.t === '::' && isIdent(toks[j + 1]?.t)) { segs.push(toks[j + 1].t); j += 2; }
+        if (segs.at(-1) === 'include' && toks[j]?.t === '!') diagnostic(file, toks[first].pos, 'banned_include', 'include! source loading is not supported');
+        addRef(current, segs, file, toks[first].pos, test, extra);
+        i = j - 1;
+      }
     };
     const walk = (start, stop, current, dir, testContext) => {
       let pendingTest = false;
@@ -299,7 +337,12 @@ export function analyzeCrate(crateDir) {
           const compact = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
           if (compact === 'test' || isTestCfg(/^cfg\((.*)\)$/.exec(compact)?.[1])) pendingTest = true;
           const attrName = attr[0]?.t;
-          if (['cfg', 'cfg_attr'].includes(attrName) && !pendingTest) conditionalBinding = true;
+          if (['cfg', 'cfg_attr'].includes(attrName)) {
+            if (/\b(?:any|all)\(\)/.test(compact)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
+            if (!pendingTest) conditionalBinding = true;
+          }
+          if (attr.some(t => t.t === 'macro_use')) diagnostic(file, toks[i].pos, 'banned_macro_use', 'macro_use attributes are not supported');
+          if (attr.some(t => t.t === 'macro_export')) diagnostic(file, toks[i].pos, 'banned_macro_export', 'macro_export attributes are not supported');
           if (attrName === 'macro_export' || (attrName === 'cfg_attr' && attr.some(t => t.t === 'macro_export'))) macroExport = true;
           if (attrName === 'macro_use') macroUse = true;
           for (let k = 0; k < attr.length; k++) {
@@ -308,14 +351,27 @@ export function analyzeCrate(crateDir) {
             const key = attr[k - 2]?.t;
             if (attr[k - 1]?.t === '=' && key === 'path' && ['path', 'cfg_attr'].includes(attrName)) {
               if (value.escaped) { diagnostic(file, value.pos, 'escaped_path_string', 'escaped module paths are not supported'); continue; }
+              if (value.raw || !/^[A-Za-z0-9_-]+\.rs$/.test(value.value) || attrName !== 'path') {
+                diagnostic(file, value.pos, 'banned_module_path', 'module paths must name a plain relative file in the same directory');
+                continue;
+              }
               conditionalPath ||= attrName === 'cfg_attr';
               pathAttrs.push(value.value);
               continue;
             }
-            if (['doc', 'should_panic'].includes(attrName) || (attr[k - 1]?.t === '=' && ['doc', 'note', 'reason', 'expected', 'message', 'should_panic', 'rename', 'alias'].includes(key))) continue;
+            if (['doc', 'should_panic'].includes(attrName) || (attr[k - 1]?.t === '=' && ['doc', 'note', 'reason', 'expected', 'message', 'should_panic', 'rename', 'rename_all', 'rename_all_fields', 'alias', 'tag', 'content', 'expecting'].includes(key))) continue;
             // Only literal contents in a real attribute are examined. Comments and raw
             // documentation strings cannot mask an adjacent serde attribute.
-            const pathKey = ['with', 'deserialize_with', 'serialize_with', 'default', 'bound', 'remote', 'from', 'try_from', 'into'].includes(key);
+            const boundType = key === 'bound' || (attrName === 'serde' && attr.some(t => t.t === 'bound') && ['serialize', 'deserialize'].includes(key));
+            const pathKey = attrName === 'serde' || ['with', 'deserialize_with', 'serialize_with', 'default', 'bound', 'remote', 'from', 'try_from', 'into'].includes(key);
+            if (boundType && (value.escaped || value.value.includes('r#'))) {
+              diagnostic(file, value.pos, 'invalid_bound_path', 'escaped or raw bound paths are not supported');
+              continue;
+            }
+            if (pathKey && !boundType && !/^(::)?[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$/.test(value.value)) {
+              diagnostic(file, value.pos, value.escaped ? 'escaped_path_string' : 'invalid_attribute_path', 'attribute paths require a plain identifier path without whitespace or comments');
+              continue;
+            }
             if (pathKey && value.escaped) {
               diagnostic(file, value.pos, 'escaped_path_string', 'escaped attribute paths are not supported');
               continue;
@@ -325,7 +381,11 @@ export function analyzeCrate(crateDir) {
               continue;
             }
             if (pathKey && isIdent(value.value)) {
-              addRef(current, [value.value], file, value.pos, test(), { attrBare: true, namespace: key === 'with' ? 'module' : 'value' });
+              addRef(current, [value.value], file, value.pos, test(), { attrBare: true, namespace: key === 'with' ? 'module' : ['from', 'try_from', 'into', 'remote'].includes(key) ? 'type' : 'value' });
+              continue;
+            }
+            if (boundType && /(?:^|[^A-Za-z0-9_])::/.test(value.value)) {
+              diagnostic(file, value.pos, 'absolute_attribute_path', 'absolute bound paths are not supported');
               continue;
             }
             const parts = tokenize(stripRust(value.value));
@@ -334,7 +394,7 @@ export function analyzeCrate(crateDir) {
               const segs = [parts[n].t];
               let j = n + 1;
               while (parts[j]?.t === '::' && isIdent(parts[j + 1]?.t)) { segs.push(parts[j + 1].t); j += 2; }
-              addRef(current, segs, file, value.pos, test(), { attr: true });
+              addRef(current, segs, file, value.pos, test(), { attr: true, exact: boundType });
               n = j - 1;
             }
           }
@@ -379,15 +439,8 @@ export function analyzeCrate(crateDir) {
           conditionalPath = false;
           continue;
         }
-        if (tok === 'include' && toks[i + 1]?.t === '!' && ['(', '[', '{'].includes(toks[i + 2]?.t)) {
-          const open = toks[i + 2].t;
-          const end = matching(i + 2, open, { '(': ')', '[': ']', '{': '}' }[open]);
-          const arg = toks.slice(i + 3, end).filter(t => t.t !== ',');
-          if (arg.some(t => t.escaped)) diagnostic(file, toks[i].pos, 'escaped_path_string', 'escaped include paths are not supported');
-          else if (arg.length === 1 && arg[0].t === 'STRING') load(resolve(dirname(file), arg[0].value), current, dir, test());
-          else diagnostic(file, toks[i].pos, 'computed_include', 'include! requires a literal path for boundary analysis');
-          i = end;
-          continue;
+        if (tok === 'include' && toks[i + 1]?.t === '!') {
+          diagnostic(file, toks[i].pos, 'banned_include', 'include! source loading is not supported');
         }
         if (tok === 'extern' && toks[i + 1]?.t === 'crate' && toks[i + 2]?.t === 'self' && toks[i + 3]?.t === 'as') {
           if (current === root) crateAliases.add(toks[i + 4]?.t);
@@ -419,32 +472,64 @@ export function analyzeCrate(crateDir) {
         if (tok === 'macro_rules' && toks[i + 1]?.t === '!' && isIdent(toks[i + 2]?.t)) {
           const name = toks[i + 2].t;
           bind(current, name, { kind: 'item', owner: current.owner, valueOnly: true, macroOnly: true, test: test() });
-          if (macroExport) {
-            exportedMacros.set(name, current.owner);
-            bind(root, name, { kind: 'item', owner: current.owner, valueOnly: true, macroOnly: true, test: test() });
-          }
+          if (macroExport) exportedMacros.set(name, current.owner);
           macroExport = false;
           const open = toks[i + 3]?.t;
-          if (['(', '['].includes(open)) {
-            const end = matching(i + 3, open, open === '(' ? ')' : ']');
-            const block = makeScope(current, current.module, current.owner, test(), dir);
-            walk(i + 4, end, block, dir, test());
+          if (['(', '[', '{'].includes(open)) {
+            const end = matching(i + 3, open, { '(': ')', '[': ']', '{': '}' }[open]);
+            const body = toks.slice(i + 4, end);
+            const generated = [];
+            for (let k = 0; k < body.length; k++) {
+              if (body[k].t === 'include' || (body[k].t === '$' && isIdent(body[k + 1]?.t) && body[k + 2]?.t === '!')) {
+                diagnostic(file, body[k].pos, 'banned_macro_loader', 'macro bodies cannot name include or invoke a metavariable');
+              }
+              if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'mod', 'union'].includes(body[k].t) && isIdent(body[k + 1]?.t)) generated.push(body[k + 1].t);
+            }
+            macroDefinitions.push({ name, owner: current.owner, file, pos: toks[i].pos, generated });
+            scanPaths(i + 4, end, current, test(), { macroBody: true });
             i = end;
             continue;
           }
         }
-        if (isIdent(tok) && toks[i + 1]?.t === '!') macroCalls.push({ scope: current, name: tok, file, pos: toks[i].pos });
+        if (isIdent(tok) && toks[i + 1]?.t === '!' && ['(', '[', '{'].includes(toks[i + 2]?.t)) {
+          const open = toks[i + 2].t;
+          const end = matching(i + 2, open, { '(': ')', '[': ']', '{': '}' }[open]);
+          macroCalls.push({ scope: current, name: tok, file, pos: toks[i].pos });
+          // Macro arguments never create lexical bindings, even if they resemble items.
+          scanPaths(i + 3, end, current, test());
+          i = end;
+          continue;
+        }
         if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'union'].includes(tok) && isIdent(toks[i + 1]?.t)) {
           bind(current, toks[i + 1].t, { kind: 'item', owner: current.owner, valueOnly: ['fn', 'const', 'static'].includes(tok), typeOnly: ['type', 'trait', 'enum', 'union'].includes(tok), conditional: conditionalBinding, file, pos: toks[i].pos, test: test() });
         }
-        if (isIdent(tok) && toks[i + 1]?.t === '::' && (prev !== '::' || !isIdent(toks[i - 2]?.t)) && (prev !== '.' || ['crate', 'self', 'super'].includes(tok)) && !(prev === 'in' && toks[i - 2]?.t === '(' && toks[i - 3]?.t === 'pub' && !toks.slice(start, i).some(t => t.t === '!'))) {
+        if (tok === '::' && isIdent(toks[i + 1]?.t) && (!isIdent(prev) || ['mut', 'return', 'const', 'as', 'in'].includes(prev))) {
+          const segs = ['::', toks[i + 1].t];
+          let j = i + 2;
+          while (toks[j]?.t === '::' && isIdent(toks[j + 1]?.t)) { segs.push(toks[j + 1].t); j += 2; }
+          if (segs.at(-1) === 'include' && toks[j]?.t === '!') diagnostic(file, toks[i].pos, 'banned_include', 'include! source loading is not supported');
+          addRef(current, segs, file, toks[i].pos, test());
+          if (toks[j]?.t === '!' && ['(', '[', '{'].includes(toks[j + 1]?.t)) {
+            const open = toks[j + 1].t;
+            const end = matching(j + 1, open, { '(': ')', '[': ']', '{': '}' }[open]);
+            scanPaths(j + 2, end, current, test());
+            i = end;
+          } else i = j - 1;
+          continue;
+        }
+        if (isIdent(tok) && !['mut', 'return', 'const', 'as', 'in'].includes(tok) && toks[i + 1]?.t === '::' && (prev !== '::' || !isIdent(toks[i - 2]?.t)) && (prev !== '.' || ['crate', 'self', 'super'].includes(tok)) && !(prev === 'in' && toks[i - 2]?.t === '(' && toks[i - 3]?.t === 'pub')) {
           const segs = prev === '::' ? ['::', tok] : [tok];
           let j = i + 1;
           while (toks[j]?.t === '::' && isIdent(toks[j + 1]?.t)) { segs.push(toks[j + 1].t); j += 2; }
-          if (toks[j]?.t === '!' && segs.at(-1) === 'include') { i = j - 2; continue; }
+          if (toks[j]?.t === '!' && segs.at(-1) === 'include') diagnostic(file, toks[i].pos, 'banned_include', 'include! source loading is not supported');
           if (toks[j]?.t === '!') macroCalls.push({ scope: current, name: segs.at(-1), file, pos: toks[i].pos });
           addRef(current, segs, file, toks[i].pos, test());
-          i = j - 1;
+          if (toks[j]?.t === '!' && ['(', '[', '{'].includes(toks[j + 1]?.t)) {
+            const open = toks[j + 1].t;
+            const end = matching(j + 1, open, { '(': ')', '[': ']', '{': '}' }[open]);
+            scanPaths(j + 2, end, current, test());
+            i = end;
+          } else i = j - 1;
           continue;
         }
         if (isIdent(tok) && prev !== '.' && prev !== '::' && toks[i + 1]?.t !== ':' &&
@@ -473,7 +558,7 @@ export function analyzeCrate(crateDir) {
   };
   load(join(srcDir, 'lib.rs'), root, srcDir);
 
-  const unique = values => [...new Map(values.map(v => [v.kind === 'module' ? 'm' + v.value.id : 'i' + v.owner, v])).values()];
+  const unique = values => [...new Map(values.map(v => [v.kind === 'module' ? 'm' + v.value.id : 'i' + v.owner + ':' + !!v.valueOnly + ':' + !!v.typeOnly + ':' + !!v.macroOnly, v])).values()];
   const terminal = owner => ({ kind: 'item', owner });
   const seenResolution = new Set();
   const inside = (consumer, owner) => {
@@ -494,12 +579,13 @@ export function analyzeCrate(crateDir) {
     // A final identifier can name one item in each namespace. Do not let an
     // explicit value suppress a type that arrives through a glob, or vice versa.
     const matchingExplicit = explicit.filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' : true);
-    if (matchingExplicit.length && namespace !== 'any') return matchingExplicit;
+    if (matchingExplicit.length && namespace !== 'any' && (namespace !== 'type' || matchingExplicit.some(e => e.kind === 'module'))) return matchingExplicit;
     const found = [];
     for (const glob of scope.globs) {
       if ((glob.test && !test) || (!glob.publicUse && !inside(consumer, scope))) continue;
       for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test, next)) {
         if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false, namespace, consumer));
+        else found.push(target);
       }
     }
     if (found.length || explicit.length) return unique([...matchingExplicit, ...found]).filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' : true);
@@ -532,7 +618,7 @@ export function analyzeCrate(crateDir) {
         if (name === 'super') return module.moduleParent ? [{ kind: 'module', value: module.moduleParent }] : [];
         const found = lookup(module, name, test, trail, false, index < segs.length - 1 ? 'type' : namespace);
         // Unknown items in an explicit local module still belong to that module.
-        return found.length ? found : [terminal(module.owner)];
+        return found.length ? found : namespace === 'exact' ? [] : [terminal(module.owner)];
       }));
     }
     return candidates;
@@ -560,11 +646,26 @@ export function analyzeCrate(crateDir) {
       const lexicalGlobs = [];
       for (let at = scope; at; at = at.parent) lexicalGlobs.push(...at.globs);
       const globBinding = lexicalGlobs.some(glob => resolvePath(glob.segs.slice(0, -1), glob.scope, true).some(t => t.kind === 'module' && lookup(t.value, name, true, new Set(), false).length));
-      if (conditional && (globBinding || crateAliases.has(name))) {
+      let outerBinding = false;
+      for (let parent = scope.parent; parent && !outerBinding; parent = parent.parent) outerBinding = parent.bindings.has(name);
+      if (conditional && (outerBinding || globBinding || crateAliases.has(name) || entries.some(e => !e.conditional) || (scope !== root && root.bindings.has(name)))) {
         diagnostic(conditional.file, conditional.pos, 'conditional_binding_shadow', `conditional binding ${name} can shadow a glob or crate alias`);
       }
     }
   }
+  for (const ref of references.filter(r => r.isUse)) {
+    const name = ref.segs.at(-1);
+    for (const def of macroDefinitions) {
+      if (def.generated.includes(name)) diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'items defined by macro_rules cannot be imported or aliased');
+    }
+    const macroTarget = resolvePath(ref.segs, ref.scope, ref.test).some(t => t.macroOnly);
+    if (ref.publicUse && (macroTarget || macroDefinitions.some(d => d.name === name))) {
+      const localNeed = ref.segs.join('::') === 'need' && ref.scope.owner === 'seed' && relative(crateDir, ref.file).split('\\').join('/') === 'src/seed/follow/remove_core.rs' &&
+        /^pub\(super\)\s+use\s+need\s*;/.test(cache.get(ref.file).src.slice(Math.max(0, ref.pos - 11)));
+      if (!localNeed) diagnostic(ref.file, ref.pos, 'banned_macro_reexport', 'macro re-exports are not supported except the existing same-domain need helper');
+    }
+  }
+
   for (const call of macroCalls) {
     const owner = call.owner ?? exportedMacros.get(call.name);
     if (owner && owner !== call.scope.owner) diagnostic(call.file, call.pos, 'macro_export_cross_domain', `macro owner ${owner} differs from consumer ${call.scope.owner}`);
@@ -573,7 +674,8 @@ export function analyzeCrate(crateDir) {
     const key = `${ref.scope.id}:${ref.segs.join('::')}:${ref.test}:${ref.file}:${ref.pos}`;
     if (seenResolution.has(key)) continue;
     seenResolution.add(key);
-    let targets = resolvePath(ref.segs, ref.scope, ref.test, new Set(), ref.namespace ?? 'any');
+    let targets = resolvePath(ref.segs, ref.scope, ref.test, new Set(), ref.exact ? 'exact' : ref.namespace ?? 'any');
+    if (ref.exact && !targets.length) diagnostic(ref.file, ref.pos, 'unresolved_bound_path', 'bound paths must resolve exactly');
     if (ref.attrBare && !targets.length) diagnostic(ref.file, ref.pos, 'bare_attribute_path', `unresolved attribute path ${ref.segs[0]}`);
     if (ref.isUse && exportedMacros.has(ref.segs.at(-1)) && exportedMacros.get(ref.segs.at(-1)) !== ref.scope.owner) diagnostic(ref.file, ref.pos, 'macro_export_cross_domain', 'imported macro crosses domains');
     if (ref.bare) targets = targets.filter(target => target.kind !== 'module');
@@ -582,9 +684,10 @@ export function analyzeCrate(crateDir) {
       // Expand chained glob bindings once per visited module and also check bare consumers.
       targets = targets.flatMap(target => target.kind === 'module' ? expandGlob(target.value, ref.test, ref.scope) : [target]);
     }
-    for (const target of unique(targets)) {
+    for (const target of new Map(unique(targets).map(t => [t.kind === 'module' ? t.value.owner : t.owner, t])).values()) {
       const to = target.kind === 'module' ? target.value.owner : target.owner;
       if (to === ref.scope.owner) continue;
+      if (ref.macroBody && ['crate', '::'].includes(ref.segs[0])) diagnostic(ref.file, ref.pos, 'banned_macro_domain_path', 'macro_rules body names a path owned by another module');
       edges.push({ from: ref.scope.owner, to, file: relative(crateDir, ref.file).split(/[\\/]/).join('/'),
         line: lineAt(cache.get(ref.file).src, ref.pos), test: ref.test, item: ref.segs[0] === '::' ? '::' + ref.segs.slice(1).join('::') : ref.segs.join('::') });
     }

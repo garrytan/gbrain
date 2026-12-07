@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, setDefaultTimeout } from 'bun:test';
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 // @ts-expect-error -- plain ESM script with no type declarations
@@ -312,7 +312,10 @@ describe('check-store-boundaries.mjs', () => {
       setup(root);
       const bad = run('--root', root);
       expect(bad.code).toBe(1);
-      expect(bad.stdout).toContain(`${owner} (${ownerDomain}) -> ${target} (${targetDomain}) crosses a domain boundary`);
+      const banned = name.includes('serde path strings') || name.includes('turbofish') ? '[invalid_attribute_path]'
+        : name.includes('#[path]') || name.includes('cfg_attr path') ? '[banned_module_path]'
+        : name.includes('include targets') ? '[banned_include]' : null;
+      expect(bad.stdout).toContain(banned ?? `${owner} (${ownerDomain}) -> ${target} (${targetDomain}) crosses a domain boundary`);
       if (name.includes('memory and question')) {
         expect(bad.stdout).toContain('question_reads (facts) -> generations (pages) crosses a domain boundary');
       }
@@ -493,15 +496,15 @@ describe('check-store-boundaries.mjs', () => {
     expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
   });
 
-  it('does not count documentation text, and survives a #[path] test module outside src', () => {
+  it('ignores documentation text but rejects a #[path] test module outside its directory', () => {
     const root = copyOfGood();
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[doc = "crate::facts::FactRecord"]\npub struct Documented;\n');
     mkdirSync(join(root, 'rust/crates/gbrain-store/tests/common'), { recursive: true });
     writeFileSync(join(root, 'rust/crates/gbrain-store/tests/common/mod.rs'), 'pub fn harmless() {}\n');
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[cfg(test)]\n#[path = "../tests/common/mod.rs"]\nmod common;\n');
     const r = run('--root', root);
-    expect(r.stdout).toContain('all on the allowlist');
-    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('[banned_module_path]');
+    expect(r.code).toBe(1);
   });
 
   it('keeps reading serde paths in an attribute that also carries a doc string', () => {
@@ -638,7 +641,7 @@ describe('check-store-boundaries.mjs', () => {
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(deserialize_with = "crate::/* */facts::de_fact")] struct SerdeComment;\n');
     const bad = run('--root', root);
     expect(bad.code).toBe(1);
-    expect(bad.stdout).toContain('pages (pages) -> facts (facts)');
+    expect(bad.stdout).toContain('[invalid_attribute_path]');
   });
 
   it('review 2: keeps a value-namespace fn named facts from shadowing the facts module path', () => {
@@ -659,7 +662,7 @@ describe('check-store-boundaries.mjs', () => {
       appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${source}\n`);
       const bad = run('--root', root);
       expect(bad.code).toBe(1);
-      expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+      expect(bad.stdout).toContain('[banned_macro_domain_path]');
     }
   });
 
@@ -680,7 +683,7 @@ describe('check-store-boundaries.mjs', () => {
       appendFileSync(join(root, STORE_SRC, 'pages.rs'), `\n${invocation};\n`);
       const bad = run('--root', root);
       expect(bad.code).toBe(1);
-      expect(bad.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+      expect(bad.stdout).toContain('[banned_include]');
     }
   });
 
@@ -704,7 +707,7 @@ describe('check-store-boundaries.mjs', () => {
     addDomain(root, 'differently_named', 'pages');
     const bad = run('--root', root);
     expect(bad.code).toBe(1);
-    expect(bad.stdout).toContain('differently_named (pages) -> facts (facts) crosses a domain boundary');
+    expect(bad.stdout).toContain('[banned_module_path]');
   });
 
   it('review 7: follows a cfg_attr path union with its default module alternative', () => {
@@ -805,39 +808,10 @@ describe('check-store-boundaries.mjs', () => {
       },
       expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
     },
-    {
-      label: 'deciding 2a value final shadow keeps a glob type owner',
-      setup: root => {
-        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
-        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\nfn One() {}\nfn reads(_: One) {}\n');
-      },
-      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
-    },
-    {
-      label: 'deciding 2b type final shadow keeps a glob value owner',
-      setup: root => {
-        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
-        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\ntype One = crate::kv::Kv;\nfn reads() { One; }\n');
-      },
-      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
-    },
-    {
-      label: 'deciding 3 value use alias facts shadows a root glob failclosed',
-      setup: root => {
-        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
-        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\nuse crate::kv::Kv as One;\nfn reads(_: One) {}\n');
-      },
-      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
-    },
-    {
-      label: 'deciding 3 root extern alias shadows a type failclosed',
-      setup: root => {
-        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
-        appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\nextern crate self as facts;\n');
-        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\nuse crate::kv::Kv as One;\nfn reads(_: One) {}\n');
-      },
-      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
-    },
+
+
+
+
     {
       label: 'deciding 4a dead cfg struct facts cannot shadow a module',
       setup: root => {
@@ -850,16 +824,9 @@ describe('check-store-boundaries.mjs', () => {
       setup: root => appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::*;\n#[cfg(any())]\nuse crate::kv as facts;\nfn reads(_: facts::FactRecord) {}\n'),
       expected: '[conditional_binding_shadow]',
     },
+
     {
-      label: 'deciding 4c parenthesized macro_rules shadow does not bind a fake item',
-      setup: root => {
-        appendFileSync(join(root, STORE_SRC, 'facts.rs'), '\npub enum FactKind { One }\n');
-        appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::facts::FactKind::*;\nmacro_rules! One ( () => { () } );\nfn reads(_: One) {}\n');
-      },
-      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
-    },
-    {
-      label: 'deciding 5 inline path child resolves from physical file dirname',
+      label: 'deciding 5 inline directory path is banned',
       setup: root => {
         mkdirSync(join(root, STORE_SRC, 'physical'), { recursive: true });
         writeFileSync(join(root, STORE_SRC, 'physical/child.rs'), 'fn edge() { let _: crate::facts::FactRecord; }\n');
@@ -867,7 +834,7 @@ describe('check-store-boundaries.mjs', () => {
         writeFileSync(join(root, STORE_SRC, 'pages/physical/child.rs'), 'fn harmless() {}\n');
         appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[path = "physical"] mod inline_path { mod child; }\n');
       },
-      expected: 'pages (pages) -> facts (facts) crosses a domain boundary',
+      expected: '[banned_module_path]',
     },
     {
       label: 'deciding 6 core include import alias is rejected',
@@ -896,7 +863,7 @@ describe('check-store-boundaries.mjs', () => {
         writeFileSync(join(root, STORE_SRC, '\\x65xt.inc'), 'let _ = 0;\n');
         appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nfn reads() { include!("\\\\x65xt.inc"); }\n');
       },
-      expected: '[escaped_path_string]',
+      expected: '[banned_include]',
     },
     {
       label: 'deciding 7a escaped serde path is rejected',
@@ -959,7 +926,7 @@ describe('check-store-boundaries.mjs', () => {
         appendFileSync(join(root, STORE_SRC, 'lib.rs'), '\n#[path = "../../../../outside.rs"]\nmod outside;\n');
         addDomain(root, 'outside', 'pages');
       },
-      expected: '[source_outside_rust]',
+      expected: '[banned_module_path]',
     },
   ];
 
@@ -1101,4 +1068,270 @@ describe('check-store-boundaries.mjs', () => {
     expect(out).toContain('crate::v::f()');
     expect(out).toContain("<'a>");
   });
+const SRC = STORE_SRC;
+type SetupHelpers = {
+  allow: (root: string, from: string, to: string) => void;
+  addDomain: (root: string, module: string, domain: string) => void;
+};
+type BanRegression = {
+  id: string;
+  name: string;
+  setup: (root: string, helpers: SetupHelpers) => void;
+  // Actual observed frozen exit status; not a claim about the new checker.
+  baselineExit?: number;
+  expected?: { kind: 'pass' } | { kind: 'owner'; text: string } | { kind: 'diagnostic'; key: BanDiagnostic };
+  note?: string;
+};
+const add = (root: string, file: string, source: string) => appendFileSync(join(root, SRC, file), `\n${source}\n`);
+const pages = (root: string, source: string) => add(root, 'pages.rs', source);
+function put(root: string, file: string, source: string) {
+  const path = join(root, SRC, file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${source}\n`);
+}
+const rootAlias = (root: string) => add(root, 'lib.rs', 'extern crate self as store_root;');
+function one(id: string, name: string, source: string, prep?: BanRegression['setup']): BanRegression {
+  return { id, name, setup(root, helpers) { prep?.(root, helpers); pages(root, source); } };
+}
+
+const banRegressionCases: BanRegression[] = [
+  ...[
+    ['raw identifier', 'r#facts'],
+    ['whitespace', ' facts '],
+    ['comment', 'facts /* module path */'],
+  ].map(([shape, value], i) => one(`C1.${i + 1}`, `bare serde with ${shape}`,
+    `use crate::*; #[serde(with = ${JSON.stringify(value)})] struct BareSerde;`)),
+  ...[
+    ['whitespace', ' ::store_root::facts::de_fact'],
+    ['comment', '/* path prefix */::store_root::facts::de_fact'],
+  ].map(([shape, value], i) => one(`C2.${i + 1}`, `absolute serde after ${shape}`,
+    `#[serde(deserialize_with = ${JSON.stringify(value)})] struct AbsoluteSerde;`, rootAlias)),
+
+  one('C3.1', 'generated core helper alias facts cannot hide root facts',
+    'use crate::*; use crate::kv::helper as facts; fn reads(_: facts::FactRecord) {}', root => {
+      add(root, 'kv.rs', 'macro_rules! make_helper { () => { pub fn helper() {} } } make_helper!();');
+    }),
+  one('C3.2', 'exact local fn dummy alias facts with root glob',
+    'use crate::*; fn dummy(){} use self::dummy as facts; fn reads(_: facts::FactRecord) {}'),
+  one('C3.3', 'generated core helper alias store_root cannot hide extern self',
+    'use crate::kv::helper as store_root; fn reads(_: store_root::facts::FactRecord) {}', root => {
+      rootAlias(root);
+      add(root, 'kv.rs', 'macro_rules! make_helper { () => { pub fn helper() {} } } make_helper!();');
+    }),
+  one('C3.4', 'exact local fn dummy alias store_root with extern self',
+    'fn dummy(){} use self::dummy as store_root; fn reads(_: store_root::facts::FactRecord) {}', rootAlias),
+
+  one('C4.1', 'nested empty any under test cannot become a shadow',
+    '#[cfg(test)] mod tests { use crate::*; #[cfg(all(test,any()))] use crate::kv as facts; #[test] fn reads() { let _: facts::FactRecord; } }'),
+  {
+    id: 'C5.1', name: 'include inc part containing literal path ext',
+    setup(root) {
+      // Keep both sources harmless: rejection must be the include/path ban, not a lucky edge.
+      put(root, 'inc/part.inc', '#[path = "ext.rs"] mod ext;');
+      put(root, 'inc/ext.rs', 'pub fn harmless() {}');
+      pages(root, 'include!("inc/part.inc");');
+    },
+  },
+  one('C6.1', 'dot token relay emits include import then inc invocation',
+    'macro_rules! emit { (.$($t:tt)*) => { $($t)* }; }\nemit!(.use core::include as inc; inc!("hidden.inc"););', root => {
+      put(root, 'hidden.inc', 'fn hidden(_: crate::facts::FactRecord) {}');
+    }),
+  one('C7.1', 'dot facts path in macro arguments cannot disappear',
+    'use crate::*; macro_rules! typed { (.$t:ty) => { fn hidden(_: $t) {} }; } typed!(.facts::FactRecord);'),
+  one('C7.2', 'braced macro pub in argument is not a visibility exclusion',
+    'macro_rules! consume { ($($t:tt)*) => {}; } consume!{pub(in crate::facts::FactRecord)}'),
+  {
+    id: 'C8.1', name: 'inner macro_use exposes a cross domain macro',
+    setup(root) {
+      // No nested mod: avoid accidentally applying macro_use to the stock facts::tests.
+      // Keep the fixture's existing facts -> pages allowance exercised.
+      put(root, 'facts.rs', '#![macro_use]\nmacro_rules! make_fact { () => { () } }\nuse crate::pages::PageRecord;\npub struct FactRecord;');
+      pages(root, 'fn reads() { make_fact!(); }');
+    },
+  },
+  {
+    id: 'C8.2', name: 'cfg_attr macro_use exposes a cross domain macro',
+    setup(root, h) {
+      put(root, 'relay.rs', 'macro_rules! make_fact { () => { () } }');
+      add(root, 'lib.rs', '#[cfg_attr(all(), macro_use)] mod relay;');
+      h.addDomain(root, 'relay', 'facts');
+      pages(root, 'fn reads() { make_fact!(); }');
+    },
+  },
+  {
+    id: 'C8.3', name: 'core pub crate macro relay retains facts path in macro body',
+    setup(root, h) {
+      add(root, 'kv.rs', 'macro_rules! make_fact { () => { $crate::facts::FactRecord } } pub(crate) use make_fact;');
+      h.allow(root, 'kv', 'facts');
+      pages(root, 'use crate::kv::make_fact; fn reads() { let _ = make_fact!(); }');
+    },
+    note: 'Core relay body names $crate::facts; its normal kv -> facts edge is allowed and used.',
+  },
+  {
+    id: 'N1.1', name: 'explicit kv One resolves enum glob reexport owner',
+    setup(root, h) {
+      add(root, 'facts.rs', 'pub enum FactKind { One }');
+      add(root, 'kv.rs', 'pub use crate::facts::FactKind::*;');
+      h.allow(root, 'kv', 'facts');
+      // No direct enum glob in pages. It consumes only a core reexported name.
+      pages(root, 'fn reads() { let _ = crate::kv::One; }');
+    },
+  },
+  ...['facts', 'store_root'].map((alias, i) => one(`N2.${i + 1}`, `generated local submodule dummy alias ${alias}`,
+    `${alias === 'facts' ? 'use crate::*;' : ''}\nmod m { macro_rules! make_dummy { () => { pub fn dummy() {} }; } make_dummy!(); }\nuse self::m::dummy as ${alias}; fn reads(_: ${alias}::${alias === 'facts' ? '' : 'facts::'}FactRecord) {}`,
+    alias === 'store_root' ? rootAlias : undefined)),
+  one('N3b.1', 'conditional k shadows non glob outer kv alias',
+    'use crate::kv as k; fn reads() { #[cfg(any())] struct k; let _: &dyn k::Kv; }'),
+  one('N3b.2', 'conditional root facts item cannot replace real root facts module',
+    'fn reads(_: crate::facts::FactRecord) {}', (root, h) => {
+      add(root, 'lib.rs', '#[cfg(any())] struct facts;');
+      // Explicit pages path keeps allowance used even when the fake struct wins resolution.
+      h.allow(root, 'pages', 'facts');
+    }),
+  ...[
+    ['struct facts', 'use crate::*;', 'facts::FactRecord'],
+    ['struct store_root', '', 'store_root::facts::FactRecord'],
+    ['mod facts {}', 'use crate::*;', 'facts::FactRecord'],
+  ].map(([tokens, prefix, path], i) => one(`N4.${i + 1}`, `stringify ${tokens} is not a binding`,
+    `${prefix} const TEXT: &str = stringify!(${tokens}); fn reads(_: ${path}) {}`,
+    tokens.includes('store_root') ? rootAlias : undefined)),
+  one('N5.1', 'metavariable macro invocation cannot relay include',
+    'macro_rules! relay { ($m:ident, $p:literal) => { $m!($p); }; } relay!(include, "hidden.inc");', root => {
+      put(root, 'hidden.inc', 'fn hidden(_: crate::facts::FactRecord) {}');
+    }),
+];
+
+banRegressionCases.push(
+  one('N6c.1', 'skip_serializing_if escaped path string',
+    String.raw`#[serde(skip_serializing_if = "crate::f\x61cts::skip")] struct SkipEscaped;`),
+  one('N6c.2', 'skip_serializing_if absolute path string',
+    '#[serde(skip_serializing_if = "::store_root::facts::skip")] struct SkipAbsolute;', rootAlias),
+  ...['serialize', 'deserialize'].flatMap((direction, i) => [
+    one(`N6c.${i * 2 + 3}`, `serde bound ${direction} escaped type text`,
+      String.raw`#[serde(bound(${direction} = "T: Into<crate::f\x61cts::FactRecord>"))] struct Bound<T>(T);`),
+    one(`N6c.${i * 2 + 4}`, `serde bound ${direction} absolute type text`,
+      `#[serde(bound(${direction} = "T: Into<::store_root::facts::FactRecord>"))] struct Bound<T>(T);`, rootAlias),
+  ]),
+  one('N7.1', 'mutable reference absolute store_root path',
+    'fn reads(_: &mut ::store_root::facts::FactRecord) {}', rootAlias),
+  one('N7.2', 'return position absolute store_root path',
+    'fn reads() -> ::store_root::facts::FactRecord { loop {} }', rootAlias),
+  one('R2a.1', 'isolated value declaration cannot hide root glob type owner',
+    'use crate::*; fn facts() {} fn reads(_: facts::FactRecord) {}'),
+  one('R2b.1', 'isolated type declaration cannot hide root glob value path',
+    'use crate::*; type facts = dyn crate::kv::Kv; fn reads() { facts::de_fact(); }'),
+  one('R4c.1', 'uninvoked parenthesized macro fake body must not bind struct facts',
+    'use crate::*; macro_rules! fake (()=>{struct facts;}); fn reads(_: facts::FactRecord) {}'),
+
+  one('C3.2b', 'allowlisted ordinary local dummy alias facts remains supported',
+    'use crate::*; fn dummy(){} use self::dummy as facts; fn reads(_: facts::FactRecord) {}', (root, h) => {
+      h.allow(root, 'pages', 'facts');
+    }),
+);
+
+
+
+/**
+ * Baseline values below are observations, not new-checker results.
+ * Replacements R2a/R2b/C3/N2/R4c never consume a direct enum glob.
+ * Ordinary function aliases are NOT banned: do not add allowance-only rejection controls.
+ * New diagnostic names are supplied by the integrating owner, never invented here.
+ */
+const alreadyRejected = new Set(['C3.2', 'C3.4', 'N7.2', 'R2a.1', 'R4c.1']);
+const diagnosticsById: Record<string, BanDiagnostic> = {
+  'C1.1': 'invalidAttributePath', 'C1.2': 'invalidAttributePath', 'C1.3': 'invalidAttributePath',
+  'C2.1': 'absoluteAttributePath', 'C2.2': 'absoluteAttributePath',
+  'C3.1': 'generatedBinding', 'C3.3': 'generatedBinding',
+  'C4.1': 'emptyCfg', 'C5.1': 'include', 'C6.1': 'include',
+  'C8.1': 'macroUse', 'C8.2': 'macroUse', 'C8.3': 'macroDomainPath',
+  'N2.1': 'generatedBinding', 'N2.2': 'generatedBinding',
+  'N3b.1': 'emptyCfg', 'N3b.2': 'emptyCfg',
+  'N5.1': 'computedMacroPath',
+  'N6c.1': 'escapedPathString', 'N6c.2': 'absoluteAttributePath',
+  'N6c.3': 'escapedPathString', 'N6c.4': 'absoluteAttributePath',
+  'N6c.5': 'escapedPathString', 'N6c.6': 'absoluteAttributePath',
+};
+for (const c of banRegressionCases) {
+  c.baselineExit = alreadyRejected.has(c.id) ? 1 : 0;
+  c.expected = c.id === 'C3.2b' ? { kind: 'pass' } : diagnosticsById[c.id]
+    ? { kind: 'diagnostic', key: diagnosticsById[c.id] }
+    : { kind: 'owner', text: 'pages (pages) -> facts (facts) crosses a domain boundary' };
+  if (c.baselineExit === 1) c.note = 'Existing frozen rejection, NOT a fail-first bypass; isolated regression control.';
+}
+
+
+  const diagnosticNames: Record<BanDiagnostic, string> = {
+    invalidAttributePath: 'invalid_attribute_path', absoluteAttributePath: 'invalid_attribute_path',
+    generatedBinding: 'banned_generated_item_import', emptyCfg: 'empty_cfg_predicate',
+    include: 'aliased_include', macroUse: 'banned_macro_use', macroDomainPath: 'banned_macro_domain_path',
+    computedMacroPath: 'banned_macro_loader', escapedPathString: 'escaped_path_string',
+  };
+  for (const c of banRegressionCases) it(`ban ${c.id}: ${c.name}`, () => {
+    const root = copyOfGood(); c.setup(root, { allow, addDomain });
+    const result = run('--root', root), expected = c.expected!;
+    expect(result.code).toBe(expected.kind === 'pass' ? 0 : 1);
+    if (expected.kind === 'owner') expect(result.stdout).toContain(expected.text);
+    else if (expected.kind === 'diagnostic') {
+      const code = c.id === 'C5.1' ? 'banned_include'
+        : c.id.startsWith('N6c.') && ['N6c.3', 'N6c.5'].includes(c.id) ? 'invalid_bound_path'
+        : c.id.startsWith('N6c.') && ['N6c.2', 'N6c.4', 'N6c.6'].includes(c.id) ? 'absolute_attribute_path'
+        : diagnosticNames[expected.key];
+      expect(result.stdout).toContain(`[${code}]`);
+    }
+  });
+
+  it('ban C9: both Rust workflow filters include install dependencies', () => {
+    const yaml = readFileSync(join(REPO_ROOT, '.github/workflows/rust-engine.yml'), 'utf8');
+    const sections = [yaml.slice(yaml.indexOf('  pull_request:'), yaml.indexOf('  push:')), yaml.slice(yaml.indexOf('  push:'), yaml.indexOf('  workflow_dispatch:'))];
+    for (const section of sections) for (const file of ['scripts/ci-bun-install.ts', 'bun.lock', 'package.json']) expect(section).toContain(`- '${file}'`);
+  });
+
+  it('ban policy: every source include delimiter and alias rejects even without an edge', () => {
+    for (const source of ['include!("safe.inc");', 'std::include!["safe.inc"];', '::core::include!{"safe.inc"};', 'use core::include as inc; inc!("safe.inc");', 'use std::include; include!("safe.inc");']) {
+      const root = copyOfGood(); writeFileSync(join(root, STORE_SRC, 'safe.inc'), 'fn harmless() {}'); pages(root, source);
+      expect(run('--root', root).code).toBe(1);
+    }
+  });
+  it('ban policy: all macro attribute spellings reject without a dependency edge', () => {
+    for (const source of ['#![macro_use]', '#[macro_use] mod m {}', '#[cfg_attr(unix, macro_use)] mod m {}', '#[macro_export] macro_rules! m { () => {} }', '#[cfg_attr(unix, macro_export)] macro_rules! m { () => {} }']) {
+      const root = copyOfGood(); pages(root, source); const r = run('--root', root);
+      expect(r.code).toBe(1); expect(r.stdout).toContain(source.includes('macro_export') ? '[banned_macro_export]' : '[banned_macro_use]');
+    }
+  });
+  it('ban policy: macro-generated structs cannot be imported even within an allowed domain', () => {
+    const root = copyOfGood(); add(root, 'kv.rs', 'macro_rules! generate { () => { pub struct Generated; }; } generate!();');
+    pages(root, 'use crate::kv::Generated;'); const r = run('--root', root);
+    expect(r.code).toBe(1); expect(r.stdout).toContain('[banned_generated_item_import]');
+  });
+  it('ban S4: an earlier macro does not turn real pub in visibility into a reference', () => {
+    const root = copyOfGood(); pages(root, 'stringify!(harmless); pub(in crate::pages) struct Visible;');
+    expect(run('--root', root).code).toBe(0);
+  });
+  it('ban S5: serde conversion keys use the type namespace', () => {
+    for (const key of ['from', 'try_from', 'into', 'remote']) {
+      const root = copyOfGood(); pages(root, `struct Local; #[serde(${key} = "Local")] struct Wrapper;`);
+      expect(run('--root', root).code).toBe(0);
+    }
+  });
+  it('ban NS2: same-owner type and function flags do not erase a valid callback', () => {
+    for (const source of ['enum Local {} fn Local() {}', 'fn Local() {} enum Local {}']) {
+      const root = copyOfGood(); pages(root, `${source} #[serde(default = "Local")] struct Wrapper;`);
+      expect(run('--root', root).code).toBe(0);
+    }
+  });
+  it('ban N4: qualified macro argument tokens also never bind names', () => {
+    const root = copyOfGood(); pages(root, 'use crate::*; std::stringify!(struct facts); fn read(_: facts::FactRecord) {}');
+    const r = run('--root', root); expect(r.code).toBe(1); expect(r.stdout).toContain('pages (pages) -> facts (facts)');
+  });
+  it('ban N6c: unresolved bound paths fail closed but core type paths resolve', () => {
+    const badRoot = copyOfGood(); pages(badRoot, '#[serde(bound(serialize = "T: crate::kv::Missing"))] struct Wrapper<T>(T);');
+    const r = run('--root', badRoot); expect(r.code).toBe(1); expect(r.stdout).toContain('[unresolved_bound_path]');
+    const goodRoot = copyOfGood(); pages(goodRoot, '#[serde(bound(deserialize = "T: crate::kv::Kv"))] struct Wrapper<T>(T);');
+    expect(run('--root', goodRoot).code).toBe(0);
+  });
+  it('ban N3b: conditional non-glob shadow refuses a nonempty predicate too', () => {
+    const root = copyOfGood(); pages(root, 'use crate::kv as k; fn f() { #[cfg(windows)] struct k; let _: &dyn k::Kv; }');
+    const r = run('--root', root); expect(r.code).toBe(1); expect(r.stdout).toContain('[conditional_binding_shadow]');
+  });
+
 });

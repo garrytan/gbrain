@@ -5,3 +5,5 @@
 - Check source loaded through literal module paths and include targets, including files outside the source directory.
 - Run fail-first boundary regression tests in Rust CI and keep test modules under the dependency check.
 - Correct the existing dependency count from 680 to 685. Five pre-existing edges were hidden by the old resolver. Known loss: the shrink-only ratchet starts five higher than the old file claimed; no runtime dependencies change.
+
+The store dependency guard now rejects unsupported source-loading and macro forms instead of approximating Rust expansion. Strict serde paths and macro-argument scanning close the additional bypasses. Rust CI also runs when install dependencies change.

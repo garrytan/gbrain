@@ -74,6 +74,9 @@ on:
   pull_request:
     paths:
       - 'rust/**'
+      - 'scripts/ci-bun-install.ts'
+      - 'bun.lock'
+      - 'package.json'
       - 'src/core/rust-engine**'
       - 'src/core/rust-engine/**'
       - 'test/engine-parity/**'
@@ -111,6 +114,9 @@ on:
     branches: [master]
     paths:
       - 'rust/**'
+      - 'scripts/ci-bun-install.ts'
+      - 'bun.lock'
+      - 'package.json'
       - 'src/core/rust-engine**'
       - 'src/core/rust-engine/**'
       - 'test/engine-parity/**'
