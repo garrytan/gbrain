@@ -230,7 +230,7 @@ describeAddon('a member key on the protocol v3 wire', () => {
     } finally { await client.disconnect().catch(() => undefined); }
   });
 
-  test('M13: a member gets no positions capability or write position and cannot send min_position', async () => {
+  test('M13: a member gets no positions capability or write position', async () => {
     wireOpen = true;
     const raw = await rawPeer(keys.bob, ['positions', 'txn']);
     try {
@@ -241,12 +241,26 @@ describeAddon('a member key on the protocol v3 wire', () => {
       expect(write.ok).toBe(true);
       expect(await bodyOf('notes/bob-position')).toBe('Written.');
       expect({ caps: raw.hello.caps, position: write.position }).toEqual({ caps: ['txn'], position: undefined });
+    } finally { raw.close(); }
+  });
+
+  test('M13: a member transaction commit returns no position', async () => {
+    wireOpen = true;
+    const raw = await rawPeer(keys.bob, ['positions', 'txn']);
+    try {
       const begin = await raw.send({ t: 'txn', op: 'begin' });
       expect(begin.ok).toBe(true);
       const txn = decodeValue(begin.value as Wire) as string;
       const commit = await raw.send({ t: 'txn', op: 'commit', txn });
       expect({ ok: commit.ok, value: decodeValue(commit.value as Wire) }).toEqual({ ok: true, value: null });
-      const read = await raw.send({ t: 'call', member: 'getPage', args: encodeValue(['notes/bob-position', {}]), min_position: 'cp1:0.0' });
+    } finally { raw.close(); }
+  });
+
+  test('M13: a member cannot send min_position', async () => {
+    wireOpen = true;
+    const raw = await rawPeer(keys.bob, ['positions']);
+    try {
+      const read = await raw.send({ t: 'call', member: 'getPage', args: encodeValue(['notes/bob-shared', {}]), min_position: 'cp1:0.0' });
       expect(read.ok).toBe(false);
       expect((decodeError(read.error as never) as Failure).reason).toBe('frame_malformed');
     } finally { raw.close(); }
