@@ -79,6 +79,19 @@ function pageIdGuarded(): Set<string> {
   return new Set([...src.slice(start, end).matchAll(/^\s+(\w+):/gm)].map(m => m[1]!));
 }
 
+/** A record initializer is exempt only when the entire expression is the null literal. */
+function buildsRecord(source: string): boolean {
+  return /\brecord:\s*(?!CallerAccess|null\b)\w/.test(source);
+}
+
+test('the record-build exemption accepts only a complete null initializer, not its prefix or type syntax', () => {
+  expect(buildsRecord('const x = { record: null };')).toBe(false);
+  expect(buildsRecord('type X = { record: CallerAccess };')).toBe(false);
+  for (const value of ['someRecord', 'null ?? x', 'null || x', 'condition ? null : x', '(null ?? x)', 'makeRecord()']) {
+    expect(buildsRecord(`const x = { record: ${value} };`)).toBe(true);
+  }
+});
+
 describe('the A1 pin file', () => {
   test('has the header, and each row is a served remote read with no page-id guard and a one-line hazard', () => {
     expect(header).toBe('member\thazard');
@@ -232,7 +245,7 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     // The literal `record: null` (a held-hit row with no row, remote-hit-scope.ts) builds no record and is the one exemption.
     const stripped = (f: string, text: string) => f === 'auth.ts' ? text.split(memberBuild).join('') : text;
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
-      .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess|null\b)\w/.test(stripped(f, read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, ''))));
+      .filter(f => /floorRemote:\s*true/.test(stripped(f, read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, ''))) || buildsRecord(stripped(f, read(`${dir}/${f}`))));
     expect(hits).toEqual([]);
   });
 
