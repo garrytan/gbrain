@@ -93,7 +93,11 @@ const extract_entities: Operation = {
     const found = extractEntities(screened.text as string);
     const capped = found.slice(0, MAX_EXTRACT_ENTITIES);
     // GBRA-431: a source page the remote caller cannot read is treated exactly as a missing one (no backlink to it).
-    const sourceHidden = await remoteTargetHidden(ctx.engine, ctx.remote, ctx.sourceId || 'default', sourceSlug);
+    const sourceId = ctx.sourceId || 'default';
+    const sourceHidden = await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, sourceSlug);
+    // A redacted source slug names no page: the trust the stub restates is read from the page the caller's own slug
+    // names (by id, so that slug is never stored), when the caller may read it, and no backlink is made.
+    const sourceRedacted = sourceSlug === p.source_slug ? undefined : { pageId: await readableSourcePageId(ctx, sourceId, p.source_slug as string) };
     const results = await enrichEntities(
       ctx.engine,
       capped.map((e) => ({ entityName: e.name, entityType: e.type, context: e.context, sourceSlug })),
@@ -102,6 +106,7 @@ const extract_entities: Operation = {
         ...(ctx.sourceId ? { sourceId: ctx.sourceId } : {}),
         ctx,
         sourceHidden,
+        ...(sourceRedacted ? { sourceRedacted } : {}),
         // Pure local DB writes — no external API call to pace, so the
         // system-load capacity gate would only stall the caller.
         throttle: false,
@@ -334,3 +339,10 @@ async function reviewDecision(ctx: OperationContext, action: ReviewDecision, slu
 export const extractionOperations: Operation[] = [
   extract_entities, extraction_pending, extraction_review,
 ];
+
+/** The id of the page `slug` names in `sourceId` (soft-deleted included, as a trust read takes it), or null when the caller may not read it or no row holds it. */
+async function readableSourcePageId(ctx: OperationContext, sourceId: string, slug: string): Promise<number | null> {
+  if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) return null;
+  const [row] = await ctx.engine.readPageTrustRows({ keys: [{ source_id: sourceId, slug }], includeDeleted: true });
+  return row ? Number(row.id) : null;
+}

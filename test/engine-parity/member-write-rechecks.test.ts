@@ -758,3 +758,29 @@ describe('engine parity: a storage failure in the write-time check of an existin
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
+
+describe('engine parity: a redacted source slug never chooses which page passes on its trust or takes the backlink', () => {
+  test('under redact a member\'s stubs take the tier of the page the caller named, and no backlink goes to the page at the redacted spelling, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      // Lower case, as a stored slug is, so the page the caller names is the one this test seeds.
+      const named = `notes/${TOKEN.toLowerCase()}`;
+      await arm.engine.putPage(named, { type: 'note', title: 'Pasted', compiled_truth: 'Pasted notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      const tier = async (slug: string) => (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug }] }))[0]?.trust_tier;
+      const page = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: named }] }))[0]!;
+      await arm.engine.lowerTrustTier('pages', [Number(page.id)], 'external_untrusted', null);
+      // The first call shows the redacted spelling; a page then takes it, so a lookup by that spelling would find it.
+      const first = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Lee Example went well.', named));
+      const spelling = String((await arm.engine.getPage(OTHER, { sourceId: SRC }))?.frontmatter?.source ?? '');
+      await arm.engine.putPage(spelling, { type: 'note', title: 'Other', compiled_truth: 'Another page.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      const second = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', named));
+      const links = [...await arm.engine.getLinks(OTHER, { sourceId: SRC } as never), ...await arm.engine.getLinks(STUB, { sourceId: SRC } as never)];
+      const stored = `${await storedText(arm.engine, OTHER)}\n${await storedText(arm.engine, STUB)}`;
+      expect({ backend: arm.backend, outcomes: [first.outcome, second.outcome], redacted: spelling.startsWith('notes/<REDACTED:'), leaks: stored.toLowerCase().includes(TOKEN.toLowerCase()),
+        tiers: [await tier(OTHER), await tier(STUB)], links: links.map(l => l.to_slug) })
+        .toEqual({ backend: arm.backend, outcomes: ['written', 'written'], redacted: true, leaks: false, tiers: ['external_untrusted', 'external_untrusted'], links: [] });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});

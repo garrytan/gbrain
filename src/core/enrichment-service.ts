@@ -39,7 +39,7 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { remoteReadPolicySql, remoteTargetHidden, remoteTargetUnreadable } from './persistence/page-visibility.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
-import { deriveTrust, lowerDerivedPageIn, lowerToDerivedTier } from './trust/taint.ts';
+import { deriveTrust, lowerDerivedPageIn, lowerToDerivedTier, type TaintRef } from './trust/taint.ts';
 import { derivedGateConfig, derivedGateInput, recordTimelineFlag, timelineRowAllowed } from './trust/derived-gate.ts';
 import { assessTimelineForGate } from './write-gate.ts';
 import { renderTimelineEntry, spliceTimelineBlock } from './timeline-write-through.ts';
@@ -79,7 +79,23 @@ export interface EnrichmentTrustOptions {
   ctx?: OperationContext;
   /** GBRA-431: the source page exists but the remote caller cannot read it, so it is treated exactly as a missing page (no taint read from it, no backlink to it). */
   sourceHidden?: boolean;
+  /**
+   * secrets.on_write redacted the source slug, so the stored slug is its redacted spelling, which names no page: no
+   * backlink is made to it, and its timeline entry carries no link. `pageId` is the page the caller's own slug names
+   * when the caller may read it (that page's trust passes on, read by id so its slug is never stored), else null.
+   */
+  sourceRedacted?: { pageId: number | null };
 }
+
+/** The source page whose trust a stub and its timeline entry restate: by id when its slug was redacted (sourceRedacted). */
+function sourceTaintRef(sourceId: string, request: EnrichmentRequest, opts?: EnrichmentTrustOptions): TaintRef {
+  const pageId = opts?.sourceRedacted?.pageId;
+  if (pageId != null) return { table: 'pages', id: pageId };
+  return { table: 'pages', sourceId, slug: request.sourceSlug, hidden: opts?.sourceHidden === true || opts?.sourceRedacted !== undefined };
+}
+
+/** Whether the stored source slug may take a backlink: not when the caller cannot read the page, or its slug was redacted. */
+const sourceUnlinkable = (opts?: EnrichmentTrustOptions) => opts?.sourceHidden === true || opts?.sourceRedacted !== undefined;
 
 export interface EnrichmentResult {
   slug: string;
@@ -209,6 +225,8 @@ interface ManagedEntity {
   derivation: Awaited<ReturnType<typeof deriveTrust>>;
   sourceId: string;
   sourceSlug: string;
+  /** False when the source slug was redacted: its timeline entry carries no link, so the publication derives no backlink. */
+  sourceLinked: boolean;
   stub: { frontmatter: Record<string, unknown>; content: string; type: 'person' | 'company'; title: string } | null;
   entry: { date: string; summary: string; source: string } | null;
   /** The stub's markdown carries the bullet (the page add_timeline_entry would have left after it). */
@@ -246,7 +264,7 @@ async function planEntityOnce(
   const trusted = opts?.trusted === true;
   const scope = opts?.sourceId ? { sourceId: opts.sourceId } : undefined;
   // #5575 I2: a stub and its timeline row restate the source page's mention, so they carry its taint (capped at agent_written).
-  const derivation = await deriveTrust(engine, [{ table: 'pages', sourceId, slug: request.sourceSlug, hidden: opts?.sourceHidden === true }], { channel: 'derive:enrichment' });
+  const derivation = await deriveTrust(engine, [sourceTaintRef(sourceId, request, opts)], { channel: 'derive:enrichment' });
   const ctx = opts?.ctx;
   // #6262: a managed brain refuses direct writes, so each one goes through the coordinator under the caller's authority.
   const managedBrain = await managedPersistenceEnabled(engine);
@@ -393,7 +411,7 @@ async function planEntityOnce(
     };
     if (managed) {
       // No direct-write fallback: a refusal or a pending write reaches the caller as its envelope.
-      return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: { frontmatter, content, type, title }, entry: null, inline: false,
+      return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: opts?.sourceRedacted === undefined, stub: { frontmatter, content, type, title }, entry: null, inline: false,
         result: { slug, action: 'created', ...(!trusted ? { quarantined: true } : {}), tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
     }
@@ -405,7 +423,7 @@ async function planEntityOnce(
     } catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
-  if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: null, entry: null, inline: false,
+  if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: opts?.sourceRedacted === undefined, stub: null, entry: null, inline: false,
     result: { slug, action, tier, backlinkCreated: false, timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
 
   // 4-5. An existing page takes its timeline entry and backlink in one transaction: on the row and revision the call
@@ -417,7 +435,7 @@ async function planEntityOnce(
     // refuses it after the recheck as before. A refused recheck wrote nothing, so the name answers as not found.
     let done: { value: Mentioned } | null;
     try {
-      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust, opts?.sourceHidden || !lockableSlug(request.sourceSlug) ? [] : [{ sourceId, slug: request.sourceSlug }])
+      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust, sourceUnlinkable(opts) || !lockableSlug(request.sourceSlug) ? [] : [{ sourceId, slug: request.sourceSlug }])
         : { value: await maintenanceTransaction(engine, mentionIn!, derivation.trust) };
     } catch (error) { throw mentionRefusal(slug, error); }
     if (!done) return notFound();
@@ -454,7 +472,7 @@ interface Mentioned { timelineAdded: boolean; backlinkCreated: boolean }
 async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | undefined, opts: EnrichmentTrustOptions | undefined,
   request: EnrichmentRequest, sourceId: string, scope: { sourceId: string } | undefined, slugNow: () => string,
   derivation: Awaited<ReturnType<typeof deriveTrust>>): Promise<(tx: BrainEngine) => Promise<Mentioned>> {
-  const entry = timelineEntryFor(request.sourceSlug, request.context);
+  const entry = timelineEntryFor(request.sourceSlug, request.context, opts?.sourceRedacted === undefined);
   // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
   const assessment = assessTimelineForGate(entry, derivedGateInput(derivation.trust), await derivedGateConfig(engine));
   const remoteCaller = ctx !== undefined && ctx.remote !== false;
@@ -466,7 +484,7 @@ async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | und
       if (added) await recordTimelineFlag(tx, assessment, { slug, source_id: sourceId, ...entry });
       timelineAdded = true;
     }
-    if (opts?.sourceHidden) return { timelineAdded, backlinkCreated: false };
+    if (sourceUnlinkable(opts)) return { timelineAdded, backlinkCreated: false };
     await tx.lockPageKeys([{ sourceId, slug: request.sourceSlug }]);
     const linkable = remoteCaller ? !await remoteTargetUnreadable(tx, ctx!.remote, sourceId, request.sourceSlug)
       : !!await tx.readPageSnapshot(request.sourceSlug, { sourceId, includeDeleted: true });
@@ -522,7 +540,7 @@ export async function enrichEntities(
     if (config?.throttle !== false) {
       await waitForCapacity({ maxAttempts: 5 }); // shorter timeout for batch items
     }
-    const plan = () => planEntity(engine, req, { trusted: config?.trusted, sourceId: config?.sourceId, ctx: config?.ctx, sourceHidden: config?.sourceHidden });
+    const plan = () => planEntity(engine, req, { trusted: config?.trusted, sourceId: config?.sourceId, ctx: config?.ctx, sourceHidden: config?.sourceHidden, sourceRedacted: config?.sourceRedacted });
     let step: EnrichmentResult | ManagedEntity;
     try {
       step = await plan();
@@ -544,8 +562,9 @@ function lockableSlug(slug: string): boolean {
   try { validateSlug(slug); return true; } catch { return false; }
 }
 
-const timelineEntryFor = (sourceSlug: string, context: string) =>
-  ({ date: new Date().toISOString().split('T')[0] ?? '', summary: `Referenced in [${sourceSlug}](${sourceSlug}) — ${context}`, source: sourceSlug });
+/** A mention's timeline entry; `linked: false` (a redacted source slug) leaves out the link a managed publication would turn into a backlink. */
+const timelineEntryFor = (sourceSlug: string, context: string, linked = true) =>
+  ({ date: new Date().toISOString().split('T')[0] ?? '', summary: `Referenced in ${linked ? `[${sourceSlug}](${sourceSlug})` : sourceSlug} — ${context}`, source: sourceSlug });
 
 /**
  * Completes a managed entity's plan with its timeline bullet: the gate decides whether it is written and whether a stub
@@ -556,7 +575,7 @@ const timelineEntryFor = (sourceSlug: string, context: string) =>
  */
 async function managedEntity(engine: BrainEngine, step: ManagedEntity, context: string): Promise<ManagedEntity> {
   if (step.stub !== null) throw managedSecondWrite(step.result.slug, 'a new entity page');
-  const entry = timelineEntryFor(step.sourceSlug, context);
+  const entry = timelineEntryFor(step.sourceSlug, context, step.sourceLinked);
   // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
   const assessment = assessTimelineForGate(entry, derivedGateInput(step.derivation.trust), await derivedGateConfig(engine));
   if (!timelineRowAllowed(assessment)) return step;
