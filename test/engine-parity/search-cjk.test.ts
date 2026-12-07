@@ -21,11 +21,29 @@ import type { SearchResult } from '../../src/core/types.ts';
 import { parityArms, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
+import { hybridSearch } from '../../src/core/search/hybrid.ts';
 
 const { parityTest } = parityArms(testBackends());
 
 const round = (n: number) => Math.round(n * 1e4) / 1e4;
 const view = (rows: SearchResult[]) => rows.map((r) => ({ slug: r.slug, chunk_index: r.chunk_index, type: r.type, score: round(r.score) }));
+
+/** Scores as the arm returned them: the OR, phrase and tier cases compare them byte for byte. */
+const exact = (rows: SearchResult[]) => rows.map((r) => ({ slug: r.slug, chunk_index: r.chunk_index, score: r.score }));
+
+/** Pages for the OR, quoted-phrase, per-page window and keyless cases. */
+async function seedOrCorpus(engine: BrainEngine): Promise<void> {
+  const page = (slug: string, texts: string[]) =>
+    seedPage(engine, { slug, input: { type: 'note', title: slug, compiled_truth: texts.join('\n\n'), timeline: '' }, chunks: texts.map((t, i) => chunk(i, t)) });
+  await page('notes/tokyo-only', ['東京の天気は晴れ']);
+  await page('notes/osaka-only', ['大阪の天気は雨']);
+  await page('notes/both', ['東京と大阪の天気']);
+  await page('notes/spaced-tower', ['東京 タワー の写真']);
+  await page('notes/spaced-tower-osaka', ['東京 タワー と大阪の写真']);
+  await page('notes/glued-tower', ['東京タワーの写真']);
+  await page('notes/kyoto-long', Array.from({ length: 7 }, (_, i) => `${'京都'.repeat(4)} 段落${i}`));
+  await page('notes/kyoto-short', ['京都']);
+}
 
 async function seedCorpus(engine: BrainEngine): Promise<void> {
   const page = (slug: string, type: 'note' | 'concept', title: string, texts: string[]) =>
@@ -141,6 +159,76 @@ describe('engine parity: CJK keyword search', () => {
       expect((out['存在しない'] as { count: number }).count).toBe(0);
       out.window = view(await engine.searchKeywordPages('東京', undefined, { limit: 2, offset: 1 }));
       out.typed = await engine.countKeywordPages('東京', { type: 'concept' });
+      return out;
+    },
+  );
+
+  parityTest(
+    'a CJK query with OR matches either alternative on every keyword member',
+    { methods: ['searchKeyword', 'searchKeywordChunks', 'countKeywordPages', 'searchKeywordPages'] },
+    async (engine) => {
+      await seedOrCorpus(engine);
+      const q = '東京 OR 大阪';
+      const pages = exact(await engine.searchKeyword(q, { limit: 20 }));
+      const slugs = pages.map((r) => r.slug);
+      // One word is enough: the pages holding only one of the two words are matches.
+      expect(slugs).toContain('notes/tokyo-only');
+      expect(slugs).toContain('notes/osaka-only');
+      expect(slugs).not.toContain('notes/kyoto-long');
+      // A page holding both words ranks above one holding a single word.
+      expect(slugs.indexOf('notes/both')).toBeLessThan(slugs.indexOf('notes/tokyo-only'));
+      const chunks = exact(await engine.searchKeywordChunks(q, { limit: 40 }));
+      expect(chunks.map((r) => r.slug)).toContain('notes/osaka-only');
+      const count = await engine.countKeywordPages(q);
+      expect(count).toBe(pages.length);
+      const paged = exact(await engine.searchKeywordPages(q, undefined, { limit: 20 }));
+      expect(sorted(paged.map((r) => r.slug))).toEqual(sorted(slugs));
+      return { pages, chunks, count, paged };
+    },
+  );
+
+  parityTest(
+    'a quoted CJK phrase stays one required term, and the OR fallback never relaxes it',
+    { methods: ['searchKeyword'] },
+    async (engine) => {
+      await seedOrCorpus(engine);
+      // One quoted phrase is one term: it needs the fallback no more than a one-word query does.
+      const phrase = exact(await engine.searchKeyword('"東京 タワー"', { limit: 20, orFallback: true }));
+      expect(sorted(phrase.map((r) => r.slug))).toEqual(['notes/spaced-tower', 'notes/spaced-tower-osaka']);
+      // The phrase plus a word: the fallback ranks on the word but keeps the phrase required.
+      const mixed = exact(await engine.searchKeyword('"東京 タワー" 大阪', { limit: 20, orFallback: true }));
+      expect(mixed.map((r) => r.slug)).toEqual(['notes/spaced-tower-osaka', 'notes/spaced-tower']);
+      const strict = exact(await engine.searchKeyword('"東京 タワー" 大阪', { limit: 20 }));
+      expect(strict.map((r) => r.slug)).toEqual(['notes/spaced-tower-osaka']);
+      return { phrase, mixed, strict };
+    },
+  );
+
+  parityTest(
+    'a CJK page window holds one row per page however many chunks the first page matches',
+    { methods: ['searchKeyword'] },
+    async (engine) => {
+      await seedOrCorpus(engine);
+      // Seven chunks of one page outrank the other page's single chunk; the window still holds both pages.
+      const first = exact(await engine.searchKeyword('京都', { limit: 2 }));
+      expect(first.map((r) => r.slug)).toEqual(['notes/kyoto-long', 'notes/kyoto-short']);
+      const second = exact(await engine.searchKeyword('京都', { limit: 1, offset: 1 }));
+      expect(second.map((r) => r.slug)).toEqual(['notes/kyoto-short']);
+      return { first, second };
+    },
+  );
+
+  parityTest(
+    'keyless hybridSearch ranks a CJK OR-fallback query the same on every arm',
+    { methods: ['searchKeyword'] },
+    async (engine) => {
+      await seedOrCorpus(engine);
+      const out: Record<string, unknown> = {};
+      for (const q of ['東京 大阪', '東京 OR 大阪', '"東京 タワー" 大阪']) {
+        const rows = await hybridSearch(engine, q, { limit: 10, useCache: false });
+        out[q] = rows.map((r) => ({ slug: r.slug, score: r.score }));
+      }
+      expect((out['東京 大阪'] as { slug: string }[])[0]!.slug).toBe('notes/both');
       return out;
     },
   );
