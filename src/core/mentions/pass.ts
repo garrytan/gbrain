@@ -167,6 +167,7 @@ async function sourcesInScope(engine: BrainEngine, sourceId?: string): Promise<s
 function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy): string {
   return createHash('sha256').update(JSON.stringify({
     types, crossSource, ignore: [...policy.ignore].map(n => n.toLowerCase()).sort(),
+    allow: [...(policy.allow ?? [])].map(n => n.toLowerCase()).sort(),
     aliasDeny: [...policy.aliasDeny].map(n => n.toLowerCase()).sort(), multiword: policy.multiwordAliases, siblings: policy.siblingMerge,
   })).digest('hex').slice(0, 16);
 }
