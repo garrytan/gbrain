@@ -162,7 +162,6 @@ readSourcesNotReadable	the readable set and `excludePrivate` come from the clien
 readStoredSlugSpellings	Client picks scope and the after cursor; pages through stored slugs of any source (enumeration); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readTransactionSettings	operator settings; no remote need
 readVisibleVariantPages	Client picks sourceId, slugs and excludePrivate; returns title, type and frontmatter of named pages in any source; severity: medium; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
-readWriteRequest	Client picks principal and request uuid; returns the full write request row of any principal. S5 whole-op work does not cover it; severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readWriteRequestsByRequestIds	the principal comes from the client, so a caller could read the write requests of another principal; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readWriterSlugFence	the principal comes from the client, so a caller could read another OAuth client's or local writer's slug fence; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 relationalChainHop	client picks page ids; the server does not check that the caller may read those pages

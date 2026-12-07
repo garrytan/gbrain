@@ -945,6 +945,10 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     ownPrincipal('readWriterSlugFence', 'writer slug fence', p.kind, p.id);
     return run(principal, ...rest);
   },
+  readWriteRequest: (_e, grant, [kind, id, requestId]) => {
+    ownPrincipal('readWriteRequest', 'write request', kind, id);
+    return { args: [kind, id, requestId], mapAnswer: answer => answer && grant.has((answer as Raw).source_id as string) ? answer : null };
+  },
   readWriteRequestsByRequestIds: async (e, _grant, [kind, id, ...rest], { route }) => {
     if (!(await ownStdioReceipts(e, route, kind, id))) {
       ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
