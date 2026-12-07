@@ -128,7 +128,11 @@ fn a_sync_upsert_binds_no_page_and_keeps_the_rows_page_on_a_repeat() {
     store
         .upsert_file_row("sync", &row("b.png", Some("notes/other"), json!({})))
         .unwrap();
-    assert_eq!(page_of("b.png"), json!(plan), "a sync repeat keeps the page id");
+    assert_eq!(
+        page_of("b.png"),
+        json!(plan),
+        "a sync repeat keeps the page id"
+    );
     assert_eq!(slug_of("b.png"), "notes/plan", "and the page slug");
     store
         .upsert_file_row("sync", &row("s.png", Some("notes/other"), json!({})))
