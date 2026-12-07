@@ -79,7 +79,7 @@ describe('engine parity: facts command, cycle and fence reads', () => {
     return { rows, nothing };
   });
 
-  parityTest('listFenceRowGroups groups fenced rows per page with their row numbers and whether all are expired, leaving out cli rows', { methods: ['listFenceRowGroups'] }, async (engine, backend) => {
+  parityTest('listFenceRowGroups groups fenced rows per page with their row numbers and whether all are expired, and splits conversation-miner rows into cli_rows', { methods: ['listFenceRowGroups'] }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     await fenced(engine, [
       { fact: 'a3', row_num: 3, source_markdown_slug: 'n/a' },
@@ -92,8 +92,28 @@ describe('engine parity: facts command, cycle and fence reads', () => {
     ]);
     await fenced(engine, [{ fact: 'o1', row_num: 1, source_markdown_slug: 'n/a' }], 'other');
     const groups = sorted(await engine.listFenceRowGroups(), (g) => `${g.source_id}:${g.source_markdown_slug}`);
-    expect(groups.map((g) => `${g.source_id}:${g.source_markdown_slug}:${g.row_nums.join(',')}:${g.all_expired}`)).toEqual([
-      'default:n/a:1,3:false', 'default:n/b:1,2:true', 'default:n/m:1,2:false', 'other:n/a:1:false',
+    expect(groups.map((g) => `${g.source_id}:${g.source_markdown_slug}:${g.row_nums.join(',')}:${g.cli_rows.length}:${g.all_expired}`)).toEqual([
+      'default:n/a:1,3:0:false', 'default:n/b:1,2:0:true', 'default:n/c::1:true', 'default:n/m:1,2:0:false', 'other:n/a:1:0:false',
+    ]);
+    return groups;
+  });
+
+  parityTest('listFenceRowGroups counts manual and cli:remember rows as fence-owned and keeps cli:extract-conversation-facts rows apart in cli_rows (#11118)', { methods: ['listFenceRowGroups'] }, async (engine) => {
+    await fenced(engine, [
+      { fact: 'manual one', row_num: 1, source_markdown_slug: 'n/mixed', source: 'manual' },
+      { fact: 'miner two', row_num: 2, source_markdown_slug: 'n/mixed', source: 'cli:extract-conversation-facts', visibility: 'private' },
+      { fact: 'remembered three', row_num: 3, source_markdown_slug: 'n/mixed', source: 'cli:remember' },
+      { fact: 'gone one', row_num: 1, source_markdown_slug: 'n/gone', source: 'manual', expired_at: LONG_AGO },
+      { fact: 'gone miner two', row_num: 2, source_markdown_slug: 'n/gone', source: 'cli:extract-conversation-facts:seg', expired_at: LONG_AGO },
+      { fact: 'miner only', row_num: 1, source_markdown_slug: 'n/miner-only', source: 'cli:extract-conversation-facts' },
+      { fact: 'remembered only', row_num: 1, source_markdown_slug: 'n/remember-only', source: 'cli:remember', expired_at: LONG_AGO },
+    ]);
+    const groups = sorted(await engine.listFenceRowGroups(), (g) => `${g.source_id}:${g.source_markdown_slug}`);
+    expect(groups.map(({ source_id, source_markdown_slug, row_nums, cli_rows, all_expired }) => ({ source_id, source_markdown_slug, row_nums, cli_rows, all_expired }))).toEqual([
+      { source_id: 'default', source_markdown_slug: 'n/gone', row_nums: [1], cli_rows: [{ row_num: 2, fact: 'gone miner two', visibility: 'world', expired: true }], all_expired: true },
+      { source_id: 'default', source_markdown_slug: 'n/miner-only', row_nums: [], cli_rows: [{ row_num: 1, fact: 'miner only', visibility: 'world', expired: false }], all_expired: true },
+      { source_id: 'default', source_markdown_slug: 'n/mixed', row_nums: [1, 3], cli_rows: [{ row_num: 2, fact: 'miner two', visibility: 'private', expired: false }], all_expired: false },
+      { source_id: 'default', source_markdown_slug: 'n/remember-only', row_nums: [1], cli_rows: [], all_expired: true },
     ]);
     return groups;
   });

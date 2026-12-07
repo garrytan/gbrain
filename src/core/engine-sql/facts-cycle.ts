@@ -52,22 +52,42 @@ export async function listFreshExtractionOutcomes(raw: EngineRawRead, sourceId: 
   );
 }
 
-/** The fence row numbers of one page coordinate. */
-export interface FenceRowGroupRow { source_id: string; source_markdown_slug: string; row_nums: number[]; all_expired: boolean }
+/** A conversation-miner (`cli:extract-conversation-facts*`) row that holds a row number on a page coordinate. */
+export interface FenceCliRow { row_num: number; fact: string; visibility: string; expired: boolean }
+
+/** The fence row numbers of one page coordinate, split into fence-owned rows and conversation-miner rows. */
+export interface FenceRowGroupRow { source_id: string; source_markdown_slug: string; row_nums: number[]; cli_rows: FenceCliRow[]; all_expired: boolean }
 
 /**
- * The v0.32.2 verify read: every page coordinate with fenced rows (a row number, not a conversation-miner `cli:` row),
- * its row numbers in order and whether every one is expired. No ORDER BY: the groups come back in no set order.
+ * The v0.32.2 verify read (#10995, #11118): every page coordinate with a row number. `row_nums` holds the fence-owned
+ * rows (every source but `cli:extract-conversation-facts*`, so `cli:remember` rows count as fenced), `cli_rows` the
+ * conversation-miner rows (row number, claim, visibility, expiry) the caller compares only when the page's fence holds
+ * them, and `all_expired` tracks the fence-owned rows alone (true when there are none, #6685). Ordered by
+ * source then slug. The Rust store answers the same shape (list_fence_row_groups).
  */
 export async function listFenceRowGroups(raw: EngineRawRead): Promise<FenceRowGroupRow[]> {
-  return raw<FenceRowGroupRow>(
-    `SELECT source_id, source_markdown_slug, array_agg(row_num ORDER BY row_num) AS row_nums,
-              bool_and(expired_at IS NOT NULL) AS all_expired
-         FROM facts
-        WHERE row_num IS NOT NULL
-          AND COALESCE(source, '') NOT LIKE 'cli:%'
-        GROUP BY source_id, source_markdown_slug`,
+  const rows = await raw<Omit<FenceRowGroupRow, 'cli_rows'> & { cli_rows: FenceCliRow[] | string }>(
+    `SELECT source_id,
+            source_markdown_slug,
+            COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), ARRAY[]::integer[]) AS row_nums,
+            COALESCE(
+              json_agg(
+                json_build_object('row_num', row_num, 'fact', fact, 'visibility', visibility, 'expired', expired_at IS NOT NULL)
+                ORDER BY row_num
+              ) FILTER (WHERE COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'),
+              '[]'::json
+            ) AS cli_rows,
+            COALESCE(bool_and(expired_at IS NOT NULL) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), true) AS all_expired
+       FROM facts
+      WHERE row_num IS NOT NULL
+      GROUP BY source_id, source_markdown_slug
+      ORDER BY source_id, source_markdown_slug`,
   );
+  return rows.map(r => ({
+    ...r,
+    row_nums: (r.row_nums ?? []).map(Number),
+    cli_rows: typeof r.cli_rows === 'string' ? JSON.parse(r.cli_rows) as FenceCliRow[] : (r.cli_rows ?? []),
+  }));
 }
 
 /** The source and page slug a fact row sits on (its provenance page, else its entity). */
