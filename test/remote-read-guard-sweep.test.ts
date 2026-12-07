@@ -181,6 +181,72 @@ describe('an unrelated mention of a member', () => {
   });
 });
 
+
+describe('lexically resolved guard bindings', () => {
+  const names = ['readOuter', 'readShadow', 'readImport', 'readDefault'];
+
+  test('uses the declaration at each lookup, not another parameter, block or nested-helper shadow with the same spelling', () => {
+    const source = [
+      "const SCOPES: Readonly<Record<string, ArgScope>> = { readOuter: scope };",
+      "function more(): Record<'readOuter', ArgScope> { return { readOuter: scope }; }",
+      'function dispatch(member: string) { return SCOPES[member]; }',
+      'function unrelated(member: string) {',
+      "  const SCOPES: Readonly<Record<string, ArgScope>> = { readShadow: scope };",
+      "  function more(): Record<'readShadow', ArgScope> { return { readShadow: scope }; }",
+      '  return SCOPES[member];',
+      '}',
+      'function spread(member: string) {',
+      '  { const more = () => ({ readShadow: scope });',
+      "    const SHADOWED: Readonly<Record<string, ArgScope>> = { ...more() };",
+      '    return SHADOWED[member]; }',
+      "  const TABLE: Readonly<Record<string, ArgScope>> = { ...more() };",
+      '  return TABLE[member];',
+      '}',
+    ].join('\n');
+    expect([...guardedNames(source, names)].sort()).toEqual(['readOuter']);
+  });
+
+  test('resolves an imported helper only when that exact import binding reaches the consumed table', () => {
+    const sources = {
+      'helpers.ts': "export function more(): Record<'readImport', ArgScope> { return { readImport: scope }; }",
+      'dispatch.ts': [
+        "import { more } from './helpers.ts';",
+        'function dispatch(member: string) {',
+        '  { const more = () => ({ readShadow: scope });',
+        "    const SHADOWED: Readonly<Record<string, ArgScope>> = { ...more() };",
+        '    SHADOWED[member]; }',
+        "  const SCOPES: Readonly<Record<string, ArgScope>> = { ...more() };",
+        '  return SCOPES[member];',
+        '}',
+      ].join('\n'),
+    };
+    expect([...guardedNames(sources, names)]).toEqual(['readImport']);
+  });
+});
+
+describe('folded guard helper exports', () => {
+  const names = ['readNamed', 'readDefault', 'readCycle'];
+
+  test('follows named re-exports and default imports to their declaration, while an unresolved cycle stays unguarded', () => {
+    const sources = {
+      'named.ts': "export function declared(): Record<'readNamed', ArgScope> { return { readNamed: scope }; }",
+      'default.ts': "export default function(): Record<'readDefault', ArgScope> { return { readDefault: scope }; }",
+      'folded-named.ts': "export { declared as more } from './named.ts';",
+      'folded-default.ts': "export { default } from './default.ts';",
+      'cycle-a.ts': "export { more } from './cycle-b.ts';",
+      'cycle-b.ts': "export { more } from './cycle-a.ts';",
+      'dispatch.ts': [
+        "import { more as namedMore } from './folded-named.ts';",
+        "import defaultMore from './folded-default.ts';",
+        "import { more as cycleMore } from './cycle-a.ts';",
+        "const SCOPES: Readonly<Record<string, ArgScope>> = { ...namedMore(), ...defaultMore(), ...cycleMore() };",
+        'function pick(member: string) { return SCOPES[member]; }',
+      ].join('\n'),
+    };
+    expect([...guardedNames(sources, names)].sort()).toEqual(['readDefault', 'readNamed']);
+  });
+});
+
 describe('the readers of the real tree', () => {
   const real = loadSweepInputs(ROOT);
 
@@ -192,6 +258,7 @@ describe('the readers of the real tree', () => {
   test('reads the pin rows, the hand classes and the names of the guard tables', () => {
     expect(real.pins.has('aliasCanonicalRefs')).toBe(true);
     expect(real.classed.has('getPage')).toBe(true);
+    for (const member of ['mintScope', 'scopeGrant', 'checkScope', 'scopeCallerRecord']) expect(real.classed.has(member)).toBe(true);
     for (const member of ['listPooledFactRows', 'listNearestFacts', 'readPageTitlesById', 'readFactWrittenDates', 'readHeldHitRows']) expect({ member, guarded: real.guarded.has(member) }).toEqual({ member, guarded: true });
     expect(real.remote.length).toBeGreaterThan(280);
   });
