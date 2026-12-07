@@ -365,7 +365,9 @@ async function storedSourceSlug(ctx: OperationContext, sourceId: string, raw: st
 /**
  * The id of the page the caller's `raw` slug names in `sourceId` (its stored spelling only when the caller may read that
  * page and it is live, as storedSourceSlug answers: a soft-deleted page answers as absent, F1), or null when the caller
- * may not read it or no row holds it. The id is read before and after the visibility check and
+ * may not read it or no row holds it. The spelling is the only thing that answers as absent here: the read behind the id
+ * is a trust read, which keeps a soft-deleted row's stored tier on purpose (the slug path reads deleted rows too), so a
+ * deleted source page still decides the stub's trust tier, as the documented limit says. The id is read before and after the visibility check and
  * must not change, so a page put at the slug during the check (one the check never judged) never gives its id; a slug
  * whose page keeps changing answers as hidden.
  */
