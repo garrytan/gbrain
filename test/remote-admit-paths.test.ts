@@ -94,9 +94,23 @@ function admitReferences(): Reference[] {
   return found;
 }
 
-/** Comparisons and lookups that name a member by a string written in the code: `member === 'x'`, `.has('x')`, `case 'x'` on a member. */
+/** A list of string literals, as an array or a Set of one: `['a', 'b']`, `new Set(['a'])`. */
+const isLiteralList = (n: ts.Node | undefined): boolean => !!n && (ts.isArrayLiteralExpression(n) ? n.elements.length > 0 && n.elements.every(e => ts.isStringLiteralLike(e))
+  : ts.isNewExpression(n) && n.expression.getText() === 'Set' && isLiteralList(n.arguments?.[0]));
+
+/**
+ * Comparisons and lookups that name a member by a string written in the code: `member === 'x'`, `.has('x')`, `case 'x'` on a
+ * member, and a member looked up in a written list (`['x'].includes(member)`, `new Set([...]).has(member)`, or a const in the
+ * same file that holds such a list, however far from its use).
+ */
 function memberNameLiterals(fn: ts.Node): string[] {
   const hits: string[] = [];
+  const lists = new Set<string>();
+  const declared = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isLiteralList(node.initializer)) lists.add(node.name.text);
+    ts.forEachChild(node, declared);
+  };
+  declared(fn.getSourceFile());
   const visit = (node: ts.Node): void => {
     if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken,
       ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)) {
@@ -107,6 +121,11 @@ function memberNameLiterals(fn: ts.Node): string[] {
     }
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && /^(has|includes)$/.test(node.expression.name.text)
       && node.arguments.length === 1 && ts.isStringLiteralLike(node.arguments[0]!) && !/^caps$/.test(node.expression.expression.getText())) hits.push(node.getText());
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && /^(has|includes)$/.test(node.expression.name.text)
+      && node.arguments.length === 1 && /^(member|name|fn)$|\.member$/.test(node.arguments[0]!.getText())) {
+      const recv = node.expression.expression;
+      if (isLiteralList(recv) || (ts.isIdentifier(recv) && !ADMIT.test(recv.text) && lists.has(recv.text))) hits.push(node.getText());
+    }
     if (ts.isSwitchStatement(node) && /^(member|name)$/.test(node.expression.getText())) {
       for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause)) hits.push(`case ${clause.expression.getText()}`);
     }
@@ -191,11 +210,14 @@ describe('the admit sets of a remote caller', () => {
   });
 
   test('a name written in a refusal function is found by the finder (it is not blind)', () => {
-    const fn = (source: string): ts.Node => parse_(source).statements[0]!;
+    const fn = (source: string): ts.Node => parse_(source).statements.at(-1)!;
     const parse_ = (source: string): ts.SourceFile => ts.createSourceFile('x.ts', source, ts.ScriptTarget.Latest, true);
     expect(memberNameLiterals(fn("function f(member: string) { if (member === 'readAny') return null; }"))).toEqual(["member === 'readAny'"]);
     expect(memberNameLiterals(fn("function f(member: string) { return new Set(['a']).has('readAny'); }"))).toEqual(["new Set(['a']).has('readAny')"]);
     expect(memberNameLiterals(fn("function f(member: string) { switch (member) { case 'readAny': return 1; } }"))).toEqual(["case 'readAny'"]);
+    expect(memberNameLiterals(fn("function f(member: string) { return ['readAny'].includes(member); }"))).toEqual(["['readAny'].includes(member)"]);
+    expect(memberNameLiterals(fn("function f(member: string) { return new Set(['a', 'readAny']).has(member); }"))).toEqual(["new Set(['a', 'readAny']).has(member)"]);
+    expect(memberNameLiterals(fn("const NAMES = new Set(['readAny']); function f(member: string) { return NAMES.has(member); }"))).toEqual(['NAMES.has(member)']);
     expect(memberNameLiterals(fn("function f(kind: string, member: string) { return kind === 'call' && OWNER_IPC_REMOTE_READS.has(member); }"))).toEqual([]);
   });
 });
