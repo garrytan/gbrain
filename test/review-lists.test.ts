@@ -223,7 +223,13 @@ describe('extraction_pending review lists', () => {
   const hiders: Array<[string, (id: number) => Promise<unknown>]> = [
     ['marked needs_rederive', id => engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'test')`, [String(id)])],
     ['soft-deleted', id => engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [id])],
-    ['quarantined', id => engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern","detail":"test"}}'::jsonb WHERE id = $1`, [id])],
+    // The frontmatter write clears the text projection, so reseal it: only the quarantine gate may hide this page.
+    ['quarantined', async id => {
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern","detail":"test"}}'::jsonb WHERE id = $1`, [id]);
+      await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE id = $1`, [id]);
+      const [row] = await engine.executeRaw<{ current: boolean }>(`SELECT text_projection_revision = knowledge_revision AS current FROM pages WHERE id = $1`, [id]);
+      expect(row!.current).toBe(true);
+    }],
     ['whose served text is hidden (projection not current)', id => engine.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE id = $1`, [id])],
   ];
   for (const remote of [true, false]) {
