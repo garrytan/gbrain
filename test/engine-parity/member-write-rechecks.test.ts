@@ -23,10 +23,13 @@
  *    backlink go to that page only while it is the row and revision the call found, the caller still reads it, and the
  *    caller's grant still allows the write. A page made private to another member, or a key revoked, while the call
  *    runs takes no timeline entry and no backlink.
+ *  - Contract (D2): the backlink is made only to a source page the caller reads when the link is saved. A source page
+ *    that appears, hidden from the caller, while the call runs gets no link, and the reply's backlinkCreated is the one
+ *    a missing source page gets, so it never tells the caller that a page it cannot read exists.
  *  - Seam: none for F2. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
  *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
- *    commit; C2 times a real page write or key revocation the same way, just before the call's first write
+ *    commit; C2 and D2 time a real page write or key revocation the same way, just before the call's first write
  *    transaction after it read the entity page (beforeWriteAfterRead). The wrapped calls keep their real answers.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -262,6 +265,15 @@ async function mentionWrites(engine: BrainEngine, slug: string): Promise<{ timel
     links: links.filter(l => l.to_slug === 'notes/lunch').length };
 }
 
+/** The entity result extract_entities' reply gives for `slug`. */
+function entityResult(reply: string, slug: string): Record<string, unknown> | null {
+  try {
+    const body = JSON.parse(reply) as { results?: Record<string, unknown>[]; entities?: Record<string, unknown>[] };
+    return (body.results ?? body.entities ?? []).find(r => r.slug === slug) ?? null;
+  } catch { return null; }
+}
+
+const OTHER = 'people/lee-example';
 const OWNER_PAGE = { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example works on the harbor.', timeline: '', frontmatter: {} };
 
 describe('engine parity: C2, the timeline entry and backlink extract_entities adds to an existing page are checked at the write', () => {
@@ -297,4 +309,32 @@ describe('engine parity: C2, the timeline entry and backlink extract_entities ad
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
+});
+
+describe('engine parity: D2, the backlink never tells the caller that a source page it cannot read exists', () => {
+  for (const existing of [false, true]) {
+    test(`a source page that appears hidden while the call runs gets no backlink and the reply a missing page gets (${existing ? 'existing' : 'new'} entity page), on every arm`, async () => {
+      for (const arm of arms()) {
+        await resetArm(arm);
+        await createSource(arm.engine, arm.backend, SRC);
+        await addMember(arm.engine, 'bob-example');
+        await addMember(arm.engine, 'alice-example');
+        if (existing) {
+          await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+          await arm.engine.putPage(OTHER, { ...OWNER_PAGE, title: 'Lee Example' } as never, { sourceId: SRC });
+        }
+        // Another name with a missing source page: the reply the hidden one must match.
+        const missing = await extract(arm.engine, 'bob-example', 'Lunch with Lee Example went well.', 'notes/absent');
+        const race = beforeWriteAfterRead(arm.engine, STUB, () => arm.engine.putPage('notes/lunch',
+          { type: 'note', title: 'Lunch', compiled_truth: 'Private lunch notes.', timeline: '', frontmatter: { readable_by: ['member:alice-example'] } } as never, { sourceId: SRC }));
+        let hidden: { outcome: string; reply: string };
+        try { hidden = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', 'notes/lunch'); } finally { race.restore(); }
+        expect({ backend: arm.backend, fired: race.fired(), outcome: hidden.outcome, links: (await mentionWrites(arm.engine, STUB)).links,
+          backlinkCreated: entityResult(hidden.reply, STUB)?.backlinkCreated })
+          .toEqual({ backend: arm.backend, fired: true, outcome: 'written', links: 0, backlinkCreated: entityResult(missing.reply, OTHER)?.backlinkCreated });
+        expect({ backend: arm.backend, missingBacklink: entityResult(missing.reply, OTHER)?.backlinkCreated, missingAction: entityResult(missing.reply, OTHER)?.action }).toEqual({ backend: arm.backend, missingBacklink: false, missingAction: existing ? 'updated' : 'created' });
+      }
+      expect(arms().length).toBeGreaterThan(0);
+    }, 120_000);
+  }
 });

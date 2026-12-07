@@ -183,6 +183,32 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
+  // D2: the reply's backlinkCreated for a source page the member cannot read matches the one a missing source page gets,
+  // even when the entity page already links to it (a link the owner made earlier, which the member cannot see).
+  test('a member key\'s reply never says a backlink was made to a source page the member cannot read', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const putPage = operations.find(o => o.name === 'put_page')!.handler;
+      await putPage(ctx, { slug: 'people/cedar-example', content: '---\ntype: person\ntitle: Cedar Example\n---\n\nSee [Private](meetings/private).\n' });
+      await putPage(ctx, { slug: 'people/dell-example', content: '---\ntype: person\ntitle: Dell Example\n---\n\nA person.\n' });
+      const owned = await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
+        WHERE f.slug='people/cedar-example' AND t.slug='meetings/private'`);
+      expect(owned.length).toBeGreaterThan(0);
+      await memberKey(engine);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const hidden = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/private' });
+        const missing = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Dell Example today.', source_slug: 'meetings/absent' });
+        const entities = (reply: typeof hidden) => (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action, e.backlinkCreated]);
+        expect({ hidden: entities(hidden), missing: entities(missing) })
+          .toEqual({ hidden: [['people/cedar-example', 'updated', false]], missing: [['people/dell-example', 'updated', false]] });
+      } finally { await live.close(); }
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await seed(engine);
+      await engine.putPage('meetings/private', { type: 'meeting', title: 'Private', compiled_truth: 'Private notes.', timeline: '',
+        frontmatter: { readable_by: ['member:alice-example'] } });
+    } });
+  }, 180_000);
+
   // Already green before the unmanaged stub fix: the managed stub is a create-only put_page, so a page written at its
   // slug after the call looked is kept. Known limit: the race stops the whole batch with the refusal.
   test('a page written at a new entity\'s slug while the call runs is kept, and the batch stops with the refusal', async () => {
