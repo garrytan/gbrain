@@ -10,7 +10,9 @@
  *    probes (null while the stored admission reads as normal; otherwise pinned only while an open pass row holds the
  *    live drain lease) and the Apple Contacts identity reviews and held deletes stored for that source; an archived or
  *    missing source has no row. A brain with no managed write has no committed page,
- *    held push or fence, head request, recovery record, cursor, failure or identity downgrade. A managed-sync cursor
+ *    held push or fence, head request, recovery record, cursor, failure or identity downgrade; once requests, Git
+ *    effects, fences and refreshes exist, the committed row, head request, recovery probe, cursor receipt and the
+ *    source row's failed writeback and open refresh read them on every arm. A managed-sync cursor
  *    reads with its failure and manifest path, the failed cursor first; an old incarnation's cursor counts as retired.
  *    The source row also carries the source's Apple Contacts identity-review and held-deletion checkpoints, raw.
  *    An identity-downgrade record reads while it is open (no disposition, its old page still soft-deleted at the

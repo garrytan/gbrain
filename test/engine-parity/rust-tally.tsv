@@ -104,7 +104,7 @@ test/engine-parity/doctor-raw-sites.test.ts	3	1
 test/engine-parity/doctor-reads.test.ts	5	0
 test/engine-parity/doctor-search.test.ts	10	0
 test/engine-parity/doctor-sources.test.ts	2	0
-test/engine-parity/doctor-sync.test.ts	1	0
+test/engine-parity/doctor-sync.test.ts	2	0
 test/engine-parity/doctor-terminal.test.ts	3	0
 test/engine-parity/dream-config-members.test.ts	5	0
 test/engine-parity/dream-cycle-sites.test.ts	10	0
@@ -479,7 +479,7 @@ test/engine-parity/sync-route.test.ts	6	0
 test/engine-parity/sync-run-reads.test.ts	3	0
 test/engine-parity/sync-run.test.ts	1	0
 test/engine-parity/sync-stamp.test.ts	2	0
-test/engine-parity/sync-status-reads.test.ts	10	0
+test/engine-parity/sync-status-reads.test.ts	15	0
 test/engine-parity/sync-swap-reads.test.ts	6	0
 test/engine-parity/sync20-trust-a.test.ts	2	0
 test/engine-parity/take-held-rows.test.ts	2	0

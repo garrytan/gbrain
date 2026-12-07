@@ -5,9 +5,9 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each member returns the same answer on every engine arm (PGLite always; Postgres with DATABASE_URL; the
- *    Rust arm through test/engine-parity/harness.ts). The relations a Rust brain has no writer for (managed-sync
- *    cursors, failure rows and pass rows) read as the empty brain on every arm; the members the store serves are
- *    seeded through the engine's own writers.
+ *    Rust arm through test/engine-parity/harness.ts). A brain nothing has written to answers the empty
+ *    value on every arm; the managed-sync cursors, failure rows and pass rows, and the requests that they name, are
+ *    seeded through the engine's own writers and read the same on every arm.
  *  - Regression: an engine whose read drifts (or does not serve it) gives a different doctor status or message per
  *    backend: a Rust brain warned that its sync state "could not be read" where PGLite reported nothing to say.
  *  - Why existing coverage misses it: the doctor check tests run these reads on PGLite only and never compare arms.
