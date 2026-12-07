@@ -273,3 +273,10 @@ test('unrelated merge keeps an exact trusted deletion exception valid', () => {
   f.git('switch', '-q', 'master'); f.git('merge', '--no-ff', '--no-edit', 'unrelated');
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); expect(f.run().exitCode).toBe(0);
 });
+test('unrelated merge preserves approved resurrection of a deleted master path', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete');
+  const deletion = f.git('rev-parse', 'HEAD'); f.git('switch', '-q', 'part'); f.commit('keep.txt', 'approved restore'); const blob = f.git('rev-parse', 'HEAD:keep.txt');
+  f.git('switch', '-q', 'master'); f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ path: 'keep.txt', masterBlob: null, masterMode: null, headBlob: blob, headMode: '100644', masterCommit: deletion, reason: 'Approved restore.' }]));
+  f.git('switch', '-qc', 'old-unrelated', f.base); f.commit('unrelated.txt', 'other'); f.git('switch', '-q', 'master'); f.git('merge', '--no-ff', '--no-edit', 'old-unrelated');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); expect(f.run().exitCode).toBe(0);
+});

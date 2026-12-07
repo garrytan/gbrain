@@ -144,7 +144,11 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     }
     if (!candidate || candidate === current) continue;
     if (!current && latest?.mode === '000000') {
-      if (!(allow.get(path) ?? []).some(row => row.masterCommit === latest.commit)) { staleCopies.push(path); record(latest.commit, path); }
+      if (!(allow.get(path) ?? []).some(row => {
+        if (!row.masterCommit) return false;
+        git(root, 'merge-base', '--is-ancestor', row.masterCommit, master);
+        return true;
+      })) { staleCopies.push(path); record(latest.commit, path); }
       continue;
     }
     const [mode, , blob] = candidate.split(' ');
