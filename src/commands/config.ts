@@ -818,12 +818,10 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
           if (fileSwept.length > 0) saveConfig(cfg);
         }
       }
-      fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected));
-      if (keys.length === 0 && fileSwept.length === 0) {
-        console.log(`No keys match prefix "${prefix}".`);
-        return;
-      }
-      const deleted = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys);
+      const preNoiseCount = keys.filter(k => k === 'facts.agent_noise_scrubber' || k === 'facts.extract_cron_jobs').length;
+      fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected, engine, keys));
+      if (keys.length === 0 && fileSwept.length === 0) { console.log(`No keys match prefix "${prefix}".`); return; }
+      const deleted = preNoiseCount + await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys.filter(k => k !== 'facts.agent_noise_scrubber' && k !== 'facts.extract_cron_jobs'));
       console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
       for (const k of keys) { console.log(`  - ${k}`); const note = (await import('./config/unset-default.ts')).defaultOnUnsetNote(k); if (note) console.log(note); }
       for (const k of fileSwept) {

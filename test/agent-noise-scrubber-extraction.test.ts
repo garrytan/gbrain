@@ -1199,5 +1199,9 @@ describe('C1 dual-plane config propagation via real CLI (host mirror + DB plane)
     } finally {
       writeFileSync(cfgPath, backup, 'utf8');
     }
+    // Red-Team #2: failed config set above MUST NOT leave .config-mirror.lock behind; immediate follow-up off-switch succeeds!
+    const afterCorrupt = await cli(['config', 'set', 'facts.agent_noise_scrubber', 'off']);
+    expect(afterCorrupt.code).toBe(0);
+    expect(fileConfig().facts?.agent_noise_scrubber).toBe('off');
   }, 90_000);
 });

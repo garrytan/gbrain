@@ -137,6 +137,8 @@ export interface TurnOriginMeta {
   quietClaims?: readonly Set<string>[];
   /** Deterministic digest of quietClaims when non-empty, else ''. */
   quietSha?: string;
+  /** Lazily cached preserveGroupSender classification for split turns on group/room pages. */
+  groupMeta?: Omit<TurnOriginMeta, 'pieceStart' | 'quietClaims' | 'quietSha' | 'groupMeta'>;
 }
 
 const TURN_ORIGIN_SYMBOL = Symbol.for('gbrain.conversationTurnOriginMeta');
@@ -181,13 +183,12 @@ export function splitTurnQuietSha(messages: readonly ConversationMessage[]): str
 /** O(window) keep-quiet claims reusing cached per-turn claims for split oversized turns instead of rescanning full turns per piece. */
 export function keepQuietClaimsForMessages(messages: readonly ConversationMessage[]): Set<string>[] {
   const out: Set<string>[] = [];
-  const seenTurns = new Set<string>();
+  const seenClaims = new Set<readonly Set<string>[]>();
   for (const m of messages) {
     const attached = (m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL];
     if (attached?.quietClaims) {
-      const key = `${m.speaker}:${m.timestamp}:${attached.fullText.length}`;
-      if (!seenTurns.has(key)) {
-        seenTurns.add(key);
+      if (!seenClaims.has(attached.quietClaims)) {
+        seenClaims.add(attached.quietClaims);
         for (const c of attached.quietClaims) out.push(c);
       }
       continue;
@@ -218,7 +219,8 @@ export function getTurnOriginMeta(m: ConversationMessage, opts?: { preserveGroup
   const attached = (m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL];
   if (attached) {
     if (!preserve) return attached;
-    return { ...computeBaseTurnMeta(attached.fullText, true), pieceStart: attached.pieceStart, quietClaims: attached.quietClaims, quietSha: attached.quietSha };
+    attached.groupMeta ??= computeBaseTurnMeta(attached.fullText, true);
+    return { ...attached.groupMeta, pieceStart: attached.pieceStart, quietClaims: attached.quietClaims, quietSha: attached.quietSha };
   }
   return { ...computeBaseTurnMeta(m.text, preserve), pieceStart: 0 };
 }
@@ -235,13 +237,17 @@ function splitOversizedTurn(m: ConversationMessage, pageTitle: string, maxChars:
   const baseMeta = computeBaseTurnMeta(m.text);
   const quietClaims = keepQuietClaims([{ speaker: m.speaker, text: m.text }]);
   const quietSha = digestQuietClaims(quietClaims);
+  const sharedGroupBox: { groupMeta?: TurnOriginMeta['groupMeta'] } = {};
   let offset = 0;
   return splitTurnText(m.text, budget).map((text) => {
     const piece: ConversationMessage = { ...m, text };
-    Object.defineProperty(piece, TURN_ORIGIN_SYMBOL, {
-      value: { ...baseMeta, pieceStart: offset, quietClaims, quietSha },
+    const meta: TurnOriginMeta = { ...baseMeta, pieceStart: offset, quietClaims, quietSha };
+    Object.defineProperty(meta, 'groupMeta', {
+      get: () => sharedGroupBox.groupMeta,
+      set: (v) => { sharedGroupBox.groupMeta = v; },
       enumerable: false,
     });
+    Object.defineProperty(piece, TURN_ORIGIN_SYMBOL, { value: meta, enumerable: false });
     offset += text.length;
     return piece;
   });

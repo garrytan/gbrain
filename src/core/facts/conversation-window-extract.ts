@@ -76,7 +76,7 @@ export function segmentObservationDate(page: Pick<Page, 'slug' | 'frontmatter' |
  * Rows are numbered from `rowNum`; publication renumbers them under the page lock.
  */
 export async function extractConversationWindow(run: ConversationWindowRun, page: Page, seg: ConversationSegment, text: string, rowNum: number,
-  entityHints: ExtractInput['entityHints'], quietFrom: ConversationSegment['messages'] = seg.messages): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; noiseSkipped?: boolean }> {
+  entityHints: ExtractInput['entityHints'], quietFrom: ConversationSegment['messages'] = seg.messages): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; noiseSkipped?: boolean; noiseScrubbed?: boolean }> {
   const sessionId = `${CONVERSATION_FACTS_SOURCE_PREFIX}:${page.slug}`;
   let extracted: ExtractedFact[];
   const owner = await conversationOwner(run.engine, run.sourceId, page);
@@ -89,6 +89,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     if (projected.strippedBytes > 0) run.result.shadow_stripped_bytes = (run.result.shadow_stripped_bytes ?? 0) + projected.strippedBytes;
   }
   if (projected.noiseSkipped) return { extracted: 0, rows: [], resolution: emptySaveTimeResolutionCounts(), noiseSkipped: true };
+  const noiseScrubbed = scrubberMode === 'on' && (projected.droppedTurns > 0 || projected.strippedBytes > 0);
   const deliveryText = scrubberMode === 'on' ? projected.modelText : text;
   const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
     entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(owner.label !== null ? { owner: { label: owner.label, entity: owner.entity, ...(owner.names ? { names: owner.names } : {}) } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };
@@ -137,7 +138,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
       unbacked?.delete(i);
     }
   }
-  if (extracted.length === 0) return { extracted: 0, rows: [], resolution };
+  if (extracted.length === 0) return { extracted: 0, rows: [], resolution, ...(noiseScrubbed ? { noiseScrubbed: true } : {}) };
   const visibility = await tightenToStoredPage(run.engine, run.sourceId, run.factVisibility, page);
   const inferredMisses = new Map<number, ConversationInferMiss>();
   const inferred = await inferConversationSubjects(run.engine, run.sourceId, visibility, extracted.map((fact, i) => ({ // #6764
@@ -196,7 +197,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   // exact slug, a unique basename or alias; never a prefix guess or a near name), by subject inference, which needs
   // one live page named in full, or by a name key this window kept (the full name, by construction). Never on
   // BrainBench's injected extractor, and never on GST-5200 owner-fallback rows (which had no explicit subject name).
-  if (run.extractor) return { extracted: extracted.length, rows, resolution };
+  if (run.extractor) return { extracted: extracted.length, rows, resolution, ...(noiseScrubbed ? { noiseScrubbed: true } : {}) };
   const exact: boolean[] = [];
   const remappedUnbacked = unbacked ? new Map<number, string>() : undefined;
   for (const [k, row] of rows.entries()) {
@@ -214,7 +215,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     process.stderr.write(`[extract-conversation-facts] ${page.slug} segment ${seg.startIso}..${seg.endIso}: slot tagging failed; `
       + 'the facts are kept without slots, and --force tags them again\n');
   }
-  return { extracted: extracted.length, rows: tagged.rows, resolution };
+  return { extracted: extracted.length, rows: tagged.rows, resolution, ...(noiseScrubbed ? { noiseScrubbed: true } : {}) };
 }
 
 /** A window the extraction model declined to read: its span and the extract.ts reason. */
@@ -234,17 +235,17 @@ function declinedReason(error: unknown): DeclinedWindow['reason'] | null {
  * its sibling half restates. Every other failure, BudgetExhausted included, is thrown as before.
  */
 export async function extractConversationWindowOrHalves(run: ConversationWindowRun, page: Page, seg: ConversationSegment, rowNum: number,
-  entityHints: ExtractInput['entityHints']): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; declined: DeclinedWindow[]; read: boolean; noiseSkipped: boolean }> {
+  entityHints: ExtractInput['entityHints']): Promise<{ extracted: number; rows: ConversationFactRow[]; resolution: SaveTimeResolutionCounts; declined: DeclinedWindow[]; read: boolean; noiseSkipped: boolean; noiseScrubbed?: boolean }> {
   const title = page.title || page.slug;
   const attempt = async (part: ConversationSegment, at: number) => {
     try {
       const out = await extractConversationWindow(run, page, part, renderSegmentForExtraction(title, part), at, entityHints, seg.messages);
-      if (out.noiseSkipped) return { extracted: 0, rows: [] as ConversationFactRow[], resolution: out.resolution, declined: [] as DeclinedWindow[], read: false, noiseSkipped: true };
-      return { ...out, declined: [] as DeclinedWindow[], read: true, noiseSkipped: false };
+      if (out.noiseSkipped) return { extracted: 0, rows: [] as ConversationFactRow[], resolution: out.resolution, declined: [] as DeclinedWindow[], read: false, noiseSkipped: true, noiseScrubbed: false };
+      return { ...out, declined: [] as DeclinedWindow[], read: true, noiseSkipped: false, noiseScrubbed: Boolean(out.noiseScrubbed) };
     } catch (error) {
       const reason = run.signal?.aborted ? null : declinedReason(error);
       if (!reason) throw error;
-      return { extracted: 0, rows: [] as ConversationFactRow[], resolution: emptySaveTimeResolutionCounts(), declined: [{ start: part.startIso, end: part.endIso, reason }], read: false, noiseSkipped: false };
+      return { extracted: 0, rows: [] as ConversationFactRow[], resolution: emptySaveTimeResolutionCounts(), declined: [{ start: part.startIso, end: part.endIso, reason }], read: false, noiseSkipped: false, noiseScrubbed: false };
     }
   };
   const whole = await attempt(seg, rowNum);
@@ -255,7 +256,7 @@ export async function extractConversationWindowOrHalves(run: ConversationWindowR
   const resolution = emptySaveTimeResolutionCounts();
   mergeSaveTimeResolutionCounts(resolution, first.resolution);
   mergeSaveTimeResolutionCounts(resolution, second.resolution);
-  return { extracted: first.extracted + second.extracted, rows: [...first.rows, ...second.rows], resolution, declined: [...first.declined, ...second.declined], read: first.read || second.read, noiseSkipped: first.noiseSkipped && second.noiseSkipped };
+  return { extracted: first.extracted + second.extracted, rows: [...first.rows, ...second.rows], resolution, declined: [...first.declined, ...second.declined], read: first.read || second.read, noiseSkipped: first.noiseSkipped && second.noiseSkipped, noiseScrubbed: first.noiseScrubbed || second.noiseScrubbed };
 }
 
 /**
@@ -286,8 +287,11 @@ export function outcomeSession(source: string, slug: string, versionToken: strin
 type OutcomeRow = NewFact & { row_num: number; source_markdown_slug: string };
 
 /** The page outcome of a complete extraction, bound to the parser-input version it read. */
-export function terminalAuditFact(slug: string, rowNum: number, versionToken: string, opts?: { noiseSkippedWindows?: number }): OutcomeRow {
-  const noiseNote = opts?.noiseSkippedWindows && opts.noiseSkippedWindows > 0 ? `noise_skipped_windows=${opts.noiseSkippedWindows};nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}` : null;
+export function terminalAuditFact(slug: string, rowNum: number, versionToken: string, opts?: { noiseSkippedWindows?: number; noiseScrubbedWindows?: number }): OutcomeRow {
+  const parts: string[] = [];
+  if (opts?.noiseSkippedWindows && opts.noiseSkippedWindows > 0) parts.push(`noise_skipped_windows=${opts.noiseSkippedWindows}`);
+  if (opts?.noiseScrubbedWindows && opts.noiseScrubbedWindows > 0) parts.push(`noise_scrubbed_windows=${opts.noiseScrubbedWindows}`);
+  const noiseNote = parts.length > 0 ? `${parts.join(';')};nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}` : null;
   return {
     fact: 'EXTRACTION_COMPLETE',
     kind: 'fact',

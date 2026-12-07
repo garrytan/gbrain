@@ -57,6 +57,7 @@ import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { FrozenExtractedFact } from '../persistence/facts-maintenance.ts';
 import type { FactEmbeddingSignature } from './extract.ts';
+import { cronExcludedPageSql } from './conversation-noise-policy.ts';
 import { ALL_FACT_KINDS } from '../engine.ts';
 import { isTerminal } from '../persistence/model.ts';
 import { opError, OperationError } from '../ops/contract.ts';
@@ -349,14 +350,7 @@ async function plannedAdmissions(engine: BrainEngine, sourceId: string,
   const allowJobs = opts.allowedCronJobs ? [...opts.allowedCronJobs] : [];
   const [row] = await engine.executeRaw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
     WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
-      AND (NOT $6::boolean OR NOT (
-        p.frontmatter->'transcript_archive'->>'harness' = 'openclaw'
-        AND (p.frontmatter->'transcript_archive'->>'cron_job' IS NOT NULL OR p.slug LIKE 'conversations/openclaw/%/cron-%')
-        AND NOT (
-          COALESCE(lower(p.frontmatter->'transcript_archive'->>'cron_job'), '') = ANY($7::text[])
-          OR COALESCE(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '') = ANY($7::text[])
-        )
-      ))
+      AND ${cronExcludedPageSql('p', '$6', '$7')}
       AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
         AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
   [sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, opts.excludeCron === true, allowJobs]);

@@ -718,7 +718,7 @@ function maybeKeepPlainArchiveDay(
   contentHash: string,
 ): { rendered: ReturnType<typeof renderArchiveDay>; contentHash: string } {
   const hasOwner = rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY]);
-  const hasCron = Boolean(dayInput.channel?.cronJob);
+  const hasCron = Boolean(dayInput.channel?.verified && dayInput.channel?.cronJob);
   if (!beforeHash || beforeHash === contentHash || (!hasOwner && !hasCron)) return { rendered, contentHash };
   const variants = [
     ...(hasCron ? [{ omitCronJobStamp: true as const }] : []),

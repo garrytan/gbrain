@@ -168,3 +168,17 @@ export async function resolveNoiseScrubberConfig(
     ...(effectiveModeReadError || cronReadError ? { readError: true as const } : {}),
   };
 }
+
+/** Shared SQL predicate excluding OpenClaw cron pages skipped by policy (matches detectOpenClawCronPage + normalizeCronJobSlug). */
+export function cronExcludedPageSql(alias: string, excludeParam: string, allowJobsParam: string): string {
+  const normCronJob = `trim(both '-' from regexp_replace(lower(trim(coalesce(${alias}.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'))`;
+  const slugLabel = `coalesce(lower((regexp_match(${alias}.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '')`;
+  return `(NOT ${excludeParam}::boolean OR NOT (
+    ${alias}.frontmatter->'transcript_archive'->>'harness' = 'openclaw'
+    AND (${alias}.frontmatter->'transcript_archive'->>'cron_job' IS NOT NULL OR ${alias}.slug ~ '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-[^/]+-[0-9a-f]{8}(-p[0-9]+)?$')
+    AND NOT (
+      (${normCronJob} <> '' AND ${normCronJob} = ANY(${allowJobsParam}::text[]))
+      OR (${alias}.frontmatter->'transcript_archive'->>'cron_job' IS NULL AND char_length(${slugLabel}) BETWEEN 1 AND 23 AND ${slugLabel} = ANY(${allowJobsParam}::text[]))
+    )
+  ))`;
+}

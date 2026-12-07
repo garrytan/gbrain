@@ -1004,8 +1004,7 @@ async function processPage(
   const entityHints = await conversationEntityHints(state.engine, state.sourceId, page.slug, factVisibility); // #6731
 
   const declined: DeclinedWindow[] = [];
-  let anyRead = false;
-  let noiseSkippedWindows = 0;
+  let anyRead = false, noiseSkippedWindows = 0, noiseScrubbedWindows = 0;
   for (const seg of segments) {
     if (state.segmentLimit > 0 && segmentsThisPage >= state.segmentLimit) break;
     if (state.signal?.aborted) throw new Error('aborted');
@@ -1014,7 +1013,7 @@ async function processPage(
     declined.push(...window.declined);
     anyRead ||= window.read;
     if (window.noiseSkipped) { noiseSkippedWindows++; state.result.windows_noise_skipped = (state.result.windows_noise_skipped ?? 0) + 1; }
-    else state.result.segments_processed++;
+    else { if (window.noiseScrubbed) noiseScrubbedWindows++; state.result.segments_processed++; }
     segmentsThisPage++;
     state.result.facts_extracted += window.extracted;
     pageRows.push(...window.rows);
@@ -1058,7 +1057,7 @@ async function processPage(
     // The terminal row publishes in the same transaction as the page's facts.
     // A publication failure propagates, so bulk accounting, CLI exit status,
     // cycle status, and rollups all report the page as unfinished.
-    pageRows.push(allNoisePage ? nonExtractableAuditFact(page.slug, rowNum, snapshot.versionToken, `agent_noise_only:nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`) : terminalAuditFact(page.slug, rowNum, snapshot.versionToken, { noiseSkippedWindows }));
+    pageRows.push(allNoisePage ? nonExtractableAuditFact(page.slug, rowNum, snapshot.versionToken, `agent_noise_only:nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`) : terminalAuditFact(page.slug, rowNum, snapshot.versionToken, { noiseSkippedWindows, noiseScrubbedWindows }));
   } else if (current === false) {
     process.stderr.write(
       `[extract-conversation-facts] ${page.slug} changed during extraction; leaving it unfinished for replay\n`,

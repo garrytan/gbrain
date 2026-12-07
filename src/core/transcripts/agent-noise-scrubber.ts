@@ -207,7 +207,9 @@ export function detectOpenClawCronPage(page: {
   }
   const slugMatch = OPENCLAW_CRON_SLUG_RE.exec(page.slug);
   if (slugMatch) {
-    return { isCron: true, jobName: slugMatch[1] ? normalizeCronJobSlug(slugMatch[1]) : null };
+    // Archive labels are truncated to 24 chars; a 24-char label without transcript_archive.cron_job is ambiguous.
+    const label = slugMatch[1] ?? '';
+    return { isCron: true, jobName: label.length > 0 && label.length < 24 ? normalizeCronJobSlug(label) : null };
   }
   if (archive.cron_job === true) return { isCron: true, jobName: null };
   return { isCron: false, jobName: null };
@@ -549,6 +551,7 @@ const META_GROUP_C: readonly RegExp[] = [
  */
 export function isAgentMetaTalk(text: string): boolean {
   if (!text || text.trim().length < 12) return false;
+  if (SUBSTANTIVE_CLAUSE_BREAK_RE.test(text)) return false;
   if (!META_GROUP_A.some((rx) => rx.test(text))) return false;
   return META_GROUP_B.some((rx) => rx.test(text)) || META_GROUP_C.some((rx) => rx.test(text));
 }

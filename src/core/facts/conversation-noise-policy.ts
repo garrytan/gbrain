@@ -93,11 +93,16 @@ export function parseIncludeCronFlag(
 /** True when an outcome row settled under scrubber=on should reopen under off/shadow. */
 export function shouldReopenNoiseOutcome(context: string | null | undefined, scrubberMode?: AgentNoiseScrubberMode): boolean {
   if (!scrubberMode || typeof context !== 'string') return false;
-  const isNoiseOutcome = context.includes('agent_noise_only') || context.includes('noise_skipped_windows=');
+  const isNoiseOutcome =
+    context.includes('agent_noise_only') ||
+    context.includes('noise_skipped_windows=') ||
+    context.includes('noise_scrubbed_windows=');
   if (!isNoiseOutcome) return false;
   if (scrubberMode !== 'on') return true;
   return !context.includes(`nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`);
 }
+
+export { cronExcludedPageSql } from './noise-scrubber-config.ts';
 
 /** Pre-limit enumeration filter: drop cron-excluded pages before --limit slicing so cron-* never starves real pages. */
 export function filterCronExcludedPages<T extends Pick<Page, 'slug' | 'frontmatter'>>(

@@ -627,6 +627,13 @@ describe('Config parsers & KNOWN_CONFIG_KEYS registration', () => {
       ).noise,
     ).toBe(false);
     expect(isJunkFact('In this session, the gbrain_query tool is not exposed in my live callable tool registry.', 'fact', { metaTalk: false })).toBe(false);
+    // Astra #4: post-extract isJunkFact preserves mixed meta + substantive decision facts
+    expect(isJunkFact('My MCP tools are not exposed in this session; the board review moved to Tuesday.', 'fact')).toBe(false);
+    // Astra #2: 24-char truncated legacy slug without cron_job frontmatter resolves to unidentified (jobName: null)
+    expect(detectOpenClawCronPage({
+      slug: 'conversations/openclaw/2026-08-03/cron-example-nightly-job-name-1a2b3c4d',
+      frontmatter: { transcript_archive: { harness: 'openclaw' } },
+    })).toEqual({ isCron: true, jobName: null });
 
     // Opus Adv #6: extractOpenClawCronJobRaw requires canonical agent:<id>:cron:<job> prefix
     expect(extractOpenClawCronJobRaw('cron:not-an-agent')).toBeNull();
