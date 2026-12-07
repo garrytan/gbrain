@@ -1129,7 +1129,7 @@ describe('engine parity: F2, a member\'s page on a source registered while defau
       await runSources(arm.engine, ['unfederate', 'default']);
       while ((await rebuildPendingPageProjections(arm.engine, 100)).rebuilt > 0) { /* drain */ }
       const gate = pauseFederation(arm.engine);
-      let change: Promise<unknown> = Promise.resolve(), writeWaited = false;
+      let change: Promise<unknown> = Promise.resolve(), writeWaited = false, putOutcome: string | null = null;
       try {
         change = runSources(arm.engine, ['federate', 'default']);
         await gate.paused;
@@ -1138,13 +1138,16 @@ describe('engine parity: F2, a member\'s page on a source registered while defau
         writeWaited = await waitsOnLock(arm.engine, put);
         gate.release();
         await change;
-        await put;
+        putOutcome = await put;
       } finally { gate.release(); gate.restore(); await change.catch(() => undefined); }
       const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
       // The write waits for the in-flight change (its admission locks default's row first) and never lands with no
       // reader limit: it is refused, or it is prepared after the change commits and carries the readers.
       const readers = page && (page.frontmatter?.readable_by ?? 'no reader limit');
       expect({ writeWaited, unstamped: readers === 'no reader limit' }).toEqual({ writeWaited: true, unstamped: false });
+      // The parked write's own outcome is checked, not discarded: it either waited and was refused, or ran after
+      // the change committed and was written; both are legal, and neither leaves the page unstamped.
+      expect(['revision_conflict', 'written']).toContain(putOutcome);
       // The other commit order is legal and stays so: with the change committed first, the same write is stamped.
       expect(await dispatchWrite(arm.engine, 'put_page', 'fresh', 'notes/by-bob-2')).toBe('written');
       expect((await arm.engine.getPage('notes/by-bob-2', { sourceId: 'fresh' }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);

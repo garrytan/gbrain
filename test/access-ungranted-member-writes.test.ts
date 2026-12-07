@@ -165,7 +165,9 @@ for (const kind of testBackends()) {
       const carolSlug = 'notes/carol-' + canary;
       const carolOut = await dispatchToolCall(engine, 'put_page', { slug: carolSlug, content: note('Carol', 'Carol code ' + canary + '.'), request_id: randomUUID() },
         { remote: true, transport: 'http', auth: carolAuth, sourceId: 'default', takesHoldersAllowList: ['world'] });
-      expect(JSON.parse(carolOut.content.map(c => c.text).join('\n')).code).toBe('readable_by_invalid');
+      // The trunk now refuses a disabled member's write inside authorizeWrite (0d354f91c2), so the refusal is
+      // permission_denied; the member-reader stamp check no longer sees the write at all.
+      expect(JSON.parse(carolOut.content.map(c => c.text).join('\n')).code).toBe('permission_denied');
       expect(await stored(carolSlug)).toBeUndefined();
       expect(await reads('public', carolSlug, canary)).toEqual(none);
     }, 240_000);

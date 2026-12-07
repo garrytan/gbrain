@@ -568,7 +568,7 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       const back = await rawCall(live.base, 'get_page', { slug });
       expect({ ok: reply.ok, reply: entitiesOf(reply), readers: (await stored(engine, slug))?.readers ?? null, readBack: back.ok && back.text.includes('Yan Example') })
         .toEqual({ ok: true, reply: [{ slug, action: 'created', skipped: null }], readers: [STAMP], readBack: true });
-    } finally { await live.close(); }
+    } finally { await live.close(); await engine.setAccessMemberLabelledOnly(FIXTURE_MEMBER, false); }
   }, 120_000);
 
   // Sets the member labelled-only itself, so it also passes when run alone.

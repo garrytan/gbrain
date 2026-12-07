@@ -192,7 +192,7 @@ describe('engine parity: an owner-only derived edge never reaches a non-owner (F
     return {
       memberEdgeRows, graphEndpoints, ownerEdgeRows,
       hiddenEqualsMissing: slugless(hiddenGet) === slugless(missingGet),
-      memberSearchHidden: (memberSearchHidden.results ?? []).length,
+      memberSearchHidden: (memberSearchHidden.matches ?? []).length,
     };
   });
 });
