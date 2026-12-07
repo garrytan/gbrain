@@ -33,6 +33,17 @@ impl Brain {
         self.run(env, move |s| s.list_owed_purge_records(&op))
     }
 
+    /// `listPurgeParks(op)`: resolves `[{ fingerprint, park }]`, the failure records whose tombstone still exists as
+    /// recorded, by fingerprint.
+    #[napi]
+    pub fn list_purge_parks<'env>(
+        &self,
+        env: &'env Env,
+        op: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_purge_parks(&op))
+    }
+
     /// `pruneOwedPurgeRecords(op)`: resolves null.
     #[napi]
     pub fn prune_owed_purge_records<'env>(

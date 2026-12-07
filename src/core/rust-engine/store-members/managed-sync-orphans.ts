@@ -224,8 +224,8 @@ function bySourceTimeKey<T extends { source_id: string; cursor_key: string }>(ro
 }
 
 /** The five reads of the classification. */
-export const listManagedSyncOrphanRows: StoreMember<[sourceIds: readonly string[] | null], ManagedSyncOrphanRows> =
-  async (brain, sourceIds) => {
+export const listManagedSyncOrphanRows: StoreMember<[sourceIds: readonly string[] | null, movedMessage?: string], ManagedSyncOrphanRows> =
+  async (brain, sourceIds, movedMessage = CHECKPOINT_MOVED_MESSAGE) => {
     const snap = new Snapshot(brain, 'listManagedSyncOrphanRows');
     const wanted = (s: SourceRow) => !s.archived && (sourceIds === null || sourceIds.includes(s.id));
     const sources = (await snap.allSources()).filter(wanted);
@@ -261,7 +261,7 @@ export const listManagedSyncOrphanRows: StoreMember<[sourceIds: readonly string[
           principal_kind: principalKind, principal_id: principalId, has_sync_options: hasKey(k0, 'syncOptions') as boolean,
           pending_request_id: pendingRequestId, pending_state: pending?.state ?? null,
           principal_live: await snap.principalLive(principalKind, principalId), superseded,
-          checkpoint_moved: await snap.checkpointMoved(s, k0, c.fingerprint, CHECKPOINT_MOVED_MESSAGE) as boolean,
+          checkpoint_moved: await snap.checkpointMoved(s, k0, c.fingerprint, movedMessage) as boolean,
           slug_mode_refused: await snap.slugModeRefused(s, k0, c.fingerprint) as boolean, updated_at: updatedAt,
         } });
       } else {

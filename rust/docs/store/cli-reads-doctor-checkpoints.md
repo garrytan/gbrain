@@ -32,20 +32,38 @@ count descending, then reason ascending, which is the SQL's `ORDER BY` with the 
 pass row's `set_at`; the store keeps no dating row for a config key, so `row_value` and `set_at` come back null. With `set_at` unknown the admission status counts every open pass and unpublished destructive request as earlier
 (`src/core/persistence/sync-admission.ts`), which is what a PGLite brain with no dating row already does; a Rust brain has no pass rows.
 
+## Managed-sync reads served from the op checkpoint rows
+
+The managed-sync cursor, failure, manifest and pass rows are written through the typed checkpoint writers, so a Rust brain has
+them. These members are in `src/core/rust-engine/store-members/managed-sync-rows.ts`; each reads the rows with
+`listOpCheckpointRecords` (or `readOpCheckpointRow`) and the sources it joins, and evaluates the statement's predicates in
+TypeScript. Where a statement leaves its order to the database the rows come back in byte order, and a timestamp is a UTC string
+to the millisecond.
+
+| JS | Resolves |
+| --- | --- |
+| `listUnfinishedManagedSyncCursors()` | the fingerprints of unfinished `managed-sync` cursors, except one whose `managed-sync-failure` row is older than the cursor |
+| `listManagedSyncPassStops(sourceIds?)` | the `managed-sync-failure` rows of a live source incarnation (an archived source too) that have no `managed-sync` row, with their stamp |
+| `listManagedSyncBacklogHeaders()` | the first record of each unfinished cursor of a registered source, at its current incarnation or none recorded |
+| `readManagedSyncPassRow(op, fingerprint)` | `{value, updated_at, read_at}` of the row (`read_at` is the clock at the read), or null |
+| `listLiveManagedSyncPassRows(op, sourceIds?)` | each source's row under `<id>:<incarnation>`, archived sources too |
+| `listCheckpointBlockedSources(sourceIds?)` | the sources, not archived, with an unfinished cursor whose pending intent is a `managed_sync_checkpoint` |
+| `listOpenIdentityDowngrades(op, sourceIds?)` | `[{record, new_slugs}]` from `readIdentityDowngradeRows`, which joins the old page in the store |
+| `listPurgeParks(op)` | `[{fingerprint, park}]` from the store's `listPurgeParks`: the records whose page is a tombstone deleted at the recorded microsecond |
+
 ## Members with no writer on a Rust brain (answer empty)
 
-These read `op_checkpoints` rows that only the managed-sync (git) pass writes: per-source cursors, pass rows, stops, backlog headers,
-purge parks, identity downgrades and held atoms; and the credential re-chunk holds,
-which only the credential re-seal migration writes through `executeRaw`. A Rust brain has no such writer and no
-managed-sync writer (`persistence_journal` family in `members.ts`), so the true answer is none: a list member returns `[]`, a single-row
-member returns null. They are listed here so a later writer knows which reads it must feed:
+Two reads stay empty because the rows they read are written only through `executeRaw`, which a Rust brain refuses:
 
-`readOpCheckpointKeys`, `listPurgeParks`,
-`listUnfinishedManagedSyncCursors`, `listManagedSyncPassStops`, `listManagedSyncBacklogHeaders`, `readManagedSyncPassRow`,
-`listLiveManagedSyncPassRows`, `listCheckpointBlockedSources`, `listOpenIdentityDowngrades`, `listHeldManagedAtomRows`, `listCredentialResealHoldRows`.
+- `listHeldManagedAtomRows`: the `managed-atoms` held rows are written by `persistence/atom-maintenance.ts` through `executeRaw`.
+- `listCredentialResealHoldRows`: the `credential-reseal-hold` rows are written by `page-state/credential-reseal.ts` through
+  `executeRaw`.
+
+A list member returns `[]` for them. When a typed writer lands for either, the member must read its rows.
 
 `crates/gbrain-store/tests/cli_reads_doctor_checkpoints.rs` covers the three served stores. `test/engine-parity/doctor-checkpoints.test.ts`
-runs every member on PGLite, Postgres and Rust and compares them.
+runs every member on PGLite, Postgres and Rust and compares them on a brain nothing has written to;
+`test/engine-parity/doctor-sync.test.ts` compares the managed-sync members on a brain whose rows were written.
 
 `readSoakCounterRows` is served from the store now: it reads the day rows the typed `addSoakCounterEvent` writes after a
 `gbrain repair --apply`, `sync unblock --apply`, `sources retry-held`, a recovery-flag sync and the needs-human sweep

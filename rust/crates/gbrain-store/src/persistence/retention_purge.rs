@@ -327,6 +327,21 @@ impl Store {
         })
     }
 
+    /// `listPurgeParks(op)`: `{ fingerprint, park }` (the stored document) for each record of `op` whose tombstone still
+    /// exists as recorded (`LIVE_TOMBSTONE`), by fingerprint.
+    pub fn list_purge_parks(&self, op: &str) -> Result<Vec<Value>> {
+        no_nul("listPurgeParks", &[("op", op)])?;
+        let read = self.read()?;
+        let read: &dyn KvRead = &*read;
+        let mut out = Vec::new();
+        for (fingerprint, row) in records(read, op)? {
+            if live_tombstone(read, &row)? {
+                out.push(json!({ "fingerprint": fingerprint, "park": first_doc(&row).cloned().unwrap_or(Value::Null) }));
+            }
+        }
+        Ok(out)
+    }
+
     /// `prunePurgeParkRecords(op)`: removes the failure records of `op` whose tombstone was purged, restored or deleted again.
     pub fn prune_purge_park_records(&self, op: &str) -> Result<()> {
         no_nul("prunePurgeParkRecords", &[("op", op)])?;

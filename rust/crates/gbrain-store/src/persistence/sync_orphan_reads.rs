@@ -11,7 +11,7 @@ use crate::kv::KvRead;
 use serde_json::{Value, json};
 
 /// `listSourceRequestRows(sourceId)`: every request of the source as `{ request_id,
-/// source_incarnation, state, recovery, error_code, error_message, intent, sequence,
+/// source_incarnation, state, recovery, error_code, error_message, error_detail, intent, sequence,
 /// principal_kind, principal_id }`, in sequence order. `recovery` is whether the request's
 /// `recovery` column is not null.
 pub(crate) fn list_source_request_rows_in(read: &dyn KvRead, source_id: &str) -> Result<Value> {
@@ -30,6 +30,7 @@ pub(crate) fn list_source_request_rows_in(read: &dyn KvRead, source_id: &str) ->
                     "recovery": !extra_is_null(r, "recovery"),
                     "error_code": r.error_code,
                     "error_message": r.error_message,
+                    "error_detail": r.extra.get("error_detail").cloned().filter(|d| !d.is_null()),
                     "intent": r.intent,
                     "sequence": r.sequence,
                     "principal_kind": r.principal_kind,

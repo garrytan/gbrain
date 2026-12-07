@@ -192,6 +192,19 @@ fn the_candidate_and_expiring_reads_refuse_an_hour_count_the_interval_cast_refus
 }
 
 #[test]
+fn the_purge_park_listing_holds_back_a_record_whose_page_is_live_or_was_deleted_at_another_time() {
+    let (_dir, store) = brain("retention-park-list");
+    put(&store, "p/live");
+    put(&store, "p/gone");
+    store.soft_delete_page("p/gone", Some("default")).unwrap();
+    for (key, slug) in [("k-live", "p/live"), ("k-gone", "p/gone"), ("k-none", "p/none")] {
+        let first = format!(r#"[{{"source_id":"default","slug":"{slug}","deleted_us":"1"}}]"#);
+        store.record_purge_failure_record(&failure(key, &first, "r")).unwrap();
+    }
+    assert_eq!(store.list_purge_parks(PURGE_PARK).unwrap(), Vec::<Value>::new());
+}
+
+#[test]
 fn every_member_refuses_a_nul_in_its_op() {
     let (_dir, store) = brain("retention-nul");
     assert!(store.release_stale_origin_park_holds("a\0b").is_err());
@@ -199,6 +212,7 @@ fn every_member_refuses_a_nul_in_its_op() {
     assert!(store.prune_owed_purge_records("a\0b").is_err());
     assert!(store.prune_origin_park_records("a\0b").is_err());
     assert!(store.prune_purge_park_records("a\0b").is_err());
+    assert!(store.list_purge_parks("a\0b").is_err());
     assert!(store.delete_purge_park_record("a\0b", "k").is_err());
     assert!(store.mark_purge_parks_inactive("op", "a\0b").is_err());
     assert!(store.drop_rearmed_purge_parks("op", "a\0b").is_err());

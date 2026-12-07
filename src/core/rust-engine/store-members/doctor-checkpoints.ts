@@ -8,9 +8,12 @@
  * page records, persistence/diagnostic_checkpoints.rs; any typed `writeOpCheckpointRecord(s)` writes a park), and the
  * soak counter rows (`readSoakCounterRows`, written by the typed `addSoakCounterEvent`).
  *
- * Empty, no writer: every other `op_checkpoints` operation is written only through `executeRaw`, which a Rust brain
- * refuses, so no row of it exists there. Those members answer the empty value without a store call: what the same read
- * finds on a PGLite brain nothing has written to.
+ * The managed-sync reads (cursors, failure rows, pass rows, identity downgrades, purge parks) are in
+ * managed-sync-rows.ts.
+ *
+ * Empty, no writer: the two reads whose rows are written only through `executeRaw`, which a Rust brain refuses (held
+ * managed atoms, credential re-chunk holds). Those members answer the empty value without a store call: what the same
+ * read finds on a PGLite brain nothing has written to.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -21,18 +24,12 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 export const listDerivedOriginParks: Member<'listDerivedOriginParks'> = async (brain, op) =>
   ((await storeCall({ member: 'listDerivedOriginParks' }, () => brain.listDerivedOriginParks(op))) as Array<{ park: unknown }>)
     .map(row => row.park) as Awaited<ReturnType<BrainEngine['listDerivedOriginParks']>>;
-export const listPurgeParks: Member<'listPurgeParks'> = async () => [];
 /** The soak counter record of each named day (`completed_keys->0` of each found row; a day with none is absent), from the checkpoint records `addSoakCounterEvent` writes. */
 export const readSoakCounterRows: Member<'readSoakCounterRows'> = async (brain, op, days) =>
   await storeCall({ member: 'readSoakCounterRows' }, () => brain.readOpCheckpointRecords(op, [...days])) as Array<Record<string, unknown>>;
-export const listUnfinishedManagedSyncCursors: Member<'listUnfinishedManagedSyncCursors'> = async () => [];
-export const listManagedSyncPassStops: Member<'listManagedSyncPassStops'> = async () => [];
-export const listManagedSyncBacklogHeaders: Member<'listManagedSyncBacklogHeaders'> = async () => [];
-export const readManagedSyncPassRow: Member<'readManagedSyncPassRow'> = async () => null;
-export const listLiveManagedSyncPassRows: Member<'listLiveManagedSyncPassRows'> = async () => [];
-export const listCheckpointBlockedSources: Member<'listCheckpointBlockedSources'> = async () => [];
-export const listOpenIdentityDowngrades: Member<'listOpenIdentityDowngrades'> = async () => [];
+/** Empty, no writer: the `managed-atoms` held rows are written only through `executeRaw` (persistence/atom-maintenance.ts), which a Rust brain refuses. */
 export const listHeldManagedAtomRows: Member<'listHeldManagedAtomRows'> = async () => [];
+/** Empty, no writer: the `credential-reseal-hold` rows are written only through `executeRaw` (page-state/credential-reseal.ts), which a Rust brain refuses. */
 export const listCredentialResealHoldRows: Member<'listCredentialResealHoldRows'> = async () => [];
 
 /** The candidate parts the census wrote (`upsertFenceCandidatePart`), of live source incarnations, by fingerprint. */

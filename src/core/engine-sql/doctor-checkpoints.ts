@@ -7,10 +7,12 @@
  *
  * The Rust engine answers each member in one of two ways (rust/docs/store/cli-reads-doctor-checkpoints.md):
  *  - served from its store: the doctor last-known pair, the latest connector receipt and the facts-absorb failure
- *    groups (`ingest_log`), and the sync-admission setting (the config value; the store keeps no dating row);
- *  - empty, no writer: every other `op_checkpoints` operation is written only through `executeRaw`, which a Rust
- *    brain refuses, so no such row exists there. The Rust member answers the empty value (`[]`, `null`) in TypeScript
- *    without a store call, which is what the same read finds on a brain nothing has written to.
+ *    groups (`ingest_log`), the sync-admission setting (the config value; the store keeps no dating row), and every
+ *    managed-sync read (cursor, failure, manifest and pass rows, written through the typed checkpoint writers, with the
+ *    identity-downgrade records and the purge parks);
+ *  - empty, no writer: `listHeldManagedAtomRows` and `listCredentialResealHoldRows`, whose rows are written only through
+ *    `executeRaw`, which a Rust brain refuses. The Rust member answers the empty value (`[]`) in TypeScript without a
+ *    store call, which is what the same read finds on a brain nothing has written to.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { CandidateRecord } from '../fence-repair/census-store.ts';
