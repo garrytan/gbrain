@@ -311,17 +311,13 @@ export async function collapsePool(req: HybridRequest, rows: SearchResult[]): Pr
   });
 }
 
-const verifiedNonStubByReq = new WeakMap<HybridRequest, Set<number>>();
-const fullQueryAliasKeysByReq = new WeakMap<HybridRequest, Set<string>>();
-
 /** Record canonicals matched by an exact full-query alias so both thin-contact prior passes preserve them. */
 export function recordFullQueryAliasHits(req: HybridRequest, lookup: AliasHopLookup | null): void {
   if (!lookup) return;
   const refs = aliasHopCanonicals(lookup, req.aliasHopOpts);
   if (refs.length === 0) return;
-  let set = fullQueryAliasKeysByReq.get(req);
-  if (!set) { set = new Set(); fullQueryAliasKeysByReq.set(req, set); }
-  for (const ref of refs) set.add(`${ref.source_id}:${ref.slug}`);
+  req.fullQueryAliasKeys ??= new Set();
+  for (const ref of refs) req.fullQueryAliasKeys.add(`${ref.source_id}:${ref.slug}`);
 }
 
 /** Record hygiene callbacks (verified non-stubs and full-query exact alias hits) per search request. */
@@ -329,14 +325,12 @@ export function aliasHopOptsWithHygiene(req: HybridRequest) {
   return {
     ...req.aliasHopOpts,
     onVerifiedNonStub: (pageId: number) => {
-      let set = verifiedNonStubByReq.get(req);
-      if (!set) { set = new Set(); verifiedNonStubByReq.set(req, set); }
-      set.add(pageId);
+      req.verifiedNonStubPageIds ??= new Set();
+      req.verifiedNonStubPageIds.add(pageId);
     },
     onFullQueryAliasHit: (sourceId: string, slug: string) => {
-      let set = fullQueryAliasKeysByReq.get(req);
-      if (!set) { set = new Set(); fullQueryAliasKeysByReq.set(req, set); }
-      set.add(`${sourceId}:${slug}`);
+      req.fullQueryAliasKeys ??= new Set();
+      req.fullQueryAliasKeys.add(`${sourceId}:${slug}`);
     },
   };
 }
@@ -344,8 +338,8 @@ export function aliasHopOptsWithHygiene(req: HybridRequest) {
 function rankPriorsCtx(req: HybridRequest) {
   return {
     facts: req.collapseFacts,
-    verifiedNonStubPageIds: verifiedNonStubByReq.get(req),
-    fullQueryAliasKeys: fullQueryAliasKeysByReq.get(req),
+    verifiedNonStubPageIds: req.verifiedNonStubPageIds,
+    fullQueryAliasKeys: req.fullQueryAliasKeys,
     type: req.opts?.type,
     types: req.opts?.types,
   };

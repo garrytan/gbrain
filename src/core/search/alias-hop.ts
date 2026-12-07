@@ -371,7 +371,7 @@ async function verifyPresentNonStub(
       opts.onVerifiedNonStub(hit.page_id);
       return true;
     }
-  } catch (err) {
+  } catch (err) { // silent-read-ok: best-effort chunk inspection falls back to bounded-lead stub check
     rethrowCapabilityRefusal(err);
   }
   return false;
@@ -414,9 +414,8 @@ async function isSkippedThinContactHop(
         opts.onVerifiedNonStub?.(page.id);
         return { skip: false, lead };
       }
-    } catch (err) {
+    } catch (err) { // silent-read-ok: best-effort chunk inspection falls back to bounded-lead stub check
       rethrowCapabilityRefusal(err);
-      // fail-open to the bounded-lead stub check when chunks cannot be inspected
     }
   }
   return { skip: true, lead };
