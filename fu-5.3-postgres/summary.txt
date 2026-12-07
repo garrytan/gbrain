@@ -1,0 +1,25 @@
+Mon 00:55:00 start 5.3 arm postgres plan 3c8abc4f71 repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Mon 00:55:09 cut: blob check 5.3: 2419 of 2419 copied files match their source blob; 159 rebuilt hub files; 1207 absent
+Mon 00:55:10 cut committed in its worktree: 279b080bed
+Mon 00:55:10 addon 5.3 f88683df85b836e3
+Mon 02:56:14 RESUME after the driver parent was stopped at a 2 h job cap: cut tree, addon and E2E shards 1-6 kept; orphan E2E shards 7-8 awaited; lane 2 onward as in run.sh
+Mon 02:56:14 start 5.3 arm postgres plan 3c8abc4f71 repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Mon 02:56:14 resume: cut tree kept at 279b080bed
+Mon 02:56:14 addon 5.3 f88683df85b836e3
+Mon 03:13:35 resume: orphan E2E shards 7-8 finished
+Mon 03:47:12 RESUME after the driver parent was stopped at a 2 h job cap: cut tree, addon and E2E shards 1-6 kept; orphan E2E shards 7-8 awaited; lane 2 onward as in run.sh
+Mon 03:47:12 RESUME 2: lane 2 restarted with a 5 h timeout (run.sh has 7200 s; 1007 files at ~36 s over 3 workers need ~3.3 h)
+Mon 03:47:12 start 5.3 arm postgres plan 3c8abc4f71 repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Mon 03:47:12 resume: cut tree kept at 279b080bed
+Mon 03:47:13 addon 5.3 f88683df85b836e3
+Mon 03:47:13 resume 2: lane 1 (E2E shards 1-8) kept from the first pass
+Mon 07:09:38 postgres lanes done in 22468s; rc!=0: 9
+Mon 07:09:38 suite: 22461 pass / 134 fail / 266 skip / 0 errors; failing files 53
+Mon 07:09:39 parse check: failing.tsv holds 134 (shards: 134 fail, 0 errors)
+Mon 07:13:27 addon G built 5ff4162efe18f279
+Mon 07:13:27 addon G 5ff4162efe18f279
+Mon 07:17:16 addon master built 45c1a800c89a0f0e
+Mon 07:17:16 addon master 45c1a800c89a0f0e
+Mon 08:03:55 solo: 53 files, 3 at once, 2799s
+Mon 08:03:55 solo done
+Mon 08:03:55 done 5.3
