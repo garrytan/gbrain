@@ -190,6 +190,7 @@ mod schema_detect;
 mod secret_store;
 mod stats;
 mod sync_orphan_reads;
+mod sync_status_reads;
 mod tail_reads;
 mod takes;
 mod telemetry;

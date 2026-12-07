@@ -127,6 +127,7 @@ mod sync_conversions;
 mod sync_orphan_reads;
 mod sync_pass_pages;
 mod sync_run_reads;
+mod sync_status_reads;
 pub(crate) mod topology;
 mod topology_store;
 pub(crate) use topology::purge_probe_rows as purge_probe_topology_rows;
