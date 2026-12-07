@@ -138,29 +138,33 @@ describe('P0 fail-closed session/room scope classifier', () => {
     expect(classifySessionOwnerScope({ sessionKey: 'agent:main:main' }).ownerBrainAllowed).toBe(true);
 
     // Subagent spawn lineage inherits parent room denial and cannot bypass group/channel/relay gates!
+    const childSubagent = 'agent:main:subagent:child-1';
+    const childNoParent = 'agent:main:subagent:child-no-parent';
+    const parentSlackChannel = 'agent:main:slack:channel:C01234';
+    const parentMain = 'agent:main:main';
     expect(
       classifySessionOwnerScope({
-        sessionKey: 'agent:main:subagent:child-1',
+        sessionKey: childSubagent,
         spawnedBy: 'agent:main:telegram:group:-100123456',
       }).ownerBrainAllowed,
     ).toBe(false);
     expect(
       classifySessionOwnerScope({
-        sessionKey: 'agent:main:subagent:child-1',
-        parentSessionKey: 'agent:main:slack:channel:C01234',
+        sessionKey: childSubagent,
+        parentSessionKey: parentSlackChannel,
         policy: { ownerAgentIds: ['main'], ownerSessionPatterns: ['agent:main:*'] },
       }).ownerBrainAllowed,
     ).toBe(false);
     expect(
       classifySessionOwnerScope({
-        sessionKey: 'agent:main:subagent:child-1',
-        requesterSessionKey: 'agent:main:main',
+        sessionKey: childSubagent,
+        requesterSessionKey: parentMain,
         policy: { strictOwnerScope: true },
       }).ownerBrainAllowed,
     ).toBe(true);
     expect(
       classifySessionOwnerScope({
-        sessionKey: 'agent:main:subagent:child-no-parent',
+        sessionKey: childNoParent,
         policy: { strictOwnerScope: true },
       }).ownerBrainAllowed,
     ).toBe(false);
@@ -398,9 +402,10 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
       expect(compactBlocked.ok).toBe(true);
       expect(compactBlocked.result?.gbrain_checkpoint).toEqual({ status: 'skipped', reason: 'non_owner_session' });
 
+      const subagentFromGroup = 'agent:main:subagent:abc';
       const compactSubagentFromGroup = await engine.compact({
         sessionId: 's-sub',
-        sessionKey: 'agent:main:subagent:abc',
+        sessionKey: subagentFromGroup,
         sessionFile: join(ws, 'missing.jsonl'),
         runtimeContext: { spawnedBy: 'agent:main:telegram:group:-100123456' },
       } as never);

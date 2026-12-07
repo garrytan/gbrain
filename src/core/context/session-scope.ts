@@ -132,12 +132,15 @@ function readFirstBoolean(sources: Array<Record<string, unknown> | null | undefi
  * Extract all runtime/hook scope signals uniformly across assemble(), compact(),
  * before_prompt_build, and before_model_request.
  */
+const PARENT_LINEAGE_FIELDS = ['parentSessionKey', 'spawnedBy', 'requesterSessionKey', 'parentSession'] as const;
+
 export function readScopeContextFromRecords(
   ...sources: Array<Record<string, unknown> | null | undefined>
 ): Omit<SessionScopeInput, 'sessionKey' | 'sessionId' | 'policy'> {
+  const parentLineage = readFirstString(sources, PARENT_LINEAGE_FIELDS);
   return {
     agentId: readFirstString(sources, ['agentId']),
-    parentSessionKey: readFirstString(sources, ['parentSessionKey', 'spawnedBy', 'requesterSessionKey', 'parentSession']),
+    parentSessionKey: parentLineage,
     memoryAudience: readFirstObject<{ kind?: unknown }>(sources, 'memoryAudience'),
     inputProvenance: readFirstObject<{ kind?: unknown }>(sources, 'inputProvenance'),
     channelContext: readFirstObject<{ chat?: { type?: unknown } | null }>(sources, 'channelContext'),
