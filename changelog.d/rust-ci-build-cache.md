@@ -1,0 +1,3 @@
+- The stress checker rejects skipped database tests hidden by a passing local test, disabled workflow conditions, shell comments, or ignored receipt failures.
+- Stress cleanup preserves unrelated files, directories and database records. Stress tests ignore checkout `.env` files and record temporary databases for crash recovery.
+- E2E files that skip every test for a dedicated prerequisite job report “not stressed”; secret keys that tests delete or replace do not excuse skipped database tests.
