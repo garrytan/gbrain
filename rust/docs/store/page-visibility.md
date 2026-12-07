@@ -47,6 +47,8 @@ member-access part alone (the page's readers, and the origin of a derived page):
   cleared) guarantees whenever the config says unrestricted. A reader identity reaches the policy only through a
   page's readers, so the same holds for a member caller
   (`test/engine-parity/unrestricted-member-page-reads.test.ts`).
+  The short form reads no pending prefix, so a `read` part that renders it (`storePageTextPolicy`) is sent as a record
+  (`callerRecord: true`, no live prefixes), not as the store's own prefixes.
 - `readPageWorldVisible(sourceId, slug)` is the reason path's read (`persistence/change-reason.ts`): a commit keeps
   its change reason only while the page is world-visible. It renders `privatePagesFilterFragment('p')` (the anonymous
   read policy) outside any caller record when the caller has none, so the fragment reads the live pending prefixes

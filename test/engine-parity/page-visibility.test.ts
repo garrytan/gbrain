@@ -7,7 +7,8 @@
  *    privacy: a page under a pending folder prefix is not world-visible when the caller has no access record (the live
  *    `access_pending_coverage` rows decide), and a caller record that names its own coverage is judged by that coverage.
  *    The `access` part (member access alone) of a caller on a brain that names no readers (`restricted: false`, the short
- *    form) hides every page that names readers, whoever the identity is, as the SQL does.
+ *    form) hides every page that names readers, whoever the identity is, as the SQL does; its `read` part reads no pending
+ *    prefix (the short form), so a page under one is readable to it, as the SQL does.
  *  - Regression: the Rust member wrapped the world read in a fresh caller record even outside one, so a page under a
  *    pending prefix read as world-visible; and its `access` policy dropped `open` and `callerRecord`, so a page that names
  *    readers read as readable to a member of them.
@@ -74,15 +75,6 @@ const CALLERS: Array<{ name: string; access: Partial<CallerAccess> | null }> = [
   { name: 'a record that names no coverage', access: { identity: [BOB], hidePrivate: true, folderCoverage: [] } },
 ];
 
-/**
- * The slugs a caller's `policy` part is asked about. The `read` part of a caller on a brain that names no readers is not asked
- * about the page under a pending prefix: the short form reads no pending prefix, while the store, whose restriction flag is set
- * by the pages that name readers, also applies the live prefix. That is the store's documented stricter answer (private-provenance.ts,
- * the `open` flag), not a rule this case holds to PGLite's bytes.
- */
-const askedAbout = (c: { name: string }, policy: 'read' | 'access', slugs: readonly string[]): string[] =>
-  slugs.filter(slug => !(c.name === SHORT_FORM && policy === 'read' && slug === 'secret/pending'));
-
 const as = <T>(access: Partial<CallerAccess> | null, run: () => Promise<T>): Promise<T> => access === null ? run() : withCallerAccess(access, run);
 
 describe('engine parity: page visibility guards', () => {
@@ -113,12 +105,14 @@ describe('engine parity: page visibility guards', () => {
         for (const policy of ['read', 'access'] as const) {
           const key = `${c.name} / ${policy}`;
           out[key] = {};
-          for (const slug of askedAbout(c, policy, SLUGS)) out[key]![slug] = await as(c.access, () => engine.readPageHiddenFromCaller('default', slug, { policy }));
+          for (const slug of SLUGS) out[key]![slug] = await as(c.access, () => engine.readPageHiddenFromCaller('default', slug, { policy }));
         }
       }
       // A member on a brain that names no readers: the short form hides a page that names readers, even from a member of them.
       expect(out[`${SHORT_FORM} / access`]!['notes/readers']).toBe(true);
       expect(out['a member of the readers / access']!['notes/readers']).toBe(false);
+      // The short form reads no pending prefix: the page under one is not hidden from it.
+      expect(out[`${SHORT_FORM} / read`]!['secret/pending']).toBe(false);
       return out;
     });
 
@@ -129,8 +123,7 @@ describe('engine parity: page visibility guards', () => {
       const out: Record<string, string[]> = {};
       for (const c of CALLERS) {
         for (const policy of ['read', 'access'] as const) {
-          const asked = askedAbout(c, policy, SLUGS);
-          const rows = await as(c.access, () => engine.readCallerPageAccess(pages.filter(p => p.source_id !== 'default' || asked.includes(p.slug)), { policy }));
+          const rows = await as(c.access, () => engine.readCallerPageAccess(pages, { policy }));
           out[`${c.name} / ${policy}`] = sorted(rows.map(r => `${r.source_id}:${r.slug}=${r.readable}`));
         }
       }
@@ -144,9 +137,8 @@ describe('engine parity: page visibility guards', () => {
       await seed(engine, backend);
       const out: Record<string, string[]> = {};
       for (const c of CALLERS) {
-        const slugs = askedAbout(c, 'read', SLUGS);
         const read = (scope?: { sourceId?: string; sourceIds?: string[] }, opts?: { includeDeleted?: boolean }) =>
-          as(c.access, async () => sorted(await engine.readPrivateOnlySlugs(slugs, scope, opts)));
+          as(c.access, async () => sorted(await engine.readPrivateOnlySlugs(SLUGS, scope, opts)));
         out[`${c.name} / every source`] = await read();
         out[`${c.name} / other`] = await read({ sourceId: 'other' });
         out[`${c.name} / federated`] = await read({ sourceIds: ['default', 'other'] }, { includeDeleted: true });

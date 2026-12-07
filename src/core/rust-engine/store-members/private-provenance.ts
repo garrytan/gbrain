@@ -420,7 +420,8 @@ export function storePageTextPolicy(
     const open = access.restricted === false;
     const text = normalizeConceptInputs(rendered());
     const baseline = renderForStoreCaller(open ? { restricted: false } : {}, () => privatePagesFilterForCaller('p'));
-    if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(baseline);
+    // The short form (`open`) reads no pending prefix, so it is served as a record, never as the store's live prefixes.
+    if (text === normalizeConceptInputs(baseline)) return { ...pagePolicyFlags(baseline), ...(open ? { callerRecord: true } : {}) };
     // The six shadow-compared page reads opt in with `callerRecord` (and `pageRows`). On a seeded store, which holds no
     // folder rules, folder-rule stamps or non-page owner-only marks, each of these refuses by name here whatever the
     // caller's record, and never serves an answer the primary would hide. The check reads the caller as it arrived, not
