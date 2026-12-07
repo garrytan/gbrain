@@ -522,6 +522,47 @@ for (const backend of testBackends()) describe(`[${backend}] #11182 db_only re-i
     const stored = (await engine.getPage(trackedSlug, { sourceId: 'default' }))!;
     expect(stored.compiled_truth).toContain('A second paragraph added to the external source copy.');
     expect(parseTakesFence(stored.compiled_truth).takes.map(t => t.claim)).toEqual([claim]);
+
+    // Pass 3 Astra #2: remote-authority db_only sync over a stored page quoting a takes fence inside code
+    // must still trigger preserveProtectedTakes's invalid_params refusal rather than silently deleting the example.
+    const quotedRel = 'sources/quoted-takes-example.md';
+    const quotedSlug = 'sources/quoted-takes-example';
+    const quotedDoc = [
+      '---',
+      'type: note',
+      'title: Quoted Takes Example',
+      '---',
+      '',
+      '# Quoted Takes Example',
+      '',
+      '```markdown',
+      '<!--- gbrain:takes:begin -->',
+      '| # | claim | kind | who | weight | since | source |',
+      '|---|-------|------|-----|--------|-------|--------|',
+      '| 1 | Example take inside code | bet | world | 0.7 | 2026-12 | doc |',
+      '<!--- gbrain:takes:end -->',
+      '```',
+      '',
+    ].join('\n');
+    writeFileSync(join(root, quotedRel), quotedDoc);
+    commitFiles(root, [quotedRel], 'add db_only page quoting takes inside code');
+    await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    await drainEffects(engine);
+
+    const [quotedReq] = await engine.executeRaw<Record<string, unknown>>(
+      `SELECT * FROM persistence_requests WHERE source_id = 'default' AND slug = $1 AND intent->>'kind' = 'managed_sync_import' ORDER BY created_at DESC LIMIT 1`,
+      [quotedSlug],
+    );
+    const quotedSnap = (await engine.readPageSnapshot(quotedSlug, { sourceId: 'default' }))!;
+    const remoteQuotedRow = {
+      ...quotedReq,
+      request_id: randomUUID(),
+      page_id: quotedSnap.page.id,
+      authority: { ...(quotedReq!.authority as Record<string, unknown>), remote: true },
+      intent: { ...(quotedReq!.intent as Record<string, unknown>), content: DOC_V1, expected_revision: quotedSnap.revision },
+    };
+    await expect(prepareManagedSyncMutation(engine, remoteQuotedRow as never, ctx.config, undefined, { unsaved: true }))
+      .rejects.toThrow(/quotes a takes fence inside markdown code/i);
   }, { databaseUrl, setup: setupDbOnlyRepo }), 180_000);
 
   test('Astra #5: configured destination source root takes precedence over rogue gbrain.yml in external import dir', async () => {

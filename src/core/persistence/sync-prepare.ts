@@ -963,11 +963,12 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   }
   const dbOnly = isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   let importContent = keepDbOnlyLabels(root, row.slug, base, p.content, parsedInput.frontmatter);
-  if (row.authority.remote && (!dbOnly || hasManagedFenceMarker(parsedInput.compiled_truth, 'takes') || hasManagedFenceMarker(parsedInput.timeline ?? '', 'takes'))) {
+  if (row.authority.remote) {
     const stored = base ? fenceBody(base.page) : null;
     const compiled_truth = preserveProtectedTakes(parsedInput.compiled_truth, stored?.compiled_truth ?? '');
     const timeline = preserveProtectedTakes(parsedInput.timeline ?? '', stored?.timeline ?? '');
-    if (compiled_truth !== parsedInput.compiled_truth || timeline !== (parsedInput.timeline ?? '')) {
+    const applyProtected = !dbOnly || !!base?.page.deleted_at || hasManagedFenceMarker(parsedInput.compiled_truth, 'takes') || hasManagedFenceMarker(parsedInput.timeline ?? '', 'takes');
+    if (applyProtected && (compiled_truth !== parsedInput.compiled_truth || timeline !== (parsedInput.timeline ?? ''))) {
       importContent = keepDbOnlyLabels(root, row.slug, base, serializePageToMarkdown({ ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id,
         created_at: new Date(), updated_at: new Date() }), ...parsedInput, compiled_truth, timeline } as Page, parsedInput.tags));
     }
