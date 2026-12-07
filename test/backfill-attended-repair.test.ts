@@ -400,9 +400,56 @@ describe('gbrain repair backfill-attended', () => {
     expect(plainOrigin!.remove).toEqual([]);
     expect(plainOrigin!.unchanged).toBe(1);
 
-    // Relational recall still finds Unique Sync Title despite same-titled ordinary note
+    // Frontmatter bare wikilink resolves person outside people/ when globalBasename is enabled
+    await engine.putPage('team/erin-example', {
+      type: 'person', title: 'Erin Example', compiled_truth: 'Erin.', timeline: '',
+      frontmatter: { type: 'person', title: 'Erin Example' },
+    });
+    await engine.putPage('meetings/2026-06-14-fm-bare', {
+      type: 'meeting', title: 'FM Bare Meeting', compiled_truth: 'Notes.', timeline: '',
+      frontmatter: { type: 'meeting', title: 'FM Bare Meeting', attendees: ['[[erin-example]]'] },
+    });
+
+    // Meeting with subtype=transcript and plain speaker turns retained by attendance-repair
+    await engine.putPage('meetings/2026-06-15-sub-tr', {
+      type: 'meeting', title: 'Sub Transcript Meeting',
+      compiled_truth: 'Alice Example: First.\nBob Example: Second.', timeline: '',
+      frontmatter: { type: 'meeting', title: 'Sub Transcript Meeting', subtype: 'transcript' },
+    });
+
+    // Slug-prefix source page (calls/2026-06-16-call) without subtype/legacy_type is found by exact-title recall
+    await engine.putPage('calls/2026-06-16-call', {
+      type: 'source', title: 'Prefix Call Sync', compiled_truth: 'Attendees: Alice Example', timeline: '',
+      frontmatter: { type: 'source', title: 'Prefix Call Sync' },
+    });
+
+    // Segmented meeting with ## Transcript heading followed by distant plain-colon speakers across windows
+    await engine.putPage('meetings/2026-06-17-seg-heading', {
+      type: 'meeting', title: 'Segmented Heading Meeting',
+      compiled_truth: `## Transcript\n\nAlice Example: Start.\n\n${filler}\n\nBob Example: End.`, timeline: '',
+      frontmatter: { type: 'meeting', title: 'Segmented Heading Meeting' },
+    });
+
+    const applied2 = await runBackfillAttended(engine, { apply: true });
+    expect(applied2.edges_inserted).toBe(6);
+    expect((await engine.getBacklinks('meetings/2026-06-14-fm-bare')).map(l => l.from_slug)).toEqual(['team/erin-example']);
+    expect((await engine.getBacklinks('meetings/2026-06-17-seg-heading')).map(l => l.from_slug).sort()).toEqual([
+      'people/alice-example',
+      'people/bob-example',
+    ]);
+
+    // attendance-repair retains plain speaker turns on meeting with subtype=transcript
+    const repairPreview2 = await previewAttendanceRepair(engine, { sourceId: 'default', remote: false, approved: true } as never);
+    const subTrOrigin = repairPreview2.origins.find(o => o.page.slug === 'meetings/2026-06-15-sub-tr');
+    expect(subTrOrigin).toBeDefined();
+    expect(subTrOrigin!.remove).toEqual([]);
+    expect(subTrOrigin!.unchanged).toBe(2);
+
+    // Relational recall finds both Unique Sync Title (despite same-titled note) and slug-prefix source calls/2026-06-16-call
     await installFixtureChunks(engine, 'people/alice-example', [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Alice Example.' }]);
     const rel = await buildRelationalArm(engine, 'Who attended Unique Sync Title?', { sourceId: 'default' });
     expect(rel.map(r => r.slug)).toContain('people/alice-example');
+    const relCall = await buildRelationalArm(engine, 'Who attended Prefix Call Sync?', { sourceId: 'default' });
+    expect(relCall.map(r => r.slug)).toContain('people/alice-example');
   });
 });

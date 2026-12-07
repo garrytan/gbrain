@@ -192,6 +192,7 @@ export async function loadUnchangedOriginKeys(
       AND p.knowledge_revision::text IS NOT DISTINCT FROM v.expected_rev
       AND (p.frontmatter IS NULL OR NOT (p.frontmatter ? 'quarantine'))
       AND COALESCE(p.links_extract_failure->>'state', '') <> 'held'
+    ORDER BY p.source_id, p.slug
     FOR SHARE OF p
   `);
   const rows = await tx.executeRaw<{ source_id: string; slug: string }>(q.text, q.params);
@@ -216,6 +217,7 @@ export async function loadLivePersonEndpointKeys(
     WHERE p.deleted_at IS NULL
       AND p.type = 'person'
       AND p.knowledge_revision::text IS NOT DISTINCT FROM v.expected_rev
+    ORDER BY p.source_id, p.slug
     FOR SHARE OF p
   `);
   const rows = await tx.executeRaw<{ source_id: string; slug: string }>(q.text, q.params);

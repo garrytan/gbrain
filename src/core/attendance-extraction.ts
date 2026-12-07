@@ -355,15 +355,44 @@ function isValidPlainAttendeeItem(item: string): boolean {
   return true;
 }
 
+/** True when any standalone parenthetical qualifier `(...)` (not a Markdown link target `](...)`) contains a wikilink or Markdown link. */
+function hasLinkInsideParenthetical(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '[' && text[i + 1] !== '[') {
+      // Skip over top-level Markdown [label](url) spans so their own URL parens aren't misread as qualifiers.
+      const closeBracket = text.indexOf('](', i + 1);
+      if (closeBracket !== -1) {
+        const closeParen = text.indexOf(')', closeBracket + 2);
+        if (closeParen !== -1 && !text.slice(i + 1, closeBracket).includes('[')) {
+          i = closeParen;
+          continue;
+        }
+      }
+    }
+    if (text[i] === '(' && text[i - 1] !== ']') {
+      let depth = 1;
+      let j = i + 1;
+      while (j < text.length && depth > 0) {
+        if (text[j] === '(') depth++;
+        else if (text[j] === ')') depth--;
+        j++;
+      }
+      const inside = text.slice(i + 1, depth === 0 ? j - 1 : j);
+      if (inside.includes('[[') || inside.includes('](')) return true;
+      i = j - 1;
+    }
+  }
+  return false;
+}
+
 /** Validate a line (after header label or bullet marker) for attendanceEvidenceRanges when it contains linked attendees. */
 function isValidLinkedAttendanceLine(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || hasMalformedBrackets(trimmed)) return false;
   if (hasNegativeAttendanceQualifier(trimmed)) return false;
-  // Reject links nested inside parenthetical qualifiers (e.g. "[[alice]] (standing in for [[bob]])").
-  // Mask markdown [label](target) links first so only standalone parenthetical qualifiers are checked.
-  const withoutMdLinks = trimmed.replace(/\[[^\]\n]+\]\([^)\n]+\)/g, ' ');
-  if (/\([^()\n]*(?:\[\[|\]\()[^()\n]*\)/.test(withoutMdLinks)) return false;
+  // Reject wikilinks or markdown links nested inside a parenthetical qualifier
+  // (e.g. "[[alice]] (standing in for [[bob]])" or "[[alice]] (standing in for [Bob](../people/bob.md))").
+  if (hasLinkInsideParenthetical(trimmed)) return false;
   let linkCount = 0;
   const withoutLinks = trimmed.replace(LINK_SPAN_RE, () => { linkCount++; return ' '; });
   if (linkCount === 0) return false;
@@ -519,15 +548,33 @@ function extractPlainItemsFromLine(
  * Extract plain-text attendee names/emails from Markdown attendee headers,
  * attendee bullet sections, and transcript speaker headings/turns.
  */
-/** Count distinct plain 'Speaker: text' candidates across one text block (for segmented transcript parity). */
-export function collectPlainColonSpeakerKeys(content: string, isTranscriptLike: boolean, target: Set<string>, limit = 2): void {
-  if (target.size >= limit) return;
+/** Determine active transcript heading level from an open-heading stack (`openHeadings` in segment-links.ts). */
+export function transcriptSectionLevelFromHeadings(open: ReadonlyArray<string | null | undefined>): number | null {
+  let level: number | null = null;
+  for (let i = 0; i < open.length; i++) {
+    const h = open[i];
+    if (!h) continue;
+    const lvl = i + 1;
+    if (level !== null && lvl <= level) level = null;
+    if (TRANSCRIPT_HEADING_RE.test(h)) level = lvl;
+  }
+  return level;
+}
+
+/** Count distinct plain 'Speaker: text' candidates across one text block (carrying transcript heading level across blocks). */
+export function collectPlainColonSpeakerKeys(
+  content: string,
+  isTranscriptLike: boolean,
+  target: Set<string>,
+  limit = 2,
+  initialTranscriptSectionLevel: number | null = null,
+): number | null {
   const { masked, visible } = maskFencesAndComments(content);
   let start = 0;
-  let transcriptSectionLevel: number | null = null;
+  let transcriptSectionLevel: number | null = initialTranscriptSectionLevel;
   const rawLines = visible.split('\n');
-  let inFrontmatter = rawLines[0]?.trim() === '---';
-  for (let i = 0; i < rawLines.length && target.size < limit; i++) {
+  let inFrontmatter = initialTranscriptSectionLevel === null && rawLines[0]?.trim() === '---';
+  for (let i = 0; i < rawLines.length; i++) {
     const text = rawLines[i]!;
     const end = start + text.length;
     const lineStart = start;
@@ -541,6 +588,7 @@ export function collectPlainColonSpeakerKeys(content: string, isTranscriptLike: 
     if (headingMatch && transcriptSectionLevel !== null && headingMatch[1]!.length <= transcriptSectionLevel) transcriptSectionLevel = null;
     const trHeading = TRANSCRIPT_HEADING_RE.exec(text);
     if (trHeading) { transcriptSectionLevel = trHeading[1]!.length; continue; }
+    if (target.size >= limit) continue;
     if (transcriptSectionLevel === null && !isTranscriptLike) continue;
     if (/^(?: {4}|\t)/.test(text)) continue;
     const trimmed = text.trim();
@@ -550,6 +598,7 @@ export function collectPlainColonSpeakerKeys(content: string, isTranscriptLike: 
     const speaker = cleanSpeakerCandidate(plainTurn[1]!);
     if (speaker) target.add(speaker.toLowerCase());
   }
+  return transcriptSectionLevel;
 }
 
 export function extractPlainTextBodyAttendees(

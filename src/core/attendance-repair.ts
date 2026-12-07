@@ -33,6 +33,7 @@ interface ScanPage extends PagePin { deleted: boolean }
 interface OriginPage extends PagePin {
   compiled_truth: string | null;
   timeline: string | null;
+  frontmatter: Record<string, unknown>;
   bytes: number;
 }
 export interface AttendanceEdge {
@@ -128,7 +129,8 @@ async function readOrigin(engine: BrainEngine, sourceId: string, id: string): Pr
   const rows = await engine.executeRaw<OriginPage>(`SELECT ${PAGE_PIN_SQL},
     octet_length(compiled_truth)+octet_length(COALESCE(timeline,'')) AS bytes,
     CASE WHEN octet_length(compiled_truth)+octet_length(COALESCE(timeline,''))<=$3 THEN compiled_truth END AS compiled_truth,
-    CASE WHEN octet_length(compiled_truth)+octet_length(COALESCE(timeline,''))<=$3 THEN timeline END AS timeline
+    CASE WHEN octet_length(compiled_truth)+octet_length(COALESCE(timeline,''))<=$3 THEN timeline END AS timeline,
+    COALESCE(frontmatter, '{}'::jsonb) AS frontmatter
     FROM pages WHERE source_id=$1 AND id=$2::bigint AND deleted_at IS NULL`, [sourceId, id, MAX_BYTES]);
   if (!rows.length) throw new Error('Attendance repair origin changed or was deleted');
   return rows[0];
@@ -171,7 +173,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
   const liveAttendance = makeResolver(engine, { mode: 'live', sourceId: page.source_id }).resolveAttendance;
   const resolver: SlugResolver = { async resolve() { return null; }, resolveAttendance: liveAttendance };
   const content = `${page.compiled_truth}\n${page.timeline ?? ''}`;
-  const first = await extractPageLinks(page.slug, content, {}, page.type, resolver,
+  const first = await extractPageLinks(page.slug, content, page.frontmatter ?? {}, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: () => 'person' });
   for (const candidate of first.candidates) {
     if (!candidate.targetSourceId || candidate.targetSourceId === page.source_id) needed.add(candidate.targetSlug);
@@ -198,7 +200,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
     result.ambiguous = unresolvedBody.length + ambiguousBare.length;
     return stop('unresolved_attendees');
   }
-  const extracted = await extractPageLinks(page.slug, content, {}, page.type, resolver,
+  const extracted = await extractPageLinks(page.slug, content, page.frontmatter ?? {}, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: (slug, source) => !source || source === page.source_id ? index.get(slug)?.type : undefined });
   const desired = new Map<string, LinkBatchInput>();
   for (const candidate of extracted.candidates) {

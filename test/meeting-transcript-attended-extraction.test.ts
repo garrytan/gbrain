@@ -370,12 +370,25 @@ describe('deterministic meeting & transcript attended extraction', () => {
     const liveAmb = makeResolver(engine, { mode: 'live', sourceId: 'default' });
     expect(await liveAmb.resolveAttendance!('Jose Example', 'people')).toBeNull();
 
-    // Parenthetical qualifier containing another link does not assert the nested person attended
-    const parenLine = 'Attendees: [[people/alice-example]] (standing in for [[people/bob-example]])';
-    const parenRes = await extractPageLinks('meetings/2026-06-20-paren', parenLine, { type: 'meeting' }, 'meeting', live, {
-      targetType: s => (s.startsWith('people/') ? 'person' : undefined),
-    });
-    expect(parenRes.candidates.filter(c => c.canonicalAttendance)).toEqual([]);
+    // Extended Latin Unicode fold parity (Zora vs Žora) and scalar emails parity
+    await seedPerson('people/zora-opaque-1', 'Zora Example');
+    await seedPerson('people/zora-opaque-2', 'Žora Example');
+    await seedPerson('people/scalar-em', 'Scalar Email', { emails: 'scalar@one.example' } as never);
+    const liveExt = makeResolver(engine, { mode: 'live', sourceId: 'default' });
+    expect(await liveExt.resolveAttendance!('Zora Example', 'people')).toBeNull();
+    expect(await liveExt.resolveAttendance!('Scalar Email <scalar@other.example>', 'people')).toBeNull();
+    expect(await liveExt.resolveAttendance!('scalar@one.example', 'people')).toBe('people/scalar-em');
+
+    // Parenthetical qualifier containing another wikilink OR markdown link does not assert the nested person attended
+    for (const parenLine of [
+      'Attendees: [[people/alice-example]] (standing in for [[people/bob-example]])',
+      'Attendees: [[people/alice-example]] (standing in for [Bob](../people/bob-example.md))',
+    ]) {
+      const parenRes = await extractPageLinks('meetings/2026-06-20-paren', parenLine, { type: 'meeting' }, 'meeting', live, {
+        targetType: s => (s.startsWith('people/') ? 'person' : undefined),
+      });
+      expect(parenRes.candidates.filter(c => c.canonicalAttendance)).toEqual([]);
+    }
 
     // 600 repeated speaker turns do not hide a 3rd speaker joining on turn 600
     const turns: string[] = [];
@@ -393,16 +406,18 @@ describe('deterministic meeting & transcript attended extraction', () => {
       'people/carol-example',
     ]);
 
-    // Object-form unresolved explicit slug holds attendanceComplete = false
-    const objRes = await extractPageLinks(
-      'meetings/2026-06-22-obj',
-      'Notes only.',
-      { type: 'meeting', attendees: [{ name: 'Missing Person', slug: 'people/missing-example' }] },
-      'meeting',
-      live,
-      { targetType: s => (s.startsWith('people/') ? 'person' : undefined) },
-    );
-    expect(objRes.attendanceComplete).toBe(false);
+    // Object-form unresolved explicit slug (both nested and root) holds attendanceComplete = false
+    for (const badSlug of ['people/missing-example', 'missing-example']) {
+      const objRes = await extractPageLinks(
+        'meetings/2026-06-22-obj',
+        'Notes only.',
+        { type: 'meeting', attendees: [{ name: 'Missing Person', slug: badSlug }] },
+        'meeting',
+        live,
+        { targetType: s => (s.startsWith('people/') ? 'person' : undefined) },
+      );
+      expect(objRes.attendanceComplete).toBe(false);
+    }
 
     // File extractor rejects foreign source prefix
     const fsLinks = await extractLinksFromFile(

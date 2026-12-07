@@ -454,31 +454,39 @@ export async function runBackfillAttended(
 
     if (apply && batchInserts.length > 0) {
       const beliefPoints: ReturnType<typeof unmanagedBeliefPoint>[] = [];
+      const bySource = new Map<string, LinkBatchInput[]>();
+      for (const r of batchInserts) {
+        const sid = r.origin_source_id ?? 'default';
+        const arr = bySource.get(sid) ?? [];
+        arr.push(r);
+        bySource.set(sid, arr);
+      }
+      const sortedSources = [...bySource.keys()].sort();
       const inserted = await engine.transaction(async tx => {
-        const unchangedOrigins = await loadUnchangedOriginKeys(tx, [...batchOrigins.values()]);
-        const livePeople = await loadLivePersonEndpointKeys(tx, [...batchPeople.values()]);
-        const verified = batchInserts.filter(r =>
-          unchangedOrigins.has(`${r.origin_source_id ?? 'default'}\0${r.origin_slug ?? r.to_slug}`)
-          && livePeople.has(`${r.from_source_id ?? 'default'}\0${r.from_slug}`),
-        );
-        if (verified.length === 0) return 0;
-        const bySource = new Map<string, LinkBatchInput[]>();
-        for (const r of verified) {
-          const sid = r.origin_source_id ?? 'default';
-          const arr = bySource.get(sid) ?? [];
-          arr.push(r);
-          bySource.set(sid, arr);
-        }
-        const covered = await beliefCoveredSources(tx, [...bySource.keys()]);
+        const covered = await beliefCoveredSources(tx, sortedSources);
         let total = 0;
-        for (const [sid, rowsForSource] of bySource) {
+        for (const sid of sortedSources) {
+          const rowsForSource = bySource.get(sid)!;
+          const originsForSource = [...batchOrigins.values()].filter(o => o.sourceId === sid);
+          const peopleForSource = [...batchPeople.values()].filter(p => p.sourceId === sid);
+          const validateAndInsert = async () => {
+            const unchangedOrigins = await loadUnchangedOriginKeys(tx, originsForSource);
+            const livePeople = await loadLivePersonEndpointKeys(tx, peopleForSource);
+            const verified = rowsForSource.filter(r =>
+              unchangedOrigins.has(`${r.origin_source_id ?? 'default'}\0${r.origin_slug ?? r.to_slug}`)
+              && livePeople.has(`${r.from_source_id ?? 'default'}\0${r.from_slug}`),
+            );
+            if (verified.length === 0) return 0;
+            return tx.addLinksBatch(verified, { auditSite: 'addLinksBatch' });
+          };
           if (covered.has(sid)) {
-            const slugsForSource = [...new Set(rowsForSource.map(r => r.origin_slug ?? r.to_slug))];
+            // Acquire belief-point FOR UPDATE page guards BEFORE FOR SHARE validation to prevent lock-upgrade deadlock.
+            const slugsForSource = [...new Set(rowsForSource.map(r => r.origin_slug ?? r.to_slug))].sort();
             const point = unmanagedBeliefPoint(sid, slugsForSource, 'backfill_attended');
             beliefPoints.push(point);
-            total += await point.run(tx, () => tx.addLinksBatch(rowsForSource, { auditSite: 'addLinksBatch' }));
+            total += await point.run(tx, validateAndInsert);
           } else {
-            total += await tx.addLinksBatch(rowsForSource, { auditSite: 'addLinksBatch' });
+            total += await validateAndInsert();
           }
         }
         return total;
