@@ -1,0 +1,1 @@
+Nightly engine checks now fail when an expected-pass engine stops, refuses, skips checks, or returns incomplete retrieval. Exact named refusal rows remain separate from passing answers. Stale refusal rows fail. Issue routing recomputes the same policy instead of accepting a capability-wide known-gap label.

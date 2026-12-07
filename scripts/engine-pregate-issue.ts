@@ -17,6 +17,8 @@
  * - Anything else, a missing or unreadable report included, opens a NEW issue every time. No adoption of an older
  *   issue, no dedupe, no auto-close: people close these issues, and close duplicates by hand.
  */
+import expectedRefusals from './engine-pregate-expected-refusals.json';
+import { assessEngines } from './lib/engine-pregate-outcomes.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { createIssue, ensureLabel, inert, restClient, updateIssue, type GitHubClient, type Issue } from './lib/gh-issue.ts';
 
@@ -109,6 +111,8 @@ export function knownOnlyProblems(f: RunFacts): string[] {
   const r = obj(f.report);
   if (!r) return [...out, f.reportProblem ?? 'report.json is not a JSON object'];
   if (obj(r.addon)?.present !== true) out.push('the report says the Rust addon is missing');
+  // Recompute instead of trusting a producer's green marker or capability-wide known-gap label.
+  out.push(...assessEngines(r.engines, expectedRefusals, ['pglite', 'postgres', 'rust']).problems);
   const rust = obj(r.rust);
   if (rust?.status !== 'fail' || rust?.expected !== KNOWN_GAP) out.push(`Rust: ${text(rust?.status ?? 'no status', 20)}: ${text(rust?.detail ?? 'no detail', 400)}`);
   const engines = Array.isArray(r.engines) ? r.engines.map(obj) : [];

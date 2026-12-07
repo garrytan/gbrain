@@ -104,17 +104,21 @@ describe('engine pre-gate issue routing', () => {
     expect(KNOWN_GAP).toBe(RUST_IMPORT_GAP);
   });
 
-  test('a run that failed only on the known Rust refusal updates the one standing known-red issue', async () => {
+  test('an exact known refusal alone updates the standing issue; capability-wide gaps open a new issue', async () => {
+    const exact = knownReport();
+    exact.engines = [cleanEngine('pglite'), cleanEngine('postgres'), { ...cleanEngine('rust'),
+      import_smoke: { ...cleanEngine('rust').import_smoke, import: { status: 'refuse', detail: 'engine_capability_missing: readLedgerSource needs the persistence_journal capability' } } }];
     const f = fakeClient([{ ...standing, number: 52 }, standing]);
-    const filed = await fileIssue(f.client, knownRun(), 7, REPO);
+    const filed = await fileIssue(f.client, knownRun(exact), 7, REPO);
     expect(filed).toMatchObject({ action: 'update', issue: 41, title: KNOWN_TITLE, reasons: [] });
     expect(f.created()).toEqual([]);
     expect(f.patched()).toEqual(['repos/{repo}/issues/41']);
     expect(f.calls.some(c => c.path.endsWith('/comments'))).toBe(false);
     // With no standing issue open, the known gap opens it once.
     const none = fakeClient([]);
-    expect((await fileIssue(none.client, knownRun(), 7, REPO)).action).toBe('create');
+    expect((await fileIssue(none.client, knownRun(exact), 7, REPO)).action).toBe('create');
     expect(none.created()).toEqual([KNOWN_TITLE]);
+    await expectNewIssueEachTime('broad capability matches are not exact approvals', knownRun(), /rust .*suite\/seed|rust import_smoke/);
   });
 
   test('a PGLite or Postgres verb-suite error opens a new issue', async () => {

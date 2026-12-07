@@ -1,0 +1,11 @@
+[
+  {
+    "engine": "rust",
+    "surface": "import_smoke",
+    "case": "import",
+    "code": "engine_capability_missing",
+    "member": "readLedgerSource",
+    "capability": "persistence_journal",
+    "reason": "Existing master gap: internal/docs/designs/rust-engine/status.md:62 names readLedgerSource, persistence_journal, not served, import on a fresh brain. This refusal is not an equal answer."
+  }
+]

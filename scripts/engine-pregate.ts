@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 /**
- * Nightly engine pre-gate: a small, report-only check that each storage engine (PGLite, Postgres, Rust) still works
+ * Nightly engine pre-gate: a small correctness check that each storage engine (PGLite, Postgres, Rust) still works
  * from a fresh `gbrain init`, so the counted engine-bench wave in gbrain-evals is never the first place a Rust engine
- * break shows up. It sets no pass/fail threshold on quality; the workflow fails only when the Rust addon is missing or
- * this run did not build it.
+ * break shows up. It sets no pass/fail threshold on quality. Expected-pass failures and unlisted refusals fail the run;
+ * exact listed refusals remain visible and must disappear from the list when the case passes.
  *
  * Per engine, from a fresh GBRAIN_HOME:
  *   1. `gbrain init` (`--pglite`, `--url <fresh database>` or `--rust`) with the init defaults and the local Ollama
@@ -35,6 +35,8 @@
  *   bun scripts/engine-pregate.ts --evals <gbrain-evals checkout> [--pg-url <admin url>] [--dataset <path>]
  *     [--out <dir>] [--cache <path>] [--per-type 8] [--engines pglite,postgres,rust] [--write-baseline]
  */
+import expectedRefusals from './engine-pregate-expected-refusals.json';
+import { assessEngines } from './lib/engine-pregate-outcomes.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1474,6 +1476,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
     baseline: { path: 'scripts/engine-pregate-baseline.json', comparable: baselineRefused === null, ...(baselineRefused ? { refused: baselineRefused } : {}) },
     engines,
     rust: rustStatus(engines),
+    validation: assessEngines(engines, expectedRefusals, o.engines),
     ms: performance.now() - t0,
   };
   writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
@@ -1490,7 +1493,8 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
   }
   log(`report: ${join(o.out, 'report.md')} (${(report.ms / 60000).toFixed(1)} min)`);
   if (report.rust.status === 'fail') log(`rust: FAIL: ${report.rust.expected ?? report.rust.detail}`);
-  return 0;
+  for (const problem of report.validation.problems) log(`FAIL: ${problem}`);
+  return report.validation.problems.length ? 1 : 0;
 }
 
 if (import.meta.main) {
