@@ -19,16 +19,23 @@
  *     `page_aliases` read aborts rather than authorizing deletion, and target
  *     slug/title/handle/alias validation snapshots match classification atomically.
  *   - In-transaction TOCTOU & concurrency hardening: each batch transaction
- *     acquires `tx.lockPageKeys` across the target page (and any belief-covered
- *     origin pages in canonical sorted order) — sharing the same conflicting
- *     page-write guard as `putPage`, `setPageAliases`, `writeDerivedAliases`, and
- *     `refreshDerivedAliases` — before re-checking policy, slug, title,
- *     frontmatter handles, and aliases inside `tx`; locks selected active origin
- *     `sources` rows `FOR SHARE` before checking `beliefCoveredSources` (probing
- *     `belief_events` via `to_regclass` so Postgres transactions never enter
- *     `25P02`); binds the `DELETE` to exact selected `(l.id, l.from_page_id,
- *     f.source_id, f.slug)` tuples plus `to_page_id`, provenance, and an in-DELETE
- *     `page_aliases` predicate; and locks the target source `FOR SHARE` checking
+ *     locks selected active origin `sources` rows `FOR SHARE` before classifying
+ *     belief coverage via `readLedgerSource` (probing `belief_events` via
+ *     `to_regclass` so Postgres transactions never enter `25P02`). Sources without
+ *     a completed baseline (`coverage !== 'coverage.complete'`, including
+ *     incomplete `coverage.started` baselines where `certified` and
+ *     `links_certified` are `false` and `scanBeliefDrift` does not run) take the
+ *     fast path: zero per-origin `lockPageKeys`, zero `readBeliefState`, and
+ *     zero `belief_events` rows, while atomically marking any open
+ *     `coverage.started` run invalidated so a later `enableBeliefLedger` restarts
+ *     with a clean post-prune baseline. Sources with `coverage === 'coverage.complete'`
+ *     keep ledger-consistent `unmanagedBeliefPoint` journaling (bounded to
+ *     `MAX_BELIEF_JOURNALED_BATCH_SIZE` origin pages per transaction). Every batch
+ *     still acquires `tx.lockPageKeys` on the target page (plus any journaled
+ *     origin pages in canonical sorted order) before re-checking policy, slug,
+ *     title, frontmatter handles, and aliases inside `tx`, binds the `DELETE` to
+ *     exact selected tuples plus provenance and an in-DELETE `page_aliases`
+ *     predicate, and locks the target source `FOR SHARE` checking
  *     `archived IS NOT TRUE` inside the gazetteer cleanup transaction.
  *   - Scale-safe on multi-million-row Postgres brains: deletes in bounded short-transaction
  *     batches (`--batch-size`, default 10,000) via `idx_links_to` with zero sort and zero
@@ -46,7 +53,8 @@ import {
   type DroppedName,
 } from '../by-mention.ts';
 import { readMentionPolicy, type MentionPolicy } from '../mentions/policy.ts';
-import { beliefCoveredSources, unmanagedBeliefPoint } from '../belief/projection-point.ts';
+import { latestCoverage, markIncompleteBaselineInvalidated } from '../belief/coverage.ts';
+import { unmanagedBeliefPoint } from '../belief/projection-point.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
 import type { PageKey } from '../page-state/types.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -55,8 +63,20 @@ import type { RepairHandler, RepairItem, RepairPlan, RepairPlanOptions, RepairSc
 
 export const DEFAULT_PRUNE_BATCH_SIZE = 10_000;
 export const MAX_PRUNE_BATCH_SIZE = 100_000;
+/**
+ * Maximum origin pages locked and journaled per transaction when an origin
+ * source has a completed belief baseline (`coverage === 'coverage.complete'`).
+ * Keeps lock hold times bounded even when `--batch-size` is large.
+ */
+export const MAX_BELIEF_JOURNALED_BATCH_SIZE = 500;
 const TARGET_PROBE_CHUNK = 500;
 const TOP_TARGETS_LIMIT = 25;
+
+let maxBeliefJournaledBatchOverride: number | null = null;
+/** Test seam: override `MAX_BELIEF_JOURNALED_BATCH_SIZE` to verify sub-batch capping without huge fixtures. */
+export function __setMaxBeliefJournaledBatchSizeForTests(limit: number | null): void {
+  maxBeliefJournaledBatchOverride = limit;
+}
 
 /** Title drop reasons whose plain-text auto-mention edges are eligible for pruning. */
 export const NOISY_TITLE_DROP_REASONS: ReadonlySet<DroppedName['reason']> = new Set([
@@ -97,6 +117,7 @@ interface RunStats {
   batch_size: number;
   target_ids: number[];
   scope_sources: string[];
+  invalidated_runs: Set<string>;
 }
 
 interface PruneTargetItem extends RepairItem {
@@ -285,18 +306,24 @@ async function verifyTargetUnchangedInTx(
  *   2. Locks selected origin `sources` rows `FOR SHARE` in deterministic order,
  *      verifying `archived IS NOT TRUE` and probing `to_regclass('belief_events')`
  *      without raising an error (avoiding Postgres `25P02` aborted transactions).
- *   3. Reads `beliefCoveredSources` under the `FOR SHARE` source locks so live
- *      coverage activation cannot race with unjournaled deletion.
- *   4. Acquires `tx.lockPageKeys` ONCE in canonical sorted order across BOTH
- *      the target page and every belief-covered origin page (sharing the exact
- *      conflicting page-write guard used by `putPage`, `setPageAliases`,
- *      `writeDerivedAliases`, `refreshDerivedAliases`, and `unmanagedBeliefPoint`,
- *      with zero lock-order inversion).
+ *   3. Classifies each active origin source via `readLedgerSource` under the
+ *      `FOR SHARE` source locks (mutually exclusive with `enableBeliefLedger`'s
+ *      `sources FOR UPDATE`, preventing `coverage.started` -> `coverage.complete`
+ *      races). Only sources with `coverage === 'coverage.complete'` require
+ *      per-origin journaling (capped at `MAX_BELIEF_JOURNALED_BATCH_SIZE` edges
+ *      per tx); non-covered, `coverage.stopped`, and incomplete-baseline
+ *      (`coverage.started`) sources take the zero-amplification fast path.
+ *   4. Acquires `tx.lockPageKeys` ONCE in canonical sorted order across the
+ *      target page (and only any `coverage.complete` origin pages — 1 target
+ *      lock per batch on the fast path).
  *   5. Re-verifies policy, slug, title, handles, and aliases under the target
  *      page guard (in-tx TOCTOU fence).
  *   6. Executes `DELETE` bound to the exact selected `(l.id, l.from_page_id,
  *      f.source_id, f.slug)` tuples plus `to_page_id`, provenance, and an
- *      in-DELETE `page_aliases` InitPlan check (defense-in-depth).
+ *      in-DELETE `page_aliases` InitPlan check (defense-in-depth). For any
+ *      `coverage.started` source with deleted rows, atomically records the open
+ *      run as invalidated in `config` (at most once per run, zero `belief_events`
+ *      rows) so a later `enableBeliefLedger` restarts with a clean baseline.
  */
 async function deleteOneMentionBatch(
   engine: BrainEngine,
@@ -304,9 +331,15 @@ async function deleteOneMentionBatch(
   plannedPolicyHash: string,
   scopeSources: readonly string[],
   batchSize: number,
-): Promise<{ selected: number; deleted: number; driftReason?: string }> {
+  invalidatedRuns: Set<string>,
+): Promise<{ selected: number; deleted: number; hasMore: boolean; driftReason?: string }> {
   const beliefs: Array<ReturnType<typeof unmanagedBeliefPoint>> = [];
+  const newlyInvalidated: string[] = [];
+  const journaledCap = maxBeliefJournaledBatchOverride ?? MAX_BELIEF_JOURNALED_BATCH_SIZE;
   const res = await engine.transaction(async tx => {
+    beliefs.length = 0;
+    newlyInvalidated.length = 0;
+
     const rows = await tx.executeRaw<{
       id: number;
       from_page_id: number;
@@ -324,7 +357,7 @@ async function deleteOneMentionBatch(
         LIMIT $3`,
       [target.page_id, [...scopeSources], batchSize],
     );
-    if (!rows.length) return { selected: 0, deleted: 0 };
+    if (!rows.length) return { selected: 0, deleted: 0, hasMore: false };
 
     const originSources = [...new Set(rows.map(r => r.from_source_id))].sort();
     const activeSourceRows = await tx.executeRaw<{ id: string; has_belief_events: boolean }>(
@@ -339,20 +372,54 @@ async function deleteOneMentionBatch(
     const activeSet = new Set(activeSourceRows.map(r => r.id));
     const activeRows = rows.filter(r => activeSet.has(r.from_source_id));
     if (!activeRows.length) {
-      return { selected: rows.length, deleted: 0, driftReason: 'origin source archived since preview' };
+      return { selected: rows.length, deleted: 0, hasMore: false, driftReason: 'origin source archived since preview' };
     }
 
     const hasBeliefEvents = activeSourceRows[0]?.has_belief_events === true;
-    const covered = hasBeliefEvents && typeof tx.readLedgerSource === 'function'
-      ? await beliefCoveredSources(tx, activeSourceRows.map(r => r.id))
-      : new Set<string>();
+    const journaledSources = new Set<string>();
+    const incompleteBaselineSources = new Map<string, string>();
+    if (hasBeliefEvents && typeof tx.readLedgerSource === 'function') {
+      for (const src of activeSourceRows) {
+        const ledger = await tx.readLedgerSource(src.id);
+        if (!ledger) continue;
+        if (ledger.coverage === 'coverage.complete') {
+          journaledSources.add(src.id);
+        } else if (ledger.coverage === 'coverage.started') {
+          incompleteBaselineSources.set(src.id, ledger.incarnation);
+        }
+      }
+    }
 
-    const bySource = new Map<string, string[]>();
-    for (const r of activeRows) {
-      if (!covered.has(r.from_source_id)) continue;
-      const list = bySource.get(r.from_source_id) ?? [];
-      list.push(r.from_slug);
-      bySource.set(r.from_source_id, list);
+    let batchRows = activeRows;
+    let cappedForBelief = false;
+    if (journaledSources.size > 0) {
+      const includedJournaledPages = new Set<string>();
+      const bounded: typeof activeRows = [];
+      for (const r of activeRows) {
+        if (journaledSources.has(r.from_source_id)) {
+          const pageKey = `${r.from_source_id}\0${r.from_slug}`;
+          if (!includedJournaledPages.has(pageKey)) {
+            if (includedJournaledPages.size >= journaledCap) {
+              cappedForBelief = true;
+              continue;
+            }
+            includedJournaledPages.add(pageKey);
+          }
+        }
+        bounded.push(r);
+      }
+      batchRows = bounded;
+    }
+
+    const bySource = new Map<string, Set<string>>();
+    for (const r of batchRows) {
+      if (!journaledSources.has(r.from_source_id)) continue;
+      let slugs = bySource.get(r.from_source_id);
+      if (!slugs) {
+        slugs = new Set<string>();
+        bySource.set(r.from_source_id, slugs);
+      }
+      slugs.add(r.from_slug);
     }
 
     if (typeof tx.lockPageKeys === 'function') {
@@ -364,21 +431,22 @@ async function deleteOneMentionBatch(
         await tx.lockPageKeys(keysToLock);
       } catch (err) {
         if (err instanceof PageSourceMissingError) {
-          return { selected: rows.length, deleted: 0, driftReason: 'target source was deleted since preview' };
+          return { selected: rows.length, deleted: 0, hasMore: false, driftReason: 'target source was deleted since preview' };
         }
         throw err;
       }
     }
 
     const driftReason = await verifyTargetUnchangedInTx(tx, target, plannedPolicyHash);
-    if (driftReason) return { selected: rows.length, deleted: 0, driftReason };
+    if (driftReason) return { selected: rows.length, deleted: 0, hasMore: false, driftReason };
 
-    const selIds = activeRows.map(r => Number(r.id));
-    const selFromIds = activeRows.map(r => Number(r.from_page_id));
-    const selFromSources = activeRows.map(r => r.from_source_id);
-    const selFromSlugs = activeRows.map(r => r.from_slug);
+    const selIds = batchRows.map(r => Number(r.id));
+    const selFromIds = batchRows.map(r => Number(r.from_page_id));
+    const selFromSources = batchRows.map(r => r.from_source_id);
+    const selFromSlugs = batchRows.map(r => r.from_slug);
+    const sourceByLinkId = new Map(batchRows.map(r => [Number(r.id), r.from_source_id]));
 
-    const execDelete = async () => {
+    const execDelete = async (): Promise<number[]> => {
       const deleted = await tx.executeRaw<{ id: number }>(
         `DELETE FROM links l
            USING unnest($1::int[], $2::int[], $3::text[], $4::text[]) AS sel(id, from_page_id, from_source_id, from_slug)
@@ -400,23 +468,42 @@ async function deleteOneMentionBatch(
           RETURNING l.id`,
         [selIds, selFromIds, selFromSources, selFromSlugs, target.page_id, target.source_id, target.slug, target.planned_aliases],
       );
-      return deleted.length;
+      return deleted.map(r => Number(r.id));
     };
 
     const sources = [...bySource.keys()].sort();
-    const runNested = (idx: number): Promise<number> => {
+    const runNested = (idx: number): Promise<number[]> => {
       if (idx >= sources.length) return execDelete();
       const src = sources[idx]!;
-      const point = unmanagedBeliefPoint(src, bySource.get(src)!, 'prune_noisy_mentions');
+      const point = unmanagedBeliefPoint(src, [...bySource.get(src)!], 'prune_noisy_mentions');
       beliefs.push(point);
       return point.run(tx, () => runNested(idx + 1));
     };
-    const deleted = await runNested(0);
-    if (deleted === 0) {
-      return { selected: rows.length, deleted: 0, driftReason: 'concurrent link mutation during batch delete' };
+    const deletedIds = await runNested(0);
+    if (!deletedIds.length) {
+      return { selected: rows.length, deleted: 0, hasMore: false, driftReason: 'concurrent link mutation during batch delete' };
     }
-    return { selected: rows.length, deleted };
+
+    if (incompleteBaselineSources.size > 0) {
+      const deletedSources = new Set<string>();
+      for (const id of deletedIds) {
+        const src = sourceByLinkId.get(id);
+        if (src && incompleteBaselineSources.has(src)) deletedSources.add(src);
+      }
+      for (const src of [...deletedSources].sort()) {
+        const incarnation = incompleteBaselineSources.get(src)!;
+        const cov = await latestCoverage(tx, src);
+        if (!cov || cov.type !== 'coverage.started') continue;
+        const key = `${src}\0${incarnation}\0${cov.id}`;
+        if (invalidatedRuns.has(key)) continue;
+        await markIncompleteBaselineInvalidated(tx, src, incarnation, cov.id);
+        newlyInvalidated.push(key);
+      }
+    }
+
+    return { selected: rows.length, deleted: deletedIds.length, hasMore: cappedForBelief || rows.length >= batchSize };
   });
+  for (const key of newlyInvalidated) invalidatedRuns.add(key);
   for (const point of beliefs) await point.commit(engine);
   return res;
 }
@@ -583,6 +670,7 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       batch_size: batchSize,
       target_ids: targets.map(t => t.page_id),
       scope_sources: [...scope.source_ids],
+      invalidated_runs: new Set<string>(),
     };
     Object.defineProperty(scope, STATS_SYM, { value: stats, configurable: true, writable: true });
 
@@ -652,7 +740,7 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
         interrupted = true;
         break;
       }
-      const batch = await deleteOneMentionBatch(ctx.engine, target, plannedPolicyHash, scopeSources, batchSize);
+      const batch = await deleteOneMentionBatch(ctx.engine, target, plannedPolicyHash, scopeSources, batchSize, stats.invalidated_runs);
       if (batch.driftReason) {
         driftReason = batch.driftReason;
         break;
@@ -660,7 +748,7 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       if (batch.selected === 0) break;
       deletedEdges += batch.deleted;
       batches++;
-      if (batch.selected < batchSize) break;
+      if (!batch.hasMore) break;
     }
 
     stats.deleted_edges += deletedEdges;

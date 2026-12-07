@@ -9,6 +9,7 @@
  * enable starts a new interval with a new baseline.
  */
 import { randomUUID } from 'node:crypto';
+import { withLiveConfigReads } from '../config-snapshot.ts';
 import type { BrainEngine } from '../engine.ts';
 import { COVERAGE_KEY, pageKey } from './keys.ts';
 import { appendBeliefEvents, markBeliefCommits, type BeliefEventDraft } from './append.ts';
@@ -19,8 +20,37 @@ import { validateSlug } from '../utils.ts';
 
 export interface CoverageRun { runId: string; resumed: boolean; pages: number; complete: boolean; certified: boolean; unkeyable: string[] }
 const BASELINE_BATCH = 200;
+const MAX_INVALIDATED_RESTARTS = 3;
+const BASELINE_INVALIDATED_KEY_PREFIX = 'belief.baseline_invalidated_run.';
+
+export const baselineInvalidatedConfigKey = (sourceId: string): string =>
+  `${BASELINE_INVALIDATED_KEY_PREFIX}${sourceId}`;
+
+/**
+ * Records inside `tx` that an incomplete baseline run (`coverage.started`) was
+ * modified by an unjournaled bulk derived-link prune (e.g. `prune-noisy-mentions`).
+ * A subsequent `enableBeliefLedger` restarts from a fresh run under `sources FOR UPDATE`
+ * so every page receives a consistent post-prune baseline cut with zero drift.
+ */
+export async function markIncompleteBaselineInvalidated(
+  tx: Pick<BrainEngine, 'setConfig'>,
+  sourceId: string,
+  incarnation: string,
+  coverageStartedId: number,
+): Promise<void> {
+  await tx.setConfig(baselineInvalidatedConfigKey(sourceId), `${incarnation}:${coverageStartedId}`);
+}
+
+async function readInvalidatedRun(tx: Pick<BrainEngine, 'getConfig'>, sourceId: string): Promise<string | null> {
+  return withLiveConfigReads(() => tx.getConfig(baselineInvalidatedConfigKey(sourceId)));
+}
+
+async function clearInvalidatedRun(tx: Pick<BrainEngine, 'unsetConfig'>, sourceId: string): Promise<void> {
+  await tx.unsetConfig(baselineInvalidatedConfigKey(sourceId));
+}
 
 type Coverage = { type: string; run: string | null; recorded_at: string; id: number };
+type CoverageEventSpec = { eventType: string; cause: Record<string, unknown> };
 
 /** The coverage state of the source's current incarnation: its newest coverage event other than `coverage.restored` (a restore never starts or stops recording). */
 export async function latestCoverage(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<Coverage | null> {
@@ -31,24 +61,32 @@ export async function latestCoverage(engine: Pick<BrainEngine, 'executeRaw'>, so
 }
 
 /**
- * Appends the coverage event `decide` picks from the state re-read under the source row FOR UPDATE (which every page-key
- * holder waits on), or nothing when it returns null. Returns that state and whether it appended.
+ * Appends the coverage event(s) `decide` picks from the state re-read under the source row FOR UPDATE (which every page-key
+ * holder waits on), or nothing when it returns null. Multi-event transitions append sequentially so BIGSERIAL ids preserve
+ * exact causal order (e.g. `coverage.stopped` before `coverage.started`).
  */
 async function appendCoverage(engine: BrainEngine, sourceId: string,
-  decide: (latest: Coverage | null, tx: BrainEngine) => Promise<{ eventType: string; cause: Record<string, unknown> } | null>): Promise<{ latest: Coverage | null; appended: Record<string, unknown> | null }> {
-  const publicationId = randomUUID();
+  decide: (latest: Coverage | null, tx: BrainEngine, incarnation: string) => Promise<CoverageEventSpec | CoverageEventSpec[] | null>): Promise<{ latest: Coverage | null; appended: Record<string, unknown> | null; appendedType: string | null }> {
+  const publicationIds: string[] = [];
   const out = await engine.transaction(async tx => {
+    publicationIds.length = 0;
     if (!(await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [sourceId])).length) throw new Error(`source not found: ${sourceId}`);
     const source = (await readLedgerSource(tx, sourceId))!;
     const latest = await latestCoverage(tx, sourceId);
-    const next = await decide(latest, tx);
-    if (!next) return { latest, appended: null };
-    await appendBeliefEvents(tx, [{ sourceId, incarnation: source.incarnation, lifetime: null, slug: '', subjectKind: 'coverage', subjectKey: COVERAGE_KEY,
-      eventType: next.eventType, trustTier: 'unknown', tierBasis: 'unknown', visibility: 'world', value: null, stateHash: '', cause: { op: next.eventType, ...next.cause } }],
-    { publicationId, origin: 'live', purgesPossible: false });
-    return { latest, appended: next.cause };
+    const next = await decide(latest, tx, source.incarnation);
+    const events = next ? (Array.isArray(next) ? next : [next]) : [];
+    if (!events.length) return { latest, appended: null, appendedType: null };
+    for (const ev of events) {
+      const publicationId = randomUUID();
+      publicationIds.push(publicationId);
+      await appendBeliefEvents(tx, [{ sourceId, incarnation: source.incarnation, lifetime: null, slug: '', subjectKind: 'coverage', subjectKey: COVERAGE_KEY,
+        eventType: ev.eventType, trustTier: 'unknown', tierBasis: 'unknown', visibility: 'world', value: null, stateHash: '', cause: { op: ev.eventType, ...ev.cause } }],
+      { publicationId, origin: 'live', purgesPossible: false });
+    }
+    const last = events.at(-1)!;
+    return { latest, appended: last.cause, appendedType: last.eventType };
   });
-  if (out.appended) await markBeliefCommits(engine, [publicationId]);
+  if (publicationIds.length) await markBeliefCommits(engine, publicationIds);
   return out;
 }
 
@@ -112,11 +150,28 @@ async function pendingSlugs(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: s
  * out and listed in the completion (`unkeyable_slugs`, `unbaselined_slugs`).
  */
 export async function enableBeliefLedger(engine: BrainEngine, sourceId: string): Promise<CoverageRun> {
-  const start = await appendCoverage(engine, sourceId, async latest =>
-    latest?.type === 'coverage.started' || latest?.type === 'coverage.complete' ? null : { eventType: 'coverage.started', cause: { run: randomUUID() } });
+  const start = await appendCoverage(engine, sourceId, async (latest, tx, incarnation) => {
+    if (latest?.type === 'coverage.complete') return null;
+    if (latest?.type === 'coverage.started') {
+      const invalidated = await readInvalidatedRun(tx, sourceId);
+      if (invalidated && invalidated === `${incarnation}:${latest.id}`) {
+        await clearInvalidatedRun(tx, sourceId);
+        return [
+          { eventType: 'coverage.stopped', cause: { run: latest.run, reason: 'incomplete_baseline_restarted' } },
+          { eventType: 'coverage.started', cause: { run: randomUUID() } },
+        ];
+      }
+      return null;
+    }
+    await clearInvalidatedRun(tx, sourceId);
+    return { eventType: 'coverage.started', cause: { run: randomUUID() } };
+  });
   const certified = await readManagedMode(engine);
   if (start.latest?.type === 'coverage.complete') return { runId: start.latest.run ?? '', resumed: true, pages: 0, complete: true, certified, unkeyable: [] };
-  const runId = start.appended ? String(start.appended.run) : start.latest!.run!;
+  let runId = start.appended ? String(start.appended.run) : start.latest!.run!;
+  let resumed = !start.appended;
+  let restarts = 0;
+  let restartsExhausted = false;
   const unkeyable: string[] = [];
   const unbaselined: string[] = [];
   const attempted = new Set<string>();
@@ -135,22 +190,53 @@ export async function enableBeliefLedger(engine: BrainEngine, sourceId: string):
       const latest = await latestCoverage(engine, sourceId);
       if (latest?.type !== 'coverage.started' || latest.run !== runId) break;
     }
-    const end = await appendCoverage(engine, sourceId, async (latest, tx) => {
+    restartsExhausted = false;
+    const end = await appendCoverage(engine, sourceId, async (latest, tx, incarnation) => {
       if (latest?.type !== 'coverage.started' || latest.run !== runId) return null;
+      const invalidated = await readInvalidatedRun(tx, sourceId);
+      if (invalidated && invalidated === `${incarnation}:${latest.id}`) {
+        if (restarts >= MAX_INVALIDATED_RESTARTS) {
+          restartsExhausted = true;
+          return null;
+        }
+        await clearInvalidatedRun(tx, sourceId);
+        return [
+          { eventType: 'coverage.stopped', cause: { run: runId, reason: 'incomplete_baseline_restarted' } },
+          { eventType: 'coverage.started', cause: { run: randomUUID() } },
+        ];
+      }
       if ((await pendingSlugs(tx, sourceId, runId, '', [...unkeyable, ...attempted])).length) return null;
+      await clearInvalidatedRun(tx, sourceId);
       const [done] = await tx.executeRaw<{ n: number }>(`SELECT count(DISTINCT slug)::int AS n FROM belief_events WHERE source_id = $1 AND event_type = 'baseline' AND cause->>'run' = $2`,
         [sourceId, runId]);
       return { eventType: 'coverage.complete', cause: { run: runId, certified, pages: Number(done?.n ?? 0), ...(unkeyable.length ? { unkeyable_slugs: unkeyable } : {}),
         ...(unbaselined.length ? { unbaselined_slugs: unbaselined } : {}) } };
     });
-    const complete = !!end.appended || (end.latest?.type === 'coverage.complete' && end.latest.run === runId);
+    if (end.appendedType === 'coverage.started') {
+      runId = String(end.appended!.run);
+      resumed = false;
+      restarts++;
+      attempted.clear();
+      unbaselined.length = 0;
+      unkeyable.length = 0;
+      walk = -1;
+      continue;
+    }
+    if (restartsExhausted) {
+      return { runId, resumed, pages, complete: false, certified: false, unkeyable };
+    }
+    const complete = end.appendedType === 'coverage.complete' || (end.latest?.type === 'coverage.complete' && end.latest.run === runId);
     if (complete || end.latest?.type !== 'coverage.started' || end.latest.run !== runId) {
-      return { runId, resumed: !start.appended, pages, complete, certified: complete && certified, unkeyable };
+      return { runId, resumed, pages, complete, certified: complete && certified, unkeyable };
     }
   }
 }
 
 export async function disableBeliefLedger(engine: BrainEngine, sourceId: string): Promise<boolean> {
-  const out = await appendCoverage(engine, sourceId, async latest => !latest || latest.type === 'coverage.stopped' ? null : { eventType: 'coverage.stopped', cause: { run: latest.run } });
+  const out = await appendCoverage(engine, sourceId, async (latest, tx) => {
+    if (!latest || latest.type === 'coverage.stopped') return null;
+    await clearInvalidatedRun(tx, sourceId);
+    return { eventType: 'coverage.stopped', cause: { run: latest.run } };
+  });
   return !!out.appended;
 }
