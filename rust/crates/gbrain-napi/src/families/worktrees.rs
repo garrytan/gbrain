@@ -62,6 +62,19 @@ impl Brain {
         self.run(env, move |s| s.read_host_binding(&worktree_id, &host_id))
     }
 
+    /// `readSourceCheckoutRoot(sourceId, hostId)`: `{ incarnation, root }`, or null for an unknown source.
+    #[napi]
+    pub fn read_source_checkout_root<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        host_id: Option<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_source_checkout_root(&source_id, host_id.as_deref())
+        })
+    }
+
     /// `readWriterAdminState()`: the writer topology as jsonb text.
     #[napi]
     pub fn writer_admin_state_text<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {

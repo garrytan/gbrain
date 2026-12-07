@@ -1155,6 +1155,28 @@ impl Store {
         host_binding_in(&*self.read()?, worktree_id, host_id)
     }
 
+    /// `readSourceCheckoutRoot(sourceId, hostId)`: the source's incarnation and its checkout, which is the
+    /// local path of the host binding of the worktree the source is bound to on host `host_id`, else the
+    /// source's own path. None when the source is absent. `host_id` is compared as stored text, as SQL does.
+    pub fn read_source_checkout_root(
+        &self,
+        source_id: &str,
+        host_id: Option<&str>,
+    ) -> Result<Option<Value>> {
+        let read = self.read()?;
+        let Some(source) = read_source(&*read, source_id)? else {
+            return Ok(None);
+        };
+        let mut bound = None;
+        if let Some(host_id) = host_id
+            && let Some(b) = get_json::<SourceBindingRecord>(&*read, &source_binding_key(source_id))?
+        {
+            bound = read_host_record(&*read, &b.worktree_id, host_id)?;
+        }
+        let root = bound.map(|h| h.local_path).or(source.local_path);
+        Ok(Some(json!({ "incarnation": source.incarnation, "root": root })))
+    }
+
     /// Records a worktree row.
     pub fn insert_worktree(&self, input: &WorktreeInsert) -> Result<()> {
         self.write(|tx| insert_worktree_in(tx, &*self.env, input))

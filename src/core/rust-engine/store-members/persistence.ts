@@ -108,11 +108,9 @@ export const readWriteWatermarkRow: StoreMember<[sourceId: string], WriteWaterma
   return { last_commit: source?.last_commit ?? null, last_sync_at: source?.last_sync_at ?? null, ...journal };
 };
 
-/** This engine keeps no host bindings, so the checkout is the source's own path. */
-export const readSourceCheckoutRoot: StoreMember<[sourceId: string, hostId: string | null], SourceCheckoutRoot | null> = async (brain, sourceId) => {
-  const state: SourceStateRow | null = await storeCall({ member: 'readSourceCheckoutRoot', sourceId }, () => brain.readSourceState(sourceId));
-  return state ? { incarnation: state.incarnation, root: state.local_path } : null;
-};
+/** The checkout the source is bound to on `hostId` (its host binding's local path), else the source's own path. */
+export const readSourceCheckoutRoot: StoreMember<[sourceId: string, hostId: string | null], SourceCheckoutRoot | null> = (brain, sourceId, hostId) =>
+  storeCall({ member: 'readSourceCheckoutRoot', sourceId }, () => brain.readSourceCheckoutRoot(sourceId, hostId));
 
 /** The store holds one vector column, so `column` is the text column; `held` counts the waiting pages whose embedding budget row still applies. */
 export const readUnembeddedPageSummary: StoreMember<[sourceId: string, column: string], UnembeddedPageSummary> = async (brain, sourceId) => {
