@@ -299,7 +299,7 @@ export interface ReadStatementMembers {
    * engine-sql/purge-slug-stores.ts). `ifPresent` skips a store the database lacks and reports whether the secret store
    * exists. Run it on the purge transaction.
    */
-  deletePurgedSlugStoreRows(sourceId: string, slugs: readonly string[], opts?: { ifPresent?: boolean }): Promise<PurgedSlugStoreRows>;
+  deletePurgedSlugStoreRows(sourceId: string, slugs: readonly string[], opts?: { ifPresent?: boolean; secretOccurrences?: readonly string[] }): Promise<PurgedSlugStoreRows>;
   /** The uncommitted page-level secret store occurrences of these pages (read before their rows go). */
   listPageSecretOccurrences(pageIds: readonly number[]): Promise<Array<{ id: string; page_id: number }>>;
   /** Delete the write-gate holds of purged slugs (up to each page's `deletedAt` when given) and the holds' receipts. */
