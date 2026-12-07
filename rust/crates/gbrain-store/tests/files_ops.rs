@@ -101,6 +101,43 @@ fn command_upsert_merges_metadata_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_sync_upsert_binds_no_page_and_keeps_the_rows_page_on_a_repeat() {
+    let dir = TempDir::new("files-ops-sync");
+    let store = open(&dir);
+    let plan = put(&store, "default", "notes/plan", false);
+    put(&store, "default", "notes/other", false);
+    let page_of = |path: &str| store.read_file_owner(path).unwrap().unwrap()["page_id"].clone();
+    let slug_of = |path: &str| {
+        store
+            .list_file_rows("all", None)
+            .unwrap()
+            .into_iter()
+            .find(|r| r["storage_path"] == path)
+            .unwrap()["page_slug"]
+            .clone()
+    };
+    store
+        .upsert_file_row("sync", &row("s.png", Some("notes/plan"), json!({})))
+        .unwrap();
+    assert_eq!(page_of("s.png"), Value::Null, "a sync insert binds no page");
+    assert_eq!(slug_of("s.png"), "notes/plan");
+    store
+        .upsert_file_row("command", &row("b.png", Some("notes/plan"), json!({})))
+        .unwrap();
+    assert_eq!(page_of("b.png"), json!(plan));
+    store
+        .upsert_file_row("sync", &row("b.png", Some("notes/other"), json!({})))
+        .unwrap();
+    assert_eq!(page_of("b.png"), json!(plan), "a sync repeat keeps the page id");
+    assert_eq!(slug_of("b.png"), "notes/plan", "and the page slug");
+    store
+        .upsert_file_row("sync", &row("s.png", Some("notes/other"), json!({})))
+        .unwrap();
+    assert_eq!(page_of("s.png"), Value::Null);
+    assert_eq!(slug_of("s.png"), "notes/plan");
+}
+
+#[test]
 fn an_upload_binds_the_live_page_and_follows_its_slug() {
     let dir = TempDir::new("files-ops-follow");
     let store = open(&dir);
