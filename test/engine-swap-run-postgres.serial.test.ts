@@ -26,7 +26,13 @@ import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
 import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
-import { readSwapRecord } from '../src/core/engine-swap/record.ts';
+import { readSwapRecord, REAL_FS, type SwapFs, type SwapRecord } from '../src/core/engine-swap/record.ts';
+import { managedCarryPlanDigest, type ManagedCarryPlan } from '../src/core/engine-swap/managed-carry.ts';
+import { readManagedMode } from '../src/core/persistence/managed-mode.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
+import type { RustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { assertNoCarryTracking } from './helpers/carry-tracking.ts';
 import { fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { managedRunGate } from '../src/core/engine-swap/plan.ts';
 import { SYSTEM_PG_TOOLS } from '../src/core/engine-swap/pg-checkpoint.ts';
@@ -45,11 +51,11 @@ if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
 }
 const URL_ = process.env.DATABASE_URL;
 
-interface World { home: string; primary: PostgresEngine; url: string; rig: FollowRig; deps: SwapRunDeps; close: () => Promise<void> }
+interface World { home: string; primary: PostgresEngine; url: string; rig: FollowRig; addon: RustAddon; deps: SwapRunDeps; close: () => Promise<void> }
 let world: World | null = null;
 const homes: string[] = [];
 
-async function open(): Promise<World> {
+async function open(over: Partial<SwapRunDeps> = {}): Promise<World> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-swap-pg-'));
   homes.push(home);
   mkdirSync(join(home, '.gbrain'), { recursive: true });
@@ -69,8 +75,9 @@ async function open(): Promise<World> {
     recordPath: join(home, '.gbrain', 'engine-swap', 'postgres-test', 'run.json'),
     intervalRows: 2,
     postgres: { url: db.databaseUrl, tools: SYSTEM_PG_TOOLS },
+    ...over,
   };
-  world = { home, primary: db.engine, url: db.databaseUrl, rig, deps, close: async () => { await reads.close().catch(() => undefined); await rig.close().catch(() => undefined); await db.close(); } };
+  world = { home, primary: db.engine, url: db.databaseUrl, rig, addon, deps, close: async () => { await reads.close().catch(() => undefined); await rig.close().catch(() => undefined); await db.close(); } };
   return world;
 }
 
@@ -80,6 +87,41 @@ const slugs = async (e: { executeRaw: (sql: string) => Promise<Array<{ slug: str
   (await e.executeRaw(`SELECT slug FROM pages WHERE deleted_at IS NULL ORDER BY slug COLLATE "C"`)).map(r => r.slug);
 const rustSlugs = async (w: World): Promise<string[]> =>
   (await (w.rig.rust as unknown as { listAllPageRefs(): Promise<Array<{ slug: string }>> }).listAllPageRefs()).map(r => r.slug).sort();
+
+const WT = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+/** Managed rows a managed brain holds that the drain does not block on: worktrees, a claimed source, a committed request, a marker. */
+async function managedRows(primary: PostgresEngine): Promise<void> {
+  await primary.executeRaw(`INSERT INTO sources (id, name) VALUES ('work-example', 'work-example')`);
+  await primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id, state) VALUES ($1::uuid, gen_random_uuid(), 'active')`, [WT(1)]);
+  await primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id) VALUES ($1::uuid, gen_random_uuid())`, [WT(2)]);
+  await primary.executeRaw(`INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id)
+    SELECT id, incarnation, $1::uuid FROM sources WHERE id = 'work-example'`, [WT(1)]);
+  await primary.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+    await tx.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, intent, worktree_id, state, outcome, completed_at)
+      VALUES ('local_cli', 'carry', gen_random_uuid(), 'put_page', 'work-example', (SELECT incarnation FROM sources WHERE id = 'work-example'), 'notes/carry-example', gen_random_uuid()::text, '{}'::jsonb, 0, 0, '{}'::jsonb, $1::uuid, 'committed', '{}'::jsonb, now())`, [WT(1)]);
+  });
+  await primary.executeRaw(`INSERT INTO sync_wanted_markers (source_id, intent, requested_by) VALUES ('default', 'pull', 'carry-test')`);
+  await primary.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+}
+
+const primaryCount = async (primary: PostgresEngine, relation: string): Promise<number> =>
+  Number((await primary.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${relation}`))[0]!.n);
+
+/** Closes the rig and opens the Rust store as the swapped brain would: its mode and its brain id. */
+async function rustBrain(w: World): Promise<{ managed: boolean; brainId: string | null }> {
+  await w.rig.close();
+  const rust = openRustEngine({ addon: w.addon, databasePath: w.deps.rustStore });
+  await rust.connect({ engine: 'pglite', database_path: w.deps.rustStore } as never);
+  try {
+    const managed = await readManagedMode(rust as never);
+    const state = JSON.parse(await (rust as unknown as { readWriterAdminState(): Promise<string> }).readWriterAdminState()) as { brain: { id: string } | null };
+    return { managed, brainId: state.brain?.id ?? null };
+  } finally {
+    await rust.disconnect();
+  }
+}
 
 (HAVE_ADDON && URL_ ? describe : describe.skip)('engine swap run on a Postgres 17 ICU primary', () => {
   afterEach(async () => {
@@ -107,6 +149,39 @@ const rustSlugs = async (w: World): Promise<string[]> =>
       const refused = await other`INSERT INTO config (key, value) VALUES ('example.after-fence', 'x')`.then(() => null, (e: unknown) => e);
       expect(String((refused as Error)?.message)).toContain('graduation_in_progress');
     } finally { await other.end(); }
+  }, 300_000);
+
+  test('a managed brain swaps to Rust: a run killed after its pre-copy resumes, writes since reach the store, and the Rust brain reads as managed', async () => {
+    let armed = true;
+    const fs: SwapFs = { ...REAL_FS, rename: (from, to) => {
+      if (armed && to.endsWith('run.json') && (JSON.parse(readFileSync(from, 'utf8')) as SwapRecord).managed_carry?.precopy.done === true) { armed = false; throw new Error('killed'); }
+      REAL_FS.rename(from, to);
+    } };
+    const w = await open({ managedSwapEnv: '1', fs });
+    await managedRows(w.primary);
+    const first = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash', true), w.deps).then(() => null, (e: unknown) => e));
+    expect((first as OperationError).reason).toBe('verification_incomplete');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('checkpointed');
+    expect(await primaryFenced(w.primary, stopped.run_id)).toBe(false);
+    await w.primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id) VALUES ($1::uuid, gen_random_uuid())`, [WT(3)]);
+    await w.primary.executeRaw(`DELETE FROM persistence_worktrees WHERE id = $1::uuid`, [WT(2)]);
+    await w.primary.executeRaw(`UPDATE sync_wanted_markers SET requested_by = 'carry-test-2' WHERE source_id = 'default'`);
+    const plan = await w.rig.rpc<ManagedCarryPlan>('managedCarryPlan', {});
+    await inHome(w, async () => runSwapStates(readSwapRecord(w.deps.recordPath)!, w.deps));
+    const done = readSwapRecord(w.deps.recordPath)!;
+    expect(done.state).toBe('succeeded');
+    expect(config(w).engine).toBe('rust');
+    const carry = done.managed_carry!;
+    expect(carry.delta!.carried).toBeGreaterThanOrEqual(2);
+    expect(carry.delta!.deleted).toBe(1);
+    expect(carry.verified!.plan_digest).toBe(managedCarryPlanDigest(plan));
+    for (const relation of ['persistence_worktrees', 'persistence_requests', 'persistence_source_bindings', 'sync_wanted_markers', 'persistence_brain']) {
+      expect(carry.verified!.relations.find(r => r.relation === relation)!.rows).toBe(await primaryCount(w.primary, relation));
+    }
+    await assertNoCarryTracking(w.primary);
+    const [row] = await w.primary.executeRaw<{ id: string }>('SELECT brain_id::text AS id FROM persistence_brain WHERE singleton = 1');
+    expect(await rustBrain(w)).toEqual({ managed: true, brainId: row!.id });
   }, 300_000);
 
   test('a write in flight while the fence lands either commits and reaches Rust, or is refused; none is acknowledged and lost', async () => {
