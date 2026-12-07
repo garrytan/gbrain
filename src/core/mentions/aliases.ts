@@ -37,6 +37,7 @@ import { stripFactsFence } from '../facts-fence.ts';
 import { isGenericEntityToken } from '../entity-name-quality.ts';
 import { hasCJK, tokenizeTitle } from '../by-mention.ts';
 import { isShortCode } from './short-codes.ts';
+import { COMMON_ALIAS_CAPTURE_WORDS, isQuarterToken } from './common-words.ts';
 
 const CUES = [
   'also known as', 'a\\.k\\.a\\.?', 'aka', 'known internally as', 'internally known as', 'known to the team as', 'better known as',
@@ -58,11 +59,7 @@ const CUE_RE = new RegExp(`(?<![A-Za-z0-9])(?:${CUES.join('|')})(?![A-Za-z0-9])`
 const LABEL_NOUN_RE = /(?<![a-z])(?:nicknames?|alias(?:es)?|aka|a\.k\.a\.?|also known as|short name|trading name|trade name|brand name|former (?:legal )?name|previous name|legal name|display name|dba|d\/b\/a|code ?name|account code|customer code|ticker)(?![a-z])/i;
 const RELATIONAL_NOUN_RE = /\b(?:competitors?|rivals?|partners?|parent(?: company)?|subsidiar(?:y|ies)|affiliates?|vendors?|suppliers?|customers?|clients?|acquirers?|investors?)\b/i;
 const QUOTES: Record<string, string> = { '"': '"', '\u201c': '\u201d', "'": "'", '\u2018': '\u2019' };
-const COMMON_WORDS = new Set([
-  'the', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'january', 'february', 'march', 'april', 'may',
-  'june', 'july', 'august', 'september', 'october', 'november', 'december', 'board', 'finance', 'legal', 'sales', 'marketing',
-  'engineering', 'operations', 'support', 'hr', 'it', 'plan', 'report', 'team', 'project', 'update', 'review', 'company',
-]);
+// Unified common-word / stopword / calendar / department list lives in ./common-words.ts.
 const CORPORATE_SUFFIX_RE = /,?\s+(?:Inc|LLC|Ltd|Limited|Corp|Corporation|Co|GmbH|PLC|LP|LLP|Holdings|S\.A)\.?$/i;
 const PAREN_TERM_RE = /\(\s*(?:the\s+)?["\u201c']([^"\u201d'()\n]{1,60})["\u201d']\s*\)/g;
 const MAX_NAME_TOKENS = 4;
@@ -92,9 +89,11 @@ export interface DeclarationOpts {
  */
 export interface Declaration { alias: string; line: number; selfCode?: true }
 
-const isQuarter = (t: string) => /^(?:q[1-4]|h[12]|fy\d{2,4})$/i.test(t);
-const isCommon = (t: string) => COMMON_WORDS.has(t.toLowerCase()) || isQuarter(t);
-/** True for the department, calendar and quarter words a derived alias may never be. */
+const isCommon = (t: string) => {
+  const lower = t.toLowerCase();
+  return COMMON_ALIAS_CAPTURE_WORDS.has(lower) || isQuarterToken(lower);
+};
+/** True for calendar, department, quarter, and structural words excluded from alias capture (shared with proactive-brief). */
 export const isCommonAliasWord = isCommon;
 const isNameToken = (t: string) => /^[A-Z][A-Za-z0-9&.\u2019'-]*$/.test(t) || (/^[0-9][A-Za-z0-9&.-]*$/.test(t) && /[A-Z]/.test(t));
 const POSSESSIVE_RE = /['\u2019]s$/;

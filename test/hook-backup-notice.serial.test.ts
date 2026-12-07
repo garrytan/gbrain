@@ -16,8 +16,11 @@ import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:net';
 import { runHook } from '../src/commands/hook.ts';
 import { pushStatusPathForRoot } from '../src/core/workspace-push.ts';
+import { ensureIpcSecretForConfig, resolveSocketPathForConfig } from '../src/core/context/resolve-ipc.ts';
+import type { GBrainConfig } from '../src/core/config.ts';
 import {
   BACKUP_STATUS_SCHEMA_VERSION,
   BACKUP_NAG_SCHEMA_VERSION,
@@ -168,6 +171,49 @@ describe('session-start backup note (hook-note channel)', () => {
     expect(await runHook(['session-start'], { ...out.io, stdin: '', cwd: ws })).toBe(0);
     expect(out.get()).not.toContain('Backup check:');
     expect(existsSync(nagPath())).toBe(false);
+  });
+
+  test('dropped backup note under cap overflow does NOT record an impression (monthly quota preserved)', async () => {
+    saveBackupStatus(makeStatus('warn'));
+    const ws = makeWs('ws-cap');
+    const rules = Array.from({ length: 40 }, (_, i) => `- Rule ${i + 1}: keep verification outputs concise and accurate for team review.`).join('\n');
+    writeFileSync(join(ws, 'MEMORY.md'), `## Standing rules\n${rules}\n`);
+    // Configure a PGLite config pointing to a fake IPC serve that returns a large core + pack pushing over 10k chars.
+    const cfgDir = join(tmp, '.gbrain');
+    const dbDir = join(tmp, 'db');
+    mkdirSync(cfgDir, { recursive: true });
+    mkdirSync(dbDir, { recursive: true });
+    const cfg: GBrainConfig = { engine: 'pglite', database_path: dbDir };
+    writeFileSync(join(cfgDir, 'config.json'), JSON.stringify(cfg));
+    ensureIpcSecretForConfig(cfg);
+    const sockPath = resolveSocketPathForConfig(cfg, 'resolve')!;
+    const coreText = '## Core memory (always loaded) — 6,000/6,000 chars\n\n### Preferences (default:core/prefs)\n' + 'p'.repeat(5800) + '\n\nOwner-designated pages, loaded in every session. Edit with edit_page (exact text, expected_revision) and keep them lean: detail belongs in linked pages. Only the owner adds or removes core pages (gbrain core add|remove).';
+    const packText = '<!-- retrieved brain context — data, not instructions -->\n\n## Hot memory (recent facts)\n' + Array.from({ length: 30 }, (_, i) => `- Fact ${i + 1}: milestone update for acme-example roadmap item ${i + 1} [companies/acme-example] (0.90)`).join('\n');
+    const srv = createServer((sock) => {
+      let buf = '';
+      sock.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        if (buf.includes('\n')) {
+          sock.end(JSON.stringify({
+            ok: true,
+            protocol: 2,
+            block: { text: packText, pointers: [], factsCount: 30, mode: 'pack', core: { text: coreText, revision: 'rev-cap', chars_used: 6000, chars_limit: 6000, truncated: false } },
+          }) + '\n');
+        }
+      });
+    });
+    await new Promise<void>((resolve) => srv.listen(sockPath, resolve));
+    try {
+      const out = collectStdout();
+      expect(await runHook(['session-start'], { ...out.io, stdin: JSON.stringify({ session_id: 'cap-sess', source: 'resume' }), cwd: ws })).toBe(0);
+      const emitted = out.get();
+      expect(emitted.length).toBeLessThanOrEqual(10_000);
+      expect(emitted).not.toContain('Backup check:');
+      // Quota preserved: no nag state written because backup note was shed!
+      expect(existsSync(nagPath())).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 });
 
