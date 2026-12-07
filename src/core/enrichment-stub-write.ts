@@ -100,13 +100,16 @@ export interface WrittenStub { sourceId: string; slug: string; id: number; revis
  * (onWrittenStub): its row id and the revision read now, and the caller's write authority read as put_page reads it. Those
  * steps then run only while the page is still that row at that revision, the caller still reads it, and its grant and
  * source still allow the write, so a page replaced, made private, or moved past a revoked grant meanwhile takes nothing.
- * Null for a caller the stub write leaves unchecked; 'missing' when the page is gone, or the caller may not see it.
+ * The revision read now must still carry `title`, the title the call chose the page by, so an edit that renamed the page
+ * since the call read it takes nothing either. Null for a caller the stub write leaves unchecked; 'missing' when the page
+ * is gone or renamed, or the caller may not see it.
  */
 export async function existingEntityTarget(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string, slug: string,
-  id: number, plannedIncarnation: string | null): Promise<WrittenStub | 'missing' | null> {
+  id: number, title: string | undefined, plannedIncarnation: string | null): Promise<WrittenStub | 'missing' | null> {
   if (!checksWriter(ctx)) return null;
-  const now = await writtenAt(engine, sourceId, slug, id);
-  if (!now) return 'missing';
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  if (!snapshot || Number(snapshot.page.id) !== id || (snapshot.page.title ?? '') !== (title ?? '')) return 'missing';
+  const now: WrittenStub = { sourceId, slug, id, revision: snapshot.revision };
   try {
     return { ...now, authority: await submissionAuthority(ctx, 'extract_entities', sourceId, plannedIncarnation ?? '', slug), mustRead: true };
   } catch (error) {

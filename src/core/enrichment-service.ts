@@ -335,7 +335,7 @@ async function planEntityOnce(
     // UPDATE path — add timeline entry
     action = 'updated';
     if (!managed) {
-      const target = await existingEntityTarget(engine, ctx, sourceId, slug, Number(existingPage.id), plannedIncarnation);
+      const target = await existingEntityTarget(engine, ctx, sourceId, slug, Number(existingPage.id), existingPage.title, plannedIncarnation);
       if (target === 'missing') return notFound();
       stub = target;
     }

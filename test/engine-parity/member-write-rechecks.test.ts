@@ -24,7 +24,7 @@
  *  - Contract (C2): when extract_entities finds a page that already exists at an entity's slug, its timeline entry and
  *    backlink go to that page only while it is the row and revision the call found, the caller still reads it, and the
  *    caller's grant still allows the write. A page made private to another member, or a key revoked, while the call
- *    runs takes no timeline entry and no backlink.
+ *    runs takes no timeline entry and no backlink, nor does one renamed after the call chose it by its title.
  *  - Contract (D2): the backlink is made only to a source page the caller reads when the link is saved. A source page
  *    that appears, hidden from the caller, while the call runs gets no link, and the reply's backlinkCreated is the one
  *    a missing source page gets, so it never tells the caller that a page it cannot read exists.
@@ -32,7 +32,7 @@
  *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
  *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
  *    commit; C2 and D2 time a real page write or key revocation the same way, just before the call's first write
- *    transaction after it read the entity page (beforeWriteAfterRead); the owner race runs a real owner change
+ *    transaction (or read) after it read the entity page (beforeWriteAfterRead); the owner race runs a real owner change
  *    on a second connection right after the commit check read the owner (afterCommitOwnerRead). The wrapped calls keep
  *    their real answers.
  */
@@ -282,23 +282,23 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
 });
 
 /**
- * Runs `change` once, just before the first engine.transaction the call opens after it read the page at `slug`: the call
- * has looked at the entity page (and the source page) and is about to write.
+ * Runs `change` once, just before the first engine.transaction (or engine `before`) the call opens after it read the page
+ * at `slug`: the call has looked at the entity page (and the source page) and is about to write (or read it again).
  */
-function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => Promise<unknown>): { fired: () => boolean; restore: () => void } {
+function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => Promise<unknown>, before = 'transaction'): { fired: () => boolean; restore: () => void } {
   const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-  const getPage = target.getPage!, transaction = target.transaction!;
+  const getPage = target.getPage!, transaction = target[before]!;
   let armed = false, fired = false;
   target.getPage = async function (this: unknown, ...args: unknown[]) {
     const result = await getPage.apply(this, args);
     if (args[0] === slug) armed = true;
     return result;
   };
-  target.transaction = async function (this: unknown, ...args: unknown[]) {
+  target[before] = async function (this: unknown, ...args: unknown[]) {
     if (armed && !fired) { fired = true; await change(); }
     return transaction.apply(this, args);
   };
-  return { fired: () => fired, restore: () => { target.getPage = getPage; target.transaction = transaction; } };
+  return { fired: () => fired, restore: () => { target.getPage = getPage; target[before] = transaction; } };
 }
 
 /**
@@ -367,6 +367,22 @@ describe('engine parity: C2, the timeline entry and backlink extract_entities ad
       // Without the change the same call adds both.
       await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.');
       expect({ backend: arm.backend, ...await mentionWrites(arm.engine, STUB) }).toEqual({ backend: arm.backend, timeline: 1, links: 1 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('an existing page renamed while the call runs takes no timeline entry and no backlink, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      const id = async () => (await arm.engine.getPage(STUB, { sourceId: SRC }))?.id;
+      const before = await id();
+      // The rename lands after the call chose the page by its title and before it reads the page's revision again.
+      const race = beforeWriteAfterRead(arm.engine, STUB, () => arm.engine.putPage(STUB, { ...OWNER_PAGE, title: 'Kim Other' } as never, { sourceId: SRC }), 'readPageSnapshot');
+      try { await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { race.restore(); }
+      expect({ backend: arm.backend, fired: race.fired(), sameRow: (await id()) === before, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, fired: true, sameRow: true, timeline: 0, links: 0 });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
