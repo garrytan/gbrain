@@ -8,8 +8,13 @@
 //! - `t 0x03 target_table \0 target_id \0 content_hash \0 detector_version` -> receipt id: the
 //!   table's unique index, which an upsert of the same verdict refreshes.
 //! - `t 0x04 id` -> [`HoldRecord`].
-//! - `t 0x05 source \0 slug \0 fingerprint \0 detector_version` -> hold id: the dedupe index, which
-//!   re-opens a hold when the same content arrives again.
+//! - `t 0x05 source \0 slug \0 fingerprint \0 detector_version` -> hold id: the dedupe index of a hold
+//!   bound to no page, which re-opens it when the same content arrives again. A hold bound to a page
+//!   keeps its entry here with the page id as a fifth part (`... \0 page_id` in decimal), so the
+//!   purge's scan of a slug still finds it.
+//! - `t 0x11 source \0 page_id \0 fingerprint \0 detector_version` -> hold id: the dedupe index of a
+//!   hold bound to a page (the table's `(source_id, page_id, fingerprint, detector_version)` unique
+//!   index), which follows the page through a rename.
 //!
 //! Ids come from the `write_gate_receipts` and `write_gate_holds` counters and start at 1. Neither
 //! table has a foreign key in Postgres, so a source or page delete leaves these rows. A page purge's
@@ -22,7 +27,7 @@ use crate::error::{Result, StoreError};
 use crate::facts::purge_probe::{EachRow, ProbeCell, ProbeRow, each_json};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
-use crate::pages::{next_id, read_page};
+use crate::pages::{next_id, read_page, read_page_by_id};
 use crate::timeline_queries::jsonb_field_text;
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -37,6 +42,7 @@ const RECEIPT: u8 = 0x02;
 const RECEIPT_TARGET: u8 = 0x03;
 const HOLD: u8 = 0x04;
 const HOLD_DEDUPE: u8 = 0x05;
+const HOLD_PAGE: u8 = 0x11;
 
 /// The table's `target_table` CHECK.
 const TARGET_TABLES: [&str; 5] = [
@@ -117,6 +123,10 @@ pub struct HoldInput {
     pub payload: Value,
     pub write_origin: Option<Value>,
     pub request_id: Option<String>,
+    /// The page the hold is for, when the caller knows it: the hold binds to it if the page is in the source, else
+    /// to the page at the slug, else it stays unbound.
+    #[serde(default)]
+    pub page_id: Option<i64>,
 }
 
 /// Hold listing filters (`WriteGateHoldListOpts`).
@@ -174,9 +184,43 @@ struct HoldRecord {
     last_seen_at_us: i64,
     decided_at_us: Option<i64>,
     decided_by: Option<String>,
+    /// The page the hold is bound to (`write_gate_holds.page_id`); None for a hold written before it was kept, or whose page
+    /// was not there.
+    #[serde(default)]
+    page_id: Option<u64>,
 }
 
 impl HoldRecord {
+    /// The keys of this hold's dedupe entries: the slug entry, and for a bound hold the page entry too.
+    fn index_keys(&self) -> Vec<Vec<u8>> {
+        let version = self.detector_version.to_string();
+        match self.page_id {
+            None => vec![tagged(
+                HOLD_DEDUPE,
+                &[&self.source_id, &self.slug, &self.fingerprint, &version],
+            )],
+            Some(page) => {
+                let page = page.to_string();
+                vec![
+                    tagged(
+                        HOLD_DEDUPE,
+                        &[
+                            &self.source_id,
+                            &self.slug,
+                            &self.fingerprint,
+                            &version,
+                            &page,
+                        ],
+                    ),
+                    tagged(
+                        HOLD_PAGE,
+                        &[&self.source_id, &page, &self.fingerprint, &version],
+                    ),
+                ]
+            }
+        }
+    }
+
     fn to_row(&self) -> Value {
         json!({
             "id": self.id,
@@ -197,8 +241,20 @@ impl HoldRecord {
             "last_seen_at": iso(self.last_seen_at_us),
             "decided_at": self.decided_at_us.map(iso),
             "decided_by": self.decided_by,
+            "page_id": self.page_id,
+            "page_candidates": Value::Null,
         })
     }
+}
+
+/// Deletes the dedupe entries of `hold` that still point at it.
+fn delete_hold_indexes(tx: &mut dyn KvWrite, hold: &HoldRecord) -> Result<()> {
+    for index in hold.index_keys() {
+        if read_id(&*tx, &index)? == Some(hold.id) {
+            tx.delete(&index)?;
+        }
+    }
+    Ok(())
 }
 
 fn tagged(kind: u8, parts: &[&str]) -> Vec<u8> {
@@ -383,14 +439,7 @@ pub(crate) fn purge_holds(
         if crate::facts::fact_fingerprint(&text) != fact_hash {
             continue;
         }
-        let version = h.detector_version.to_string();
-        let index = tagged(
-            HOLD_DEDUPE,
-            &[&h.source_id, &h.slug, &h.fingerprint, &version],
-        );
-        if read_id(tx, &index)? == Some(h.id) {
-            tx.delete(&index)?;
-        }
+        delete_hold_indexes(tx, &h)?;
         tx.delete(&by_id(HOLD, h.id))?;
         deleted.push(h.id);
     }
@@ -528,7 +577,7 @@ fn all_holds(read: &dyn KvRead) -> Result<Vec<HoldRecord>> {
 
 /// A page purge receipt's probe of the write-gate holds (`countPurgeStoreProbe` on `write_gate_holds`): how many holds of
 /// `source_id` name `slug`, in any status.
-/// The slugs of the holds of `source_id` (a hold keeps no page id here, so it reaches a page by slug alone).
+/// The slugs of the holds of `source_id` (read by slug alone: a hold bound to a page that was renamed since is read at the slug it was last written under).
 pub(crate) fn source_hold_slugs(read: &dyn KvRead, source_id: &str) -> Result<Vec<String>> {
     Ok(all_holds(read)?
         .into_iter()
@@ -556,11 +605,7 @@ pub(crate) fn remove_source_holds(tx: &mut dyn KvWrite, source_id: &str) -> Resu
         for receipt in receipts_of(&*tx, "write_gate_holds", &id)? {
             delete_receipt(tx, &receipt)?;
         }
-        let version = hold.detector_version.to_string();
-        tx.delete(&tagged(
-            HOLD_DEDUPE,
-            &[&hold.source_id, &hold.slug, &hold.fingerprint, &version],
-        ))?;
+        delete_hold_indexes(tx, &hold)?;
         tx.delete(&by_id(HOLD, hold.id))?;
     }
     Ok(())
@@ -812,16 +857,50 @@ impl Store {
         let now = self.env.now_micros();
         let version_text = version.to_string();
         self.write(|tx| {
-            let index = tagged(
-                HOLD_DEDUPE,
-                &[
-                    &input.source_id,
-                    &input.slug,
-                    &input.fingerprint,
-                    &version_text,
-                ],
-            );
-            if let Some(id) = read_id(tx, &index)? {
+            // The page the hold is bound to, as the SQL engines' statement binds it: the page `page_id` names when it is in the
+            // source, else the page at the slug (a soft-deleted one too); a hold with neither stays unbound.
+            let by_id_page = match input.page_id.and_then(|id| u64::try_from(id).ok()) {
+                Some(id) => read_page_by_id(&*tx, id)?.filter(|p| p.source_id == input.source_id),
+                None => None,
+            };
+            let page = match by_id_page {
+                Some(p) => Some(p),
+                None if !input.slug.is_empty() => read_page(&*tx, &input.source_id, &input.slug)?,
+                None => None,
+            };
+            let page_id = page.map(|p| p.id);
+            let version_key = |slug: &str| match page_id {
+                None => tagged(
+                    HOLD_DEDUPE,
+                    &[&input.source_id, slug, &input.fingerprint, &version_text],
+                ),
+                Some(id) => tagged(
+                    HOLD_DEDUPE,
+                    &[
+                        &input.source_id,
+                        slug,
+                        &input.fingerprint,
+                        &version_text,
+                        &id.to_string(),
+                    ],
+                ),
+            };
+            let found = match page_id {
+                None => read_id(&*tx, &version_key(&input.slug))?,
+                Some(id) => read_id(
+                    &*tx,
+                    &tagged(
+                        HOLD_PAGE,
+                        &[
+                            &input.source_id,
+                            &id.to_string(),
+                            &input.fingerprint,
+                            &version_text,
+                        ],
+                    ),
+                )?,
+            };
+            if let Some(id) = found {
                 let key = by_id(HOLD, id);
                 let mut h: HoldRecord = get_json(tx, &key)?.ok_or_else(|| {
                     StoreError::new(
@@ -829,6 +908,15 @@ impl Store {
                         "write gate hold index without its row",
                     )
                 })?;
+                if h.slug != input.slug {
+                    // A bound hold follows its page: the slug it is written under now replaces the old one.
+                    let old = version_key(&h.slug);
+                    if read_id(&*tx, &old)? == Some(id) {
+                        tx.delete(&old)?;
+                    }
+                    tx.put(&version_key(&input.slug), &id.to_be_bytes())?;
+                    h.slug.clone_from(&input.slug);
+                }
                 h.status = "held".to_string();
                 h.decided_at_us = None;
                 h.decided_by = None;
@@ -866,9 +954,12 @@ impl Store {
                 last_seen_at_us: now,
                 decided_at_us: None,
                 decided_by: None,
+                page_id,
             };
             put_json(tx, &by_id(HOLD, id), &h)?;
-            tx.put(&index, &id.to_be_bytes())?;
+            for index in h.index_keys() {
+                tx.put(&index, &id.to_be_bytes())?;
+            }
             Ok(id)
         })
     }
@@ -1033,6 +1124,7 @@ mod tests {
             payload: json!({"fact": "x"}),
             write_origin: None,
             request_id: Some("req-1".into()),
+            page_id: None,
         }
     }
 
@@ -1226,6 +1318,55 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_hold_binds_to_its_page_and_every_delete_clears_both_dedupe_entries() {
+        let s = store();
+        let page_id: i64 = page(&s, "people/alice-example").parse().unwrap();
+        // The page at the slug binds the hold; a page id the caller names binds it as well, to the same row.
+        let a = s.upsert_write_gate_hold(hold("fp-1")).unwrap();
+        let row = s.get_write_gate_hold_row(a as i64).unwrap().unwrap();
+        assert_eq!(row["page_id"], page_id);
+        assert_eq!(row["page_candidates"], Value::Null);
+        let named = s
+            .upsert_write_gate_hold(HoldInput {
+                slug: String::new(),
+                page_id: Some(page_id),
+                ..hold("fp-1")
+            })
+            .unwrap();
+        assert_eq!(named, a);
+        let row = s.get_write_gate_hold_row(a as i64).unwrap().unwrap();
+        assert_eq!(
+            (row["seen_count"].as_i64(), row["slug"].as_str()),
+            (Some(2), Some(""))
+        );
+        // A page of another source is not the hold's page, and a slug with no page leaves it unbound.
+        let foreign = s
+            .upsert_write_gate_hold(HoldInput {
+                source_id: "other".into(),
+                page_id: Some(page_id),
+                slug: "nowhere".into(),
+                ..hold("fp-1")
+            })
+            .unwrap();
+        assert_ne!(foreign, a);
+        let row = s.get_write_gate_hold_row(foreign as i64).unwrap().unwrap();
+        assert_eq!(row["page_id"], Value::Null);
+        // Deleting the page's holds leaves neither entry: the same content then opens a new hold.
+        assert_eq!(
+            s.delete_purged_page_holds("default", "").unwrap(),
+            vec![a.to_string()]
+        );
+        let again = s.upsert_write_gate_hold(hold("fp-1")).unwrap();
+        assert_ne!(again, a);
+        assert_eq!(
+            s.delete_purged_page_holds("default", "people/alice-example")
+                .unwrap(),
+            vec![again.to_string()]
+        );
+        assert_eq!(s.upsert_write_gate_hold(hold("fp-1")).unwrap(), again + 1);
     }
 
     #[test]

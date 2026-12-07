@@ -207,7 +207,7 @@ Receipts record a flag or quarantine verdict on a persisted row (a page, fact, t
 keep a fact or take the gate quarantined until an operator releases or drops it. Keys:
 
 - `t 0x02 id` → receipt record; `t 0x03 target_table\0target_id\0content_hash\0detector_version` → receipt id.
-- `t 0x04 id` → hold record; `t 0x05 source\0slug\0fingerprint\0detector_version` → hold id.
+- `t 0x04 id` → hold record; `t 0x05 source\0slug\0fingerprint\0detector_version` → hold id of a hold bound to no page (a bound hold's entry has the page id as a fifth part); `t 0x11 source\0page_id\0fingerprint\0detector_version` → hold id of a hold bound to a page.
 
 Ids come from a per-table counter (`pages::next_id`), so they rise like the Postgres `bigserial`. Neither table has a foreign key in
 Postgres, so a source or page delete leaves these rows, and the Rust store does the same (no source cascade).
@@ -219,7 +219,7 @@ Postgres, so a source or page delete leaves these rows, and the Rust store does 
 | `deleteStalePageWriteGateReceipts` | `delete_stale_page_write_gate_receipts`: removes the page's receipts (live or soft-deleted page) whose hash differs | `DELETE … USING pages p … content_hash IS DISTINCT FROM $3` |
 | `listWriteGateReceiptsFor` | `list_write_gate_receipts_for`: sorted by `last_seen_at` then id, both descending, cut to `limit` | `ORDER BY last_seen_at DESC, id DESC LIMIT $3` |
 | `deleteStaleWriteGateReceipts` | `delete_stale_write_gate_receipts`: removes receipts older than the cutoff, except those on a hold still `held`; a retention whose cutoff is past the timestamp range is `invalid_argument` and deletes nothing | `DELETE … make_interval(days => $1) AND NOT (… h.status = 'held')` |
-| `upsertWriteGateHold` | `upsert_write_gate_hold`: a known key reopens the hold (status `held`, decision cleared, `seen_count` + 1), keeps its id and kind | `INSERT … ON CONFLICT (source_id, slug, fingerprint, detector_version) DO UPDATE` |
+| `upsertWriteGateHold` | `upsert_write_gate_hold`: the hold binds to the page `page_id` names when it is in the source, else to the page at the slug (soft-deleted too), else it stays unbound; a bound hold's key is `(source, page, fingerprint, version)` and follows the page through a rename (the slug it is written under replaces the old), an unbound one's is `(source, slug, fingerprint, version)`. A known key reopens the hold (status `held`, decision cleared, `seen_count` + 1), keeps its id and kind. The row carries `page_id` and a null `page_candidates`. Not done: binding a hold that waits for a page created later, and the alias and rename-history walk of `engine-sql/hold-binding.ts` | `INSERT … ON CONFLICT (source_id, page_id, fingerprint, detector_version) WHERE page_id IS NOT NULL / (source_id, slug, …) WHERE page_id IS NULL AND page_candidates IS NULL DO UPDATE` |
 | `listWriteGateHoldRows` | `list_write_gate_hold_rows`: filters on status, kind, source list or source and `beforeId`; sorted by id descending, cut to `limit` | `… ORDER BY id DESC LIMIT $n` |
 | `getWriteGateHoldRow` | `get_write_gate_hold_row`: a point read | `… WHERE id = $1` |
 | `decideWriteGateHold` | `decide_write_gate_hold`: only a `held` hold moves to `released` or `dropped` | `UPDATE … WHERE id = $1 AND status = 'held'` |
