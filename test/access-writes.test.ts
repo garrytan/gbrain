@@ -40,7 +40,7 @@ import { admitWrite } from '../src/core/persistence/journal.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
-import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
+import { OperationError, type AuthInfo, type OperationContext } from '../src/core/ops/contract.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -206,10 +206,30 @@ for (const kind of testBackends()) {
       const row = await admitWrite(engine, { principal: authority.principal, authority, operation: 'add_tag', sourceId: SRC,
         sourceIncarnation: source.incarnation, slug: ALICE_PAGE, requestId: randomUUID(), callerIntent: {}, intent: {} });
       await authorizeStoredRequest(engine, row);
+      const refusedBytes = async (run: () => Promise<unknown>) => {
+        const error = await run().then(() => null, error => error);
+        expect(error).toBeInstanceOf(OperationError);
+        return JSON.stringify((error as OperationError).toJSON());
+      };
+      const unbound = await verify('unbound');
+      const { boundMember: _bound, ...unboundAuthority } = { ...authority, principal: unbound.principal! };
+      const unboundRow = { ...row, authority: unboundAuthority };
+      const expectedStored = await refusedBytes(() => authorizeStoredRequest(engine, unboundRow));
+      const unboundAccess = await remoteCallerAccess(engine, unbound, undefined);
+      const expectedSubmission = await refusedBytes(() => withCallerAccess(unboundAccess,
+        () => submissionAuthority({ ...ctx, auth: unbound }, 'add_tag', SRC, source.incarnation, ALICE_PAGE)));
+      const before = await state();
+      const journalBefore = await engine.executeRaw('SELECT * FROM persistence_requests WHERE source_id=$1 AND slug=$2 ORDER BY id', [SRC, ALICE_PAGE]);
       await engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'");
       try {
+        expect(await refusedBytes(() => authorizeStoredRequest(engine, row))).toBe(expectedStored);
         await expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'page_not_found' });
         await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, () => expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'page_not_found' }));
+        const access = await remoteCallerAccess(engine, auth, undefined);
+        expect(await refusedBytes(() => withCallerAccess(access,
+          () => submissionAuthority(ctx, 'add_tag', SRC, source.incarnation, ALICE_PAGE)))).toBe(expectedSubmission);
+        expect(await state()).toEqual(before);
+        expect(await engine.executeRaw('SELECT * FROM persistence_requests WHERE source_id=$1 AND slug=$2 ORDER BY id', [SRC, ALICE_PAGE])).toEqual(journalBefore);
       } finally {
         await engine.executeRaw("UPDATE access_members SET disabled_at = NULL WHERE id = 'alice-example'");
       }

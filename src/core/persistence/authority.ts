@@ -10,7 +10,7 @@ import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import { readLocalWriter, currentVerifiedLocalWriter, takeRegisteredWriterRow, verifyLocalWriter, type LocalGrant } from './identity.ts';
 import { authorizedSlug, type Principal, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
-import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
+import { assertSubmittedDefaultSourceReaders, authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { boundMemberNotLive } from '../access/caller.ts';
@@ -50,7 +50,7 @@ function assertSkillWriteScopes(scopes: readonly string[], operation: string, re
     deny('Shared skill publication requires an explicit skill_editor grant and write scope.');
   }
 }
-export async function submissionAuthority(ctx: OperationContext, operation: string, sourceId: string, sourceIncarnation: string, slug: string): Promise<WriteAuthority> {
+export async function submissionAuthority(ctx: OperationContext, operation: string, sourceId: string, sourceIncarnation: string, slug: string, content?: unknown): Promise<WriteAuthority> {
   if (ctx.replayAuthority) return replayedAuthority(ctx.engine, ctx.replayAuthority, operation, sourceId, sourceIncarnation, slug);
   if (ctx.auth?.sourceId === NO_SOURCES || sourceId === NO_SOURCES) throw noSourceGrantError(operation, ctx.auth);
   if (ctx.auth?.fenceProjectionDegraded || ctx.auth?.grantProjectionDegraded) deny('The grant projection is incomplete.');
@@ -98,8 +98,10 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   if (owner && OWNER_PRIVATE_WRITES.has(operation) && hasScope(a.scopes, 'write') && ownerSpeaksForItself(ctx)) a.ownerWrite = `member:${owner}`;
   if (ctx.auth?.sourceId != null && ctx.auth.sourceId !== sourceId && !a.attestedSource) deny('The source is outside this writer grant.');
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
-  await authorizeWrite(ctx.engine, a, operation, slug);
-  if (!skillWrite(operation)) await authorizePageVisibility(ctx.engine, a, slug);
+  await authorizeWrite(ctx.engine, a, operation, slug, false, async () => {
+    if (!skillWrite(operation)) await authorizePageVisibility(ctx.engine, a, slug);
+    if (operation === 'put_page' || operation === 'capture') await assertSubmittedDefaultSourceReaders(ctx.engine, a, slug, content);
+  });
   return a;
 }
 
@@ -159,8 +161,9 @@ async function replayedAuthority(engine: AuthorityEngine, stored: WriteAuthority
   const { databaseOnlyReason: _reason, takeHoldersUsed: _used, ...kept } = stored;
   const a: WriteAuthority = structuredClone(kept);
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
-  await authorizeWrite(engine, a, operation, slug);
-  if (!skillWrite(operation)) await authorizePageVisibility(engine, a, slug);
+  await authorizeWrite(engine, a, operation, slug, false, async () => {
+    if (!skillWrite(operation)) await authorizePageVisibility(engine, a, slug);
+  });
   return a;
 }
 
@@ -183,8 +186,12 @@ export async function slugDisclosable(engine: AuthorityEngine, a: WriteAuthority
 async function assertBoundMemberEnabled(engine: AuthorityEngine, kind: 'token' | 'client', id: string): Promise<void> {
   if (await boundMemberNotLive(engine, kind, id)) deny('The member this credential is bound to is disabled or removed.');
 }
-/** Caller holds source guards first. FOR SHARE serializes publication against revocation. */
-export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false): Promise<void> {
+/**
+ * Caller holds source guards first. FOR SHARE serializes publication against revocation. `beforeMemberCheck` runs
+ * read-only target validation after grant checks but before member liveness, preserving both grant refusals and the
+ * hidden-page answer. Liveness remains mandatory here for admission/publication, including callers that omit validation.
+ */
+export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false, beforeMemberCheck?: () => Promise<void>): Promise<void> {
   const slug = authorizedSlug(a, page);
   if (a.version !== 1 || !a.principal || !a.sourceId || !a.sourceIncarnation) deny('Missing durable write authority.');
   assertSkillWriteScopes(a.scopes, operation, a.remote);
@@ -214,6 +221,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
       if (!matchesSlugAllowList(slug, liveDelegation(row, a.delegatedJobId))) deny('The delegated namespace was narrowed.');
     } else if (!operationAllowed(row.allowed_operations, granted) ||
       (row.bound_slug_prefixes != null && (!strings(row.bound_slug_prefixes) || !prefixAllowed(row.bound_slug_prefixes, slug)))) deny('The current operation or slug grant excludes this write.');
+    await beforeMemberCheck?.();
     await assertBoundMemberEnabled(engine, 'client', a.principal.id);
     if (!await sameBoundMember(engine, a)) deny('The credential member differs from the admitted writer.');
     return;
@@ -228,6 +236,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     const liveOperations = grant.allowedOperations;
     if (!operationAllowed(liveOperations, granted) || skillWrite(operation) && !liveOperations?.includes(operation)) deny('The current legacy operation grant excludes this write.');
     if (!hasScope(grant.scopes, 'write') || !ownSource(authSourcesFromGrant(grant).sourceId, grant.sources.kind === 'none')) deny('The current token no longer permits this source write.');
+    await beforeMemberCheck?.();
     await assertBoundMemberEnabled(engine, 'token', a.principal.id);
     if (!await sameBoundMember(engine, a)) deny('The credential member differs from the admitted writer.');
     return;
@@ -241,6 +250,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     assertSkillWriteScopes(g?.scopes ?? [], operation, a.remote);
     if (!g || !strings(g.sourceIds) || !(g.sourceIds.includes('*') || g.sourceIds.includes(a.sourceId)) ||
       !hasScope(g.scopes, 'write') || !operationAllowed(g.operations, operation) || !prefixAllowed(g.slugPrefixes, slug)) deny('The current local writer grant excludes this request.');
+    await beforeMemberCheck?.();
     return;
   }
   deny('Application authority is unavailable through submitted write requests.');
@@ -258,7 +268,9 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
           { fix: readFix(`Shows source ${row.source_id}'s current registration and requests, read-only.`, { argv: ['gbrain', 'sources', 'writer', 'status', '--source', row.source_id, '--json'] }) });
       }
     },
-    () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock),
+    () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock, async () => {
+      if (!skillWrite(row.operation) && opts.pageVisibility !== false) await authorizePageVisibility(engine, row.authority, row.slug);
+    }),
   ]);
   if (skillWrite(row.operation)) {
     const affected = (row.authority as WriteAuthority & { skillSlugsUsed?: unknown }).skillSlugsUsed;
@@ -267,7 +279,6 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
       for (const slug of affected) await authorizeWrite(engine, row.authority, row.operation, slug, lock);
     }
   }
-  if (!skillWrite(row.operation) && opts.pageVisibility !== false) await authorizePageVisibility(engine, row.authority, row.slug);
   if (row.authority.remote && ['takes_add', 'takes_update', 'takes_resolve', 'takes_supersede'].includes(row.operation)) {
     await authorizeStoredTakeHolders(engine, row);
   }

@@ -3,7 +3,8 @@ import { withLiveConfigRead } from '../config-snapshot.ts';
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, OWNER_MEMBER_KEY, privatePagesFilterForCaller, readHonorAliases, readRemotePolicyNow, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
-import { parseMarkdown } from '../markdown.ts';
+import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
+import { isTeamRuleSlug } from '../rules/record.ts';
 import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
 import { appliedRules } from '../access/policy.ts';
 import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
@@ -399,6 +400,24 @@ export function assertRemoteReadersValid(frontmatter: unknown, identity: readonl
 export function assertSubmittedReaders(remote: boolean | undefined, slug: unknown, content: unknown): void {
   if (remote === false || typeof content !== 'string' || !content.includes('readable_by')) return;
   assertRemoteReadersValid(parseMarkdown(content, typeof slug === 'string' ? slug : 'page').frontmatter, callerIdentities(), currentCallerAccess().audience);
+}
+
+/**
+ * Check the implicit readers of a new default-source page before final write authorization. Preparation repeats this
+ * against its snapshot, but cannot be the first check: a disabled writer must receive the same readers refusal as an
+ * unbound writer, without first inserting a request. Only reads and a temporary frontmatter copy run here.
+ */
+export async function assertSubmittedDefaultSourceReaders(engine: BrainEngine, authority: WriteAuthority, slug: string, content: unknown): Promise<void> {
+  if (!authority.remote || typeof content !== 'string' || isTeamRuleSlug(slug)) return;
+  const writer = await defaultSourceMemberWriter(engine, authority);
+  if (!writer) return;
+  const stored = await engine.readPageSnapshot(slug, { sourceId: authority.sourceId, includeDeleted: true });
+  if (stored && stored.page.deleted_at == null) return;
+  const frontmatter = { ...parseMarkdownHead(content).frontmatter };
+  const owner = await defaultSourceWriterIsOwner(engine, writer)
+    || await defaultSourceWriterFolderShared(engine, authority, authority.sourceId, slug, writer);
+  defaultSourceWriterReaders(writer, frontmatter, stored?.page, owner);
+  await remoteReadersChecked(engine, authority, stored?.page.frontmatter, { parsedPage: { frontmatter } });
 }
 
 /**
