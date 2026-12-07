@@ -193,6 +193,25 @@ function scopeCache(): (sv: unknown) => object {
   };
 }
 
+/** Capabilities common to the peer offer and this transport's enabled features. */
+function offeredCapabilities(frame: Record<string, unknown>, network: boolean, opts: ServedServerOptions): { offered: Set<string>; caps: Set<string> } {
+  const offered = Array.isArray(frame.caps) ? new Set(frame.caps.filter((c): c is string => typeof c === 'string')) : new Set<string>();
+  const caps = new Set(SERVED_SERVER_CAPS.filter(c => offered.has(c) && (c !== 'binary_tail' || network) && (c !== 'txn' || opts.transactions?.() === true)));
+  return { offered, caps };
+}
+
+/** A non-owner cannot observe the global commit clock. */
+function principalCapabilities(who: AuthenticatedPrincipal, caps: Set<string>): void {
+  if (who.kind !== 'local_owner' && who.kind !== 'owner_token') caps.delete('positions');
+}
+
+/** Strip process-local diagnostics from a network error, preserving the wire codec for local peers. */
+function encodeSessionError(error: unknown, network: boolean): Wire {
+  const wire = encodeError(error);
+  if (!network || !wire || typeof wire !== 'object' || Array.isArray(wire) || !Array.isArray(wire.props)) return wire;
+  return { ...wire, props: (wire.props as Wire[]).filter(p => !(Array.isArray(p) && (p[0] === 'stack' || p[0] === 'cause'))) };
+}
+
 export function servedSession(side: ServedServerSide, opts: ServedServerOptions, ctx: SessionContext): ServedSession {
   const state = stateOf(opts, side.engine);
   const { socket, calls, transport } = ctx;
@@ -230,11 +249,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   };
 
   /** An error in v3 form: on a network connection, without stack or cause. */
-  const encodeErr = (error: unknown): Wire => {
-    const wire = encodeError(error);
-    if (!network || !wire || typeof wire !== 'object' || Array.isArray(wire) || !Array.isArray(wire.props)) return wire;
-    return { ...wire, props: (wire.props as Wire[]).filter(p => !(Array.isArray(p) && (p[0] === 'stack' || p[0] === 'cause'))) };
-  };
+  const encodeErr = (error: unknown): Wire => encodeSessionError(error, network);
 
   const refuseConnection = (error: unknown) => {
     if (socket.destroyed) return;
@@ -275,14 +290,14 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   // ---- hello ----
   const onHello = (frame: Record<string, unknown>) => {
     if (principal || authenticating) { refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return; }
-    const offered = Array.isArray(frame.caps) ? new Set(frame.caps.filter((c): c is string => typeof c === 'string')) : new Set<string>();
-    caps = new Set(SERVED_SERVER_CAPS.filter(c => offered.has(c) && (c !== 'binary_tail' || network) && (c !== 'txn' || opts.transactions?.() === true)));
+    const negotiated = offeredCapabilities(frame, network, opts);
+    const { offered } = negotiated;
+    caps = negotiated.caps;
     const auth = frame.auth as { scheme?: unknown; token?: unknown } | undefined;
     const presented = auth && typeof auth === 'object' && auth.scheme === 'bearer' ? auth.token : undefined;
     const done = (who: AuthenticatedPrincipal) => {
       principal = who;
-      // M13 option C: positions reveal a global clock and cannot fence a member's reads across connections.
-      if (who.kind !== 'local_owner' && who.kind !== 'owner_token') caps.delete('positions');
+      principalCapabilities(who, caps);
       leavePreauth();
       if (helloTimer) clearTimeout(helloTimer);
       follower = primaryFollowerSession({ engine: side.engine, principal: who, network, offered: offered.has(FOLLOWER_CAP), opts: opts.follower, socket, refuse: refuseConnection, log: opts.log, gate: state.gate });
@@ -337,9 +352,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     if (refusedReusedId(id, member)) return; // before every answer by id (a replay too); frames prepare one at a time
     const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);
     if (stale) { replyDirect(id, member, stale); return; }
-    if (frame.min_position !== undefined && !caps.has('positions')) {
-      replyDirect(id, member, servedPositionRefused(member, 'unsupported')); return;
-    }
+    if (frame.min_position !== undefined && !caps.has('positions')) { replyDirect(id, member, servedPositionRefused(member, 'unsupported')); return; }
     let remote: boolean;
     try { remote = effectiveRemote(principal!, frame.remote, member); } catch (error) { replyDirect(id, member, error); return; }
     const remoteRefused = remote ? remoteCallRefusal(kind, member, frame.args, principal!, frame.txn !== undefined) : null;
