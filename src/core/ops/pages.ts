@@ -110,7 +110,7 @@ const get_page: Operation = {
   outputRedaction: { exempt: 'explicit page read by slug/id; governed by page visibility, not output redaction (CEO-17 raw-read exception)' },
   description: 'Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.',
   params: {
-    slug: { type: 'string', description: 'Slug (#line=N[-M]).', required: true },
+    slug: { type: 'string', description: 'Page slug.', required: true },
     fuzzy: { type: 'boolean', description: 'Fuzzy match.', fullSurfaceOnly: true },
     include_content: { type: 'boolean', description: 'Markdown + revision.' },
     content_only: { type: 'boolean', description: 'Round-trip fields.', fullSurfaceOnly: true },
