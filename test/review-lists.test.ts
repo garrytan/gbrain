@@ -11,6 +11,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { classifyNearName, nameKeys, buildNearNameIndex, queryNearNames, normalizeEntityName, type EntityName } from '../src/core/entities/near-name.ts';
 import { operationsByName, OperationError, type OperationContext } from '../src/core/operations.ts';
 import { unquoteFactText } from '../src/core/search/transcript-quote.ts';
+import { ACTIVATION_SERVED_REVISION } from '../src/core/search/safe-chunks.ts';
 
 let engine: PGLiteEngine;
 const pending = operationsByName['extraction_pending']!;
@@ -249,14 +250,28 @@ describe('extraction_pending review lists', () => {
         await page('companies/acme', 'ACME');
         await page('companies/acmx', 'ACMX');
         await page('companies/acmq', 'ACMQ');
-        const [hidden] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'companies/acmq'`);
-        await hide(hidden!.id);
+        // Only its alias ACMY is near another name, so this page proves hidden aliases are dropped too.
+        await page('companies/widget-co', 'Widget Co', { aliases: ['ACMY'] });
+        const shown = JSON.stringify((await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>).possible_duplicates);
+        expect(shown).toContain('"slug":"companies/acmq"');
+        expect(shown).toContain('"name":"ACMY"');
+        for (const { id } of await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug IN ('companies/acmq', 'companies/widget-co')`)) await hide(id);
         const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
         expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
-        expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/acmq');
-        expect(JSON.stringify(out.possible_duplicates)).not.toContain('ACMQ');
+        for (const hiddenText of ['companies/acmq', 'ACMQ', 'companies/widget-co', 'Widget Co', 'ACMY']) {
+          expect(JSON.stringify(out.possible_duplicates)).not.toContain(hiddenText);
+        }
       });
     }
+
+    // The activation-served revision counts as served text (servedTextProjectionFilter, not currentTextProjectionFilter).
+    test(`a page on the activation-served text revision still shapes possible_duplicates for ${who}`, async () => {
+      await page('companies/acme', 'ACME');
+      await page('companies/acmx', 'ACMX');
+      await engine.executeRaw(`UPDATE pages SET text_projection_revision = $1::uuid WHERE slug = 'companies/acme'`, [ACTIVATION_SERVED_REVISION]);
+      const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(out.possible_duplicates.rows.find((r: any) => r.slug === 'companies/acmx')?.near.map((n: any) => n.slug)).toContain('companies/acme');
+    });
 
     test(`pages in an archived source never shape possible_duplicates for ${who}`, async () => {
       await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('arch-src', 'arch-src')`);
