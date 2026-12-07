@@ -184,8 +184,13 @@ describe('ingest_capture handler — validation + routing', () => {
     expect(rows).toHaveLength(0);
   });
 
-  test('rejects text-labeled event containing a NUL byte without saving a page', async () => {
+  test('rejects text-labeled event containing binary signature or NUL byte without saving a page', async () => {
     const handler = makeIngestCaptureHandler(engine);
+    const pdfPayload = '%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj';
+    await expect(
+      handler(makeJob({ event: makeEvent({ content_type: 'text/plain', content: pdfPayload }), slug: 'inbox/bin-sig' })),
+    ).rejects.toThrow(/refusing binary payload/);
+
     const nulPayload = 'header\0binary-body';
     await expect(
       handler(makeJob({ event: makeEvent({ content_type: 'text/markdown', content: nulPayload }), slug: 'inbox/bin-nul' })),

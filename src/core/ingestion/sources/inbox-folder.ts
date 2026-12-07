@@ -120,19 +120,6 @@ type UnknownTextReadResult =
 
 const UNKNOWN_SNIFF_BYTES = 8 * 1024;
 const UNKNOWN_READ_CHUNK_BYTES = 64 * 1024;
-const RIFF_MAGIC = Buffer.from('RIFF', 'ascii');
-
-function detectUnrecognizedBinarySignature(head: Buffer): string | null {
-  const sig = detectBinarySignature(head);
-  if (sig === null) return null;
-  if ((sig === 'WebP' || sig === 'WAV' || sig === 'AVI') && !head.subarray(0, 4).equals(RIFF_MAGIC)) {
-    return null;
-  }
-  if (sig === 'MP4 / MOV / HEIC' && (head.length < 8 || head[0] !== 0 || head[1] !== 0)) {
-    return null;
-  }
-  return sig;
-}
 
 async function readBoundedUtf8Text(absPath: string, maxBytes: number): Promise<UnknownTextReadResult> {
   const flags =
@@ -159,7 +146,7 @@ async function readBoundedUtf8Text(absPath: string, maxBytes: number): Promise<U
     if (headRead === 0) return { ok: false, reason: 'empty file' };
     const head = headBuf.subarray(0, headRead);
 
-    const binSig = detectUnrecognizedBinarySignature(head);
+    const binSig = detectBinarySignature(head);
     if (binSig !== null) {
       return { ok: false, reason: `detected binary format (${binSig})` };
     }

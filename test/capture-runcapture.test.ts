@@ -136,6 +136,10 @@ describe('magic-byte binary guard (detectBinarySignature)', () => {
       'BM is another one.',                       // deliberately-omitted weak magic
       'ID3 tags are metadata containers.',        // deliberately-omitted weak magic
       '%!PS-Adobe-3.0 is PostScript, which is text.',
+      'Convert AVI files to mp4',
+      'Release WAVE 3 notes',
+      'Project WEBP export',
+      'testftyp note without binary box size',
     ];
     for (const t of texts) {
       expect(detectBinarySignature(Buffer.from(t))).toBeNull();

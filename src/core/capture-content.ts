@@ -86,7 +86,7 @@ export function detectBinaryNullByte(buf: Buffer): number {
  * so `detectBinaryNullByte` already covers them without the false-positive risk
  * of refusing a valid capture.
  */
-const BINARY_SIGNATURES: ReadonlyArray<{ offset: number; bytes: readonly number[]; label: string }> = [
+const BINARY_SIGNATURES: ReadonlyArray<{ offset: number; bytes: readonly number[]; prefix?: readonly number[]; label: string }> = [
   { offset: 0, bytes: [0x25, 0x50, 0x44, 0x46, 0x2d], label: 'PDF' },                     // %PDF-
   { offset: 0, bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], label: 'PNG' },
   { offset: 0, bytes: [0xff, 0xd8, 0xff], label: 'JPEG' },
@@ -112,10 +112,10 @@ const BINARY_SIGNATURES: ReadonlyArray<{ offset: number; bytes: readonly number[
   { offset: 0, bytes: [0x4d, 0x4d, 0x00, 0x2a], label: 'TIFF' },
   { offset: 0, bytes: [0x77, 0x4f, 0x46, 0x46], label: 'WOFF font' },
   { offset: 0, bytes: [0x77, 0x4f, 0x46, 0x32], label: 'WOFF2 font' },
-  { offset: 4, bytes: [0x66, 0x74, 0x79, 0x70], label: 'MP4 / MOV / HEIC' },              // ....ftyp
-  { offset: 8, bytes: [0x57, 0x45, 0x42, 0x50], label: 'WebP' },                          // RIFF....WEBP
-  { offset: 8, bytes: [0x57, 0x41, 0x56, 0x45], label: 'WAV' },                           // RIFF....WAVE
-  { offset: 8, bytes: [0x41, 0x56, 0x49, 0x20], label: 'AVI' },                           // RIFF....AVI_
+  { offset: 4, bytes: [0x66, 0x74, 0x79, 0x70], prefix: [0x00, 0x00], label: 'MP4 / MOV / HEIC' },              // \x00\x00..ftyp
+  { offset: 8, bytes: [0x57, 0x45, 0x42, 0x50], prefix: [0x52, 0x49, 0x46, 0x46], label: 'WebP' },              // RIFF....WEBP
+  { offset: 8, bytes: [0x57, 0x41, 0x56, 0x45], prefix: [0x52, 0x49, 0x46, 0x46], label: 'WAV' },               // RIFF....WAVE
+  { offset: 8, bytes: [0x41, 0x56, 0x49, 0x20], prefix: [0x52, 0x49, 0x46, 0x46], label: 'AVI' },               // RIFF....AVI_
 ];
 
 /**
@@ -137,6 +137,16 @@ export function detectBinarySignature(buf: Buffer): string | null {
   for (const sig of BINARY_SIGNATURES) {
     const end = sig.offset + sig.bytes.length;
     if (buf.length < end) continue;
+    if (sig.prefix) {
+      let prefixMatched = true;
+      for (let i = 0; i < sig.prefix.length; i++) {
+        if (buf[i] !== sig.prefix[i]) {
+          prefixMatched = false;
+          break;
+        }
+      }
+      if (!prefixMatched) continue;
+    }
     let matched = true;
     for (let i = 0; i < sig.bytes.length; i++) {
       if (buf[sig.offset + i] !== sig.bytes[i]) {
