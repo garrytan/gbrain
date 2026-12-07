@@ -91,7 +91,8 @@ type GatedInterval = PageInterval & { quarantined?: QuarantinedView; live?: { so
  * An earlier lifetime at the slug keeps the world-only rule, since the live page's quarantine and held rows are not its.
  */
 async function readable(ctx: OperationContext, read: PageAtTime, intervals: PageInterval[], minTrust: unknown, owner: string | null): Promise<GatedInterval[]> {
-  if (ctx.remote === false) return intervals;
+  // A purge hides a derived page for every caller, the local CLI included, until it is derived again.
+  if (ctx.remote === false) return read.page_id != null && await ctx.engine.pageAwaitsRederive(read.page_id) ? [] : intervals;
   if (read.page_id == null || !(await pageTrustForRead(ctx, { id: read.page_id }, minTrust))) return [];
   const [live] = await ctx.engine.executeRaw<{ slug: string; source_id: string; frontmatter: Record<string, unknown>; owner_reads: boolean }>(
     `SELECT p.slug, p.source_id, p.frontmatter, (p.deleted_at IS NULL AND ${owner ?? 'FALSE'}) AS owner_reads FROM pages p WHERE p.id = $1`, [read.page_id]);
