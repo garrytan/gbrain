@@ -226,6 +226,41 @@ describe('engine parity: transaction-local settings', () => {
     return { code: refusal?.code ?? null, message: String(refusal?.message ?? '').replace(/^cannot execute .+ in a read-only transaction$/, 'cannot execute <statement> in a read-only transaction'), page: await engine.getPage('snap/ro') };
   });
 
+  // What a refused transaction setting looks like on every arm: the SQLSTATE and the cleaned-up message.
+  const refusal = (error: unknown) => {
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    return { code: code ?? null, message: String(message ?? '').replace(/^cannot execute .+ in a read-only transaction$/, 'cannot execute <statement> in a read-only transaction') };
+  };
+
+  // markTransactionReadOnly (`SET TRANSACTION READ ONLY`, engine-sql/git-gap-census.ts) refuses every later write in the
+  // transaction with SQLSTATE 25006 on the SQL arms, and the refused write leaves nothing behind. It is allowed after a query.
+  parityTest('a write after markTransactionReadOnly refuses with read_only_sql_transaction and leaves nothing', {
+    methods: ['transaction', 'markTransactionReadOnly', 'putPage', 'getPage'],
+  }, async (engine) => {
+    await engine.putPage('snap/kept', { type: 'note', title: 'Kept', compiled_truth: 'body' });
+    const failed = await engine.transaction(async (tx) => {
+      const before = (await tx.getPage('snap/kept'))?.title ?? null;
+      await tx.markTransactionReadOnly();
+      const read = (await tx.getPage('snap/kept'))?.title ?? null;
+      const refused = await tx.putPage('snap/ro-gap', { type: 'note', title: 'RO', compiled_truth: 'body' }).then(() => null, refusal);
+      return { before, read, refused };
+    });
+    return { ...failed, page: await engine.getPage('snap/ro-gap') };
+  });
+
+  // SET TRANSACTION ISOLATION LEVEL after a query is Postgres's SQLSTATE 25001 refusal, and in an aborted transaction
+  // 25P02: beginSnapshotRead must be the transaction's first statement, with or without READ ONLY.
+  parityTest('beginSnapshotRead after a query in the transaction refuses with active_sql_transaction', {
+    methods: ['transaction', 'beginSnapshotRead', 'getPage'],
+  }, async (engine) => {
+    await engine.putPage('snap/late', { type: 'note', title: 'Late', compiled_truth: 'body' });
+    const late = (opts?: { readOnly: boolean }) => engine.transaction(async (tx) => {
+      await tx.getPage('snap/late');
+      await tx.beginSnapshotRead(opts);
+    }).then(() => null, refusal);
+    return { plain: await late(), readOnly: await late({ readOnly: true }), readWrite: await late({ readOnly: false }) };
+  });
+
   // gbrain.writer_quiesced is the quiescence declaration skill activation sets before it raises the protocol floor;
   // it reads back inside the transaction and ends with it on every arm. The Rust engine keeps only the settings its
   // writers or callers read; any other name refuses there before any work (test/rust-engine-store.test.ts).

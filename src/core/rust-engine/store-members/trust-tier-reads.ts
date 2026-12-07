@@ -36,7 +36,7 @@ import {
 import { validDate } from '../../valid-time.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
-import { mapStoreError } from '../store-errors.ts';
+import { mapSettingsError, mapStoreError } from '../store-errors.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { callerFolders, callerReference, judgeWidenedCaller, renderForStoreCaller, storePagePolicy, storePageTextPolicy } from './private-provenance.ts';
 
@@ -250,18 +250,20 @@ export const pageAwaitsRederive: Member<'pageAwaitsRederive'> = async (brain, pa
 
 /**
  * `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ [READ ONLY]`. A store transaction holds the store's one writer
- * from its start, so its reads already see one state and there is no isolation level to set. `READ ONLY` makes the
- * store refuse every later write in the transaction with `read_only_transaction`, which `mapStoreError` turns into
- * Postgres's SQLSTATE 25006 refusal. Outside a transaction it does nothing, as `SET TRANSACTION` there only warns on
- * Postgres. Refuses on a transaction that has ended, as the other transaction members do.
+ * from its start, so its reads already see one state and there is no isolation level to set. The store still orders
+ * the call as Postgres does (`beginSnapshotRead` in transactions.rs): it refuses once the transaction has run a
+ * statement or opened a savepoint (`active_sql_transaction`, SQLSTATE `25001`) and on an aborted transaction (`25P02`).
+ * `READ ONLY` makes the store refuse every later write in the transaction with `read_only_transaction`, which
+ * `mapStoreError` turns into Postgres's SQLSTATE 25006 refusal. Outside a transaction it does nothing, as `SET
+ * TRANSACTION` there only warns on Postgres. Refuses on a transaction that has ended, as the other transaction members do.
  */
 export const beginSnapshotRead = async function beginSnapshotRead(this: RustEngine, _brain: StoreBrain, opts?: { readOnly?: boolean }): Promise<void> {
   const scope = this._txScope;
   if (scope?.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'beginSnapshotRead' });
-  if (!scope || opts?.readOnly !== true) return;
+  if (!scope) return;
   try {
-    await scope.brain.setTransactionReadOnly();
+    await scope.brain.beginSnapshotRead(opts?.readOnly === true);
   } catch (error) {
-    throw mapStoreError(error, { member: 'beginSnapshotRead' });
+    throw mapSettingsError(error, 'beginSnapshotRead');
   }
 };

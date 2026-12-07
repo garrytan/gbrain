@@ -279,10 +279,10 @@ the family adds no key prefix. Versions have no by-id index: the version reads s
 | `listHeldRows` | `list_held_rows` (`trust/held_rows.rs`): the page's take or timeline records among the ids whose stored tier ranks above the writer (the named `writer`, else the declared tier of the write trust context; a name that is no tier ranks 0) or, with `pending`, that a pending `forget` proposal targets; `{ id, trust_tier }` by id. A take or timeline record stored before its tier reads `unknown`; any other table refuses with `invalid_argument`. The `FOR UPDATE` lock adds nothing under the store's one writer | `SELECT x.id, x.trust_tier FROM takes|timeline_entries x WHERE x.page_id = $1 AND x.id = ANY($2) AND (rank > writer OR OPEN_CONTEST) ORDER BY x.id FOR UPDATE` |
 | `listGuardedTakeRows` | `list_guarded_take_rows` (`trust/held_rows.rs`): the batch guard of `gbrain extract takes` (`guardTakeRows`). The stored takes on the batch's pages that a `gone` entry deletes or an incoming row of the same page and number changes (another claim, kind or holder, or deactivates an active take), and that rank above the declared tier of the write trust context or, with `pending`, that a pending `forget` proposal targets; `{ id, page_id, row_num, trust_tier, change }` by page then row, once per matching entry, `change` `removed`, `replaced` or `deactivated`. An empty batch reads nothing | `SELECT x.id, … CASE … END AS change FROM takes x LEFT JOIN jsonb_to_recordset($1) n … LEFT JOIN jsonb_to_recordset($2) g … WHERE x.page_id = ANY($3) AND (rank > writer OR OPEN_CONTEST) … ORDER BY x.page_id, x.row_num FOR UPDATE OF x` |
 
-- `beginSnapshotRead` needs a store transaction, which a Rust brain does not serve in this landing (a later landing adds
-  it). It sets no isolation level: a store transaction holds the one writer from its start, so its reads
-  see one state. With `readOnly` it calls `setTransactionReadOnly` (`transactions.md`), so every later write in the
-  transaction refuses with Postgres's SQLSTATE `25006` and leaves nothing.
+- `beginSnapshotRead` runs in a store transaction (outside one it does nothing). It sets no isolation level: a store
+  transaction holds the one writer from its start, so its reads see one state. It calls `txBrain.beginSnapshotRead`
+  (`transactions.md`), which refuses after a query as Postgres does (SQLSTATE `25001`); with `readOnly` every later
+  write in the transaction refuses with SQLSTATE `25006` and leaves nothing.
 - `listCorePageRows` serves a caller with a reader identity or a private-readable grant: with `forCaller` its
   `excludePrivate` policy carries them (`callerReaders`), and the remote floor is the no-reader policy (`noReaders`).
   Pinned by `test/engine-parity/core-page-member-reads.test.ts`.

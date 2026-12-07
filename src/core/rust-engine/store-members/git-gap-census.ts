@@ -5,6 +5,9 @@
 import type { GitGapBatch, GitGapPageRow, GitGapSourceRow, GitGapSourceRows } from '../../engine-sql/git-gap-census.ts';
 import { privacyPartSql } from '../../search/private-visibility.ts';
 import { pagePolicyFlags } from './private-provenance.ts';
+import type { RustEngine } from '../../rust-engine.ts';
+import type { StoreBrain } from '../store.ts';
+import { mapSettingsError, mapStoreError } from '../store-errors.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 export const readGitGapSourceRow: StoreMember<[sourceId: string], GitGapSourceRow | null> = async (brain, sourceId) =>
@@ -13,8 +16,21 @@ export const readGitGapSourceRow: StoreMember<[sourceId: string], GitGapSourceRo
 export const countGitGapLivePages: StoreMember<[sourceId: string], number> = async (brain, sourceId) =>
   Number(await storeCall({ member: 'countGitGapLivePages', sourceId }, () => brain.countGitGapLivePages(sourceId)));
 
-/** The store's transaction admits no other writer while it runs, and the census writes nothing inside it: nothing to set. */
-export const markTransactionReadOnly: StoreMember<[], void> = async () => {};
+/**
+ * `SET TRANSACTION READ ONLY`. The store's transaction admits no other writer while it runs, so this only has to make
+ * the store refuse every later write in it (`read_only_transaction`, Postgres's SQLSTATE 25006), as the SQL arm does.
+ * Outside a transaction it does nothing; on an ended one it refuses, and on an aborted one it answers 25P02.
+ */
+export const markTransactionReadOnly = async function markTransactionReadOnly(this: RustEngine, _brain: StoreBrain): Promise<void> {
+  const scope = this._txScope;
+  if (scope?.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'markTransactionReadOnly' });
+  if (!scope) return;
+  try {
+    await scope.brain.setTransactionReadOnly();
+  } catch (error) {
+    throw mapSettingsError(error, 'markTransactionReadOnly');
+  }
+};
 
 export const listGitGapNewestPages: StoreMember<[sourceId: string, limit: number], Array<{ id: string; updated_at: string }>> = async (brain, sourceId, limit) =>
   await storeCall({ member: 'listGitGapNewestPages', sourceId }, () => brain.listGitGapNewestPages(sourceId, limit)) as Array<{ id: string; updated_at: string }>;

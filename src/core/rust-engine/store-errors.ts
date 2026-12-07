@@ -9,6 +9,8 @@
  *  - `origin_claimed` is `page_identity_changed` with detail `origin_already_claimed`, PGLite's origin-guard refusal.
  *  - `read_only_transaction` is Postgres's refusal of a write in a READ ONLY transaction: code `25006`
  *    (`read_only_sql_transaction`), message `cannot execute <member> in a read-only transaction`.
+ *  - `active_sql_transaction` is Postgres's refusal of `SET TRANSACTION` after a query: code `25001`
+ *    (`active_sql_transaction`) with the store's message.
  *  - `page_ambiguous` is `PageSnapshotAmbiguousError`, what readPageSnapshot throws under `requireUnambiguous`.
  *  - A `constraint_violation` that names a unique index of the facts table (`idx_facts_ontology_stint_dedup`,
  *    `idx_facts_fence_key`) is the error Postgres and PGLite raise for it: SQLSTATE `23505` in `code`, the same message,
@@ -55,6 +57,23 @@ export function isAbortedTransaction(error: unknown): boolean {
   return storeErrorCode(error) === 'invalid_state' && error instanceof Error && error.message.startsWith('the transaction is aborted:');
 }
 
+/** Postgres's SQLSTATE for `SET TRANSACTION ...` after a query in the transaction (`active_sql_transaction`). */
+const ACTIVE_SQL_TRANSACTION_SQLSTATE = '25001';
+
+/**
+ * What Postgres and PGLite throw for a statement sent on a transaction a failed statement aborted: SQLSTATE `25P02`
+ * (`in_failed_sql_transaction`) with this message. The settings members (`beginSnapshotRead`, `markTransactionReadOnly`)
+ * answer the store's aborted-transaction refusal with it; the other members pass the store's error through.
+ */
+export function inFailedSqlTransaction(): Error {
+  return Object.assign(new Error('current transaction is aborted, commands ignored until end of transaction block'), { code: '25P02' });
+}
+
+/** Maps what a transaction settings member's store call rejected with: the aborted refusal as Postgres words it, else `mapStoreError`. */
+export function mapSettingsError(error: unknown, member: string): unknown {
+  return isAbortedTransaction(error) ? inFailedSqlTransaction() : mapStoreError(error, { member });
+}
+
 /** True for the rejections that are about a page's revision, which the page members re-read before they map. */
 export function isRevisionRejection(error: unknown): boolean {
   const code = storeErrorCode(error);
@@ -92,6 +111,8 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
       return originClaimed(error);
     case 'read_only_transaction':
       return Object.assign(new Error(`cannot execute ${ctx.member} in a read-only transaction`), { code: READ_ONLY_SQLSTATE });
+    case 'active_sql_transaction':
+      return Object.assign(new Error(detail), { code: ACTIVE_SQL_TRANSACTION_SQLSTATE });
     case 'page_ambiguous':
       return new PageSnapshotAmbiguousError();
     case 'constraint_violation':
