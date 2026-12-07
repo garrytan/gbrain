@@ -3,7 +3,7 @@
  * across an unsynced default source and an actively synced source collapse to
  * the fresher synced representative instead of returning duplicate rows.
  */
-import type { DegradedStageEntry, SearchResult } from '../types.ts';
+import type { DegradedStageEntry, SearchOpts, SearchResult } from '../types.ts';
 import type { OperationContext } from './contract.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { dedupResults } from '../search/dedup.ts';
@@ -13,6 +13,8 @@ import { stampEvidenceSafe } from './context.ts';
 import { stampContentFlags } from '../search/hybrid.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { searchLimitCap } from '../search/eval-pool-depth.ts';
+import { filterExcludedRows, type ParsedQueryOperators } from '../search/query-operators.ts';
 
 function hasCrossSourceDuplicateSlug(rows: SearchResult[]): boolean {
   const seen = new Map<string, string>();
@@ -32,18 +34,27 @@ export async function recallKeylessKeywordRows(
   excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier },
   stages: DegradedStageEntry[],
+  operators?: ParsedQueryOperators,
 ): Promise<SearchResult[]> {
-  let rows = dedupResults(
-    await ctx.engine.searchKeyword(queryText, {
-      limit,
-      excludePrivate,
-      requireSafeChunks: ctx.remote !== false,
-      ...searchScope,
-      onKeywordIncomplete: reason => {
-        stages.push({ stage: 'keyword_candidates_incomplete', reason });
-      },
-    }),
-  );
+  const lexicalQuery = operators ? operators.compiledWebsearchQuery : queryText;
+  const fetchLimit = operators?.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
+  const kwOpts: SearchOpts = {
+    limit: fetchLimit,
+    excludePrivate,
+    requireSafeChunks: ctx.remote !== false,
+    ...searchScope,
+    onKeywordIncomplete: reason => {
+      stages.push({ stage: 'keyword_candidates_incomplete', reason });
+    },
+  };
+  let rows = filterExcludedRows(dedupResults(await ctx.engine.searchKeyword(lexicalQuery, kwOpts)), operators ?? { hasExclusions: false, excludeTerms: [], excludePhrases: [] } as unknown as ParsedQueryOperators);
+  if (rows.length === 0 && operators?.hasExclusions && operators.compiledOrFallbackQuery) {
+    rows = filterExcludedRows(
+      dedupResults(await ctx.engine.searchKeyword(operators.compiledOrFallbackQuery, { ...kwOpts, orFallback: false })),
+      operators,
+    ).map(r => ({ ...r, keyword_relaxed: true as const }));
+  }
+  if (rows.length > limit) rows = rows.slice(0, limit);
   if (rows.length > 1 && hasCrossSourceDuplicateSlug(rows)) {
     let collapseEnabled = true;
     try {

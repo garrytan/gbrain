@@ -31,6 +31,7 @@ import { type IdentityLookups, type RerankGateMeta, prepareRerankGate, readIdent
 import { effectiveRrfK } from '../intent-weights.ts';
 import { enforceTokenBudget } from '../token-budget.ts';
 import { expandAnchors, hydrateChunks } from '../two-pass.ts';
+import { filterExcludedRows } from '../query-operators.ts';
 import { isRelationalQuery } from '../relational-plan.ts';
 import { pushDegraded, stampBudgetStage } from './degraded.ts';
 import { requiresSafeChunks } from '../safe-chunks.ts';
@@ -259,7 +260,7 @@ export async function expandStructuralNeighbors(req: HybridRequest, fused: Searc
         .filter(e => !existingIds.has(e.chunk_id))
         .map(e => e.chunk_id);
       if (newIds.length > 0) {
-        const hydrated = await hydrateChunks(engine, newIds);
+        const hydrated = filterExcludedRows(await hydrateChunks(engine, newIds), req.operators);
         const scoreById = new Map(expanded.map(e => [e.chunk_id, e.score]));
         for (const r of hydrated) {
           r.score = scoreById.get(r.chunk_id) ?? 0.01;
@@ -467,7 +468,7 @@ export async function sizeReturnPool(
   // T3 — free-text alias hop. Applied AFTER rerank so a query that is a page's
   // declared chosen name reliably surfaces that page regardless of how the
   // reranker scored body chunks. Fail-open on pre-v110 brains.
-  const preExact = await applyAliasHopLookup(engine, rerankPinned, identityLookups.alias, aliasHopOptsWithHygiene(req));
+  const preExact = filterExcludedRows(await applyAliasHopLookup(engine, rerankPinned, identityLookups.alias, aliasHopOptsWithHygiene(req)), req.operators);
 
   // #1663 — structural exact-lookup tier: a query that IS a page identity
   // (slug / exact normalized title) gets that page at rank-1 regardless of
@@ -475,7 +476,7 @@ export async function sizeReturnPool(
   // the already-fetched title arm (no extra queries); pure no-op for
   // non-lookup-shaped queries. Runs after the alias hop so all three
   // identity surfaces (alias, slug, title) share the same injection shape.
-  const aliasHopped = prioritizePostCollapse(req, await collapsePool(req, applyExactLookupHits(preExact, identityLookups.exactHits)));
+  const aliasHopped = prioritizePostCollapse(req, await collapsePool(req, filterExcludedRows(applyExactLookupHits(preExact, identityLookups.exactHits), req.operators)));
 
   // T4 — stamp evidence + create_safety so the agent's don't-duplicate
   // decision keys off WHY a page matched, not a raw blended score. Stamp on

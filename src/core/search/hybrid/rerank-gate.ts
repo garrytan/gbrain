@@ -28,6 +28,7 @@ import {
 } from '../crag.ts';
 import type { TrustTier } from '../../trust/tier.ts';
 import { stampPageTrust } from '../../eligibility/stamp.ts';
+import { filterExcludedRows } from '../query-operators.ts';
 
 /** `meta.rerank_gate`: what the gate decided for this request (present only when the gate is not `off`). */
 export interface RerankGateMeta {
@@ -64,7 +65,7 @@ export async function readIdentityLookups(req: HybridRequest, exactLookupOpts: E
       return [] as SearchResult[];
     }),
   ]);
-  return { alias, exactHits };
+  return { alias, exactHits: filterExcludedRows(exactHits, req.operators) };
 }
 
 /** True when the opt-in single-token alias hop has a candidate it would move (full-query alias absent). */

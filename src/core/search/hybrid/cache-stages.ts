@@ -28,6 +28,7 @@ import { resolveHardExcludes } from '../source-boost.ts';
 import { loadConfigSnapshot } from '../../config-snapshot.ts';
 import { pickDecideConfig } from '../../ai/decide/config.ts';
 import { decideKnobsPart, resolveDecideSearchContext } from '../decide-stage.ts';
+import type { ParsedQueryOperators } from '../query-operators.ts';
 
 /** What prepareSemanticCache hands the wrapper when result caching is available. */
 export interface SemanticCacheHandle {
@@ -202,7 +203,7 @@ export async function prepareSemanticCache(
   return { cache, cacheKnobsHash, isNonDefaultColumn, providerProbe: resolvedColCached.embeddingModel || undefined };
 }
 
-export function semanticCacheSkipped(opts: HybridSearchOpts | undefined, semanticCache: SemanticCacheHandle | null): boolean {
+export function semanticCacheSkipped(opts: HybridSearchOpts | undefined, semanticCache: SemanticCacheHandle | null, operators?: ParsedQueryOperators): boolean {
   // Skip cache entirely when the request asks for two-pass walks, has
   // a non-default embedding column (per-call or via config default —
   // D8 closes the silent-corruption bug class), or near-symbol mode
@@ -257,7 +258,8 @@ export function semanticCacheSkipped(opts: HybridSearchOpts | undefined, semanti
     opts?.dedupOpts !== undefined ||
     dateFiltered ||
     typeFiltered ||
-    pagedRequest;
+    pagedRequest ||
+    operators?.hasOperators === true;
   return skipCache;
 }
 

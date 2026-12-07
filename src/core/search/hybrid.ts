@@ -34,9 +34,8 @@ export { applyAliasHop, isExcludedIdentity, type IdentityTierOpts };
 import { dedupResults, segmentRegions } from './dedup.ts';
 import { accumulateRrf, type RrfEntry } from './rrf-page-fusion.ts';
 import type { RrfAttribution } from '../types.ts';
-import {
-  isAmbiguousModalityQuery,
-} from './query-intent.ts';
+import { isAmbiguousModalityQuery } from './query-intent.ts';
+import { parseAndValidateQueryOperators } from './operator-errors.ts';
 import { isTitlePhraseMatch, titleNameVariants } from './title-match.ts';
 import { applyGraphSignals, graphSignalPageIds } from './graph-signals.ts';
 import { applyAliasResolvedBoost, readAliasCanonicals } from './hybrid/alias-resolved.ts';
@@ -47,9 +46,7 @@ import {
 } from './fusion-lists.ts';
 import { type MetadataBoostGate } from './metadata-boost-gate.ts';
 import { enforceTokenBudget } from './token-budget.ts';
-import {
-  semanticResultCacheAvailable,
-} from './query-cache.ts';
+import { semanticResultCacheAvailable } from './query-cache.ts';
 import { normalizePaging, resolveHybridRequest } from './hybrid/request.ts';
 import { prepareSemanticCache, resolveCacheSearchMode, semanticCacheSkipped, serveSemanticCacheHit } from './hybrid/cache-stages.ts';
 import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, resolveModalityAndQueries, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
@@ -1125,7 +1122,7 @@ export async function hybridSearch(
   const mayEscalateToMultimodal =
     earlyModality === 'text' &&
     resolvedMode.cross_modal_llm_intent &&
-    isAmbiguousModalityQuery(query);
+    isAmbiguousModalityQuery(req.query);
   const willTryMultimodal =
     (resolvedMode.unified_multimodal === true ||
       earlyModality === 'image' ||
@@ -1227,10 +1224,11 @@ export async function hybridSearchCached(
   const embeddingOptedOut = opts?._embeddingOptedOut ?? await timer.stage('setup', () => factEmbeddingDisabled(engine));
   // Result caching is off (semanticResultCacheAvailable() === false): skip the
   // key/config setup entirely so the wrapper costs no round-trips of its own.
-  const semanticCache = semanticResultCacheAvailable()
-    ? await prepareSemanticCache(engine, query, opts, resolvedForCache, knobsHash, queryPrefix)
+  const parsedOps = parseAndValidateQueryOperators(query, 'search', { sourceId: opts?.sourceId });
+  const semanticCache = semanticResultCacheAvailable() && !parsedOps.hasOperators
+    ? await prepareSemanticCache(engine, parsedOps.cleanQuery, opts, resolvedForCache, knobsHash, queryPrefix)
     : null;
-  const skipCache = semanticCacheSkipped(opts, semanticCache);
+  const skipCache = semanticCacheSkipped(opts, semanticCache, parsedOps);
 
   let cacheStatus: 'hit' | 'miss' | 'disabled' = skipCache ? 'disabled' : 'miss';
 
@@ -1262,7 +1260,7 @@ export async function hybridSearchCached(
         // v0.42.20.0 (Fix 3) — bounded by the shared deadline; on timeout this
         // throws → caught below → cacheStatus 'disabled' → falls through to the
         // inner hybridSearch (which reuses the same elapsed deadline).
-        queryEmbedding = await timer.stage('embed', () => embedQueryBounded(query, queryPrefix ? { queryPrefix } : undefined, queryEmbedDl()));
+        queryEmbedding = await timer.stage('embed', () => embedQueryBounded(parsedOps.cleanQuery, queryPrefix ? { queryPrefix } : undefined, queryEmbedDl()));
       } else {
         cacheStatus = 'disabled';
       }
