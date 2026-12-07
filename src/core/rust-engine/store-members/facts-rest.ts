@@ -8,7 +8,7 @@
  *
  * `readLiveFactEntityPage` under `excludePrivate` serves the remote read floor for a caller with no widening member pages,
  * grants or lineage, and `listContestedProposalPairs` serves the fact privacy policy of `privateFactFilterForCaller` the
- * same way (reader identities and private-readable grants included); any other caller refuses. The store has one writer,
+ * same way (reader identities, private-readable grants and an audience of several identities included); any other caller refuses. The store has one writer,
  * so `lockAgentWritebackSetting` has nothing to take: it answers as the SQL does, with nothing.
  */
 import type { BrainEngine } from '../../engine.ts';
@@ -39,7 +39,7 @@ export const readLiveFactEntityPage: Member<'readLiveFactEntityPage'> = (brain, 
 
 export const listContestedProposalPairs: Member<'listContestedProposalPairs'> = async (brain, ids, policy) => {
   const member = 'listContestedProposalPairs';
-  const excludePrivate = storePrivacyPolicy(member, policy.excludePrivate, () => privateFactFilterForCaller('facts'), { callerReaders: true });
+  const excludePrivate = storePrivacyPolicy(member, policy.excludePrivate, () => privateFactFilterForCaller('facts'), { callerReaders: true, audience: true });
   const rows = await storeCall({ member }, () => brain.listContestedProposalPairs({
     ids, remote: policy.remote, excludePrivate,
     minTrust: policy.eligibility?.floor || null, suppressFlagged: policy.eligibility?.suppressFlagged === true,

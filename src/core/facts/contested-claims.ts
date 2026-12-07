@@ -12,9 +12,10 @@
  * label never reveals a fact the caller cannot see. A row a trust proposal
  * already marks keeps that label. One batched read per call; a failed read
  * leaves the rows unlabeled and reports contested_unavailable, never failing
- * the recall.
+ * the recall; an engine's capability refusal is not a failed read and still throws.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { Contested } from '../eligibility/labels.ts';
 import type { ContestedProposalPairRow, ContestedReadPolicy } from '../engine-sql/facts-trust.ts';
 
@@ -30,7 +31,8 @@ export async function withDecideContested<T extends { id: number; contested?: Co
   let found: ContestedProposalPairRow[];
   try {
     found = await engine.listContestedProposalPairs(ids, policy);
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     state.degraded = { reason: 'contested_unavailable' };
     return rows;
   }
