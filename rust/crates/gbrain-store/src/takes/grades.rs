@@ -1,7 +1,8 @@
 //! The grade_takes verdict cache: the `take_grade_cache` table of the PGLite engine, and the
 //! `gbrain takes grades` read over it (`src/core/engine-sql/takes-reads.ts`).
 //!
-//! Members: readTakeGrade, insertTakeGrade, deleteTakeGrade, listLatestTakeGrades, and the two
+//! Members: readTakeGrade, insertTakeGrade, deleteTakeGrade, listLatestTakeGrades, readLatestTakeGrades (the
+//! newest verdict of each named take, join-free), and the two
 //! wave reads of `gbrain calibration --undo-wave`: listWaveAppliedTakeIds, unapplyWaveTakeGrades.
 //!
 //! Key: `A 0x05 <take id BE8> <prompt_version> 0x00 <judge_model_id> 0x00 <evidence_signature>`
@@ -293,6 +294,45 @@ impl Store {
         Ok(count)
     }
 
+    /// `readLatestTakeGrades(takeIds)`: the newest cached verdict of each named take that has one
+    /// (`SELECT DISTINCT ON (take_id) ... FROM take_grade_cache WHERE take_id = ANY($1) ORDER BY
+    /// take_id, graded_at DESC`), by take id. It reads the table alone, as that statement does: a
+    /// row whose take or page is gone still answers. Two judges at the same instant keep the first
+    /// key in byte order.
+    pub fn read_latest_take_grades(&self, take_ids: &[i64]) -> Result<Vec<Value>> {
+        let read = self.read()?;
+        let mut rows = Vec::new();
+        for id in take_ids.iter().copied().collect::<BTreeSet<i64>>() {
+            let mut raw = Vec::new();
+            scan_prefix(&*read, &take_prefix(id), false, &mut |_, v| {
+                raw.push(v.to_vec());
+                true
+            })?;
+            let mut newest: Option<GradeRecord> = None;
+            for bytes in raw {
+                let r: GradeRecord = serde_json::from_slice(&bytes)?;
+                if newest
+                    .as_ref()
+                    .is_none_or(|cur| r.graded_at_us > cur.graded_at_us)
+                {
+                    newest = Some(r);
+                }
+            }
+            if let Some(g) = newest {
+                rows.push(json!({
+                    "take_id": g.take_id,
+                    "verdict": g.verdict,
+                    "confidence": real(g.confidence),
+                    "applied": g.applied,
+                    "judge_model_id": g.judge_model_id,
+                    "prompt_version": g.prompt_version,
+                    "graded_at": iso(g.graded_at_us),
+                }));
+            }
+        }
+        Ok(rows)
+    }
+
     /// `listLatestTakeGrades(filter)`: the newest row of each take whose take and page exist and
     /// whose page is not soft-deleted (`DISTINCT ON (take_id) ... ORDER BY graded_at DESC`), then
     /// the filters, newest first (`graded_at DESC, take_id DESC`), at most `limit` rows. Each row
@@ -429,6 +469,30 @@ mod tests {
             .unwrap_err();
         assert_eq!(nul.code, INVALID_ARGUMENT);
     }
+    #[test]
+    fn the_latest_grade_read_answers_for_a_take_that_is_gone_and_orders_by_signed_id() {
+        let store = open_store();
+        let mut newer = input(-3, "b", "correct", 0.5);
+        newer.graded_at = Some("2026-02-01T00:00:00Z".into());
+        store
+            .insert_take_grade(&input(-3, "a", "incorrect", 0.25))
+            .unwrap();
+        store.insert_take_grade(&newer).unwrap();
+        store
+            .insert_take_grade(&input(9, "a", "partial", 0.97))
+            .unwrap();
+        let rows = store.read_latest_take_grades(&[9, 9, -3, 4]).unwrap();
+        let ids: Vec<i64> = rows
+            .iter()
+            .map(|r| r["take_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![-3, 9]);
+        assert_eq!(rows[0]["verdict"], "correct");
+        assert_eq!(rows[0]["graded_at"], "2026-02-01T00:00:00.000000Z");
+        assert_eq!(rows[1]["confidence"], 0.97);
+        assert!(store.read_latest_take_grades(&[]).unwrap().is_empty());
+    }
+
     #[test]
     fn a_nonzero_confidence_that_rounds_to_zero_in_real_is_refused() {
         let store = open_store();

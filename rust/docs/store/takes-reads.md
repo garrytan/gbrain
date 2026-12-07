@@ -114,6 +114,7 @@ each row at `A 0x06 <take id>` (a JSON record: `claim_sha256`, `horizon_date` as
 | `brain.deleteTakeHorizon(takeId)` | true when the take had a horizon | horizon clear |
 | `brain.listTakeHorizons(takeIds \| null)` | the horizons whose take exists, by take id, with the take's claim now | forecast journal |
 | `brain.listHorizonScanRows(sourceId \| null)` | every take on a live page of the source, by take id, with its horizon fields or nulls | horizon scan |
+| `brain.readLatestTakeGrades(takeIds)` | the newest cached grade of each named take that has one, by take id, `{ take_id, verdict, confidence, applied, judge_model_id, prompt_version, graded_at }`; no join, so a grade whose take is gone still answers | `readLatestTakeGrades` (list-reads) |
 
 ## A calibration wave's writes
 

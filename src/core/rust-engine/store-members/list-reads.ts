@@ -202,12 +202,21 @@ export const readPredictionLedgerEvents: StoreMember<[sourceIds: readonly string
   (await storeCall({ member: 'readPredictionLedgerEvents' }, () => brain.readPredictionLedgerEvents([...sourceIds], [...slugs]))) as PredictionLedgerEvent[];
 
 /**
- * No horizons and no grades: the store keeps no `take_horizons` or `take_grade_cache` rows. Their writers
- * (`gbrain takes horizon set|clear|scan --apply`, the grade_takes cycle phase, `gbrain calibration --undo-wave`) run raw
- * SQL, which a Rust brain refuses with engine_capability_missing, so no such row can exist.
+ * The horizons of the given takes (all when null), as `brain.listTakeHorizons` reads them: the same columns (the take's claim
+ * joined in), sorted by take id, a horizon whose take is gone left out as the SQL's join leaves it. Written by the typed
+ * `upsertTakeHorizon` (takes/horizons.rs).
  */
-export const readTakeHorizonRows: StoreMember<[takeIds: readonly number[] | null], TakeHorizonRow[]> = async () => [];
-export const readLatestTakeGrades: StoreMember<[takeIds: readonly number[]], TakeGradeRow[]> = async () => [];
+export const readTakeHorizonRows: StoreMember<[takeIds: readonly number[] | null], TakeHorizonRow[]> = async (brain, takeIds) =>
+  (await storeCall({ member: 'readTakeHorizonRows' }, () => brain.listTakeHorizons(takeIds === null ? null : [...takeIds]))) as TakeHorizonRow[];
+
+/**
+ * The newest cached grade of each given take (`brain.readLatestTakeGrades`, takes/grades.rs): the table alone, as the SQL reads
+ * it, so a grade whose take is gone still answers. Written by the typed `insertTakeGrade`.
+ */
+export const readLatestTakeGrades: StoreMember<[takeIds: readonly number[]], TakeGradeRow[]> = async (brain, takeIds) => {
+  const rows = (await storeCall({ member: 'readLatestTakeGrades' }, () => brain.readLatestTakeGrades([...takeIds]))) as TakeGradeRow[];
+  return rows.map(r => ({ ...r, take_id: Number(r.take_id), confidence: Number(r.confidence), graded_at: new Date(r.graded_at).toISOString() }));
+};
 
 export const readBeliefCoverageEvents: StoreMember<[sourceId: string], BeliefCoverageEventRow[]> = async (brain, sourceId) =>
   (await storeCall({ member: 'readBeliefCoverageEvents' }, () => brain.readBeliefCoverageEvents(sourceId))) as BeliefCoverageEventRow[];
