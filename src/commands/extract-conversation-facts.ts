@@ -1131,7 +1131,7 @@ export async function runExtractConversationFactsCore(
     throw new Error('runExtractConversationFactsCore: opts.sourceId is required');
   }
   const noisePolicy = await resolveConversationNoisePolicy(engine, opts.includeCron);
-  const managed = await managedConversationPublisher(engine, sourceId, { ...opts, excludeCron: (noisePolicy.scrubberMode === 'on' || (noisePolicy.scrubberMode === 'shadow' && noisePolicy.explicitIncludeCron)) && noisePolicy.cronPolicy.kind !== 'all', ...(noisePolicy.cronPolicy.kind === 'allowlist' ? { allowedCronJobs: noisePolicy.cronPolicy.jobs } : {}) });
+  const managed = await managedConversationPublisher(engine, sourceId, { ...opts, excludeCron: (noisePolicy.scrubberMode === 'on' || noisePolicy.explicitIncludeCron) && noisePolicy.cronPolicy.kind !== 'all', ...(noisePolicy.cronPolicy.kind === 'allowlist' ? { allowedCronJobs: noisePolicy.cronPolicy.jobs } : {}) });
 
   const result = emptyExtractConversationFactsResult();
 

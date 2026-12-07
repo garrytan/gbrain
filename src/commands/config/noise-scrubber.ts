@@ -8,10 +8,11 @@
  * selected (mounted-brain isolation). Never overwrites a corrupt/unreadable
  * host config file — initializes `{ engine: 'pglite' }` only on confirmed ENOENT.
  */
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
 import { configPath, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../../core/config.ts';
+import { acquireNativeLock } from '../../core/persistence/native-lock.ts';
 import {
   AGENT_NOISE_SCRUBBER_ENV,
   AGENT_NOISE_SCRUBBER_KEY,
@@ -55,45 +56,18 @@ function cleanEmptyFactsSlot(cfg: GBrainConfig): void {
   if (cfg.facts && Object.keys(cfg.facts).length === 0) delete cfg.facts;
 }
 
-const MIRROR_LOCK_STALE_MS = 30_000;
-const MIRROR_LOCK_ATTEMPTS = 40;
-const MIRROR_LOCK_RETRY_MS = 50;
+const MIRROR_LOCK_TIMEOUT_MS = 2_000;
 
-function isMirrorLockStale(lockPath: string): boolean {
-  try {
-    const raw = readFileSync(lockPath, 'utf8').trim();
-    const pid = Number(raw);
-    if (Number.isInteger(pid) && pid > 0) {
-      try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') return true; }
-    }
-    return Date.now() - statSync(lockPath).mtimeMs > MIRROR_LOCK_STALE_MS;
-  } catch {
-    return false;
-  }
-}
-
-/** Cross-process O_EXCL lock serializing DB + host config.json mirror writes so concurrent commands never invert plane order. */
+/** Cross-process OS kernel lock (flock / LockFileEx; no unlink, no TTL takeover) serializing DB + host config.json mirror writes. */
 async function withHostMirrorLock<T>(enabled: boolean, fn: () => Promise<T>): Promise<T> {
   if (!enabled) return fn();
-  const lockPath = join(dirname(configPath()), '.config-mirror.lock');
-  mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
-  let acquired = false;
-  for (let attempt = 0; attempt < MIRROR_LOCK_ATTEMPTS; attempt++) {
-    try {
-      writeFileSync(lockPath, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
-      acquired = true;
-      break;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      if (isMirrorLockStale(lockPath)) { try { rmSync(lockPath, { force: true }); } catch { /* raced */ } }
-      else await new Promise((r) => setTimeout(r, MIRROR_LOCK_RETRY_MS));
-    }
-  }
-  if (!acquired) throw new Error(`timed out waiting for host config mirror lock (${lockPath})`);
+  const lockPath = resolve(dirname(configPath()), '.config-mirror.lock');
+  const lock = await acquireNativeLock(lockPath, { timeoutMs: MIRROR_LOCK_TIMEOUT_MS });
+  if (!lock) throw new Error(`timed out waiting for host config mirror lock (${lockPath})`);
   try {
     return await fn();
   } finally {
-    try { rmSync(lockPath, { force: true }); } catch { /* best effort */ }
+    await lock.release();
   }
 }
 

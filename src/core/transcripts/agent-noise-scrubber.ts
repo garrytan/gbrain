@@ -207,9 +207,9 @@ export function detectOpenClawCronPage(page: {
   }
   const slugMatch = OPENCLAW_CRON_SLUG_RE.exec(page.slug);
   if (slugMatch) {
-    // Archive labels are truncated to 24 chars; a 24-char label without transcript_archive.cron_job is ambiguous.
+    // Archive labels are sliced to 24 chars then trailing '-' trimmed, so 23- or 24-char labels without cron_job are ambiguous.
     const label = slugMatch[1] ?? '';
-    return { isCron: true, jobName: label.length > 0 && label.length < 24 ? normalizeCronJobSlug(label) : null };
+    return { isCron: true, jobName: label.length > 0 && label.length < 23 ? normalizeCronJobSlug(label) : null };
   }
   if (archive.cron_job === true) return { isCron: true, jobName: null };
   return { isCron: false, jobName: null };
@@ -482,7 +482,7 @@ const HEARTBEAT_SENTINEL_RE = /^(?:HEARTBEAT_OK|NO_REPLY)[.!\s]*$/i;
 const STANDALONE_CURRENT_TIME_RE =
   /^Current time:\s*(?:[A-Za-z]{3,9},?\s+)?(?:[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}-\d{2}-\d{2})(?:[\sT,–—-]+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?(?:\s*\(?[A-Za-z]{2,5}(?:[+-]\d{1,2}(?::\d{2})?)?\)?)?(?:\s*\([A-Za-z0-9_+-]+\/[A-Za-z0-9_+-]+\))?)?\.?\s*$/i;
 const OPENCLAW_SYSTEM_NOTICE_RE =
-  /^System:\s*\[[^\]]{1,64}\]\s*(?:Slack message edited|Gateway restart|Exec (?:failed|completed))[^\n]{0,200}$/;
+  /^System:\s*\[\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\s+[A-Za-z0-9_/+:-]{1,16})?)?\]\s*(?:Slack message edited(?:\s+in\s+(?:channel\s+)?[#@]?[A-Za-z0-9_.-]+)?|Gateway restart(?:\s+(?:scheduled|complete|completed|finished|triggered|pending)(?:\s+in\s+\d+\s*(?:ms|s|m))?)?|Exec (?:failed|completed)\s*\([^)\n]{1,120}\)(?:\s*::\s*(?:exit\s+-?\d+|code\s+-?\d+|signal\s+[A-Z0-9_-]+|timed?\s*out|ok|done|error|killed))?)\.?\s*$/;
 const PRE_COMPACTION_FLUSH_RE =
   /^Pre-compaction memory flush[.!:\s]*(?:[^\n]{0,420}\bNO_REPLY[.!?"'\s]*(?:\nCurrent time:\s*[^\n]{1,120})?|(?:\s*Store durable memories now[^\n]{0,240}\.?))$/i;
 

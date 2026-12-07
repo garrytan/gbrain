@@ -8,6 +8,8 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { acquireNativeLock } from '../src/core/persistence/native-lock.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -22,6 +24,7 @@ import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../src/core
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import { bankWritebackTurn } from '../src/core/context/corpus-segments.ts';
+import { cronExcludedPageSql } from '../src/core/facts/noise-scrubber-config.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -1097,6 +1100,120 @@ for (const backend of testBackends()) {
         await engine.setConfig('facts.agent_noise_scrubber', 'on');
       }
     }, 180_000);
+
+    test('A1 Fix #2 & #3: shadow never reopens envelope-stripped or scrubbed incremental windows; cronExcludedPageSql collapses repeated hyphens and enforces <23 legacy slug boundary', async () => {
+      // Fix #2 (incremental + envelope-only + mixed noise/real):
+      const envSlug = 'conversations/a1-envelope-only-no-reopen';
+      const envContent = makeOwnedSession('a1-env-1', [
+        {
+          role: 'user',
+          text: `${CONVO_INFO({ sender: 'alice-example', message_id: 'e1' })}\n\nAlice confirmed Acme migrated its billing service to Postgres 17.`,
+          timestamp: '2026-08-03T10:00:00Z',
+        },
+        {
+          role: 'assistant',
+          text: 'Recorded the Postgres 17 billing migration for Acme.',
+          timestamp: '2026-08-03T10:01:00Z',
+        },
+      ]);
+      const mixedSlug = 'conversations/a1-mixed-scrubbed-no-shadow-reopen';
+      const mixedContent = makeOwnedSession('a1-mix-1', [
+        { role: 'user', text: 'HEARTBEAT_OK', timestamp: '2026-08-03T11:00:00Z' },
+        {
+          role: 'user',
+          text: 'Bob confirmed Fund A led the seed round at a twelve million valuation.',
+          timestamp: '2026-08-03T11:01:00Z',
+        },
+        {
+          role: 'assistant',
+          text: 'Saved Fund A seed round valuation details.',
+          timestamp: '2026-08-03T11:02:00Z',
+        },
+      ]);
+      await importFromContent(engine, envSlug, envContent.content, { sourceId: 'default' });
+      await importFromContent(engine, mixedSlug, mixedContent.content, { sourceId: 'default' });
+
+      const envCalls: string[] = [];
+      const mixedCalls: string[] = [];
+      const extractor = async (input: ExtractInput): Promise<ExtractedFact[]> => {
+        if (input.sessionId?.endsWith(envSlug)) envCalls.push(input.turnText);
+        if (input.sessionId?.endsWith(mixedSlug)) mixedCalls.push(input.turnText);
+        return [
+          {
+            fact: 'Acme migrated its billing service to Postgres 17.',
+            kind: 'event',
+            entity_slug: 'acme-example',
+            attributed_to: 'user',
+            source: 'cli:extract-conversation-facts',
+            confidence: 0.9,
+            notability: 'high',
+          },
+        ];
+      };
+
+      try {
+        await engine.setConfig('facts.agent_noise_scrubber', 'on');
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: envSlug, extractor, noEmbed: true });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: mixedSlug, extractor, noEmbed: true });
+        expect(envCalls).toHaveLength(1);
+        expect(mixedCalls).toHaveLength(1);
+
+        // Switching to shadow MUST NOT reopen either the envelope-only page OR the dropped-turn scrubbed page!
+        await engine.setConfig('facts.agent_noise_scrubber', 'shadow');
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: envSlug, extractor, noEmbed: true });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: mixedSlug, extractor, noEmbed: true });
+        expect(envCalls).toHaveLength(1);
+        expect(mixedCalls).toHaveLength(1);
+
+        // Switching to off MUST NOT reopen envelope-only (0 dropped turns), while mixed (droppedTurns > 0) DOES reopen!
+        await engine.setConfig('facts.agent_noise_scrubber', 'off');
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: envSlug, extractor, noEmbed: true });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: mixedSlug, extractor, noEmbed: true });
+        expect(envCalls).toHaveLength(1);
+        expect(mixedCalls).toHaveLength(2);
+      } finally {
+        await engine.setConfig('facts.agent_noise_scrubber', 'on');
+      }
+
+      // Fix #3 (SQL parity): cronExcludedPageSql collapses repeated hyphens AND treats 23-char legacy slug as ambiguous
+      const doubleHyphenSlug = 'conversations/openclaw/2026-08-03/cron-foo-bar-1111aaaa';
+      const spacedHyphenSlug = 'conversations/openclaw/2026-08-03/cron-foo-bar-2222bbbb';
+      const legacy23Slug = 'conversations/openclaw/2026-08-03/cron-nightly-maintenance-job-3333cccc';
+      const legacy22Slug = 'conversations/openclaw/2026-08-03/cron-nightly-maintenance-jo-4444dddd';
+      await importFromContent(
+        engine,
+        doubleHyphenSlug,
+        '---\ntype: conversation\ntitle: Double hyphen\ndate: 2026-08-03\ntranscript_archive:\n  harness: openclaw\n  cron_job: "foo--bar"\n---\n\nbody\n',
+        { sourceId: 'default' },
+      );
+      await importFromContent(
+        engine,
+        spacedHyphenSlug,
+        '---\ntype: conversation\ntitle: Spaced hyphen\ndate: 2026-08-03\ntranscript_archive:\n  harness: openclaw\n  cron_job: "foo - bar"\n---\n\nbody\n',
+        { sourceId: 'default' },
+      );
+      await importFromContent(
+        engine,
+        legacy23Slug,
+        '---\ntype: conversation\ntitle: Legacy 23\ndate: 2026-08-03\ntranscript_archive:\n  harness: openclaw\n---\n\nbody\n',
+        { sourceId: 'default' },
+      );
+      await importFromContent(
+        engine,
+        legacy22Slug,
+        '---\ntype: conversation\ntitle: Legacy 22\ndate: 2026-08-03\ntranscript_archive:\n  harness: openclaw\n---\n\nbody\n',
+        { sourceId: 'default' },
+      );
+      const rows = await engine.executeRaw<{ slug: string }>(
+        `SELECT p.slug FROM pages p WHERE p.source_id = 'default' AND p.slug = ANY($1::text[]) AND ${cronExcludedPageSql('p', '$2', '$3')} ORDER BY p.slug`,
+        [
+          [doubleHyphenSlug, spacedHyphenSlug, legacy23Slug, legacy22Slug],
+          true,
+          ['foo-bar', 'nightly-maintenance-job', 'nightly-maintenance-jo'],
+        ],
+      );
+      expect(rows.map((r) => r.slug)).toEqual([doubleHyphenSlug, spacedHyphenSlug, legacy22Slug].sort());
+    }, 120_000);
   });
 }
 
@@ -1203,5 +1320,20 @@ describe('C1 dual-plane config propagation via real CLI (host mirror + DB plane)
     const afterCorrupt = await cli(['config', 'set', 'facts.agent_noise_scrubber', 'off']);
     expect(afterCorrupt.code).toBe(0);
     expect(fileConfig().facts?.agent_noise_scrubber).toBe('off');
+
+    // Fix #6: held OS kernel lock (acquireNativeLock) blocks concurrent writer without TTL takeover and unblocks on release
+    const lockPath = resolve(home, '.gbrain', '.config-mirror.lock');
+    const heldLock = await acquireNativeLock(lockPath, { timeoutMs: 1_000 });
+    expect(heldLock).not.toBeNull();
+    try {
+      const blocked = await cli(['config', 'set', 'facts.agent_noise_scrubber', 'on']);
+      expect(blocked.code).toBe(1);
+      expect(fileConfig().facts?.agent_noise_scrubber).toBe('off');
+    } finally {
+      await heldLock!.release();
+    }
+    const afterRelease = await cli(['config', 'set', 'facts.agent_noise_scrubber', 'on']);
+    expect(afterRelease.code).toBe(0);
+    expect(fileConfig().facts?.agent_noise_scrubber).toBe('on');
   }, 90_000);
 });

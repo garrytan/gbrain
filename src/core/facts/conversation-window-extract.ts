@@ -89,7 +89,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     if (projected.strippedBytes > 0) run.result.shadow_stripped_bytes = (run.result.shadow_stripped_bytes ?? 0) + projected.strippedBytes;
   }
   if (projected.noiseSkipped) return { extracted: 0, rows: [], resolution: emptySaveTimeResolutionCounts(), noiseSkipped: true };
-  const noiseScrubbed = scrubberMode === 'on' && (projected.droppedTurns > 0 || projected.strippedBytes > 0);
+  const noiseScrubbed = scrubberMode === 'on' && projected.droppedTurns > 0;
   const deliveryText = scrubberMode === 'on' ? projected.modelText : text;
   const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
     entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(owner.label !== null ? { owner: { label: owner.label, entity: owner.entity, ...(owner.names ? { names: owner.names } : {}) } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };

@@ -90,15 +90,14 @@ export function parseIncludeCronFlag(
 }
 
 /** Pure pre-limit cron policy check (no stderr spam; used both before --limit and under page lock). */
-/** True when an outcome row settled under scrubber=on should reopen under off/shadow. */
+/** True when an outcome row settled under scrubber=on should reopen under off/shadow or a rules-version change. */
 export function shouldReopenNoiseOutcome(context: string | null | undefined, scrubberMode?: AgentNoiseScrubberMode): boolean {
   if (!scrubberMode || typeof context !== 'string') return false;
-  const isNoiseOutcome =
-    context.includes('agent_noise_only') ||
-    context.includes('noise_skipped_windows=') ||
-    context.includes('noise_scrubbed_windows=');
-  if (!isNoiseOutcome) return false;
-  if (scrubberMode !== 'on') return true;
+  const hasSkipped = context.includes('agent_noise_only') || context.includes('noise_skipped_windows=');
+  const hasScrubbed = context.includes('noise_scrubbed_windows=');
+  if (!hasSkipped && !hasScrubbed) return false;
+  if (scrubberMode === 'off') return true;
+  if (scrubberMode === 'shadow') return hasSkipped;
   return !context.includes(`nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`);
 }
 
@@ -122,8 +121,7 @@ export function detectExcludedCronPage(
   page: Pick<Page, 'slug' | 'frontmatter'>,
   policy: ConversationNoisePolicy,
 ): { excluded: boolean; jobName: string | null } {
-  if (policy.scrubberMode === 'off') return { excluded: false, jobName: null };
-  if (policy.scrubberMode === 'shadow' && !policy.explicitIncludeCron) return { excluded: false, jobName: null };
+  if (policy.scrubberMode !== 'on' && !policy.explicitIncludeCron) return { excluded: false, jobName: null };
   const cron = detectOpenClawCronPage(page);
   if (!cron.isCron) return { excluded: false, jobName: null };
   if (isCronJobAllowed(policy.cronPolicy, cron.jobName)) return { excluded: false, jobName: cron.jobName };

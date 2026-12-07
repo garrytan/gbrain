@@ -729,4 +729,127 @@ describe('Config parsers & KNOWN_CONFIG_KEYS registration', () => {
       rmSync(shadowDir, { recursive: true, force: true });
     }
   });
+
+  test('A1 polish fixes: cron_job redaction, shadow noise_scrubbed policy, <23 legacy slug, explicit --include-cron under off, System notice anchor', () => {
+    // Fix #1: cron_job containing a secret is redacted in frontmatter, omitted from slug/title, and counted in redactions
+    const syntheticSample = ['sk', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4'].join('-');
+    const rawJob = 'sync-' + syntheticSample;
+    const secretDay = renderArchiveDay({
+      harness: 'openclaw',
+      conversationKey: 'agent:main:cron:' + rawJob + ':run:1',
+      channel: { verified: true, cronJob: rawJob },
+      day: '2026-08-03',
+      timezone: 'UTC',
+      redacted: {
+        session: {
+          meta: { harness: 'openclaw', sessionId: 'secret-cron-1' },
+          messages: [{ role: 'user', speaker: 'User', text: 'HEARTBEAT_OK', timestamp: '2026-08-03T10:00:00Z' }],
+        },
+        redactionCount: 0,
+        imperativesFlagged: 0,
+      },
+      slice: {
+        day: '2026-08-03',
+        messages: [{ role: 'user', speaker: 'User', text: 'HEARTBEAT_OK', timestamp: '2026-08-03T10:00:00Z' }],
+        indexes: [0],
+      },
+      complete: true,
+      partTargetBytes: 40_000,
+    });
+    const archiveMeta = secretDay.parts[0]!.frontmatter.transcript_archive as {
+      cron_job?: string;
+      redactions?: Record<string, number>;
+    };
+    expect(archiveMeta.cron_job).toBeDefined();
+    expect(archiveMeta.cron_job).not.toContain('A1b2C3d4');
+    expect(archiveMeta.cron_job).toContain('<REDACTED:');
+    expect(secretDay.baseSlug.toLowerCase()).not.toContain('a1b2c3d4');
+    expect(String(secretDay.parts[0]!.frontmatter.title).toLowerCase()).not.toContain('a1b2c3d4');
+    expect(Object.values(archiveMeta.redactions ?? {}).reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(1);
+
+    // Fix #2: shadow mode never reopens noise_scrubbed-only outcomes (only off does); shadow still reopens noise_skipped
+    expect(shouldReopenNoiseOutcome(`noise_scrubbed_windows=2;nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'shadow')).toBe(false);
+    expect(shouldReopenNoiseOutcome(`noise_scrubbed_windows=2;nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'off')).toBe(true);
+    expect(shouldReopenNoiseOutcome(`noise_skipped_windows=1;nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`, 'shadow')).toBe(true);
+
+    // Fix #3: 23-char truncated-hyphen legacy archive slug without cron_job frontmatter is treated as ambiguous (null)
+    const legacy23 = detectOpenClawCronPage({
+      slug: 'conversations/openclaw/2026-08-03/cron-nightly-maintenance-job-12345678',
+      frontmatter: { transcript_archive: { harness: 'openclaw' } },
+    });
+    expect(legacy23).toEqual({ isCron: true, jobName: null });
+    const legacy22 = detectOpenClawCronPage({
+      slug: 'conversations/openclaw/2026-08-03/cron-nightly-maintenance-jo-12345678',
+      frontmatter: { transcript_archive: { harness: 'openclaw' } },
+    });
+    expect(legacy22).toEqual({ isCron: true, jobName: 'nightly-maintenance-jo' });
+
+    // Fix #4: explicit --include-cron <jobs> is honored even when scrubberMode === 'off'
+    const offExplicit = {
+      scrubberMode: 'off' as const,
+      explicitIncludeCron: true,
+      cronPolicy: parseExtractCronJobs('daily-digest')!,
+    };
+    expect(
+      detectExcludedCronPage(
+        {
+          slug: 'conversations/openclaw/2026-08-03/cron-other-job-12345678',
+          frontmatter: { transcript_archive: { harness: 'openclaw', cron_job: 'other-job' } },
+        },
+        offExplicit,
+      ).excluded,
+    ).toBe(true);
+    expect(
+      detectExcludedCronPage(
+        {
+          slug: 'conversations/openclaw/2026-08-03/cron-daily-digest-12345678',
+          frontmatter: { transcript_archive: { harness: 'openclaw', cron_job: 'daily-digest' } },
+        },
+        offExplicit,
+      ).excluded,
+    ).toBe(false);
+
+    // Fix #5: anchored OPENCLAW_SYSTEM_NOTICE_RE never drops trailing non-notice prose or non-timestamp brackets
+    expect(
+      classifyNoiseTurn('System: [2026-04-12 09:00:00 PDT] Exec completed (ok). We postponed the launch to Friday.').noise,
+    ).toBe(false);
+    expect(classifyNoiseTurn('System: [not-a-timestamp] Exec completed (ok)').noise).toBe(false);
+    expect(classifyNoiseTurn('System: [2026-04-12 09:00:00 PDT] Exec completed (ok)').noise).toBe(true);
+    expect(classifyNoiseTurn('System: [2026-04-12 09:00:00 PDT] Slack message edited in #ops').noise).toBe(true);
+    expect(
+      classifyNoiseTurn('System: [2026-04-12 09:00] Exec completed (ok) :: done; we postponed the launch to Friday.').noise,
+    ).toBe(false);
+    expect(classifyNoiseTurn('System: [2026-04-12 09:00] Exec completed (ok) :: exit 0').noise).toBe(true);
+
+    // Session echo dictionary propagates Bearer token redaction into bare cron_job frontmatter, slug, and title
+    const bareBearerVal = ['AbCdEf12', 'GhIjKl34', 'MnOpQr56'].join('');
+    const echoMap = new Map<string, string>([[bareBearerVal, 'bearer_token']]);
+    const echoDay = renderArchiveDay({
+      harness: 'openclaw',
+      conversationKey: 'agent:main:cron:' + bareBearerVal,
+      channel: { verified: true, cronJob: bareBearerVal },
+      day: '2026-08-03',
+      timezone: 'UTC',
+      redacted: {
+        session: {
+          meta: { harness: 'openclaw', sessionId: 'echo-cron-1' },
+          messages: [{ role: 'user', speaker: 'User', text: 'Authorization: Bearer <REDACTED:bearer_token>', timestamp: '2026-08-03T10:00:00Z' }],
+        },
+        redactionCount: 1,
+        imperativesFlagged: 0,
+        echoValues: echoMap,
+      },
+      slice: {
+        day: '2026-08-03',
+        messages: [{ role: 'user', speaker: 'User', text: 'Authorization: Bearer <REDACTED:bearer_token>', timestamp: '2026-08-03T10:00:00Z' }],
+        indexes: [0],
+      },
+      complete: true,
+      partTargetBytes: 40_000,
+    });
+    const echoMeta = echoDay.parts[0]!.frontmatter.transcript_archive as { cron_job?: string; redactions?: Record<string, number> };
+    expect(echoMeta.cron_job).toBe('<REDACTED:bearer_token>');
+    expect(echoDay.baseSlug.toLowerCase()).not.toContain('abcdef12');
+    expect(echoMeta.redactions?.bearer_token).toBe(2);
+  });
 });

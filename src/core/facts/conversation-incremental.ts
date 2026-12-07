@@ -204,9 +204,11 @@ async function countDryRunWindows(
 }
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
-/** True when a prior noise_skipped record must reopen because scrubber mode or rules version changed. */
+/** True when a prior noise record must reopen because scrubber mode or rules version changed. */
 function isStaleNoiseRecord(w: WindowRecord, scrubberMode: 'on' | 'off' | 'shadow'): boolean {
-  return Boolean((w.noise_skipped || w.noise_scrubbed) && (scrubberMode !== 'on' || w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION));
+  if (w.noise_skipped) return scrubberMode !== 'on' || w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION;
+  if (w.noise_scrubbed) return scrubberMode === 'off' || (scrubberMode === 'on' && w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION);
+  return false;
 }
 
 /** Pick a matching reusable record respecting split-turn quiet_sha and verifying split noise_skipped hits still project as noise. */
@@ -522,7 +524,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
         if ('refused' in metered) { stop = metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'cap_reached'; break; }
         const out = metered.value;
         w.state = 'extracted'; w.facts = out.extracted;
-        if (scrubberMode === 'on' && projected && (projected.droppedTurns > 0 || projected.strippedBytes > 0)) w.noiseScrubbed = true;
+        if (scrubberMode === 'on' && projected && projected.droppedTurns > 0) w.noiseScrubbed = true;
         w.text = null; extracted++;
         result.segments_processed++;
         result.facts_extracted += out.extracted;
