@@ -19,9 +19,9 @@ import { installOwnerClient, type OwnerConnection } from '../src/core/rust-engin
 import { forwardWholeOperation, type WholeOperationName } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 
-const JOURNALED: readonly WholeOperationName[] = ['importFromContent', 'importFromFile', 'importImageFile', 'importManagedFiles'];
+const JOURNALED: WholeOperationName[] = ['importFromContent', 'importFromFile', 'importImageFile', 'importManagedFiles'];
 /** The whole operations that write nothing through the journal (whole-op.ts NO_JOURNAL). */
-const UNJOURNALED: readonly WholeOperationName[] = ['engineSwapFence', 'snapshotStore', 'snapshotStatus'];
+const UNJOURNALED: WholeOperationName[] = ['engineSwapFence', 'snapshotStore', 'snapshotStatus'];
 
 /** An owner connection that answers `fn` with `answer` and counts what it was asked. */
 function scripted(capabilities: string[], pid: number): OwnerConnection & { requests: Array<[string, string, unknown[]]>; shut(): void } {
@@ -88,7 +88,7 @@ describe('a whole operation sent to an owner without persistence_journal', () =>
     const journaled = scripted(['pages', 'persistence_journal'], 4104);
     const undo = installOwnerClient(engine, journaled);
     try {
-      expect(await forwardWholeOperation(engine, 'importFromContent', [engine, 'notes/a', 'body', {}])).toBe('sent');
+      expect(await forwardWholeOperation<unknown>(engine, 'importFromContent', [engine, 'notes/a', 'body', {}])).toBe('sent');
       expect(journaled.requests.map(([kind, member]) => `${kind}:${member}`)).toEqual(['fn:importFromContent']);
     } finally { undo(); }
   });
@@ -102,7 +102,7 @@ describe('a whole operation sent to an owner without persistence_journal', () =>
     const owner = scripted(['pages'], 4105);
     const undo = installOwnerClient(engine, owner);
     try {
-      expect(await forwardWholeOperation(engine, name, ['x'])).toBe('sent');
+      expect(await forwardWholeOperation<unknown>(engine, name, ['x'])).toBe('sent');
       expect(owner.requests.map(([kind, member]) => `${kind}:${member}`)).toEqual([`fn:${name}`]);
     } finally { undo(); }
   });
