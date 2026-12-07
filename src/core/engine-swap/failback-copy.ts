@@ -17,16 +17,19 @@ import { sealPageTextProjection } from '../page-state/text-seal.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
 import {
   canonical, differingParts, embeddingsAgree, FACT_FIELDS, FILE_FIELDS, hashOf, readConfig, readFacts, readOpenLoops,
-  PAGE_PARTS, readPageImage, readSources, refKey, TAKE_FIELDS, type FactImage, type PageImage, type PageDiffPart, type PagePart, type PageRef,
+  PAGE_PARTS, readPageImage, readSources, readTombstones, refKey, TAKE_FIELDS, type FactImage, type PageImage, type PageDiffPart, type PagePart, type PageRef,
 } from './failback-read.ts';
 
-export interface PageDiff { ref: PageRef; parts: PageDiffPart[]; rust: PageImage | null; primary: PageImage | null }
+/** When each engine soft-deleted the page (ISO, ms), null for a page that is live or absent there. */
+export interface Tombstones { rust: string | null; primary: string | null }
+
+export interface PageDiff { ref: PageRef; parts: PageDiffPart[]; rust: PageImage | null; primary: PageImage | null; deleted: Tombstones }
 
 export interface KeyedDiff<K> { add: K[]; change: K[]; remove: K[] }
 
 export interface FailbackDiff {
   pages: PageDiff[];
-  counts: { changed: number; added: number; removed: number; unchanged: number; /** pages whose only difference is the seal: re-sealed, no page version recorded */ sealed_only: number };
+  counts: { changed: number; added: number; removed: number; unchanged: number; /** pages whose only difference is the seal: re-sealed, no page version recorded */ sealed_only: number; /** pages whose only difference is the tombstone: soft-deleted on Rust (kept restorable) or purged there */ tombstoned: number };
   facts: KeyedDiff<number>;
   open_loops: KeyedDiff<number>;
   config: KeyedDiff<string>;
@@ -61,17 +64,28 @@ async function pageRefs(engine: BrainEngine): Promise<PageRef[]> {
 export async function diffBrains(rust: BrainEngine, primary: BrainEngine): Promise<FailbackDiff> {
   const refs = new Map<string, PageRef>();
   for (const r of [...await pageRefs(rust), ...await pageRefs(primary)]) refs.set(refKey(r), r);
+  // Soft-deleted pages are still pages: one that is soft-deleted on Rust is soft-deleted on the primary (restorable inside
+  // its window), and one the Rust engine purged is purged from the primary.
+  const [rTombs, pTombs] = await Promise.all([readTombstones(rust), readTombstones(primary)]);
+  for (const t of [...rTombs.values(), ...pTombs.values()]) if (!refs.has(refKey(t.ref))) refs.set(refKey(t.ref), t.ref);
   const pages: PageDiff[] = [];
-  const counts = { changed: 0, added: 0, removed: 0, unchanged: 0, sealed_only: 0 };
+  const counts = { changed: 0, added: 0, removed: 0, unchanged: 0, sealed_only: 0, tombstoned: 0 };
   const hashParts: unknown[] = [];
   for (const key of [...refs.keys()].sort()) {
     const ref = refs.get(key)!;
     const [r, p] = await Promise.all([readPageImage(rust, ref), readPageImage(primary, ref)]);
+    const deleted: Tombstones = { rust: r ? null : rTombs.get(key)?.deleted_at ?? null, primary: p ? null : pTombs.get(key)?.deleted_at ?? null };
     const parts = differingParts(r, p);
+    // The primary holds a tombstone: it must be the Rust engine's (same deletion time), or gone when the Rust engine has none.
+    // A tombstone only the Rust engine holds, for a page the primary never had, has nothing to attach to (a named limit).
+    if (!r && !p && deleted.primary !== null && deleted.rust !== deleted.primary) parts.push('deleted');
     if (!parts.length) { if (r) counts.unchanged++; continue; }
-    if (r && !p) counts.added++; else if (!r && p) counts.removed++; else if (parts.length === 1 && parts[0] === 'sealed') counts.sealed_only++; else counts.changed++;
-    pages.push({ ref, parts, rust: r, primary: p });
-    hashParts.push([key, parts, r ? r.parts : null, r ? r.embeddings.map(e => (e ? hashOf(Array.from(e)) : null)) : null]);
+    if (!r && !p) counts.tombstoned++;
+    else if (r && !p) counts.added++;
+    else if (!r && p) { counts.removed++; }
+    else if (parts.length === 1 && parts[0] === 'sealed') counts.sealed_only++; else counts.changed++;
+    pages.push({ ref, parts, rust: r, primary: p, deleted });
+    hashParts.push([key, parts, deleted, r ? r.parts : null, r ? r.embeddings.map(e => (e ? hashOf(Array.from(e)) : null)) : null]);
   }
   const [rSources, pSources] = await Promise.all([readSources(rust), readSources(primary)]);
   const sourceIds = [...new Set([...rSources.keys(), ...pSources.keys()])].sort();
@@ -131,10 +145,25 @@ async function upsertById(tx: BrainEngine, table: string, cols: readonly string[
 
 const jsonText = (v: unknown): string | null => (v === null || v === undefined ? null : JSON.stringify(v));
 
+/**
+ * The page is not live on Rust. Soft-deleted there: soft-delete it here too, with the Rust engine's time, and keep every
+ * dependent row (a soft-deleted page is restorable until the purge phase, 72 hours after `deleted_at`). Absent there (purged
+ * or removed): delete it here for good, the tombstone included, so purged data does not come back.
+ */
+async function removePage(tx: BrainEngine, d: PageDiff): Promise<void> {
+  const { slug, source_id } = d.ref;
+  if (d.deleted.rust) {
+    await tx.softDeletePages([slug], { sourceId: source_id });
+    await tx.executeRaw('UPDATE pages SET deleted_at = $1::timestamptz WHERE slug = $2 AND source_id = $3 AND deleted_at IS NOT NULL', [d.deleted.rust, slug, source_id]);
+    return;
+  }
+  await tx.deletePages([slug], { sourceId: source_id });
+}
+
 async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
   const ref = d.ref;
   const scope = { sourceId: ref.source_id };
-  if (!d.rust) { await tx.deletePage(ref.slug, scope); return; }
+  if (!d.rust) { await removePage(tx, d); return; }
   const img = d.rust;
   const parts = new Set<PageDiffPart>(d.primary ? d.parts : PAGE_PARTS);
   const p = img.parts.page as Record<string, unknown>;
