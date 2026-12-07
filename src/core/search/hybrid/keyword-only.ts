@@ -11,7 +11,7 @@ import { type RelationalEvidenceSlotDecision, ensureRelationalEvidenceSlot } fro
 import type { SearchResult } from '../../types.ts';
 import type { FusionListEntry } from '../fusion-lists.ts';
 import { subqueryMaxRrfFusion } from '../subquery-rrf.ts';
-import { applyAliasHop } from '../alias-hop.ts';
+import { applyAliasHopLookup, lookupAliasHop } from '../alias-hop.ts';
 import { applyExactLookupTier } from '../exact-lookup.ts';
 import { dedupResults, segmentRegions } from '../dedup.ts';
 import { enforceTokenBudget } from '../token-budget.ts';
@@ -19,7 +19,7 @@ import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { markKeywordHits, stampEvidence } from '../evidence.ts';
 import { applyEvidenceGate, gateFillRows } from '../decide-stage.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
-import { aliasHopOptsWithHygiene, collapsePool, postCollapseStubPrior, prioritize, prioritizePostCollapse } from './rank.ts';
+import { aliasHopOptsWithHygiene, collapsePool, postCollapseStubPrior, prioritize, prioritizePostCollapse, recordFullQueryAliasHits } from './rank.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
 import { warnOncePerProcess } from '../../utils.ts';
 import { hasCJK } from '../../cjk.ts';
@@ -127,9 +127,11 @@ async function keylessRowStages(
   // exact-lookup tier or the alias hop, which find it at any depth) stays ahead of every block.
   const blockAt = (r: SearchResult) => r.exact_lookup || r.alias_hit || r.qualified_alias_hit ? -1 : pageBlock!.get(pagesOf(r)[0]!) ?? 0;
   const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => blockAt(a) - blockAt(b)) : rows;
+  const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
+  recordFullQueryAliasHits(req, aliasLookup);
   const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled) })))));
   trace?.observe('deduped', noEmbedDeduped);
-  const noEmbedPreExact = await applyAliasHop(engine, noEmbedDeduped, query, aliasHopOptsWithHygiene(req));
+  const noEmbedPreExact = await applyAliasHopLookup(engine, noEmbedDeduped, aliasLookup, aliasHopOptsWithHygiene(req));
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
   const noEmbedExact = own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts));
   const noEmbedCollapsed = own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact));
@@ -381,9 +383,11 @@ export async function searchVectorFallback(
     fallbackResults = await applyFeedbackStage(engine, fallbackResults, { reranked: false });
   }
   trace?.observe('fused', fallbackResults);
+  const aliasLookup = await lookupAliasHop(engine, query, aliasHopOpts);
+  recordFullQueryAliasHits(req, aliasLookup);
   const kwDeduped = prioritize(req, await collapsePool(req, dedupResults(fallbackResults, { regions: await segmentRegions(engine, fallbackResults) })));
   trace?.observe('deduped', kwDeduped);
-  const kwPreExact = await applyAliasHop(engine, kwDeduped, query, aliasHopOptsWithHygiene(req));
+  const kwPreExact = await applyAliasHopLookup(engine, kwDeduped, aliasLookup, aliasHopOptsWithHygiene(req));
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
   const kwHopped = prioritizePostCollapse(req, await collapsePool(req, await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts)));
   stampEvidence(kwHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });

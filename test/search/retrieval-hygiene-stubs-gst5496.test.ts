@@ -20,8 +20,10 @@ import {
   THIN_CONTACT_STUB_PRIOR,
 } from '../../src/core/search/rank-priors.ts';
 import {
+  extractRedirectTargetFromBody,
   isContactOrIdentifierQuery,
   isMergedRedirectStubBody,
+  isMergedRedirectStubRow,
   isThinContactStubRow,
   isThinContactStubText,
 } from '../../src/core/search/stub-hygiene.ts';
@@ -470,6 +472,47 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
         ],
       },
     );
+
+    // 8. Thin contact stubs with declared aliases sharing zero words with canonical title/slug + competing organic doc
+    // (a) Absent from vector arm (no vector chunk, mirroring a >top-N corpus) -> injected by full-query alias hop
+    await engine.putPage(
+      'people/elena-example',
+      {
+        type: 'person',
+        title: 'Elena Example',
+        compiled_truth: '# Elena Example\n\nContact: elena@example.com. [Source: Google Contacts]\n\n## Open Threads\n\n_none yet_',
+      },
+      { sourceId: 'default' },
+    );
+    await engine.setPageAliases('people/elena-example', 'default', ['starlight']);
+    // (b) Present in vector arm -> exercises pass-1 rankPriors full-query alias exemption
+    await seedPage(
+      'people/fiona-example',
+      'person',
+      'Fiona Example',
+      '# Fiona Example\n\nContact: fiona@example.com. [Source: Google Contacts]\n\n## Open Threads\n\n_none yet_',
+      { aliases: ['sunbeam'] },
+    );
+    await seedPage(
+      'notes/starlight-brief',
+      'note',
+      'Starlight Operations Brief',
+      'Starlight and sunbeam quarterly operations brief covering regional logistics, depot routing, and harbor crew schedules.',
+    );
+
+    // 9. Short substantive note mentioning a service move (must NOT collapse into services/billing-v2!)
+    await seedPage(
+      'services/billing-v2',
+      'concept',
+      'Billing V2 Service',
+      'Billing V2 service architecture, invoice webhooks, and regional failover workers.',
+    );
+    await seedPage(
+      'notes/q4-migration-checklist',
+      'note',
+      'Q4 Migration Checklist',
+      '# Q4 Migration Checklist\n\nDuring Q4 cleanup, the billing config was moved to `services/billing-v2`. Rotate staging webhook secrets before cutover.',
+    );
   }, 120_000);
 
   afterEach(async () => {
@@ -607,7 +650,7 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
 
     const remoteHop = await applyAliasHop(
       safeStubEngine,
-      [row('media/alice-solar-interview', 'media', { title: 'Solar Interview', chunk_text: 'Solar discussion.', score: 0.5 })],
+      [row('media/alice-solar-interview', 'media', { title: 'Solar Interview', chunk_text: 'Solar discussion.', score: 0.6 })],
       'erin-safe solar manufacturing',
       { tokenHop: true, excludePrivate: false, requireSafeChunks: true },
     );
@@ -784,6 +827,141 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     expect(collapsed[0]?.redirect_to).toBe('cobalt-secret');
     expect(JSON.stringify(collapsed)).not.toContain('private-notes/cobalt-secret');
   });
+
+  test('Pass-3 fix 1: collapseResults and rank priors never extract redirect_to from raw unprojected fact.lead', async () => {
+    const safeRow = row('notes/public-harbor-note', 'note', {
+      page_id: 9501,
+      title: 'Public Harbor Note',
+      chunk_text: '# Public Harbor Note\n\nPublic harbor scheduling and berth assignments for spring.',
+      score: 0.9,
+    });
+    const peerRow = row('notes/peer-harbor-note', 'note', {
+      page_id: 9502,
+      title: 'Peer Harbor Note',
+      chunk_text: '# Peer Harbor Note\n\nSecondary harbor scheduling memorandum.',
+      score: 0.7,
+    });
+    // Raw unprojected lead contains withdrawn/protected redirect text absent from caller-visible chunk_text
+    const facts = new Map([
+      [9501, { target: null, body: null, bodyChars: 96, words: null, lead: 'This page has been merged into [[private-area/secret-vault]].' }],
+      [9502, { target: null, body: null, bodyChars: 120, words: null, lead: peerRow.chunk_text }],
+    ]);
+    const collapsed = await collapseResults(engine, [safeRow, peerRow], { excludePrivate: true, facts, skipRedirectReads: true });
+    expect(collapsed[0]?.slug).toBe('notes/public-harbor-note');
+    expect(collapsed[0]?.redirect_to).toBeUndefined();
+    expect(JSON.stringify(collapsed)).not.toContain('secret-vault');
+    expect(isMergedRedirectStubRow(safeRow, facts.get(9501))).toBe(false);
+    expect(rankPriors([safeRow, peerRow], 'harbor scheduling', { facts })).toEqual([1, 1]);
+  });
+
+  test('Pass-3 fix 2: short substantive notes mentioning a move are neither collapsed nor classified as redirect stubs', async () => {
+    const moveNote = '# Q4 Migration Checklist\n\nDuring Q4 cleanup, the billing config was moved to `services/billing-v2`. Rotate staging webhook secrets before cutover.';
+    const leadingWithProse = '# Q4 Deployment Notes\n\nMoved to `services/billing-v2` after the outage. We added idempotency keys and fixed three webhook retry race conditions.';
+    const barePathNoSubject = 'The legacy worker queue was moved to ops/worker-v2.';
+    const dnsIncident = 'The DNS record was moved to `zones/example`. DNSSEC broke.';
+    const thisRecordIncident = 'This record was moved to `zones/example`. DNSSEC broke.';
+    const reasonBeforeSee = 'This record was moved because DNSSEC broke. See `incidents/dnssec`.';
+    const plainWithSecondSentence = 'This page was merged into Billing. Refunds fail.';
+    const plainWithSecondLine = 'This page was merged into Billing\nRefunds fail.';
+    const conditionalInstruction = 'When this page is moved to `docs/new`, use the new version.';
+    const subsequentHeading = 'This page has been merged into `services/billing-v2`\n\n## Refunds are failing in production';
+    const gitStatusNote = 'Merged into main and CI failed.';
+    const gitStatusShort = 'Merged into main.';
+    expect(extractRedirectTargetFromBody(moveNote)).toBeNull();
+    expect(extractRedirectTargetFromBody(leadingWithProse)).toBeNull();
+    expect(extractRedirectTargetFromBody(barePathNoSubject)).toBeNull();
+    expect(extractRedirectTargetFromBody(dnsIncident)).toBeNull();
+    expect(extractRedirectTargetFromBody(thisRecordIncident)).toBeNull();
+    expect(extractRedirectTargetFromBody(reasonBeforeSee)).toBeNull();
+    expect(extractRedirectTargetFromBody(plainWithSecondSentence)).toBeNull();
+    expect(extractRedirectTargetFromBody(plainWithSecondLine)).toBeNull();
+    expect(extractRedirectTargetFromBody(conditionalInstruction)).toBeNull();
+    expect(extractRedirectTargetFromBody(subsequentHeading)).toBeNull();
+    expect(extractRedirectTargetFromBody(gitStatusNote)).toBeNull();
+    expect(extractRedirectTargetFromBody(gitStatusShort)).toBeNull();
+    expect(isMergedRedirectStubBody(moveNote)).toBe(false);
+    expect(isMergedRedirectStubBody(leadingWithProse)).toBe(false);
+    expect(isMergedRedirectStubBody(barePathNoSubject)).toBe(false);
+    expect(isMergedRedirectStubBody(dnsIncident)).toBe(false);
+    expect(isMergedRedirectStubBody(thisRecordIncident)).toBe(false);
+    expect(isMergedRedirectStubBody(reasonBeforeSee)).toBe(false);
+    expect(isMergedRedirectStubBody(plainWithSecondSentence)).toBe(false);
+    expect(isMergedRedirectStubBody(plainWithSecondLine)).toBe(false);
+    expect(isMergedRedirectStubBody(conditionalInstruction)).toBe(false);
+    expect(isMergedRedirectStubBody(subsequentHeading)).toBe(false);
+    expect(isMergedRedirectStubBody(gitStatusNote)).toBe(false);
+    expect(isMergedRedirectStubBody(gitStatusShort)).toBe(false);
+
+    // Multi-chunk page (including out-of-order search result chunks with an H2 heading): must NOT fold in collapseResults
+    const multiChunkFacts = new Map([
+      [9601, { target: null, body: null, bodyChars: 140, words: null, lead: null }],
+    ]);
+    const multiChunkOut = await collapseResults(
+      engine,
+      [
+        row('notes/multi-chunk-move', 'note', { page_id: 9601, chunk_index: 1, chunk_text: '## Refunds are failing in production', score: 0.95 }),
+        row('notes/multi-chunk-move', 'note', { page_id: 9601, chunk_index: 0, chunk_text: 'Moved to services/billing-v2', score: 0.8 }),
+      ],
+      { facts: multiChunkFacts, skipRedirectReads: true },
+    );
+    expect(multiChunkOut[0]?.slug).toBe('notes/multi-chunk-move');
+    expect(multiChunkOut[0]?.redirect_to).toBeUndefined();
+
+    // Real explicit-subject and leading-directive stubs still resolve cleanly
+    expect(extractRedirectTargetFromBody('This page has been merged into `concepts/helix-grid`.')).toBe('`concepts/helix-grid`');
+    expect(extractRedirectTargetFromBody('# Old Name\n\nMerged into companies/acme-example.')).toBe('companies/acme-example');
+
+    // End-to-end collapse keeps notes/q4-migration-checklist in results instead of folding it into services/billing-v2
+    const rows = await hybridSearch(engine, 'Q4 Migration Checklist rotate staging webhook secrets', {
+      limit: 10,
+      queryEmbedFn: hashEmbed,
+    });
+    const noteRow = rows.find(r => r.slug === 'notes/q4-migration-checklist');
+    expect(noteRow).toBeDefined();
+    expect(noteRow?.redirect_to).toBeUndefined();
+  });
+
+  test('Pass-3 fix 3: exact full-query alias lookup on a thin contact stub wins rank 1 while sub-query topical hops stay demoted', async () => {
+    // Hybrid path, limit: 1 — exact full-query alias "Starlight" injects people/elena-example at rank 1 without 0.2x demotion
+    const hybridLimit1 = await hybridSearch(engine, 'Starlight', {
+      limit: 1,
+      queryEmbedFn: hashEmbed,
+    });
+    expect(hybridLimit1[0]?.slug).toBe('people/elena-example');
+    expect(hybridLimit1[0]?.alias_hit).toBe(true);
+    expect(hybridLimit1[0]?.rank_prior).toBeUndefined();
+
+    // Hybrid path, present in organic pool — pass-1 rankPriors must NOT stamp 0.2x on full-query alias hit "Sunbeam"
+    const hybridPresent = await hybridSearch(engine, 'Sunbeam', {
+      limit: 10,
+      queryEmbedFn: hashEmbed,
+    });
+    const fiona = hybridPresent.find(r => r.slug === 'people/fiona-example');
+    expect(fiona).toBeDefined();
+    expect(fiona?.alias_hit).toBe(true);
+    expect(fiona?.rank_prior).toBeUndefined();
+
+    // Keyless path, limit: 1 — same exact full-query alias contract
+    const keylessLimit1 = await hybridSearch(engine, 'Starlight', {
+      limit: 1,
+      _embeddingOptedOut: true,
+    });
+    expect(keylessLimit1[0]?.slug).toBe('people/elena-example');
+    expect(keylessLimit1[0]?.alias_hit).toBe(true);
+    expect(keylessLimit1[0]?.rank_prior).toBeUndefined();
+
+    // Topical query containing "Starlight" as a sub-query token still prefers the substantive brief over the thin contact stub
+    const topical = await hybridSearch(engine, 'Starlight regional logistics depot routing', {
+      limit: 5,
+      queryEmbedFn: hashEmbed,
+      aliasTokenHop: true,
+    });
+    expect(topical[0]?.slug).toBe('notes/starlight-brief');
+    const briefIdx = topical.findIndex(r => r.slug === 'notes/starlight-brief');
+    const contactIdx = topical.findIndex(r => r.slug === 'people/elena-example');
+    expect(briefIdx).toBe(0);
+    expect(contactIdx === -1 || contactIdx > briefIdx).toBe(true);
+  });
 });
 
 describe('Keyless CJK block-stable pagination preserves block boundaries with prioritizePostCollapse', () => {
@@ -821,7 +999,7 @@ describe('Keyless CJK block-stable pagination preserves block boundaries with pr
       await add(`notes/cjk-partial-${i}`, 'note', `太阳能专题${i}`, `太阳能制造工艺与光伏组件测试记录第${i}份。`);
     }
     // Block-1 organic merged stub that ALSO matches alias '储能': injected outside shallow block-0 pool at offset=0,
-    // organically fetched in block 1 at deeper offsets — must keep one stable offset-invariant slot (block 0.5).
+    // organically fetched in block 1 at deeper offsets — must keep one stable offset-invariant slot between blocks 0 and 1.
     await add(
       'concepts/cjk-block1-alias-stub',
       'concept',

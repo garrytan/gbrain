@@ -26,7 +26,7 @@ import type { RerankMeta } from '../../ai/gateway.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
 import { rerankEgressDenied } from '../decide-retrieval.ts';
 import type { SearchResult } from '../../types.ts';
-import { applyAliasHopLookup } from '../alias-hop.ts';
+import { type AliasHopLookup, aliasHopCanonicals, applyAliasHopLookup } from '../alias-hop.ts';
 import { type IdentityLookups, type RerankGateMeta, prepareRerankGate, readIdentityLookups } from './rerank-gate.ts';
 import { effectiveRrfK } from '../intent-weights.ts';
 import { enforceTokenBudget } from '../token-budget.ts';
@@ -312,8 +312,19 @@ export async function collapsePool(req: HybridRequest, rows: SearchResult[]): Pr
 }
 
 const verifiedNonStubByReq = new WeakMap<HybridRequest, Set<number>>();
+const fullQueryAliasKeysByReq = new WeakMap<HybridRequest, Set<string>>();
 
-/** Record a person page_id verified as substantive during alias hop so post-collapse priors preserve it. */
+/** Record canonicals matched by an exact full-query alias so both thin-contact prior passes preserve them. */
+export function recordFullQueryAliasHits(req: HybridRequest, lookup: AliasHopLookup | null): void {
+  if (!lookup) return;
+  const refs = aliasHopCanonicals(lookup, req.aliasHopOpts);
+  if (refs.length === 0) return;
+  let set = fullQueryAliasKeysByReq.get(req);
+  if (!set) { set = new Set(); fullQueryAliasKeysByReq.set(req, set); }
+  for (const ref of refs) set.add(`${ref.source_id}:${ref.slug}`);
+}
+
+/** Record hygiene callbacks (verified non-stubs and full-query exact alias hits) per search request. */
 export function aliasHopOptsWithHygiene(req: HybridRequest) {
   return {
     ...req.aliasHopOpts,
@@ -322,6 +333,11 @@ export function aliasHopOptsWithHygiene(req: HybridRequest) {
       if (!set) { set = new Set(); verifiedNonStubByReq.set(req, set); }
       set.add(pageId);
     },
+    onFullQueryAliasHit: (sourceId: string, slug: string) => {
+      let set = fullQueryAliasKeysByReq.get(req);
+      if (!set) { set = new Set(); fullQueryAliasKeysByReq.set(req, set); }
+      set.add(`${sourceId}:${slug}`);
+    },
   };
 }
 
@@ -329,6 +345,7 @@ function rankPriorsCtx(req: HybridRequest) {
   return {
     facts: req.collapseFacts,
     verifiedNonStubPageIds: verifiedNonStubByReq.get(req),
+    fullQueryAliasKeys: fullQueryAliasKeysByReq.get(req),
     type: req.opts?.type,
     types: req.opts?.types,
   };
@@ -437,7 +454,9 @@ export async function rerankAndPin(
   const rerankPinned = reranked !== deduped && effectiveModality !== 'image'
     ? pinRelationalRows(ordered, relationalList, { max: resolvedMode.relational_rerank_pin, fusedOrder: deduped, onPin: (d) => { relationalRerankPin = d; } })
     : ordered;
-  return { rerankPinned: prioritize(req, rerankPinned), relationalRerankPin, rerankGate, identityLookups: await identityPending };
+  const identityLookups = await identityPending;
+  recordFullQueryAliasHits(req, identityLookups.alias);
+  return { rerankPinned: prioritize(req, rerankPinned), relationalRerankPin, rerankGate, identityLookups };
 }
 
 /** Alias hop + exact-lookup tier, evidence stamp, adaptive return, autocut and the relational evidence slot. */

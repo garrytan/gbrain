@@ -51,11 +51,15 @@ export interface RankPriorsContext {
   facts?: ReadonlyMap<number, StubPageFact>;
   /** Page ids already verified as substantive (e.g. via timeline/chunks during alias hop) so short leads are not re-demoted. */
   verifiedNonStubPageIds?: ReadonlySet<number>;
+  /** `${source_id}:${slug}` keys matched by an exact full-query declared alias (exempt from thin-contact demotion). */
+  fullQueryAliasKeys?: ReadonlySet<string>;
   /** Caller type filter (`--type`) — suppresses thin-contact demotion when explicitly `person`. */
   type?: string;
   /** Caller types filter (`--types`) — suppresses thin-contact demotion when explicitly `['person']`. */
   types?: readonly string[];
 }
+
+const fullQueryAliasKey = (r: Pick<SearchResult, 'source_id' | 'slug'>): string => `${r.source_id ?? 'default'}:${r.slug}`;
 
 const PERSON_TYPES = new Set(['person']);
 const ORG_TYPES = new Set(['company', 'organization', 'org', 'startup', 'product']);
@@ -131,6 +135,7 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
   const isThinContact = rows.map(r => {
     if (skipThinContact) return false;
     if (ctx?.verifiedNonStubPageIds?.has(r.page_id)) return false;
+    if (ctx?.fullQueryAliasKeys?.has(fullQueryAliasKey(r))) return false;
     if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return false;
     return isThinContactStubRow(r, ctx?.facts?.get(r.page_id)) && isTopicalQueryForPersonRow(query, r, true);
   });
@@ -231,7 +236,13 @@ export function postCollapseStubPriorForRow(
   const fact = ctx?.facts?.get(r.page_id);
   if (isMergedRedirectStubRow(r, fact)) return REDIRECT_STUB_PRIOR;
   const skipThinContact = precomputed ? precomputed.skipThinContact : (isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query));
-  if (!skipThinContact && !ctx?.verifiedNonStubPageIds?.has(r.page_id) && isThinContactStubRow(r, fact) && isTopicalQueryForPersonRow(query, r, true)) {
+  if (
+    !skipThinContact
+    && !ctx?.verifiedNonStubPageIds?.has(r.page_id)
+    && !ctx?.fullQueryAliasKeys?.has(fullQueryAliasKey(r))
+    && isThinContactStubRow(r, fact)
+    && isTopicalQueryForPersonRow(query, r, true)
+  ) {
     return THIN_CONTACT_STUB_PRIOR;
   }
   return 1;

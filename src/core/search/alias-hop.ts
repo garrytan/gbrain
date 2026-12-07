@@ -74,8 +74,12 @@ export interface IdentityTierOpts {
   /** The caller's shape filters (#4480, #9923): `type` and `types` AND-applied, both empty = no gate. */
   type?: string;
   types?: string[];
-  /** Internal callback (GST-5496): records a person page_id verified as non-stub via body_bytes/segmented/chunks so post-collapse priors do not re-demote its short lead. */
+}
+
+/** Internal hygiene callbacks passed from hybrid search into applyAliasHopLookup (kept off exported IdentityTierOpts). */
+export interface AliasHopHygieneOpts {
   onVerifiedNonStub?: (pageId: number) => void;
+  onFullQueryAliasHit?: (sourceId: string, slug: string) => void;
 }
 
 /** True when an identity injection may add a page of `type` under the caller's type filters. */
@@ -174,7 +178,7 @@ export async function applyAliasHopLookup(
   engine: import('../engine.ts').BrainEngine,
   results: SearchResult[],
   lookup: AliasHopLookup | null,
-  opts: IdentityTierOpts,
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
 ): Promise<SearchResult[]> {
   if (!lookup) return results;
   const refs = lookup.fullQuery ? lookup.aliasMap.get(lookup.qNorm) : undefined;
@@ -195,6 +199,7 @@ export async function applyAliasHopLookup(
     let idx = out.findIndex(r => r.slug === ref.slug && (r.source_id ?? 'default') === ref.source_id);
     if (idx >= 0) {
       const hit = out[idx];
+      opts.onFullQueryAliasHit?.(ref.source_id, ref.slug);
       if (Number.isFinite(hit.score)) hit.score *= ALIAS_HOP_PRESENT_BOOST;
       hit.alias_hit = true;
       // Bubble the boosted row past lower-scored rows directly above it; never
@@ -209,6 +214,7 @@ export async function applyAliasHopLookup(
     }
     const page = await fetchAliasCanonical(engine, ref, opts);
     if (!page) continue;
+    opts.onFullQueryAliasHit?.(page.source_id ?? ref.source_id, page.slug);
     injectScore += 1e-6;
     out.unshift(await aliasInjectedRow(engine, page, ref, injectScore));
   }
@@ -240,7 +246,7 @@ async function applyQualifiedAliasHop(
   engine: import('../engine.ts').BrainEngine,
   results: SearchResult[],
   lookup: AliasHopLookup,
-  opts: IdentityTierOpts,
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
 ): Promise<SearchResult[] | null> {
   const ref = qualifiedAliasCanonical(lookup, opts);
   if (!ref) return null;
@@ -275,7 +281,7 @@ async function applyAliasTokenHop(
   results: SearchResult[],
   tokens: string[],
   aliasMap: Map<string, Array<{ slug: string; source_id: string }>>,
-  opts: IdentityTierOpts,
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
   qNorm = '',
 ): Promise<SearchResult[]> {
   const out = [...results];
@@ -351,7 +357,7 @@ async function verifyPresentNonStub(
   engine: import('../engine.ts').BrainEngine,
   hit: SearchResult,
   ref: { source_id: string },
-  opts: IdentityTierOpts,
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
 ): Promise<boolean> {
   if (!opts.onVerifiedNonStub || hit.type !== 'person' || !isThinContactStubRow(hit)) return false;
   if (typeof engine.getChunks !== 'function') return false;
@@ -377,7 +383,7 @@ async function isSkippedThinContactHop(
   page: import('../types.ts').Page,
   query: string,
   results: SearchResult[],
-  opts: IdentityTierOpts,
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
 ): Promise<{ skip: boolean; lead?: string | null }> {
   if (
     results.length === 0

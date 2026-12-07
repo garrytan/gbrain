@@ -35,63 +35,109 @@ export interface StubPageFact {
   lead?: string | null;
 }
 
-const TARGET_CAP = '(\\[\\[[^\\]]+\\]\\]|\\[[^\\]]*\\]\\([^)]+\\)|`[^`\\n\\r]+`|(?<![a-z0-9:/])\\/?[a-z][a-z0-9_-]{1,}\\/[a-z0-9][a-z0-9_.-]*(?:\\/[a-z0-9][a-z0-9_.-]*)*(?:\\.md)?)';
+const TARGET_CAP = '(\\[\\[[^\\]]+\\]\\]|\\[[^\\]]*\\]\\([^)]+\\)|`[^`\\n\\r]+`|(?<![a-z0-9:/])\\/?[a-z][a-z0-9_-]{1,}\\/[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?(?:\\/[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?)*(?:\\.md)?)';
+const PAGE_SUBJECT = String.raw`this[ \t]+(?:page|note|file|entry|profile|doc(?:ument)?|stub|record)`;
+const DIRECTIVE_PREFIX = String.raw`^(?:>[ \t]*)?(?:\*{1,2})?`;
 
-/** Explicit verb + target link/slug inside a short stub body (back-compat with collapse.ts + backtick/path slugs). */
-const REDIRECT_VERB_TARGET_RE = new RegExp(
-  String.raw`\b(?:has been|was|is now|been)\s+(?:merged|moved|redirected|consolidated|folded)\s+(?:in)?to\s+${TARGET_CAP}`,
+/** Anchored redirect directive with explicit target (wikilink, markdown link, backtick slug, or bare path). */
+const DIRECTIVE_TARGET_RE = new RegExp(
+  String.raw`${DIRECTIVE_PREFIX}(?:(?:${PAGE_SUBJECT}[ \t]+)?(?:has[ \t]+been|was|is[ \t]+now|is)[ \t]+)?(?:merged|moved|redirected|consolidated|folded)[ \t]+(?:in)?to[ \t]+${TARGET_CAP}`,
   'i',
 );
 
-/** Leading redirect directive at document start (optional leading # heading) with an explicit target link/slug. */
-const LEADING_REDIRECT_TARGET_RE = new RegExp(
-  String.raw`^\s*(?:#[^\n]*\n+\s*)?(?:>\s*)?(?:\*{1,2})?(?:merged|moved|redirected|consolidated|folded)\s+(?:in)?to\s+${TARGET_CAP}`,
+/** Anchored two-sentence merged stub ("This page has been merged. See [[target]].") with optional boilerplate only. */
+const DIRECTIVE_SEE_TARGET_RE = new RegExp(
+  String.raw`${DIRECTIVE_PREFIX}${PAGE_SUBJECT}[ \t]+(?:has[ \t]+been|was|is[ \t]+now|is)[ \t]+(?:merged|moved|redirected|consolidated|folded)(?:[ \t]+(?:elsewhere|here|away|previously|already|on[ \t]+\d{4}-\d{2}-\d{2}))?[.;:\u2014\u2013-]\s*(?:see|use|go[ \t]+to|replaced[ \t]+by|redirect(?:ed)?[ \t]+to)?[ \t]*${TARGET_CAP}`,
   'i',
 );
 
-/** Two-sentence merged stub ("This page has been merged. See [[target]]."). */
-const MERGED_SEE_TARGET_RE = new RegExp(
-  String.raw`\b(?:this\s+(?:page|note|file|entry|profile|doc(?:ument)?)|page|entry)\s+(?:has\s+been|was|is\s+now|is)\s+(?:merged|moved|redirected|consolidated|folded)[^.\n]{0,80}[.;:\u2014\u2013-]\s*(?:see|use|go\s+to|replaced\s+by|redirect(?:ed)?\s+to)?\s*${TARGET_CAP}`,
-  'i',
-);
+/** Single plain-name target token (never crosses sentence periods or newlines). */
+const PLAIN_TOKEN = String.raw`[\p{L}\p{N}](?:[\p{L}\p{N}_/'\u2019"-]*[\p{L}\p{N}])?`;
 
-/** Explicit page-level merge/redirect statement (matches targetless and plain-name stubs too). */
-const PAGE_MERGED_STUB_RE = /\bthis\s+(?:page|note|file|entry|profile|doc(?:ument)?)\s+(?:has\s+been|was|is\s+now|is)\s+(?:merged|moved|redirected|consolidated|folded|superseded|replaced)\b/i;
+/** Short plain-name target phrase after "merged into ..." (same line, at most 5 tokens, stops at sentence boundaries). */
+const PLAIN_TARGET_PHRASE = String.raw`(?:[ \t]+(?:in)?to[ \t]+(?:the[ \t]+)?(?!a\b|an\b)${PLAIN_TOKEN}(?:[ \t]+${PLAIN_TOKEN}){0,4})`;
+
+/** Anchored page-level targetless/plain-name redirect directive ("This page has been merged." / "This page was merged into Bob Example."). */
+const DIRECTIVE_PAGE_PLAIN_RE = new RegExp(
+  String.raw`${DIRECTIVE_PREFIX}${PAGE_SUBJECT}[ \t]+(?:has[ \t]+been|was|is[ \t]+now|is)[ \t]+(?:merged|moved|redirected|consolidated|folded|superseded|replaced)(?:${PLAIN_TARGET_PHRASE})?`,
+  'iu',
+);
 
 /**
- * Leading directive stub at document start ("# Old Title\n\nMerged into ...").
- * Anchored to document start (no /m flag) and intentionally omits bare "moved to"
- * without a page subject or link target so bios like "Moved to Austin in 2024"
+ * Anchored leading plain-name redirect directive ("Merged into Bob Example canonical profile.").
+ * Intentionally omits bare "moved to <plain text>" so bios like "Moved to Austin in 2024"
  * are never misclassified as redirect stubs.
  */
-const LEADING_MERGED_STUB_RE = /^\s*(?:#[^\n]*\n+\s*)?(?:>\s*)?(?:\*{1,2})?(?:this\s+page\s+)?(?:has\s+been\s+|was\s+|is\s+now\s+)?(?:merged|redirected|consolidated|folded)\s+(?:in)?to\b/i;
+const DIRECTIVE_LEADING_PLAIN_RE = new RegExp(
+  String.raw`${DIRECTIVE_PREFIX}(?:merged|redirected|consolidated|folded)${PLAIN_TARGET_PHRASE}`,
+  'iu',
+);
+
+const CLAUSE_WORD_RE = /\b(?:and|or|but|so|yet|then|after|before|when|where|while|because|since|during|until|which|although|though)\b/i;
+/** Bare leading plain-name redirects (without "this page" or an explicit link/slug) must name a page/profile noun so git notes like "Merged into main" never match. */
+const PAGE_TARGET_NOUN_RE = /\b(?:canonical|profile|page|entry|record|note|file|doc(?:ument)?)\b/i;
+
+/** Optional closing emphasis/date/punctuation immediately following a redirect directive. */
+const DIRECTIVE_CLOSE_RE = /^(?:\*{1,2})?(?:[ \t]+on[ \t]+\d{4}-\d{2}-\d{2})?[.;!:\u2014\u2013-]?/i;
+
+/**
+ * Complete recognized trailing redirect boilerplate phrases allowed after a
+ * directive (never individual stopwords; each phrase has a distinct leading
+ * token so matching is strictly linear).
+ */
+const TRAILING_BOILERPLATE_PHRASE = String.raw`(?:on[ \t]+\d{4}-\d{2}-\d{2}|\(?(?:(?:stub|page|note|entry)[ \t]+)?(?:retained|kept)[ \t]+for[ \t]+(?:back)?links\.?\)?|(?:please[ \t]+)?(?:see|use|visit|go[ \t]+to)[ \t]+(?:the[ \t]+)?(?:canonical|new|main|primary|updated)[ \t]+(?:page|note|profile|entry|doc(?:ument)?|record)(?:[ \t]+for[ \t]+(?:details|updates|more[ \t]+info(?:rmation)?))?|(?:duplicate|canonical|redirect|stub)(?:[ \t]+(?:page|note|profile|entry|record|stub))?|all[ \t]+(?:facts|notes|content)[ \t]+(?:were|have[ \t]+been)[ \t]+(?:moved|merged)[ \t]+there)`;
+
+const TRAILING_BOILERPLATE_RE = new RegExp(
+  String.raw`^(?:(?:\s+|[ \t]*[.;!:\u2014\u2013-]\s*)${TRAILING_BOILERPLATE_PHRASE}[.;!]?)*\s*$`,
+  'i',
+);
+
+/** Strip at most one leading H1 `# title` line from the ORIGINAL text (never `##` subheadings). */
+function stripOriginalLeadingTitle(trimmed: string): string {
+  return trimmed.replace(/^#[ \t]+[^\n]*(?:\n+|$)/, '').trim();
+}
+
+/** True when `afterDirective` consists solely of optional directive closing punctuation and complete trailing boilerplate phrases. */
+function isOnlyTrailingRedirectBoilerplate(afterDirective: string): boolean {
+  const afterClose = afterDirective.replace(DIRECTIVE_CLOSE_RE, '');
+  return TRAILING_BOILERPLATE_RE.test(afterClose);
+}
 
 /** Extract a raw redirect target expression (wikilink, markdown link, backtick slug, or path slug) from a short stub body. */
 export function extractRedirectTargetFromBody(text: string): string | null {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > REDIRECT_BODY_MAX_CHARS) return null;
-  const hit =
-    trimmed.match(REDIRECT_VERB_TARGET_RE)?.[1]
-    ?? trimmed.match(LEADING_REDIRECT_TARGET_RE)?.[1]
-    ?? trimmed.match(MERGED_SEE_TARGET_RE)?.[1];
-  return hit ?? null;
+  const body = stripOriginalLeadingTitle(trimmed);
+  if (!body) return null;
+  const match = body.match(DIRECTIVE_TARGET_RE) ?? body.match(DIRECTIVE_SEE_TARGET_RE);
+  if (!match?.[1]) return null;
+  return isOnlyTrailingRedirectBoilerplate(body.slice(match[0].length)) ? match[1] : null;
 }
 
 /**
  * True when `text` is a short merged/redirect stub body (including targetless
- * or plain-name forms like "This page has been merged.").
- * When `knownShortBody` is true (DB confirmed bodyChars <= REDIRECT_BODY_MAX_CHARS),
- * generic verb+target redirect text also qualifies.
+ * or plain-name forms like "This page has been merged.") with only complete
+ * recognized redirect boilerplate remaining after the anchored directive.
  */
-export function isMergedRedirectStubBody(text: string, knownShortBody = false): boolean {
+export function isMergedRedirectStubBody(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > REDIRECT_BODY_MAX_CHARS) return false;
-  if (PAGE_MERGED_STUB_RE.test(trimmed) || LEADING_MERGED_STUB_RE.test(trimmed)) return true;
-  if (LEADING_REDIRECT_TARGET_RE.test(trimmed) || MERGED_SEE_TARGET_RE.test(trimmed)) return true;
-  return knownShortBody && extractRedirectTargetFromBody(trimmed) !== null;
+  const body = stripOriginalLeadingTitle(trimmed);
+  if (!body) return false;
+  const targeted = body.match(DIRECTIVE_TARGET_RE) ?? body.match(DIRECTIVE_SEE_TARGET_RE);
+  if (targeted) return isOnlyTrailingRedirectBoilerplate(body.slice(targeted[0].length));
+  const pagePlain = body.match(DIRECTIVE_PAGE_PLAIN_RE);
+  if (pagePlain && !CLAUSE_WORD_RE.test(pagePlain[0])) {
+    return isOnlyTrailingRedirectBoilerplate(body.slice(pagePlain[0].length));
+  }
+  const leadingPlain = body.match(DIRECTIVE_LEADING_PLAIN_RE);
+  if (leadingPlain && !CLAUSE_WORD_RE.test(leadingPlain[0]) && PAGE_TARGET_NOUN_RE.test(leadingPlain[0])) {
+    return isOnlyTrailingRedirectBoilerplate(body.slice(leadingPlain[0].length));
+  }
+  return false;
 }
 
-/** True when a search result row represents a merged or redirect stub page. */
+/** True when a search result row represents a merged or redirect stub page (uses caller-visible chunk_text, never raw unprojected lead). */
 export function isMergedRedirectStubRow(
   row: Pick<SearchResult, 'type' | 'chunk_text' | 'redirect_to'>,
   fact?: StubPageFact,
@@ -100,9 +146,7 @@ export function isMergedRedirectStubRow(
   if (REDIRECT_TYPE_RE.test(row.type)) return true;
   if (fact?.target) return true;
   if (fact?.bodyChars != null && fact.bodyChars > REDIRECT_BODY_MAX_CHARS) return false;
-  const knownShort = fact?.bodyChars != null && fact.bodyChars <= REDIRECT_BODY_MAX_CHARS;
-  if (fact?.lead && isMergedRedirectStubBody(fact.lead, knownShort)) return true;
-  return isMergedRedirectStubBody(row.chunk_text ?? '', knownShort);
+  return isMergedRedirectStubBody(row.chunk_text ?? '');
 }
 
 // ── Thin contact-only stub detection ────────────────────────────────────────

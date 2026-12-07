@@ -272,10 +272,15 @@ export async function collapseResults(
     const fm = facts.get(r.page_id)?.target;
     const bodyChars = facts.get(r.page_id)?.bodyChars;
     const stubBody = bodyChars !== null && bodyChars !== undefined && bodyChars <= REDIRECT_BODY_MAX_CHARS;
-    const bodyTarget = stubBody
-      ? (extractRedirectTargetFromBody(facts.get(r.page_id)?.lead ?? '')
-        ?? rows.map(x => extractRedirectTargetFromBody(x.chunk_text ?? '')).find((t): t is string => t !== null))
-      : undefined;
+    const combinedChunks = stubBody
+      ? [...new Set(
+          [...rows]
+            .sort((a, b) => (a.chunk_index ?? 0) - (b.chunk_index ?? 0))
+            .map(x => (x.chunk_text ?? '').trim())
+            .filter(Boolean),
+        )].join('\n\n')
+      : '';
+    const bodyTarget = stubBody ? extractRedirectTargetFromBody(combinedChunks) : undefined;
     const raw = fm ?? bodyTarget ?? (REDIRECT_TYPE.test(r.type) ? rows.map(x => x.chunk_text ?? '').join(' ').match(/\[\[[^\]]+\]\]|\[[^\]]*\]\([^)]+\)|`[^`\n\r]+`/)?.[0] : undefined);
     const written = raw ? redirectTargetSlug(raw) : null;
     if (!written || written === r.slug) continue;
