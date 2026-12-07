@@ -412,7 +412,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'summarizeSubagentToolExecutions', 'supersedingPageSlugs', 'sweepJournalChunk',
   'tallyAccessReadsOfPages', 'traverseGraph', 'traversePaths', 'traversePathsDetailed', 'vacuumPurgedTables',
   'wordLexemes', 'writePageViewDigest',
-  // Batch 17 folds after the writer gate: owner-socket typed reads, write-free by test/rust-owner-ipc-read-classes.test.ts.
+  // Batch 17 folds after the writer gate: owner-socket typed reads, each write-free (owner-ipc/typed-member-classes.ts).
   'countAbandonedTakes', 'countAppliedTakeGrades', 'countContextualCoverage',
   'hasOAuthBoundSourceColumn', 'hasSharedSkillPack', 'isSharedSkillPackMember', 'listAdoptedSkillPackSourceIds',
   'listDanglingOAuthClients', 'listForeignHostBindings', 'listGraduationEffectRecoveries',
