@@ -2215,6 +2215,7 @@ for (const backend of testBackends()) {
       const sealedTarget = Object.preventExtensions({});
       const sealedFacade = new Proxy(sealedTarget, {
         get(_t, prop) {
+          if (typeof prop === 'symbol') return undefined;
           const v = Reflect.get(harness.engine, prop, harness.engine);
           return typeof v === 'function' ? v.bind(harness.engine) : v;
         },
@@ -2244,6 +2245,7 @@ for (const backend of testBackends()) {
       const sealedCapFull = new Promise<void>(resolve => { onSealedCapFull = resolve; });
       const freshSealedCap = new Proxy(Object.preventExtensions({}), {
         get(_t, prop) {
+          if (typeof prop === 'symbol') return undefined;
           if (prop === 'getPage') {
             return async (slug: string, opts?: unknown) => {
               if (slug === 'notes/sealed-cap-hold') {
