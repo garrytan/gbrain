@@ -458,7 +458,6 @@ const UNCALLED: readonly string[] = [
   'readOpCheckpointRecord',
   'readOpCheckpointRecords',
   'readPageHiddenFromCaller',
-  'readPageWorldVisible',
   'readPrivateOnlySlugs',
   'readRefreshTiming',
   'readRemirrorEffects',
@@ -650,6 +649,13 @@ const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
     expect(out).toBeUndefined();
     const after = await engine.getLinks('wiki/vc/fund-a');
     expect(after.map((l) => l.to_slug)).toEqual(before.map((l) => l.to_slug));
+  },
+  readPageWorldVisible: async () => {
+    // Ex-UNCALLED: test/engine-parity/page-visibility.test.ts calls it on every arm.
+    // Seeded live default-source page with no privacy marks is world-visible; unknown slug / source is not.
+    expect(await engine.readPageWorldVisible('default', 'wiki/vc/fund-a')).toBe(true);
+    expect(await engine.readPageWorldVisible('default', 'smoke-g02-missing')).toBe(false);
+    expect(await engine.readPageWorldVisible('smoke-g02-no-source', 'wiki/vc/fund-a')).toBe(false);
   },
 };
 
@@ -2589,13 +2595,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
       expect(await engine.readPageHiddenFromCaller('smoke-g01-no-source', 'wiki/vc/fund-a', { policy })).toBe(false);
     }
   },
-  readPageWorldVisible: async () => {
-    // Seeded live default-source page with no privacy marks is world-visible; unknown slug / source is not.
-    expect(await engine.readPageWorldVisible('default', 'wiki/vc/fund-a')).toBe(true);
-    expect(await engine.readPageWorldVisible('default', 'smoke-g02-missing')).toBe(false);
-    expect(await engine.readPageWorldVisible('smoke-g02-no-source', 'wiki/vc/fund-a')).toBe(false);
-  },
-
   readPrivateOnlySlugs: async () => {
     // Empty input short-circuits; seeded public pages are never private-only; unknown slugs are not named.
     expect(await engine.readPrivateOnlySlugs([])).toEqual([]);

@@ -15,7 +15,7 @@
  * ceiling's `slugPrefixes`. What each member answers and why: rust/docs/store/page-visibility.md.
  */
 import type { CallerPageAccessRow, PagePolicyPart, PrivateOnlySlugScope } from '../../engine-sql/page-visibility.ts';
-import { callerAccessAllowedSql, currentCallerAccess, privatePagesFilterForCaller, privatePagesFilterFragment, withCallerAccess } from '../../search/private-visibility.ts';
+import { callerAccessAllowedSql, callerAccessRecord, currentCallerAccess, privatePagesFilterForCaller, privatePagesFilterFragment, withCallerAccess } from '../../search/private-visibility.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { callerFolders, callerReference, judgeWidenedCaller, ownerOnlyFormIn, renderForStoreCaller, storePageTextPolicy } from './private-provenance.ts';
 import type { StorePrivacyPolicy } from './private-provenance.ts';
@@ -65,8 +65,10 @@ export const readPageHiddenFromCaller: StoreMember<[sourceId: string, slug: stri
  */
 export const readPageWorldVisible: StoreMember<[sourceId: string, slug: string], boolean> = async (brain, sourceId, slug) => {
   const owner = currentCallerAccess().owner;
-  const rendered = withCallerAccess({ restricted: true, identity: [], privateReadableSources: [] }, () =>
-    storePageTextPolicy('readPageWorldVisible', () => privatePagesFilterFragment('p'), { callerReaders: true }));
+  const render = () => storePageTextPolicy('readPageWorldVisible', () => privatePagesFilterFragment('p'), { callerReaders: true });
+  // Outside a caller record the fragment reads the live pending prefixes, so no record is made here: a record would carry
+  // none and the store would ignore them (`callerRecord`). Inside one, its own coverage is the pending test.
+  const rendered = callerAccessRecord() === null ? render() : withCallerAccess({ restricted: true, identity: [], privateReadableSources: [] }, render);
   const policy: StorePrivacyPolicy = owner ? { ...rendered, ownerOnly: 'off' } : rendered;
   const rows = await storeCall({ member: 'readPageWorldVisible', slug, sourceId }, () =>
     brain.readCallerPageAccess([{ sourceId, slug }], policy)) as CallerPageAccessRow[];

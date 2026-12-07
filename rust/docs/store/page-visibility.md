@@ -47,8 +47,10 @@ member-access part alone (the page's readers, and the origin of a derived page):
   (`test/engine-parity/unrestricted-member-page-reads.test.ts`).
 - `readPageWorldVisible(sourceId, slug)` is the reason path's read (`persistence/change-reason.ts`): a commit keeps
   its change reason only while the page is world-visible. It renders `privatePagesFilterFragment('p')` (the anonymous
-  read policy) under an anonymous restricted record with the caller's identity and grant emptied, maps it through
-  `storePageTextPolicy` and asks `brain.readCallerPageAccess` for the one pair: `true` when the page is live and
+  read policy) outside any caller record when the caller has none, so the fragment reads the live pending prefixes
+  (`access_pending_coverage`) as the SQL does and the store checks them; inside a record it renders under an anonymous
+  restricted record with the caller's identity and grant emptied, whose own coverage is the pending test. It maps the
+  fragment through `storePageTextPolicy` and asks `brain.readCallerPageAccess` for the one pair: `true` when the page is live and
   passes. As in the SQL fragment, the caller's folder coverage still hides a page under a covered prefix (the store
   applies coverage for the empty identity too), and an owner caller's policy is sent with the owner-only test off. It
   adds no store method. The capability is `pages`.
