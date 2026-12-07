@@ -228,9 +228,9 @@ const PATH_ARGS: Readonly<Record<WholeOperationName, readonly number[]>> = {
   engineSwapFence: [],
 };
 
-/** Whole operations that write nothing through the persistence journal (swap-fence-op.ts writes one meta record), so an
- * owner without `persistence_journal` serves them too. */
-const NO_JOURNAL: ReadonlySet<WholeOperationName> = new Set<WholeOperationName>(['engineSwapFence']);
+/** Whole operations that write nothing through the persistence journal (swap-fence-op.ts writes one meta record; the
+ * snapshot calls copy the brain's store and read what became of the copy, store-snapshot.ts), so an owner without `persistence_journal` serves them too. */
+const NO_JOURNAL: ReadonlySet<WholeOperationName> = new Set<WholeOperationName>(['engineSwapFence', 'snapshotStore', 'snapshotStatus']);
 
 /**
  * Sends a whole operation to the owner, or returns undefined when `engine` is not an owner client (the caller then
