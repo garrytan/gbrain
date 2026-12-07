@@ -131,9 +131,10 @@ describe('P0 fail-closed session/room scope classifier', () => {
     expect(classifySessionOwnerScope({ sessionKey: undefined, policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(false);
     expect(classifySessionOwnerScope({ sessionKey: 'agent:main:fresh-local', policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(false);
     expect(classifySessionOwnerScope({ sessionKey: 'agent:main:main', policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(true);
+    const ownerDm = 'agent:main:telegram:direct:123';
     expect(
       classifySessionOwnerScope({
-        sessionKey: 'agent:main:telegram:direct:123',
+        sessionKey: ownerDm,
         memoryAudience: { kind: 'owner-private' },
         policy: { strictOwnerScope: true },
       }).ownerBrainAllowed,
