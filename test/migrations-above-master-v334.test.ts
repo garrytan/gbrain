@@ -44,10 +44,12 @@ describe('trunk migrations above master v348', () => {
     const trunk = MIGRATIONS.filter(m => ['byte_order_slug_indexes', 'projection_jobs_byte_order_index', 'pages_projection_waiting_haystack_trgm', 'fact_fingerprint_v3'].includes(m.name));
     expect(trunk.map(m => m.version)).toEqual([350, 351, 352, 353]);
     expect(Math.min(...trunk.map(m => m.version))).toBeGreaterThan(MASTER_NEWEST);
-    // Every registered migration above master's newest (v348): the three index migrations, fact_fingerprint_v3 and
-    // v354, which re-runs v348's repair for a brain already past 348 (test/needs-rederive-migration-order.test.ts).
+    // Every registered migration above master's newest (v348): master's v349 index (#11043), the three index migrations,
+    // fact_fingerprint_v3, v354, which re-runs v348's repair for a brain already past 348
+    // (test/needs-rederive-migration-order.test.ts), and v355, which re-runs v349's index build for a brain already past 349
+    // (test/unfinished-effects-index-repair-v355.test.ts).
     const above = MIGRATIONS.filter(m => m.version > MASTER_NEWEST).map(m => m.version).sort((a, b) => a - b);
-    expect(above).toEqual([350, 351, 352, 353, 354]);
+    expect(above).toEqual([349, 350, 351, 352, 353, 354, 355]);
     for (const index of TRUNK_INDEXES) await engine.executeRaw(`DROP INDEX IF EXISTS ${index}`);
     expect(await present()).toEqual([]);
     await engine.setConfig('version', String(MASTER_NEWEST));
@@ -59,11 +61,11 @@ describe('trunk migrations above master v348', () => {
     expect((await runMigrations(engine)).applied).toBe(0);
   }, 120_000);
 
-  test('a brain stamped at 346 runs v347 and v348 first and then the five trunk migrations, seven in all', async () => {
+  test('a brain stamped at 346 runs v347, v348 and v349 first and then the six trunk migrations, nine in all', async () => {
     for (const index of TRUNK_INDEXES) await engine.executeRaw(`DROP INDEX IF EXISTS ${index}`);
     await engine.setConfig('version', '346');
     const run = await runMigrations(engine);
-    expect(run.applied).toBe(7);
+    expect(run.applied).toBe(9);
     expect(await present()).toEqual([...TRUNK_INDEXES].sort());
     expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
     expect((await runMigrations(engine)).applied).toBe(0);

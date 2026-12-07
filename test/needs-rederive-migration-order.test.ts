@@ -70,7 +70,8 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     // master's 349 (#11043) filled the gap with an unrelated index; it does not touch needs_rederive.
     expect(MIGRATIONS.find(m => m.version === 349)?.name).toBe('index_unfinished_persistence_effects');
     expect(Math.max(...versions)).toBe(LATEST_SCHEMA_VERSION);
-    expect(LATEST_SCHEMA_VERSION).toBe(354);
+    // v355 re-runs master's v349 index build for a brain already past 349 (test/unfinished-effects-index-repair-v355.test.ts).
+    expect(LATEST_SCHEMA_VERSION).toBe(355);
     const v348 = MIGRATIONS.find(m => m.version === 348)!;
     const v354 = MIGRATIONS.find(m => m.version === 354)!;
     expect(v348.name).toBe('backfill_needs_rederive_source_id');
@@ -87,9 +88,9 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     const marks = await seed();
     await stamp(347);
     const run = await runMigrations(engine);
-    // v348, master's v349 index, v350, v351, v352, v353 and v354: the repair runs and the brain ends at the latest.
+    // v348, master's v349 index, v350, v351, v352, v353, v354 and v355: the repair runs and the brain ends at the latest.
     expect(run.applied).toBe(MIGRATIONS.filter(m => m.version > 347).length);
-    expect(run.applied).toBe(7); // 348, master's 349 index, 350 to 354
+    expect(run.applied).toBe(8); // 348, master's 349 index, 350 to 355
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
     expect(await weight(marks.pageId)).toBe(0);
     expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
@@ -99,15 +100,16 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
   test('(b) a brain at 353 skips v348 (the runner applies only versions above the stored one) and gets the repair through v354 alone', async () => {
     const marks = await seed();
     await stamp(353);
-    // The runner's filter: the one pending migration is 354, and v348 is not pending though it was never applied here.
-    expect([...MIGRATIONS].sort((a, b) => a.version - b.version).filter(m => m.version > 353).map(m => m.version)).toEqual([354]);
+    // The runner's filter: the pending migrations are 354 and 355 (the index repair), and v348 is not pending though it was
+    // never applied here.
+    expect([...MIGRATIONS].sort((a, b) => a.version - b.version).filter(m => m.version > 353).map(m => m.version)).toEqual([354, 355]);
     expect(await owners(marks.ids)).toEqual(STALE_OWNERS);
     const run = await runMigrations(engine);
-    expect(run.applied).toBe(1);
+    expect(run.applied).toBe(2);
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
     expect(await weight(marks.pageId)).toBe(0);
-    expect(await engine.getConfig('version')).toBe('354');
-    // A stale mark filed after the repair is not touched by a rerun at 354: only a migration at a higher version runs.
+    expect(await engine.getConfig('version')).toBe('355');
+    // A stale mark filed after the repair is not touched by a rerun at 355: only a migration at a higher version runs.
     const later = await seed();
     expect((await runMigrations(engine)).applied).toBe(0);
     expect(await owners(later.ids)).toEqual(STALE_OWNERS);
@@ -122,7 +124,7 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     await stamp(348);
     const run = await runMigrations(engine);
     expect(run.applied).toBe(MIGRATIONS.filter(m => m.version > 348).length);
-    expect(run.applied).toBe(6); // master's 349 index, 350 to 354
+    expect(run.applied).toBe(7); // master's 349 index, 350 to 355
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
     expect(await owners(['2000000000'])).toEqual([`pages=${STALE}`]);
     expect(await engine.getConfig('version')).toBe(String(LATEST_SCHEMA_VERSION));
@@ -143,7 +145,7 @@ for (const backend of testBackends()) describe(`[${backend}] needs_rederive sour
     await engine.executeRaw(v354.sql!);
     expect(await snapshot()).toBe(before);
     expect(await owners(marks.ids)).toEqual(HOME_OWNERS);
-    expect(await engine.getConfig('version')).toBe('354');
+    expect(await engine.getConfig('version')).toBe('355');
     expect((await runMigrations(engine)).applied).toBe(0);
   }, 180_000);
 });

@@ -43,7 +43,8 @@ describe('migrations full-record golden', () => {
     // (managed_read_indexes). Sync 23 brought master's 346 (model_batches) and 347 (people_candidates). Sync 23 part 2 brought master's 348
     // (backfill_needs_rederive_source_id, #10924); 354 is the trunk-line repair that runs again for a brain already past 348 on main
     // (repair_needs_rederive_source_id). Sync 24 brought master's 349 (index_unfinished_persistence_effects, #11043), which fills
-    // the gap the trunk kept for it; a trunk brain already past 349 does not run it (an index only; fresh schemas carry it).
+    // the gap the trunk kept for it; a trunk brain already past 349 does not run it (an index only; fresh schemas carry it), so
+    // 355 builds that index again for such a brain (repair_unfinished_persistence_effects_index).
     expect(golden.gaps).toEqual([17, 18, 19, 100]);
     expect(sorted[0]).toBe(2);
     expect(sorted[sorted.length - 1]).toBe(LATEST_VERSION);
