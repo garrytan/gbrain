@@ -25,11 +25,9 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { createMember, createSource, parityArms } from './harness.ts';
 import { servedOwnerOf } from './rust-arm.ts';
 
-const coreWarningEvidence: Array<{ backend: string; warnings: string[] }> = [];
 const fenceProjectionEvidence: Array<{ backend: string; public: boolean; leaks: string[]; byteIdentical: boolean }> = [];
 afterAll(() => {
   // Defer positive assertions so every reference and Rust arm runs even when one arm leaks a raw response.
-  expect(coreWarningEvidence).toEqual(coreWarningEvidence.map(row => ({ backend: row.backend, warnings: ['core/shared'] })));
   expect(fenceProjectionEvidence).toEqual(fenceProjectionEvidence.map(row => ({ backend: row.backend, public: true, leaks: [], byteIdentical: true })));
 });
 
@@ -178,8 +176,11 @@ parityTest('g5 listPendingCoreEditNotices filters injected native candidates by 
   expect(slugs(await coreRows(blocked))).not.toContain('core/shared');
   expect(await invokeCandidate<unknown[]>(engine, 'listPendingCoreEditNotices', coreCandidate, [['default', 'team']], blocked)).toEqual([]);
   expect(slugs(await coreRows(bound))).toContain('core/shared');
-  coreWarningEvidence.push({ backend, warnings: slugs(await invokeCandidate<Array<{ slug: string }>>(engine, 'listPendingCoreEditNotices', coreCandidate, [['default', 'team']], bound)) });
-  return true;
+  const warnings = slugs(await invokeCandidate<Array<{ slug: string }>>(engine, 'listPendingCoreEditNotices', coreCandidate, [['default', 'team']], bound));
+  // This is intentionally in the dedicated warning case rather than afterAll: filtering an unrelated G5 case must not
+  // manufacture a warning-proof failure, but every selected arm that runs this case must prove the warning itself.
+  expect(warnings).toEqual(['core/shared']);
+  return { alice: slugs(alice), warnings };
 });
 
 const writeRequest = async (engine: BrainEngine, tokenId: string) => engine.insertWriteRequest({ principalKind: 'legacy_token', principalId: tokenId, requestId: randomUUID(), operation: 'put_page',
@@ -191,8 +192,8 @@ parityTest('g5 readWriteRequest binds receipt principals to the caller', { metho
   const f = await setup(engine, backend); const row = await writeRequest(engine, f.aliceToken);
   const own = await invoke<{ id: string } | null>(engine, 'readWriteRequest', ['legacy_token', f.aliceToken, row.request_id], f.alice);
   expect(own?.id).toBe(row.id);
-  const foreign = await expect(invoke(engine, 'readWriteRequest', ['legacy_token', f.bobToken, row.request_id], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
-  return { own: own?.id === row.id, foreign };
+  await expect(invoke(engine, 'readWriteRequest', ['legacy_token', f.bobToken, row.request_id], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
+  return { own: own?.id === row.id, foreign: 'permission_denied:principal_not_caller' };
 });
 
 parityTest('g5 listWriteRequestRows binds receipt principal and source', { methods: ['listWriteRequestRows'] }, async (engine, backend) => {
@@ -200,16 +201,17 @@ parityTest('g5 listWriteRequestRows binds receipt principal and source', { metho
   const filter = { before: null, limit: 20, slugPrefixes: null, operations: null, slugAllowList: null };
   const own = await invoke<Array<{ id: string }>>(engine, 'listWriteRequestRows', ['legacy_token', f.aliceToken, 'default', filter], f.alice);
   expect(own.map(value => value.id)).toEqual([row.id]);
-  const foreign = await expect(invoke(engine, 'listWriteRequestRows', ['legacy_token', f.bobToken, 'default', filter], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
-  return { own: own.map(value => value.id).includes(row.id), foreign };
+  await expect(invoke(engine, 'listWriteRequestRows', ['legacy_token', f.bobToken, 'default', filter], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
+  return { own: own.map(value => value.id).includes(row.id), foreign: 'permission_denied:principal_not_caller' };
 });
 
 parityTest('g5 readMemoryProposal refuses foreign or absent claims before injected proposal lookup', { methods: ['readMemoryProposal'] }, async (engine, backend) => {
   const f = await setup(engine, backend); const requestId = randomUUID();
   const row = { request_id: requestId, principal_kind: 'legacy_token', principal_id: f.aliceToken, source_id: 'default', content: 'widget-co' };
   const candidate: CandidateMember = async (kind, id, request) => kind === row.principal_kind && id === row.principal_id && request === requestId ? row : null;
-  expect(await invokeCandidate<Record<string, unknown> | null>(engine, 'readMemoryProposal', candidate, ['legacy_token', f.aliceToken, requestId], f.alice)).toEqual(row);
+  const proposal = await invokeCandidate<Record<string, unknown> | null>(engine, 'readMemoryProposal', candidate, ['legacy_token', f.aliceToken, requestId], f.alice);
+  expect(proposal).toEqual(row);
   await expect(invokeCandidate(engine, 'readMemoryProposal', candidate, ['legacy_token', f.bobToken, requestId], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
   await expect(invokeCandidate(engine, 'readMemoryProposal', candidate, ['legacy_token', f.aliceToken, requestId], f.none)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
-  return true;
+  return { proposal, foreign: 'permission_denied:principal_not_caller', absent: 'permission_denied:principal_not_caller' };
 });
