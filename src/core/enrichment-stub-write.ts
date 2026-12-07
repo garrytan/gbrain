@@ -245,6 +245,9 @@ function unreadable(slug: string): OperationError {
     'Run extract_entities again; if it fails again, report this with gbrain doctor --json.');
 }
 
+/** Typed errors of the write-time check that say the check could not run, not that the write is refused. */
+const CHECK_FAILURES: ReadonlySet<string> = new Set(['internal_error', 'access_identity_unavailable']);
+
 /**
  * Runs `step` on the stub this call saved, only while the page at its slug is still that row at that revision and the
  * caller's grant and source still allow the write (grantStillHolds, as the stub write checked them), and, for a page the
@@ -267,8 +270,9 @@ export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, s
           if (stub.mustRead && await remoteTargetHidden(tx, stub.authority.remote, stub.sourceId, stub.slug)) throw pageNotVisibleError();
         } catch (error) {
           // Only a typed refusal (a revoked grant, a changed source, a page the caller no longer reads) skips the name;
-          // a storage failure is rethrown and fails the call, so it is never reported as a missing page.
-          refused = error instanceof OperationError && error.code !== 'internal_error';
+          // a storage failure, or a member lookup that failed (access_identity_unavailable, which is retryable), is
+          // rethrown and fails the call, so it is never reported as a missing page.
+          refused = error instanceof OperationError && !CHECK_FAILURES.has(error.code);
           throw error;
         }
       }

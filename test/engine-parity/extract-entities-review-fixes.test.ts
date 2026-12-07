@@ -8,8 +8,18 @@
  *    not have, so on the Rust engine every flagged mention refused the name with engine_capability_missing.
  *  - Why existing coverage misses it: the gate-flag tests (test/enrich-timeline-door.test.ts) run on a managed PGLite
  *    brain only, and the Rust-arm extract_entities tests use text the gate allows.
- *  - Seam: none. A member's token through mintLegacyToken and bindCredential, the real bearer check and
- *    dispatchToolCall; the receipt is read through the typed listWriteGateReceiptsFor.
+ *  - Contract (p2#17): when the member lookup of the write-time check before an existing page's timeline entry fails
+ *    with a database error (access_identity_unavailable, which is retryable), the call fails with that code, so the
+ *    caller retries (on an owner-only source the owner writes to, where the check reads the caller's member again);
+ *    the name is never reported as skipped with page_not_found, and nothing is written for it.
+ *  - Regression (p2#17): the check counted every typed error except internal_error as a refusal, so a failed lookup
+ *    skipped the name as a missing page and suppressed the retry.
+ *  - Why existing coverage misses it: the ov#17 test (member-write-rechecks.test.ts) fails the page read with an
+ *    untyped error; no test failed the member lookup itself.
+ *  - Seam: none for p2#14. A member's token through mintLegacyToken and bindCredential, the real bearer check and
+ *    dispatchToolCall; the receipt is read through the typed listWriteGateReceiptsFor. p2#17 wraps the engine's
+ *    readLiveMember, only after the call locks the entity page's key, to throw the SQLSTATE error a failed statement
+ *    gives; every other read keeps its real answer. The p2#17 test runs on PGLite and Postgres only (reason at the test).
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -17,6 +27,8 @@ import { createSource, parityArms, resetArm, type ParityBackend } from './harnes
 import { testBackends } from '../helpers/test-backends.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
@@ -66,4 +78,74 @@ describe('engine parity: p2#14, a flagged mention is saved with its receipt on e
       expect(arms().length).toBeGreaterThan(0);
     }, 120_000);
   }
+});
+
+/** Sets `key` in `sourceId`'s config the way `gbrain sources` writes it: the source row locked, the config replaced. */
+async function setSourceFlag(engine: BrainEngine, sourceId: string, key: 'federated' | 'owner_only'): Promise<void> {
+  await engine.transaction(async tx => {
+    const row = await tx.lockSourceRow(sourceId);
+    const config = typeof row?.config === 'string' ? JSON.parse(row.config) : { ...((row?.config ?? {}) as Record<string, unknown>) };
+    config[key] = true;
+    await tx.replaceSourceConfig(sourceId, normalizeSourceConfig(config));
+  });
+}
+
+/** Replaces `name` on `engine` with `wrap(original)`; returns the restore. */
+function overrideMethod(engine: BrainEngine, name: string, wrap: (original: (...args: unknown[]) => Promise<unknown>) => (this: unknown, ...args: unknown[]) => Promise<unknown>): () => void {
+  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const original = target[name]!;
+  target[name] = wrap(original);
+  return () => { target[name] = original; };
+}
+
+/** The entity result extract_entities' reply gives for `slug`. */
+function entityResult(reply: string, slug: string): Record<string, unknown> | null {
+  try {
+    const body = JSON.parse(reply) as { results?: Record<string, unknown>[]; entities?: Record<string, unknown>[] };
+    return (body.results ?? body.entities ?? []).find(r => r.slug === slug) ?? null;
+  } catch { return null; }
+}
+
+/** The timeline entries and backlinks the call could have saved at `slug` for notes/lunch. */
+async function mentionWrites(engine: BrainEngine, slug: string): Promise<{ timeline: number; links: number }> {
+  const rows = await engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never);
+  const links = await engine.getLinks(slug, { sourceId: SRC } as never);
+  return { timeline: rows.filter(r => r.source === 'notes/lunch' || String(r.summary).includes('Lunch')).length,
+    links: links.filter(l => l.to_slug === 'notes/lunch').length };
+}
+
+const KIM_PAGE = { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example works on the harbor.', timeline: '', frontmatter: {} };
+
+describe('engine parity: p2#17, a failed member lookup at the write-time check fails the call', () => {
+  // PGLite and Postgres only. On the Rust arm the call never reaches this check: the owner's extract_entities on its
+  // owner-only source already skips the existing page with page_not_found before the write transaction (seen while
+  // writing this test, with no failure injected), and the Rust write transaction does not read the member through the
+  // engine method this test wraps.
+  test('a member lookup that fails with a database error while the timeline entry\'s write rechecks the grant fails the call with access_identity_unavailable, never page_not_found, on PGLite and Postgres', async () => {
+    for (const arm of arms().filter(a => a.backend !== 'rust')) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, KIM_PAGE as never, { sourceId: SRC });
+      // An owner-only source the caller owns: the write-time check then reads the caller's member again (the owner
+      // writes for itself), which is the lookup that fails below.
+      await setOwner(arm.engine, 'bob-example');
+      await setSourceFlag(arm.engine, SRC, 'owner_only');
+      let locked = false, failed = 0;
+      // Only the lookup inside the write transaction of the timeline entry and backlink fails: that transaction locks the
+      // entity page's key first, so the bearer check and the planning reads before it succeed. 42501 is a statement the
+      // database refused (a SQLSTATE that is not a transient failure), which liveIdentity turns into access_identity_unavailable.
+      const restores = [overrideMethod(arm.engine, 'lockPageKeys', original => async function (this: unknown, ...args: unknown[]) {
+        if ((args[0] as Array<{ slug: string }>)[0]?.slug === STUB) locked = true;
+        return original.apply(this, args);
+      }), overrideMethod(arm.engine, 'readLiveMember', original => async function (this: unknown, ...args: unknown[]) {
+        if (locked) { failed++; throw Object.assign(new Error('permission denied for table access_members'), { code: '42501' }); }
+        return original.apply(this, args);
+      })];
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { for (const restore of restores) restore(); }
+      expect({ backend: arm.backend, failed: failed > 0, outcome: reply.outcome, reason: entityResult(reply.reply, STUB)?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, failed: true, outcome: 'access_identity_unavailable', reason: null, timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
 });
