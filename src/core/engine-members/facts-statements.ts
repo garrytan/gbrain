@@ -866,6 +866,10 @@ export interface FactsStatementMembers {
   listFactHoldingRefs(ids: readonly number[]): Promise<FactsRecallSql.FactHoldingRefRow[]>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
   listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: FactsRecallSql.SlotRowsOptions): Promise<FactsRecallSql.SlotFactRow[]>;
+  /** The readable dated facts of one entity's keys in one source, in two branches (active rows; ended rows that are not withdrawn, on no gone page and not retired conversation slot rows), each cut at the limit, under the pool read policy. */
+  listEntityDatedFacts(q: FactsRecallSql.EntityDatedFactsQuery): Promise<FactsRecallSql.DatedFactRows>;
+  /** The same two branches for the dated facts stored under other entities (or none) whose text mentions one of the phrases. */
+  listMentionedEntityDatedFacts(q: FactsRecallSql.MentionedEntityDatedFactsQuery): Promise<FactsRecallSql.DatedFactRows>;
   /** The (source, entity) pairs among `keys` that hold an active pool fact and have no live page. */
   listPoolUnbackedKeys(scope: FactsTrustSql.FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>>;
   /** The newest cue facts that retract or call off a fact, per (source, entity) pair, under the pool read policy. */
