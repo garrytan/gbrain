@@ -45,10 +45,22 @@ async function shadowWith(seedId: string, fixture = FIXTURE): Promise<{ shadow: 
   return { shadow, store };
 }
 
-const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string }) => `${error.code}`);
+function assertRecovery(error: { code?: string; message?: string }): void {
+  if (error.code !== 'shadow_reseed_required') return;
+  expect(error.message).toContain('Nothing was read or changed');
+  expect(error.message).toContain('gbrain engine shadow reseed --plan');
+  expect(error.message).toContain('--yes --expect <plan_hash>');
+  expect(error.message).toContain('rust/docs/store/seed.md#shadow_reseed_required');
+}
+const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string; message?: string }) => {
+  assertRecovery(error);
+  return `${error.code}`;
+});
 /** The code and, for `rust_store_unreadable`, the store's own reason (`store_corrupt`, ...). */
-const connectRefusal = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string; reason?: string; details?: { reason?: string } }) =>
-  [error.code, error.reason ?? error.details?.reason].filter(Boolean).join('/'));
+const connectRefusal = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string; message?: string; reason?: string; details?: { reason?: string } }) => {
+  assertRecovery(error);
+  return [error.code, error.reason ?? error.details?.reason].filter(Boolean).join('/');
+});
 const storeFiles = (store: string): Buffer[] => ['FORMAT', 'records.redb'].map((name) => readFileSync(join(store, name)));
 /** The addon with a pool that has no read-only ask, as an addon built before `storedSeedIdAt`. */
 const noAsk = (): RustAddon => {

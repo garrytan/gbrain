@@ -125,7 +125,7 @@ facts, takes and timeline entries. A seeded store without it, or with the first 
 record, but not the row marks), was seeded by code that dropped them, so `owner_only_mark_state` reports `closed` and `held` as true for
 it, and the read guard treats it as held and closed (every concept and question counts as owner-only lineage, as
 under a global mark): reseed it. A function-form read of it (a non-owner read that judges a page, fact, take or timeline entry) is refused, see
-[Refusals](#shadow_reseed_required). The owner's reads and the closed form are not refused. A store that no seed made has
+[Refusals](#shadow_reseed_required). With verified fingerprint context, the owner's reads and the closed form are not refused by this row-mark guard. Missing or unknown fingerprint context refuses the open first. A store that no seed made has
 no manifest and no record rule.
 
 A rollback to v0.60.789.0 or older keeps the `2`: those builds trust any marker and never rewrite it, but their follow drops
@@ -458,6 +458,8 @@ Nothing is read or changed when a call refuses.
 
 ### shadow_reseed_required
 
+A seeded store with missing or unknown fingerprint context refuses every open before data reads or writes, including owner and read-only opens. The error says `Nothing was read or changed`, names this section, and gives `gbrain engine shadow reseed --plan` plus the printed `--yes --expect <plan_hash>` step. Confirm that the primary is authoritative first. This non-destructive reseed keeps the old copy under `retired/`. Keep an affected backup archive unchanged and make a new backup after a verified reseed. Never delete an authoritative Rust brain. A format-26 store with independently verified context still opens read-only at 26 without changing bytes; a writable open promotes it to 27. Older builds refuse 27.
+
 The copy was seeded by code that did not copy the owner-only marks of facts, takes and timeline entries (its
 `M owner_only_mirror` record is absent or `1`; this build writes `2`), or this build seeded it and a follow of
 v0.60.789.0 or older then dropped marks (the record is `2-dropped-by-older-build`), so it cannot tell which rows the primary hides from a
@@ -465,8 +467,7 @@ non-owner. A read that judges those rows in the function form (a page, fact, tak
 not the owner, with the `fn` or `lineage` owner-only form) refuses with the code `shadow_reseed_required`. The message
 names the kind of row read, the marker the copy holds (`absent` or its value) and the one this build needs (`2`), and says
 nothing was read or changed. The refusal comes from one place (`owner_only::reseed_required`), so every read says it the
-same way. The owner's reads, the closed form (which already hides every row while the copy is held and closed), and a store
-no seed made are not refused.
+same way. For verified fingerprint context, the owner's reads and the closed form (which already hides every row while the copy is held and closed) are not refused by this row-mark guard. Missing or unknown context refuses every open first. A store no seed made is not refused by either seed guard.
 
 The next step is not an automatic one: ask the brain owner to confirm that the primary is authoritative and to approve
 replacing the shadow copy, then run `gbrain engine shadow reseed --plan` and the `--yes --expect <plan_hash>` step it

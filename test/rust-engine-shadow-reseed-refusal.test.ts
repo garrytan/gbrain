@@ -23,6 +23,16 @@ if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || proces
 const withAddon = test.skipIf(!HAVE_ADDON);
 
 const OLD_SEED = join(import.meta.dir, 'fixtures', 'shadow-old-seed', 'records.redb');
+function expectRecovery(error: unknown): void {
+  const refusal = error as Error & { code?: string };
+  expect(refusal.code).toBe('shadow_reseed_required');
+  expect(refusal.message).toContain('Nothing was read or changed');
+  expect(refusal.message).toContain('gbrain engine shadow reseed --plan');
+  expect(refusal.message).toContain('--yes --expect <plan_hash>');
+  expect(refusal.message).toContain('do not delete an authoritative Rust brain');
+  expect(refusal.message).toContain('rust/docs/store/seed.md#shadow_reseed_required');
+}
+
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -55,7 +65,8 @@ describe('a shadow copy an older seed wrote', () => {
       addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
       const dir = oldSeedDir();
       const before = readFileSync(join(dir, 'records.redb'));
-      await expect(openRustStore(addon, dir)).rejects.toMatchObject({ code: 'shadow_reseed_required' });
+      const error = await openRustStore(addon, dir).then(async store => { await store.close(); return null; }, error => error);
+      expectRecovery(error);
       expect(readFileSync(join(dir, 'records.redb')).equals(before)).toBe(true);
       expect(readdirSync(dir)).toEqual(['records.redb']);
     });
@@ -66,7 +77,8 @@ describe('a shadow copy an older seed wrote', () => {
     const before = readFileSync(join(dir, 'records.redb'));
     const engine = openRustEngine({ addon, databasePath: dir });
     try {
-      await expect(engine.connect({ engine: 'pglite', database_path: dir } as never)).rejects.toMatchObject({ code: 'shadow_reseed_required' });
+      const error = await engine.connect({ engine: 'pglite', database_path: dir } as never).then(() => null, error => error);
+      expectRecovery(error);
       expect(readFileSync(join(dir, 'records.redb')).equals(before)).toBe(true);
       // Engine admission creates its stable coordination lock, but no FORMAT or database record changes.
       expect(readdirSync(dir).sort()).toEqual(['.gbrain-owner.sock.bind.lock', 'records.redb']);

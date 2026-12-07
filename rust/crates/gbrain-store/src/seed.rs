@@ -265,12 +265,7 @@ impl Store {
                         ));
                     }
                     None => {
-                        return Err(StoreError::new(
-                            crate::error::SHADOW_RESEED_REQUIRED,
-                            format!(
-                                "shadow_seed: seed {seed_id} has no validated fingerprint context; reseed into a new store"
-                            ),
-                        ));
+                        return Err(crate::withdrawal_context::reseed_required(seed_id, "missing"));
                     }
                 }
             }
@@ -480,15 +475,19 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
     })
 }
 
-/// Moves the format record of a store at the native format to the seeded-store number (`format::SEEDED_FORMAT_VERSION`).
-/// A store already at that number is left alone; a record at an older native format is not moved here, because the open
-/// upgrades it first (`Store::open_kv_in`), and a record at any other number is not this build's to rewrite.
+/// Moves a current native or historical seeded record to `format::SEEDED_FORMAT_VERSION`.
+/// Historical seeds must have verified fingerprint context. Native upgrades happen first in `Store::open_kv_in`;
+/// a current seeded record and a number this build does not recognize are left alone.
 pub(super) fn set_seeded_format(tx: &mut dyn KvWrite) -> Result<()> {
     let key = keys::meta("format");
     let Some(mut stored) = get_json::<StoredFormat>(&*tx, &key)? else {
         return Ok(());
     };
-    if stored.format_version == format::FORMAT_VERSION {
+    if stored.format_version == format::FORMAT_VERSION
+        || (format::is_seeded(stored.format_version)
+            && stored.format_version != format::SEEDED_FORMAT_VERSION)
+    {
+        crate::withdrawal_context::context(&*tx)?;
         stored.format_version = format::SEEDED_FORMAT_VERSION;
         put_json(tx, &key, &stored)?;
     }
@@ -516,7 +515,7 @@ pub(crate) fn mark_seeded_at_open(
     kv: &dyn crate::kv::Kv,
     stored: StoredFormat,
 ) -> Result<StoredFormat> {
-    if format::is_seeded(stored.format_version)
+    if stored.format_version == format::SEEDED_FORMAT_VERSION
         || kv.is_read_only()
         || kv.snapshot()?.get(&keys::meta(MANIFEST))?.is_none()
     {
@@ -550,11 +549,11 @@ impl Store {
     /// It reads the committed state, so a call inside a transaction publishes nothing until the transaction commits
     /// (`Store::commit_transaction` calls it).
     pub(crate) fn publish_seeded_format(&self) -> Result<()> {
-        if format::is_seeded(self.info().format_version) {
+        if self.info().format_version == format::SEEDED_FORMAT_VERSION {
             return Ok(());
         }
         let _publishing = PUBLISH_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
-        if format::is_seeded(self.info().format_version) {
+        if self.info().format_version == format::SEEDED_FORMAT_VERSION {
             return Ok(());
         }
         let stored: Option<StoredFormat> = get_json(&*self.kv.snapshot()?, &keys::meta("format"))?;

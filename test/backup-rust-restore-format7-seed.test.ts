@@ -38,7 +38,11 @@ let temporary: string;
 
     const into = join(temporary, 'restored');
     const before = readFileSync(archive);
-    await expect(restore({ archive, into, mode: 'new_brain', addon })).rejects.toMatchObject({ code: 'shadow_reseed_required' });
+    const error = await restore({ archive, into, mode: 'new_brain', addon }).then(() => null, error => error as Error & { code?: string });
+    expect(error?.code).toBe('shadow_reseed_required');
+    expect(error?.message).toContain('Nothing was read or changed');
+    expect(error?.message).toContain('keep the archive unchanged and make a new backup after a verified non-destructive reseed');
+    expect(error?.message).toContain('rust/docs/store/seed.md#shadow_reseed_required');
     expect(readFileSync(archive).equals(before)).toBe(true);
     expect(existsSync(join(into, '.gbrain', 'config.json'))).toBe(false);
   }, 120_000);

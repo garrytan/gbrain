@@ -55,11 +55,11 @@ pub(crate) fn context(read: &dyn KvRead) -> Result<SeedFingerprintContext> {
     SeedFingerprintContext::parse(value).map_err(|_| reseed_required(&manifest.seed_id, value))
 }
 
-fn reseed_required(seed_id: &str, found: &str) -> StoreError {
+pub(crate) fn reseed_required(seed_id: &str, found: &str) -> StoreError {
     StoreError::new(
         SHADOW_RESEED_REQUIRED,
         format!(
-            "shadow_seed: seed {seed_id:?} has fingerprint context {found:?}, which this store cannot validate; reseed into a new store"
+            "shadow_reseed_required: seed {seed_id:?} has fingerprint context {found:?}, which this store cannot validate. Nothing was read or changed. For a shadow store, confirm the primary is authoritative, then run gbrain engine shadow reseed --plan and the --yes --expect <plan_hash> step it prints; this keeps the old copy under retired/. For a backup, keep the archive unchanged and make a new backup after a verified non-destructive reseed; do not delete an authoritative Rust brain. See rust/docs/store/seed.md#shadow_reseed_required"
         ),
     )
 }
