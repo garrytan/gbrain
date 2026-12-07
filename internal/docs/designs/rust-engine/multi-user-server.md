@@ -1039,9 +1039,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     a known hazard, not a fix, and the A1 lock still holds while the file has rows.
   - Admit paths (`test/remote-admit-paths.test.ts`): the sweep covers `OWNER_IPC_REMOTE_READS`, so the test pins every other way a
     member can pass for a remote caller. `routes.ts` exports six remote sets (`HAND_READS`, `TYPED_READS`, `READS`, `DENY`,
-    `SIDE_WRITES`, `TXN_SETTINGS`); five functions look a member up in them (`ownerRemoteRefusal`, the served session's
-    `remoteCallRefusal`, the `request` of both clients, `installOwnerClient`), plus `ownerMemberOnlyReads`, which only classifies a
-    retry; none of them names a member in code. The two side writes are guarded (`PAGE_ID_GUARDS`, a `member ===` branch), the
+    `SIDE_WRITES`, `TXN_SETTINGS`). The pinned consumers include `ownerRemoteRefusal`, the served session's
+    `remoteCallRefusal`, both clients' `request`, `installOwnerClient`, `ownerMemberOnlyReads`, `readsRefusedUnderFloor`
+    and `remoteTrustFloorGate`. The owner client's `request` and `ownerRemoteRefusal` contain four exact comparisons
+    for `readCredentialMemberId` and `readLiveMember`: only the owner socket admits these receipt-liveness reads;
+    the served wire still refuses them. The test rejects additional unclassified literal comparisons. The two side writes are guarded (`PAGE_ID_GUARDS`, a `member ===` branch), the
     transaction setting takes no scope argument and crosses only inside a held transaction, the probe token's one member
     (`readPersistenceBrainId`) is a read with no parameter, and whole operations are `fn` frames of the run-operation member with a
     name of the closed list (`test/rust-served-remote-whole-ops.test.ts`), never engine members. `run_doctor` is one of them: an
@@ -2337,7 +2339,7 @@ M13 option C removes `positions` from every non-owner principal. The server refu
 
 A member key gets no commit position on its write results and cannot send min_position, so its read through a follower, or on another connection that holds its token, does not wait for its own write.
 
-G6 tightens member-read behavior without changing write idempotency. Member-only read retries reauthenticate and bypass cached or attached RequestTable outcomes; a newly private page therefore cannot return a prior body, and a revoked credential is refused instead of receiving one. Member replication-timeout messages and details omit commit positions, while owner diagnostics retain them. Link-context origins and entity-card rows project remote fence text before serialization, excluding private, withdrawn and held text. Receipt access reads current write-grant state and rejects disabled or removed member bindings; this documents current authorization behavior, not blanket receipt readiness.
+G6 tightens member-read behavior without changing write idempotency. Member-only read retries reauthenticate and bypass cached or attached RequestTable outcomes; a newly private page therefore cannot return a prior body, and a revoked credential is refused instead of receiving one. Member replication-timeout messages and details omit commit positions, while owner diagnostics retain them. Link-context origins and entity-card rows project remote fence text before serialization, filtering fence-marked forgotten/private text and held rows. This projection does not apply the canonical ledger-only withdrawal/purge overlay; that inherited gap remains a trunk MUST before the multi-user branch moves to master. Receipt access reads current write-grant state and rejects disabled or removed member bindings; this documents current authorization behavior, not blanket receipt readiness.
 
 The server refuses nonempty locking forms for `readSourceMembership`, `readAccessTokenWriteGrant` and `readOAuthClientWriteGrant`; unlocked, empty and `lock: false` forms retain their read behavior. `readRequestIndexStates` is a brain-owner maintenance read and refuses non-owner remote callers before their index names reach the store.
 
