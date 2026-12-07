@@ -865,9 +865,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
       transaction handle) inside one read-only optimistic transaction (`inOneSnapshot`, `withRollbackOnly` in
       `optimistic-transaction.ts`): the guard and the member run once on its handle, and the attempt always rolls back. Nothing
       commits, no commit position moves, a write inside it fails `25006`, no `write_conflict` runs it again (the conflict probe
-      and the rerun age are not read), a cancel after the member answered still ends it `cancelled`, and no store writer is held
+      and the rerun age are not read), cancellation is checked after the member resolves and before rollback, and no store writer is held
       (a commit by another writer lands while it reads). The check and the answer come from the same snapshot; a read already
-      in flight can still return the version that snapshot holds. TypeScript only.
+      in flight can still return the version that snapshot holds. Snapshot policy caches stay on each transaction handle;
+      process-wide registries hold only the stable root. These internal reads skip managed write-lease assertions; write
+      transactions still assert their leases. TypeScript only.
     - Not covered: the two side writes (`bumpPageRetrievals`, `insertRetrievalEvents`, `OWNER_IPC_REMOTE_SIDE_WRITES`) keep their
       check and their write in two snapshots, as a write cannot run in a read-only transaction.
     - Multi-user mode off: no non-owner remote caller reaches a guarded read. The served wire does not start
@@ -914,8 +916,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
       access and then write in a newer snapshot, so a page hidden in between can still be stamped or recorded once. A guarded
       read on an ordinary frame now costs one read-only transaction per call (a GUESS from one loopback machine, 3 alternating
       runs of 2000 calls of `readPageTitlesById`: one id p50 0.352-0.358 to 0.721-0.743 ms, p99 0.607-0.673 to 1.119-1.140 ms; twenty
-      ids p50 0.801-0.805 to 1.338-1.362 ms, p99 2.039-2.292 to 3.155-3.406 ms). When the read has no deadline of its own,
-      `GBRAIN_RUST_TXN_DEADLINE_MS` (if set) is its default time budget, and the read ends `timeout` when it runs out. A guarded
+      ids p50 0.801-0.805 to 1.338-1.362 ms, p99 2.039-2.292 to 3.155-3.406 ms). When no local transaction deadline exists,
+      `GBRAIN_RUST_TXN_DEADLINE_MS` (if set) supplies a time budget that can shorten the wire deadline. A pending callback can
+      hold its permit until it settles or reaches its deadline; cancellation does not race a pending callback. A guarded
       read now reads through an optimistic transaction, which looks at held keys: it fails `write_conflict` (retryable, run
       once) when another transaction holds a key it reads while that transaction runs again after a lost commit (its retry
       keys). Before M11 such a read did not look at held keys (`test/rust-served-m11-one-snapshot.test.ts` answers `ok` on the

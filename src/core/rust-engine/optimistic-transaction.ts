@@ -87,6 +87,11 @@ export function withRollbackOnly(opts: TransactionOptions | undefined): Transact
   return { ...opts, readOnly: true, [ROLLBACK_ONLY]: true } as TransactionOptions;
 }
 
+/** True only for the internal rollback-only read; write-lease assertions do not apply to it. */
+export function isRollbackOnly(opts: TransactionOptions | undefined): boolean {
+  return (opts as { [ROLLBACK_ONLY]?: true } | undefined)?.[ROLLBACK_ONLY] === true;
+}
+
 /** The deadline `opts` carry (`withTransactionDeadline`), if any. */
 function transactionDeadlineOf(opts: TransactionOptions | undefined): number | undefined {
   return (opts as { [TRANSACTION_DEADLINE]?: number } | undefined)?.[TRANSACTION_DEADLINE];
@@ -254,7 +259,7 @@ async function runAttempt<T>(
   run: (scope: RustTransactionScope) => Promise<T>,
 ): Promise<Attempt<T>> {
   const signal = opts?.signal;
-  const only = (opts as { [ROLLBACK_ONLY]?: true } | undefined)?.[ROLLBACK_ONLY] === true;
+  const only = isRollbackOnly(opts);
   const rootBrain = (await engine.storeFor('transaction')).brain;
   const { Pool, Brain } = engine.addon as unknown as Executor;
   const pool = new Pool(1);
