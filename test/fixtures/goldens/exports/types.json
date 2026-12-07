@@ -2590,6 +2590,7 @@
           "providerOptions?: Record<string, Record<string, unknown>> | undefined",
           "purpose?: string | undefined",
           "responseSchema?: { name: string; description?: string; schema: Record<string, unknown>; } | undefined",
+          "seed?: number | undefined",
           "system?: string | undefined",
           "temperature?: number | undefined",
           "thinking?: \"off\" | undefined",
@@ -11089,6 +11090,62 @@
       {
         "kind": "interface",
         "members": [
+          "create: (params: { system: string; user: string; maxTokens: number; temperature?: number; seed?: number; model?: string; }, opts?: { signal?: AbortSignal; }) => Promise<{ text: string; usage?: { input_tokens?: number; output_tokens?: number; }; model?: string; }>"
+        ],
+        "name": "ComposeCardsClient"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "allowFallback?: boolean | undefined",
+          "client?: ComposeCardsClient | undefined",
+          "maxTokens?: number | undefined",
+          "model?: string | undefined",
+          "referenceDate?: string | undefined",
+          "seed?: number | undefined",
+          "signal?: AbortSignal | undefined",
+          "since?: string | undefined",
+          "temperature?: number | undefined",
+          "until?: string | undefined"
+        ],
+        "name": "ComposeFromCardsOpts"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "answer: string",
+          "cards_rendered: number",
+          "citations: ParsedCitation[]",
+          "cited_card_ids: number[]",
+          "gaps: string[]",
+          "model: string",
+          "out_of_pack_card_ids: number[]",
+          "prompt_hash: string",
+          "seed?: number | undefined",
+          "synthesisOk: boolean",
+          "temperature?: number | undefined",
+          "usage: { input_tokens: number; output_tokens: number; }",
+          "warnings: string[]"
+        ],
+        "name": "ComposeFromCardsResult"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "date?: string | null | undefined",
+          "excerpt: string",
+          "id: number",
+          "origin?: string | undefined",
+          "slug: string",
+          "source_id?: string | undefined",
+          "title?: string | undefined",
+          "trust?: string | undefined"
+        ],
+        "name": "EvidenceCard"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "answer: string",
           "citations: ParsedCitation[]"
         ],
@@ -11214,6 +11271,13 @@
       },
       {
         "kind": "function",
+        "name": "composeFromEvidenceCards",
+        "signature": [
+          "(cards: readonly EvidenceCard[], question: string, opts?: ComposeFromCardsOpts) => Promise<ComposeFromCardsResult>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "looksLikeJsonEnvelope",
         "signature": [
           "(text: string) => boolean"
@@ -11231,6 +11295,13 @@
         "name": "persistSynthesis",
         "signature": [
           "(engine: BrainEngine, result: ThinkResult, scope?: { sourceId?: string; allowedSources?: string[]; }) => Promise<{ slug: string; evidenceInserted: number; warnings: string[]; }>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "renderEvidenceCardsBlock",
+        "signature": [
+          "(cards: readonly EvidenceCard[]) => string"
         ]
       },
       {
