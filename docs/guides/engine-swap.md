@@ -515,6 +515,8 @@ shows only the stored value, so the refusal's `detail` names which of the two de
 directory cannot set `GBRAIN_SWAP_MANAGED`: when it assigns the switch, the command forces it to `0` (with a warning),
 so neither the file nor a stored `true` turns it on. Export it in the shell, from a directory whose `.env` does not set it.
 
+The run checks first when it starts, before it writes the recovery checkpoint: a brain that is managed then, and that
+the run cannot carry, is refused with no checkpoint written, so a refused run never leaves a checkpoint file behind.
 The run checks again at the write fence, because a brain can turn managed between the plan and the run. A run whose
 approved plan read the brain as unmanaged is refused if the brain is managed by then, even with the switch on: the plan
 the user approved named no managed-mode losses. Before the drain the run asks the build's Rust engine whether its seed

@@ -103,6 +103,12 @@ function inHome<T>(w: World, fn: () => Promise<T>): Promise<T> {
 
 const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
 
+/** The recovery checkpoint files of `w`'s brain (none when the run directory was never made). */
+function checkpointFiles(w: { deps: { brainKey: string } }): string[] {
+  const dir = swapRunDir(w.deps.brainKey);
+  return existsSync(dir) ? readdirSync(dir).filter(f => f.startsWith('checkpoint-')) : [];
+}
+
 async function expectRefused(p: Promise<unknown>, reason: string): Promise<void> {
   const error = await p.then(() => null, (e: unknown) => e);
   expect(error).toBeInstanceOf(OperationError);
@@ -327,7 +333,8 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   }, 180_000);
 
   // A managed brain can reach the run although the plan refused it: the plan check runs before the approval, and the brain
-  // can turn managed since. The fence step checks again, before the drain, so nothing is drained, fenced or switched.
+  // can turn managed since. The run checks again before the recovery checkpoint, so a refusal costs no checkpoint work and
+  // nothing is written, drained, fenced or switched; the fence step checks once more before the drain.
   // `approved` is the managed mode the approved plan read (the run record's `managed`); `says` is the refusal's cause.
   for (const [label, over, config, approved, says] of [
     ['the switch off', {}, null, true, 'The managed-swap switch is off'],
@@ -335,7 +342,7 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     ['the switch on in config but a seed plan that does not copy the managed-mode tables', {}, 'true', true, 'seed plan does not copy the managed-mode tables'],
     ['the switch on but a plan approved while the brain was unmanaged', { managedSwapEnv: '1' }, null, false, 'The approved plan read this brain as unmanaged'],
   ] as const) {
-    test(`a brain that is managed when the run reaches the fence, with ${label}, is refused managed_storage before the drain`, async () => {
+    test(`a brain that is managed when the run starts, with ${label}, is refused managed_storage before the recovery checkpoint`, async () => {
       const w = await open(over);
       await w.primary.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       if (config !== null) await w.primary.setConfig('engine.swap.managed', config);
@@ -343,9 +350,11 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
       expect(error).toBeInstanceOf(OperationError);
       expect((error as OperationError).reason).toBe('managed_storage');
       expect(String((error as OperationError).why)).toContain(says);
-      expect(String((error as OperationError).why)).toContain('The run stopped before the write fence');
+      expect(String((error as OperationError).why)).toContain('The run stopped before the write fence and before the recovery checkpoint: no checkpoint was written');
       const stopped = readSwapRecord(w.deps.recordPath)!;
-      expect(stopped.state).toBe('checkpointed');
+      expect(stopped.state).toBe('planned');
+      expect(stopped.checkpoint).toBeUndefined();
+      expect(checkpointFiles(w)).toEqual([]);
       expect(stopped.error!.reason).toBe('managed_storage');
       expect(await primaryFenced(w.primary, stopped.run_id)).toBe(false);
       expect(await readGraduationRow(w.primary)).toBeNull();
@@ -446,7 +455,8 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(error).toBeInstanceOf(OperationError);
     expect((error as OperationError).code).toBe('storage_error');
     const stopped = readSwapRecord(w.deps.recordPath)!;
-    expect(stopped.state).toBe('checkpointed');
+    expect(stopped.state).toBe('planned');
+    expect(checkpointFiles(w)).toEqual([]);
     expect(stopped.error!.code).toBe('storage_error');
     expect(stopped.error!.reason).toBeNull();
     expect(await primaryFenced(w.primary, stopped.run_id)).toBe(false);
@@ -462,9 +472,10 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(error).toBeInstanceOf(OperationError);
     expect((error as OperationError).reason).toBe('managed_storage');
     expect(String((error as OperationError).why)).toContain('a writer claims source(s) work-example');
-    expect(String((error as OperationError).why)).toContain('The run stopped before the write fence');
+    expect(String((error as OperationError).why)).toContain('The run stopped before the write fence and before the recovery checkpoint');
     const stopped = readSwapRecord(w.deps.recordPath)!;
-    expect(stopped.state).toBe('checkpointed');
+    expect(stopped.state).toBe('planned');
+    expect(checkpointFiles(w)).toEqual([]);
     expect(await primaryFenced(w.primary, stopped.run_id)).toBe(false);
     expect(configEngine(w)).toBe('pglite');
     expect(await w.primary.isSourceClaimed('work-example')).toBe(true);

@@ -170,8 +170,14 @@ async function fenceStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRun
  * copy the managed-mode tables, so the run refuses with `managed_storage` and keeps the fence and the old authority.
  */
 async function fencedManagedStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRunGate): Promise<void> {
+  await managedStep(record, deps, () => gate(deps.primary, 'fenced'));
+}
+
+/** Runs one managed-mode check and records its refusal: `managed_storage` for a managed refusal, `storage_error` (with no
+ * refusal reason) for a missing or malformed persistence state. Any other error is thrown as it is. */
+async function managedStep(record: SwapRecord, deps: SwapRunDeps, check: () => Promise<void>): Promise<void> {
   try {
-    await gate(deps.primary, 'fenced');
+    await check();
   } catch (error) {
     if (isManagedRefusal(error)) fail(record, deps, record.state, 'managed_storage', 'managed_storage');
     else if (isStorageRefusal(error)) fail(record, deps, record.state, 'storage_error', null);
@@ -201,6 +207,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     if (state === 'succeeded') return record;
     deps.beforeState?.(state);
     if (state === 'planned') {
+      await managedStep(record, deps, () => gate(deps.primary, 'before_checkpoint'));
       const path = join(swapRunDir(deps.brainKey), `checkpoint-${record.run_id}.${deps.postgres ? 'dump' : 'tar'}`);
       // A file here was never recorded (the run stopped before `checkpointed`), so nothing trusts it: replace it.
       rmSync(path, { force: true });

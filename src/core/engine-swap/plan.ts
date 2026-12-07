@@ -248,26 +248,28 @@ export async function rustCarriesManagedMode(rpc: Rpc): Promise<boolean> {
   return MANAGED_MODE_RELATIONS.every(name => carried.has(name));
 }
 
-/** When the run checks managed mode: before the drain, inside the transaction that puts the write fence up, and with the
- * fence already up (`fenced`: before the final verification and before the switch, so a run recorded at `fenced` or
- * `verified` by a build without this check is checked on resume). */
-export type ManagedGatePhase = 'before_drain' | 'in_fence' | 'fenced';
+/** When the run checks managed mode: before the recovery checkpoint (`before_checkpoint`, so a refused run writes no
+ * checkpoint), before the drain, inside the transaction that puts the write fence up, and with the fence already up
+ * (`fenced`: before the final verification and before the switch, so a run recorded at `fenced` or `verified` by a build
+ * without this check is checked on resume). */
+export type ManagedGatePhase = 'before_checkpoint' | 'before_drain' | 'in_fence' | 'fenced';
 export type ManagedRunGate = (engine: BrainEngine, phase: ManagedGatePhase) => Promise<void>;
 
 /**
- * The run's managed-mode check (fence.ts fencePrimary). The plan check runs before the approval, so a brain can turn managed
- * between the plan and the fence; this check runs again before the drain and inside the fence transaction, after the fence
+ * The run's managed-mode check (run.ts runSwapStates, fence.ts fencePrimary). The plan check runs before the approval, so a
+ * brain can turn managed between the plan and the fence; this check runs again before the recovery checkpoint (so a refused
+ * run writes no checkpoint), before the drain and inside the fence transaction, after the fence
  * triggers lock every table, so the mode it reads is the mode the copy carries. Inside the fence it reads the mode row `FOR
  * SHARE`: on a connection whose default isolation is REPEATABLE READ the transaction's snapshot predates the trigger locks,
  * and a locking read of a row changed since then fails the transaction instead of reading the old mode. A managed brain
  * passes only when this build serves managed mode, the switch is on, the approved plan read the brain as managed
  * (`approvedManaged`, the run record's `managed`), and the Rust seed plan copies the managed-mode tables (asked once per run
- * invocation, before the drain or with the fence up; a brain that turned managed inside the fence was never asked, and refuses).
+ * invocation, before the checkpoint, before the drain or with the fence up; a brain that turned managed inside the fence was never asked, and refuses).
  */
 export function managedRunGate(managedSwapEnv: string | undefined, carries: () => Promise<boolean>, approvedManaged = false): ManagedRunGate {
   let carried: boolean | null = null;
   return async (engine, phase) => {
-    const stage = phase === 'fenced' ? 'fenced' : 'run';
+    const stage = phase === 'fenced' ? 'fenced' : phase === 'before_checkpoint' ? 'run_start' : 'run';
     const use = await assertNotManaged(engine, managedSwapEnv, stage, phase === 'in_fence' ? 'share' : undefined);
     if (!use) return;
     if (!approvedManaged) throw managedStorageError('not_approved', { stage, ...use });

@@ -110,9 +110,9 @@ export function refreshUnsettledError(rows: readonly UnsettledRefresh[]): Operat
 
 /** Why a managed brain is refused (managedStorageError). */
 export type ManagedStorageRefusal = 'unserved' | 'switch_off' | 'not_approved' | 'not_carried';
-/** Where the refusal came from: the plan (before any write), the run (after the checkpoint, before the write fence), or a
- * resumed run with the write fence already up (`fenced`). */
-export type ManagedRefusalStage = 'plan' | 'run' | 'fenced';
+/** Where the refusal came from: the plan (before any write), the run before its recovery checkpoint (`run_start`), the run
+ * after the checkpoint and before the write fence (`run`), or a resumed run with the write fence already up (`fenced`). */
+export type ManagedRefusalStage = 'plan' | 'run_start' | 'run' | 'fenced';
 
 const ENGINE_STATUS_VERIFY = { argv: ['gbrain', 'engine', 'status', '--json'] };
 /** The way out of a fenced run of a managed brain on a build whose swap does not carry managed mode. */
@@ -142,7 +142,8 @@ function managedReason(enabled: boolean, claimed: readonly string[]): string {
 
 /**
  * `engine_swap_refused` / `managed_storage`: the plan checks it before any readiness criterion, next to the refresh gate, and
- * the run checks it again before the drain and inside the fence transaction (plan.ts managedRunGate). `unserved`: the Rust
+ * the run checks it again before the recovery checkpoint, before the drain and inside the fence transaction (plan.ts
+ * managedRunGate). `unserved`: the Rust
  * engine of this build does not serve managed mode (plan.ts rustHoldsManagedStorage). `switch_off`: it does, but the
  * managed-swap switch is off (plan.ts managedSwapSwitch). `not_carried`: the switch is on, but the Rust seed plan does not copy
  * the managed-mode tables (plan.ts rustCarriesManagedMode), so a cutover would leave the brain unmanaged.
@@ -151,13 +152,15 @@ export function managedStorageError(kind: ManagedStorageRefusal = 'unserved', op
   const row = SWAP_RECOVERY.managed_storage;
   const reason = managedReason(opts.enabled ?? true, opts.claimed ?? []);
   const uses = `This brain uses managed storage (${reason}).`;
-  const run = opts.stage === 'run';
+  const run = opts.stage === 'run' || opts.stage === 'run_start';
   const fenced = opts.stage === 'fenced';
   const changed = fenced
     ? 'The run stopped with the write fence up: the recovery checkpoint and the fence are kept, nothing more was copied, authority was not switched, and the brain keeps its current engine but refuses writes until the run finishes.'
-    : run
-      ? 'The run stopped before the write fence: the recovery checkpoint is kept, nothing was copied or switched, and the brain keeps its current engine.'
-      : 'The swap refuses now, before anything is read or written.';
+    : opts.stage === 'run_start'
+      ? 'The run stopped before the write fence and before the recovery checkpoint: no checkpoint was written, nothing was copied or switched, and the brain keeps its current engine.'
+      : run
+        ? 'The run stopped before the write fence: the recovery checkpoint is kept, nothing was copied or switched, and the brain keeps its current engine.'
+        : 'The swap refuses now, before anything is read or written.';
   const nothing = fenced ? 'Nothing more was copied or switched; the write fence stays up.' : run ? 'Nothing was copied or switched.' : 'Nothing changed.';
   const ask = fenced
     ? 'Ask the user how to finish the fenced run (fix); nothing more was copied or switched.'
