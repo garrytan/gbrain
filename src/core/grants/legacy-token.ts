@@ -40,6 +40,7 @@ import {
   tokenGrantFromPermissions, validatePrincipalGrant, TOKEN_GRANT_COLUMNS, type LegacyGrantAxis, type PrincipalGrant, type PrivateFactsGrant, type PrivatePagesGrant,
 } from './model.ts';
 import { parsePrivateFactsFlag, parsePrivatePagesFlag, parseReadSharedFlag } from './cli.ts';
+import { tokenGrantWithObservedRevision } from './token-revision.ts';
 
 export type { LegacyGrantAxis } from './model.ts';
 
@@ -417,17 +418,17 @@ export async function migrateLegacyTokens(engine: BrainEngine, opts: { dryRun: b
  */
 export async function resolveTokenGrant(sql: SqlQuery, row: Record<string, unknown>, engine?: Pick<BrainEngine, 'convertLegacyAccessTokenGrant'>): Promise<PrincipalGrant> {
   const grant = grantFromTokenRow(row);
-  if (grant.shape !== 'legacy_permissions' || grant.permissionsMalformed || !('source_grant' in row)) return grant;
+  if (grant.shape !== 'legacy_permissions' || grant.permissionsMalformed || !('source_grant' in row)) return tokenGrantWithObservedRevision(grant);
   // With an engine the conversion is its member (engine-sql/access-credentials.ts LEGACY_TOKEN_CONVERT_SQL, the same
   // statement), so a store with no raw SQL (the Rust engine) converts too.
   if (engine) {
     try {
       const converted = await engine.convertLegacyAccessTokenGrant(String(row.id), tokenGrantColumnArrays(grant));
-      if (converted) return grantFromTokenRow(converted);
+      if (converted) return tokenGrantWithObservedRevision(grantFromTokenRow(converted));
     } catch {
       // As below: authorize with the identical in-memory conversion.
     }
-    return grant;
+    return tokenGrantWithObservedRevision(grant, grant.revision + 1);
   }
   const [kind, write, reads, ops, holders] = tokenGrantColumnValues(grant);
   try {
@@ -438,11 +439,11 @@ export async function resolveTokenGrant(sql: SqlQuery, row: Record<string, unkno
       WHERE id IN (SELECT id FROM access_tokens WHERE id = ${String(row.id)}::uuid AND source_grant IS NULL FOR UPDATE SKIP LOCKED)
       RETURNING *
     `;
-    if (converted) return grantFromTokenRow(converted);
+    if (converted) return tokenGrantWithObservedRevision(grantFromTokenRow(converted));
   } catch {
     // Read-only role or transient failure: authorize with the identical in-memory conversion.
   }
-  return grant;
+  return tokenGrantWithObservedRevision(grant, grant.revision + 1);
 }
 
 /**

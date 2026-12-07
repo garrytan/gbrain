@@ -32,6 +32,9 @@ import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { openPrincipalSession } from '../src/core/rust-engine/principal-session.ts';
 import { withHttpPrincipalSession } from '../src/core/rust-engine/served/http-session.ts';
 import { grantFromTokenRow, permissionsMirror, tokenGrantColumnArrays } from '../src/core/grants/model.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { OWNER_IPC_REMOTE_HAND_READS, OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { bindCredential } from '../src/core/access/members.ts';
@@ -288,6 +291,32 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
       const grant = grantFromTokenRow(row as never);
       await hostEngine().writeAccessTokenGrant(String(row.id), { scopes: null, permissions: permissionsMirror(grant, row.permissions), columns: tokenGrantColumnArrays(grant) });
     };
+
+    test('verified legacy fallback keeps the native stored fence when its logical revision equals the first real rescope', async () => {
+      const secret = 'secret-legacy-fence';
+      await token('legacy-fence-key', secret, 'alice-example', ['read', 'write']);
+      const before = (await hostEngine().readActiveAccessTokenByHash(hashToken(secret), 'transport'))!;
+      expect(before.source_grant).toBeNull();
+      const mutable = engine as unknown as { convertLegacyAccessTokenGrant: (...args: unknown[]) => Promise<null> };
+      mutable.convertLegacyAccessTokenGrant = async () => null; // A skipped/locked conversion; every read and native session is real.
+      const verify = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(secret, { touch: false }) as unknown as Promise<AuthInfo>;
+      const run = (auth: AuthInfo) => withHttpPrincipalSession(engine, secret,
+        async session => session!.run('get_page', { readOnly: true }, async () => 'ran')
+          .then(ran => ({ ran }), (e: { code?: string; detail?: string }) => ({ code: e.code, detail: e.detail })),
+        auth.member, auth.grantRevision, auth.principal);
+      try {
+        const auth = await verify();
+        expect(auth.grantRevision).toBe(Number(before.grant_revision) + 1);
+        expect(await run(auth)).toEqual({ ran: 'ran' });
+        const grant = grantFromTokenRow(before);
+        await hostEngine().writeAccessTokenGrant(String(before.id), { scopes: null,
+          permissions: permissionsMirror(grant, before.permissions), columns: tokenGrantColumnArrays(grant) });
+        const fresh = await verify();
+        expect(fresh.grantRevision).toBe(auth.grantRevision); // The public number alone cannot detect this real rescope.
+        expect(await run(auth)).toEqual({ code: 'permission_denied', detail: 'reason=grant_moved' });
+        expect(await run(fresh)).toEqual({ ran: 'ran' });
+      } finally { delete (mutable as { convertLegacyAccessTokenGrant?: unknown }).convertLegacyAccessTokenGrant; }
+    });
 
     test('a session opened under the revision the handler saw runs; one opened after a rescope refuses grant_moved and runs nothing', async () => {
       const seen = grantFromTokenRow(await aliceRow() as never).revision;

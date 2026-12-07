@@ -10,6 +10,7 @@
 import { storeMultiuser } from '../access-self-check.ts';
 import { servedMultiuserClient } from './remote-whole-ops.ts';
 import { ownerKeyIsLive } from './post-call-recheck.ts';
+import { observedGrantRevision } from '../../grants/token-revision.ts';
 
 type HttpEngine = { kind?: unknown; openStoreIfOpen?: (member: string) => object | null; capabilities?: ReadonlySet<string>;
   ownerRole?: unknown; ownerStoreMultiuser?: unknown; storeFor?: (member: string) => Promise<object> };
@@ -49,11 +50,16 @@ type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRu
  * Runs one HTTP tool call of a multi-user Rust brain in a principal session opened from `bearer` (I-6 steps 1-8): the
  * store admits a live key bound to an enabled member (a front with no store: the owner's key only); every other
  * credential gets the session's one `permission_denied`, raised inside the dispatcher so it answers in the usual error envelope, before any tool runs. The session is released when
- * the call ends. `grantRevision` is the revision the handler's own bearer check saw (AuthInfo.grantRevision; the callers pass it for access-token keys only, whose row the session reads too), and `member` the member it saw: a session whose grant is at another revision (the token was rescoped between that check and this open) or whose token is now bound to another member (a rebind writes the binding, not the grant, so the revision stays) refuses `permission_denied`, detail `reason=grant_moved`, so the handler never serves a call under a grant or a member it no longer holds. Off (`rustHttpServing` false), `fn` runs with no session, exactly as before. A call that arrives while
+ * the call ends. `grantRevision` is the public AuthInfo revision; the verified `credential` retains the exact stored
+ * revision used as the fence, and `member` is the member the handler saw. A different stored revision or binding refuses
+ * `permission_denied`, detail `reason=grant_moved`, before the handler can use stale authority. Off (`rustHttpServing`
+ * false), `fn` runs with no session, exactly as before. A call that arrives while
  * this process takes the brain over waits for the store, so it is gated as the store decides, never let through ungated.
  */
 export async function withHttpPrincipalSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
   member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null, readOnly = false): Promise<T> {
+  // The public conversion-equivalent revision is not the raw row epoch (notably legacy 0 versus converted 1).
+  grantRevision = observedGrantRevision(credential, grantRevision);
   const rust = engine as HttpEngine & { addon?: object };
   // A process taking the brain over is already the owner but has no store yet, so neither a store nor a storeless front
   // would decide: wait for the open, then decide on the store. A store that fails to open refuses with its own error.

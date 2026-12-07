@@ -6,6 +6,7 @@ import type { Principal } from '../persistence/model.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import { hasScope } from '../scope.ts';
+import { authGrantRevision } from '../grants/token-revision.ts';
 
 const deny = (): never => {
   throw new OperationError('permission_denied', 'An intact, current skills_member_self grant and explicit operation approval are required. Membership grants no other authority.',
@@ -66,6 +67,6 @@ export async function memberAuthority(ctx: OperationContext, operation: string):
   const servingEpoch = await ctx.engine.readSharedSkillServingEpoch();
   if (servingEpoch === null) deny();
   const digest = createHash('sha256').update(JSON.stringify({ principal, grant, sources, issued: auth?.issuedScopes, original: auth?.allowedOperations,
-    scopes: auth?.scopes, revision: auth?.grantRevision, serving_epoch: servingEpoch })).digest('hex');
+    scopes: auth?.scopes, revision: authGrantRevision(auth), serving_epoch: servingEpoch })).digest('hex');
   return { principal, digest, ctx };
 }

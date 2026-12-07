@@ -337,7 +337,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       const auth: AuthInfo = {
         token,
         clientId: rowId,
-        principal: { kind: 'legacy_token', id: rowId },
+        principal: grant.principal,
         ...withAttestRight(binding, row, 'legacy'),
         clientName: rowName,
         scopes: grant.scopes,
