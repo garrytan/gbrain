@@ -14,6 +14,7 @@ import { carryChunkMetadata } from '../embed-stale.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { normalizeAliasList } from '../search/alias-normalize.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
+import { TRUST_TIER_TRIGGER, type TrustTable } from '../trust/schema.ts';
 import {
   canonical, differingParts, embeddingsAgree, FACT_FIELDS, FILE_FIELDS, hashOf, readConfig, readFacts, readOpenLoops,
   PAGE_PARTS, readPageImage, readSources, refKey, TAKE_FIELDS, type FactImage, type PageImage, type PagePart, type PageRef,
@@ -202,6 +203,22 @@ async function writeLinks(tx: BrainEngine, d: PageDiff): Promise<void> {
   }
 }
 
+/**
+ * Runs `fn` on one transaction of the run with the tier trigger (`gbrain_stamp_trust_tier`) off on `tables`. The copy
+ * writes the Rust engine's rows as they are: the trigger would read each write as an unattributed one, reset an
+ * inserted row to `unknown` (an upsert's insert half too, before its update half runs), and refuse any write to a page
+ * in a guest source that no listed writer made. Only that one trigger, only on the tables named, only until this
+ * transaction commits: the DDL rolls back with it, and the run's write fence (a different trigger, ENABLE ALWAYS)
+ * stays up. The trigger is back on before the commit, so the later no-content updates still cap a guest page at its
+ * source's ceiling.
+ */
+async function withoutTierStamp<T>(tx: BrainEngine, tables: readonly TrustTable[], fn: () => Promise<T>): Promise<T> {
+  for (const t of tables) await tx.executeRaw(`ALTER TABLE ${t} DISABLE TRIGGER ${TRUST_TIER_TRIGGER}`);
+  const out = await fn();
+  for (const t of tables) await tx.executeRaw(`ALTER TABLE ${t} ENABLE TRIGGER ${TRUST_TIER_TRIGGER}`);
+  return out;
+}
+
 export interface CopyReport { pages: number; facts: number; open_loops: number; config: number; sources: number }
 
 /**
@@ -228,7 +245,7 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
   }
   let done = 0;
   for (const d of diff.pages) {
-    await run(tx => writePage(tx, d));
+    await run(tx => withoutTierStamp(tx, ['pages', 'takes', 'timeline_entries'], () => writePage(tx, d)));
     if (++done % 100 === 0) progress?.(`failback: ${done}/${diff.pages.length} pages written`);
   }
   for (const d of diff.pages) if (d.rust && (!d.primary || d.parts.includes('links'))) await run(tx => writeLinks(tx, d));
@@ -241,7 +258,7 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
   }
   if (diff.facts.add.length || diff.facts.change.length || diff.facts.remove.length) {
     const vt = await vectorType(primary, 'facts');
-    await run(async tx => {
+    await run(tx => withoutTierStamp(tx, ['facts'], async () => {
       if (diff.facts.remove.length) await tx.executeRaw('DELETE FROM facts WHERE id = ANY($1::bigint[])', [diff.facts.remove]);
       const ids = [...diff.facts.add, ...diff.facts.change].sort((a, b) => a - b);
       const cols = [...FACT_FIELDS, 'embedding'];
@@ -253,7 +270,7 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
         const sup = rFacts.get(id)!.row.superseded_by;
         if (sup != null) await tx.executeRaw('UPDATE facts SET superseded_by = $1 WHERE id = $2', [sup, id]);
       }
-    });
+    }));
   }
   if (diff.open_loops.add.length || diff.open_loops.change.length || diff.open_loops.remove.length) {
     const cols = (await primary.executeRaw<{ column_name: string; data_type: string }>(
