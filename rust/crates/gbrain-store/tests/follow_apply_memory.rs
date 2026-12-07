@@ -135,6 +135,8 @@ const FILLER_TO_SORT: u32 = 0xFFFF_0101;
 /// `filler` more links from page 100 to page 101, one link type each. Every row has a digest entry.
 fn store_with_links(dir: &TempDir, filler: u32) -> Store {
     let s = open(dir);
+    s.configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
     let import = |relation: &str, rows: Vec<SeedRow>, digests: Vec<DigestInput>| {
         s.import_relation_with_digests(SEED, relation, rows, &digests)
             .unwrap();

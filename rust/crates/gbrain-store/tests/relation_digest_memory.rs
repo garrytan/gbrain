@@ -39,6 +39,8 @@ fn hex(bytes: &[u8]) -> String {
 fn the_whole_relation_digest_holds_one_entry_at_a_time() {
     let dir = TempDir::new("relation-digest-memory");
     let s = open(&dir);
+    s.configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
     let rows: Vec<SeedRow> = (0..ROWS)
         .map(|i| {
             [("key", format!("k{i:06}")), ("value", "v".to_owned())]

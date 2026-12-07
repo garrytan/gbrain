@@ -330,6 +330,9 @@ fn a_file_that_was_not_closed_cleanly_is_refused_not_repaired() {
 fn a_seeded_store_copy_carries_and_checks_its_relation_digests() {
     let dir = TempDir::new("verify-seeded");
     let store = Store::open_dir(&dir.path().join("brain"), plain()).unwrap();
+    store
+        .configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
     let row = |k: &str, v: &str| -> gbrain_store::seed::SeedRow {
         [("key", k), ("value", v)]
             .iter()
