@@ -308,6 +308,15 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
 }
 
 /**
+ * D2: whether a remote caller must treat page `slug` of `sourceId` as missing: the caller may not read it, or no live row
+ * holds it (never written, soft-deleted or purged). False for a local caller.
+ */
+export async function remoteTargetUnreadable(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string): Promise<boolean> {
+  if (remote === false) return false;
+  return await remoteTargetHidden(engine, remote, sourceId, slug) || !await engine.readPageSnapshot(slug, { sourceId });
+}
+
+/**
  * GBRA-431: for the (source_id, slug) pairs among `pages`, keyed `${source_id}\u0000${slug}`, which name any page row
  * (`known`, soft-deleted rows included) and which name a live page the current remote caller can read (`readable`).
  * A slug with no live page row (never written, deleted, purged or renamed) is not readable, so a caller that must

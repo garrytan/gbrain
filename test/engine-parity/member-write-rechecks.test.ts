@@ -27,7 +27,8 @@
  *    runs takes no timeline entry and no backlink, nor does one renamed after the call chose it by its title.
  *  - Contract (D2): the backlink is made only to a source page the caller reads when the link is saved. A source page
  *    that appears, hidden from the caller, while the call runs gets no link, and the reply's backlinkCreated is the one
- *    a missing source page gets, so it never tells the caller that a page it cannot read exists.
+ *    a missing source page gets, so it never tells the caller that a page it cannot read exists. A soft-deleted source
+ *    page answers as a missing one.
  *  - Seam: none for F2. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
  *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
@@ -414,4 +415,18 @@ describe('engine parity: D2, the backlink never tells the caller that a source p
       expect(arms().length).toBeGreaterThan(0);
     }, 120_000);
   }
+
+  test('a soft-deleted source page gets no backlink, and the reply matches the one a missing source page gets, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.softDeletePage('notes/lunch', { sourceId: SRC });
+      const missing = await extract(arm.engine, 'bob-example', 'Lunch with Lee Example went well.', 'notes/absent');
+      const deleted = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', 'notes/lunch');
+      expect({ backend: arm.backend, outcome: deleted.outcome, links: (await mentionWrites(arm.engine, STUB)).links,
+        backlinkCreated: entityResult(deleted.reply, STUB)?.backlinkCreated, missing: entityResult(missing.reply, OTHER)?.backlinkCreated })
+        .toEqual({ backend: arm.backend, outcome: 'written', links: 0, backlinkCreated: false, missing: false });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
 });

@@ -209,6 +209,28 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     } });
   }, 180_000);
 
+  // D2: a soft-deleted source page answers as a missing one, even when a link to it was made before it was deleted.
+  test('a member key\'s reply never says a backlink was made to a soft-deleted source page', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const handler = (name: string) => operations.find(o => o.name === name)!.handler;
+      await handler('put_page')(ctx, { slug: 'meetings/gone', content: '---\ntype: meeting\ntitle: Gone\n---\n\nOld notes.\n' });
+      await handler('put_page')(ctx, { slug: 'people/cedar-example', content: '---\ntype: person\ntitle: Cedar Example\n---\n\nSee [Gone](meetings/gone).\n' });
+      await handler('put_page')(ctx, { slug: 'people/dell-example', content: '---\ntype: person\ntitle: Dell Example\n---\n\nA person.\n' });
+      await handler('delete_page')(ctx, { slug: 'meetings/gone', expected_revision: (await engine.readPageSnapshot('meetings/gone'))!.revision });
+      const kept = await engine.executeRaw<{ deleted: boolean }>(`SELECT t.deleted_at IS NOT NULL AS deleted FROM links l JOIN pages f ON f.id=l.from_page_id
+        JOIN pages t ON t.id=l.to_page_id WHERE f.slug='people/cedar-example' AND t.slug='meetings/gone'`);
+      await memberKey(engine);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const deleted = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Cedar Example today.', source_slug: 'meetings/gone' });
+        const missing = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Dell Example today.', source_slug: 'meetings/absent' });
+        const entities = (reply: typeof deleted) => (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action, e.backlinkCreated]);
+        expect({ linkToDeletedKept: kept.some(row => row.deleted), deleted: entities(deleted), missing: entities(missing) })
+          .toEqual({ linkToDeletedKept: true, deleted: [['people/cedar-example', 'updated', false]], missing: [['people/dell-example', 'updated', false]] });
+      } finally { await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
   // Already green before the unmanaged stub fix: the managed stub is a create-only put_page, so a page written at its
   // slug after the call looked is kept. Known limit: the race stops the whole batch with the refusal.
   test('a page written at a new entity\'s slug while the call runs is kept, and the batch stops with the refusal', async () => {

@@ -35,7 +35,7 @@ import { confirmedCoMembers } from './entity-identity.ts';
 import type { SearchResult } from './types.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
-import { remoteTargetHidden } from './persistence/page-visibility.ts';
+import { remoteTargetHidden, remoteTargetUnreadable } from './persistence/page-visibility.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
 import { deriveTrust, lowerDerivedPageIn, lowerToDerivedTier } from './trust/taint.ts';
@@ -408,8 +408,9 @@ async function planEntityOnce(
     const link = async (target: BrainEngine) => {
       await target.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
       // D2: the source page is read again after the link, in its transaction: one a remote caller cannot read now (one
-      // that appeared hidden since the call looked) rolls the link back, so the reply is the one a missing page gets.
-      if (remoteCaller && await remoteTargetHidden(target, ctx!.remote, sourceId, request.sourceSlug)) throw new Error('source page hidden');
+      // that appeared hidden since the call looked, or a soft-deleted one) rolls the link back, so the reply is the one
+      // a missing page gets.
+      if (remoteCaller && await remoteTargetUnreadable(target, ctx!.remote, sourceId, request.sourceSlug)) throw new Error('source page unreadable');
     };
     backlinkCreated = stub ? (await onWrittenStub(engine, stub, link)) !== null
       : (remoteCaller ? await maintenanceTransaction(engine, link) : await link(engine), true);
@@ -552,10 +553,13 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
           WHERE p.source_id=$1 AND p.slug=$2 AND te.date=$3::date AND te.summary=$4 AND COALESCE(te.source,'')=$5`, [step.sourceId, slug, stored.date, stored.summary, stored.source]);
         await lowerToDerivedTier(tx, 'timeline_entries', rows.map(row => Number(row.id)), step.derivation.trust);
       }, step.derivation.trust);
-      // D2: a source page the caller cannot read answers as a missing one, so the reply never says a link to it exists.
-      const backlinkCreated = (await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
-        WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 LIMIT 1`, [step.sourceId, slug, step.sourceSlug])).length > 0
-        && !await remoteTargetHidden(engine, ctx.remote, step.sourceId, step.sourceSlug);
+      // D2: a source page the caller cannot read, or one with no live row, answers as a missing one, so the reply never
+      // says a link to it exists. The source page is checked first and the link read after, between live rows only: a
+      // page hidden or removed in between leaves no link that the second read can find.
+      const backlinkCreated = !await remoteTargetUnreadable(engine, ctx.remote, step.sourceId, step.sourceSlug)
+        && (await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
+        WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL LIMIT 1`,
+        [step.sourceId, slug, step.sourceSlug])).length > 0;
       return { ...step.result, timelineAdded: step.entry !== null, backlinkCreated };
     } catch (error) { return { error }; }
   }));
