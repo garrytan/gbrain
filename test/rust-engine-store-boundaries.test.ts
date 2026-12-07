@@ -1069,6 +1069,7 @@ describe('check-store-boundaries.mjs', () => {
     expect(out).toContain("<'a>");
   });
 const SRC = STORE_SRC;
+type BanDiagnostic = 'invalidAttributePath' | 'absoluteAttributePath' | 'generatedBinding' | 'emptyCfg' | 'include' | 'macroUse' | 'macroDomainPath' | 'computedMacroPath' | 'escapedPathString';
 type SetupHelpers = {
   allow: (root: string, from: string, to: string) => void;
   addDomain: (root: string, module: string, domain: string) => void;
