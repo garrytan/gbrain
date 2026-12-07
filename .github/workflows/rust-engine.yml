@@ -56,19 +56,21 @@ name: Rust engine
 #   - The macOS addon cell runs on pushes to master, on workflow_dispatch, and on pull requests
 #     that change rust/**, the loader files (src/core/rust-engine.ts, src/core/rust-engine/**) or
 #     this workflow file (a change to the cell's own steps is tested on macOS before it lands).
-#     macOS runners are the landing line's bottleneck. Covered by every push to master.
+#     The schedule runs only the Linux cell. macOS runners are the landing line's bottleneck.
+#     Covered by every push to master.
 #   - The cargo-deny advisory check runs on a pull request only when it changes rust/** (which
 #     holds rust/Cargo.lock), so a new RustSec advisory cannot turn an unrelated pull request red.
-#     Covered by every push to master and the daily Rust engine schedule, which runs only `checks`.
+#     Covered by every push to master and the daily Rust engine schedule.
 #   - The keyword-goldens job runs on a pull request only when it changes rust/**, and not on the
 #     schedule. It compares committed files with PostgreSQL 18.6 output, which does not drift.
 #     Covered by every push to master.
-#   - The shadow-follow jobs run on every event this workflow runs on except the schedule. The pull_request
-#     path list also names the shadow seed and follow test files and their helpers, so a pull request that
-#     changes only those files runs it. The push list does not: the scope job turns the macOS addon cell on for
-#     every push, so a push path would start macOS runs for a Linux-only job. Master pushes that already match
-#     (src/shadow/**, rust/** and the others) run it. Covered by those pushes and by every pull request that
-#     changes the test files.
+#   - The push list leaves out most shadow seed and follow test files and their helpers, and package.json,
+#     which the pull_request list names: the scope job turns the macOS addon cell on for every push, so a push
+#     path would start macOS runs for Linux-only tests (package.json changes in about a quarter of master
+#     commits). Covered by every pull request that changes those files, by master pushes that already match
+#     (src/shadow/**, rust/** and the others), and by the daily schedule, which runs every Linux job that loads
+#     the addon. Without the addon these files skip and exit 0, so a file a job here names must match the
+#     pull_request list and run on the schedule (test/scripts/rust-engine-path-filter.test.ts).
 
 on:
   pull_request:
@@ -105,6 +107,17 @@ on:
       - 'test/e2e/shadow-write*.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
+      - 'test/shadow-write-compare.test.ts'
+      - 'test/shadow-drill-addon.test.ts'
+      - 'test/rust-cli-source-target.test.ts'
+      - 'test/shadow-writer-seed.test.ts'
+      - 'test/shadow-store-admission-format7.test.ts'
+      - 'test/shadow-closure-drop-reads.test.ts'
+      - 'test/backup-rust-restore-format7-seed.test.ts'
+      - 'src/cli.ts'
+      - 'src/commands/search.ts'
+      - 'scripts/run-with-receipt.sh'
+      - 'package.json'
       - '.github/workflows/rust-engine.yml'
   push:
     branches: [master]
@@ -129,10 +142,22 @@ on:
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
+      - 'test/shadow-write-compare.test.ts'
+      - 'test/shadow-drill-addon.test.ts'
+      - 'test/rust-cli-source-target.test.ts'
+      - 'test/shadow-writer-seed.test.ts'
+      - 'test/shadow-store-admission-format7.test.ts'
+      - 'test/shadow-closure-drop-reads.test.ts'
+      - 'test/backup-rust-restore-format7-seed.test.ts'
+      - 'src/cli.ts'
+      - 'src/commands/search.ts'
+      - 'scripts/run-with-receipt.sh'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
   schedule:
-    - cron: '17 7 * * *'  # daily 07:17 UTC: cargo-deny advisories on master (checks job only)
+    # Daily 07:17 UTC on master: cargo-deny advisories, and every Linux job that loads the addon (no macOS cell), so a
+    # master change that the path lists miss still runs the addon tests within a day.
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read
@@ -173,6 +198,8 @@ jobs:
           set -euo pipefail
           rust=true
           macos=true
+          # The schedule tests master on Linux only; macOS minutes cost more and every push already runs that cell.
+          [ "$EVENT" = schedule ] && macos=false
           if [ "$EVENT" = pull_request ]; then
             if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
               && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
@@ -281,7 +308,6 @@ jobs:
   # output, so it starts with the scope job.
   linux-addon:
     name: Build the Linux addon once
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -482,14 +508,14 @@ jobs:
           key: ${{ steps.cachename.outputs.value }}
 
   # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
-  # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
+  # the header); the schedule runs only the Linux cell. macOS minutes cost more than Linux.
   # The Linux cell takes the addon linux-addon built; the macOS cell builds its own. The job waits for linux-addon
   # but still runs when it failed, so the macOS cell keeps its result; the Linux cell then fails at its download,
   # unless the cache holds an addon that passed its smoke test from the same rust/ tree, build scripts and workflow file.
   addon:
     name: Addon and Bun smoke / ${{ matrix.target }}
     needs: [scope, linux-addon]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' }}
+    if: ${{ !cancelled() && needs.scope.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -869,8 +895,9 @@ jobs:
           name: gbrain-engine-addon-${{ matrix.target }}
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
           if-no-files-found: error
-          # The Nov 26 shadow build's addon is the evidence file's addon: keep it for the whole shadow window.
-          retention-days: 90
+          # The Nov 26 shadow build's addon is the evidence file's addon: keep it for the whole shadow window. A
+          # scheduled run's copy is only a test input, so it is kept for a week.
+          retention-days: ${{ github.event_name == 'schedule' && 7 || 90 }}
 
   # The shadow seed and follow tests that seed and follow a PGLite primary with the built addon. They run in their own
   # job, next to the PostgreSQL job below, so the two halves no longer run one after the other. The env vars make a
@@ -878,7 +905,6 @@ jobs:
   shadow-follow:
     name: Shadow seed and follow with the Rust addon and PGLite
     needs: linux-addon
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -942,7 +968,6 @@ jobs:
   shadow-follow-pg:
     name: Shadow seed and follow with the Rust addon and PostgreSQL
     needs: linux-addon
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -1051,7 +1076,6 @@ jobs:
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" shadow-follow-pg
 
-  # Event parity (docs/TESTING.md#event-parity): the schedule runs only `checks`.
   # Check mode only: each command exits 1 if a committed file differs from what PostgreSQL 18.6 produces.
   # Event parity (docs/TESTING.md#event-parity): runs on every event this workflow runs on except the
   # schedule, and on a pull request only when it changes rust/** (the scope job), like the advisory check.

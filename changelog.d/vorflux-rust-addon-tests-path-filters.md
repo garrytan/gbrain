@@ -1,0 +1,8 @@
+**Seven Rust addon test files now run when they or the code they test change, and every night on master.**
+
+### Fixed
+- `.github/workflows/rust-engine.yml` is the only workflow with the built addon for seven test files (the shadow write comparison, the restore drill, `--source` on a Rust brain, the shadow writer seed, the format 7 store admission, closure drop reads and the format 7 restore seed). Without the addon they skip and pass, and neither path list named them or `src/cli.ts`, `src/commands/search.ts` and `scripts/run-with-receipt.sh`, so two master changes in November shipped with no run of them. Both path lists now name them, and the pull_request list also names `package.json`.
+- The daily Rust engine schedule now runs every Linux job that loads the addon (the addon build, the addon job's Linux cell and both shadow seed and follow jobs), not only the format, clippy, unit test and advisory checks. A master change that the path lists miss runs these tests within a day. The schedule adds no macOS cell, and its addon artifact is kept for 7 days.
+- A new test fails when a test file a job in that workflow names is not in the pull_request path list or does not run on the schedule.
+
+Cost, measured on the last 30 days of master: the pull requests that start this workflow go from 260 to 353 of 1,017 merged changes (most of the new ones change `package.json`), and master pushes from 252 to 257. The schedule adds about one hour of Linux runner time a day. The push list leaves `package.json` out: it changes in about a quarter of master commits, and each push run starts a macOS cell.
