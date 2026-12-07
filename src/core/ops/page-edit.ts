@@ -66,7 +66,7 @@ const edit_page: Operation = {
       }
       return { dry_run: true, action: 'edit_page', slug: p.slug };
     }
-    return submitPageMutation(ctx, { operation: 'edit_page', params: p }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
+    return submitPageMutation(ctx, { operation: 'edit_page', params: p, includeDanglingLinks: true }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
   },
 };
 
