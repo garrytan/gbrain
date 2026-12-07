@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { parseModelJSON } from '../src/core/cross-modal-eval/json-repair.ts';
+import { aggregate } from '../src/core/cross-modal-eval/aggregate.ts';
 
 describe('cross-modal-eval/json-repair', () => {
   test('parses clean JSON', () => {
@@ -84,5 +85,189 @@ describe('cross-modal-eval/json-repair', () => {
     const out = parseModelJSON(raw);
     expect(out.scores.goal!.score).toBe(7);
     expect(out.scores.depth!.score).toBe(8);
+  });
+
+  test('multiline JSON with trailing comma preserves all dimensions and never collapses CORRECTNESS into "scores"', () => {
+    const raw = [
+      '{',
+      '  "scores": {',
+      '    "CORRECTNESS": { "score": 10, "feedback": "Matches the expected answer." },',
+      '    "DIRECTNESS": { "score": 8, "feedback": "Concise factual reply." },',
+      '  },',
+      '  "overall": 9,',
+      '  "improvements": ["1. Keep answers concise and direct.",]',
+      '}',
+    ].join('\n');
+    const out = parseModelJSON(raw, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
+    expect(out._repaired).toBeUndefined();
+    expect(Object.keys(out.scores).sort()).toEqual(['CORRECTNESS', 'DIRECTNESS']);
+    expect(out.scores.CORRECTNESS!.score).toBe(10);
+    expect(out.scores.DIRECTNESS!.score).toBe(8);
+    expect(out.scores.scores).toBeUndefined();
+    expect(out.overall).toBe(9);
+    expect(out.improvements).toEqual(['1. Keep answers concise and direct.']);
+  });
+
+  test('nuclear option on truncated/malformed wrapped JSON never crosses "scores": { into the first dimension', () => {
+    const raw = [
+      '{',
+      '  "scores": {',
+      '    "CORRECTNESS": { "score": 10, "feedback": "States "mint tea" accurately." },',
+      '    "DIRECTNESS": { "score": 8, "feedback": "No preamble." }',
+      '  },',
+      '  "overall": 9,',
+      '  "improvements": ["1. Keep replies direct and factual."',
+    ].join('\n');
+    const out = parseModelJSON(raw, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
+    expect(out._repaired).toBe(true);
+    expect(out.scores.scores).toBeUndefined();
+    expect(out.scores.CORRECTNESS!.score).toBe(10);
+    expect(out.scores.DIRECTNESS!.score).toBe(8);
+  });
+
+  test('repairs multiple embedded newlines inside a feedback string without mangling multiline JSON', () => {
+    const raw = [
+      '{',
+      '  "scores": {',
+      '    "CORRECTNESS": { "score": 9, "feedback": "line one\nline two\nline three" },',
+      '    "DIRECTNESS": { "score": 8, "feedback": "ok, } inside string" }',
+      '  },',
+      '  "improvements": []',
+      '}',
+    ].join('\n');
+    const out = parseModelJSON(raw, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
+    expect(out.scores.CORRECTNESS!.score).toBe(9);
+    expect(out.scores.CORRECTNESS!.feedback).toBe('line one\nline two\nline three');
+    expect(out.scores.DIRECTNESS!.feedback).toBe('ok, } inside string');
+  });
+
+  test('rejects primitive or null "scores" key drift ({"scores": 10, ...}) instead of silently producing partial scores', () => {
+    expect(() => parseModelJSON('{"scores": 10, "DIRECTNESS": 8, "improvements": []}')).toThrow(/scores/i);
+    expect(() => parseModelJSON('{"scores": 10}')).toThrow(/scores/i);
+    expect(() => parseModelJSON('{"scores": null, "improvements": []}')).toThrow(/scores/i);
+    expect(() => parseModelJSON('{"scores": [10, 8], "improvements": []}')).toThrow(/scores/i);
+  });
+
+  test('rejects reserved "scores" key inside "scores" object (key-name drift instead of dimension name)', () => {
+    const nestedDrift = JSON.stringify({
+      scores: { scores: 10, DIRECTNESS: 8 },
+      overall: 9,
+      improvements: [],
+    });
+    expect(() => parseModelJSON(nestedDrift)).toThrow(/scores/i);
+
+    const objectDrift = JSON.stringify({
+      scores: { scores: { score: 10, feedback: 'drifted' }, DIRECTNESS: { score: 8 } },
+      overall: 9,
+      improvements: [],
+    });
+    expect(() => parseModelJSON(objectDrift)).toThrow(/scores/i);
+  });
+
+  test('unwraps unambiguous double-nested scores: { scores: { ... } }', () => {
+    const raw = JSON.stringify({
+      scores: {
+        scores: {
+          CORRECTNESS: { score: 10, feedback: 'exact' },
+          DIRECTNESS: { score: 8, feedback: 'direct' },
+        },
+      },
+      overall: 9,
+      improvements: ['1. none'],
+    });
+    const out = parseModelJSON(raw, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
+    expect(out.scores.CORRECTNESS!.score).toBe(10);
+    expect(out.scores.DIRECTNESS!.score).toBe(8);
+    expect(out.scores.scores).toBeUndefined();
+  });
+
+  test('accepts unambiguous top-level dimension objects when outer "scores" wrapper is omitted', () => {
+    const raw = JSON.stringify({
+      CORRECTNESS: { score: 10, feedback: 'exact' },
+      DIRECTNESS: { score: 8, feedback: 'direct' },
+      overall: 9,
+      improvements: ['1. keep concise'],
+    });
+    const out = parseModelJSON(raw, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] });
+    expect(Object.keys(out.scores).sort()).toEqual(['CORRECTNESS', 'DIRECTNESS']);
+    expect(out.scores.CORRECTNESS!.score).toBe(10);
+    expect(out.scores.DIRECTNESS!.score).toBe(8);
+    expect(out.overall).toBe(9);
+  });
+
+  test('does not coerce null, empty string, or boolean scores to 0 and flags missing expected dimensions', () => {
+    const nullScore = JSON.stringify({
+      scores: {
+        CORRECTNESS: { score: null, feedback: 'missing' },
+        DIRECTNESS: { score: 8, feedback: 'ok' },
+      },
+      improvements: [],
+    });
+    const parsedWithoutExpected = parseModelJSON(nullScore);
+    expect(parsedWithoutExpected.scores.CORRECTNESS).toBeUndefined();
+    expect(parsedWithoutExpected.scores.DIRECTNESS!.score).toBe(8);
+
+    expect(() =>
+      parseModelJSON(nullScore, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+
+    const emptyStrScore = JSON.stringify({
+      scores: {
+        CORRECTNESS: { score: '' },
+        DIRECTNESS: { score: false },
+      },
+      improvements: [],
+    });
+    expect(() => parseModelJSON(emptyStrScore)).toThrow(/no usable scores/i);
+  });
+
+  test('rejects missing or renamed dimension keys when expectedDimensions are supplied', () => {
+    const drifted = JSON.stringify({
+      scores: {
+        ACCURACY: { score: 10 },
+        DIRECTNESS: { score: 8 },
+      },
+      improvements: [],
+    });
+    expect(() =>
+      parseModelJSON(drifted, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+  });
+
+  test('3-judge aggregation with clean, trailing-comma multiline, and nested-scores replies yields complete [10, 10, 10]', () => {
+    const expected = ['CORRECTNESS', 'DIRECTNESS'];
+    const slotA = parseModelJSON(
+      JSON.stringify({
+        scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } },
+        overall: 9,
+        improvements: [],
+      }),
+      { expectedDimensions: expected },
+    );
+    const slotB = parseModelJSON(
+      '{\n  "scores": {\n    "CORRECTNESS": { "score": 10, "feedback": "exact" },\n    "DIRECTNESS": { "score": 9, "feedback": "concise" },\n  },\n  "overall": 9.5,\n  "improvements": []\n}',
+      { expectedDimensions: expected },
+    );
+    const slotC = parseModelJSON(
+      JSON.stringify({
+        scores: { scores: { correctness: { score: 10 }, directness: { score: 8 } } },
+        overall: 9,
+        improvements: [],
+      }),
+      { expectedDimensions: expected },
+    );
+    const agg = aggregate({
+      slots: [
+        { ok: true, modelId: 'google:model-a', parsed: slotA },
+        { ok: true, modelId: 'anthropic:model-b', parsed: slotB },
+        { ok: true, modelId: 'deepseek:model-c', parsed: slotC },
+      ],
+    });
+    expect(agg.verdict).toBe('pass');
+    expect(agg.successes).toBe(3);
+    expect(agg.failures).toBe(0);
+    expect(Object.keys(agg.dimensions).sort()).toEqual(['correctness', 'directness']);
+    expect(agg.dimensions.correctness!.scores).toEqual([10, 10, 10]);
+    expect(agg.dimensions.directness!.scores).toEqual([8, 9, 8]);
   });
 });
