@@ -732,3 +732,29 @@ describe('engine parity: a stub write its transaction runs again reports what th
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
+
+describe('engine parity: a storage failure in the write-time check of an existing page fails the call', () => {
+  test('a read that fails while the timeline entry\'s write checks the caller still reads the page fails the call, never reports page_not_found, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      let locked = false, failed = 0;
+      // Only the check in the write transaction of the timeline entry and backlink fails, as a lost connection would:
+      // that transaction locks the page key first, so the planning reads before it succeed.
+      const restores = [overrideMethod(arm.engine, 'lockPageKeys', original => async function (this: unknown, ...args: unknown[]) {
+        if ((args[0] as Array<{ slug: string }>)[0]?.slug === STUB) locked = true;
+        return original.apply(this, args);
+      }), overrideMethod(arm.engine, 'readPageHiddenFromCaller', original => async function (this: unknown, ...args: unknown[]) {
+        if (locked && args[1] === STUB) { failed++; throw new Error('the connection to the database was lost'); }
+        return original.apply(this, args);
+      })];
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { for (const restore of restores) restore(); }
+      const entity = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, failed: failed > 0, failedTheCall: reply.outcome !== 'written', reason: entity?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, failed: true, failedTheCall: true, reason: null, timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});

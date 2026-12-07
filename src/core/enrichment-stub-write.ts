@@ -265,7 +265,12 @@ export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, s
         try {
           await grantStillHolds(tx, stub.authority, stub.slug);
           if (stub.mustRead && await remoteTargetHidden(tx, stub.authority.remote, stub.sourceId, stub.slug)) throw pageNotVisibleError();
-        } catch (error) { refused = true; throw error; }
+        } catch (error) {
+          // Only a typed refusal (a revoked grant, a changed source, a page the caller no longer reads) skips the name;
+          // a storage failure is rethrown and fails the call, so it is never reported as a missing page.
+          refused = error instanceof OperationError && error.code !== 'internal_error';
+          throw error;
+        }
       }
       const value = await step(tx);
       stub.revision = (await writtenAt(tx, stub.sourceId, stub.slug, stub.id))?.revision ?? stub.revision;
