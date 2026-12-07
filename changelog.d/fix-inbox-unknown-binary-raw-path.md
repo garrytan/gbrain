@@ -1,6 +1,6 @@
 **Stop unrecognized inbox-folder files from saving raw local filesystem paths as page bodies.**
 
 ### Fixed
-- Inspect unrecognized file extensions dropped into `InboxFolderSource` as bounded UTF-8 text (`PAGE_MAX_BYTES` cap, `O_NOFOLLOW`, binary magic-byte and NUL-byte checks) so valid text files like `.csv`, `.yaml`, `.xml`, and `.svg` emit their inline UTF-8 content as `text/plain` while binary, oversized, invalid UTF-8, or empty drops are refused in place instead of emitting raw local paths.
-- Reject `unknown` content types, non-text `metadata.is_text` payloads, and binary-signature or NUL-containing bodies inside `ingest_capture` so legacy queued jobs or non-text events never land as junk path notes.
-- Require the leading `RIFF` and big-endian box-size prefixes in `detectBinarySignature` so ordinary text notes mentioning `AVI`, `WAVE`, `WEBP`, or `ftyp` are never misclassified as binary containers.
+- Refuse unrecognized file extensions in place inside `InboxFolderSource` so `.docx`, `.xlsx`, `.pptx`, `.csv`, `.svg`, `.yaml`, `.xml`, and hidden or extensionless drops no longer emit raw local filesystem paths as page bodies while `.md`, `.txt`, `.html`, and `.json` files keep working identically.
+- Reject `metadata.is_text` false payloads, `inbox-folder` or raw-path `unknown` pointers, and NUL-containing bodies inside `ingest_capture` so legacy queued path-pointer jobs never land as junk notes while preserving inline text `unknown` emitters under `gbrain-ingestion-source-v1`.
+- Tighten `detectBinarySignature` to require the 16-byte `SQLite format 3` NUL terminator, non-printable RIFF size headers alongside `RIFF` plus `WEBP`/`WAVE`/`AVI `, and big-endian box-size prefixes on `ftyp` so ordinary English notes are never misclassified as binary containers.

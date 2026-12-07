@@ -40,11 +40,9 @@ import { assertManagedFilesystemWrite } from '../../persistence/filesystem-guard
  */
 
 import { watch, type FSWatcher, type ChokidarOptions } from 'chokidar';
-import { mkdir, rename, readFile, open, lstat } from 'node:fs/promises';
-import { existsSync, statSync, constants as fsConstants } from 'node:fs';
+import { mkdir, rename, readFile, stat, lstat } from 'node:fs/promises';
+import { existsSync, statSync } from 'node:fs';
 import { resolve, basename, join, dirname, extname } from 'node:path';
-import { detectBinaryNullByte, detectBinarySignature } from '../../capture-content.ts';
-import { PAGE_MAX_BYTES } from '../../page-size-policy.ts';
 import {
   computeContentHash,
   type IngestionContentType,
@@ -73,8 +71,8 @@ export interface InboxFolderSourceOpts {
   _watchFactory?: (paths: string, opts: ChokidarOptions) => FSWatcher;
 }
 
-/** Map extension → content_type. Unknown extensions become 'unknown';
- *  handleAdd sniffs them as bounded UTF-8 text and refuses binary/oversized/empty files. */
+/** Map extension → content_type. Unknown extensions become 'unknown' and
+ *  are refused in place by handleAdd so raw filesystem paths never land as notes. */
 function detectContentType(filename: string): IngestionContentType {
   const ext = extname(filename).toLowerCase();
   switch (ext) {
@@ -111,77 +109,6 @@ function detectContentType(filename: string): IngestionContentType {
       return 'video/*';
     default:
       return 'unknown';
-  }
-}
-
-type UnknownTextReadResult =
-  | { ok: true; content: string; sizeBytes: number }
-  | { ok: false; reason: string };
-
-const UNKNOWN_SNIFF_BYTES = 8 * 1024;
-const UNKNOWN_READ_CHUNK_BYTES = 64 * 1024;
-
-async function readBoundedUtf8Text(absPath: string, maxBytes: number): Promise<UnknownTextReadResult> {
-  const flags =
-    fsConstants.O_RDONLY |
-    (fsConstants.O_NOFOLLOW ?? 0) |
-    (fsConstants.O_NONBLOCK ?? 0);
-  const fh = await open(absPath, flags);
-  try {
-    const st = await fh.stat();
-    if (!st.isFile()) return { ok: false, reason: 'not a regular file' };
-    if (st.size === 0) return { ok: false, reason: 'empty file' };
-    if (st.size > maxBytes) {
-      return { ok: false, reason: `size ${st.size} bytes exceeds ${maxBytes}-byte text limit` };
-    }
-
-    const headSize = Math.min(st.size, UNKNOWN_SNIFF_BYTES);
-    const headBuf = Buffer.allocUnsafe(headSize);
-    let headRead = 0;
-    while (headRead < headSize) {
-      const { bytesRead } = await fh.read(headBuf, headRead, headSize - headRead, headRead);
-      if (bytesRead === 0) break;
-      headRead += bytesRead;
-    }
-    if (headRead === 0) return { ok: false, reason: 'empty file' };
-    const head = headBuf.subarray(0, headRead);
-
-    const binSig = detectBinarySignature(head);
-    if (binSig !== null) {
-      return { ok: false, reason: `detected binary format (${binSig})` };
-    }
-    const nulOffset = detectBinaryNullByte(head);
-    if (nulOffset !== -1) {
-      return { ok: false, reason: `binary NUL byte at offset ${nulOffset}` };
-    }
-
-    const chunks: Buffer[] = [head];
-    let total = headRead;
-    while (true) {
-      const toRead = Math.min(UNKNOWN_READ_CHUNK_BYTES, maxBytes - total + 1);
-      const buf = Buffer.allocUnsafe(toRead);
-      const { bytesRead } = await fh.read(buf, 0, toRead, total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      if (total > maxBytes) {
-        return { ok: false, reason: `file grew past ${maxBytes}-byte text limit` };
-      }
-      const slice = buf.subarray(0, bytesRead);
-      if (slice.includes(0)) {
-        return { ok: false, reason: 'binary NUL byte in file body' };
-      }
-      chunks.push(slice);
-    }
-
-    const full = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
-    try {
-      const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(full);
-      return { ok: true, content, sizeBytes: total };
-    } catch {
-      return { ok: false, reason: 'invalid UTF-8 byte sequence' };
-    }
-  } finally {
-    await fh.close();
   }
 }
 
@@ -256,16 +183,25 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
     }
 
     const filename = basename(absPath);
-    let contentType = detectContentType(filename);
+    const contentType = detectContentType(filename);
+    if (contentType === 'unknown') {
+      ctx.logger.warn(
+        `inbox-folder: refused unsupported file ${filename} (unrecognized extension); leaving file in place`,
+      );
+      return;
+    }
 
-    const isKnownText = contentType === 'text/markdown' || contentType === 'text/plain' ||
-                        contentType === 'text/html' || contentType === 'application/json';
+    // For text-typed content we read and emit the bytes inline. For known binary
+    // types (image/audio/video/pdf) we emit the absolute path as the content
+    // and let the daemon's processor pipeline handle extraction. Path-only
+    // emit for binary keeps the daemon's hot path lean — a 200MB video
+    // shouldn't be read into memory just to compute content_hash.
+    const isText = contentType === 'text/markdown' || contentType === 'text/plain' ||
+                   contentType === 'text/html' || contentType === 'application/json';
 
-    let isText = isKnownText;
     let content: string;
     let contentHashSource: string;
-    let sizeBytes = info.size;
-    if (isKnownText) {
+    if (isText) {
       try {
         content = await readFile(absPath, 'utf8');
       } catch (err) {
@@ -275,29 +211,11 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
         return;
       }
       contentHashSource = content;
-    } else if (contentType === 'unknown') {
-      let textResult: UnknownTextReadResult;
-      try {
-        textResult = await readBoundedUtf8Text(absPath, PAGE_MAX_BYTES);
-      } catch (err) {
-        ctx.logger.warn(
-          `inbox-folder: failed to inspect ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return;
-      }
-      if (!textResult.ok) {
-        ctx.logger.warn(
-          `inbox-folder: refused unrecognized file ${filename} (${textResult.reason}); leaving file in place`,
-        );
-        return;
-      }
-      isText = true;
-      contentType = 'text/plain';
-      content = textResult.content;
-      contentHashSource = content;
-      sizeBytes = textResult.sizeBytes;
     } else {
-      // Known binary types (image/audio/video/pdf): path-only emit until a processor handles them.
+      // For binary, content_hash is over the absolute path + size + mtime
+      // so repeat-drops of the SAME file dedup but different files with
+      // matching name (rare) get different hashes. Reading the bytes to
+      // hash them would be O(file size); the path+stat shortcut is O(1).
       content = absPath;
       contentHashSource = `${absPath}|${info.size}|${info.mtimeMs}`;
     }
@@ -312,7 +230,7 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
       content_hash: computeContentHash(contentHashSource),
       metadata: {
         original_filename: filename,
-        size_bytes: sizeBytes,
+        size_bytes: info.size,
         is_text: isText,
       },
     };
@@ -454,5 +372,4 @@ export const __testing = {
   detectContentType,
   archiveDateFolder,
   uniqueArchivePath,
-  readBoundedUtf8Text,
 };

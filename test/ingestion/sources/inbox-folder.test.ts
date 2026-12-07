@@ -13,7 +13,6 @@ import {
   createInboxFolderSource,
   __testing,
 } from '../../../src/core/ingestion/sources/inbox-folder.ts';
-import { PAGE_MAX_BYTES } from '../../../src/core/page-size-policy.ts';
 import { IngestionTestHarness } from '../../../src/core/ingestion/test-harness.ts';
 import type { FSWatcher } from 'chokidar';
 
@@ -357,7 +356,7 @@ describe('InboxFolderSource — file ingestion', () => {
     await harness.stop();
   });
 
-  test('unknown-extension binary files (.docx/.xlsx/.pptx/.heic/NUL/invalid UTF-8) are refused, never emit raw paths, and stay in place', async () => {
+  test('unrecognized extensions (.docx/.xlsx/.pptx/.csv/.svg/.yaml/.xml/.env/no-extension) are refused in place and never emit raw paths', async () => {
     const stub = makeStubWatcher();
     const source = createInboxFolderSource({
       inboxDir,
@@ -370,39 +369,27 @@ describe('InboxFolderSource — file ingestion', () => {
     await startPromise;
 
     const zipMagic = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
-    const heicMagic = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]);
-    const asciiPdf = Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n');
-    const nulAfter8k = Buffer.concat([Buffer.alloc(9000, 0x61), Buffer.from([0x00, 0x62])]);
-    const invalidUtf8 = Buffer.from([0x80, 0x81, 0xfe, 0xff]);
-
-    const riffWebp = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
-    const cases: Array<[string, Buffer]> = [
+    const cases: Array<[string, Buffer | string]> = [
       ['report.docx', zipMagic],
       ['budget.xlsx', zipMagic],
       ['deck.pptx', zipMagic],
-      ['photo.heic', heicMagic],
-      ['disguised.dat', asciiPdf],
-      ['disguised-riff.dat', riffWebp],
-      ['late-nul.dat', nulAfter8k],
-      ['corrupt.raw', invalidUtf8],
-      ['empty.docx', Buffer.alloc(0)],
+      ['metrics.csv', 'company,arr\nacme-example,1000\n'],
+      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Flow</title></svg>'],
+      ['config.yaml', 'owner: alice-example\n'],
+      ['feed.xml', '<root><item>ok</item></root>'],
+      ['.env', 'SYNTHETIC_TOKEN=placeholder-value\n'],
+      ['plain-note', 'extensionless body'],
     ];
 
-    const files = cases.map(([name, bytes]) => {
+    const files = cases.map(([name, body]) => {
       const f = path.join(inboxDir, name);
-      fs.writeFileSync(f, bytes);
+      fs.writeFileSync(f, body);
       stub.fireAdd(f);
       return f;
     });
 
-    const oversized = path.join(inboxDir, 'huge.csv');
-    fs.writeFileSync(oversized, 'a,b\n');
-    fs.truncateSync(oversized, PAGE_MAX_BYTES + 1);
-    stub.fireAdd(oversized);
-    files.push(oversized);
-
     await waitFor(
-      () => harness.logs.filter((l) => l.level === 'warn' && l.msg.includes('refused unrecognized file')).length === files.length,
+      () => harness.logs.filter((l) => l.level === 'warn' && l.msg.includes('refused unsupported file')).length === files.length,
       2000,
     );
 
@@ -411,72 +398,5 @@ describe('InboxFolderSource — file ingestion', () => {
       expect(fs.existsSync(f)).toBe(true);
     }
     await harness.stop();
-  });
-
-  test('unknown-extension UTF-8 text files (.csv/.yaml/.xml/.svg/no-extension) emit inline UTF-8 content instead of raw paths', async () => {
-    const stub = makeStubWatcher();
-    const source = createInboxFolderSource({
-      inboxDir,
-      debounceMs: 20,
-      _watchFactory: () => stub.watcher,
-    });
-    const harness = new IngestionTestHarness();
-    const startPromise = harness.run(source);
-    stub.fireReady();
-    await startPromise;
-
-    const cases: Array<[string, string]> = [
-      ['metrics.csv', 'company,arr\nacme-example,1000\n'],
-      ['config.yaml', 'owner: alice-example\nstatus: active\n'],
-      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Flow</title></svg>'],
-      ['feed.xml', '<root><item>café 🚀</item></root>'],
-      ['plain-note', 'extensionless utf-8 note body'],
-      ['wave-plan.log', 'Release WAVE 3 notes'],
-      ['avi-todo.rst', 'Convert AVI files to mp4'],
-      ['webp-spec.tex', 'Project WEBP export'],
-    ];
-
-    const paths = cases.map(([name, body]) => {
-      const f = path.join(inboxDir, name);
-      fs.writeFileSync(f, body, 'utf8');
-      stub.fireAdd(f);
-      return { name, body, f };
-    });
-
-    await waitFor(() => harness.events.length === cases.length, 2000);
-
-    for (const { name, body, f } of paths) {
-      const ev = harness.events.find((e) => e.metadata?.original_filename === name);
-      expect(ev).toBeDefined();
-      expect(ev?.content_type).toBe('text/plain');
-      expect(ev?.content).toBe(body);
-      expect(ev?.content).not.toBe(f);
-      expect(ev?.metadata?.is_text).toBe(true);
-    }
-    await harness.stop();
-  });
-
-  test('readBoundedUtf8Text enforces exact byte limit and decodes multi-chunk UTF-8 cleanly', async () => {
-    fs.mkdirSync(inboxDir, { recursive: true });
-    const exact = path.join(inboxDir, 'exact.csv');
-    fs.writeFileSync(exact, 'a'.repeat(64), 'utf8');
-    const exactRes = await __testing.readBoundedUtf8Text(exact, 64);
-    expect(exactRes).toEqual({ ok: true, content: 'a'.repeat(64), sizeBytes: 64 });
-
-    const over = path.join(inboxDir, 'over.csv');
-    fs.writeFileSync(over, 'a'.repeat(65), 'utf8');
-    const overRes = await __testing.readBoundedUtf8Text(over, 64);
-    expect(overRes.ok).toBe(false);
-
-    // Multi-byte emoji straddling the 8 KiB sniff boundary decodes cleanly.
-    const boundary = path.join(inboxDir, 'emoji-boundary.log');
-    const body = 'x'.repeat(8191) + '🚀' + 'y'.repeat(70_000);
-    fs.writeFileSync(boundary, body, 'utf8');
-    const boundaryRes = await __testing.readBoundedUtf8Text(boundary, PAGE_MAX_BYTES);
-    expect(boundaryRes.ok).toBe(true);
-    if (boundaryRes.ok) {
-      expect(boundaryRes.content).toBe(body);
-      expect(boundaryRes.sizeBytes).toBe(Buffer.byteLength(body, 'utf8'));
-    }
   });
 });
