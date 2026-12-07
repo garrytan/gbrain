@@ -1,0 +1,17 @@
+Sun 23:26:58 start 5.1c arm rust plan fa62a8ed7d repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Sun 23:27:04 cut: blob check 5.1c: 2150 of 2150 copied files match their source blob; 95 rebuilt hub files; 1540 absent
+Sun 23:27:04 addition addb2fe8c0 (src/shadow/child.ts,test/rust-engine-private-reads.test.ts) applied
+Sun 23:27:05 addition 4fb868192f covered by the cut (4 markers)
+Sun 23:27:05 cut committed in its worktree: 24773c6e13
+Sun 23:30:50 addon 5.1c built ca01c84b9456e1eb
+Sun 23:30:50 addon 5.1c ca01c84b9456e1eb
+Mon 00:51:27 shards done in 4837s; rc!=0: 7
+Mon 00:51:27 suite: 67716 pass / 8 fail / 337 skip / 0 errors; failing files 7
+Mon 00:51:27 parse check: failing.tsv holds 8 (shards: 8 fail, 0 errors)
+Mon 00:55:13 addon G built 5ff4162efe18f279
+Mon 00:55:13 addon G 5ff4162efe18f279
+Mon 00:58:58 addon master built 45c1a800c89a0f0e
+Mon 00:58:58 addon master 45c1a800c89a0f0e
+Mon 01:02:32 solo: 7 files, 6 at once, 214s
+Mon 01:02:32 solo done
+Mon 01:02:32 done 5.1c

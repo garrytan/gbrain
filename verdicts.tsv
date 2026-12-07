@@ -1,0 +1,7 @@
+test/agent-register-guards.test.ts	1	cut=1/1/1	gcopy=-	G=0/2/0	master=1/1/1
+test/cli-reference.test.ts	2	cut=1/4/2	gcopy=-	G=0/6/0	master=0/6/0
+test/engine-parity/hidden-exact-identity.test.ts	1	cut=1/12/1	gcopy=0/13/0	G=0/13/0	master=0/13/0
+test/engine-parity/import-path.test.ts	1	cut=1/8/1	gcopy=1/8/1	G=0/9/0	master=0/9/0
+test/engine-parity/reads-privacy.test.ts	1	cut=1/80/1	gcopy=1/79/1	G=0/80/0	master=0/81/0
+test/postgres-engine-gauge-golden.test.ts	1	cut=1/1/1	gcopy=1/0/2	G=0/2/0	master=0/2/0
+test/scripts/classify-tests.test.ts	1	cut=1/10/1	gcopy=-	G=0/11/0	master=0/11/0
