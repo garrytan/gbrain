@@ -423,7 +423,7 @@ mod tests {
             claim_owner: None,
         };
         s.write(|tx| {
-            for (k, v) in effect_entries_for_test(&[record.clone()]) {
+            for (k, v) in effect_entries_for_test(std::slice::from_ref(&record)) {
                 tx.put(&k, &v)?;
             }
             Ok(())
