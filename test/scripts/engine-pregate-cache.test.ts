@@ -9,6 +9,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -95,7 +96,8 @@ describe('engine pre-gate cache keys', () => {
 describe('engine pre-gate cache saves', () => {
   const pairs = [
     { restore: 'lmecache', save: 'lmesave', path: '~/datasets/longmemeval/longmemeval_s_cleaned.json', after: 'lmedownload' },
-    { restore: 'embedcache', save: 'embedsave', path: '~/.cache/gbrain-engine-pregate', after: 'model' },
+    // The embedding cache saves only after the pre-gate ran on it to its report, so a cache that fails to open is never saved again.
+    { restore: 'embedcache', save: 'embedsave', path: '~/.cache/gbrain-engine-pregate', after: 'pregate' },
   ];
 
   for (const p of pairs) {
@@ -165,5 +167,38 @@ describe('engine pre-gate dataset download', () => {
   test('a good restored copy is kept, and a bad download still fails the step', () => {
     expect(runDownload('good data', 'never fetched')).toEqual({ code: 0, file: 'good data' });
     expect(runDownload(null, 'bad download').code).not.toBe(0);
+  });
+});
+
+describe('engine pre-gate embedding cache check', () => {
+  /** Run the check step's script against a cache directory holding `file` (null: no cache restored). */
+  function runCheck(file: ((path: string) => void) | null) {
+    const home = mkdtempSync(join(tmpdir(), 'pregate-embed-'));
+    try {
+      const dir = join(home, '.cache', 'gbrain-engine-pregate');
+      const f = join(dir, 'embed-all-minilm-384.sqlite');
+      if (file) { mkdirSync(dir, { recursive: true }); file(f); }
+      const r = Bun.spawnSync(['bash', '-c', byId('embedcheck').run!], { env: { PATH: process.env.PATH!, HOME: home } });
+      let kept = false;
+      try { kept = readFileSync(f).length > 0; } catch { kept = false; }
+      return { code: r.exitCode, kept };
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  test('a damaged cache file is removed and the step passes, so the run starts from an empty cache', () => {
+    expect(runCheck(f => writeFileSync(f, 'not a database, just damaged bytes '.repeat(200)))).toEqual({ code: 0, kept: false });
+  });
+
+  test('a good cache file is kept, and no restored cache is fine', () => {
+    const good = (f: string) => { const d = new Database(f); d.exec('CREATE TABLE t (x)'); d.exec('INSERT INTO t VALUES (1)'); d.close(); };
+    expect(runCheck(good)).toEqual({ code: 0, kept: true });
+    expect(runCheck(null).code).toBe(0);
+  });
+
+  test('the check runs after the restore and before the pre-gate opens the cache', () => {
+    expect(indexOf(s => s.id === 'embedcheck')).toBeGreaterThan(indexOf(s => s.id === 'embedcache'));
+    expect(indexOf(s => s.id === 'pregate')).toBeGreaterThan(indexOf(s => s.id === 'embedcheck'));
   });
 });

@@ -188,7 +188,23 @@ jobs:
           key: ${{ format('{0}{1}', steps.model.outputs.embed, github.run_id) }}
           restore-keys: |
             ${{ steps.model.outputs.embed }}
+      # A damaged cache file is removed here, so the run rebuilds it from empty and never saves the damage again.
+      - name: Check the restored embedding cache
+        id: embedcheck
+        timeout-minutes: 5
+        run: |
+          set -uo pipefail
+          dir="$HOME/.cache/gbrain-engine-pregate"
+          for f in "$dir"/*.sqlite; do
+            [ -e "$f" ] || continue
+            if ! CACHE_FILE="$f" bun --no-env-file -e 'const { Database } = require("bun:sqlite"); const r = new Database(process.env.CACHE_FILE).query("PRAGMA quick_check").get(); process.exit(r && Object.values(r)[0] === "ok" ? 0 : 1)'; then
+              echo "::warning::The restored embedding cache failed its integrity check; this run starts with an empty cache."
+              rm -rf "$dir"
+              break
+            fi
+          done
       - name: Run the engine pre-gate
+        id: pregate
         timeout-minutes: 90
         env:
           OLLAMA_BASE_URL: http://localhost:11434/v1
@@ -226,7 +242,9 @@ jobs:
             exit 1
           fi
       # Saved even when a step above failed, so the next run starts warm. Never over an exact hit (a re-run of the same
-      # run), and only once the input is good: a dataset that passed its sha256 check, and a key with the model digest.
+      # run), and only once the input is good: a dataset that passed its sha256 check, and an embedding cache the
+      # pre-gate opened and ran on to its report (it exits non-zero when it cannot open the cache), so a damaged cache
+      # is never saved again under a new key.
       - name: Save the LongMemEval-S dataset
         id: lmesave
         if: always() && steps.lmecache.outputs.cache-hit != 'true' && steps.lmedownload.outcome == 'success'
@@ -236,7 +254,7 @@ jobs:
           key: ${{ steps.lmecache.outputs.cache-primary-key }}
       - name: Save the embedding cache
         id: embedsave
-        if: always() && steps.embedcache.outputs.cache-hit != 'true' && steps.model.outcome == 'success'
+        if: always() && steps.embedcache.outputs.cache-hit != 'true' && steps.pregate.outcome == 'success'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ~/.cache/gbrain-engine-pregate
