@@ -67,7 +67,7 @@ describe('slug spelling repair on a Rust brain', () => {
       expect(preview.listing).toMatchObject([{ item: 'default:Notes/Legacy', class: 'move' }]);
       await expect(repair(['slug-spelling', '--source', 'default', '--apply', '--expect', preview.preview_hash!, '--yes']))
         .rejects.toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('repair slug-spelling apply') });
-      expect((await rust.readPageSnapshot('Notes/Legacy', { sourceId: 'default', exactSlug: true }))?.page.slug).toBe('Notes/Legacy');
+      expect((await repair(['slug-spelling', '--source', 'default'])).listing).toMatchObject([{ item: 'default:Notes/Legacy', class: 'move' }]);
     });
   });
 });
