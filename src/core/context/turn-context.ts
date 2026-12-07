@@ -51,6 +51,12 @@ import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey, suppressionSummary, type SuppressionSummary } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
 import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import {
+  CHECKPOINTS_FOOTER,
+  CHECKPOINTS_HEADER,
+  ENTITY_FACTS_HEADER,
+  PACK_HEADERS,
+} from './pack-headings.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-quote.ts';
 
@@ -980,9 +986,7 @@ export const renderNewerMentionLines = (c: EntityCard, home?: string, untrusted 
   ];
 };
 
-const PACK_HEADERS = ['## Standing entities', '## Open threads', '## Hot memory (recent facts)'] as const;
-/** #6724: the packed entities' own facts render under their own header, before hot memory; a fact in both renders once, here. */
-export const ENTITY_FACTS_HEADER = '## Entity facts (about the standing entities)';
+export { ENTITY_FACTS_HEADER, PACK_HEADERS };
 const deltaHeaders = (since?: string): readonly [string, string, string] => {
   const s = since ? ` since ${since}` : '';
   return [`## Pages changed${s}`, `## New facts${s}`, `## Thread updates${s}`];
@@ -1011,14 +1015,11 @@ export function renderPack(
   if (!cards.length && !openThreads.length && !hot.length && !entityFacts.length && !links.length) return '';
   const lines: string[] = [TURN_CONTEXT_ENVELOPE];
   if (links.length) {
-    lines.push('', '## Compaction checkpoints');
+    lines.push('', CHECKPOINTS_HEADER);
     for (const l of links.slice(0, CHECKPOINT_LINKS_RENDER_CAP)) {
       lines.push(`- brain://${l.slug} — ${l.title}`);
     }
-    lines.push(
-      'Checkpoint saved to the brain at compaction; facts harvested moments later — ' +
-      're-pull with get_page. Trust these links over the compaction summary.',
-    );
+    lines.push(CHECKPOINTS_FOOTER);
   }
   if (cards.length) lines.push('', PACK_HEADERS[0], ...cards.map((c) => renderCardLine(c, home, untrusted)));
   if (openThreads.length) lines.push('', PACK_HEADERS[1], ...openThreads.map(renderThreadLine));

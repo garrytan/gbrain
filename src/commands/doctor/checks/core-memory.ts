@@ -68,19 +68,30 @@ export async function coreMemoryCheck(engine: BrainEngine): Promise<Omit<Check, 
   if (withheld.length) problems.push(`${withheld.length} core page(s) withheld from delivery for sensitive content: ${withheld.map(w => `${w.source_id}:${w.slug}`).join(', ')}`);
   if (notices.length) problems.push(`${notices.length} remote edit(s) to core pages await the user's review (gbrain core diff, then gbrain core ack)`);
   let delivered: boolean | null = null;
+  let omittedForCap = false;
   if (settings.enabled) {
     try {
       const cutoff = Date.now() - DELIVERY_WINDOW_MS;
       const tail = await readHeartbeatTail(2000);
-      delivered = tail.some(e => e.event === 'session-start' && typeof e.core_chars === 'number' && Date.parse(e.ts) >= cutoff);
+      const recentStarts = tail.filter(e => e.event === 'session-start' && Date.parse(e.ts) >= cutoff);
       // Only hook-wired installs write heartbeats; with none at all, delivery is unknown rather than missing.
-      if (!tail.some(e => e.event === 'session-start' && Date.parse(e.ts) >= cutoff)) delivered = null;
+      if (recentStarts.length > 0) {
+        const allWithheld = withheld.length > 0 && block.pages.length === 0;
+        delivered = recentStarts.some(e => e.core_omitted !== true && typeof e.core_chars === 'number' && (e.core_chars > 0 || allWithheld));
+        omittedForCap = !delivered && recentStarts.some(e => e.core_omitted === true);
+      }
     } catch { delivered = null; }
-    if (delivered === false) problems.push('session-start hooks ran this week but none delivered core; restart the gbrain MCP server so the hook gets the core-aware serve');
+    if (omittedForCap) {
+      problems.push('session-start hooks omitted core memory this week because the rendered core block exceeded the harness hook cap; shorten core pages (gbrain core status)');
+    } else if (delivered === false) {
+      problems.push('session-start hooks ran this week but none delivered core; restart the gbrain MCP server so the hook gets the core-aware serve');
+    }
   }
   const details = {
     enabled: settings.enabled, pages: usage.pages.length, chars_used: usage.chars, chars_limit: settings.maxChars, remote_edit: settings.remoteEdit,
-    revision: block.revision, withheld, pending_notices: notices.length, delivered_last_7d: delivered, bad_config: badConfig, compiled, docs: CORE_DOCS,
+    revision: block.revision, withheld, pending_notices: notices.length, delivered_last_7d: delivered,
+    ...(omittedForCap ? { core_omitted_last_7d: true } : {}),
+    bad_config: badConfig, compiled, docs: CORE_DOCS,
   };
   if (!problems.length) {
     return withSkippedSegmented({ status: 'ok', message: `Core memory ${settings.enabled ? 'on' : 'off'}: ${usage.pages.length} page(s), ${usage.chars}/${settings.maxChars} chars.`, details }, skipped);

@@ -20,6 +20,7 @@ import { listCorePages, loadCoreBlock } from '../src/core/core-memory.ts';
 import { runCore } from '../src/commands/core.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { coreMemoryCheck } from '../src/commands/doctor/checks/core-memory.ts';
+import { writeHeartbeat } from '../src/core/context/hook-heartbeat.ts';
 
 let engine: PGLiteEngine;
 let fixture: string;
@@ -149,6 +150,45 @@ describe('core_memory doctor check', () => {
     expect(check.status).toBe('warn');
     expect(check.message).toContain('over the 500-char budget');
     expect(check.message).toContain('memory.pressure.warn_ratio=2 is ignored');
+  });
+
+  test('window with only core_omitted reports over-cap warning (never delivered=true or restart MCP server); later delivered core reports ok', async () => {
+    await engine.setConfig('memory.core.enabled', 'true');
+    await put('notes/core-a', page('Core A', 'Short core preference for alice-example.', { always_load: true }), false);
+    const hbHome = mkdtempSync(join(tmpdir(), 'gb-core-hb-'));
+    try {
+      await withEnv({ GBRAIN_HOME: hbHome }, async () => {
+        await writeHeartbeat({
+          ts: new Date().toISOString(),
+          event: 'session-start',
+          outcome: 'ok',
+          duration_ms: 12,
+          trimmed: true,
+          shed_blocks: 1,
+          shed_items: 0,
+          core_omitted: true,
+        } as Parameters<typeof writeHeartbeat>[0]);
+        const omittedCheck = await coreMemoryCheck(engine);
+        expect(omittedCheck.status).toBe('warn');
+        expect((omittedCheck.details as { delivered_last_7d?: boolean | null }).delivered_last_7d).toBe(false);
+        expect(omittedCheck.message).toMatch(/hook cap|omitted core/i);
+        expect(omittedCheck.message).not.toContain('restart the gbrain MCP server');
+
+        await writeHeartbeat({
+          ts: new Date().toISOString(),
+          event: 'session-start',
+          outcome: 'ok',
+          duration_ms: 10,
+          core_chars: 120,
+          core_revision: 'rev-1',
+        });
+        const okCheck = await coreMemoryCheck(engine);
+        expect(okCheck.status).toBe('ok');
+        expect((okCheck.details as { delivered_last_7d?: boolean | null }).delivered_last_7d).toBe(true);
+      });
+    } finally {
+      rmSync(hbHome, { recursive: true, force: true });
+    }
   });
 });
 
