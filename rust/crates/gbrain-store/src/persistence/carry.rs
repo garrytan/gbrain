@@ -11,7 +11,7 @@
 //! - `derived`: the store holds the fact elsewhere (`git_canonical_brain` is the count of Git-canonical sources;
 //!   `persistence_writer_protocols` folds into the shared-publication flag) or keeps nothing (`persistence_consumers`).
 //!   The row is checked and its digest kept, and [`Store::carry_managed_finish`] checks it against the records it
-//!   derives from. A non-empty `persistence_consumers` is refused when it arrives.
+//!   derives from. A `persistence_consumers` row is kept as a digest entry; finish refuses a live one (see `check_consumers`).
 //!
 //! Every row comes with the sort key and 32-byte digest the caller computed (`src/shadow/follow-digest.ts`). The store
 //! keeps them as one entry per row under its own prefix, `M carry_digest/<relation>/<sort>`, never under the seed's
@@ -27,6 +27,7 @@
 //! `effects::rebuild_order_index`), then the checks of the derived relations, then the store identity: the format
 //! record's `brain_id` and creation time are set to `persistence_brain.brain_id` and `writer_version_cutoff`.
 
+mod derive;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -42,12 +43,14 @@ use crate::seed::{
 use crate::{Store, StoredFormat, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most sort keys one carry call names.
 pub const MAX_SORTS: usize = 5000;
 
 const STATE: &str = "carry_state";
+/// The meta record holding what the last finish answered, until a carry write voids it.
+const RECEIPT: &str = "carry_finish";
 
 // ---- results -------------------------------------------------------------------------------
 
@@ -90,15 +93,15 @@ pub struct CarryEntryInfo {
     pub digest: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarryRelationDigest {
-    pub relation: &'static str,
+    pub relation: String,
     pub rows: u64,
     pub digest: String,
 }
 
 /// What finish left the store at.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarryFloors {
     /// The next `persistence_requests.sequence` the store hands out.
     pub next_sequence: u64,
@@ -112,9 +115,16 @@ pub struct CarryFloors {
     pub max_effect_id: i64,
     /// The store identity after finish.
     pub brain_id: String,
+    /// What finish did with the shared-skill publication flag the brain row carries: `adopted`, `not_adopted` (the
+    /// row enables it but a worktree the primary would let publish has no protocol-2 registration at its current
+    /// owner epoch), or `off` (the row does not enable it).
+    pub shared_publication: String,
+    /// Consumer rows the primary lists whose heartbeat had lapsed by `primaryNow`: they are not carried (the store
+    /// keeps no consumer rows), and their digest entries stay in the relation's rows and digest.
+    pub stale_consumers: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarryFinish {
     pub relations: Vec<CarryRelationDigest>,
     pub floors: CarryFloors,
@@ -290,6 +300,68 @@ fn check_columns(spec: &Spec, row: &SeedRow) -> Result<()> {
     Ok(())
 }
 
+/// Every entry sent is the one its row derives (`derive.rs`), and no two rows of the call share a sort key with
+/// different native records: either would let a batch pair a row with another row's entry, or leave a native record
+/// no entry can find.
+fn check_entries(spec: &Spec, rows: &[SeedRow], entries: &[(Vec<u8>, [u8; 32])]) -> Result<()> {
+    let mut seen: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+    for (n, (row, (sort, digest))) in rows.iter().zip(entries).enumerate() {
+        derive::check_entry(spec, row, sort, digest)
+            .map_err(|e| StoreError::new(e.code, format!("{} (row {n})", e.message)))?;
+        let native_key = native(spec.relation)
+            .map(|nat| (nat.key)(&identity_of(spec, row)))
+            .transpose()?;
+        if let Some(previous) = seen.insert(sort.clone(), native_key.clone())
+            && previous != native_key
+        {
+            return Err(StoreError::new(
+                INVALID_ARGUMENT,
+                format!(
+                    "carry_entry_mismatch: {}: two rows share the sort key {} and hold different native records (row {n})",
+                    spec.relation,
+                    to_hex(sort)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Once the swap fence is `accepted` the native store is the authority and its writers run: a carry write (a replayed
+/// pre-copy batch, a delete, a clear) would overwrite what they committed. Every carry write reads the marker on its
+/// own transaction, so it serializes against the acceptance. `carry_sealed` is the message prefix.
+fn refuse_sealed(tx: &dyn KvRead) -> Result<()> {
+    if crate::swap_fence::accepted(tx)? {
+        return Err(StoreError::new(
+            INVALID_STATE,
+            "carry_sealed: the engine swap fence was accepted; the carry takes no more rows, deletes or clears",
+        ));
+    }
+    Ok(())
+}
+
+/// A carry write changes what finish answers: the stored receipt no longer describes the store.
+fn void_receipt(tx: &mut dyn KvWrite) -> Result<()> {
+    tx.delete(&keys::meta(RECEIPT))
+}
+
+/// A relation whose native key is not its SQL key (`persistence_effects`: `(request_id, kind)`;
+/// `persistence_topology_changes`: `(principal_id, request_id)`) can change the native key of a row under one sort key.
+/// The entry the new row replaces is the only thing that names the old record, so the old record goes in the same
+/// write, by `remove`'s own guard (a record another row took over stays).
+fn drop_moved_record(tx: &mut dyn KvWrite, spec: &Spec, sort: &[u8], row: &SeedRow) -> Result<()> {
+    let Some(nat) = native(spec.relation) else {
+        return Ok(());
+    };
+    let Some(old) = read_entry(&*tx, spec.relation, sort)? else {
+        return Ok(());
+    };
+    if (nat.key)(&old.row)? != (nat.key)(&identity_of(spec, row))? {
+        (spec.remove)(tx, &old.row)?;
+    }
+    Ok(())
+}
+
 fn identity_of(spec: &Spec, row: &SeedRow) -> SeedRow {
     let columns: &[&str] = if spec.keep_row {
         spec.columns
@@ -365,12 +437,22 @@ impl Store {
         for row in &rows {
             check_columns(spec, row)?;
         }
+        check_entries(spec, &rows, &parsed)?;
         let stored = self.write_as(seed_trust(), |tx| {
+            refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
+            void_receipt(tx)?;
             for (n, row) in rows.iter().enumerate() {
+                drop_moved_record(tx, spec, &parsed[n].0, row)?;
                 (spec.put)(tx, &Row { relation, row }).map_err(|e| {
-                    StoreError::new(e.code, format!("{relation} row {n}: {}", e.message))
+                    // A refusal with a `carry_<reason>:` prefix keeps it first (the shadow child reads it); the row follows.
+                    let message = if e.message.starts_with("carry_") {
+                        format!("{} (row {n})", e.message)
+                    } else {
+                        format!("{relation} row {n}: {}", e.message)
+                    };
+                    StoreError::new(e.code, message)
                 })?;
                 let (sort, digest) = &parsed[n];
                 let entry = CarryEntry {
@@ -397,8 +479,10 @@ impl Store {
         let spec = spec(relation)?;
         let sorts = parse_sorts(sorts)?;
         let deleted = self.write_as(seed_trust(), |tx| {
+            refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
+            void_receipt(tx)?;
             let mut deleted = 0u64;
             for sort in &sorts {
                 let Some(entry) = read_entry(&*tx, relation, sort)? else {
@@ -426,8 +510,10 @@ impl Store {
     ) -> Result<CarryCleared> {
         let spec = spec(relation)?;
         let cleared = self.write_as(seed_trust(), |tx| {
+            refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
+            void_receipt(tx)?;
             let mut held: Vec<(Vec<u8>, SeedRow)> = Vec::new();
             for_each_entry(&*tx, relation, &mut |sort, entry| {
                 held.push((sort.to_vec(), entry.row));
@@ -478,10 +564,34 @@ impl Store {
     /// `carryManagedFinish({ seedId, runId })`: rebuilds what derives from the carried records, checks the derived
     /// relations, adopts the store identity, and answers the rows and digest of every relation with the floors it
     /// left. Idempotent: a second call writes the same bytes. A failed check writes nothing.
-    pub fn carry_managed_finish(&self, seed_id: &str, run_id: &str) -> Result<CarryFinish> {
-        let (finish, adopted) = self.write_as(seed_trust(), |tx| {
+    pub fn carry_managed_finish(
+        &self,
+        seed_id: &str,
+        run_id: &str,
+        primary_now: Option<&str>,
+    ) -> Result<CarryFinish> {
+        let now_us = match primary_now {
+            None => None,
+            Some(text) => Some(crate::seed::decode::timestamp_us(text).ok_or_else(|| {
+                StoreError::invalid(format!(
+                    "carry finish primaryNow: {text:?} is not an ISO-8601 instant"
+                ))
+            })?),
+        };
+        let mut finish = self.write_as(seed_trust(), |tx| {
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
+            if crate::swap_fence::accepted(&*tx)? {
+                // A retry after acceptance: the carry is sealed, so the answer is the one the last finish stored.
+                return match get_json::<CarryFinish>(&*tx, &keys::meta(RECEIPT))? {
+                    Some(receipt) => Ok(receipt),
+                    None => Err(StoreError::new(
+                        INVALID_STATE,
+                        "carry_sealed: the engine swap fence was accepted and the store holds no finish receipt",
+                    )),
+                };
+            }
+            let stale_consumers = check_consumers(&*tx, now_us)?;
             let requests = crate::journal::rebuild_request_indexes(tx)?;
             let (effects, max_effect_id) = super::effects::rebuild_order_index(tx)?;
             check_unique_credentials(&*tx)?;
@@ -489,12 +599,13 @@ impl Store {
             check_native_records(&*tx)?;
             check_git_canonical(&*tx)?;
             check_writer_protocols(&*tx)?;
-            let adopted = adopt_identity(tx)?;
+            adopt_identity(tx)?;
+            let shared_publication = adopt_publication_flag(tx)?;
             let mut relations = Vec::new();
             for s in specs() {
                 let d = digest_of(&*tx, s.relation)?;
                 relations.push(CarryRelationDigest {
-                    relation: s.relation,
+                    relation: s.relation.to_owned(),
                     rows: d.rows,
                     digest: d.digest,
                 });
@@ -508,30 +619,79 @@ impl Store {
                     outstanding: requests.outstanding,
                     effects,
                     max_effect_id,
-                    brain_id: adopted.clone().unwrap_or_default(),
+                    brain_id: get_json::<StoredFormat>(&*tx, &keys::meta("format"))?
+                        .map(|f| f.brain_id)
+                        .unwrap_or_default(),
+                    shared_publication: shared_publication.to_owned(),
+                    stale_consumers,
                 },
             };
-            Ok((finish, adopted))
+            put_json(tx, &keys::meta(RECEIPT), &finish)?;
+            Ok(finish)
         })?;
         self.publish_seeded_format()?;
-        let mut finish = finish;
-        if let Some(id) = adopted {
-            // Committed with the record; `FORMAT` follows by atomic rename, and the next open repairs it if this is cut short.
-            self.set_brain_id(&id);
-            if let Some(dir) = &self.dir
-                && let Some(mut on_disk) = crate::format::read(dir)?
-                && on_disk.brain_id != id
-            {
-                on_disk.brain_id = id;
-                crate::format::write(dir, &on_disk)?;
-            }
-        }
+        // Every answer, a retry and a sealed receipt included, leaves the handle and `FORMAT` at the committed identity.
+        self.reconcile_identity()?;
         finish.floors.brain_id = self.brain_id();
         Ok(finish)
     }
 }
 
+impl Store {
+    /// Moves the open handle and `FORMAT` to the brain id the committed format record holds. The record commits with
+    /// the carry; `FORMAT` follows by atomic rename. A failed rename leaves the record ahead of the file, so every
+    /// finish compares the record with the handle and the file, and a retry repairs what an earlier call left.
+    fn reconcile_identity(&self) -> Result<()> {
+        let stored: Option<StoredFormat> = get_json(&*self.read()?, &keys::meta("format"))?;
+        let Some(stored) = stored else {
+            return Ok(());
+        };
+        if self.brain_id() != stored.brain_id {
+            self.set_brain_id(&stored.brain_id);
+        }
+        if let Some(dir) = &self.dir
+            && let Some(mut on_disk) = crate::format::read(dir)?
+            && on_disk.brain_id != stored.brain_id
+        {
+            on_disk.brain_id = stored.brain_id;
+            crate::format::write(dir, &on_disk)?;
+        }
+        Ok(())
+    }
+}
+
 // ---- finish: checks and identity -----------------------------------------------------------
+
+/// A consumer heartbeat older than this on the primary's clock has lapsed (`CONSUMER_LAPSED_MS` in
+/// `src/core/persistence/consumer-heartbeat.ts`); the owner scans stop counting it.
+const CONSUMER_LAPSED_US: i64 = 60_000_000;
+
+/// The store keeps no consumer rows, so a consumer the primary still lists would be dropped by the swap. A row whose
+/// heartbeat had lapsed at `now_us` (the primary's clock) is a dead process's leftover: it is not carried, and
+/// the count is answered. Any other row refuses (`invalid_state`, `carry_consumer_live`). With no `now_us` every row
+/// counts as live. The rows stay in the relation's digest, so the finish digest still equals the primary's.
+fn check_consumers(read: &dyn KvRead, now_us: Option<i64>) -> Result<u64> {
+    let mut stale = 0;
+    for row in rows_of(read, "persistence_consumers")? {
+        let renewed = text(&row, "renewed_at").and_then(crate::seed::decode::timestamp_us);
+        if let (Some(now), Some(renewed)) = (now_us, renewed)
+            && now - renewed >= CONSUMER_LAPSED_US
+        {
+            stale += 1;
+            continue;
+        }
+        return Err(StoreError::new(
+            INVALID_STATE,
+            format!(
+                "carry_consumer_live: persistence_consumers: host {} pid {} is still listed as a consumer (renewed {}); the Rust store keeps no consumer rows. Stop every consumer, then retry",
+                text(&row, "host_id").unwrap_or("?"),
+                text(&row, "pid").unwrap_or("?"),
+                text(&row, "renewed_at").unwrap_or("?")
+            ),
+        ));
+    }
+    Ok(stale)
+}
 
 /// `persistence_local_writers_credential_hash_key`: two writers may not share a credential hash.
 fn check_unique_credentials(read: &dyn KvRead) -> Result<()> {
@@ -725,4 +885,93 @@ fn adopt_identity(tx: &mut dyn KvWrite) -> Result<Option<String>> {
         put_json(tx, &keys::meta("format"), &format)?;
     }
     Ok(brain_id)
+}
+
+/// Adopts the shared-skill publication flag the carried `persistence_brain` row holds. The primary lets a source
+/// publish only through an active worktree bound to it whose current owner host and epoch have a protocol-2
+/// registration (`assertSharedSkillPersistence`; the activation guard asks the same of every such worktree). The store
+/// keeps one flag, so it adopts it only when every worktree bound to a live source meets that; otherwise it keeps the
+/// flag off (the floor as carried) and answers `not_adopted`. Returns `adopted`, `not_adopted` or `off`.
+fn adopt_publication_flag(tx: &mut dyn KvWrite) -> Result<&'static str> {
+    let Some(row) = rows_of(&*tx, "persistence_brain")?.into_iter().next() else {
+        return Ok("off");
+    };
+    let wants = text(&row, "skill_bundles_enabled").is_some_and(|v| matches!(v, "t" | "true"));
+    let floor = text(&row, "writer_protocol_floor")
+        .and_then(|n| n.parse::<i64>().ok())
+        .unwrap_or(1);
+    let activated = text(&row, "activated_at")
+        .and_then(crate::seed::timestamp_us)
+        .unwrap_or(0);
+    let adopt = wants && owners_registered(&*tx)?;
+    crate::shared_skill_publication::set_publication_flag_in(tx, adopt, floor, activated)?;
+    Ok(match (wants, adopt) {
+        (false, _) => "off",
+        (true, true) => "adopted",
+        (true, false) => "not_adopted",
+    })
+}
+
+/// Every source binding that names a live source (same incarnation, not archived) has an `active` worktree whose
+/// owner host and epoch are registered at protocol 2.
+fn owners_registered(read: &dyn KvRead) -> Result<bool> {
+    let live: BTreeSet<(String, String)> = crate::sources::all_sources(read)?
+        .into_iter()
+        .filter(|s| !s.archived)
+        .map(|s| (s.id, s.incarnation.to_ascii_lowercase()))
+        .collect();
+    let registered: BTreeSet<(String, String, i64)> =
+        rows_of(read, "persistence_writer_protocols")?
+            .iter()
+            .filter(|r| text(r, "protocol_version") == Some("2"))
+            .filter_map(|r| {
+                Some((
+                    text(r, "worktree_id")?.to_ascii_lowercase(),
+                    text(r, "host_id")?.to_ascii_lowercase(),
+                    text(r, "owner_epoch")?.parse().ok()?,
+                ))
+            })
+            .collect();
+    let Some(nat) = native("persistence_source_bindings") else {
+        return Ok(true);
+    };
+    let mut bound: Vec<(String, String, String)> = Vec::new();
+    crate::kv::scan_prefix(read, &(nat.prefix)()?, false, &mut |_, v| {
+        if let Ok(b) = serde_json::from_slice::<serde_json::Value>(v) {
+            let field = |k: &str| {
+                b.get(k)
+                    .and_then(|x| x.as_str())
+                    .map(str::to_ascii_lowercase)
+            };
+            if let (Some(source), Some(incarnation), Some(worktree)) = (
+                b.get("source_id").and_then(|x| x.as_str()),
+                field("source_incarnation"),
+                field("worktree_id"),
+            ) {
+                bound.push((source.to_owned(), incarnation, worktree));
+            }
+        }
+        true
+    })?;
+    // Looked up after the scan: a read inside a scan callback would open the table twice.
+    for (source, incarnation, worktree) in bound {
+        if !live.contains(&(source, incarnation)) {
+            continue;
+        }
+        let record: Option<serde_json::Value> =
+            get_json(read, &super::worktrees::worktree_key(&worktree))?;
+        let covered = record.is_some_and(|w| {
+            w.get("state").and_then(|x| x.as_str()) == Some("active")
+                && w.get("owner_host_id")
+                    .and_then(|x| x.as_str())
+                    .zip(w.get("owner_epoch").and_then(serde_json::Value::as_i64))
+                    .is_some_and(|(host, epoch)| {
+                        registered.contains(&(worktree.clone(), host.to_ascii_lowercase(), epoch))
+                    })
+        });
+        if !covered {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

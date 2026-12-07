@@ -16,7 +16,7 @@ use super::super::worktrees::{
 };
 use super::super::{CHECKPOINT_PATH, COUNTER, CounterRecord, REQUEST_STATES, write_counter};
 use crate::env::{is_uuid, iso};
-use crate::error::{INVALID_STATE, Result, StoreError};
+use crate::error::{Result, StoreError};
 use crate::journal::{PRINCIPAL_KINDS, RequestRecord, write_request};
 use crate::kv::KvWrite;
 use crate::seed::{Row, SeedRow};
@@ -184,12 +184,27 @@ fn req_uuid(row: &Row, col: &str) -> Result<String> {
     uuid(row, col)?.ok_or_else(|| null(row, col))
 }
 
+/// A jsonb column as a value. The carried records hold the bare value, so a number that would lose digits in it
+/// (`1.50`, `18446744073709551617`) is refused, never rounded: `invalid_argument`, `carry_json_inexact`.
+fn json_value(row: &Row, col: &str) -> Result<Option<Value>> {
+    let Some(exact) = row.exact_json(col)? else {
+        return Ok(None);
+    };
+    if exact.is_lossy() {
+        return Err(StoreError::invalid(format!(
+            "carry_json_inexact: {}.{col}: a number in the column has digits a stored record cannot keep",
+            row.relation
+        )));
+    }
+    Ok(Some(exact.into_inner()))
+}
+
 fn json_or_null(row: &Row, col: &str) -> Result<Value> {
-    Ok(row.json(col)?.unwrap_or(Value::Null))
+    Ok(json_value(row, col)?.unwrap_or(Value::Null))
 }
 
 fn req_json(row: &Row, col: &str) -> Result<Value> {
-    row.json(col)?.ok_or_else(|| null(row, col))
+    json_value(row, col)?.ok_or_else(|| null(row, col))
 }
 
 fn one_of(row: &Row, col: &str, value: &str, allowed: &[&str]) -> Result<()> {
@@ -314,7 +329,7 @@ fn put_request(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         authority: req_json(row, "authority")?,
         sequence,
         state,
-        outcome: row.json("outcome")?.filter(|v| !v.is_null()),
+        outcome: json_value(row, "outcome")?.filter(|v| !v.is_null()),
         error_code: row.text("error_code"),
         error_message: row.text("error_message"),
         blocked_reason: row.text("blocked_reason"),
@@ -356,10 +371,10 @@ fn put_effect(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         next_attempt_at_us: req_ts(row, "next_attempt_at")?,
         attempts: req_i64(row, "attempts")?,
         error_code: row.text("error_code"),
-        outcome: row.json("outcome")?.filter(|v| !v.is_null()),
-        recovery: row.json("recovery")?.filter(|v| !v.is_null()),
+        outcome: json_value(row, "outcome")?.filter(|v| !v.is_null()),
+        recovery: json_value(row, "recovery")?.filter(|v| !v.is_null()),
         recovery_bytes: req_i64(row, "recovery_bytes")?,
-        claim_owner: row.json("claim_owner")?.filter(|v| !v.is_null()),
+        claim_owner: json_value(row, "claim_owner")?.filter(|v| !v.is_null()),
     };
     if record.kind.contains('\0') {
         return Err(StoreError::invalid(
@@ -428,7 +443,7 @@ fn put_worktree(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         "owner_epoch": req_i64(row, "owner_epoch")?,
         "topology_generation": req_i64(row, "topology_generation")?,
         "state": state,
-        "manifest": row.json("manifest")?.filter(|v| !v.is_null()),
+        "manifest": json_value(row, "manifest")?.filter(|v| !v.is_null()),
         "heartbeat_at_us": row.ts("heartbeat_at")?,
         "created_at_us": req_ts(row, "created_at")?,
     });
@@ -496,11 +511,11 @@ fn put_topology_change(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
             .map(|id| id.to_ascii_lowercase())
             .collect(),
         state: row.req("state")?,
-        recovery: row.json("recovery")?.filter(|v| !v.is_null()),
+        recovery: json_value(row, "recovery")?.filter(|v| !v.is_null()),
         recovery_bytes: req_i64(row, "recovery_bytes")?,
         intent_bytes: req_i64(row, "intent_bytes")?,
         terminal_bytes: req_i64(row, "terminal_bytes")?,
-        outcome: row.json("outcome")?.filter(|v| !v.is_null()),
+        outcome: json_value(row, "outcome")?.filter(|v| !v.is_null()),
         created_at_us: req_ts(row, "created_at")?,
         updated_at_us: req_ts(row, "updated_at")?,
     };
@@ -526,7 +541,7 @@ fn remove_topology_change(tx: &mut dyn KvWrite, id: &SeedRow) -> Result<()> {
 }
 
 fn put_refresh_row(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
-    let Some(Value::Object(outcome)) = row.json("outcome")? else {
+    let Some(Value::Object(outcome)) = json_value(row, "outcome")? else {
         return Err(StoreError::invalid(
             "carry persistence_worktree_refreshes.outcome: is not a JSON object",
         ));
@@ -664,9 +679,9 @@ fn remove_op_checkpoint_path(tx: &mut dyn KvWrite, id: &SeedRow) -> Result<()> {
 
 // ---- persistence_brain and the derived relations -------------------------------------------
 
-/// The brain row: the mode record (`enabled`, `mode_epoch`, `activated_at`) and the shared-publication flag
-/// (`skill_bundles_enabled`, `writer_protocol_floor`) are written here. `brain_id` and `writer_version_cutoff` are
-/// the store's identity record; `carry.rs` finish adopts them from the stored row.
+/// The brain row: the mode record (`enabled`, `mode_epoch`, `activated_at`) is written here. `brain_id` and
+/// `writer_version_cutoff` are the store's identity record, and `skill_bundles_enabled` and `writer_protocol_floor`
+/// the shared-publication flag; `carry.rs` finish adopts them from the stored row.
 fn put_brain(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
     singleton(row)?;
     req_uuid(row, "brain_id")?;
@@ -679,21 +694,17 @@ fn put_brain(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         "activated_at_us": activated_at_us,
     });
     put_json(tx, &super::super::worktrees::brain_mode_key(), &mode)?;
+    // The shared-publication flag (`skill_bundles_enabled`, `writer_protocol_floor`) is finish's: it adopts it only
+    // when the carried owners are registered at protocol 2 (`carry.rs`, `adopt_publication_flag`).
     let floor = req_i64(row, "writer_protocol_floor")?;
     if !(1..=2).contains(&floor) {
         return Err(StoreError::invalid(
             "carry persistence_brain.writer_protocol_floor: is not 1 or 2",
         ));
     }
-    let skill = row
-        .bool("skill_bundles_enabled")?
+    row.bool("skill_bundles_enabled")?
         .ok_or_else(|| null(row, "skill_bundles_enabled"))?;
-    crate::shared_skill_publication::set_publication_flag_in(
-        tx,
-        skill,
-        floor,
-        activated_at_us.unwrap_or(0),
-    )
+    Ok(())
 }
 
 fn remove_brain(tx: &mut dyn KvWrite, _: &SeedRow) -> Result<()> {
@@ -717,23 +728,21 @@ fn put_writer_protocol(_: &mut dyn KvWrite, row: &Row) -> Result<()> {
     req_i64(row, "owner_epoch")?;
     req_ts(row, "registered_at")?;
     match row.i32("protocol_version")? {
-        Some(1 | 2) => Ok(()),
+        // `persistence_writer_protocols_protocol_version_check`: the table holds protocol 2 registrations only.
+        Some(2) => Ok(()),
         _ => Err(StoreError::invalid(
-            "carry persistence_writer_protocols.protocol_version: is not 1 or 2",
+            "carry persistence_writer_protocols.protocol_version: is not 2",
         )),
     }
 }
 
-/// The store keeps no consumer rows (the owner scans read live processes). A primary that lists one has a consumer
-/// the swap would drop, so the carry refuses it.
+/// The store keeps no consumer rows, so the row is checked and kept as a digest entry only. A consumer the primary
+/// still lists is refused at finish (`check_consumers`), after the drain has had its chance to stop it.
 fn put_consumer(_: &mut dyn KvWrite, row: &Row) -> Result<()> {
-    Err(StoreError::new(
-        INVALID_STATE,
-        format!(
-            "carry persistence_consumers: the primary lists a consumer (host {}); the Rust store keeps no consumer rows. Stop every consumer, then retry",
-            row.value("host_id").unwrap_or("?")
-        ),
-    ))
+    req_uuid(row, "host_id")?;
+    req_i64(row, "pid")?;
+    req_ts(row, "renewed_at")?;
+    Ok(())
 }
 
 fn keep(_: &mut dyn KvWrite, _: &SeedRow) -> Result<()> {
@@ -806,7 +815,14 @@ static SPECS: &[Spec] = &[
     Spec {
         relation: "persistence_brain",
         key: &["singleton"],
-        identity: &["singleton", "brain_id", "writer_version_cutoff"],
+        identity: &[
+            "singleton",
+            "brain_id",
+            "writer_version_cutoff",
+            "activated_at",
+            "writer_protocol_floor",
+            "skill_bundles_enabled",
+        ],
         keep_row: false,
         columns: &[
             "singleton",
