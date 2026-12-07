@@ -257,6 +257,18 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     } finally { await owner.updateSourceConfig('team', { private_label: null, owner_only: false }); }
   });
 
+  test('g5 listPagesTitledIn cannot widen the page policy or source grant', async () => {
+    const query = 'household open household hush team open spare carol';
+    const slugs: Pick = v => (v as Row[]).map(r => r.slug).sort();
+    const wide = { sourceIds: ALL, excludePrivate: false };
+    expect(await both('listPagesTitledIn', [query, wide], alice, slugs)).toEqual(twice(['notes/household-open']));
+    expect(await both('listPagesTitledIn', [query, wide], bob, slugs)).toEqual(twice(['notes/household-open', 'notes/team-open']));
+    expect(await both('listPagesTitledIn', [query, { sourceIds: ['spare'], excludePrivate: false }], alice, same)).toEqual(twice([]));
+    expect(await both('listPagesTitledIn', [query, { sourceIds: [] }], alice, same)).toEqual(twice([]));
+    expect(await both('listPagesTitledIn', [query, wide], null, same)).toEqual(twice([]));
+    expect(await both('listPagesTitledIn', [query, { excludePrivate: false }], bob, slugs)).toEqual(twice(['notes/household-open', 'notes/team-open']));
+  });
+
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
     // What the owner answers in process for everyone: the answers the remote caller must not match.
     expect(folder(await owner.readFolderAccess(EVERY_READER))).toEqual({
