@@ -121,7 +121,7 @@ const view = (r: FactCandidate) => ({
   fact: r.fact, entity: r.entity_slug, source: r.source_id, dimension: r.dimension ?? null, from: iso(r.valid_from), until: iso(r.valid_until),
   visibility: r.visibility, value: r.value ?? null, entityFlag: r.entity, ended: r.is_ended ?? null,
 });
-const facts = (rows: FactCandidate[]) => rows.map(r => r.fact);
+const facts = (rows: readonly Pick<FactCandidate, 'fact'>[]) => rows.map(r => r.fact);
 
 // The executable Rust regression in facts_entity_dated.rs seeds the copied legacy hash. The typed engine parity fixture cannot seed that historical hash without raw SQL, so this stays skipped until the shared helper makes the typed path available.
 test.skip('an ended fact withdrawn under its en_US circled-letter fingerprint stays out of the dated read (waits for the shared fingerprint helper on master)', () => {});
