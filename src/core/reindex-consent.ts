@@ -17,6 +17,7 @@ import type { BrainEngine } from './engine.ts';
 import { requireConsent, type Authorization } from './consent.ts';
 import { opError } from './ops/contract.ts';
 import { MARKDOWN_CHUNKER_VERSION } from './chunkers/recursive.ts';
+import { rethrowCapabilityMissing } from './rust-engine/errors.ts';
 
 export interface ReindexSpendPlan {
   /** Pages the run would re-embed (after `--limit`). */
@@ -32,16 +33,12 @@ export async function estimateReindexSpend(engine: BrainEngine, opts: { type: st
     const { estimateCostFromChars, lookupEmbeddingPrice } = await import('./embedding-pricing.ts');
     const price = lookupEmbeddingPrice(getEmbeddingModel());
     if (price.kind !== 'known') return { pages: opts.target, est_usd: null };
-    const rows = await engine.executeRaw<{ n: string | number; chars: string | number | null }>(
-      `SELECT COUNT(*)::bigint AS n, COALESCE(SUM(LENGTH(compiled_truth) + LENGTH(timeline)), 0)::bigint AS chars
-         FROM pages
-        WHERE page_kind = 'markdown' AND (chunker_version < $1 OR contextual_retrieval_mode IS NULL)
-          AND deleted_at IS NULL AND ($2::text IS NULL OR type = $2)`,
-      [MARKDOWN_CHUNKER_VERSION, opts.type]);
-    const pending = Number(rows[0]?.n ?? 0);
-    const chars = Number(rows[0]?.chars ?? 0) * (pending > 0 ? Math.min(1, opts.target / pending) : 1);
+    const inputs = await engine.readReindexSpendInputs(MARKDOWN_CHUNKER_VERSION, opts.type);
+    const pending = inputs.pages;
+    const chars = inputs.chars * (pending > 0 ? Math.min(1, opts.target / pending) : 1);
     return { pages: opts.target, est_usd: estimateCostFromChars(chars, price.pricePerMTok) };
-  } catch {
+  } catch (error) {
+    rethrowCapabilityMissing(error);
     return { pages: opts.target, est_usd: null };
   }
 }
