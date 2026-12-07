@@ -32,7 +32,7 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
-import { archiveRustSource, createRustSource, newRustBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustAccessBrain, rustArmRequested, rustMemberCapability, rustRefusal } from './rust-arm.ts';
+import { archiveRustSource, createRustSource, newRustBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustAccessBrain, rustArmRequested, rustTopologyBrain, rustMemberCapability, rustRefusal } from './rust-arm.ts';
 import type { DivergenceRow } from './rust-arm.ts';
 import { isEngineMember, readStopPins, refusalFacts, rustServes, rustServesCapability, setupRefusalStep, setupStep, today, type StopPin } from './rust-refusals.ts';
 import { checkRustTally } from './rust-tally.ts';
@@ -275,6 +275,36 @@ async function restrictFolderImpl(engine: BrainEngine, backend: ParityBackend, s
 }
 
 /**
+ * Fixture: bind a source to a checkout on a host (a worktree, its host binding, and the source binding), so the reads of
+ * bound sources have one to find. The SQL engines write it through topologyStore. On a Rust brain topologyStore refuses
+ * while managed persistence is held, so the fixture writes the same records through the store's own topology writer.
+ */
+async function bindSourceImpl(engine: BrainEngine, backend: ParityBackend, sourceId: string, worktreeId: string, hostId: string, localPath: string): Promise<void> {
+  const incarnation = (await engine.readLedgerSource(sourceId))!.incarnation;
+  const coordinationPath = `${localPath}/.coordination`;
+  switch (backend) {
+    case 'rust': {
+      const brain = rustTopologyBrain(engine);
+      await brain.topologyWrite({ kind: 'insert_worktree', id: worktreeId, hostId });
+      await brain.topologyWrite({ kind: 'insert_host_binding', worktreeId, hostId, localPath, coordinationPath });
+      await brain.topologyWrite({ kind: 'upsert_source_binding', sourceId, incarnation, worktreeId, relativePath: '' });
+      return;
+    }
+    case 'pglite':
+    case 'postgres':
+      await engine.transaction(async (tx) => {
+        const store = await tx.topologyStore();
+        await store.insertWorktree(worktreeId, hostId);
+        await store.insertHostBinding(worktreeId, hostId, localPath, coordinationPath);
+        await store.upsertSourceBinding(sourceId, incarnation, worktreeId, '');
+      });
+      return;
+    default:
+      return assertNever(backend);
+  }
+}
+
+/**
  * Fixture: start belief-ledger coverage on a source, so its ledger probe reports a coverage event. The ledger has no
  * typed enable method; this runs the production enable path behind the backend switch, as `createSource` does.
  */
@@ -297,6 +327,7 @@ async function enableBeliefCoverageImpl(engine: BrainEngine, backend: ParityBack
  */
 export const createSource: typeof createSourceImpl = (...args) => setupStep('createSource', () => createSourceImpl(...args));
 export const archiveSource: typeof archiveSourceImpl = (...args) => setupStep('archiveSource', () => archiveSourceImpl(...args));
+export const bindSource: typeof bindSourceImpl = (...args) => setupStep('bindSource', () => bindSourceImpl(...args));
 export const enableBeliefCoverage: typeof enableBeliefCoverageImpl = (...args) => setupStep('enableBeliefCoverage', () => enableBeliefCoverageImpl(...args));
 export const restrictFolder: typeof restrictFolderImpl = (...args) => setupStep('restrictFolder', () => restrictFolderImpl(...args));
 

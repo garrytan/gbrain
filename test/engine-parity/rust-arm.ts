@@ -102,6 +102,14 @@ export function rustAccessBrain(engine: unknown) {
   return (engine as RustEngine).openStore('accessRules').brain;
 }
 
+/**
+ * Fixture: the Rust brain's topology records. topologyStore refuses on a Rust brain while managed persistence is held
+ * (store-members/managed-hold.ts), so a case that needs a host binding as data writes it here.
+ */
+export function rustTopologyBrain(engine: unknown) {
+  return (engine as RustEngine).openStore('topologyStore').brain;
+}
+
 export interface DivergenceRow { file: string; name: string; normalizer: string; reason: string }
 
 /**

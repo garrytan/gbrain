@@ -18,7 +18,7 @@ test/engine-parity/field-usage.test.ts	3	0
 test/engine-parity/hidden-exact-identity.test.ts	8	2
 test/engine-parity/ignored-privacy-label-reads.test.ts	4	0
 test/engine-parity/import-command.test.ts	0	3
-test/engine-parity/import-path.test.ts	8	1
+test/engine-parity/import-path.test.ts	9	1
 test/engine-parity/import-writes.test.ts	2	6
 test/engine-parity/jobs-health.test.ts	1	1
 test/engine-parity/known-names.test.ts	0	1
@@ -32,8 +32,12 @@ test/engine-parity/owner-only-marks.test.ts	0	2
 test/engine-parity/page-twin.test.ts	3	3
 test/engine-parity/page-vector-flip.test.ts	1	0
 test/engine-parity/page-vector-overflow.test.ts	2	0
+test/engine-parity/page-visibility.test.ts	4	0
 test/engine-parity/page-write-readers.test.ts	0	1
 test/engine-parity/pages.test.ts	24	3
+test/engine-parity/persistence-checkout-root.test.ts	1	0
+test/engine-parity/persistence-journal-limits.test.ts	1	0
+test/engine-parity/persistence-unembedded-summary.test.ts	1	0
 test/engine-parity/private-page-reads.test.ts	3	0
 test/engine-parity/put-source-fork.test.ts	1	2
 test/engine-parity/raw-sql.test.ts	0	5
@@ -64,3 +68,4 @@ test/engine-parity/trust-tier-reads.test.ts	0	1
 test/engine-parity/versions-raw.test.ts	11	0
 test/engine-parity/wanted-links.test.ts	5	0
 test/engine-parity/withdrawal-discovery-reads.test.ts	0	4
+test/engine-parity/writer-release-source-reads.test.ts	1	0
