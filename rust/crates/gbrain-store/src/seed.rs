@@ -19,7 +19,7 @@
 mod chronicle;
 mod core;
 mod decide;
-mod decode;
+pub(crate) mod decode;
 #[cfg(test)]
 mod exact_numbers_tests;
 mod follow;

@@ -11,7 +11,7 @@
 //! - `derived`: the store holds the fact elsewhere (`git_canonical_brain` is the count of Git-canonical sources;
 //!   `persistence_writer_protocols` folds into the shared-publication flag) or keeps nothing (`persistence_consumers`).
 //!   The row is checked and its digest kept, and [`Store::carry_managed_finish`] checks it against the records it
-//!   derives from. A non-empty `persistence_consumers` is refused when it arrives.
+//!   derives from. A `persistence_consumers` row is kept as a digest entry; finish refuses a live one (see `check_consumers`).
 //!
 //! Every row comes with the sort key and 32-byte digest the caller computed (`src/shadow/follow-digest.ts`). The store
 //! keeps them as one entry per row under its own prefix, `M carry_digest/<relation>/<sort>`, never under the seed's
@@ -119,6 +119,9 @@ pub struct CarryFloors {
     /// row enables it but a worktree the primary would let publish has no protocol-2 registration at its current
     /// owner epoch), or `off` (the row does not enable it).
     pub shared_publication: String,
+    /// Consumer rows the primary lists whose heartbeat had lapsed by `primaryNow`: they are not carried (the store
+    /// keeps no consumer rows), and their digest entries stay in the relation's rows and digest.
+    pub stale_consumers: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,7 +558,20 @@ impl Store {
     /// `carryManagedFinish({ seedId, runId })`: rebuilds what derives from the carried records, checks the derived
     /// relations, adopts the store identity, and answers the rows and digest of every relation with the floors it
     /// left. Idempotent: a second call writes the same bytes. A failed check writes nothing.
-    pub fn carry_managed_finish(&self, seed_id: &str, run_id: &str) -> Result<CarryFinish> {
+    pub fn carry_managed_finish(
+        &self,
+        seed_id: &str,
+        run_id: &str,
+        primary_now: Option<&str>,
+    ) -> Result<CarryFinish> {
+        let now_us = match primary_now {
+            None => None,
+            Some(text) => Some(crate::seed::decode::timestamp_us(text).ok_or_else(|| {
+                StoreError::invalid(format!(
+                    "carry finish primaryNow: {text:?} is not an ISO-8601 instant"
+                ))
+            })?),
+        };
         let (finish, adopted) = self.write_as(seed_trust(), |tx| {
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
@@ -569,6 +585,7 @@ impl Store {
                     )),
                 };
             }
+            let stale_consumers = check_consumers(&*tx, now_us)?;
             let requests = crate::journal::rebuild_request_indexes(tx)?;
             let (effects, max_effect_id) = super::effects::rebuild_order_index(tx)?;
             check_unique_credentials(&*tx)?;
@@ -600,6 +617,7 @@ impl Store {
                         .map(|f| f.brain_id)
                         .unwrap_or_default(),
                     shared_publication: shared_publication.to_owned(),
+                    stale_consumers,
                 },
             };
             put_json(tx, &keys::meta(RECEIPT), &finish)?;
@@ -624,6 +642,37 @@ impl Store {
 }
 
 // ---- finish: checks and identity -----------------------------------------------------------
+
+/// A consumer heartbeat older than this on the primary's clock has lapsed (`CONSUMER_LAPSED_MS` in
+/// `src/core/persistence/consumer-heartbeat.ts`); the owner scans stop counting it.
+const CONSUMER_LAPSED_US: i64 = 60_000_000;
+
+/// The store keeps no consumer rows, so a consumer the primary still lists would be dropped by the swap. A row whose
+/// heartbeat had lapsed at `now_us` (the primary's clock) is a dead process's leftover: it is not carried, and
+/// the count is answered. Any other row refuses (`invalid_state`, `carry_consumer_live`). With no `now_us` every row
+/// counts as live. The rows stay in the relation's digest, so the finish digest still equals the primary's.
+fn check_consumers(read: &dyn KvRead, now_us: Option<i64>) -> Result<u64> {
+    let mut stale = 0;
+    for row in rows_of(read, "persistence_consumers")? {
+        let renewed = text(&row, "renewed_at").and_then(crate::seed::decode::timestamp_us);
+        if let (Some(now), Some(renewed)) = (now_us, renewed)
+            && now - renewed >= CONSUMER_LAPSED_US
+        {
+            stale += 1;
+            continue;
+        }
+        return Err(StoreError::new(
+            INVALID_STATE,
+            format!(
+                "carry_consumer_live: persistence_consumers: host {} pid {} is still listed as a consumer (renewed {}); the Rust store keeps no consumer rows. Stop every consumer, then retry",
+                text(&row, "host_id").unwrap_or("?"),
+                text(&row, "pid").unwrap_or("?"),
+                text(&row, "renewed_at").unwrap_or("?")
+            ),
+        ));
+    }
+    Ok(stale)
+}
 
 /// `persistence_local_writers_credential_hash_key`: two writers may not share a credential hash.
 fn check_unique_credentials(read: &dyn KvRead) -> Result<()> {

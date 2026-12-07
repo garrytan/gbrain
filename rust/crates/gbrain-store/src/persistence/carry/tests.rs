@@ -140,7 +140,7 @@ fn principal() -> Principal {
 }
 
 fn finish(s: &Store) -> CarryFinish {
-    s.carry_managed_finish(SEED, RUN).unwrap()
+    s.carry_managed_finish(SEED, RUN, None).unwrap()
 }
 
 #[test]
@@ -606,7 +606,7 @@ fn a_run_id_other_than_the_first_writers_and_a_malformed_one_are_refused() {
         &[entry_for("git_canonical_brain", &row)],
     );
     assert!(code(other).starts_with("invalid_state"));
-    assert!(code(s.carry_managed_finish(SEED, "run-2")).starts_with("invalid_state"));
+    assert!(code(s.carry_managed_finish(SEED, "run-2", None)).starts_with("invalid_state"));
     assert!(
         code(s.carry_managed_delete(SEED, "run-2", "git_canonical_brain", &[]))
             .starts_with("invalid_state")
@@ -958,7 +958,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
         "persistence_requests",
         request(&s, U3, U4, "5", "queued"),
     );
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("constraint_violation") && e.contains("sequence"),
         "{e}"
@@ -980,7 +980,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
         "persistence_requests",
         request(&s, U3, U2, "6", "queued"),
     );
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("constraint_violation") && e.contains("share one request key"),
         "{e}"
@@ -999,14 +999,14 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
         second.kind = "other".into();
         put_json(tx, &effect_key(U1, "other"), &second)
     });
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("constraint_violation") && e.contains("persistence_effects_pkey"),
         "{e}"
     );
     let s = store();
     put_one(&s, "persistence_effects", effect(&s, "3", U5, "git"));
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("constraint_violation") && e.contains("request_id_fkey"),
         "{e}"
@@ -1030,7 +1030,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
             ),
         );
     }
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("constraint_violation") && e.contains("credential_hash"),
         "{e}"
@@ -1050,7 +1050,7 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
             &[("singleton", "1"), ("strict_sources", "1")],
         ),
     );
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("invalid_state") && e.contains("strict_sources is 1"),
         "{e}"
@@ -1087,7 +1087,7 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
         ],
     );
     put_one(&s, "persistence_writer_protocols", protocol.clone());
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("constraint_violation") && e.contains("worktree_id_fkey"),
         "{e}"
@@ -1122,23 +1122,6 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
     let mut bad = protocol;
     bad.insert("protocol_version".into(), Some("3".into()));
     assert!(code(put(&s, "persistence_writer_protocols", vec![bad])).contains("protocol_version"));
-    // A consumer row has nowhere to go: refused when it arrives, nothing kept.
-    let consumer = full(
-        &s,
-        "persistence_consumers",
-        &[("host_id", U1), ("pid", "1"), ("nonce", "n")],
-    );
-    let e = code(put(&s, "persistence_consumers", vec![consumer]));
-    assert!(
-        e.starts_with("invalid_state") && e.contains("persistence_consumers"),
-        "{e}"
-    );
-    assert_eq!(
-        s.carry_managed_digest(SEED, "persistence_consumers")
-            .unwrap()
-            .rows,
-        0
-    );
 }
 
 #[test]
@@ -1220,7 +1203,7 @@ fn carry_writes_are_refused_under_a_fenced_swap_marker_and_work_again_after_rele
         RUN,
         "git_canonical_brain",
     )));
-    fenced(code(s.carry_managed_finish(SEED, RUN)));
+    fenced(code(s.carry_managed_finish(SEED, RUN, None)));
     // Reads and the plan go through, and nothing changed.
     assert_eq!(
         s.carry_managed_digest(SEED, "git_canonical_brain")
@@ -1268,7 +1251,7 @@ fn finish_refuses_an_entry_whose_native_record_is_gone() {
     // The records are there: finish agrees.
     finish(&s);
     tamper(&s, |tx| tx.delete(&keys::request(U2)));
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("invalid_state: carry_native_mismatch: persistence_requests: 1 digest entries, 0 native records")
             && e.contains(&format!("the entry with sort {} has no native record", req_sort)),
@@ -1288,7 +1271,7 @@ fn finish_refuses_a_native_record_no_digest_entry_names() {
     finish(&s);
     // The entry of one row goes (a delete that took the entry and not the record): the record is a stray.
     tamper(&s, |tx| tx.delete(&entry_key("persistence_worktrees", &w2)));
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("invalid_state: carry_native_mismatch: persistence_worktrees: 1 digest entries, 2 native records")
             && e.contains("has no digest entry"),
@@ -1297,7 +1280,10 @@ fn finish_refuses_a_native_record_no_digest_entry_names() {
     // A carried delete takes the record and the entry of w1; w2's stray record stays and still refuses.
     s.carry_managed_delete(SEED, RUN, "persistence_worktrees", &[w1])
         .unwrap();
-    assert!(code(s.carry_managed_finish(SEED, RUN)).contains("0 digest entries, 1 native records"));
+    assert!(
+        code(s.carry_managed_finish(SEED, RUN, None))
+            .contains("0 digest entries, 1 native records")
+    );
     // Once the stray record is gone the relation is whole again.
     tamper(&s, |tx| {
         tx.delete(&super::super::worktrees::worktree_key(
@@ -1329,7 +1315,7 @@ fn finish_checks_the_brain_mode_record_and_the_counts_of_a_relation_with_no_rows
     tamper(&s, |tx| {
         tx.delete(&super::super::worktrees::brain_mode_key())
     });
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("invalid_state: carry_native_mismatch: persistence_brain: 1 digest entries, 0 native records"),
         "{e}"
@@ -1344,7 +1330,7 @@ fn finish_checks_the_brain_mode_record_and_the_counts_of_a_relation_with_no_rows
             &json!({"source_id": "s"}),
         )
     });
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
         e.starts_with("invalid_state: carry_native_mismatch: persistence_source_bindings: 0 digest entries, 1 native records"),
         "{e}"
@@ -1588,7 +1574,7 @@ fn carry_mutations_are_sealed_once_the_swap_fence_is_accepted_and_a_finish_retry
     assert!(s.read_worktree_owner(U1).unwrap().is_some());
     assert_eq!(finish(&s), receipt);
     // Another run's finish is still refused by the run claim.
-    assert!(code(s.carry_managed_finish(SEED, "run-2")).starts_with("invalid_state"));
+    assert!(code(s.carry_managed_finish(SEED, "run-2", None)).starts_with("invalid_state"));
 }
 
 #[test]
@@ -1599,7 +1585,7 @@ fn a_finish_after_accept_with_no_receipt_is_refused_and_a_carry_write_voids_the_
     // A carry write after the finish makes the receipt stale: it is voided, so an accepted store refuses.
     put_one(&s, "persistence_worktrees", worktree_row(&s, U2));
     fence_accepted(&s);
-    let e = code(s.carry_managed_finish(SEED, RUN));
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(e.starts_with("invalid_state: carry_sealed"), "{e}");
     assert!(e.contains("no finish receipt"), "{e}");
 }
@@ -1774,4 +1760,77 @@ fn the_shared_skill_flag_is_adopted_only_when_the_current_owner_epoch_has_a_prot
     put_one(&s, "persistence_brain", brain_with_skills(&s));
     assert_eq!(finish(&s).floors.shared_publication, "adopted");
     assert_eq!(flag(&s), (true, 2));
+}
+
+fn consumer(s: &Store, pid: &str, renewed_at: &str) -> SeedRow {
+    full(
+        s,
+        "persistence_consumers",
+        &[
+            ("host_id", U1),
+            ("pid", pid),
+            ("nonce", "n"),
+            ("kind", "serve"),
+            ("mode", "full"),
+            ("started_at", TS),
+            ("renewed_at", renewed_at),
+            ("restart_required", "f"),
+            ("host_json_path", "/h"),
+            ("persistence_home", "/p"),
+            ("version", "1"),
+            ("capabilities", "{}"),
+        ],
+    )
+}
+
+#[test]
+fn a_consumer_row_is_taken_before_the_drain_and_finish_refuses_a_live_one_by_the_primary_clock() {
+    let s = store();
+    // Pre-copy holds the consumers of a running primary: nothing refuses yet.
+    let live = consumer(&s, "1", "2026-01-02 03:04:50+00");
+    let stale = consumer(&s, "2", "2026-01-02 02:00:00+00");
+    assert_eq!(
+        put(&s, "persistence_consumers", vec![live.clone(), stale]).unwrap(),
+        2
+    );
+    // Without the primary's clock every consumer counts as live.
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
+    assert!(e.starts_with("invalid_state: carry_consumer_live"), "{e}");
+    // 03:05:00 is 10 s after the live row's heartbeat: it is live; the stale row is not what refuses.
+    let e = code(s.carry_managed_finish(SEED, RUN, Some("2026-01-02T03:05:00.000Z")));
+    assert!(
+        e.starts_with("invalid_state: carry_consumer_live")
+            && e.contains(U1)
+            && e.contains("pid 1"),
+        "{e}"
+    );
+    // A malformed clock is refused as an argument.
+    let e = code(s.carry_managed_finish(SEED, RUN, Some("yesterday")));
+    assert!(
+        e.starts_with("invalid_argument") && e.contains("primaryNow"),
+        "{e}"
+    );
+    // The drain stopped the live consumer; the primary's delta removed its row. The stale row stays: it is not
+    // carried, and finish accounts for it.
+    let sorts = [sort_of("persistence_consumers", &live)];
+    s.carry_managed_delete(SEED, RUN, "persistence_consumers", &sorts)
+        .unwrap();
+    let done = s
+        .carry_managed_finish(SEED, RUN, Some("2026-01-02T03:05:00.000Z"))
+        .unwrap();
+    let consumers = done
+        .relations
+        .iter()
+        .find(|r| r.relation == "persistence_consumers")
+        .unwrap();
+    assert_eq!(consumers.rows, 1);
+    assert_eq!(done.floors.stale_consumers, 1);
+    assert_eq!(
+        consumers.digest,
+        s.carry_managed_digest(SEED, "persistence_consumers")
+            .unwrap()
+            .digest
+    );
+    // The store keeps no consumer row of its own.
+    assert_eq!(native_count(&s, "persistence_requests"), 0);
 }

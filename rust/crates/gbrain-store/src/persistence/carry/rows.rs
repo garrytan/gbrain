@@ -721,16 +721,13 @@ fn put_writer_protocol(_: &mut dyn KvWrite, row: &Row) -> Result<()> {
     }
 }
 
-/// The store keeps no consumer rows (the owner scans read live processes). A primary that lists one has a consumer
-/// the swap would drop, so the carry refuses it.
+/// The store keeps no consumer rows, so the row is checked and kept as a digest entry only. A consumer the primary
+/// still lists is refused at finish (`check_consumers`), after the drain has had its chance to stop it.
 fn put_consumer(_: &mut dyn KvWrite, row: &Row) -> Result<()> {
-    Err(StoreError::new(
-        INVALID_STATE,
-        format!(
-            "carry persistence_consumers: the primary lists a consumer (host {}); the Rust store keeps no consumer rows. Stop every consumer, then retry",
-            row.value("host_id").unwrap_or("?")
-        ),
-    ))
+    req_uuid(row, "host_id")?;
+    req_i64(row, "pid")?;
+    req_ts(row, "renewed_at")?;
+    Ok(())
 }
 
 fn keep(_: &mut dyn KvWrite, _: &SeedRow) -> Result<()> {
