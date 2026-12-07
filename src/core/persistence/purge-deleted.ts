@@ -292,8 +292,19 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
   await prunePurgeParks(engine);
   const run = new ItemRun('purge.recorded_tombstones');
   const out: RecordedExpiry = { slugs: [], exclude: [], blocked: [], failed: 0, parked: 0, reparked: [] };
+  const rows = await recordedTombstones(engine, hours);
+  // The belief batch's exact conditional DELETE is SQL-only. Keep every recorded tombstone out of the bulk
+  // delete when that primitive is unavailable rather than erasing a ledger-covered page without its events.
+  if (engine.capabilities?.has('raw_sql') === false) {
+    for (const row of rows) {
+      out.exclude.push(row.id);
+      out.blocked.push({ source_id: row.source_id, slug: row.slug, code: 'engine_capability_missing',
+        reason: 'This engine cannot expire a belief-recorded tombstone without the ledger batch, so the tombstone was kept.' });
+    }
+    return out;
+  }
   const failures: Array<{ row: RecordedTombstone; failure: ItemFailure }> = [];
-  for (const row of await recordedTombstones(engine, hours)) {
+  for (const row of rows) {
     if (held.has(row.id)) continue;
     if (only && !only(row)) { out.exclude.push(row.id); continue; }
     if (isParked(row.park) && !retryParked) {
