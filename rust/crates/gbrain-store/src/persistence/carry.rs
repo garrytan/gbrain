@@ -446,7 +446,13 @@ impl Store {
             for (n, row) in rows.iter().enumerate() {
                 drop_moved_record(tx, spec, &parsed[n].0, row)?;
                 (spec.put)(tx, &Row { relation, row }).map_err(|e| {
-                    StoreError::new(e.code, format!("{relation} row {n}: {}", e.message))
+                    // A refusal with a `carry_<reason>:` prefix keeps it first (the shadow child reads it); the row follows.
+                    let message = if e.message.starts_with("carry_") {
+                        format!("{} (row {n})", e.message)
+                    } else {
+                        format!("{relation} row {n}: {}", e.message)
+                    };
+                    StoreError::new(e.code, message)
                 })?;
                 let (sort, digest) = &parsed[n];
                 let entry = CarryEntry {

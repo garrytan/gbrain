@@ -1897,3 +1897,46 @@ fn a_finish_retry_repairs_a_format_file_the_first_finish_could_not_rewrite() {
 fn a_finish_retry_after_the_fence_was_accepted_repairs_the_format_file_too() {
     finish_retry_after_a_failed_format_write("sealed", true);
 }
+
+#[test]
+fn a_jsonb_number_that_would_lose_digits_is_refused_and_ordinary_numbers_round_trip() {
+    let s = store();
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U3, U4, "1", "queued"),
+    );
+    let with = |column: &str, json: &str| {
+        let mut row = effect(&s, "12", U3, "git");
+        row.insert(column.to_owned(), Some(json.to_owned()));
+        row
+    };
+    for (column, json) in [
+        ("data", r#"{"n": 18446744073709551617}"#),
+        ("data", r#"{"price": 1.50}"#),
+        ("outcome", r#"{"deep": [0.10, 3]}"#),
+        ("recovery", r#"{"n": 123456789012345678901234567890}"#),
+        ("claim_owner", r#"{"n": 2.000}"#),
+    ] {
+        let row = with(column, json);
+        let e = code(put(&s, "persistence_effects", vec![row]));
+        assert!(
+            e.starts_with("invalid_argument: carry_json_inexact: persistence_effects.")
+                && e.contains(column),
+            "{column} {json}: {e}"
+        );
+    }
+    assert_eq!(
+        s.carry_managed_digest(SEED, "persistence_effects")
+            .unwrap()
+            .rows,
+        0
+    );
+    // Numbers a JSON value keeps exactly are carried as they are.
+    let ok = with(
+        "data",
+        r#"{"a": 1, "b": 2.5, "c": -3, "d": 9007199254740993, "e": 1.0}"#,
+    );
+    put_one(&s, "persistence_effects", ok);
+    assert_eq!(native_count(&s, "persistence_effects"), 1);
+}

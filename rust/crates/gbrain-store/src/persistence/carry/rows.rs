@@ -184,12 +184,27 @@ fn req_uuid(row: &Row, col: &str) -> Result<String> {
     uuid(row, col)?.ok_or_else(|| null(row, col))
 }
 
+/// A jsonb column as a value. The carried records hold the bare value, so a number that would lose digits in it
+/// (`1.50`, `18446744073709551617`) is refused, never rounded: `invalid_argument`, `carry_json_inexact`.
+fn json_value(row: &Row, col: &str) -> Result<Option<Value>> {
+    let Some(exact) = row.exact_json(col)? else {
+        return Ok(None);
+    };
+    if exact.is_lossy() {
+        return Err(StoreError::invalid(format!(
+            "carry_json_inexact: {}.{col}: a number in the column has digits a stored record cannot keep",
+            row.relation
+        )));
+    }
+    Ok(Some(exact.into_inner()))
+}
+
 fn json_or_null(row: &Row, col: &str) -> Result<Value> {
-    Ok(row.json(col)?.unwrap_or(Value::Null))
+    Ok(json_value(row, col)?.unwrap_or(Value::Null))
 }
 
 fn req_json(row: &Row, col: &str) -> Result<Value> {
-    row.json(col)?.ok_or_else(|| null(row, col))
+    json_value(row, col)?.ok_or_else(|| null(row, col))
 }
 
 fn one_of(row: &Row, col: &str, value: &str, allowed: &[&str]) -> Result<()> {
@@ -314,7 +329,7 @@ fn put_request(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         authority: req_json(row, "authority")?,
         sequence,
         state,
-        outcome: row.json("outcome")?.filter(|v| !v.is_null()),
+        outcome: json_value(row, "outcome")?.filter(|v| !v.is_null()),
         error_code: row.text("error_code"),
         error_message: row.text("error_message"),
         blocked_reason: row.text("blocked_reason"),
@@ -356,10 +371,10 @@ fn put_effect(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         next_attempt_at_us: req_ts(row, "next_attempt_at")?,
         attempts: req_i64(row, "attempts")?,
         error_code: row.text("error_code"),
-        outcome: row.json("outcome")?.filter(|v| !v.is_null()),
-        recovery: row.json("recovery")?.filter(|v| !v.is_null()),
+        outcome: json_value(row, "outcome")?.filter(|v| !v.is_null()),
+        recovery: json_value(row, "recovery")?.filter(|v| !v.is_null()),
         recovery_bytes: req_i64(row, "recovery_bytes")?,
-        claim_owner: row.json("claim_owner")?.filter(|v| !v.is_null()),
+        claim_owner: json_value(row, "claim_owner")?.filter(|v| !v.is_null()),
     };
     if record.kind.contains('\0') {
         return Err(StoreError::invalid(
@@ -428,7 +443,7 @@ fn put_worktree(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         "owner_epoch": req_i64(row, "owner_epoch")?,
         "topology_generation": req_i64(row, "topology_generation")?,
         "state": state,
-        "manifest": row.json("manifest")?.filter(|v| !v.is_null()),
+        "manifest": json_value(row, "manifest")?.filter(|v| !v.is_null()),
         "heartbeat_at_us": row.ts("heartbeat_at")?,
         "created_at_us": req_ts(row, "created_at")?,
     });
@@ -496,11 +511,11 @@ fn put_topology_change(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
             .map(|id| id.to_ascii_lowercase())
             .collect(),
         state: row.req("state")?,
-        recovery: row.json("recovery")?.filter(|v| !v.is_null()),
+        recovery: json_value(row, "recovery")?.filter(|v| !v.is_null()),
         recovery_bytes: req_i64(row, "recovery_bytes")?,
         intent_bytes: req_i64(row, "intent_bytes")?,
         terminal_bytes: req_i64(row, "terminal_bytes")?,
-        outcome: row.json("outcome")?.filter(|v| !v.is_null()),
+        outcome: json_value(row, "outcome")?.filter(|v| !v.is_null()),
         created_at_us: req_ts(row, "created_at")?,
         updated_at_us: req_ts(row, "updated_at")?,
     };
@@ -526,7 +541,7 @@ fn remove_topology_change(tx: &mut dyn KvWrite, id: &SeedRow) -> Result<()> {
 }
 
 fn put_refresh_row(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
-    let Some(Value::Object(outcome)) = row.json("outcome")? else {
+    let Some(Value::Object(outcome)) = json_value(row, "outcome")? else {
         return Err(StoreError::invalid(
             "carry persistence_worktree_refreshes.outcome: is not a JSON object",
         ));
