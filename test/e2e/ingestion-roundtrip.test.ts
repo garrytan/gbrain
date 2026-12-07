@@ -334,7 +334,7 @@ describe('ingestion roundtrip — multi-source coordination', () => {
   }, 15_000);
 
   test('unrecognized binary drops (.docx/.xlsx/.pptx) never save raw local paths as pages while .md/.txt/.csv still ingest cleanly', async () => {
-    const { logger } = captureLogger();
+    const { logger, messages } = captureLogger();
     const handler = makeIngestCaptureHandler(engine);
     const dispatchedEvents: IngestionEvent[] = [];
 
@@ -370,8 +370,12 @@ describe('ingestion roundtrip — multi-source coordination', () => {
     fs.writeFileSync(csvPath, 'org,tier\nacme-example,pro\n');
 
     await daemon.start();
-    await waitFor(() => dispatchedEvents.length >= 3, 15000);
-    await new Promise((r) => setTimeout(r, 250));
+    await waitFor(
+      () =>
+        dispatchedEvents.length >= 3 &&
+        messages.filter((m) => m.level === 'warn' && m.msg.includes('refused unrecognized file')).length === 3,
+      15000,
+    );
 
     expect(dispatchedEvents).toHaveLength(3);
     const rows = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
