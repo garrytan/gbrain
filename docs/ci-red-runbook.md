@@ -40,6 +40,8 @@ response: a repair PR whose body says `Fixes #<issue>`.
   timeout is a timed-out failure. A cancelled scheduled run still opens or
   updates its `nightly-red` incident for every job that failed or timed out
   before the cancel (a race-hunt shard past its limit cancels the whole run).
+  If that update also cancels a previously failing job, its unresolved failure
+  stays on the incident until a later scheduled run executes and passes it.
 - **Missing or malformed JSON block:** the state is rebuilt from the actions API
   by folding from the last green run before the newest red one. The body says
   so. If the API cannot be read, the watch fails and writes nothing.
