@@ -169,3 +169,22 @@ repair_versions	ops
 stats	ops
 telemetry	ops
 volunteer_events	ops
+access_derive	access
+access_record	access
+call_context	core
+clock_floor	core
+commit_log	core
+consumers	ops
+counter_op	core
+diverged_tail	core
+fence	core
+follower	core
+leases	core
+lock_skips	core
+open_writes	core
+primary	core
+replica	core
+scope	access
+takeover	core
+write_origin	core
+

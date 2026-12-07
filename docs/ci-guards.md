@@ -455,3 +455,22 @@ together with `test/scripts/check-bash32.test.ts`, whose real-parser cases
 feed it the `test/fixtures/guards/check-bash32.sh/{bad,good}` trees. The
 macOS 26 job runs it under `/bin/bash` and then runs `bun run verify` there,
 which covers bash-4 runtime features the parser cannot see.
+
+### Store crate boundaries
+
+`rust/scripts/check-store-boundaries.mjs` (plain Node, no Rust toolchain, in
+under a second) holds the planned crate split of `rust/crates/gbrain-store`
+until it happens: every top-level module of the crate belongs to one domain
+(`rust/scripts/store-boundaries/domains.tsv`), and an import from one domain
+into another fails unless the module pair is listed in
+`rust/scripts/store-boundaries/allowlist.tsv`. Imports into `core` are always
+allowed. A failure names the file, line, item and both domains; a new
+top-level module without a domain row fails too. The Rust engine workflow runs
+it as the first step of its `checks` job, together with `--self-test`, which
+runs the fixtures under `rust/scripts/store-boundaries/fixtures/` (`good` must
+pass, every `bad-*` fixture must fail with exactly the findings its `EXPECTED`
+file lists). `test/rust-engine-store-boundaries.test.ts` runs the same
+fixtures plus a fail-first case. A change that needs a new cross-domain import
+adds the pair to the allowlist and its row to Appendix A of
+[the split plan](designs/RUST_STORE_CRATE_BOUNDARIES.md) in the same change;
+the plan and where each import lands after the split live there.

@@ -1,6 +1,7 @@
 # Cross-domain imports of rust/crates/gbrain-store that exist today, as module pairs: from<TAB>to.
 # Built from the union of origin/rust-engine/main at d840700ca2 and origin/master at 29663f434c, so the
-# PRs that bring the Rust engine branch to master pass unchanged. Imports into `core` are always allowed
+# PRs that bring the Rust engine branch to master pass unchanged; regenerated from this tree after the
+# multi-user trunk merge (18 top-level modules, 7 pairs added). Imports into `core` are always allowed
 # and are not listed. Remove a row when the import is gone; add one only with a design doc update.
 # Plan and where each import lands after the split: docs/designs/RUST_STORE_CRATE_BOUNDARIES.md.
 
@@ -23,10 +24,10 @@ page_columns	salience
 page_index	page_ops
 page_index	pages
 page_projection	pages
+primary	page_body
 swap_fence	pages
 transactions	pages
 transactions	sources
-
 # core -> access
 (root)	access_flag
 (root)	access_key_split
@@ -37,7 +38,8 @@ transactions	sources
 (root)	write_trust
 config	access_flag
 page_columns	trust
-
+transactions	access_members
+transactions	scope
 # core -> links
 keyed_index	link_queries
 keyed_index	links
@@ -67,7 +69,7 @@ fingerprint_fixture	cli_reads
 journal	persistence
 jsonb_exact	cli_reads
 page_projection	persistence
-
+transactions	jobs
 # pages -> access
 aliases	trust
 aliases	write_trust
@@ -290,6 +292,7 @@ access_members	jobs
 access_read_log	telemetry
 guest_sources	cli_reads
 read_shared	cli_reads
+scope	jobs
 secret_store	cli_reads
 secret_store	repair_secret_spans
 shared_skill_members	cli_reads
@@ -303,7 +306,6 @@ write_attribution	persistence
 write_scope	cli_reads
 write_scope	jobs
 write_scope	persistence
-
 # links -> pages
 code_edges	pages
 code_edges	sources
@@ -662,6 +664,7 @@ eval_capture	cascade
 eval_capture	pages
 eval_capture	sources
 eval_harness_catalog	aliases
+eval_harness_catalog	page_ops
 eval_harness_catalog	pages
 jobs	pages
 jobs	sources
@@ -697,7 +700,6 @@ stats	sources
 telemetry	pages
 volunteer_events	page_ops
 volunteer_events	pages
-
 # ops -> access
 cli_reads	access_rules
 cli_reads	guest_sources
@@ -725,6 +727,7 @@ cli_reads	wanted_links
 eval_capture	links
 eval_harness_reads	links
 jobs	links
+persistence	entity_identities
 persistence	link_queries
 persistence	links
 repair_scans	link_queries
@@ -736,7 +739,6 @@ repair_versions	links
 stats	links
 telemetry	links
 volunteer_events	links
-
 # ops -> search
 cli_reads	chunks
 cli_reads	keyword
