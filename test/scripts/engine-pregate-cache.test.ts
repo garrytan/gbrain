@@ -1,0 +1,137 @@
+/**
+ * The engine pre-gate's caches (.github/workflows/engine-pregate-nightly.yml, issue #11167).
+ *
+ * The job's last step fails while the Rust engine is not checked, and `actions/cache` saves only when the job
+ * succeeds, so the embedding cache and the LongMemEval-S dataset were never saved: every run embedded all 48
+ * questions from cold and ran past the 900 s PGLite budget. These tests read the workflow as YAML and pin the fix:
+ * a restore step and a separate save step for each cache, saved even when the job fails, after the steps that fail,
+ * and keyed so a changed dataset or embedding model never restores old data.
+ */
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { load } from 'js-yaml';
+
+type Step = { name?: string; id?: string; uses?: string; if?: string; run?: string; with?: Record<string, string> };
+
+const CACHE_SHA = '5a3ec84eff668545956fd18022155c47e93e2684';
+const SHA_A = 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442';
+const SHA_B = 'e'.repeat(64);
+const DIGEST_A = '1b226e2802dbe7c5d9d1fbd1e2a7c4b6a1f0a3c2d4e5f60718293a4b5c6d7e8f';
+const DIGEST_B = '9f8e7d6c5b4a39281706f5e4d3c2b1a0ffeeddccbbaa99887766554433221100';
+
+const workflow = () => load(readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8')) as {
+  env: Record<string, string>;
+  jobs: { pregate: { steps: Step[] } };
+};
+const steps = () => workflow().jobs.pregate.steps;
+const byId = (id: string) => {
+  const s = steps().find(x => x.id === id);
+  if (!s) throw new Error(`no step with id ${id}`);
+  return s;
+};
+const indexOf = (pred: (s: Step) => boolean) => steps().findIndex(pred);
+
+/** Evaluate the small subset of GitHub expressions the cache keys use. */
+function evalExpr(text: string, ctx: Record<string, string>): string {
+  const value = (e: string): string => {
+    e = e.trim();
+    const quoted = /^'(.*)'$/s.exec(e);
+    if (quoted) return quoted[1]!.replace(/''/g, "'");
+    const fmt = /^format\((.*)\)$/s.exec(e);
+    if (fmt) {
+      const args: string[] = [];
+      let cur = '', inQ = false;
+      for (const ch of fmt[1]!) {
+        if (ch === "'") inQ = !inQ;
+        if (ch === ',' && !inQ) { args.push(cur); cur = ''; } else cur += ch;
+      }
+      args.push(cur);
+      const [f, ...rest] = args.map(value);
+      return f!.replace(/\{(\d+)\}/g, (_, i) => rest[Number(i)] ?? '');
+    }
+    if (!(e in ctx)) throw new Error(`unknown expression ${e}`);
+    return ctx[e]!;
+  };
+  return text.replace(/\$\{\{(.*?)\}\}/gs, (_, e) => value(e));
+}
+
+/** The embed output the "Pull the local embedding model" step writes for a given Ollama digest. */
+function embedPrefix(digest: string): string {
+  const line = (byId('model').run ?? '').split('\n').find(l => l.includes('embed=') && l.includes('GITHUB_OUTPUT'));
+  if (!line) throw new Error('the model step writes no embed output');
+  const m = /embed=([^"]*)"/.exec(line);
+  return m![1]!.replace('${digest:0:12}', digest.slice(0, 12));
+}
+
+const datasetKey = (sha: string) => evalExpr(byId('lmecache').with!.key!, { 'env.LME_S_SHA256': sha });
+const embedCtx = (digest: string, runId = '100') => ({ 'steps.model.outputs.embed': embedPrefix(digest), 'github.run_id': runId });
+const embedKey = (digest: string, runId?: string) => evalExpr(byId('embedcache').with!.key!, embedCtx(digest, runId));
+const embedRestoreKeys = (digest: string) =>
+  evalExpr(byId('embedcache').with!['restore-keys'] ?? '', embedCtx(digest)).split('\n').map(s => s.trim()).filter(Boolean);
+/** actions/cache restores the exact key, else the newest cache whose key starts with a restore key. */
+const restores = (saved: string, key: string, restoreKeys: string[]) => saved === key || restoreKeys.some(p => saved.startsWith(p));
+
+describe('engine pre-gate cache keys', () => {
+  test('the dataset key holds the dataset sha256, so a changed dataset is a cache miss', () => {
+    expect(datasetKey(SHA_A)).toContain(SHA_A);
+    expect(datasetKey(SHA_B)).not.toBe(datasetKey(SHA_A));
+    expect(byId('lmecache').with!['restore-keys']).toBeUndefined();
+    expect(restores(datasetKey(SHA_A), datasetKey(SHA_B), [])).toBe(false);
+  });
+
+  test('the embedding key holds the model name, dimensions and digest, so a changed model is a cache miss', () => {
+    expect(embedKey(DIGEST_A)).toContain('all-minilm-384-');
+    expect(embedKey(DIGEST_A)).toContain(DIGEST_A.slice(0, 12));
+    // The cache a night saved with model A is never restored for model B, not even through the prefix match.
+    expect(restores(embedKey(DIGEST_A, '1'), embedKey(DIGEST_B, '2'), embedRestoreKeys(DIGEST_B))).toBe(false);
+    // The same model on a later run restores the earlier run's cache through the prefix.
+    expect(restores(embedKey(DIGEST_A, '1'), embedKey(DIGEST_A, '2'), embedRestoreKeys(DIGEST_A))).toBe(true);
+  });
+});
+
+describe('engine pre-gate cache saves', () => {
+  const pairs = [
+    { restore: 'lmecache', save: 'lmesave', path: '~/datasets/longmemeval/longmemeval_s_cleaned.json', after: 'lmedownload' },
+    { restore: 'embedcache', save: 'embedsave', path: '~/.cache/gbrain-engine-pregate', after: 'model' },
+  ];
+
+  for (const p of pairs) {
+    test(`${p.restore}: restore only, then a separate save of the same path and key, pinned to the same commit`, () => {
+      const r = byId(p.restore);
+      const s = byId(p.save);
+      expect(r.uses).toBe(`actions/cache/restore@${CACHE_SHA}`);
+      expect(s.uses).toBe(`actions/cache/save@${CACHE_SHA}`);
+      expect(s.with!.path).toBe(r.with!.path);
+      expect(r.with!.path).toBe(p.path);
+      expect(s.with!.key).toBe(`\${{ steps.${p.restore}.outputs.cache-primary-key }}`);
+    });
+
+    test(`${p.save}: runs when the job fails, never over an exact hit, and only after its inputs are good`, () => {
+      const cond = byId(p.save).if ?? '';
+      expect(cond).toContain('always()');
+      expect(cond).toContain(`steps.${p.restore}.outputs.cache-hit != 'true'`);
+      expect(cond).toContain(`steps.${p.after}.outcome == 'success'`);
+    });
+
+    test(`${p.save}: comes after every step that can fail the job`, () => {
+      const save = indexOf(s => s.id === p.save);
+      const failing = [
+        indexOf(s => s.name === 'Run the engine pre-gate'),
+        indexOf(s => (s.name ?? '').startsWith('Fail when the Rust addon is missing')),
+      ];
+      for (const f of failing) {
+        expect(f).toBeGreaterThanOrEqual(0);
+        expect(save).toBeGreaterThan(f);
+      }
+      expect(save).toBeGreaterThan(indexOf(s => s.id === p.restore));
+    });
+  }
+
+  test('no other step caches these paths with a post-job save that a failed job skips', () => {
+    const plain = steps().filter(s => s.uses?.startsWith('actions/cache@'));
+    for (const s of plain) {
+      expect(String(s.with?.path)).not.toContain('longmemeval');
+      expect(String(s.with?.path)).not.toContain('gbrain-engine-pregate');
+    }
+  });
+});

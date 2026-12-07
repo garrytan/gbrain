@@ -143,13 +143,17 @@ jobs:
         continue-on-error: true
         timeout-minutes: 30
         run: bun run rust:build
+      # The caches restore here and save in separate steps at the end of the job: actions/cache saves only when the
+      # job succeeds, and the last step fails while the Rust engine is not checked, so nothing was ever saved (#11167).
       - name: Restore the LongMemEval-S dataset
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        id: lmecache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
           key: ${{ format('longmemeval-s-cleaned-{0}', env.LME_S_SHA256) }}
       # A stalled download once held this step for 30 minutes: each try is bounded, and so is the step.
       - name: Download the LongMemEval-S dataset (when not cached) and check its sha256
+        id: lmedownload
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -172,7 +176,8 @@ jobs:
           echo "embed=engine-pregate-embed-all-minilm-384-${digest:0:12}-" >> "$GITHUB_OUTPUT"
       # The embedding cache rolls forward: each night restores the newest one for this model digest and saves its own.
       - name: Restore the embedding cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        id: embedcache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ~/.cache/gbrain-engine-pregate
           key: ${{ format('{0}{1}', steps.model.outputs.embed, github.run_id) }}
@@ -215,3 +220,19 @@ jobs:
             echo "::error::$(jq -r 'if .rust.expected then .rust.expected + ". Rust engine: FAIL. " + .rust.detail else "Rust engine: FAIL. " + (.rust.detail // "report.json has no Rust status") end' "$OUT/report.json" 2>/dev/null || echo 'Rust engine: FAIL. no report was written')"
             exit 1
           fi
+      # Saved even when a step above failed, so the next run starts warm. Never over an exact hit (a re-run of the same
+      # run), and only once the input is good: a dataset that passed its sha256 check, and a key with the model digest.
+      - name: Save the LongMemEval-S dataset
+        id: lmesave
+        if: always() && steps.lmecache.outputs.cache-hit != 'true' && steps.lmedownload.outcome == 'success'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
+          key: ${{ steps.lmecache.outputs.cache-primary-key }}
+      - name: Save the embedding cache
+        id: embedsave
+        if: always() && steps.embedcache.outputs.cache-hit != 'true' && steps.model.outcome == 'success'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.cache/gbrain-engine-pregate
+          key: ${{ steps.embedcache.outputs.cache-primary-key }}
