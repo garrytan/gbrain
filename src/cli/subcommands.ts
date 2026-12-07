@@ -35,6 +35,7 @@ export const RULES_SUBCOMMANDS = ['list', 'show', 'approve', 'retire', 'check'] 
 export const GUESTS_SUBCOMMANDS = ['init', 'promote', 'grant-owner-clients'] as const;
 export const PEOPLE_SUBCOMMANDS = ['candidates', 'promote', 'reject', 'hold', 'undo'] as const;
 export const CLAIMS_SUBCOMMANDS = ['check'] as const;
+export const WORKS_SUBCOMMANDS = ['feeds', 'add', 'refresh', 'import', 'attach-transcript', 'transcript', 'confirm-role', 'adopt', 'remove', 'restore', 'list', 'status'] as const;
 export const SCHEMA_SUBCOMMANDS = [
   'active', 'list', 'show', 'validate', 'use', 'detect', 'suggest', 'review-candidates', 'init', 'fork', 'edit',
   'diff', 'graph', 'lint', 'explain', 'review-orphans', 'downgrade', 'usage', 'stats', 'cardinality-preview',
