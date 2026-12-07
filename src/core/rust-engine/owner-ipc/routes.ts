@@ -164,7 +164,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readSegmentedPageHead', 'readSegmentedVersionBodyBytes', 'readSegmentRegions', 'scanExactBatch',
   // served-remote-context-reads: a remote get_write_attribution on a page names its first writer from the page's oldest
   // version (readOldestVersionAttribution answers only a page id the caller may read) and names each writer
-  // (readWriteAttributionNames, ids trusted: a row of a1-arg-guards.tsv).
+  // (readWriteAttributionNames, whose request and principal ids the server checks: served/remote-identity-scope.ts).
   'readOldestVersionAttribution', 'readWriteAttributionNames',
   // served-remote-g1-search-probes (lane L3 S4, group 1): a remote search or query probes the page types of its `types` filter
   // and the target of its explain_target before it ranks, under the caller's read scope.
@@ -179,7 +179,8 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'matchHeadStems',
   // ... and a remote recall naming an entity checks the pool's entity pairs for namesakes before it ranks.
   'listPoolEntityPairs',
-  // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read).
+  // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read). The store
+  // never applied that policy to a client-chosen scope: the server sets it (served/remote-pool-scope.ts, as for every pool read).
   'listPooledFactRows',
   // follow-up B (EMBER-mu-order:0715-PST): a remote memory_recall dates the facts it read and flags its own member-page facts;
   // served/remote-fact-guard.ts refuses the call unless every fact id names a fact the caller may read (memory-recall-dates).
@@ -202,14 +203,17 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // Both operations also needed members no group served yet (readReferrerGroupRows, readReferrerTypes), so the proof calls the loaders.
   'listRelationshipNoteRows', 'listRecordMetadataRows',
   // served-remote-g1-household-members: a remote household_due reads the member each stored reader names (readAccessMembers by id only;
-  // served/remote-member-policy.ts refuses the list and email forms). The operation also needs listActiveAccessMembers (brainServes),
+  // served/remote-identity-scope.ts refuses the list and email forms and answers the caller's own row or a member a readable page names). The operation also needs listActiveAccessMembers (brainServes),
   // which no group serves yet.
   'readAccessMembers',
   // served-arg-reads-entity, served-arg-reads-facts, served-arg-reads-search, served-arg-reads-relaxed (served, both routes):
   // the reads whose scope comes from arguments the client chose: the entity card and identity list, the fact recall and
   // dedup reads, the exact-phrase rescan, the relational name lookups, open loops, pinned questions and the page-lead
   // overlay's global purges. A server guard sets the scope of the group-A reads (served/remote-arg-scope.ts ARG_SCOPES);
-  // each other read answers at in-process parity with no server guard (test/fixtures/served-member-lists/a1-arg-guards.tsv).
+  // each other read answers at in-process parity with no server guard (test/fixtures/served-member-lists/a1-arg-guards.tsv,
+  // which lists the members that still have none). The hit reads (served/remote-hit-scope.ts) and the fact pool reads
+  // (served/remote-pool-scope.ts, which also sets the scope of listPooledFactRows, listSlotRows, listFactsForRelevance and
+  // matchSavedFacts) are group-C and group-E scopes of ARG_SCOPES.
   'countInboundLinks', 'countUncomparableFacts', 'countWorldFacts', 'findExactBasenameCandidates', 'listCallOffCueFacts',
   'listCorePageRows', 'listEntityIdentityRows', 'listExactRescanChunks', 'listFactHoldingRefs', 'listFactSourcePages',
   'listGlobalPurgeWithdrawals', 'listLivePageTitles', 'listNameVariantCandidates', 'listNearestFacts', 'listOpenLoops',

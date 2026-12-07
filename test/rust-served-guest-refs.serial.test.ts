@@ -29,6 +29,7 @@
  * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, raw frames through the served
  *    client). Synthetic data only.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -198,13 +199,15 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
     });
   });
 
+  const outsideSnapshot = AsyncLocalStorage.snapshot();
+
   test('a page hidden for re-derivation and hard-deleted between the read and the check does not come back', async () => {
     const raceId = id['default:notes/race']!;
-    const read = owner.readGuestRefPages.bind(owner);
+    const read = owner.readGuestRefPages;
     let purged = 0;
-    const spy = spyOn(owner, 'readGuestRefPages').mockImplementation(async (...args: Parameters<RustEngine['readGuestRefPages']>) => {
-      const rows = await read(...args);
-      if (purged === 0 && rows.some(row => Number(row.id) === raceId)) { await owner.deletePage('notes/race', { sourceId: 'default' }); purged = (await owner.listPageRefsByIds([raceId])).length === 0 ? 1 : -1; }
+    const spy = spyOn(owner, 'readGuestRefPages').mockImplementation(async function (this: RustEngine, ...args: Parameters<RustEngine['readGuestRefPages']>) {
+      const rows = await read.apply(this, args);
+      if (purged === 0 && rows.some(row => Number(row.id) === raceId)) { await outsideSnapshot(async () => { await owner.deletePage('notes/race', { sourceId: 'default' }); purged = (await owner.listPageRefsByIds([raceId])).length === 0 ? 1 : -1; }); }
       return rows;
     });
     try {
@@ -216,21 +219,23 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
 
   test('a page hidden for re-derivation and deleted after the read\'s own page check still does not come back', async () => {
     const raceId = id['default:notes/race-late']!;
-    const read = owner.readGuestRefPages.bind(owner);
-    const refs = owner.listPageRefsByIds.bind(owner);
+    const read = owner.readGuestRefPages;
+    const refs = owner.listPageRefsByIds;
     let afterRead = false;
     let deleted = 0;
-    const readSpy = spyOn(owner, 'readGuestRefPages').mockImplementation(async (...args: Parameters<RustEngine['readGuestRefPages']>) => {
-      const rows = await read(...args);
+    const readSpy = spyOn(owner, 'readGuestRefPages').mockImplementation(async function (this: RustEngine, ...args: Parameters<RustEngine['readGuestRefPages']>) {
+      const rows = await read.apply(this, args);
       afterRead = true;
       return rows;
     });
     // The page is deleted just after the check reads which pages are still there, so only its mark can leave it out.
-    const refsSpy = spyOn(owner, 'listPageRefsByIds').mockImplementation(async (...args: Parameters<RustEngine['listPageRefsByIds']>) => {
-      const rows = await refs(...args);
+    const refsSpy = spyOn(owner, 'listPageRefsByIds').mockImplementation(async function (this: RustEngine, ...args: Parameters<RustEngine['listPageRefsByIds']>) {
+      const rows = await refs.apply(this, args);
       if (afterRead && deleted === 0 && rows.some(row => Number(row.id) === raceId)) {
-        await owner.deletePage('notes/race-late', { sourceId: 'default' });
-        deleted = (await refs([raceId])).length === 0 ? 1 : -1;
+        await outsideSnapshot(async () => {
+          await owner.deletePage('notes/race-late', { sourceId: 'default' });
+          deleted = (await refs.call(owner, [raceId])).length === 0 ? 1 : -1;
+        });
       }
       return rows;
     });

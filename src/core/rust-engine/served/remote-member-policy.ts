@@ -12,20 +12,32 @@
  * could move what other callers see. The brain server therefore stamps only page ids the caller may read: it resolves each
  * id to its page and checks it against the caller's read scope: its page must be in the source grant of the call's member claim
  * (remote-arg-scope.ts pageIdRefsInGrant) and readable to the caller (persistence/page-visibility.ts remotePageAccess, under the
- * caller's access record and remote mark, which the served session set for this call). One id that names no page the
+ * caller's access record and remote mark, which the served session set for this call). A list of more than MAX_PAGE_IDS ids is
+ * refused before any lookup, ids are looked up ID_BATCH at a time, and a cancelled call stops between batches. Three reads
+ * (readPageRevisionAttribution, readPageTitlesById, readReferrerRecordPages) are `strict`: the page must be in a source the claim
+ * grants, with no exception for the default core block. One id that names no page the
  * caller may read refuses the whole call with `permission_denied`, and nothing is stamped. The same page-id pre-check guards
  * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`, and the reads keyed by fact
  * ids the client chose (served/remote-fact-guard.ts) check each id against the facts the caller may read the same way. The guest marks read
  * also admits a soft-deleted page the caller may read (coordinator ruling EMBER-L3-g1-cap:1313-PST, note 3a).
  *
- * Two members answer by their output or their lookup form, not by page ids: `nextLivePageAfter` (served/remote-scan-guard.ts) steps
- * past pages the caller may not read, and `readAccessMembers` answers one member by id and refuses the list and email forms, which
- * would hand a remote caller the member directory.
+ * One member answers by its output, not by page ids: `nextLivePageAfter` (served/remote-scan-guard.ts) steps past pages the caller
+ * may not read. `readAccessMembers` (which answers one member by id and refuses the list and email forms, as they would hand a
+ * remote caller the member directory) is a scope of served/remote-identity-scope.ts, in ARG_SCOPES.
  *
  * The members whose page privacy, fact visibility, sources or row locks come from arguments the client chose
- * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g3 guard) run with the
+ * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g4 guard) run with the
  * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
+ * One snapshot (M11, coordinator ruling EMBER-L3-M11-A:2355-PST, fix A): in multi-user mode a guarded member a remote caller
+ * reaches on an ordinary frame (the engine itself, not a transaction it holds) runs its check and its read in one read-only
+ * transaction (`inOneSnapshot`), so a page hidden after the check is not read. The transaction always rolls back
+ * (optimistic-transaction.ts `withRollbackOnly`): nothing commits, no commit position moves, no write conflict runs it again
+ * (a read of a key another transaction holds on its run again fails `write_conflict`, a named loss), and no writer is held.
+ * A call inside a transaction the caller holds (served/session-calls.ts) already reads that transaction's one snapshot. The
+ * two side writes (OWNER_IPC_REMOTE_SIDE_WRITES) keep their check and their write in two snapshots: a page hidden in between
+ * can still be stamped or recorded once (a named loss). With multi-user mode off no member principal exists, so the call runs
+ * as before.
  * Two reads whose rows name pages with no page-policy predicate (served/remote-output-guard.ts, Ask B) run and come back
  * cut to the pages the caller may read: the recall fence's quoted page matches and the version history's page rows.
  *
@@ -41,11 +53,14 @@
  */
 import { opError } from '../../ops/contract.ts';
 import { isRemoteCaller } from '../../remote-caller.ts';
+import { requestSignal, throwIfRequestAborted } from '../../request-signal.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
-import { pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
+import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
+import { OWNER_IPC_REMOTE_SIDE_WRITES } from '../owner-ipc/routes.ts';
+import { withRollbackOnly } from '../optimistic-transaction.ts';
 import { remoteTrustFloor, remoteTrustFloorGate } from './remote-trust-floor.ts';
 import { remoteRegistryGuard } from './remote-registry-guard.ts';
 import { remoteOutputGuard } from './remote-output-guard.ts';
@@ -58,11 +73,21 @@ type PageIds = (args: readonly unknown[]) => unknown;
  * The page-id pre-check: every page id the call names must name a page the caller may read, else the whole call is
  * refused with `permission_denied` and nothing runs. An empty id list runs the member (its own empty answer).
  */
-interface PageIdGuard { ids: PageIds; reason: string; what: string; deleted?: true }
+interface PageIdGuard { ids: PageIds; reason: string; what: string; deleted?: true; strict?: true }
+
+/**
+ * At most this many ids in one page-id guarded call, and this many in one lookup (a GUESS: the same bound as the pair
+ * lists of remote-arg-scope.ts, MAX_LISTED_PAIRS and PAIR_BATCH; the callers send the pages of one search or one record
+ * list, a few hundred at most). A longer list is refused before any lookup; the lookup runs a batch at a time.
+ */
+const MAX_PAGE_IDS = 16384;
+const ID_BATCH = 1024;
 
 const one: PageIds = args => [args[0]];
 const list: PageIds = args => args[0];
 const read = (what: string, ids: PageIds): PageIdGuard => ({ ids, reason: 'read_out_of_scope', what });
+/** A read of a page the claim's grant holds, with no exception for the default core block (the three reads of slice g4). */
+const strict = (what: string, ids: PageIds): PageIdGuard => ({ ...read(what, ids), strict: true });
 
 /** The closed guard table: members a remote caller reaches whose answer is keyed by page ids the client chose. */
 const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
@@ -77,6 +102,9 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
   // A guest mark rides on a soft-deleted page the caller may read too, as get_page include_deleted reads it.
   readGuestMarks: { ...read('The guest marks read', list), deleted: true },
   readOldestVersionAttribution: read('The first-writer attribution read', one),
+  readPageRevisionAttribution: strict('The page revision attribution read', one),
+  readPageTitlesById: strict('The page titles read', list),
+  readReferrerRecordPages: strict('The referrer record pages read', list),
 };
 
 /**
@@ -84,19 +112,45 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
  * else the member itself. `route` is how the call came (the served wire unless the owner socket says otherwise).
  */
 export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served', memberKey = false): Member {
-  const floored = remoteTrustFloor(member, (...args) => method.apply(engine, args), isRemoteCaller);
-  const registry = remoteRegistryGuard(engine, member, floored, memberKey);
-  return remoteTrustFloorGate(member, registry ?? guardedMember(engine, member, floored, route), isRemoteCaller);
+  const guarded = guardedCall(engine, member, method, route, memberKey);
+  if (OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return guarded;
+  return (...args) => (oneSnapshot(engine)
+    ? inOneSnapshot(engine as BrainEngine, tx => guardedCall(tx, member, method, route, memberKey)(...args))
+    : guarded(...args));
 }
 
-/** remoteMemberPolicy's guards, around `plain`: the member with the credential's trust floor raised into its arguments. */
-function guardedMember(engine: object, member: string, plain: Member, route: CallRoute): Member {
+/**
+ * True when a remote caller's guarded call on `engine` runs in one snapshot: multi-user mode (the only mode with member
+ * principals), on the engine itself (a transaction handle already reads one snapshot).
+ */
+function oneSnapshot(engine: object): boolean {
+  const e = engine as { multiuser?: unknown; _txScope?: unknown };
+  return isRemoteCaller() && e.multiuser === true && e._txScope == null;
+}
+
+/**
+ * Runs `run` once on a read-only transaction of `engine` that always rolls back (optimistic-transaction.ts
+ * `withRollbackOnly`), so the check and the read share one snapshot and nothing commits. `run`'s own answer or error is the
+ * result: a read that meets another transaction's key lock ends `write_conflict` and is not run again.
+ */
+function inOneSnapshot(engine: BrainEngine, run: (tx: BrainEngine) => Promise<unknown>): Promise<unknown> {
+  return engine.transaction(run, withRollbackOnly({ signal: requestSignal() }));
+}
+
+/** Both guard families run inside the same admission snapshot; the trust gate runs before all reads. */
+function guardedCall(engine: object, member: string, method: Member, route: CallRoute, memberKey: boolean): Member {
+  const floored = remoteTrustFloor(member, (...args) => method.apply(engine, args), isRemoteCaller);
+  const scoped = guardedMember(engine, member, floored, route) ?? floored;
+  const registry = remoteRegistryGuard(engine, member, scoped, memberKey);
+  return remoteTrustFloorGate(member, registry ?? scoped, isRemoteCaller);
+}
+
+function guardedMember(engine: object, member: string, plain: Member, route: CallRoute): Member | undefined {
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
   if (scoped) return scoped;
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.
   if (member === 'nextLivePageAfter') return (...args) => (isRemoteCaller() ? nextReadablePage(engine, plain)(...args) : plain(...args));
-  if (member === 'readAccessMembers') return async (...args) => (isRemoteCaller() && !byMemberId(args[0]) ? Promise.reject(directoryRefused()) : plain(...args));
   // The fact-id pre-check (served/remote-fact-guard.ts): memory_recall's date and own-page reads name fact ids the client chose.
   const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
   // Output guards (served/remote-output-guard.ts, Ask B): rows that name pages are cut to the pages the caller may read.
@@ -104,26 +158,42 @@ function guardedMember(engine: object, member: string, plain: Member, route: Cal
   if (outputGuarded) return outputGuarded;
   if (factGuarded) return factGuarded;
   const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
-  if (!guard) return plain;
+  if (!guard) return undefined;
   return async (...args) => {
     if (!isRemoteCaller()) return plain(...args);
     const raw = guard.ids(args);
     const ids = Array.isArray(raw) ? (raw as unknown[]) : [raw];
     if (!ids.every(id => typeof id === 'number' && Number.isSafeInteger(id))) throw refused(member, guard, ids.length, 'an id is not a page id');
     if (ids.length === 0) return plain(...args);
+    if (ids.length > MAX_PAGE_IDS) throw refused(member, guard, ids.length, `it names more than ${MAX_PAGE_IDS} ids`, 'too_many_ids');
     const typed = engine as BrainEngine;
     // A page outside the claim's grant is refused even when the page policy lets the caller read it (pageIdRefsInGrant:
-    // only the default core block counts too, for a caller with no allowlist; a call with no claim reads no page).
-    const refs = await pageIdRefsInGrant(typed, await typed.listPageRefsByIds([...new Set(ids as number[])]));
+    // only the default core block counts too, for a caller with no allowlist; a call with no claim reads no page). A strict
+    // guard has no core exception: the page's source must be one the claim grants.
+    const listed = await listRefs(typed, [...new Set(ids as number[])]);
+    const granted = grantedSources();
+    const refs = guard.strict ? listed.filter(r => granted?.has(r.source_id)) : await pageIdRefsInGrant(typed, listed);
     const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
+    throwIfRequestAborted();
     const { readable } = await remotePageAccess(typed, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
     const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
     if (guard.deleted) for (const id of await readableDeleted(typed, (ids as number[]).filter(id => !allowed.has(id)))) allowed.add(id);
     const outside = (ids as number[]).filter(id => !allowed.has(id)).length;
     if (outside > 0) throw refused(member, guard, ids.length, `${outside} of the ids name no page the caller may read`);
+    throwIfRequestAborted();
     if (member === 'readBriefPageVersions') return readableVersions(typed, refs[0]!, await plain(...args));
     return plain(...args);
   };
+}
+
+/** The refs of the pages `ids` name, looked up ID_BATCH ids at a time; a cancelled call stops before its next batch. */
+async function listRefs(engine: BrainEngine, ids: readonly number[]): ReturnType<BrainEngine['listPageRefsByIds']> {
+  const out: Awaited<ReturnType<BrainEngine['listPageRefsByIds']>> = [];
+  for (let at = 0; at < ids.length; at += ID_BATCH) {
+    throwIfRequestAborted();
+    out.push(...await engine.listPageRefsByIds(ids.slice(at, at + ID_BATCH)));
+  }
+  return out;
 }
 
 /**
@@ -150,20 +220,10 @@ async function readableVersions(engine: BrainEngine, ref: { source_id: string; s
   return firstHidden === -1 ? rows : rows.slice(0, firstHidden);
 }
 
-/** The one lookup form a remote caller may make of the member table: one member by id (household placement reads the member each stored reader names). */
-const byMemberId = (by: unknown): boolean => typeof by === 'object' && by !== null && typeof (by as { id?: unknown }).id === 'string'
-  && !('email' in by) && !('includeRemoved' in by);
-
-function directoryRefused(): Error {
-  return opError('permission_denied', 'The member directory read was refused: a remote caller reads one member by id, never the list or an email lookup, so nothing was read.',
-    'A remote caller names a member id; this is a client bug if it repeats.',
-    { reason: 'member_directory_out_of_scope', retryable: false, detail: 'member=readAccessMembers via=served form=list_or_email read=nothing' });
-}
-
-function refused(member: string, guard: PageIdGuard, count: number, why: string): Error {
+function refused(member: string, guard: PageIdGuard, count: number, why: string, reason = guard.reason): Error {
   const stamp = guard.reason === 'stamp_out_of_scope';
   return opError('permission_denied', `${guard.what} was refused: ${why}, so nothing ${stamp ? 'was stamped' : 'was read'}.`,
     stamp ? 'A remote caller stamps only pages it read; this is a client bug if it repeats.'
       : 'A remote caller reads only pages it may read; this is a client bug if it repeats.',
-    { reason: guard.reason, retryable: false, detail: `member=${member} via=served ids=${count} ${stamp ? 'written' : 'read'}=nothing` });
+    { reason, retryable: false, detail: `member=${member} via=served ids=${count} ${stamp ? 'written' : 'read'}=nothing` });
 }

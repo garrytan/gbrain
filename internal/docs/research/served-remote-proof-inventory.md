@@ -1,7 +1,8 @@
 # Served remote proof inventory (multi-user lane L3b)
 
-Date: 2026-12-02. Inputs at `e784a98f54` (rust-engine/mu-served-proofs; first written 2026-11-29 at `0cc9709178`).
-The counts below match [served-remote-proof-inventory.tsv](served-remote-proof-inventory.tsv) at that commit.
+Date: 2026-12-07. The counts below are the exact inventory measurement from
+[served-remote-proof-inventory.tsv](served-remote-proof-inventory.tsv) at this working-tree revision, not an assumed
+continuation of the original 43-row class count.
 
 A remote caller reaches a brain through `gbrain serve`, and the brain server answers the engine members in
 `OWNER_IPC_REMOTE_READS` (`src/core/rust-engine/owner-ipc/routes.ts`) over owner IPC. The merge rule: each of those
@@ -21,6 +22,9 @@ it by hand: `scripts/served-remote-proof-inventory.ts` writes it.
 | held | 1 | 1 | 2 |
 | excluded | 0 | 1 | 1 |
 | total | 133 | 152 | 285 |
+
+The original 43-row class figure is not used as a count source. The checked-in table measures 132 literal `a1 row`
+HAND entries, 133 HAND members and 152 TYPED members. The TSV header is not an inventory row.
 
 - Of the 282 proven members, 76 are reached through a production operation inside the case; the case does not name
   them in its `methods`.

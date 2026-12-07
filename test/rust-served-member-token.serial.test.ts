@@ -58,6 +58,7 @@ if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw ne
 const describeAddon = HAVE_ADDON ? describe : describe.skip;
 
 const saved = process.env.GBRAIN_RUST_MULTIUSER;
+const savedLog = process.env.GBRAIN_RUST_COMMIT_LOG;
 const OWNER = 'alice-example';
 const MEMBER = 'bob-example';
 const GONE = 'carol-example';
@@ -79,13 +80,13 @@ const bodyOf = async (slug: string) => (await owner.getPage(slug))?.compiled_tru
 const textOf = (page: unknown) => (page as { compiled_truth?: string } | null)?.compiled_truth ?? 'null';
 
 /** A raw v3 peer that says hello with `token` and sends frames as given. */
-async function rawPeer(token: string) {
+async function rawPeer(token: string, caps: string[] = []) {
   const socket = await new Promise<net.Socket>(resolve => { const s = net.createConnection({ host: '127.0.0.1', port: listener.port }, () => resolve(s)); s.on('error', () => {}); });
   const queue: Record<string, unknown>[] = [];
   const waiters: Array<(f: Record<string, unknown>) => void> = [];
   readLengthFrames(socket, { maxFrameBytes: () => 1 << 26, budget: byteBudget(1 << 30), onFrame: f => { const w = waiters.shift(); if (w) w(f); else queue.push(f); }, onBad: () => {} });
   const next = () => queue.length ? Promise.resolve(queue.shift()!) : new Promise<Record<string, unknown>>(r => waiters.push(r));
-  socket.write(encodeLengthFrame({ t: 'hello', v: 3, version: 3, caps: [], auth: { scheme: 'bearer', token } })!);
+  socket.write(encodeLengthFrame({ t: 'hello', v: 3, version: 3, caps, auth: { scheme: 'bearer', token } })!);
   const hello = await next();
   let id = 0;
   const call = async (member: string, args: unknown[], extra: Record<string, unknown> = {}) => {
@@ -95,20 +96,25 @@ async function rawPeer(token: string) {
     const error = decodeError(result.error as never) as Failure;
     return { ok: false as const, code: error.code, reason: error.reason };
   };
-  return { hello, call, close: () => socket.destroy() };
+  const send = async (frame: Record<string, unknown>) => {
+    socket.write(encodeLengthFrame({ id: ++id, remote: true, ...frame })!);
+    return next();
+  };
+  return { hello, call, send, close: () => socket.destroy() };
 }
 
 describeAddon('a member key on the protocol v3 wire', () => {
   beforeAll(async () => {
     process.env.GBRAIN_RUST_MULTIUSER = '1';
+    process.env.GBRAIN_RUST_COMMIT_LOG = '1';
     dir = mkdtempSync(join(tmpdir(), 'gbrain-member-token-'));
     owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => wireOpen, verify: async (e: BrainEngine, token: string) => {
       const info = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).verifyAccessToken(token) as unknown as Record<string, unknown>;
       return (verifyAs ? verifyAs(token, info) : info) as never;
-    } } } });
+    } }, transactions: () => true } });
     await owner.connect({ engine: 'rust', database_path: dir } as never);
     const e = owner as unknown as BrainEngine;
-    await addMember(e, OWNER);
+    await addMember(e, OWNER, { email: 'alice@example.invalid' });
     await setOwner(e, OWNER);
     await addMember(e, MEMBER);
     await addMember(e, GONE);
@@ -140,6 +146,7 @@ describeAddon('a member key on the protocol v3 wire', () => {
     await listener?.close().catch(() => undefined);
     await owner?.disconnect().catch(() => undefined);
     if (dir) rmSync(dir, { recursive: true, force: true });
+    if (savedLog === undefined) delete process.env.GBRAIN_RUST_COMMIT_LOG; else process.env.GBRAIN_RUST_COMMIT_LOG = savedLog;
     if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
   });
 
@@ -316,6 +323,60 @@ describeAddon('a member key on the protocol v3 wire', () => {
       expect(await put('notes/bob-cli', 'From the CLI.')).toBeNull();
       expect(await bodyOf('notes/bob-cli')).toBe('From the CLI.');
     } finally { await client.disconnect().catch(() => undefined); }
+  });
+
+  test('M13: a member gets no positions capability or write position', async () => {
+    wireOpen = true;
+    const raw = await rawPeer(keys.bob, ['positions', 'txn']);
+    try {
+      const write = await raw.send({ t: 'fn', name: OWNER_RUN_OPERATION, args: encodeValue([
+        'put_page', { slug: 'notes/bob-position', content: `---\ntitle: Note\nreadable_by: [${MEMBER}]\n---\nWritten.` },
+        { transport: 'http', sourceId: 'default' }, {},
+      ]) });
+      expect(write.ok).toBe(true);
+      expect(await bodyOf('notes/bob-position')).toBe('Written.');
+      expect({ caps: raw.hello.caps, position: write.position }).toEqual({ caps: ['txn'], position: undefined });
+    } finally { raw.close(); }
+  });
+
+  test('M13: a member transaction commit returns no position', async () => {
+    wireOpen = true;
+    const raw = await rawPeer(keys.bob, ['positions', 'txn']);
+    try {
+      const begin = await raw.send({ t: 'txn', op: 'begin' });
+      expect(begin.ok).toBe(true);
+      const txn = decodeValue(begin.value as Wire) as string;
+      const commit = await raw.send({ t: 'txn', op: 'commit', txn });
+      expect({ ok: commit.ok, value: decodeValue(commit.value as Wire) }).toEqual({ ok: true, value: null });
+    } finally { raw.close(); }
+  });
+
+  test('M13: a member cannot send min_position', async () => {
+    wireOpen = true;
+    const raw = await rawPeer(keys.bob, ['positions']);
+    try {
+      const read = await raw.send({ t: 'call', member: 'getPage', args: encodeValue(['notes/bob-shared', {}]), min_position: 'cp1:0.0' });
+      expect(read.ok).toBe(false);
+      expect((decodeError(read.error as never) as Failure).reason).toBe('frame_malformed');
+    } finally { raw.close(); }
+  });
+
+  test('a legacy token named as the owner OAuth client never inherits owner identity', async () => {
+    wireOpen = true;
+    const engine = owner as unknown as BrainEngine;
+    expect((await engine.readAccessMembers({ id: OWNER }))[0]?.email).toBe('alice@example.invalid');
+    await engine.insertOauthClient({ client_id: 'owner-client', client_name: 'owner-client', grant_types: ['client_credentials'], member_id: OWNER, scope: 'read write' });
+    const minted = await mintLegacyToken(engine, { name: 'owner-client', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: MEMBER });
+    const peer = await rawPeer(minted.token);
+    try {
+      expect(peer.hello.t).toBe('hello');
+      const rows = await peer.call('readAccessMembers', [{ id: OWNER }]);
+      const folders = await peer.call('readFolderAccess', [{ sourceIds: ['default'] }]);
+      expect(folders.ok).toBe(true);
+      const names = await peer.call('readWriteAttributionNames', [{ requestIds: [], oauthClientIds: ['owner-client'], legacyTokenIds: [], localWriterIds: [] }]);
+      expect({ members: rows.ok ? rows.value : rows, folders: folders.ok, names }).toMatchObject({ members: [], folders: true, names: { ok: false, code: 'permission_denied' } });
+    } finally { peer.close(); }
   });
 
   test('a revoked member key stops new work within the recheck interval', async () => {

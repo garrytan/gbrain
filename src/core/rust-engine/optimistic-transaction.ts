@@ -17,6 +17,9 @@
  * reason `transaction_deadline`. Once the callback has resolved the timer is disarmed before the commit is sent; the
  * store makes the last deadline check when the commit runs, and its answer is the result.
  *
+ * Rollback only (`withRollbackOnly`, the one-snapshot read of served/remote-member-policy.ts): a read-only attempt that
+ * runs its callback once and always rolls back, after the same signal checks; its answer or error is the call's.
+ *
  * Signal: checked before the first attempt, after each attempt opens (a run again may have waited for keys), after the
  * callback resolves and after a lost commit. An abort seen at any of these rolls back and ends the call with an
  * `AbortError`, so a cancelled call never commits. An abort that lands while the commit itself runs keeps the commit.
@@ -77,6 +80,23 @@ const TRANSACTION_DEADLINE: unique symbol = Symbol('gbrain.transaction-deadline'
  */
 export function withTransactionDeadline(opts: TransactionOptions | undefined, deadlineAt: number): TransactionOptions {
   return { ...opts, [TRANSACTION_DEADLINE]: deadlineAt } as TransactionOptions;
+}
+
+/** The options key that marks a read that always rolls back (`withRollbackOnly`). */
+const ROLLBACK_ONLY: unique symbol = Symbol('gbrain.transaction-rollback-only') as never;
+
+/**
+ * `opts` for a read-only optimistic transaction that never commits (served/remote-member-policy.ts, M11): the callback runs
+ * once and its attempt always rolls back. Its answer or error is the call's: a `write_conflict` (a read that met another
+ * transaction's key lock) is never run again, the conflict probe and the rerun age are not read, and nothing commits.
+ */
+export function withRollbackOnly(opts: TransactionOptions | undefined): TransactionOptions {
+  return { ...opts, readOnly: true, [ROLLBACK_ONLY]: true } as TransactionOptions;
+}
+
+/** True only for the internal rollback-only read; write-lease assertions do not apply to it. */
+export function isRollbackOnly(opts: TransactionOptions | undefined): boolean {
+  return (opts as { [ROLLBACK_ONLY]?: true } | undefined)?.[ROLLBACK_ONLY] === true;
 }
 
 /** The deadline `opts` carry (`withTransactionDeadline`), if any. */
@@ -328,6 +348,7 @@ async function runAttempt<T>(
   run: (scope: RustTransactionScope) => Promise<T>,
 ): Promise<Attempt<T>> {
   const signal = opts?.signal;
+  const only = isRollbackOnly(opts);
   const rootBrain = (await engine.storeFor('transaction')).brain;
   const scopeHandle = opts?.readOnly === true ? undefined : accessScopeHandle();
   const { Pool, Brain } = engine.addon as unknown as Executor;
@@ -351,7 +372,7 @@ async function runAttempt<T>(
         // a change since the gate refuses it `permission_denied` here, or its commit as a conflict (the rerun refuses).
         ...(scopeHandle !== undefined ? { scopeHandle } : {}),
       });
-      rerun.age.value ??= await brain.transactionAge() as number;
+      if (!only) rerun.age.value ??= await brain.transactionAge() as number;
     } catch (error) {
       // A begin that meets another run's key lock (the session recheck reads the token and owner rows) is a lost race like
       // any other: the loop runs it again, queued for that key.
@@ -388,9 +409,10 @@ async function runAttempt<T>(
     } catch (error) {
       scope.live = false;
       // A store failure is never a conflict to run again, even when the transaction was doomed before it.
-      const conflicted = isConflict(error) || (!scope.ended && !isStoreFailure(error)
+      // A rollback-only read is never run again: its conflict is its answer.
+      const conflicted = !only && (isConflict(error) || (!scope.ended && !isStoreFailure(error)
         // silent-read-ok: a failed probe means "not known to be a conflict"; the callback's own error is rethrown
-        && await (brain.transactionConflicted() as Promise<boolean>).catch(() => false));
+        && await (brain.transactionConflicted() as Promise<boolean>).catch(() => false)));
       // A rollback that fails (its ids could not be written forward) ends the call with that failure.
       try { await brain.rollbackTransaction(); } catch (rollback) { if (conflicted) throw mapStoreError(rollback, { member: 'transaction' }); }
       if (conflicted) return { kind: 'conflict', error };
@@ -402,6 +424,10 @@ async function runAttempt<T>(
     if (signal?.aborted) {
       await settle(brain.rollbackTransaction());
       throw transactionAborted(signal);
+    }
+    if (only) {
+      try { await brain.rollbackTransaction(); } catch (rollback) { throw mapStoreError(rollback, { member: 'transaction' }); }
+      return { kind: 'done', value };
     }
     try {
       // The position it committed at, kept on its scope (`lastCommitPosition` on the transaction's engine).

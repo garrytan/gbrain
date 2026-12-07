@@ -963,23 +963,25 @@ export async function readHonorAliases(
       ? await engine.getConfig(HONOR_ALIASES_KEY, { timeoutMs: opts.timeoutMs })
       : await engine.getConfig(HONOR_ALIASES_KEY);
     const optOut = ALIAS_OPT_OUT_VALUES.includes(raw?.trim().toLowerCase() ?? '');
-    const embedded = embeddedKey(engine);
+    const registered = policyRegistryEngine(engine);
+    const embedded = embeddedKey(registered);
     if (embedded) {
       embeddedPolicyOf(embedded).honorAliases = !optOut;
       return !optOut;
     }
-    (optOut ? aliasOptOutEngines : honorAliasEngines).add(engine);
-    (optOut ? honorAliasEngines : aliasOptOutEngines).delete(engine);
+    (optOut ? aliasOptOutEngines : honorAliasEngines).add(registered);
+    (optOut ? honorAliasEngines : aliasOptOutEngines).delete(registered);
     return !optOut;
   } catch (error) {
     if (opts?.onError !== 'fail_closed') throw error;
-    const embedded = embeddedKey(engine);
+    const registered = policyRegistryEngine(engine);
+    const embedded = embeddedKey(registered);
     if (embedded) {
       embeddedPolicyOf(embedded).honorAliases = true;
       return true;
     }
-    aliasOptOutEngines.delete(engine);
-    honorAliasEngines.add(engine);
+    aliasOptOutEngines.delete(registered);
+    honorAliasEngines.add(registered);
     return true;
   }
 }
@@ -1333,6 +1335,11 @@ function processPrivacyRelaxed(): boolean {
   return exposeEngines.size > 0 && strictEngines.size === 0;
 }
 
+/** A transaction keeps its config cache, but process-wide policy holds only the stable engine, never a snapshot handle. */
+function policyRegistryEngine(engine: BrainEngine): BrainEngine {
+  return (engine as BrainEngine & { _txScope?: { root: BrainEngine } })._txScope?.root ?? engine;
+}
+
 /**
  * Has an operator relaxed privacy for remote reads on this brain
  * (GBRAIN_REMOTE_PRIVATE_PAGES=1 or search.remote_private_pages=visible)?
@@ -1353,13 +1360,14 @@ export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean
   }
   await readHonorAliases(engine, { onError: 'fail_closed' });
   cache.set(engine, { at: Date.now(), expose });
-  const embedded = embeddedKey(engine);
+  const registered = policyRegistryEngine(engine);
+  const embedded = embeddedKey(registered);
   if (embedded) {
     embeddedPolicyOf(embedded).expose = expose;
     return expose;
   }
-  (expose ? exposeEngines : strictEngines).add(engine);
-  (expose ? strictEngines : exposeEngines).delete(engine);
+  (expose ? exposeEngines : strictEngines).add(registered);
+  (expose ? strictEngines : exposeEngines).delete(registered);
   return expose;
 }
 

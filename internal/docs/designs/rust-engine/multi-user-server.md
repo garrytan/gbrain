@@ -213,8 +213,8 @@ share permits, queues, bounds and the confirming-read holds.
 - `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`, and `claim` when the caller set one
   (`src/core/member-claim.ts`: client id, source, allowed sources; no token; every remote operation sets its caller's,
   `src/core/operation-load.ts`, with the sources it may read in process: its token grant, else its source plus its
-  federated or bound sources; the owner socket's remote frames carry it too); results carry `position`
-  for writes and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
+  federated or bound sources; the owner socket's remote frames carry it too); owner results carry `position`
+  for writes only when positions were negotiated (see the M13 amendment below) and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
   without stacks or causes.
 - `cbcall` / `cbresult`: a function argument that returns a value (for example a job admission policy) runs on the
   client; an open transaction handle passed to it crosses as a reference, and calls on it run in that transaction on
@@ -297,7 +297,7 @@ no connection comes back, a call ends `owner_unavailable`, `outcome_unknown` if 
 retries `owner_busy` with backoff inside the caller's deadline (60 s when there is none), so a caller sees `timeout`
 only at its own deadline (decision R).
 
-Positions: on the single-writer store every commit is alone in its batch, so the server returns
+Positions (negotiated owner connections only; see the M13 amendment below): on the single-writer store every commit is alone in its batch, so the server returns
 `{ sequence: <commit sequence>, index: 0 }`, which is exact. On the optimistic store
 (`GBRAIN_RUST_CONCURRENT_WRITES=1`) several transactions share a sequence, so the server returns no position and a
 read with a token refuses, until lane L2's per-transaction positions merge. A read with `min_position`
@@ -657,10 +657,10 @@ served row with an A1 row or a deny with its reason. S6 (pages, entities, status
     snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
     a private draft of a page made public later does not cross.
   - `ARG_SCOPES` (served/remote-arg-scope.ts): the members whose page policy, sources or row locks come from arguments
-    the client chose run with the server's page policy and the claim's source grant (slices g0, g1, g2 and g3, below).
+    the client chose run with the server's page policy and the claim's source grant (slices g0, g1, g2, g3 and g4, below).
   - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
-    deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
-    refuses the list and email forms (`member_directory_out_of_scope`).
+    deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts). `readAccessMembers` is an `ARG_SCOPES` member since
+    slice g4: it still refuses the list and email forms (`member_directory_out_of_scope`) and answers by member id only.
 - Served at in-process parity with its arguments trusted. The client chooses scope arguments the server does not check
   (for example `excludePrivate`, `sourceIds`, page or fact ids). Each such member is a row of
   `test/fixtures/served-member-lists/a1-arg-guards.tsv` with its hazard in one line.
@@ -932,6 +932,196 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     slug check), the unlimited reads filtered after the read (`listLivePageTitles`, `listPageAliasNames`,
     `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) and the belief history slug check.
     The six natively filtered members are not under it.
+- Slice g4, part 1 (group F, three rows of a1-arg-guards.tsv; `test/rust-served-a1-g4-rules.serial.test.ts`, both routes
+  and both call paths) guards the three reads that name a member, a credential or a write request
+  (served/remote-identity-scope.ts, joined to `ARG_SCOPES`). The caller's identity is never taken from the call: the
+  claim's client id is the credential the server checked, and its bound member and groups are read from the member
+  tables as the caller's access record is built in process (`memberIdentityFor`). A `local` claim, a credential bound to
+  no member, a disabled one and a call with no claim read as nobody. The scopes are:
+  - `readFolderAccess(readers)`: the readers are the ones the client named that the caller's bound identity holds. Only
+    the rules and coverage rows of granted sources are sent, each rule showing only the readers the caller holds, so no
+    member id or group of another reader crosses. A call with no grant gets the unreadable-rulebook row alone, which the
+    caller's record reads as nothing satisfied and everything covered (the caller already reads any error as that).
+  - `readAccessMembers(by)`: one member by id, and the list and email forms refused for every caller, a call with no
+    claim included. The caller's own row is sent whole. Another member's row is sent, with no email, only when a live
+    page that the caller may read, in a granted source, names that member as a reader (household placement); else no
+    row.
+  - `readWriteAttributionNames(ids)`: each of the four id lists is a list of at most 1024 strings (`invalid_argument`,
+    `too_many_ids`). A request id must name a request of a page the caller may read, and a principal id must be the
+    caller's own credential or the principal of such a request; any other id refuses the whole call
+    `permission_denied`/`read_out_of_scope` before the member runs, so no name of an unprovable id is sent. A call with no
+    claim and any id is refused; a call with no id gets empty lists.
+  - The brain owner's credential (bound to the member in `access.owner_member`) with a grant reads all three as in
+    process, with no loss: any readers it names, every reader a rule shows, any member by id with its email, and the
+    names behind any request or principal id (a non-UUID request id and a call with no grant are still refused). The
+    owner already holds every member and credential of the brain; the proof is the owner-bound case of each member in
+    `test/rust-served-a1-g4-rules.serial.test.ts` and `served-remote-access-control.test.ts` / `served-remote-g1-household-members.test.ts`.
+  - Two named differences in `docs/research/served-remote-proof-overrides.tsv` (served and in-process answer differently by
+    ruling, each asserted exactly on the served arm): a caller with no member claim reads no member by id (D3) and no folder
+    rule (the reader pin); a bound caller reads a rule showing only the readers it holds.
+  - Losses, each failing closed: an on-behalf-of or attested caller (an audience) gets fewer satisfied folder rules
+    through a served client, and a `local` claim (a stdio process on the owner socket) reads as nobody, because the
+    server knows neither the audience nor the `--stdio-member`; a member named by more than 201 pages, most of them hidden
+    or outside the grant, may not be answered even when one readable page names it, and a reader that is a group alone
+    is not answered; another member's groups, kind and disabled and labelled-only marks are still sent with its row; a
+    write receipt with no request on record (a maintenance write, or a request compacted away) makes the whole remote
+    `get_write_attribution` read refuse, and so does a request of a page the caller may not read or has deleted.
+    Versions are not mapped: no member names the page of a principal's version, so the attribution is provable through
+    requests only.
+- Slice g4, part 2 (groups C and E, thirteen rows of a1-arg-guards.tsv removed, 143 left; the same test file, both routes and
+  both call paths, red first) guards the reads that name the hits of a search and the reads of the fact pool.
+  - Group C (served/remote-hit-scope.ts, and three members in the page-id guard of served/remote-member-policy.ts):
+    - `readPageTitlesById`, `readReferrerRecordPages` and `readPageRevisionAttribution` refuse the whole call
+      `permission_denied`/`read_out_of_scope` when any page id names a page the caller may not read.
+    - `readHeldHitRows(query)` keeps the page ids of readable pages and the granted source ids, and sends no page type and no title
+      word, so the `could_affect` count cannot show whether an unreadable page is held or what its title says. A call with no granted
+      source answers the zero count row alone.
+    - `readSegmentRegions(hits)` keeps the hits whose page the caller may read; no hit left answers no row. The store already
+      drops a chunk that is not on its named page.
+    - The brain owner's credential is not exempt from the page check, as in process: it reads what its page policy reads.
+  - Group E (served/remote-pool-scope.ts, served/remote-fact-readable.ts, and two members in the fact-id guard of
+    served/remote-fact-guard.ts):
+    - `countUncomparableFacts`, `listNearestFacts`, `listCallOffCueFacts`, `listPoolEntityPairs`, `listPoolUnbackedKeys` take a
+      pool scope the client chose. The server sets it: the sources the client named (else `default`) that the grant holds,
+      `worldOnly` and `excludePrivate` as in process (the owner's credential reads private facts), and the strictest of the
+      brain's read floor and the client's `minTrust`. A call-off pair outside the grant is dropped.
+    - `listTypedClaimFactsAtPages` answers by its output: a row stays only when its source is granted, its page is readable and
+      the fact is readable for the caller (not a private fact, an audit row or a fact below the trust floor).
+    - `listFactHoldingRefs` and `listFactSourcePages` join the fact-id guard with the pool form (the owner's any-visibility form
+      and the brain's page privacy floor), because their ids come from the caller's own pool.
+    - A fact on a page that names readers (`readable_by`) is in no pool and passes no fact-id guard, for every caller, the owner
+      included, as in process.
+  - Mutation check: with the `readPageTitlesById` guard removed, the group C tests fail (4 of 54 across both routes); with the
+    `listNearestFacts` scope removed, the pool tests fail (6 of 54).
+  - Losses, each failing closed:
+    - A page-id or fact-id guard refuses the whole call when any id is unreadable.
+    - A soft-deleted page is refused by `readPageTitlesById`, `readReferrerRecordPages` and `readPageRevisionAttribution`, since
+      they carry no deleted flag; `entity-anchor` degrades silently on such a refusal.
+    - The `could_affect` count of a remote held-hit read covers only the holds of the readable pages the query names, not every
+      held file of the granted sources by type and title word, so the stamp understates what could affect the read.
+    - A typed-claim read with more than 1024 slugs in a list (`too_many_slugs`) or more than 4096 facts to check
+      (`probe_too_large`) is refused. A row whose source is outside the grant, whose page is unreadable or whose fact is private,
+      an audit row or below the trust floor is dropped.
+    - A pool scope that names no granted source reads nothing. A bad key list or pair list reads nothing; a limit that is not a
+      safe integer becomes 0.
+  - Guesses, not rulings:
+    - The server cannot know a connection's own `auth.minTrust` or the proactive `suppressFlagged` flag of an in-process caller:
+      it applies the brain's floor and a stricter client floor, and keeps the client's `suppressFlagged`.
+    - The `pool` form of the two fact-id guards, and the 1024 and 4096 caps.
+    - Whether `factReadableUnder` is stricter than the pool for an id the pool admits (the parity tests show it).
+  - Not guarded in this part, guarded in the follow-up below: `listPooledFactRows`, `listSlotRows`, `listFactsForRelevance` and
+    `matchSavedFacts` read the fact pool too. `readFactWrittenDates` and `readOwnMemberFactIds` keep the strictest form, which can
+    refuse the owner's own private recall ids, as before.
+
+- Slice g4, follow-up after review (the same test file, both routes and both call paths; each guard is a red-test commit and then
+  a fix commit; 74 tests, 37 for each route) answers the findings of the second review of this slice.
+  - G1, four fact readers had no guard. `a1-arg-guards.tsv` lists only reads with no server guard, so the red commit added four
+    rows (147 data rows) with the failing tests, and the guard commit removed them (143 data rows). Nothing was rewritten.
+    - `listPooledFactRows` and `listSlotRows` take the first argument's pool scope as the other pool reads do;
+      `listFactsForRelevance` takes the scope of its query; `matchSavedFacts` (no scope record) takes `sources` narrowed to the
+      grant (an empty list reads nothing), `worldOnly`, `excludePrivate` and the strictest `minTrust`, as the pool scope does.
+    - The brain's trust floor is read in one place (`trustFloor`), which the pool scope and the saved fact match share.
+  - The sweep (`scripts/remote-read-guard-sweep.ts`, `bun scripts/remote-read-guard-sweep.ts`) compares every member of
+    `OWNER_IPC_REMOTE_READS` with `a1-arg-guards.tsv`, `a1-hand-reads.tsv` and the guard files (`served/remote-*.ts`,
+    `served/retrieval-event-policy.ts`): a member with a declared parameter and none of a pin row, a hand-read row, a guard
+    or a text-only exemption (four pure text members) is listed. A guard is read from the code's syntax tree: a key of a table
+    typed as a `Record` to a scope or a guard (`ARG_SCOPES`, `PAGE_ID_GUARDS`, `FACT_ID_GUARDS`, the scope tables returned by the
+    g4 files) or a member the code branches on (`member === 'name'`, a `case` of a switch on `member`). A mention in a comment, a
+    string, a call argument, a type, a key type or a nested object is no guard (review round 2, G10). The sweep listed 43 members. All 43 are now rows of
+    `a1-arg-guards.tsv` (143 rows to 186) as open hazards, each with its severity, and `docs/research/a1-remote-read-sweep-classes.md`
+    gives each one's class and evidence (OPEN 43; none guarded, none judged harmless). The sweep now lists 0 and is a step of the A1
+    slice gate (`scripts/a1-slice-gates.tsv`, `remote-read-guard-sweep`, exit 1 for any member listed), and
+    `test/remote-read-guard-sweep.test.ts` fails on any listed member. The rule reads parameters, not what the store does: a row is
+    a known hazard, not a fix, and the A1 lock still holds while the file has rows.
+  - Admit paths (`test/remote-admit-paths.test.ts`): the sweep covers `OWNER_IPC_REMOTE_READS`, so the test pins every other way a
+    member can pass for a remote caller. `routes.ts` exports six remote sets (`HAND_READS`, `TYPED_READS`, `READS`, `DENY`,
+    `SIDE_WRITES`, `TXN_SETTINGS`); five functions look a member up in them (`ownerRemoteRefusal`, the served session's
+    `remoteCallRefusal`, the `request` of both clients, `installOwnerClient`), plus `ownerMemberOnlyReads`, which only classifies a
+    retry; none of them names a member in code. The two side writes are guarded (`PAGE_ID_GUARDS`, a `member ===` branch), the
+    transaction setting takes no scope argument and crosses only inside a held transaction, the probe token's one member
+    (`readPersistenceBrainId`) is a read with no parameter, and whole operations are `fn` frames of the run-operation member with a
+    name of the closed list (`test/rust-served-remote-whole-ops.test.ts`), never engine members. `run_doctor` is one of them: an
+    admin-scope read the owner runs, admitted by the S1 ruling, and not an engine member, so the sweep does not list it. Adding a
+    set, a lookup, an alias, a namespace import or a member name to any of these fails that test.
+  - G2 (a guarded remote read checks access and then reads a newer snapshot) is fixed for guarded reads on an ordinary frame
+    (master blocker M11, fix A of coordinator ruling EMBER-L3-M11-A:2355-PST; `test/rust-served-m11-one-snapshot.test.ts`).
+    - Cause: on an ordinary frame the guard and the member each read a fresh snapshot of the store. A held transaction reads one
+      bound view, so the loss does not apply there.
+    - Fix: in multi-user mode `remoteMemberPolicy` runs a guarded member a remote caller reaches on the engine itself (not a
+      transaction handle) inside one read-only optimistic transaction (`inOneSnapshot`, `withRollbackOnly` in
+      `optimistic-transaction.ts`): the guard and the member run once on its handle, and the attempt always rolls back. Nothing
+      commits, no commit position moves, a write inside it fails `25006`, no `write_conflict` runs it again (the conflict probe
+      and the rerun age are not read), cancellation is checked after the member resolves and before rollback, and no store writer is held
+      (a commit by another writer lands while it reads). The check and the answer come from the same snapshot; a read already
+      in flight can still return the version that snapshot holds. Snapshot policy caches stay on each transaction handle;
+      process-wide registries hold only the stable root. These internal reads skip managed write-lease assertions; write
+      transactions still assert their leases. TypeScript only.
+    - Not covered: the two side writes (`bumpPageRetrievals`, `insertRetrievalEvents`, `OWNER_IPC_REMOTE_SIDE_WRITES`) keep their
+      check and their write in two snapshots, as a write cannot run in a read-only transaction.
+    - Multi-user mode off: no non-owner remote caller reaches a guarded read. The served wire does not start
+      (`serve-listen.ts` `startRustListen`, `servedServerOptionsFor`), a principal session refuses `multiuser_off`
+      (`principal-session.ts` `openPrincipalSession`), and a socket client marks no frame remote unless the owner's hello lists
+      the multi-user check (`remote-check.ts` `remoteFrameMark`, `ownerHelloCapabilities`). A same-user socket peer can mark a
+      frame remote by hand, but it already has the owner's authority. The in-process `serve --http` route does not go through
+      `remoteMemberPolicy` and is outside M11.
+  - G3, the three page-keyed reads (`readPageRevisionAttribution`, `readPageTitlesById`, `readReferrerRecordPages`) admit a page
+    of a source the claim grants only. The default core block exception of the other page-id guards (a core page of `default`
+    for a claim granted other sources) no longer applies to them (`strict` in `PAGE_ID_GUARDS`).
+  - G4, the typed-claim read counts what the caller may read. The 4096 answer cap now counts claims on readable pages with
+    readable facts (`probe_too_large`); a separate scan bound of 16384 granted-source claims before the checks refuses with
+    `scan_too_large`. Facts are checked in steps of 1024, stopping at the first step past the answer cap. Hidden claims no longer count
+    toward the 4096 answer cap, so a caller with a small readable answer is not refused by it for the hidden claims on pages that
+    name readers. They still count toward the 16384 scan bound, and the native scan materializes its rows before that bound is
+    checked, so a caller with a small readable answer is still refused (`scan_too_large`) when the granted sources hold more than
+    16384 claims at the pages and entities it names, hidden ones included (a named loss, below).
+  - G6, a trust policy that cannot be read fails closed. In process an unreadable `trust.read_policy` keeps label mode;
+    `serverReadEligibility` (served/remote-fact-readable.ts) refuses a remote read instead (`permission_denied`/
+    `trust_policy_unreadable`, retryable) in the pool scopes, the saved fact match, the typed-claim read and the fact-id guard.
+    Only `trust.read_policy` must be readable for that: the agent activation setting (`trust.agent_activation`) changes
+    eligibility for a proactive call alone, so an explicit read keeps its default when only that setting cannot be read, and
+    `serverReadEligibility` requires it only when called with `proactive` (no caller does yet).
+  - G7, the page-id guard has a bound and checkpoints. A list of more than 16384 ids is refused before any lookup
+    (`permission_denied`/`too_many_ids`); ids are looked up 1024 at a time; a cancelled call stops before each batch, before the
+    access check and before the member read. It applies to every member of `PAGE_ID_GUARDS`.
+  - G8, tests only (they passed on the guards as built; each has a mutation): a page readable by the caller in a source outside
+    its grant (`notes/pool-spare`) and a page in its grant it may not read (`notes/household-hush`) are refused alone; a hidden
+    fact nearer than the nearest visible one does not take the only place of a read of one row; a server trust floor
+    (`trust.read_policy=filter`) hides a fact of the lowest tier whatever floor the client sends.
+  - Mutation checks (failures of 74 tests across both routes, 2 or more per mutation): G1 seven mutations fail 2 to 8 of 56;
+    G3 `strict` back to `read` fails 2 of 58, for each of the three members; G7 no cap, no batch checkpoint, no access
+    checkpoint, no read checkpoint and one batch fail 2 each of 62; G4 no scan bound and no answer cap fail 2 each of 66, and a
+    scan bound at the answer cap fails 4; G6 the pool floor, the fact readability and the failure check each fail 2 of 68;
+    G8 no grant check fails 4, no access check 6, no privacy floor 8 and no server floor 4 of 74.
+  - Review round 2 mutation checks: G9 a failed activation read refuses an explicit read (the old code) fails 2 of 76 served tests and
+    1 of 3 unit tests; a read policy failure that no longer refuses fails 4 of 76 and 1 of 3; a proactive call that no longer needs the
+    activation setting, and a `proactive` flag that is not passed on, fail 1 of 3 each. G10 seven mutations of the sweep (no `member ===`
+    branch, no `case`, no returned table, any `Record` a table, any identifier compared, no declared table, key types counted) fail 1 to 3
+    of 9 tests; the sweep still lists the same 43 members.
+  - Losses, each failing closed unless it says otherwise:
+    - G2 (M11), fixed for guarded reads (above). What stays: the usage stamp and the retrieval event a remote caller sends check
+      access and then write in a newer snapshot, so a page hidden in between can still be stamped or recorded once. A guarded
+      read on an ordinary frame now costs one read-only transaction per call (a GUESS from one loopback machine, 3 alternating
+      runs of 2000 calls of `readPageTitlesById`: one id p50 0.352-0.358 to 0.721-0.743 ms, p99 0.607-0.673 to 1.119-1.140 ms; twenty
+      ids p50 0.801-0.805 to 1.338-1.362 ms, p99 2.039-2.292 to 3.155-3.406 ms). When no local transaction deadline exists,
+      `GBRAIN_RUST_TXN_DEADLINE_MS` (if set) supplies a time budget that can shorten the wire deadline. A pending callback can
+      hold its permit until it settles or reaches its deadline; cancellation does not race a pending callback. A guarded
+      read now reads through an optimistic transaction, which looks at held keys: it fails `write_conflict` (retryable, run
+      once) when another transaction holds a key it reads while that transaction runs again after a lost commit (its retry
+      keys). Before M11 such a read did not look at held keys (`test/rust-served-m11-one-snapshot.test.ts` answers `ok` on the
+      code before M11).
+    - G5: `listPoolUnbackedKeys` asks only whether a live page backs a key, so a page the caller may not read can keep a key out
+      of the unbacked list. Not fixed.
+    - The native typed-claim scan (`recall.rs`) has no bound of its own: the 16384 bound caps only the server's checks, after the
+      store has read the rows. It is older than this slice.
+    - G4 (partly fixed): hidden claims still count toward the 16384 scan bound, and the native scan reads and materializes the rows
+      before that bound is checked, so a caller with a small readable answer is still refused (`scan_too_large`) when the granted
+      sources hold more than 16384 claims at the pages and entities it names. Only the 4096 answer cap stopped counting hidden claims.
+    - A trust policy that cannot be read refuses the remote fact read, where in process it answers in label mode.
+    - 43 remote reads are open hazards (rows of `a1-arg-guards.tsv`, not guarded): the high ones read a page's full text by id
+      (`readLinkContextOriginPages`), entity cards (`readEntityCardRows`) and a source's local path and config (`readSourceRow`).
+  - Guesses, not rulings: the 16384 scan bound (four times the answer cap), the 1024 step of the fact check, the 16384 id bound
+    and the 1024 lookup batch of the page-id guard (the sizes of the argument lists in `remote-arg-scope.ts`), and the reason names
+    `scan_too_large` and `trust_policy_unreadable`.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
@@ -2134,3 +2324,46 @@ commit), `src/commands/mcp-provision.ts` (credential file before commit), `src/c
 (counters), `src/core/persistence/sync-lease.ts` callers in `sync-pass-apply.ts` (counters), `src/core/engine-sql/facts.ts`
 insertFacts (warnings), `src/core/page-body/segment-derive.ts` (picked, parked), `src/core/persistence/connector-sync.ts`
 (admitted flag). The lists with line numbers and the fix for each are in the lane L1 report.
+
+### g5 member read guards and remaining losses (2026-12-07)
+
+The accepted M11 lane head is the baseline, not a merge-ready release. Eight High M12 readers now have server guards and per-member proofs: `readLinkContextOriginPages`, `readEntityCardRows`, `readSourceRow`, `listPagesTitledIn`, `listPendingCoreEditNotices`, `readWriteRequest`, `listWriteRequestRows` and `readMemoryProposal`. The original 43 unguarded inventory reads fall to 35; the 80 unplaced hand-read placements remain unplaced. See `docs/research/a1-remote-read-sweep-classes.md` for closure evidence and seams.
+
+M13 option C removes `positions` from every non-owner principal. The server refuses a supplied `min_position` when the connection did not negotiate positions. Neither an ordinary write result nor an interactive transaction commit returns a position to a member key. Owner connections retain their negotiated positions.
+
+A member key gets no commit position on its write results and cannot send min_position, so its read through a follower, or on another connection that holds its token, does not wait for its own write.
+
+Dated losses retained, 2026-12-07:
+- G5 `listPoolUnbackedKeys`: a live backing page that the caller cannot read can exclude a key; the entity-page policy also constrains its facts, so a backing predicate alone does not establish absent/hidden equivalence.
+- Native typed-claim scan (`recall.rs`): the reader eagerly materializes matching entities across all sources before the server applies its bound; native work and memory remain unbounded.
+- G4 hidden-claim budget: hidden claims in granted sources still consume the 16384 scan budget and can cause refusal before page privacy removes them; only the 4096 readable-answer budget excludes them.
+- Pending core notices: the existing fifty-row candidate limit precedes per-page privacy, so hidden notices can displace readable notices; no hidden notice row crosses the guard.
+
+The admit-path test is a structural, non-exhaustive proof; the sweep at 0 unlisted remote reads is the gate. A guard-table lookup is not proof that its result enforces policy. Hostile-argument behavior tests and mutants remain necessary. G13 also requires explicit accounting for unresolved receivers, client dispatch, imported/property follower helpers, sensitive callee bodies, callsite identity and unresolved re-exports/default imports; syntax coverage alone is not a whole-program authorization proof.
+
+Dated structural inventory limits retained, 2026-12-07:
+- Unknown receiver alias: the broad inventory still misses computed calls through aliases not in its receiver-name list; the regression records this loss, not alias resolution.
+- Follower helper walk: named and namespace imports between the three follower modules resolve by declaration identity, but arbitrary property helpers and unresolved external handoffs can still escape that bounded graph.
+- G13 enforcement: a table lookup is not a proof that its result enforces the guard; hostile-argument tests cover the eight g5 readers, not arbitrary program rewrites.
+- G13 client inventory: broad `client*.ts` scanning stays excluded; only the served client admission function and `served/engine.ts` forwarding callsites are pinned.
+- G13 relocation: the broad receiver inventory counts accesses per file and cannot detect same-count relocation into another function.
+- G13 meaning changes: the HTTP owner-member helper and its config key are now pinned, but other unpinned callee bodies can change under an unchanged callsite.
+
+The sweep now resolves guard-table lookups and helper spreads by lexical declaration identity, including named/default re-exports with a cycle guard. An unresolved import or re-export stays unguarded. Parameter, block and nested helper shadows do not inherit a module guard table.
+
+The sweep names `mintScope`, `scopeGrant`, `checkScope` and `scopeCallerRecord` as **admission reads (the guard itself)**. These are internal session-handle operations, not additions to the remote retrieval allowlist. `releaseScope` is cleanup, not a member of that read class.
+
+
+### g5 authenticated receipt MASTER BLOCKER (2026-12-07)
+
+A real member connection cannot run the receipt handler: unsupported `readAccessTokenReceiptGrant`; principal/member-claim identifier mismatch. The case `a remote caller gets not_found for an unknown request id and an empty receipt list` in `test/engine-parity/write-request-reads.test.ts` uses a real bound member token on both served routes. It remains a failing test, not a skip, todo, expected divergence, or changed expected result.
+
+The old fixture sent an uncredentialed operation context and expected missing get/cancel `not_found` and empty list pages. The served fixture now authenticates a member and still expects those results, including foreign get/cancel `not_found`. It changes no runtime allowlist or identifier. The separate fixture `test/helpers/served-receipt-stdio.ts`, registered by the addon-required `test/rust-served-a1-g4-rules.serial.test.ts` suite, requires an uncredentialed operation context over each served route to receive `permission_denied`. The trusted stdio exception stays owner-socket only. Non-served receipt behavior stays unchanged.
+
+Exact errors:
+- `engine_capability_missing`: `member=readAccessTokenReceiptGrant capability=persistence_journal outcome=none written=nothing via=owner_ipc`.
+- `permission_denied`, reason `principal_not_caller`: `member=readWriteRequest via=served read=nothing`.
+
+The receipt handler fails first on the unsupported grant read. A separate raw call using the unchanged verified principal UUID exposes the identifier mismatch; it does not replace authenticated-handler coverage. Legacy authentication exposes the token name as `clientId` but the token UUID as `principal.id`. The server reconstructs the member claim from `clientId`.
+
+The scoped repair is separate work after g5 READY. It must add real member grant-read support and align receipt-principal/member-claim identity, with fail-first proof across every required arm. The held transport integration file is `src/mcp/dispatch.ts` (one of the five p16.4 overlap paths); its ownership remains subject to the coordinator's answer after 10 AM PST. No investigation yet proves that the minimal identity repair must edit that held file. The observed identity construction resides in `src/core/member-claim.ts`, `src/core/oauth-provider.ts` and `src/core/rust-engine/served/auth.ts`; routing resides in `src/core/rust-engine/owner-ipc/routes.ts`. None receives a g5 repair.

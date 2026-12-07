@@ -2,7 +2,7 @@
  * The fact-id pre-check for a remote caller's engine member call over the served wire (multi-user trunk follow-up B;
  * coordinator ruling EMBER-mu-order:0715-PST). memory_recall (ops/qm-memory.ts) dates the facts it read with
  * `readFactWrittenDates` and flags the caller's own member-page facts with `readOwnMemberFactIds`. Both take fact ids the
- * client chose, and the date statement filters by neither source nor privacy, so in process its safety comes from the
+ * client chose (so do `listFactHoldingRefs` and `listFactSourcePages`, which name the holding page and the source page of the facts of a recall), and the date statement filters by neither source nor privacy, so in process its safety comes from the
  * caller's own fact reads. Over the served wire the brain server checks every id first.
  *
  * An id passes only when it names a fact a remote caller may already read with the fact reads it has (the `recall`
@@ -20,19 +20,27 @@
  * and nothing is read; the check stops at the first such id. More than MAX_FACT_IDS ids refuse before any read
  * (`invalid_params`/`too_many_ids`). An empty id list runs the member (its own empty answer).
  *
- * The check is no wider than the caller's own fact reads: it never uses the owner's any-visibility form, so an id outside
- * the world rule refuses even for the owner. A local caller's call runs unchanged.
+ * The check is no wider than the caller's own fact reads: it uses the owner's any-visibility form and the brain's page privacy floor
+ * only for the two reads whose ids come from the caller's own pool (`pool` on `listFactHoldingRefs` and `listFactSourcePages`; the
+ * any-visibility form only for the brain owner's credential), so an id outside the world rule refuses even for the owner on the other two. A local caller's call
+ * runs unchanged. The readable-fact check itself is served/remote-fact-readable.ts.
  */
-import { opError } from '../../ops/contract.ts';
-import type { BrainEngine } from '../../engine.ts';
 import { AUDIT_ROW_SOURCES } from '../../facts/audit-sources.ts';
 import { resolveReadEligibility } from '../../eligibility/policy.ts';
+import { opError } from '../../ops/contract.ts';
+import type { BrainEngine } from '../../engine.ts';
+import { callerIsOwner, resolveExcludePrivatePages } from '../../search/private-visibility.ts';
 import { grantedSources } from './remote-arg-scope.ts';
+import { readableFactIds } from './remote-fact-readable.ts';
 import { credentialFloor } from './remote-trust-floor.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 
-interface FactIdGuard { ids: (args: readonly unknown[]) => unknown; what: string }
+/**
+ * `pool`: the ids come from the pool the caller read, so they are checked by that pool's own rules: the brain owner's credential reads
+ * the private facts of its pool (the any-visibility form), and the brain's page privacy floor applies, not the strictest form.
+ */
+interface FactIdGuard { ids: (args: readonly unknown[]) => unknown; what: string; pool?: true }
 
 /** The most ids one guarded call may name: memory_recall sends at most two arms of MEMORY_RECALL_ARM_LIMIT (50) each. */
 export const MAX_FACT_IDS = 1000;
@@ -41,6 +49,9 @@ export const MAX_FACT_IDS = 1000;
 const FACT_ID_GUARDS: Readonly<Record<string, FactIdGuard>> = {
   readFactWrittenDates: { ids: args => args[0], what: 'The fact dates read' },
   readOwnMemberFactIds: { ids: args => args[1], what: 'The own-page fact read' },
+  // Slice g4, group E: the reads that name the facts of a recall result (evidence dates, source pages); the owner's recall pool holds private facts and every pool sets its own page privacy floor.
+  listFactHoldingRefs: { ids: args => args[0], what: 'The fact holding refs read', pool: true },
+  listFactSourcePages: { ids: args => args[0], what: 'The fact source pages read', pool: true },
   // Ask B: the recall fence's quoted page matches (its rows are then cut to readable pages, remote-output-guard.ts).
   listFactQuotedPageMatches: { ids: args => (args[0] && typeof args[0] === 'object' ? (args[0] as { ids?: unknown }).ids : undefined), what: 'The quoted page matches read' },
 };
@@ -63,28 +74,32 @@ export function remoteFactIdGuard(engine: object, member: string, plain: Member,
     if (!raw.every(id => typeof id === 'number' && Number.isSafeInteger(id))) throw refused(member, guard, raw.length, 'an id is not a fact id');
     const ids = raw as number[];
     if (ids.length === 0) return plain(...args);
-    if (!await allReadable(engine as BrainEngine, ids)) throw refused(member, guard, ids.length, 'an id names no fact the caller may read');
+    if (!await allReadable(engine as BrainEngine, ids, guard.pool === true)) throw refused(member, guard, ids.length, 'an id names no fact the caller may read');
     return plain(...args);
   };
 }
 
 /** Whether every id names a fact the caller may read in a source of its grant; false at the first one that does not. */
-async function allReadable(engine: BrainEngine, ids: readonly number[]): Promise<boolean> {
+async function allReadable(engine: BrainEngine, ids: readonly number[], pool: boolean): Promise<boolean> {
   const grant = [...(grantedSources() ?? [])];
+  const unique = new Set(ids);
+  const ownerPool = pool && callerIsOwner();
+  const opts = ownerPool ? { anyVisibility: true, excludePrivate: await resolveExcludePrivatePages(engine, true) } : { anyVisibility: false, excludePrivate: true };
+  if ((await readableFactIds(engine, grant, [...unique], { ...opts, stopAtMiss: true })).size !== unique.size) return false;
   if (grant.length === 0) return false;
-  const unique = [...new Set(ids)];
+  const uniqueIds = [...new Set(ids)];
   // One read for every id: the source each id is in (inside the grant only) and its writer, for the audit-row check.
-  const rows = await engine.listFactRowsByIds(grant, unique) as unknown as Array<{ id: number | string; source_id: string; source: string | null }>;
+  const rows = await engine.listFactRowsByIds(grant, uniqueIds) as unknown as Array<{ id: number | string; source_id: string; source: string | null }>;
   const byId = new Map(rows.map(r => [Number(r.id), r]));
   const audit = new Set<string>(AUDIT_ROW_SOURCES);
-  for (const id of unique) {
+  for (const id of uniqueIds) {
     const row = byId.get(id);
     if (!row || (row.source !== null && audit.has(row.source))) return false;
   }
   const floor = credentialFloor();
   const eligibility = await resolveReadEligibility({ engine, ...(floor ? { auth: { minTrust: floor } } : {}) });
-  for (const id of unique) {
-    const spec = { id, sourceId: byId.get(id)!.source_id, anyVisibility: false, eligibility, excludePrivate: true };
+  for (const id of uniqueIds) {
+    const spec = { id, sourceId: byId.get(id)!.source_id, ...opts, eligibility };
     if (!await engine.factReadableUnder(spec)) return false;
   }
   return true;
