@@ -590,8 +590,9 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
     try {
       const response = reply?.response;
       // The door stamps agent_written or external_untrusted; an unknown-tier derivation lowers its new row as on an unmanaged brain.
+      // A duplicate is lowered too: a retry after a failed lowering finds the entry already written and still lowers it.
       const stored = !response ? undefined : step.inline ? renderTimelineEntry(step.entry!, slug)!.canonical
-        : response.status === 'ok' ? response.entry as { date: string; summary: string; source: string } | undefined : undefined;
+        : response.status === 'ok' || response.reason === 'duplicate' ? response.entry as { date: string; summary: string; source: string } | undefined : undefined;
       if (stored && step.derivation.trust.tier === 'unknown') await coordinatedDatabaseWrite(ctx, 'extract_entities', slug, [slug], async tx => {
         const rows = await tx.executeRaw<{ id: number }>(`SELECT te.id FROM timeline_entries te JOIN pages p ON p.id=te.page_id
           WHERE p.source_id=$1 AND p.slug=$2 AND te.date=$3::date AND te.summary=$4 AND COALESCE(te.source,'')=$5`, [step.sourceId, slug, stored.date, stored.summary, stored.source]);

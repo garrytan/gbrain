@@ -21,6 +21,7 @@ import { managedBrain } from './helpers/managed-brain.ts';
 import { testWaitMs } from './helpers/wait-for.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
 import { memberKey, normalized, rawCall } from './engine-parity/member-hidden-fixture.ts';
+import * as taint from '../src/core/trust/taint.ts';
 
 const op = operations.find(o => o.name === 'extract_entities')!;
 const run = (ctx: OperationContext, text: string) => op.handler(ctx, { text, source_slug: 'meetings/notes' }) as Promise<{
@@ -208,6 +209,28 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     expect(missing).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable', dell: 0 });
     expect(await outcome(true)).toEqual(missing);
   }, 240_000);
+
+  // A timeline entry from a source of unknown trust is lowered in a second write; when that write fails, a retry of the
+  // same call finds the entry already written and still lowers it.
+  test('a retry after a failed lowering leaves the existing entity\'s timeline entry at the unknown tier', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await seedEntity(ctx);
+      const call = () => op.handler(ctx, { text: ALICE_TEXT, source_slug: 'meetings/absent' });
+      const lowering = taint.lowerToDerivedTier;
+      let faults = 0;
+      const spy = spyOn(taint, 'lowerToDerivedTier').mockImplementation(async (...args) => {
+        if (args[1] === 'timeline_entries') { faults++; throw new Error('lowering fault'); }
+        return lowering(...args);
+      });
+      let error: Refusal | null;
+      try { error = await refusal(call()); } finally { spy.mockRestore(); }
+      const afterFault = (await timeline(engine, 'people/alice-example')).map(t => t.trust_tier);
+      await call();
+      expect({ faults, refused: error !== null, afterFaultRows: afterFault.length, afterRetry: (await timeline(engine, 'people/alice-example')).map(t => t.trust_tier) })
+        .toEqual({ faults: 1, refused: true, afterFaultRows: 1, afterRetry: ['unknown'] });
+      expect(afterFault).not.toEqual(['unknown']);
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
 
   // D2: the reply's backlinkCreated for a source page the member cannot read matches the one a missing source page gets,
   // even when the entity page already links to it (a link the owner made earlier, which the member cannot see).
