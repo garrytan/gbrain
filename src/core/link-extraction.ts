@@ -2061,11 +2061,12 @@ export async function extractFrontmatterLinks(
         if (parsedAttendance && !hasExplicitSlugField && (parsedAttendance.negative || parsedAttendance.generic)) continue;
 
         const linkTarget = unwrapWikilink(lookupValue);
+        const allowBasename = globalBasename && !parsedAttendance?.sourcePrefix;
         let resolved = await (canonicalAttendance && resolver.resolveAttendance
           ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
-          : resolver.resolve(linkTarget, mapping.dirHint, globalBasename ? { globalBasename, selfSlug: slug } : undefined));
-        if (!resolved && globalBasename && typeof resolver.resolveBasenameMatches === 'function'
-          && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/') && !parsedAttendance?.sourcePrefix))) {
+          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
+        if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
+          && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
           const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
           if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
           const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;

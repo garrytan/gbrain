@@ -458,6 +458,13 @@ describe('deterministic meeting & transcript attended extraction', () => {
       { globalBasename: true, targetType: s => s.startsWith('team/') ? 'person' : s.startsWith('companies/') ? 'company' : undefined },
     );
     expect(pass2Mixed.candidates.filter(c => c.linkType === 'attended').map(c => c.fromSlug)).toEqual(['team/shared-name']);
+    // Same foreign-qualified refusal when resolver omits resolveAttendance
+    const noAttResolver = { async resolve() { return null; }, resolveBasenameMatches: mixedResolver.resolveBasenameMatches };
+    const passNoAtt = await extractPageLinks(
+      'meetings/2026-06-24-mixed', 'Notes.', { type: 'meeting', attendees: ['[[work:alice-example]]'] }, 'meeting', noAttResolver,
+      { globalBasename: true, targetType: s => s.startsWith('team/') ? 'person' : undefined },
+    );
+    expect(passNoAtt.candidates.filter(c => c.linkType === 'attended')).toEqual([]);
 
     // File extractor rejects foreign source prefix
     const fsLinks = await extractLinksFromFile(
