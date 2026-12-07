@@ -1,0 +1,15 @@
+Mon 00:50:26 start 5.1f arm pglite plan 3c8abc4f71 repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Mon 00:50:37 cut: blob check 5.1f: 2192 of 2192 copied files match their source blob; 141 rebuilt hub files; 1452 absent
+Mon 00:50:38 cut committed in its worktree: e1ef718d27
+Mon 00:55:08 addon 5.1f built b1582d1ace4de18d
+Mon 00:55:08 addon 5.1f b1582d1ace4de18d
+Mon 02:27:35 shards done in 5547s; rc!=0: 31
+Mon 02:27:35 suite: 67478 pass / 89 fail / 353 skip / 0 errors; failing files 37
+Mon 02:27:35 parse check: failing.tsv holds 89 (shards: 89 fail, 0 errors)
+Mon 02:31:50 addon G built 5ff4162efe18f279
+Mon 02:31:50 addon G 5ff4162efe18f279
+Mon 02:36:05 addon master built 45c1a800c89a0f0e
+Mon 02:36:05 addon master 45c1a800c89a0f0e
+Mon 02:46:35 solo: 37 files, 6 at once, 630s
+Mon 02:46:35 solo done
+Mon 02:46:35 done 5.1f
