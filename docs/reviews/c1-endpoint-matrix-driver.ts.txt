@@ -1,0 +1,331 @@
+/**
+ * C1 endpoint matrix driver (diagnostic only; not a test file).
+ *
+ * Runs the fresh-init path on one cut tree, on three arms: PGLite twice (a = reference, b = noise control) and Rust.
+ * Each arm: a fresh empty HOME, a real `gbrain init` (no config file written by hand), then the six C1 verbs over the
+ * CLI (brain A) and over an MCP stdio `gbrain serve` (reads, remember and recall on brain A after the CLI steps;
+ * import as `put_pages` on a second fresh brain B). Embeddings come from a local fixed-vector server (no provider).
+ *
+ * Compare: Rust against PGLite-a, byte for byte after only two named substitutions (the arm's HOME path -> <home>,
+ * the store path -> <store>). Every remaining difference is listed by parsed path (JSON) or line (text) and
+ * classified:
+ *   volatile - the same path/line also differs between PGLite-a and PGLite-b (run-to-run noise), or both values are
+ *              the same volatile shape (ISO timestamp, UUID) - named, not counted against the verdict;
+ *   score    - a number under a score key that differs by <= 1e-6 (float digits) - counted as a FAIL (byte bar);
+ *   real     - anything else - FAIL.
+ * No regex runs over arbitrary text for numbers; MCP compares the whole result (every content block, structuredContent,
+ * isError).
+ *
+ * Usage: bun driver.ts <cutTree> <outDir>
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const W = process.argv[2];
+const OUT = process.argv[3];
+mkdirSync(OUT, { recursive: true });
+const { Client } = await import(join(W, 'node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js'));
+const { StdioClientTransport } = await import(join(W, 'node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js'));
+const CLI = join(W, 'src', 'cli.ts');
+const ADDON = join(W, 'rust', 'target', 'addon', 'gbrain_engine.linux-x64-glibc.node');
+const BUN = process.execPath;
+const MODEL = 'ollama:all-minilm';
+const DIMS = 384;
+
+function fixedVector(text: string): number[] {
+  const v = new Array<number>(DIMS).fill(0);
+  for (const word of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    let h = 2166136261;
+    for (const c of word) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+    v[h % DIMS] += 1;
+  }
+  const norm = Math.hypot(...v) || 1;
+  return v.map(x => x / norm);
+}
+
+// The corpus: the C1 proof test's seven pages (test/rust-fresh-init-e2e.serial.test.ts on the merged head).
+const PAGES: Record<string, string> = {
+  'companies/acme-example.md': '---\ntype: company\ntitle: Acme Example\n---\nAcme Example builds rockets in a desert workshop.\n',
+  'companies/widget-co.md': '---\ntype: company\ntitle: Widget Co\n---\nWidget Co makes small gears for clocks.\n',
+  'people/alice-example.md': [
+    '---', 'type: person', 'title: Alice Example', 'company:',
+    '  - name: Acme Example', '    since: 2021-04', '    until: 2024-02-15',
+    '  - name: Widget Co', '    since: 2024-03', '---',
+    'Alice Example works at [Widget Co](../companies/widget-co.md). She used to build rockets at [Acme Example](../companies/acme-example.md).',
+    '', '## Timeline', '', '- **2024-02-15** | me — Ended works_at [[companies/acme-example]]',
+    '- **2024-03-01** | me — Started works_at [[companies/widget-co]]', '',
+  ].join('\n'),
+  'notes/orchard.md': '---\ntype: note\ntitle: Orchard pruning\n---\nPrune apple trees in late winter. Cut crossing branches and open the canopy to light.\n',
+  'notes/sourdough.md': '---\ntype: note\ntitle: Sourdough starter\n---\nFeed the sourdough starter with flour and water every day. Keep the jar warm so the yeast stays active.\n',
+  'notes/bicycle.md': '---\ntype: note\ntitle: Bicycle chain care\n---\nClean the bicycle chain with a rag, then oil each link. A dry chain wears the gears fast. Tip from [[people/alice-example]].\n',
+  'notes/tides.md': '---\ntype: note\ntitle: Reading tide tables\n---\nHigh tide and low tide come twice a day. Check the tide table before you walk the beach.\n',
+};
+const digest = createHash('sha256');
+for (const p of Object.keys(PAGES).sort()) digest.update(p + '\0' + PAGES[p] + '\0');
+const CORPUS_DIGEST = digest.digest('hex');
+
+const scratch = mkdtempSync('/var/tmp/c1m/run-');
+const corpus = join(scratch, 'corpus');
+for (const [p, body] of Object.entries(PAGES)) { mkdirSync(join(corpus, p, '..'), { recursive: true }); writeFileSync(join(corpus, p), body); }
+
+const embedder = Bun.serve({
+  hostname: '127.0.0.1', port: 0,
+  async fetch(req) {
+    if (!new URL(req.url).pathname.endsWith('/embeddings')) return Response.json({ object: 'list', data: [{ id: 'all-minilm', object: 'model' }] });
+    const body = await req.json() as { input: string | string[] };
+    const inputs = Array.isArray(body.input) ? body.input : [body.input];
+    return Response.json({ object: 'list', model: 'all-minilm', usage: { prompt_tokens: inputs.length, total_tokens: inputs.length },
+      data: inputs.map((text, index) => ({ object: 'embedding', index, embedding: fixedVector(text) })) });
+  },
+});
+const embedderUrl = `http://127.0.0.1:${embedder.port}/v1`;
+
+type Arm = 'pglite-a' | 'pglite-b' | 'rust';
+function childEnv(home: string): Record<string, string> {
+  return { HOME: home, GBRAIN_HOME: '', TMPDIR: join(home, 'tmp'), PATH: process.env.PATH ?? '', LANG: 'C.UTF-8', TZ: 'UTC',
+    OLLAMA_BASE_URL: embedderUrl, GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_RUST_ENGINE_ADDON: ADDON };
+}
+interface Step { verb: string; surface: 'cli' | 'mcp' | 'setup'; name: string; code: number; out: string; err: string; ms: number }
+
+async function gbrain(home: string, args: string[], timeoutMs = 120_000): Promise<{ code: number; stdout: string; stderr: string; ms: number }> {
+  const t = Date.now();
+  const child = Bun.spawn([BUN, '--no-env-file', CLI, ...args], { cwd: home, env: childEnv(home), stdout: 'pipe', stderr: 'pipe', timeout: timeoutMs, killSignal: 'SIGKILL' });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  return { code, stdout, stderr, ms: Date.now() - t };
+}
+
+const KEYWORD_QUERY = 'tide table';
+const VECTOR_QUERY = 'oil my bike chain';
+const HYBRID_QUERY = 'sourdough starter flour';
+const PERSON = 'people/alice-example';
+const COMPANY = 'companies/acme-example';
+
+const CLI_STEPS: Array<{ verb: string; name: string; args: string[] }> = [
+  { verb: 'import', name: 'import', args: ['import', '<corpus>', '--json'] },
+  { verb: 'import', name: 'embed --stale', args: ['embed', '--stale'] },
+  { verb: 'search', name: 'search keyword', args: ['search', KEYWORD_QUERY, '--match', 'keyword', '--json'] },
+  { verb: 'search', name: 'search hybrid', args: ['search', HYBRID_QUERY, '--match', 'hybrid', '--json'] },
+  { verb: 'query', name: 'query vector', args: ['query', VECTOR_QUERY, '--no-expand', '--json'] },
+  { verb: 'query', name: 'query hybrid', args: ['query', HYBRID_QUERY, '--no-expand', '--json'] },
+  { verb: 'get', name: 'get (markdown)', args: ['get', 'notes/bicycle'] },
+  { verb: 'get', name: 'get person (markdown)', args: ['get', PERSON] },
+  { verb: 'links*', name: 'links all', args: ['links', PERSON, '--status', 'all', '--json'] },
+  { verb: 'links*', name: 'links as of 2022-06-01', args: ['links', PERSON, '--as-of', '2022-06-01', '--json'] },
+  { verb: 'links*', name: 'backlinks', args: ['backlinks', COMPANY, '--status', 'all', '--json'] },
+  { verb: 'remember', name: 'remember', args: ['remember', 'Alice Example prefers green tea', '--entity', PERSON, '--content-origin', 'user_said', '--provenance', 'c1 matrix, CLI', '--json'] },
+  { verb: 'recall', name: 'recall entity', args: ['recall', '--entity', PERSON, '--json'] },
+  { verb: 'recall', name: 'recall topic', args: ['recall', 'green tea', '--json'] },
+];
+const MCP_STEPS: Array<{ verb: string; name: string; tool: string; args: Record<string, unknown> }> = [
+  { verb: 'search', name: 'search keyword', tool: 'search', args: { query: KEYWORD_QUERY, match: 'keyword' } },
+  { verb: 'search', name: 'search hybrid', tool: 'search', args: { query: HYBRID_QUERY, match: 'hybrid' } },
+  { verb: 'query', name: 'query vector', tool: 'query', args: { query: VECTOR_QUERY, expand: false } },
+  { verb: 'query', name: 'query hybrid', tool: 'query', args: { query: HYBRID_QUERY, expand: false } },
+  { verb: 'get', name: 'get_page', tool: 'get_page', args: { slug: 'notes/bicycle' } },
+  { verb: 'links*', name: 'get_links all', tool: 'get_links', args: { slug: PERSON, status: 'all' } },
+  { verb: 'links*', name: 'get_links as of 2022-06-01', tool: 'get_links', args: { slug: PERSON, as_of: '2022-06-01' } },
+  { verb: 'remember', name: 'remember', tool: 'remember', args: { fact: 'Alice Example rides a blue bicycle', entity: PERSON, provenance: 'c1 matrix, MCP' } },
+  { verb: 'recall', name: 'recall entity', tool: 'recall', args: { entity: PERSON } },
+  { verb: 'recall', name: 'recall topic', tool: 'recall', args: { query: 'blue bicycle' } },
+];
+const IMPORT_REQUEST_ID = '0c1e0000-0000-4000-8000-00000000c1a1';
+
+function sub(text: string, home: string, store: string): string { return text.split(store).join('<store>').split(home).join('<home>'); }
+function textOf(res: any): string { return (res?.content ?? []).map((c: any) => c.text ?? '').join('\n'); }
+
+async function settled(client: any, requestId: string, ms = 20_000): Promise<string> {
+  const deadline = Date.now() + ms; let last = '';
+  while (Date.now() < deadline) {
+    const res = await client.callTool({ name: 'get_write_request', arguments: { request_id: requestId } }, undefined, { timeout: Math.max(1000, deadline - Date.now()) });
+    last = textOf(res);
+    if (res.isError) return `get_write_request refused: ${last.slice(0, 300)}`;
+    try {
+      const r = JSON.parse(last.split('\n')[0]);
+      if (r.state === 'committed' && (r.effects ?? []).every((e: any) => e.state === 'committed')) return 'settled';
+      if (['failed', 'rejected', 'refused'].includes(r.state)) return `write ${r.state}`;
+    } catch { return `unparsable receipt: ${last.slice(0, 200)}`; }
+    await Bun.sleep(100);
+  }
+  return `not settled in ${ms} ms: ${last.slice(0, 300)}`;
+}
+
+async function withServe(home: string, store: string, push: (s: Step) => void, body: (call: (verb: string, name: string, tool: string, args: Record<string, unknown>) => Promise<any>) => Promise<void>, label: string) {
+  const transport = new StdioClientTransport({ command: BUN, args: ['--no-env-file', CLI, 'serve'], cwd: home, env: childEnv(home), stderr: 'pipe' });
+  let stderr = '';
+  transport.stderr?.on('data', (c: Buffer) => { stderr += c.toString(); });
+  const client = new Client({ name: 'c1-matrix', version: '1.0.0' }, { capabilities: {} });
+  const call = async (verb: string, name: string, tool: string, args: Record<string, unknown>) => {
+    const t = Date.now();
+    try {
+      const res = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 60_000 });
+      const out = sub(JSON.stringify(res, null, 1), home, store);
+      push({ verb, surface: 'mcp', name, code: res.isError ? 1 : 0, out, err: res.isError ? sub(textOf(res), home, store).slice(0, 1500) : '', ms: Date.now() - t });
+      return res;
+    } catch (e) {
+      push({ verb, surface: 'mcp', name, code: -1, out: '', err: `${(e as Error).message} | serve stderr: ${sub(stderr, home, store).slice(-1500)}`, ms: Date.now() - t });
+      return null;
+    }
+  };
+  try {
+    await client.connect(transport);
+    await body(call);
+  } catch (e) {
+    push({ verb: 'serve', surface: 'mcp', name: `${label} connect`, code: -1, out: '', err: `${(e as Error).message} | serve stderr: ${sub(stderr, home, store).slice(-1500)}`, ms: 0 });
+  } finally { await client.close().catch(() => {}); }
+  writeFileSync(join(OUT, `${label}.serve-stderr.txt`), sub(stderr, home, store));
+}
+
+async function runArm(arm: Arm): Promise<Step[]> {
+  const steps: Step[] = [];
+  const push = (s: Step) => steps.push(s);
+  const isRust = arm === 'rust';
+  const initArgs = isRust ? ['init', '--rust', '--embedding-model', MODEL, '--json'] : ['init', '--pglite', '--db-only', '--embedding-model', MODEL, '--json'];
+  const mkHome = (tag: string) => { const h = mkdtempSync(join(scratch, `${arm}-${tag}-`)); mkdirSync(join(h, 'tmp')); return h; };
+  // Brain A: CLI verbs, then MCP reads/remember/recall.
+  const homeA = mkHome('a');
+  const storeA = join(homeA, '.gbrain', isRust ? 'brain.rust' : 'brain.pglite');
+  const init = await gbrain(homeA, initArgs);
+  push({ verb: 'init', surface: 'setup', name: 'init (brain A)', code: init.code, out: sub(init.stdout, homeA, storeA), err: sub(init.stderr, homeA, storeA).slice(-2000), ms: init.ms });
+  if (init.code === 0) {
+    for (const s of CLI_STEPS) {
+      const r = await gbrain(homeA, s.args.map(a => (a === '<corpus>' ? corpus : a)));
+      push({ verb: s.verb, surface: 'cli', name: s.name, code: r.code, out: sub(r.stdout, homeA, storeA), err: sub(r.stderr, homeA, storeA).slice(-2000), ms: r.ms });
+    }
+    await withServe(homeA, storeA, push, async call => {
+      for (const s of MCP_STEPS) {
+        const res = await call(s.verb, s.name, s.tool, s.args);
+        if (s.tool === 'remember' && res && !res.isError) {
+          let rid = ''; try { rid = JSON.parse(textOf(res).split('\n')[0]).request_id; } catch {}
+          const st = rid ? await settled(callClient, rid) : 'no request_id';
+          push({ verb: 'remember', surface: 'mcp', name: 'remember settles', code: st === 'settled' ? 0 : 1, out: st, err: st === 'settled' ? '' : st, ms: 0 });
+        }
+      }
+    }, `${arm}-A`);
+  }
+  // Brain B: import over MCP (put_pages) into a second fresh brain, then read back.
+  const homeB = mkHome('b');
+  const storeB = join(homeB, '.gbrain', isRust ? 'brain.rust' : 'brain.pglite');
+  const initB = await gbrain(homeB, initArgs);
+  push({ verb: 'init', surface: 'setup', name: 'init (brain B)', code: initB.code, out: sub(initB.stdout, homeB, storeB), err: sub(initB.stderr, homeB, storeB).slice(-2000), ms: initB.ms });
+  if (initB.code === 0) {
+    await withServe(homeB, storeB, push, async call => {
+      const pages = Object.keys(PAGES).sort().map(p => ({ slug: p.replace(/\.md$/, ''), content: PAGES[p] }));
+      const res = await call('import', 'put_pages', 'put_pages', { pages, request_id: IMPORT_REQUEST_ID, wait_ms: 25_000 });
+      if (res && !res.isError) {
+        // The batch id is read back through put_pages itself; wait until the batch and its mention links settle.
+        const deadline = Date.now() + 30_000; let st = 'not settled in 30000 ms', last = '';
+        while (Date.now() < deadline) {
+          const r = await callClient.callTool({ name: 'put_pages', arguments: { request_id: IMPORT_REQUEST_ID } }, undefined, { timeout: 30_000 });
+          last = textOf(r);
+          if (r.isError) { st = `put_pages read-back refused: ${last.slice(0, 300)}`; break; }
+          try { const b = JSON.parse(last.split('\n')[0]); if (b.terminal && !['queued', 'pending', 'running'].includes(b.links?.state)) { st = 'settled'; break; } } catch { st = `unparsable batch: ${last.slice(0, 200)}`; break; }
+          await Bun.sleep(150);
+        }
+        push({ verb: 'import', surface: 'mcp', name: 'put_pages settles', code: st === 'settled' ? 0 : 1, out: st, err: st === 'settled' ? '' : st, ms: 0 });
+        await call('import', 'put_pages read-back', 'put_pages', { request_id: IMPORT_REQUEST_ID });
+      }
+      await call('import', 'get_page after put_pages', 'get_page', { slug: PERSON });
+      await call('import', 'search keyword after put_pages', 'search', { query: KEYWORD_QUERY, match: 'keyword' });
+    }, `${arm}-B`);
+  }
+  return steps;
+}
+// settled() needs the client; withServe passes call only, so capture the current client through a module slot.
+let callClient: any;
+{ const orig = Client.prototype.connect; Client.prototype.connect = async function (this: any, t: any) { callClient = this; return orig.call(this, t); }; }
+
+// ---------- compare ----------
+const SCORE_KEYS = new Set(['score', 'base_score', 'fused_score', 'cosine', 'backlink_boost', 'recency_boost', 'keyword_score', 'vector_score', 'rrf_score', 'similarity']);
+const ISO = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
+const UUIDR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function parseDeep(text: string): unknown {
+  try { const v = JSON.parse(text); return deep(v); } catch {}
+  return { __text_lines: text.split('\n').map(l => { try { const j = JSON.parse(l); if (j && typeof j === 'object') return deep(j); } catch {} return l; }) };
+}
+function deep(v: any): any {
+  if (Array.isArray(v)) return v.map(deep);
+  if (v && typeof v === 'object') { const o: any = {}; for (const k of Object.keys(v)) o[k] = k === 'text' && typeof v[k] === 'string' ? parseDeep(v[k]) : deep(v[k]); return o; }
+  return v;
+}
+interface Diff { path: string; a: unknown; b: unknown; kind?: 'volatile' | 'score' | 'real' }
+function walk(a: any, b: any, path: string, out: Diff[]) {
+  if (a === b) return;
+  const ta = Array.isArray(a) ? 'array' : a === null ? 'null' : typeof a, tb = Array.isArray(b) ? 'array' : b === null ? 'null' : typeof b;
+  if (ta !== tb) { out.push({ path, a, b }); return; }
+  if (ta === 'array') { const n = Math.max(a.length, b.length); if (a.length !== b.length) out.push({ path: `${path}.length`, a: a.length, b: b.length }); for (let i = 0; i < n; i++) if (i < a.length && i < b.length) walk(a[i], b[i], `${path}[${i}]`, out); return; }
+  if (ta === 'object') {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.join('\u0001') !== kb.join('\u0001')) out.push({ path: `${path}{keys}`, a: ka.join(','), b: kb.join(',') });
+    for (const k of ka) if (k in b) walk(a[k], b[k], `${path}.${k}`, out);
+    return;
+  }
+  out.push({ path, a, b });
+}
+function lastKey(path: string): string { const m = path.match(/\.([A-Za-z_][A-Za-z0-9_]*)$/); return m ? m[1] : ''; }
+function diffSteps(ref: Step, other: Step, ctl?: Step): { verdict: string; diffs: Diff[]; rawEqual: boolean } {
+  if (other.out === ref.out && other.code === ref.code) return { verdict: 'PASS', diffs: [], rawEqual: true };
+  const diffs: Diff[] = [];
+  if (other.code !== ref.code) diffs.push({ path: '<exit code>', a: ref.code, b: other.code, kind: 'real' });
+  const A = parseDeep(ref.out), B = parseDeep(other.out);
+  walk(A, B, '$', diffs);
+  const ctlPaths = new Set<string>();
+  if (ctl) { const c: Diff[] = []; walk(A, parseDeep(ctl.out), '$', c); for (const d of c) ctlPaths.add(d.path); }
+  for (const d of diffs) {
+    if (d.kind) continue;
+    if (ctlPaths.has(d.path)) d.kind = 'volatile';
+    else if (typeof d.a === 'string' && typeof d.b === 'string' && ((ISO.test(d.a) && ISO.test(d.b)) || (UUIDR.test(d.a) && UUIDR.test(d.b)))) d.kind = 'volatile';
+    else if (typeof d.a === 'number' && typeof d.b === 'number' && SCORE_KEYS.has(lastKey(d.path)) && Math.abs(d.a - d.b) <= 1e-6) d.kind = 'score';
+    else d.kind = 'real';
+  }
+  const real = diffs.filter(d => d.kind === 'real'), score = diffs.filter(d => d.kind === 'score');
+  return { verdict: real.length ? 'FAIL' : score.length ? 'FAIL-score' : 'PASS', diffs, rawEqual: false };
+}
+const REFUSAL = /(engine_capability_missing|raw_sql|capability_missing|not supported on (the )?rust|unsupported_engine|engine_unsupported|rust_engine_[a-z_]+)/i;
+function firstError(s: Step): string {
+  const txt = `${s.err}\n${s.out}`;
+  const line = txt.split('\n').find(l => /error|refus|missing|fail|cannot|not /i.test(l)) ?? txt.split('\n').find(l => l.trim()) ?? '';
+  return line.trim().slice(0, 400);
+}
+function fileLine(s: Step): string {
+  const m = `${s.err}\n${s.out}`.match(/((?:src|rust)\/[A-Za-z0-9_./-]+\.(?:ts|rs)):(\d+)/);
+  return m ? `${m[1]}:${m[2]}` : '';
+}
+
+const T0 = Date.now();
+const results: Record<Arm, Step[]> = { 'pglite-a': [], 'pglite-b': [], rust: [] };
+for (const arm of ['pglite-a', 'pglite-b', 'rust'] as Arm[]) {
+  const t = Date.now();
+  results[arm] = await runArm(arm);
+  writeFileSync(join(OUT, `${arm}.json`), JSON.stringify(results[arm], null, 1));
+  console.error(`${arm} done in ${Date.now() - t} ms (${results[arm].length} steps)`);
+}
+const key = (s: Step) => `${s.surface}|${s.name}`;
+const ctlMap = new Map(results['pglite-b'].map(s => [key(s), s]));
+const rustMap = new Map(results.rust.map(s => [key(s), s]));
+const rows: any[] = [];
+for (const ref of results['pglite-a']) {
+  const k = key(ref), r = rustMap.get(k), c = ctlMap.get(k);
+  const row: any = { verb: ref.verb, surface: ref.surface, name: ref.name, refCode: ref.code, refMs: ref.ms };
+  if (ref.code !== 0) row.refError = firstError(ref);
+  if (!r) { row.verdict = 'NOT RUN'; row.why = 'an earlier Rust step stopped this path (init or serve connect)'; rows.push(row); continue; }
+  row.rustCode = r.code; row.rustMs = r.ms;
+  if (r.code !== 0 && ref.code === 0) {
+    const e = firstError(r);
+    row.verdict = REFUSAL.test(`${r.err}\n${r.out}`) ? 'REFUSED' : 'FAIL';
+    row.firstError = e; row.at = fileLine(r);
+    const m = `${r.err}\n${r.out}`.match(REFUSAL); if (m) row.refusal = m[0];
+    rows.push(row); continue;
+  }
+  const d = diffSteps(ref, r, c);
+  row.verdict = d.verdict; row.rawEqual = d.rawEqual;
+  row.diffs = d.diffs.map(x => ({ kind: x.kind, path: x.path, pglite: x.a, rust: x.b }));
+  if (c) { const cc = diffSteps(ref, c); row.controlVerdict = cc.verdict; }
+  rows.push(row);
+}
+for (const r of results.rust) if (!results['pglite-a'].some(s => key(s) === key(r))) rows.push({ verb: r.verb, surface: r.surface, name: r.name, verdict: r.code === 0 ? 'EXTRA' : 'FAIL', rustCode: r.code, firstError: r.code ? firstError(r) : '', at: fileLine(r) });
+writeFileSync(join(OUT, 'compare.json'), JSON.stringify({ corpusDigest: CORPUS_DIGEST, totalMs: Date.now() - T0, rows }, null, 1));
+console.log(JSON.stringify({ corpusDigest: CORPUS_DIGEST, totalMs: Date.now() - T0, rows: rows.map(r => ({ v: r.verb, s: r.surface, n: r.name, verdict: r.verdict, e: r.firstError ?? r.refError ?? '', nd: (r.diffs ?? []).filter((d: any) => d.kind !== 'volatile').length })) }, null, 1));
+embedder.stop(true);
+rmSync(scratch, { recursive: true, force: true });
+process.exit(0);
