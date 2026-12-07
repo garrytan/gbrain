@@ -238,7 +238,7 @@ function forwardedToOwner(name: string, scoped: Operation['handler']): Operation
 function remoteToServer(name: string, local: Operation['handler']): Operation['handler'] {
   return async (ctx, params) => {
     const remote = ctx.remote !== false || isRemoteCaller() || servedRemoteFloor(ctx.engine);
-    if ((ctx.engine?.kind as string) !== 'rust' || !remote || ctx.dryRun || !servedMultiuserClient(ctx.engine)
+    if ((ctx.engine?.kind as string) !== 'rust' || !remote || !servedMultiuserClient(ctx.engine)
       || !remoteWholeOperationForm(name, params, claimedAuth(ctx))) return local(ctx, params);
     // A receipt read with no credential is refused here, not answered under the brain server's own stdio writer (remote-whole-ops.ts).
     const refused = credentialRefusal(name, ctx, servedRemoteFloor(ctx.engine));

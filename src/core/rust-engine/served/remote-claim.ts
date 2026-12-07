@@ -112,7 +112,7 @@ function narrows(c: CallerAccess, r: Partial<CallerAccess>): boolean {
  * Checks the claimed grant `auth` of remote whole operation `name` (and the frame's access record, the caller access
  * of this call) against the store, when the grant names a principal. Throws `permission_denied` before anything runs.
  */
-export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: Operation, auth: AuthInfo, transport: unknown): Promise<void> {
+export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: Operation, auth: AuthInfo, transport: unknown): Promise<{ auth: AuthInfo; access: Partial<CallerAccess>; claimed: unknown; bound: unknown } | void> {
   const principal = claimedPrincipal(auth, name);
   if (!principal) return;
   const stored = await storedScopes(engine, principal, auth, name);
@@ -123,8 +123,15 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   if (auth.member !== undefined && auth.member !== null && (typeof auth.member !== 'object' || Array.isArray(auth.member)
     || typeof auth.member.id !== 'string' || !Array.isArray(auth.member.groups) || !auth.member.groups.every(g => typeof g === 'string'))) throw refused('member_mismatch', name);
   const bound = await memberIdentityFor(engine, { principal });
-  if (auth.member !== undefined && sorted(await memberIdentityFor(engine, { member: auth.member })) !== sorted(bound)) throw refused('member_mismatch', name);
   const claimed = callerAccessRecord();
+  if (auth.member !== undefined && sorted(await memberIdentityFor(engine, { member: auth.member })) !== sorted(bound)) {
+    const id = await engine.readCredentialMemberId({ kind: principal.kind === 'oauth_client' ? 'client' : 'token', id: principal.id });
+    const member = id === null ? null : await engine.readLiveMember('member', id);
+    const current = { ...auth, member: member ? { id: member.id, groups: member.groups } : null } as AuthInfo;
+    const access = await storedRecord(engine, principal, claimed ?? { audience: null, actor: null } as CallerAccess, op,
+      typeof transport === 'string' ? transport : 'http', name);
+    return { auth: current, access, claimed: auth.member, bound: current.member };
+  }
   if (claimed === null) return;
   const own = await storedRecord(engine, principal, claimed, op, typeof transport === 'string' ? transport : 'http', name);
   if (!narrows(claimed, own)) throw refused('access_mismatch', name);
