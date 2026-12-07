@@ -125,7 +125,7 @@ export const listStagingsHoldingClaim: Member<'listStagingsHoldingClaim'> = (bra
     sourceId, claimLower: claim.toLowerCase(), claim, cellLower: escapeFenceCell(claim).toLowerCase() }));
 
 /** The store keeps no raw staging parts, so there is no part edge to read. */
-export const listStagingPartEdges: Member<'listStagingPartEdges'> = transactionStatement('listStagingPartEdges', []);
+export const listStagingPartEdges: Member<'listStagingPartEdges'> = transactionStatement('listStagingPartEdges', () => []);
 
 /** The store counts by the fact ids; every caller passes `refs` as those ids in text. */
 export const countPurgeReviewRows: Member<'countPurgeReviewRows'> = async (brain, sourceId, _refs, factIds) => {

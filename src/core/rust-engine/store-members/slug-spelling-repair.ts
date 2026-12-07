@@ -14,11 +14,11 @@ import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
-export const readRowSecurityTables: Member<'readRowSecurityTables'> = transactionStatement('readRowSecurityTables', []);
+export const readRowSecurityTables: Member<'readRowSecurityTables'> = transactionStatement('readRowSecurityTables', () => []);
 export const listSlugSpellingCandidates: Member<'listSlugSpellingCandidates'> = async (brain, afterId) =>
   await storeCall({ member: 'listSlugSpellingCandidates' }, () => brain.listSlugSpellingCandidates(afterId, SLUG_SPELLING_CANDIDATE_BATCH)) as SlugSpellingCandidateRow[];
-export const readServerEncoding: Member<'readServerEncoding'> = transactionStatement('readServerEncoding', 'UTF8');
-export const readRowSecurityBrainTables: Member<'readRowSecurityBrainTables'> = transactionStatement('readRowSecurityBrainTables', []);
+export const readServerEncoding: Member<'readServerEncoding'> = transactionStatement('readServerEncoding', () => 'UTF8');
+export const readRowSecurityBrainTables: Member<'readRowSecurityBrainTables'> = transactionStatement('readRowSecurityBrainTables', () => []);
 export const readSlugRepairSource: Member<'readSlugRepairSource'> = async (brain, sourceId) =>
   await storeCall({ member: 'readSlugRepairSource', sourceId }, () => brain.readSlugRepairSource(sourceId)) as SlugRepairSourceRow | null;
 export const listSourceSlugSpellingCandidates: Member<'listSourceSlugSpellingCandidates'> = async (brain, sourceId, afterId) =>

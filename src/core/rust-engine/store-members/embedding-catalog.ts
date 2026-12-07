@@ -33,7 +33,7 @@ export const readChunkVectorColumn: Member<'readChunkVectorColumn'> = (brain, co
 export const readEmbeddingIdentity: Member<'readEmbeddingIdentity'> = (brain) =>
   storeCall({ member: 'readEmbeddingIdentity' }, () => brain.readEmbeddingIdentity());
 
-export const listEmbeddingStores: Member<'listEmbeddingStores'> = async () => [...PRIMARY_EMBEDDING_TABLES];
+export const listEmbeddingStores: Member<'listEmbeddingStores'> = transactionStatement('listEmbeddingStores', () => [...PRIMARY_EMBEDDING_TABLES]);
 
 export const hasStoredVectors: Member<'hasStoredVectors'> = (brain, store) =>
   storeCall({ member: 'hasStoredVectors' }, () => brain.hasStoredVectors({ name: store }));
