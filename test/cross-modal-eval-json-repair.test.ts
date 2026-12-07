@@ -221,6 +221,44 @@ describe('cross-modal-eval/json-repair', () => {
     expect(() => parseModelJSON(emptyStrScore)).toThrow(/no usable scores/i);
   });
 
+  test('rejects scores outside the 1-10 rubric scale (percentages, zero, negatives) across all repair paths', () => {
+    const pctNested = JSON.stringify({
+      scores: { CORRECTNESS: { score: 85 }, DIRECTNESS: { score: 8 } },
+      improvements: [],
+    });
+    expect(() =>
+      parseModelJSON(pctNested, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+
+    const pctFlat = JSON.stringify({
+      CORRECTNESS: 95,
+      DIRECTNESS: 8,
+      improvements: [],
+    });
+    expect(() =>
+      parseModelJSON(pctFlat, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+
+    const zeroAndNeg = JSON.stringify({
+      scores: { CORRECTNESS: { score: 0 }, DIRECTNESS: { score: -2 } },
+      improvements: [],
+    });
+    expect(() => parseModelJSON(zeroAndNeg)).toThrow(/no usable scores/i);
+
+    const nuclearOutOfRange = '{ "scores": { "CORRECTNESS": { "score": 100 }, "DIRECTNESS": { "score": 8 } ';
+    expect(() =>
+      parseModelJSON(nuclearOutOfRange, { expectedDimensions: ['CORRECTNESS', 'DIRECTNESS'] }),
+    ).toThrow(/CORRECTNESS/);
+  });
+
+  test('rejects empty or whitespace-only entries in expectedDimensions', () => {
+    const valid = JSON.stringify({
+      scores: { CORRECTNESS: { score: 10 } },
+      improvements: [],
+    });
+    expect(() => parseModelJSON(valid, { expectedDimensions: ['   '] })).toThrow(/empty dimension key/i);
+  });
+
   test('rejects missing or renamed dimension keys when expectedDimensions are supplied', () => {
     const drifted = JSON.stringify({
       scores: {

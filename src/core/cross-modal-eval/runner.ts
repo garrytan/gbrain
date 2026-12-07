@@ -112,6 +112,12 @@ export interface RunEvalOpts {
    * to true whenever `dimensions` is passed explicitly.
    */
   strictDimensions?: boolean;
+  /**
+   * Optional gate invoked before sending a correction retry for a slot that
+   * failed JSON/schema parsing. Returning false skips the retry (e.g. when a
+   * batch run's `--max-usd` cap has no remaining headroom).
+   */
+  canRetry?: (slot: SlotConfig) => boolean;
 }
 
 export type ProgressEvent =
@@ -155,8 +161,17 @@ export interface RunEvalResult {
 /** Run up to `cycles` cycles. Stops early on PASS. */
 export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
   const dimensions = opts.dimensions ?? DEFAULT_DIMENSIONS;
+  if (dimensions.length === 0) {
+    throw new Error('runEval: dimensions must not be empty');
+  }
+  const dimensionKeys = dimensions.map(dimensionScoreKey);
+  for (let i = 0; i < dimensionKeys.length; i++) {
+    if (!dimensionKeys[i]) {
+      throw new Error(`runEval: dimension has an empty score key: ${JSON.stringify(dimensions[i])}`);
+    }
+  }
   const expectedDimensions = (opts.strictDimensions ?? Boolean(opts.dimensions))
-    ? dimensions.map(dimensionScoreKey)
+    ? dimensionKeys
     : undefined;
   const slots = opts.slots ?? DEFAULT_SLOTS;
   const cycles = clampCycles(opts.cycles);
@@ -177,6 +192,7 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
       slots,
       maxTokens: opts.maxTokens ?? 4000,
       abortSignal: opts.abortSignal,
+      canRetry: opts.canRetry,
       cycle,
       onProgress: opts.onProgress,
     });
@@ -235,6 +251,7 @@ interface OneCycleOpts {
   slots: SlotConfig[];
   maxTokens: number;
   abortSignal?: AbortSignal;
+  canRetry?: (slot: SlotConfig) => boolean;
   cycle: number;
   onProgress?: (event: ProgressEvent) => void;
 }
@@ -254,9 +271,31 @@ async function runOneCycle(opts: OneCycleOpts): Promise<SlotResult[]> {
   return slotResults;
 }
 
+/**
+ * Map a parse/schema failure to a fixed, trusted summary for the retry prompt
+ * so raw model-generated keys from the first reply never re-enter the prompt
+ * outside the data boundary.
+ */
+function trustedSchemaErrorSummary(err: unknown): string {
+  const msg = errorMessage(err);
+  if (msg.includes('reserved key')) {
+    return 'used reserved key "scores" as a dimension name';
+  }
+  if (msg.includes('"scores" must be an object')) {
+    return '"scores" must be a JSON object mapping dimension keys to score objects';
+  }
+  if (msg.includes('missing expected dimension')) {
+    return 'omitted one or more required dimension keys or used out-of-range/null scores';
+  }
+  if (msg.includes('no usable scores')) {
+    return 'contained no valid 1-10 dimension scores';
+  }
+  return 'response was not strict valid JSON matching the requested schema';
+}
+
 function buildCorrectionPrompt(
   prompt: string,
-  formatError: string,
+  firstParseErr: unknown,
   expectedDimensions?: readonly string[],
 ): string {
   const expectedLine = expectedDimensions && expectedDimensions.length > 0
@@ -264,7 +303,7 @@ function buildCorrectionPrompt(
     : '';
   return (
     `${prompt}\n\n` +
-    `Your previous response failed JSON schema validation: ${formatError}\n` +
+    `Your previous response failed JSON schema validation: ${trustedSchemaErrorSummary(firstParseErr)}.\n` +
     `${expectedLine}` +
     'Return one strict valid JSON object (no markdown fences, no trailing commas) where "scores" is a JSON object ' +
     'mapping each required dimension key to { "score": <integer 1-10>, "feedback": "<string>" }. ' +
@@ -299,11 +338,19 @@ async function callSlot(
     try {
       parsed = parseModelJSON(result.text ?? '', parseOpts);
     } catch (firstParseErr) {
-      if (opts.abortSignal?.aborted) throw firstParseErr;
-      const retryResult = await invoke(
-        buildCorrectionPrompt(prompt, errorMessage(firstParseErr), opts.expectedDimensions),
-      );
-      parsed = parseModelJSON(retryResult.text ?? '', parseOpts);
+      if (opts.abortSignal?.aborted || (opts.canRetry && !opts.canRetry(slot))) {
+        throw firstParseErr;
+      }
+      try {
+        const retryResult = await invoke(
+          buildCorrectionPrompt(prompt, firstParseErr, opts.expectedDimensions),
+        );
+        parsed = parseModelJSON(retryResult.text ?? '', parseOpts);
+      } catch (retryErr) {
+        throw new Error(
+          `first attempt: ${errorMessage(firstParseErr)}; after correction retry: ${errorMessage(retryErr)}`,
+        );
+      }
     }
     const ms = Date.now() - start;
     opts.onProgress?.({

@@ -49,6 +49,8 @@ export interface ParseModelJSONOptions {
 
 const FENCE_RE = /```(?:json)?\s*\n?([\s\S]*?)```/i;
 const RESERVED_ENVELOPE_KEYS = new Set(['scores', 'overall', 'improvements']);
+const MIN_RUBRIC_SCORE = 1;
+const MAX_RUBRIC_SCORE = 10;
 
 export function parseModelJSON(raw: string, opts?: ParseModelJSONOptions): ParsedModelResult {
   if (typeof raw !== 'string' || !raw.trim()) {
@@ -100,17 +102,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseFiniteScore(value: unknown): number | null {
+function parseBoundedScore(value: unknown): number | null {
+  let n: number;
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (typeof value === 'string') {
+    n = value;
+  } else if (typeof value === 'string') {
     const trimmed = value.trim();
     if (trimmed.length === 0) return null;
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
+    n = Number(trimmed);
+  } else {
+    return null;
   }
-  return null;
+  return Number.isFinite(n) && n >= MIN_RUBRIC_SCORE && n <= MAX_RUBRIC_SCORE ? n : null;
 }
 
 function expectedSetFrom(opts?: ParseModelJSONOptions): Set<string> | null {
@@ -247,8 +250,8 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
       throw new Error(`parseModelJSON: reserved key "${dim}" cannot be used as a dimension score`);
     }
     if (RESERVED_ENVELOPE_KEYS.has(norm) && !expectedSet?.has(norm)) continue;
-    const num = Number(m[2]);
-    if (Number.isFinite(num)) scores[dim] = { score: num };
+    const num = parseBoundedScore(m[2]);
+    if (num !== null) scores[dim] = { score: num };
   }
 
   if (Object.keys(scores).length === 0) return null;
@@ -264,7 +267,7 @@ function regexNuclearOption(obj: string, opts?: ParseModelJSONOptions): ParsedMo
   const overallMatch = obj.match(/["']?overall["']?\s*:\s*(\d+(?:\.\d+)?)/);
   return {
     scores: validatedScores,
-    overall: overallMatch ? Number(overallMatch[1]) : undefined,
+    overall: overallMatch ? (parseBoundedScore(overallMatch[1]) ?? undefined) : undefined,
     improvements:
       improvements.length > 0
         ? improvements
@@ -289,7 +292,9 @@ function validateExpectedDimensions(
   const filtered: Record<string, ParsedScore> = {};
   for (const dim of expectedDimensions) {
     const norm = dim.trim().toLowerCase();
-    if (!norm) continue;
+    if (!norm) {
+      throw new Error('parseModelJSON: expectedDimensions contains an empty dimension key');
+    }
     const found = byNorm.get(norm);
     if (!found) {
       missing.push(dim);
@@ -303,6 +308,10 @@ function validateExpectedDimensions(
     throw new Error(
       `parseModelJSON: missing expected dimension(s) [${missing.join(', ')}] (got: [${got.join(', ')}])`,
     );
+  }
+
+  if (Object.keys(filtered).length === 0) {
+    throw new Error('parseModelJSON: parsed object has no usable scores');
   }
 
   return filtered;
@@ -327,7 +336,7 @@ function shape(parsed: unknown, opts?: ParseModelJSONOptions): ParsedModelResult
       const keys = Object.keys(scoresRaw);
       if (keys.length === 1 && keys[0]!.trim().toLowerCase() === 'scores' && isPlainObject(scoresRaw[keys[0]!])) {
         const inner = scoresRaw[keys[0]!] as Record<string, unknown>;
-        if ('score' in inner && parseFiniteScore(inner.score) !== null) break;
+        if ('score' in inner && parseBoundedScore(inner.score) !== null) break;
         scoresRaw = inner;
       } else {
         break;
@@ -340,11 +349,11 @@ function shape(parsed: unknown, opts?: ParseModelJSONOptions): ParsedModelResult
       if (norm === 'scores' && !expectedSet?.has(norm)) {
         throw new Error(`parseModelJSON: reserved key "${dim}" cannot be used as a dimension score`);
       }
-      const directScore = parseFiniteScore(v);
+      const directScore = parseBoundedScore(v);
       if (directScore !== null) {
         scores[dim] = { score: directScore };
       } else if (isPlainObject(v)) {
-        const score = parseFiniteScore(v.score);
+        const score = parseBoundedScore(v.score);
         if (score === null) continue;
         const feedback = typeof v.feedback === 'string' ? v.feedback : undefined;
         scores[dim] = { score, feedback };
@@ -352,18 +361,18 @@ function shape(parsed: unknown, opts?: ParseModelJSONOptions): ParsedModelResult
     }
   } else {
     // Unambiguous fallback when outer "scores" wrapper was omitted: accept
-    // top-level { "<dim>": { "score": N, ... } } objects (or bare numbers
+    // top-level { "<dim>": { "score": N, ... } } objects (or bare 1-10 numbers
     // matching expectedDimensions), never mistaking "overall" for a dimension.
     for (const [dim, v] of Object.entries(p)) {
       const norm = dim.trim().toLowerCase();
       if (!norm || (RESERVED_ENVELOPE_KEYS.has(norm) && !expectedSet?.has(norm))) continue;
       if (isPlainObject(v)) {
-        const score = parseFiniteScore(v.score);
+        const score = parseBoundedScore(v.score);
         if (score === null) continue;
         const feedback = typeof v.feedback === 'string' ? v.feedback : undefined;
         scores[dim] = { score, feedback };
       } else if (expectedSet?.has(norm)) {
-        const directScore = parseFiniteScore(v);
+        const directScore = parseBoundedScore(v);
         if (directScore !== null) scores[dim] = { score: directScore };
       }
     }
@@ -373,7 +382,7 @@ function shape(parsed: unknown, opts?: ParseModelJSONOptions): ParsedModelResult
     ? (p.improvements as unknown[]).filter((x): x is string => typeof x === 'string')
     : [];
 
-  const overall = parseFiniteScore(p.overall) ?? undefined;
+  const overall = parseBoundedScore(p.overall) ?? undefined;
 
   if (Object.keys(scores).length === 0) {
     throw new Error('parseModelJSON: parsed object has no usable scores');

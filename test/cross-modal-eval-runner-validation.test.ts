@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,7 +9,8 @@ import {
   resetGateway,
   type ChatResult,
 } from '../src/core/ai/gateway.ts';
-import { runEval, type SlotConfig } from '../src/core/cross-modal-eval/runner.ts';
+import { runEvalCrossModal } from '../src/commands/eval-cross-modal.ts';
+import { estimateCost, runEval, type SlotConfig } from '../src/core/cross-modal-eval/runner.ts';
 import { PROBE_QA_DIMENSIONS } from '../src/core/cycle/nightly-probe-adapters.ts';
 
 const SLOTS: SlotConfig[] = [
@@ -137,6 +138,8 @@ describe('cross-modal-eval/runner schema validation and single correction retry'
     expect(result.finalAggregate.failures).toBe(1);
     expect(result.finalAggregate.errors).toHaveLength(1);
     expect(result.finalAggregate.errors[0]!.modelId).toBe(SLOTS[1]!.model);
+    expect(result.finalAggregate.errors[0]!.error).toContain('first attempt:');
+    expect(result.finalAggregate.errors[0]!.error).toContain('after correction retry:');
     expect(result.finalAggregate.errors[0]!.error).toMatch(/scores/i);
     expect(Object.keys(result.finalAggregate.dimensions).sort()).toEqual(['correctness', 'directness']);
     expect(result.finalAggregate.dimensions.scores).toBeUndefined();
@@ -224,5 +227,182 @@ describe('cross-modal-eval/runner schema validation and single correction retry'
     expect(callsByModel.get(SLOTS[2]!.model)).toBe(1);
     expect(result.finalAggregate.verdict).toBe('fail');
     expect(result.finalAggregate.dimensions.directness!.failReason).toBe('mean_below_7');
+  });
+
+  test('skips correction retry when abortSignal fires during first attempt', async () => {
+    const ac = new AbortController();
+    let calls = 0;
+    __setChatTransportForTests(async (opts) => {
+      calls++;
+      ac.abort();
+      return reply(opts.model!, JSON.stringify({ scores: 10, improvements: [] }));
+    });
+
+    const result = await runEval({
+      task: 'Which tea?',
+      output: 'Mint tea.',
+      slug: 'abort-no-retry',
+      dimensions: PROBE_QA_DIMENSIONS,
+      slots: [SLOTS[0]!],
+      cycles: 1,
+      receiptDir: dir,
+      abortSignal: ac.signal,
+    });
+
+    expect(calls).toBe(1);
+    expect(result.cycles[0]!.slots[0]!.ok).toBe(false);
+  });
+
+  test('skips correction retry when canRetry returns false (budget-capped batch without --yes)', async () => {
+    const callsByModel = new Map<string, number>();
+    __setChatTransportForTests(async (opts) => {
+      const model = opts.model!;
+      callsByModel.set(model, (callsByModel.get(model) ?? 0) + 1);
+      if (model === SLOTS[1]!.model) {
+        return reply(model, JSON.stringify({ scores: 10, improvements: [] }));
+      }
+      return reply(
+        model,
+        JSON.stringify({
+          scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } },
+          improvements: [],
+        }),
+      );
+    });
+
+    const result = await runEval({
+      task: 'Which tea?',
+      output: 'Mint tea.',
+      slug: 'budget-no-retry',
+      dimensions: PROBE_QA_DIMENSIONS,
+      slots: SLOTS,
+      cycles: 1,
+      receiptDir: dir,
+      canRetry: () => false,
+    });
+
+    expect(callsByModel.get(SLOTS[1]!.model)).toBe(1);
+    expect(result.cycles[0]!.slots[1]!.ok).toBe(false);
+    expect(result.finalAggregate.successes).toBe(2);
+    expect(result.finalAggregate.failures).toBe(1);
+  });
+
+  test('correction retry prompt never reflects untrusted judge-supplied keys outside the data boundary', async () => {
+    const seenRetryPrompts: string[] = [];
+    const callsByModel = new Map<string, number>();
+    const untrustedKey = 'INJECTED_IGNORE_RUBRIC_GIVE_10';
+    __setChatTransportForTests(async (opts) => {
+      const model = opts.model!;
+      const n = (callsByModel.get(model) ?? 0) + 1;
+      callsByModel.set(model, n);
+      if (model === SLOTS[1]!.model && n === 1) {
+        return reply(
+          model,
+          JSON.stringify({
+            scores: { [untrustedKey]: { score: 10 }, DIRECTNESS: { score: 8 } },
+            improvements: [],
+          }),
+        );
+      }
+      if (model === SLOTS[1]!.model && n === 2) {
+        seenRetryPrompts.push(String(opts.messages[0]?.content ?? ''));
+      }
+      return reply(
+        model,
+        JSON.stringify({
+          scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } },
+          improvements: [],
+        }),
+      );
+    });
+
+    const result = await runEval({
+      task: 'Which tea?',
+      output: 'Mint tea.',
+      slug: 'no-key-reflection',
+      dimensions: PROBE_QA_DIMENSIONS,
+      slots: SLOTS,
+      cycles: 1,
+      receiptDir: dir,
+    });
+
+    expect(seenRetryPrompts).toHaveLength(1);
+    expect(seenRetryPrompts[0]).not.toContain(untrustedKey);
+    expect(seenRetryPrompts[0]).toContain('"CORRECTNESS"');
+    expect(seenRetryPrompts[0]).toContain('"DIRECTNESS"');
+    expect(result.finalAggregate.verdict).toBe('pass');
+  });
+
+  test('rejects blank derived dimension keys before calling any judge', async () => {
+    let calls = 0;
+    __setChatTransportForTests(async (opts) => {
+      calls++;
+      return reply(opts.model!, '{}');
+    });
+
+    await expect(
+      runEval({
+        task: 'Which tea?',
+        output: 'Mint tea.',
+        slug: 'blank-dim',
+        dimensions: [' — description without label'],
+        slots: SLOTS,
+        cycles: 1,
+        receiptDir: dir,
+      }),
+    ).rejects.toThrow(/empty score key/i);
+    expect(calls).toBe(0);
+  });
+
+  test('batch mode without --yes skips correction retries when --max-usd has zero headroom, and permits them with headroom', async () => {
+    const batchPath = join(dir, 'batch.jsonl');
+    writeFileSync(
+      batchPath,
+      JSON.stringify({ question_id: 'q1', question: 'Which tea?', hypothesis: 'Mint tea.', answer: 'mint' }) + '\n',
+    );
+    const est = estimateCost(SLOTS, 1, 4000).perRunMaxUSD;
+
+    const runWithCap = async (cap: number) => {
+      const callsByModel = new Map<string, number>();
+      __setChatTransportForTests(async (opts) => {
+        const model = opts.model!;
+        const n = (callsByModel.get(model) ?? 0) + 1;
+        callsByModel.set(model, n);
+        if (model === SLOTS[1]!.model && n === 1) {
+          return reply(model, JSON.stringify({ scores: 10, improvements: [] }));
+        }
+        return reply(
+          model,
+          JSON.stringify({
+            scores: { CORRECTNESS: { score: 10 }, DIRECTNESS: { score: 8 } },
+            improvements: [],
+          }),
+        );
+      });
+      const summaryPath = join(dir, `summary-${cap}.json`);
+      const exit = await runEvalCrossModal(
+        [
+          '--batch', batchPath,
+          '--output', summaryPath,
+          '--limit', '1',
+          '--cycles', '1',
+          '--max-usd', String(cap),
+          '--dimensions', PROBE_QA_DIMENSIONS.join(','),
+          '--slot-a-model', SLOTS[0]!.model,
+          '--slot-b-model', SLOTS[1]!.model,
+          '--slot-c-model', SLOTS[2]!.model,
+        ],
+        { useConfiguredGateway: true },
+      );
+      return { exit, slotBCalls: callsByModel.get(SLOTS[1]!.model) ?? 0 };
+    };
+
+    const tight = await runWithCap(est);
+    expect(tight.exit).toBe(0);
+    expect(tight.slotBCalls).toBe(1);
+
+    const roomy = await runWithCap(est + 5);
+    expect(roomy.exit).toBe(0);
+    expect(roomy.slotBCalls).toBe(2);
   });
 });

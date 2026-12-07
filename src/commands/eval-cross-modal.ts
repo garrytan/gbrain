@@ -836,6 +836,20 @@ function readBatchRows(path: string): BatchReadResult {
   return { rows, upstream_errors, malformed_count };
 }
 
+/**
+ * Gate batch correction retries against the remaining --max-usd headroom when
+ * --yes was not passed so a malformed slot retry cannot push spend above cap.
+ */
+function makeBatchRetryBudgetGate(maxUsd: number, estTotal: number, maxTokens: number): (slot: SlotConfig) => boolean {
+  let remaining = Math.max(0, maxUsd - estTotal);
+  return (slot: SlotConfig) => {
+    const retryCost = estimateCost([slot], 1, maxTokens).perCycleUSD;
+    if (retryCost > remaining + 1e-9) return false;
+    remaining = Math.max(0, remaining - retryCost);
+    return true;
+  };
+}
+
 async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promise<number> {
   // Defaults specific to batch mode.
   const DEFAULT_BATCH_LIMIT = 10;
@@ -949,6 +963,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // end of the batch (per D10 — keeps ~/.gbrain/eval-receipts/ clean).
   const batchTempDir = mkdtempSync(join(tmpdir(), 'gbrain-batch-receipts-'));
   const runEvalFn = opts.runEval ?? runEval;
+  const canRetry = parsed.yes ? undefined : makeBatchRetryBudgetGate(maxUsd, estTotal, maxTokens);
 
   try {
     const results = await runWithLimit({
@@ -969,6 +984,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
           cycles,
           receiptDir: batchTempDir,
           maxTokens,
+          ...(canRetry ? { canRetry } : {}),
         });
       },
     });
