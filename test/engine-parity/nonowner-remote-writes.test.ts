@@ -24,8 +24,8 @@ import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { servedOwnerOf } from './rust-arm.ts';
-import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { servedOwnerOf, rustServedRequested } from './rust-arm.ts';
+import { addMember, bindCredential, disableMember, removeMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
@@ -171,4 +171,49 @@ test('request_tools persists only the caller\'s own OAuth client: a persist nami
   }
   expect(seen).toEqual(want);
   expect(arms().length).toBeGreaterThan(0);
+}, 240_000);
+
+// Value: protects=whole-operation claims use live members even without the verifier join; fails_when=a disabled credential or malformed member claim reaches a handler; why_new=existing cases cover scopes and page readers, not omitted member joins.
+test('N1 remote claims reject disabled removed and malformed members before dispatch', async () => {
+  const failures: unknown[] = [];
+  for (const arm of arms()) try {
+    await resetArm(arm);
+    const engine = arm.engine;
+    await seed(engine, arm.backend);
+    const auth = await memberClient(engine, 'n1-client', MEMBER);
+    const token = await memberToken(engine, 'n1-token');
+    delete token.member;
+    const owner = (servedOwnerOf(engine) ?? engine) as BrainEngine;
+    const { verifyRemoteClaim } = await import('../../src/core/rust-engine/served/remote-claim.ts');
+    const { operationsByName } = await import('../../src/core/operations.ts');
+    const { servedConnectionOf } = await import('../../src/core/rust-engine/served/store-returning.ts');
+    const { withRemoteCaller } = await import('../../src/core/remote-caller.ts');
+    const { OWNER_RUN_OPERATION } = await import('../../src/core/rust-engine/owner-ipc/forwarded-names.ts');
+    const claim = async (claimAuth: AuthInfo) => {
+      try {
+        if (arm.backend === 'rust' && rustServedRequested()) {
+          const conn = servedConnectionOf(engine) as unknown as { request(k: string, n: string, a: unknown[]): Promise<unknown> };
+          await withRemoteCaller(true, () => conn.request('fn', OWNER_RUN_OPERATION,
+            ['request_tools', { surface: 'full' }, { transport: 'http', sourceId: SRC, surfaceCeiling: 'full' }, { auth: claimAuth }]));
+        } else await verifyRemoteClaim(owner, 'request_tools', operationsByName.request_tools!, claimAuth, 'http');
+        return 'ok';
+      } catch (error) { return (error as { code?: string }).code ?? (error as Error).name; }
+    };
+    const seen: Record<string, string> = { honest: await claim(auth) };
+    for (const [i, member] of [false, 'member', 7, [], { id: MEMBER }].entries()) {
+      seen[`malformed${i}`] = await claim({ ...auth, member } as unknown as AuthInfo);
+    }
+    await disableMember(owner, MEMBER);
+    seen.disabled = await claim(auth);
+    seen.disabledToken = await claim(token);
+    await removeMember(owner, MEMBER);
+    seen.removed = await claim(auth);
+    seen.removedToken = await claim(token);
+    console.log(`N1 outcomes ${arm.backend}: ${JSON.stringify(seen)}`);
+    expect(seen).toEqual({ honest: 'ok', malformed0: 'permission_denied', malformed1: 'permission_denied',
+      malformed2: 'permission_denied', malformed3: 'permission_denied', malformed4: 'permission_denied',
+      disabled: 'permission_denied', disabledToken: 'permission_denied', removed: 'permission_denied', removedToken: 'permission_denied' });
+    console.log(`N1 ${arm.backend}: PASS`);
+  } catch (error) { console.error(`N1 ${arm.backend}: FAIL`, error); failures.push(error); }
+  expect(failures).toEqual([]);
 }, 240_000);
