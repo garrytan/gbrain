@@ -49,6 +49,29 @@ async function seed(engine: BrainEngine) {
 }
 
 describe('engine parity: purge receipt reads', () => {
+  parityTest('the write-gate hold probe excludes a hold bound to a page that reuses the purged slug', {
+    methods: ['putPage', 'updateSlug', 'getPage', 'countPurgeProbe'],
+  }, async (engine, backend) => {
+    await engine.putPage('notes/alias', note('Original', 'Original page.'));
+    await engine.updateSlug('notes/alias', 'notes/gone', { sourceId: SRC });
+    const original = await engine.getPage('notes/gone');
+    await engine.updateSlug('notes/gone', 'notes/original-now', { sourceId: SRC });
+    await engine.putPage('notes/gone', note('Replacement', 'Replacement page.'));
+    const replacement = await engine.getPage('notes/gone');
+    const hold = (slug: string, fingerprint: string, page_id?: number) => {
+      const input = { kind: 'fact', source_id: SRC, slug, fingerprint, detector_version: 1,
+        tier: 'agent_written', reason_families: ['policy'], reasons: ['reason'], detector_error: false, payload: {}, write_origin: null, request_id: null, ...(page_id === undefined ? {} : { page_id }) };
+      return backend === 'rust'
+        ? (engine as unknown as { openStore(member: string): { brain: { upsertWriteGateHold(input: unknown): Promise<number> } } }).openStore('purge-verify-hold').brain.upsertWriteGateHold(input)
+        : engine.upsertWriteGateHold(input);
+    };
+    await hold('notes/alias', 'alias-hold');
+    await hold('notes/gone', 'replacement-hold', Number(replacement!.id));
+    const remaining = await engine.countPurgeProbe({ kind: 'slug_key', store: 'write_gate_holds', sourceId: SRC, slug: 'notes/gone', pageId: Number(original!.id) }, ROWS);
+    expect(remaining).toBe(0);
+    return { original: Number(original!.id), replacement: Number(replacement!.id), remaining };
+  });
+
   parityTest('countPurgeProbe finds retrieval rows that still name the purged slug', {
     methods: ['putPage', 'insertRetrievalEvents', 'applyRetrievalRatings', 'countPurgeProbe'],
   }, async (engine) => {
