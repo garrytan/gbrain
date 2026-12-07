@@ -64,7 +64,11 @@
  * 20. Protects: Rust retrieval passes only with no error, no degraded arm and every arm scored on every question; the
  *     embedding proxy caches nothing from a response that is not exactly one finite vector of the expected width per
  *     input. Regression: one keyword score hides a broken vector path, or a malformed response poisons later nights.
- * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
+ * 21. Protects: a snapshot restore whose file copy hangs is killed at its limit and stops that engine's run.
+ *     Regression: a synchronous copy that never returns blocks the question timer too, so the step times out with no
+ *     report and no Rust check.
+ * Existing coverage: none; the script runs only in the nightly workflow. The one seam is snapshotBrain's optional
+ * restore limit and copy program, which the workflow never sets.
  */
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -605,6 +609,31 @@ describe('cancelling questions and bounded cleanup', () => {
       utimesSync(f, when, when);
       await snap.restore();
       expect(readFileSync(f, 'utf8')).toBe('AAAA');
+      await snap.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a restore whose copy hangs is killed at its limit and stops the engine, so the run still reaches its report', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pregate-snap-'));
+    try {
+      const home = join(dir, 'home');
+      mkdirSync(home);
+      writeFileSync(join(home, 'f'), 'x');
+      // A stand-in rsync that never finishes, as a copy stuck on a hung filesystem would.
+      const fake = join(dir, 'rsync-hang');
+      writeFileSync(fake, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+      const snap = await snapshotBrain({ home, pgDatabase: undefined } as unknown as Brain, null, { restoreMs: 300, rsync: fake });
+      const t = Date.now();
+      const err = await snap.restore().then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      expect(Date.now() - t).toBeLessThan(10_000);
+      expect(err).toMatch(/^restore_timeout: snapshot restore \(rsync\) ran over 0\.3 s and was killed/);
+      // In the question loop that error stops the engine's run instead of waiting the same on every later question.
+      let ran = 0;
+      const out = await runQuestions(['a', 'b'], async () => { ran++; await snap.restore(); return 'ok'; }, (_q, e) => e, { questionMs: 10_000, drainMs: 50 });
+      expect(ran).toBe(1);
+      expect(out.stopped).toMatch(/^stopped after question 1: its snapshot restore timed out/);
       await snap.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });

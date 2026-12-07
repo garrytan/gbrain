@@ -39,7 +39,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { SQL } from 'bun';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { EngineConfig } from '../src/core/types.ts';
@@ -617,9 +617,16 @@ const isAbs = (id: string) => id.includes('_abs');
  * Postgres, its database) is snapshotted once, and restored in place before each question, so the paths and the
  * directory stamps `gbrain init` recorded stay valid. Questions run one at a time.
  */
-export interface Snapshot { restore(): Promise<void>; dispose(): Promise<void> }
+export interface Snapshot { restore(signal?: AbortSignal): Promise<void>; dispose(): Promise<void> }
 
-export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null): Promise<Snapshot> {
+/**
+ * The error a snapshot restore throws when its file copy runs past its limit (CALL_TIMEOUT_MS, cut to the run
+ * deadline) and is killed; the engine's run stops on it, since every later restore would wait the same.
+ */
+export const RESTORE_TIMEOUT = 'restore_timeout';
+
+/** `restoreMs` and `rsync` exist for tests: a smaller limit and a stand-in copy program. */
+export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null, o: { restoreMs?: number; rsync?: string } = {}): Promise<Snapshot> {
   const snap = `${b.home}.snapshot`;
   const cp = (from: string, to: string) => {
     const r = Bun.spawnSync(['cp', '-a', from, to]);
@@ -630,13 +637,25 @@ export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null)
   const db = b.pgDatabase;
   if (db) await adminDdl(admin!, `CREATE DATABASE "${db}_snap" TEMPLATE "${db}"`);
   return {
-    async restore() {
+    async restore(signal) {
       // In place, never remove-and-copy: the content root's own directory (its inode and birth time) is stamped at
       // init, and a recreated directory is refused as a relocated root. rsync keeps every directory that exists in both.
       // --checksum compares content: by default rsync skips a file whose size and whole-second time match, so a store
       // file the last question changed in the same second as the snapshot copy would carry its data into this one.
-      const r = Bun.spawnSync(['rsync', '-a', '--delete', '--checksum', `${snap}/`, `${b.home}/`]);
-      if (!r.success) throw new Error(`rsync ${snap} -> ${b.home}: ${r.stderr.toString().trim()}`);
+      // Bounded and asynchronous: a synchronous copy that hung would also block the question timer, so the run would
+      // never reach its report. A cancelled question kills the copy.
+      const label = 'snapshot restore (rsync)';
+      const limit = o.restoreMs ?? CALL_TIMEOUT_MS;
+      let r: Run;
+      try {
+        r = await spawnBounded([o.rsync ?? 'rsync', '-a', '--delete', '--checksum', `${snap}/`, `${b.home}/`], label,
+          { env: { PATH: process.env.PATH ?? '' }, cwd: dirname(b.home), signal, timeoutMs: b.deadline === undefined ? limit : Math.min(limit, callBudgetMs(b.deadline, label)) });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        throw new Error(msg.startsWith(CLI_TIMEOUT) ? `${RESTORE_TIMEOUT}: ${msg.slice(CLI_TIMEOUT.length + 2)}` : msg);
+      }
+      signal?.throwIfAborted();
+      if (r.code !== 0) throw new Error(`rsync ${snap} -> ${b.home}: ${r.stderr.trim()}`);
       if (db) {
         await adminDdl(admin!, `DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
         await adminDdl(admin!, `CREATE DATABASE "${db}" TEMPLATE "${db}_snap"`);
@@ -716,6 +735,7 @@ export async function cleanup(what: string, step: () => Promise<unknown>, ms = C
 function stopCause(msg: string): string | undefined {
   if (msg.startsWith(STORE_CLOSE_FAILED)) return `its store did not close (${msg.slice(0, 300)}), so no restore runs over it`;
   if (msg.startsWith(ADMIN_DDL_TIMEOUT)) return `its database setup timed out (${msg.slice(0, 300)}), and every later restore would wait the same`;
+  if (msg.startsWith(RESTORE_TIMEOUT)) return `its snapshot restore timed out (${msg.slice(0, 300)}), and every later restore would wait the same`;
   if (msg.startsWith(CLI_TIMEOUT)) return `a gbrain call timed out (${msg.slice(0, 300)})`;
   return undefined;
 }
@@ -800,7 +820,7 @@ export async function withStore<T>(engine: Pick<BrainEngine, 'connect' | 'discon
 async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, m: EvalsModules['metrics'], signal: AbortSignal): Promise<QuestionRow> {
   const row: QuestionRow = { question_id: q.question_id, question_type: q.question_type, arms: {}, ms: { restore: 0, import: 0, embed: 0, search: 0 } };
   let t = performance.now();
-  await snap.restore();
+  await snap.restore(signal);
   signal.throwIfAborted();
   row.ms.restore = performance.now() - t;
   const pages = sessionPages(q);
