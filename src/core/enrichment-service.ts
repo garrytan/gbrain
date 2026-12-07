@@ -30,6 +30,7 @@ import { EntityCreateRaced, existingEntityTarget, onWrittenStub, stubPlanSource,
 // #4222: shared generic-token reject list — same list gates the by-mention
 // gazetteer and drives the junk_entity_hubs doctor check.
 import { isJunkEntityName } from './entity-name-quality.ts';
+import { validateSlug } from './utils.ts';
 import { followRetirement } from './entities/resolve.ts';
 import { confirmedCoMembers } from './entity-identity.ts';
 import type { SearchResult } from './types.ts';
@@ -397,10 +398,11 @@ async function planEntityOnce(
   // one maintenance transaction. A refused recheck stores neither; a fault in either step refuses the name.
   if (action === 'updated') {
     // The source page's key is locked with the entity's, in one sorted acquisition, so two calls that mention each
-    // other's pages never lock them in opposite orders. A refused recheck wrote nothing, so the name answers as not found.
+    // other's pages never lock them in opposite orders; a source slug no page key accepts is left to the step, which
+    // refuses it after the recheck as before. A refused recheck wrote nothing, so the name answers as not found.
     let done: { value: Mentioned } | null;
     try {
-      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust, opts?.sourceHidden ? [] : [{ sourceId, slug: request.sourceSlug }])
+      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust, opts?.sourceHidden || !lockableSlug(request.sourceSlug) ? [] : [{ sourceId, slug: request.sourceSlug }])
         : { value: await maintenanceTransaction(engine, mentionIn!, derivation.trust) };
     } catch (error) { throw mentionRefusal(slug, error); }
     if (!done) return notFound();
@@ -522,6 +524,11 @@ export async function enrichEntities(
 /** Entities a managed batch submits at once: put_pages' page cap (page-batch.ts PAGE_BATCH_MAX_PAGES). */
 const MANAGED_ENTITY_BATCH = 50;
 
+/** Whether a page key accepts `slug` (lockPageKeys validates every key's slug). */
+function lockableSlug(slug: string): boolean {
+  try { validateSlug(slug); return true; } catch { return false; }
+}
+
 const timelineEntryFor = (sourceSlug: string, context: string) =>
   ({ date: new Date().toISOString().split('T')[0] ?? '', summary: `Referenced in [${sourceSlug}](${sourceSlug}) — ${context}`, source: sourceSlug });
 
@@ -605,6 +612,7 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
       const stored = !response ? undefined : step.inline ? renderTimelineEntry(step.entry!, slug)!.canonical
         : response.status === 'ok' || duplicate ? response.entry as { date: string; summary: string; source: string } | undefined : undefined;
       if (stored && step.derivation.trust.tier === 'unknown') await coordinatedDatabaseWrite(ctx, 'extract_entities', slug, [slug], async tx => {
+        if (duplicate && await remoteTargetHidden(tx, ctx.remote, step.sourceId, slug)) return;
         const rows = await tx.executeRaw<{ id: number }>(`SELECT te.id FROM timeline_entries te JOIN pages p ON p.id=te.page_id
           WHERE p.source_id=$1 AND p.slug=$2 AND te.date=$3::date AND te.summary=$4 AND COALESCE(te.source,'')=$5
             AND ($6::boolean IS FALSE OR te.trust_tier='agent_written')`, [step.sourceId, slug, stored.date, stored.summary, stored.source, duplicate]);
@@ -613,7 +621,6 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
       // D2: a source page the caller cannot read, or one with no live row, answers as a missing one, so the reply never
       // says a link to it exists. One read checks the link, both live rows and the caller's read policy on the linked
       // row, so a page renamed, replaced or made private around the read is judged as the row the link names.
-        if (duplicate && await remoteTargetHidden(tx, ctx.remote, step.sourceId, slug)) return;
       const readable = ctx.remote === false ? 'TRUE' : await remoteReadPolicySql(engine, 't');
       const backlinkCreated = (await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
         WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL AND (${readable}) LIMIT 1`,

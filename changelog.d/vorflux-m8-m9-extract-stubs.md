@@ -37,6 +37,7 @@
 - If a deleted page at the name is purged while the plain save of name extraction runs, the whole call can stop with an internal error instead of skipping that name.
 - If the belief history cannot be updated after a page from name extraction is saved, the call can report its own new page as a create race.
 - If a call retries the same text after midnight UTC, the names saved before a refusal get a second timeline entry under the new date.
+- On Postgres, a call whose found page went away can wait for a lock on its source page before it skips the name.
 - On Postgres, a call that saves a new page can still deadlock with a call that names that page's source page as a found page. One of the two calls is then refused with an internal error and saves nothing for that name; running it again finishes it.
 - On a brain with managed persistence, if the page that name extraction found at a name is renamed, or deleted and a new page saved at that name, while the call runs, that page can get the timeline entry. The caller can read and write that page.
 - On a brain with managed persistence, name extraction's reply judges `backlinkCreated` with the caller's group membership as it was when the call started. A member removed from a group while the call runs can still see `true` for a source page shared with that group.

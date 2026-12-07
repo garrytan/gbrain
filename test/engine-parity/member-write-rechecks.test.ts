@@ -656,12 +656,15 @@ describe('engine parity: one entity commits whole or not at all (B2, C2, D2, F2 
       const second = await arm.sameBrain!();
       // Each call's first lock on its entity page arrives, then waits (up to 3 s) for the other call's to arrive too.
       const arrived = new Set<string>();
+      // The keys each call's first lock asked for: the entity page and its source page, in one sorted acquisition.
+      const firstKeys: Record<string, string[]> = {};
       let wake: () => void = () => {};
       const gate = (engine: BrainEngine, entity: string) => overrideMethod(engine, 'lockPageKeys', original => async function (this: unknown, ...args: unknown[]) {
         const result = await original.apply(this, args);
         const keys = args[0] as Array<{ slug: string }>;
         if (keys[0]?.slug === entity && !arrived.has(entity)) {
           arrived.add(entity);
+          firstKeys[entity] = keys.map(key => key.slug).sort();
           wake();
           const deadline = Date.now() + 3_000;
           while (arrived.size < 2 && Date.now() < deadline) await new Promise<void>(resolve => { wake = resolve; setTimeout(resolve, 100); });
@@ -680,8 +683,8 @@ describe('engine parity: one entity commits whole or not at all (B2, C2, D2, F2 
         timeline: (await arm.engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never)).filter(r => r.source === source).length,
         links: (await arm.engine.getLinks(slug, { sourceId: SRC } as never)).filter(l => l.to_slug === source).length,
       });
-      expect({ bothLocked: arrived.size, outcomes: replies.map(r => r.outcome), kim: await mention(STUB, OTHER), lee: await mention(OTHER, STUB) })
-        .toEqual({ bothLocked: 2, outcomes: ['written', 'written'], kim: { timeline: 1, links: 1 }, lee: { timeline: 1, links: 1 } });
+      expect({ bothLocked: arrived.size, firstKeys, outcomes: replies.map(r => r.outcome), kim: await mention(STUB, OTHER), lee: await mention(OTHER, STUB) })
+        .toEqual({ bothLocked: 2, firstKeys: { [STUB]: [STUB, OTHER].sort(), [OTHER]: [STUB, OTHER].sort() }, outcomes: ['written', 'written'], kim: { timeline: 1, links: 1 }, lee: { timeline: 1, links: 1 } });
     }
   }, 180_000);
 });
