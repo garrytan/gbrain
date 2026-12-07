@@ -491,7 +491,7 @@ async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | und
     if (sourceUnlinkable(opts)) return { timelineAdded, backlinkCreated: false };
     await tx.lockPageKeys([{ sourceId, slug: request.sourceSlug }]);
     const linkable = remoteCaller ? !await remoteTargetUnreadable(tx, ctx!.remote, sourceId, request.sourceSlug)
-      : !!await tx.readPageSnapshot(request.sourceSlug, { sourceId, includeDeleted: true });
+      : !!await tx.readPageSnapshot(request.sourceSlug, { sourceId }); // a live page only: a deleted source page gets no backlink
     if (!linkable) return { timelineAdded, backlinkCreated: false };
     await tx.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
     return { timelineAdded, backlinkCreated: true };

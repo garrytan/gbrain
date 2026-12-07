@@ -21,6 +21,11 @@
  *  - Regression (p2#7): a purged page leaves no row for the hidden check to judge, so the alias's slug counted as a
  *    readable missing page and the stub was written there.
  *  - Why existing coverage misses it: the alias tests (extract-entities-managed.test.ts) hide a page that still exists.
+ *  - Contract (p2#20): a trusted local call whose source page is soft-deleted saves the timeline entry but no backlink,
+ *    and the reply says backlinkCreated false, as for a missing source page.
+ *  - Regression (p2#20): the local check counted a deleted page as linkable, and the link insert takes deleted pages,
+ *    so the backlink was saved to the deleted page and the reply said true.
+ *  - Why existing coverage misses it: the deleted-source tests (extract-entities-managed.test.ts) call as a member key.
  *  - Seam: none for p2#14. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the receipt is read through the typed listWriteGateReceiptsFor. p2#17 wraps the engine's
  *    readLiveMember, only after the call locks the entity page's key, to throw the SQLSTATE error a failed statement
@@ -38,7 +43,8 @@ import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
-import type { AuthInfo } from '../../src/core/ops/contract.ts';
+import type { AuthInfo, OperationContext } from '../../src/core/ops/contract.ts';
+import { operations } from '../../src/core/operations.ts';
 
 const { arms } = parityArms(testBackends());
 const SRC = 'work';
@@ -174,6 +180,27 @@ describe('engine parity: p2#7, an alias whose page was purged never names that p
       expect({ backend: arm.backend, aliased: aliased > 0, outcome: reply.outcome, named: reply.reply.includes(PURGED),
         stub: (await arm.engine.getPage(STUB, { sourceId: SRC } as never))?.title ?? null, purged: await arm.engine.getPage(PURGED, { sourceId: SRC } as never) })
         .toEqual({ backend: arm.backend, aliased: true, outcome: 'written', named: false, stub: 'Kim Example', purged: null });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: p2#20, a deleted source page gets no backlink from a local call', () => {
+  test('a trusted local extract_entities whose source page is soft-deleted saves the timeline entry but no backlink, and says so, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, KIM_PAGE as never, { sourceId: SRC });
+      await arm.engine.softDeletePage('notes/lunch', { sourceId: SRC });
+      const ctx = { engine: arm.engine, config: { engine: arm.engine.kind }, remote: false, dryRun: false, sourceId: SRC,
+        logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+      const out = await operations.find(o => o.name === 'extract_entities')!.handler(ctx, { text: 'Lunch with Kim Example went well.', source_slug: 'notes/lunch' }) as
+        { entities: Array<{ slug: string; timelineAdded: boolean; backlinkCreated: boolean }> };
+      const kim = out.entities.find(e => e.slug === STUB);
+      const links = await arm.engine.getLinks(STUB, { sourceId: SRC } as never);
+      expect({ backend: arm.backend, entity: kim && { timelineAdded: kim.timelineAdded, backlinkCreated: kim.backlinkCreated },
+        links: links.filter(l => l.to_slug === 'notes/lunch').length })
+        .toEqual({ backend: arm.backend, entity: { timelineAdded: true, backlinkCreated: false }, links: 0 });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
