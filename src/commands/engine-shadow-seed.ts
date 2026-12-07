@@ -392,6 +392,12 @@ class SeedRun {
         this.err('engine shadow: stop shadow mode first (gbrain engine shadow stop, then wait 30 seconds): another process holds the Rust store. Nothing was written.');
         return this.refuse('shadow_running', 'Run gbrain engine shadow stop, wait 30 seconds, then run the seed again.');
       }
+      if ((e as { code?: unknown }).code === 'shadow_reseed_required') {
+        return this.stopFailure(new SeedStop('seed_progress_mismatch',
+          'the partial Rust store has no verified fingerprint context, so this build did not resume it and wrote no record to it',
+          'Keep the old store. Reseed into a new store, or ask the owner whether to delete only this partial copy with gbrain engine shadow seed --restart.',
+          {}, 'fingerprint_context_missing'));
+      }
       if ((e as { code?: unknown }).code === 'format_upgrade_refused') {
         const formats = refusedFormats(e);
         return this.stopFailure(new SeedStop('seed_progress_mismatch',

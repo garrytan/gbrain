@@ -169,6 +169,9 @@ fn the_shadow_follow_reads_a_seeded_brain_with_rules() {
             digest: "bb".repeat(32),
         },
     ];
+    store
+        .configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
     let result = store
         .import_relation_with_digests(
             "seed-1",

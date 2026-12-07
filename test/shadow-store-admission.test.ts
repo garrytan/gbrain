@@ -686,7 +686,7 @@ real('the shadow child with the real addon', () => {
       const load = await loader();
       if (!load.ok) throw new Error(`the addon did not load: ${load.reason}`);
       const store = await openRustStore(load.addon, join(dir, 'store'));
-      try { if (held !== null) await store.holdOwnerOnly(held); } finally { await store.close(); }
+      try { if (held !== null) { await store.configureSeedFingerprintContext(held, 'native-v1'); await store.holdOwnerOnly(held); } } finally { await store.close(); }
     }
 
     /** One child over `dir` that is sent one read; the ledger rows it wrote for it. */
