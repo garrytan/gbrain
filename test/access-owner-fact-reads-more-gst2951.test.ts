@@ -73,7 +73,7 @@ for (const kind of testBackends()) {
     const provider = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
 
     /** One MCP call as serve --http makes it; `anonymous` carries no credential at all. */
-    async function call(who: string, op: string, params: Record<string, unknown>, header?: string): Promise<{ isError: boolean; text: string; meta: string }> {
+    async function call(who: string, op: string, params: Record<string, unknown>, header?: string): Promise<{ isError: boolean; text: string; meta: string; metaWithoutTermEvidence: string; rawWithoutTermEvidence: string; raw: string; rowsCount: number; termEvidence: unknown }> {
       __resetPrivateVisibilityCacheForTests();
       let out;
       if (who === 'anonymous') {
@@ -87,7 +87,28 @@ for (const kind of testBackends()) {
           ...(localFederated ? { localFederatedSourceIds: localFederated } : {}), ...(header ? { onBehalfOf: { header } } : {}),
         });
       }
-      return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n'), meta: JSON.stringify(out._meta ?? null) };
+      const metaObj = out._meta && typeof out._meta === 'object' ? { ...(out._meta as Record<string, unknown>) } : null;
+      const retObj = metaObj?.retrieval && typeof metaObj.retrieval === 'object' ? { ...(metaObj.retrieval as Record<string, unknown>) } : undefined;
+      const termEvidence = retObj?.term_evidence;
+      if (retObj) delete retObj.term_evidence;
+      const strippedMeta = metaObj ? (retObj ? { ...metaObj, retrieval: retObj } : metaObj) : null;
+      const rawStripped: Record<string, unknown> = { ...(out as unknown as Record<string, unknown>) };
+      if (strippedMeta !== null) rawStripped._meta = strippedMeta;
+      let rowsCount = 0;
+      try {
+        const parsed = JSON.parse(out.content[0]?.text ?? '');
+        if (Array.isArray(parsed)) rowsCount = parsed.length;
+      } catch { /* non-array */ }
+      return {
+        isError: out.isError === true,
+        text: out.content.map(c => c.text).join('\n'),
+        meta: JSON.stringify(out._meta ?? null),
+        metaWithoutTermEvidence: JSON.stringify(strippedMeta),
+        rawWithoutTermEvidence: JSON.stringify(rawStripped),
+        raw: JSON.stringify(out),
+        rowsCount,
+        termEvidence,
+      };
     }
 
     /** The entity card's active fact count, or null when the caller gets no card. */
@@ -97,13 +118,32 @@ for (const kind of testBackends()) {
     }
 
     /** Where `who` reads the fact with `canary` (`loose`: its kind saved with no entity, for the unattributed list). */
-    async function seenBy(who: string, canary: string, loose: string, header?: string): Promise<Surface[]> {
+    async function seenByDetailed(who: string, canary: string, loose: string, header?: string) {
       const seen: Surface[] = [];
       if ((await call(who, 'entity', { name: ENTITY }, header)).text.includes(canary)) seen.push('entity card');
       if ((await call(who, 'search', { query: 'Erin Example', limit: 5 }, header)).meta.includes(canary)) seen.push('search entity facts');
-      if ((await call(who, 'search', { query: canary, limit: 5 }, header)).meta.includes(canary)) seen.push('search saved facts');
+      const savedRes = await call(who, 'search', { query: canary, limit: 5 }, header);
+      if (savedRes.metaWithoutTermEvidence.includes(canary)) seen.push('search saved facts');
       if ((await call(who, 'extraction_pending', { include: ['unattributed'] }, header)).text.includes(loose)) seen.push('unattributed');
-      return seen;
+      return { seen, savedRes };
+    }
+    const seenBy = async (who: string, canary: string, loose: string, header?: string): Promise<Surface[]> => (await seenByDetailed(who, canary, loose, header)).seen;
+
+    /** Checks the exact first denied search response (no reissue) for zero leak across whole response and identical term_evidence to an absent canary. */
+    async function expectDeniedSeenEmpty(who: string, canary: string, loose: string, header?: string): Promise<void> {
+      const { seen, savedRes } = await seenByDetailed(who, canary, loose, header);
+      expect({ who, seen }).toEqual({ who, seen: [] });
+      expect(savedRes.rawWithoutTermEvidence).not.toContain(canary);
+      expect(savedRes.rawWithoutTermEvidence.toLowerCase()).not.toContain(canary.toLowerCase());
+      const absentProbe = await call(who, 'search', { query: 'canaryabsentmore', limit: 5 }, header);
+      expect(absentProbe.raw).not.toContain(canary);
+      expect(absentProbe.raw.toLowerCase()).not.toContain(canary.toLowerCase());
+      if (savedRes.rowsCount === 0) expect(savedRes.termEvidence).toBeUndefined();
+      if (absentProbe.rowsCount === 0) expect(absentProbe.termEvidence).toBeUndefined();
+      const expectedTe = absentProbe.termEvidence === undefined
+        ? undefined
+        : JSON.parse(JSON.stringify(absentProbe.termEvidence).replaceAll('canaryabsentmore', canary.toLowerCase()));
+      expect(savedRes.termEvidence).toEqual(expectedTe);
     }
 
     /** The fact ids forget's similar-facts check names after `who` forgets fact `id`. */
@@ -215,19 +255,19 @@ for (const kind of testBackends()) {
     }, 240_000);
 
     test('another member, a labelled-only member, an unbound token, no credential, a private-facts grant and the owner for an audience read no private fact of the owner\'s', async () => {
-      for (const who of ['bob', 'lab', 'unbound', 'anonymous', 'granted']) expect({ who, seen: await seenBy(who, OWN, LOOSE.own) }).toEqual({ who, seen: [] });
-      expect(await seenBy('owner', OWN, LOOSE.own, AUDIENCE)).toEqual([]);
+      for (const who of ['bob', 'lab', 'unbound', 'anonymous', 'granted']) await expectDeniedSeenEmpty(who, OWN, LOOSE.own);
+      await expectDeniedSeenEmpty('owner', OWN, LOOSE.own, AUDIENCE);
       expect((await call('bob', 'entity', { name: ENTITY })).text).toContain(WORLD);
     }, 240_000);
 
     test('the private-facts grant still admits a private fact on a world page where it already did, and only for its credential', async () => {
       expect(await seenBy('granted', GRANTED, 'none')).toEqual(['entity card', 'search entity facts', 'search saved facts']);
-      expect(await seenBy('bob', GRANTED, 'none')).toEqual([]);
+      await expectDeniedSeenEmpty('bob', GRANTED, 'none');
     }, 240_000);
 
     test('member access stays mandatory for the owner, and no caller reads a withdrawn fact', async () => {
-      expect(await seenBy('owner', BOBS, LOOSE.bobs)).toEqual([]);
-      for (const who of ['owner', 'delegate', 'bob', 'unbound']) expect({ who, seen: await seenBy(who, GONE, LOOSE.gone) }).toEqual({ who, seen: [] });
+      await expectDeniedSeenEmpty('owner', BOBS, LOOSE.bobs);
+      for (const who of ['owner', 'delegate', 'bob', 'unbound']) await expectDeniedSeenEmpty(who, GONE, LOOSE.gone);
     }, 240_000);
 
     test('forget\'s similar-facts check names the owner\'s private twin to the owner, and only world twins to an unbound credential', async () => {
