@@ -342,7 +342,11 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
 
     const request = (kind: 'call' | 'fn', member: string, args: unknown[]): Promise<unknown> => {
       // A remote caller's write would run on the owner with the owner's authority; refuse it before anything is sent.
-      if (kind === 'call' && !OWNER_IPC_REMOTE_READS.has(member) && callerIsRemote()) {
+      // T-C4: the receipt fence's own member check (access/caller.ts boundMemberNotLive, run by
+      // ops/persistence.ts receiptAccess) reads the credential's binding and the live member row, the same reads in
+      // process serves; the owner socket answers them (remote-check.ts admits them socket-only), the served wire does not.
+      if (kind === 'call' && !OWNER_IPC_REMOTE_READS.has(member) && callerIsRemote()
+        && member !== 'readCredentialMemberId' && member !== 'readLiveMember') {
         return Promise.reject(ownerIpcRefusal(member, 'a remote caller\'s write is not sent to the brain owner'));
       }
       if (closed || !hello) return Promise.reject(ownerGone(member, hello?.pid ?? null, false));

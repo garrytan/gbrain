@@ -70,6 +70,10 @@ export function ownerRemoteRefusal(engine: object, frame: Record<string, unknown
   if (frame.t === 'fn') return servedWire && remoteWholeOperationCall('fn', member, frame.args) ? null
     : ownerIpcRefusal(member, 'a remote caller\'s whole operation is not run by the brain owner');
   if (servedWire && OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return null; // the scope-checked usage stamp (served/remote-member-policy.ts)
+  // T-C4: over the owner socket only, the receipt fence's own member check (access/caller.ts boundMemberNotLive, run
+  // by ops/persistence.ts receiptAccess) reads the credential's binding and the live member row for a remote caller —
+  // the same reads in process serves. The served wire keeps refusing both; test T-C3 pins the raw TLS peer's refusal.
+  if (!servedWire && (member === 'readCredentialMemberId' || member === 'readLiveMember')) return null;
   if (!OWNER_IPC_REMOTE_READS.has(member)) return ownerIpcRefusal(member, 'a remote caller\'s write is not run by the brain owner');
   return null;
 }
