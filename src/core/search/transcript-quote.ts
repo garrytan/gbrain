@@ -44,6 +44,7 @@ import { ALLOWED_TYPE_ALIASES } from '../facts/conversation-types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import type { SearchResult } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
+import { markDeliveredLineRangeRemapped } from '../line-anchors.ts';
 import { admitsTrust, OWNER_TIER_FLOOR, storedTrustTier, TRUST_TIER_RANK, trustRankSql } from '../trust/tier.ts';
 import { EMPTY_OPERATOR_MEETINGS, isOperatorMeetingRow, loadOperatorMeetings, type OperatorMeetingSet } from './operator-meetings.ts';
 
@@ -655,9 +656,16 @@ export function neutralizeTranscriptRows<T extends Row>(rows: T[], header = fals
     if (thirdPartyLabel(r, operatorMeetings) === null) return r;
     const { text, map } = neutralizeWithMap(r.chunk_text, rowHeader(r, header));
     const d = (r as { delivered?: Delivered }).delivered;
-    if (!d?.match_spans?.length || text === r.chunk_text) return { ...r, chunk_text: text } as T;
+    if (text === r.chunk_text) return { ...r, chunk_text: text } as T;
+    if (!d?.match_spans?.length) {
+      const nextD = d ? { ...d } : undefined;
+      if (nextD) markDeliveredLineRangeRemapped(d, nextD);
+      return { ...r, chunk_text: text, ...(nextD ? { delivered: nextD } : {}) } as T;
+    }
     const match_spans = d.match_spans.map(s => { const start = map(s.start, false); return { ...s, start, end: Math.max(start, map(s.end, true)) }; });
-    return { ...r, chunk_text: text, delivered: { ...d, match_spans } } as T;
+    const nextD = { ...d, match_spans };
+    markDeliveredLineRangeRemapped(d, nextD);
+    return { ...r, chunk_text: text, delivered: nextD } as T;
   });
 }
 
@@ -701,7 +709,9 @@ export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRec
     const tokens = recount ? recount.count(chunk_text) : d.tokens;
     if (recount) { recount.delivery.tokens_delivered += tokens - d.tokens; recount.delivery.budget_used += tokens - d.tokens; }
     const match_spans = (d.match_spans ?? []).map(s => (s.start < headLen ? s : { ...s, start: s.start + prefix, end: s.end + prefix }));
-    return { ...r, chunk_text, ...title, quoted: 'transcript', delivered: { ...d, tokens, match_spans } } as T;
+    const nextD = { ...d, tokens, match_spans };
+    markDeliveredLineRangeRemapped(d, nextD);
+    return { ...r, chunk_text, ...title, quoted: 'transcript', delivered: nextD } as T;
   });
 }
 
