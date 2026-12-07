@@ -12,7 +12,7 @@ import type { SearchResult } from '../src/core/types.ts';
 
 const r = (slug: string, extra: Partial<SearchResult> = {}): SearchResult => ({
   slug, type: 'note', title: slug.split('/').pop()!, page_id: 1, chunk_id: 1, chunk_index: 0, chunk_text: slug,
-  chunk_source: 'compiled_truth', score: 0.5, stale: false, source_id: 'default', ...extra,
+  chunk_source: 'compiled_truth', score: 0.5, stale: false, source_id: 'default', ...extra, // pregate-literal: REDIRECT_STUB_PRIOR=0.5 default fixture score, not REDIRECT_STUB_PRIOR
 });
 const archive = (day: string, n: number, score: number) =>
   r('conversations/codex/' + day + '/dm-' + String(n).padStart(8, '0'), { type: 'conversation', source_id: 'conversations', score });

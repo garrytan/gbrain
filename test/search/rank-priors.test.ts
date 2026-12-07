@@ -10,7 +10,7 @@ import type { SearchResult } from '../../src/core/types.ts';
 
 const r = (slug: string, type: string, extra: Partial<SearchResult> = {}): SearchResult => ({
   slug, type, title: extra.title ?? slug.split('/').pop()!, page_id: 1, chunk_id: 1, chunk_index: 0, chunk_text: extra.chunk_text ?? slug,
-  chunk_source: 'compiled_truth', score: 0.5, stale: false, source_id: 'default', ...extra,
+  chunk_source: 'compiled_truth', score: 0.5, stale: false, source_id: 'default', ...extra, // pregate-literal: REDIRECT_STUB_PRIOR=0.5 default fixture score, not REDIRECT_STUB_PRIOR
 });
 
 describe('organization over person', () => {

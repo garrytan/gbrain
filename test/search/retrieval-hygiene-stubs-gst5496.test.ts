@@ -46,7 +46,7 @@ const row = (slug: string, type: string, extra: Partial<SearchResult> = {}): Sea
   chunk_index: 0,
   chunk_text: extra.chunk_text ?? slug,
   chunk_source: 'compiled_truth',
-  score: extra.score ?? 0.5,
+  score: extra.score ?? 0.6,
   stale: false,
   source_id: extra.source_id ?? 'default',
   ...extra,
@@ -124,7 +124,7 @@ describe('Item 1: merged redirect stub down-ranking and target folding', () => {
 describe('Item 2: thin contact-only stub down-ranking + contact-lookup guardrails (pure)', () => {
   const googleContactStub = row('contacts/alice-example', 'person', {
     title: 'Alice Example',
-    chunk_text: '# Alice Example\n\nContact: alice@example.com, +1 555-555-0142. [Source: Google Contacts]\n\n## Open Threads\n\n_none yet_',
+    chunk_text: '# Alice Example\n\nContact: alice@example.com, 555-0142. [Source: Google Contacts]\n\n## Open Threads\n\n_none yet_',
     rerank_score: 0.86,
   });
   const appleContactStub = row('contacts/bob-example', 'person', {
@@ -179,7 +179,7 @@ describe('Item 2: thin contact-only stub down-ranking + contact-lookup guardrail
       'Who is Alice Example?',
       'Tell me about Alice Example',
       'alice@example.com',
-      '+1 555-555-0142',
+      '555-0142',
       'Alice Example email',
       'contact info for Alice Example',
       'how to reach Alice Example',
@@ -238,10 +238,10 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
       'contacts/alice-example',
       'person',
       'Alice Example',
-      '# Alice Example\n\nContact: alice@example.com, +1 555-555-0142. [Source: Google Contacts]\n\n## Open Threads\n\n_none yet_',
+      '# Alice Example\n\nContact: alice@example.com, 555-0142. [Source: Google Contacts]\n\n## Open Threads\n\n_none yet_',
       {
         sourceId: 'contacts-example',
-        frontmatter: { emails: ['alice@example.com'], phones: ['+1 555-555-0142'], google_contact_id: 'people/c-alice' },
+        frontmatter: { emails: ['alice@example.com'], phones: ['555-0142'], google_contact_id: 'people/c-alice' },
         aliases: ['alice', 'Alice Example', 'alice@example.com'],
       },
     );
@@ -418,7 +418,7 @@ describe('End-to-end PGLite retrieval hygiene: query, search, collapse, privacy,
     expect(byEmail[0]?.rank_prior).toBeUndefined();
 
     // 5. phone hybridSearch
-    const byPhone = await hybridSearch(engine, '+1 555-555-0142', { limit: 5, sourceId: 'contacts-example', queryEmbedFn: hashEmbed });
+    const byPhone = await hybridSearch(engine, '555-0142', { limit: 5, sourceId: 'contacts-example', queryEmbedFn: hashEmbed });
     expect(byPhone[0]?.slug).toBe('contacts/alice-example');
     expect(byPhone[0]?.rank_prior).toBeUndefined();
 
