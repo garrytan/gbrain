@@ -2136,3 +2136,19 @@ commit), `src/commands/mcp-provision.ts` (credential file before commit), `src/c
 (counters), `src/core/persistence/sync-lease.ts` callers in `sync-pass-apply.ts` (counters), `src/core/engine-sql/facts.ts`
 insertFacts (warnings), `src/core/page-body/segment-derive.ts` (picked, parked), `src/core/persistence/connector-sync.ts`
 (admitted flag). The lists with line numbers and the fix for each are in the lane L1 report.
+
+### g5 member read guards and remaining losses (2026-12-07)
+
+The accepted M11 lane head is the baseline, not a merge-ready release. Eight High M12 readers now have server guards and per-member proofs: `readLinkContextOriginPages`, `readEntityCardRows`, `readSourceRow`, `listPagesTitledIn`, `listPendingCoreEditNotices`, `readWriteRequest`, `listWriteRequestRows` and `readMemoryProposal`. The original 43 unguarded inventory reads fall to 35; the 80 unplaced hand-read placements remain unplaced. See `docs/research/a1-remote-read-sweep-classes.md` for closure evidence and seams.
+
+M13 option C removes `positions` from every non-owner principal. The server refuses a supplied `min_position` when the connection did not negotiate positions. Neither an ordinary write result nor an interactive transaction commit returns a position to a member key. Owner connections retain their negotiated positions.
+
+A member key gets no commit position on its write results and cannot send min_position, so its read through a follower, or on another connection that holds its token, does not wait for its own write.
+
+Dated losses retained, 2026-12-07:
+- G5 `listPoolUnbackedKeys`: a live backing page that the caller cannot read can exclude a key; the entity-page policy also constrains its facts, so a backing predicate alone does not establish absent/hidden equivalence.
+- Native typed-claim scan (`recall.rs`): the reader eagerly materializes matching entities across all sources before the server applies its bound; native work and memory remain unbounded.
+- G4 hidden-claim budget: hidden claims in granted sources still consume the 16384 scan budget and can cause refusal before page privacy removes them; only the 4096 readable-answer budget excludes them.
+- Pending core notices: the existing fifty-row candidate limit precedes per-page privacy, so hidden notices can displace readable notices; no hidden notice row crosses the guard.
+
+The admit-path test is a structural, non-exhaustive proof; the sweep at 0 unlisted remote reads is the gate. A guard-table lookup is not proof that its result enforces policy. Hostile-argument behavior tests and mutants remain necessary. G13 also requires explicit accounting for unresolved receivers, client dispatch, imported/property follower helpers, sensitive callee bodies, callsite identity and unresolved re-exports/default imports; syntax coverage alone is not a whole-program authorization proof.

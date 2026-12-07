@@ -17,7 +17,7 @@
 - A guarded remote read now fails `write_conflict` (retry it) when it reads a page key that another transaction holds while it runs again after a lost commit. Before, such a read did not look at held keys.
 - A page the caller may not read can keep a key out of the unbacked key list of the fact pool.
 - The native typed-claim scan has no bound of its own; the new bound caps only the checks the server makes after it.
-- 43 remote reads are not yet classified by `scripts/remote-read-guard-sweep.ts` (a member with a parameter and no pin row, hand-read row or named guard). They wait for a ruling.
+- 35 of the original 43 remote reads still have no server guard after g5 closes eight High readers. Each remaining read has an open hazard row. The 80 hand-read placements remain unplaced.
 - A caller that reads on behalf of someone else, or as an attested actor, gets fewer folder rules through a served client, since the server cannot know the audience. A stdio process on the owner socket reads as bound to nobody, because its `--stdio-member` is not known to the server.
 - A member named as a reader by more than 201 pages, most of them hidden or outside the caller's sources, may be answered with no row even when one readable page names it. A reader that is a group alone is not answered. The rows still carry that member's groups, kind and disabled mark.
 - A write receipt with no request on record (a maintenance write, or a request compacted away) makes the whole remote write attribution read refuse. So does a request of a page the caller may not read or has deleted. An attribution is proved through requests only, since no read maps a principal to its page versions.
@@ -28,3 +28,10 @@
 
 ### Schedule
 - M11 slipped from 6 PM PST Sun Dec 6 to 6 PM PST Tue Dec 8 and was not reported on time.
+
+### g5
+- Member keys no longer receive commit positions or send read-position fences. Owner connections keep negotiated positions.
+- Link origins, entity cards and title anchors now use the caller's page policy and source grant. Remote source checks send no host path or raw config.
+- Core notices now exclude unreadable pages. The existing fifty-row candidate limit can still hide readable notices behind hidden candidates.
+- Individual write receipts, receipt lists and memory proposals now require the caller's own credential. Receipt reads also enforce the source grant.
+- Remaining losses dated 2026-12-07: hidden backing pages can exclude fact-pool keys; native typed-claim work remains unbounded; hidden claims still consume the 16384 scan budget.
