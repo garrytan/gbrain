@@ -857,13 +857,23 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     name of the closed list (`test/rust-served-remote-whole-ops.test.ts`), never engine members. `run_doctor` is one of them: an
     admin-scope read the owner runs, admitted by the S1 ruling, and not an engine member, so the sweep does not list it. Adding a
     set, a lookup, an alias, a namespace import or a member name to any of these fails that test.
-  - G2 (a guarded remote read checks access and then reads a newer snapshot) is NOT fixed; it is master blocker M11.
+  - G2 (a guarded remote read checks access and then reads a newer snapshot) is fixed for guarded reads on an ordinary frame
+    (master blocker M11, fix A of coordinator ruling EMBER-L3-M11-A:2355-PST; `test/rust-served-m11-one-snapshot.test.ts`).
     - Cause: on an ordinary frame the guard and the member each read a fresh snapshot of the store. A held transaction reads one
       bound view, so the loss does not apply there.
-    - Cost of a fix: either run the guarded call in a transaction (TS only, but it holds the one store writer from its start in
-      serialized mode and adds a read-set, a commit validation and `write_conflict` reruns in multi-user mode, for every remote
-      search, query and context call), or pin one read snapshot (a Rust store field, a napi handle, a pinned engine clone, Rust
-      tests and an addon rebuild). A check-read-check only narrows the window.
+    - Fix: in multi-user mode `remoteMemberPolicy` runs a guarded member a remote caller reaches on the engine itself (not a
+      transaction handle) inside one read-only optimistic transaction (`inOneSnapshot`): the guard and the member run once on
+      its handle, and the transaction always rolls back. Nothing commits, no commit position moves, a write inside it fails
+      `25006`, no `write_conflict` runs it again, and no store writer is held (a commit by another writer lands while it reads).
+      TypeScript only.
+    - Not covered: the two side writes (`bumpPageRetrievals`, `insertRetrievalEvents`, `OWNER_IPC_REMOTE_SIDE_WRITES`) keep their
+      check and their write in two snapshots, as a write cannot run in a read-only transaction.
+    - Multi-user mode off: no non-owner remote caller reaches a guarded read. The served wire does not start
+      (`serve-listen.ts` `startRustListen`, `servedServerOptionsFor`), a principal session refuses `multiuser_off`
+      (`principal-session.ts` `openPrincipalSession`), and a socket client marks no frame remote unless the owner's hello lists
+      the multi-user check (`remote-check.ts` `remoteFrameMark`, `ownerHelloCapabilities`). A same-user socket peer can mark a
+      frame remote by hand, but it already has the owner's authority. The in-process `serve --http` route does not go through
+      `remoteMemberPolicy` and is outside M11.
   - G3, the three page-keyed reads (`readPageRevisionAttribution`, `readPageTitlesById`, `readReferrerRecordPages`) admit a page
     of a source the claim grants only. The default core block exception of the other page-id guards (a core page of `default`
     for a claim granted other sources) no longer applies to them (`strict` in `PAGE_ID_GUARDS`).
@@ -898,9 +908,12 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     branch, no `case`, no returned table, any `Record` a table, any identifier compared, no declared table, key types counted) fail 1 to 3
     of 9 tests; the sweep still lists the same 43 members.
   - Losses, each failing closed unless it says otherwise:
-    - G2 (M11), word for word: A guarded remote read checks access and then reads a newer snapshot, so a page hidden in between
-      can still be read once. Correction: this holds for a call outside a held transaction (an ordinary frame). A call inside a
-      held transaction reads one bound view, so it does not apply there.
+    - G2 (M11), fixed for guarded reads (above). What stays: the usage stamp and the retrieval event a remote caller sends check
+      access and then write in a newer snapshot, so a page hidden in between can still be stamped or recorded once. A guarded
+      read on an ordinary frame now costs one read-only transaction per call (a GUESS from one loopback machine, 3 alternating
+      runs of 2000 calls of `readPageTitlesById`: one id p50 0.34-0.36 to 0.81-0.82 ms, p99 0.61-0.66 to 1.16-1.29 ms; twenty
+      ids p50 0.79-0.81 to 1.42-1.43 ms, p99 2.02-2.17 to 3.28-3.33 ms), and when
+      `GBRAIN_RUST_TXN_DEADLINE_MS` is set it also ends at that transaction deadline.
     - G5: `listPoolUnbackedKeys` asks only whether a live page backs a key, so a page the caller may not read can keep a key out
       of the unbacked list. Not fixed.
     - The native typed-claim scan (`recall.rs`) has no bound of its own: the 16384 bound caps only the server's checks, after the

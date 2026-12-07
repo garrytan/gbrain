@@ -9,9 +9,11 @@
 - A remote fact pool read (uncomparable and nearest facts, call-off cues, entity pairs, unbacked keys) now reads the pool of the caller's own source grant and visibility, whatever scope the client sent. The typed claim read drops claims on pages or facts the caller may not read, and the holding-ref and source-page reads refuse a fact id the caller may not read. The brain owner's credential with a grant still reads its private facts.
 - A remote fact read now reads only the caller's granted sources and visible facts in four more places: the pool's ranked-id read, the slot history read, the relevance arms and the saved fact match. The page titles, referrer records and revision attribution reads admit a page of a granted source only, and a typed claim read is no longer refused for claims on pages the caller may not read (it counts only the claims it may read, and refuses a scan of more than 16384 claims of the granted sources).
 - A remote fact read is refused (`trust_policy_unreadable`) when the server cannot read its trust policy, where it used to read in label mode. A page-id guarded read of more than 16384 ids is refused before it looks anything up, and a cancelled call stops between batches.
+- A guarded remote read on a multi-user Rust brain now checks access and reads its answer in one snapshot, so a page hidden from the caller while the read runs is no longer read. The read runs in a read-only transaction that always rolls back: it commits nothing, moves no commit position, is never run again, and holds no writer.
 
 ### Known losses (they fail closed)
-- A guarded remote read checks access and then reads a newer snapshot, so a page hidden in between can still be read once. This holds for a call outside a held transaction; a held transaction reads one view.
+- The usage stamp and the retrieval event a remote caller sends check access and then write in a newer snapshot, so a page hidden in between can still be stamped or recorded once.
+- A guarded remote read now opens and rolls back one read-only transaction per call, which costs time on every such read. When `GBRAIN_RUST_TXN_DEADLINE_MS` is set, such a read also ends at that transaction deadline.
 - A page the caller may not read can keep a key out of the unbacked key list of the fact pool.
 - The native typed-claim scan has no bound of its own; the new bound caps only the checks the server makes after it.
 - 43 remote reads are not yet classified by `scripts/remote-read-guard-sweep.ts` (a member with a parameter and no pin row, hand-read row or named guard). They wait for a ruling.
@@ -22,3 +24,6 @@
 - The held-hit count of a remote caller covers only the holds of the readable pages the query names, so it understates how many held files could affect the read.
 - A typed claim read of more than 1024 slugs in a list, or more than 4096 claims the caller may read, is refused. A pool scope that names no source the caller holds reads nothing.
 - The server cannot know a connection's own trust floor or the proactive suppress-flagged flag: it applies the brain's floor and a stricter client floor.
+
+### Schedule
+- M11 slipped from 6 PM PST Sun Dec 6 to 6 PM PST Tue Dec 8 and was not reported on time.

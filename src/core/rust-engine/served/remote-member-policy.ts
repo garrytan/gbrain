@@ -29,16 +29,25 @@
  * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g4 guard) run with the
  * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
+ * One snapshot (M11, coordinator ruling EMBER-L3-M11-A:2355-PST, fix A): in multi-user mode a guarded member a remote caller
+ * reaches on an ordinary frame (the engine itself, not a transaction it holds) runs its check and its read in one read-only
+ * transaction (`inOneSnapshot`), so a page hidden after the check is not read. The transaction always rolls back: nothing
+ * commits, no commit position moves, no write conflict runs it again, and no writer is held. A call inside a transaction the
+ * caller holds (served/session-calls.ts) already reads that transaction's one snapshot. The two side writes
+ * (OWNER_IPC_REMOTE_SIDE_WRITES) keep their check and their write in two snapshots: a page hidden in between can still be
+ * stamped or recorded once (a named loss). With multi-user mode off no member principal exists, so the call runs as before.
+ *
  * A local caller's call, and every member off the table, runs unchanged.
  */
 import { opError } from '../../ops/contract.ts';
 import { isRemoteCaller } from '../../remote-caller.ts';
-import { throwIfRequestAborted } from '../../request-signal.ts';
+import { requestSignal, throwIfRequestAborted } from '../../request-signal.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
 import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
+import { OWNER_IPC_REMOTE_SIDE_WRITES } from '../owner-ipc/routes.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -87,6 +96,48 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
  * else the member itself. `route` is how the call came (the served wire unless the owner socket says otherwise).
  */
 export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served'): Member {
+  const guarded = guardedCall(engine, member, method, route);
+  if (!guarded) return (...args) => method.apply(engine, args);
+  if (OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return guarded;
+  return (...args) => (oneSnapshot(engine)
+    ? inOneSnapshot(engine as BrainEngine, tx => guardedCall(tx, member, method, route)!(...args))
+    : guarded(...args));
+}
+
+/**
+ * True when a remote caller's guarded call on `engine` runs in one snapshot: multi-user mode (the only mode with member
+ * principals), on the engine itself (a transaction handle already reads one snapshot).
+ */
+function oneSnapshot(engine: object): boolean {
+  const e = engine as { multiuser?: unknown; _txScope?: unknown };
+  return isRemoteCaller() && e.multiuser === true && e._txScope == null;
+}
+
+/**
+ * Runs `run` once on a read-only transaction of `engine` and always rolls it back (the callback ends by throwing `end`), so
+ * the check and the read share one snapshot and nothing commits. `run`'s own answer or error is the result; a second run
+ * (the store running the callback again) is never made.
+ */
+async function inOneSnapshot(engine: BrainEngine, run: (tx: BrainEngine) => Promise<unknown>): Promise<unknown> {
+  const end = new Error('one snapshot read ended');
+  let outcome: { ok: true; value: unknown } | { ok: false; error: unknown } | undefined;
+  try {
+    await engine.transaction(async (tx) => {
+      if (!outcome) {
+        try { outcome = { ok: true, value: await run(tx) }; } catch (error) { outcome = { ok: false, error }; }
+      }
+      throw end;
+    }, { readOnly: true, signal: requestSignal() });
+  } catch (error) {
+    if (error !== end || !outcome) throw error;
+  }
+  if (!outcome) throw end;
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
+}
+
+/** The remote caller's check for `member` on `engine`, or undefined when the member has none (it runs unchanged). */
+function guardedCall(engine: object, member: string, method: Member, route: CallRoute): Member | undefined {
   const plain: Member = (...args) => method.apply(engine, args);
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
@@ -97,7 +148,7 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
   const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
   if (factGuarded) return factGuarded;
   const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
-  if (!guard) return plain;
+  if (!guard) return undefined;
   return async (...args) => {
     if (!isRemoteCaller()) return plain(...args);
     const raw = guard.ids(args);

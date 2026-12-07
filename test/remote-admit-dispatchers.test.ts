@@ -638,6 +638,7 @@ describe('every place server-side code reaches the store or an engine member', (
       'served/http-session.ts | withHttpPrincipalSession | rust.storeFor': 'the HTTP front waits for the store when this process is taking the brain over',
       'served/owner-token.ts | mintOwnerServerToken | engine.transaction': 'the command that mints an owner token, run by the operator on the host, not a wire caller',
       'served/positions.ts | storePositionReader | (engine as { openStoreIfOpen?: (member: string) ': POSITION_READ_REASON,
+      'served/remote-member-policy.ts | inOneSnapshot | engine.transaction': 'a guarded remote read on an ordinary frame runs its check and its answer in one read-only transaction that always rolls back (M11); nothing commits and no writer is held',
       'served/serve-listen.ts | startRustListen | (...).openStoreIfOpen': 'the listener reads the store\'s multi-user flag at start',
       'served/session-calls.ts | onTxnFrame | parent.transaction': 'the transaction begin (section b): takes no member',
       'served/session-calls.ts | runRegistered | (...).storeFor': 'held `brain.x`: a store method on the transaction\'s store, for a served owner only (section b)',
@@ -892,8 +893,8 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
     reach: ['engine.listPagesNamingReader', 'engine.readWriteRequestById'],
   },
   "served/remote-member-policy.ts": {
-    reason: "guard reads of versions, page refs and guest-ref pages that the per-member policy needs to scope a remote read, after remoteCallRefusal",
-    reach: ['engine.getVersions', 'engine.listPageRefsByIds', 'engine.readGuestRefPages'],
+    reason: "guard reads of versions, page refs and guest-ref pages that the per-member policy needs to scope a remote read, after remoteCallRefusal; and the read-only transaction that runs a guarded read's check and answer in one snapshot (M11), always rolled back",
+    reach: ['engine.getVersions', 'engine.listPageRefsByIds', 'engine.readGuestRefPages', 'engine.transaction'],
   },
   "served/remote-whole-ops.ts": {
     reason: "the closed remote whole-operation list reads the engine's capability set",

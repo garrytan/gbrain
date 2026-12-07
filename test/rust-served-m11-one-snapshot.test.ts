@@ -12,9 +12,12 @@
  *    - that commit lands while the read is open, so the read holds no store writer;
  *    - the guard and the member run once on a transaction handle (no rerun), which refuses a write
  *      (SQLSTATE `25006`, read_only_sql_transaction), and the read leaves no row and no change of the brain's commit position;
- *    - the other guarded reads (a page-id read, a source-scoped page read) run on a transaction handle too.
- * 2. Fails on: a guard and a member that read different snapshots; a read that commits, writes, reruns or holds the
- *    writer; a guarded read on an ordinary frame that runs on the engine itself.
+ *    - the other guarded reads (a page-id read, a source-scoped page read) run on a transaction handle too;
+ *    - the usage stamp (a side write, OWNER_IPC_REMOTE_SIDE_WRITES) still runs on the engine, outside the read-only snapshot;
+ *    - a member that fails with `write_conflict` inside the snapshot read runs once, and the caller gets that failure.
+ * 2. Fails on: a guard and a member that read different snapshots; a read that writes, reruns or holds the writer; a
+ *    guarded read on an ordinary frame that runs on the engine itself; a side write moved into the read-only snapshot.
+ *    A commit in place of the rollback is not seen: a read-only transaction has nothing to commit.
  * 3. Multi-user mode off (Ember's ruling EMBER-L3-M11-A:2355-PST, item 4): no non-owner remote caller reaches a guarded
  *    read. The served wire does not start (serve-listen.ts startRustListen), the owner starts with no served options
  *    (servedServerOptionsFor), a principal session refuses (principal-session.ts openPrincipalSession), and a socket
@@ -171,6 +174,24 @@ describeAddon('M11: a guarded remote read on an ordinary frame reads one snapsho
       readPageDateFieldsByIds: { code: 'ok', seen: [{ onTransaction: true }] },
       getPage: { code: 'ok', seen: [{ onTransaction: true }] },
     });
+  });
+
+  test('the usage stamp, a side write, keeps its own write: it runs on the engine, not in the snapshot read', async () => {
+    const id = await pageId('notes/m11-dates');
+    const { seen, restore } = hook('bumpPageRetrievals', async () => undefined);
+    let out: Outcome;
+    try { out = await frame('bumpPageRetrievals', [[id]]); } finally { restore(); }
+    expect({ code: out.code, seen }).toEqual({ code: 'ok', seen: [{ onTransaction: false }] });
+  });
+
+  test('a member that fails with a write conflict in the snapshot read runs once, and the caller gets its failure', async () => {
+    const id = await pageId('notes/m11-dates');
+    const { seen, restore } = hook('readPageDateFieldsByIds', async () => {
+      throw Object.assign(new Error('write conflict on key 00'), { code: 'write_conflict' });
+    });
+    let out: Outcome;
+    try { out = await frame('readPageDateFieldsByIds', [[id]]); } finally { restore(); }
+    expect({ code: out.code, seen }).toEqual({ code: 'write_conflict', seen: [{ onTransaction: true }] });
   });
 });
 
