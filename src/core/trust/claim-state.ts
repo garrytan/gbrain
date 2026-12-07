@@ -48,6 +48,11 @@ export function claimPendingSql(alias: string): string {
   return `(${claimedSourceSql(alias)} AND NOT (${alias}.config ? '${TRUST_CLAIM_LIFTED_AT_KEY}'))`;
 }
 
+/** The same test as `claimPendingSql`, over a source's config read through `getSource`: claimed, owner floor, not a connector, no lift stamp. */
+export function isClaimPendingConfig(config: Record<string, unknown> | null | undefined): boolean {
+  return !!config && TRUST_CLAIMED_AT_KEY in config && config.trust_tier === OWNER_TIER_FLOOR && !isConnectorConfig(config) && !(TRUST_CLAIM_LIFTED_AT_KEY in config);
+}
+
 export function isConnectorConfig(config: Record<string, unknown> | null | undefined): boolean {
   return (CONNECTOR_SOURCE_KINDS as readonly unknown[]).includes(config?.kind);
 }

@@ -573,11 +573,11 @@ src/core/trust/held-removals.ts	execute_raw	4
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4
-src/core/trust/owner-actions.ts	execute_raw	6
+src/core/trust/owner-actions.ts	execute_raw	2
 src/core/trust/page-handlers.ts	execute_raw	5
 src/core/trust/propagation.ts	execute_raw	4
 src/core/trust/release-publish.ts	execute_raw	2
-src/core/trust/review.ts	execute_raw	15
+src/core/trust/review.ts	execute_raw	14
 src/core/trust/supersede-handlers.ts	execute_raw	10	GST-2897 B (#9670, opened before this ratchet): the held-share accept reads the fact's visibility and widens it; no typed engine method exists yet
 src/core/url-source-origin.ts	execute_raw	1
 src/core/value/card.ts	execute_raw	6	master #10374/#10398 (GST-3656): the value card's counts over pages, links, facts and retrievals; no typed engine members yet (sync 20)
