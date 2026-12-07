@@ -16,10 +16,16 @@
  *    skipped the name as a missing page and suppressed the retry.
  *  - Why existing coverage misses it: the ov#17 test (member-write-rechecks.test.ts) fails the page read with an
  *    untyped error; no test failed the member lookup itself.
+ *  - Contract (p2#7): a member's name whose alias leads to a page that is gone (purged after the alias was read) is
+ *    planned at the name's own slug; the new page and the reply never take or name the purged page's slug.
+ *  - Regression (p2#7): a purged page leaves no row for the hidden check to judge, so the alias's slug counted as a
+ *    readable missing page and the stub was written there.
+ *  - Why existing coverage misses it: the alias tests (extract-entities-managed.test.ts) hide a page that still exists.
  *  - Seam: none for p2#14. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the receipt is read through the typed listWriteGateReceiptsFor. p2#17 wraps the engine's
  *    readLiveMember, only after the call locks the entity page's key, to throw the SQLSTATE error a failed statement
  *    gives; every other read keeps its real answer. The p2#17 test runs on PGLite and Postgres only (reason at the test).
+ *    p2#7 wraps the engine's resolveSlugWithAlias to answer the purged page's slug, standing in for the purge race.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -145,6 +151,29 @@ describe('engine parity: p2#17, a failed member lookup at the write-time check f
       try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { for (const restore of restores) restore(); }
       expect({ backend: arm.backend, failed: failed > 0, outcome: reply.outcome, reason: entityResult(reply.reply, STUB)?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
         .toEqual({ backend: arm.backend, failed: true, outcome: 'access_identity_unavailable', reason: null, timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: p2#7, an alias whose page was purged never names that page', () => {
+  test('a member\'s name whose alias leads to a page purged before the call reads it is written at the name\'s own slug, and the reply never names the alias\'s slug, on every arm', async () => {
+    const PURGED = 'people/zed-example';
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      // The alias read answers the purged page's slug (the alias was read before the purge); the page itself is gone, so
+      // every page read at that slug finds nothing and the hidden check has no row to judge.
+      let aliased = 0;
+      const restore = overrideMethod(arm.engine, 'resolveSlugWithAlias', original => async function (this: unknown, ...args: unknown[]) {
+        if (args[0] === STUB) { aliased++; return PURGED; }
+        return original.apply(this, args);
+      });
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { restore(); }
+      expect({ backend: arm.backend, aliased: aliased > 0, outcome: reply.outcome, named: reply.reply.includes(PURGED),
+        stub: (await arm.engine.getPage(STUB, { sourceId: SRC } as never))?.title ?? null, purged: await arm.engine.getPage(PURGED, { sourceId: SRC } as never) })
+        .toEqual({ backend: arm.backend, aliased: true, outcome: 'written', named: false, stub: 'Kim Example', purged: null });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

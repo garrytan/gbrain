@@ -300,15 +300,19 @@ async function planEntityOnce(
       // come from one snapshot, and the revision is read again after the check. A page that changed between them is read
       // again; a page that keeps changing is treated as hidden. The engine's own page read still runs, so its refusals for
       // this caller stand (a seeded Rust store refuses it), and a page that read does not return is hidden.
+      // An alias whose page is gone (purged after the alias was read, so no hidden row is left to judge) leads nowhere:
+      // the name's own slug is read, so the refusal or the new page never takes the slug the purged page had.
+      let missingAlias = false;
       for (let attempt = 0; attempt < 3; attempt++) {
         const snapshot = await engine.readPageSnapshot(at, { sourceId });
         const engineRead = await read(at);
         const hidden = (snapshot !== null && engineRead === null) || await remoteTargetHidden(engine, ctx.remote, sourceId, at);
         if ((snapshot?.revision ?? null) !== ((await engine.readPageSnapshot(at, { sourceId }))?.revision ?? null)) continue;
-        if (!hidden) return { at, found: (snapshot?.page ?? null) as P | null };
+        if (!hidden && (snapshot !== null || at === asked)) return { at, found: (snapshot?.page ?? null) as P | null };
+        missingAlias = !hidden;
         break;
       }
-      hiddenSeen = true;
+      if (!missingAlias) hiddenSeen = true;
     }
     return { at: asked, found: null };
   };
