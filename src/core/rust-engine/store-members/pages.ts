@@ -7,7 +7,7 @@ import { overlayStoreSnapshot, storeNormalizer, type StoreSnapshot } from '../sn
 import { assertOriginUnclaimed, sourceOriginScope } from '../../persistence/origin-guard.ts';
 import type { SyncOriginScope } from '../../persistence/sync-origin.ts';
 import type { BrainEngine } from '../../engine.ts';
-import type { RustEngine } from '../../rust-engine.ts';
+import type { RustEngine, RustTransactionScope } from '../../rust-engine.ts';
 import { validateSlug } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
@@ -16,6 +16,21 @@ import { PAGE_ROWS_CALLER, pageReadOpts, inNonOwnerMemberSession, refuseUnmodell
 
 const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted', 'excludePrivate', 'resolveAlias', 'requireUnambiguous',
   'requireLiveSource', 'preserveExactIdentity'] as const;
+
+/**
+ * The write-transaction mark (MF5): the transaction scopes that have taken a page write. A page read inside a
+ * transaction that has written answers the raw row (the write's own read-back must see the row it just saved, F8);
+ * a read-only transaction clone keeps the caller's read policy — the member-session floor (inNonOwnerMemberSession)
+ * stays on there. The mark is the transaction's own page write, never the mere presence of a transaction scope:
+ * keyed on the scope alone (the F8 keying) every transaction clone answered raw rows, read-only ones included.
+ * The scope is shared by the transaction's clones and savepoints, so a read-back on a nested clone sees it too.
+ */
+const writeTransactions = new WeakSet<RustTransactionScope>();
+
+/** Marks the current transaction (when there is one) as having taken a page write. */
+function markWriteTransaction(engine: RustEngine): void {
+  if (engine._txScope) writeTransactions.add(engine._txScope);
+}
 
 /**
  * The store scope of a page read: `excludePrivate` becomes the page policy (`privatePagesFilterForCaller('p')`, with the
@@ -58,9 +73,11 @@ async function capitalRead(brain: StoreBrain, member: string, slug: string, scop
 
 export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async function readPageSnapshot(this: RustEngine, brain, slug, opts) {
   // The exact-slug read judges its page by the page policy of `page_hidden`, which reads an audience of several identities.
-  // Inside the caller's write transaction the read answers the raw row (pageScope above), so the write's own read-back
-  // sees the row it saved whatever the caller's read policy says about it.
-  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE, [], { callerReaders: true, audience: true }, this._txScope != null);
+  // Inside a transaction that has taken a page write (the write-transaction mark, not the scope's presence) the
+  // read answers the raw row (pageScope above), so the write's own read-back sees the row it saved whatever the
+  // caller's read policy says about it; a read-only transaction clone keeps the caller's read policy (MF5).
+  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE, [], { callerReaders: true, audience: true },
+    this._txScope != null && writeTransactions.has(this._txScope));
   if (hasCapitals(slug)) return capitalRead(brain, 'readPageSnapshot', slug, scope);
   const snapshot: StoreSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
   return snapshot === null ? null : overlayStoreSnapshot(storeNormalizer(brain), { ...snapshot, page: toGetPage(snapshot.page) });
@@ -81,8 +98,11 @@ const UNREAD_POLICY_KEYS = ['requireSafeChunks', 'takesHoldersAllowList'] as con
  * `excludePrivate` returns the overlaid text.
  */
 
-export const getPage: StoreMember<[slug: string, opts?: GetPageOpts], Page | null> = async (brain, slug, opts) => {
-  const scope = pageScope('getPage', opts, READ_SCOPE, UNREAD_POLICY_KEYS, pageReadOpts(brain, PAGE_ROWS_CALLER));
+export const getPage: StoreMember<[slug: string, opts?: GetPageOpts], Page | null> = async function getPage(this: RustEngine, brain, slug, opts) {
+  // The write's own read-back (verifyPageReadable) reads through here inside its write transaction; a transaction
+  // that has taken a page write answers raw rows (pageScope above), so the read-back sees the row it saved (MF5).
+  const scope = pageScope('getPage', opts, READ_SCOPE, UNREAD_POLICY_KEYS, pageReadOpts(brain, PAGE_ROWS_CALLER),
+    this._txScope != null && writeTransactions.has(this._txScope));
   const excludePrivate = (scope.excludePrivate ?? undefined) as StorePrivacyPolicy | undefined;
   await refuseUnmodelledLineage(brain, 'getPage', excludePrivate, { slug });
   if (hasCapitals(slug)) return capitalRead(brain, 'getPage', slug, scope);
@@ -101,6 +121,7 @@ async function currentRevision(brain: StoreBrain, slug: string, sourceId: string
 
 export const putPage = async function putPage(this: RustEngine, brain: StoreBrain, slug: string, page: PageInput, opts?: PageWriteOptions): Promise<Page> {
   const options = takeOptions('putPage', opts, ['sourceId', 'allowEmptyOverwrite', 'expectedRevision', 'force', 'contextualRetrieval'], ['inline']);
+  markWriteTransaction(this);
   const sourceId = options.sourceId as string | undefined;
   await refuseLegacySpelling(brain, 'putPage', slug, sourceId);
   // The store refuses a second live page of the source that records `source_path`, comparing paths as written. A source-root
@@ -132,19 +153,22 @@ async function legacyOriginScope(brain: StoreBrain, sourceId: string): Promise<S
   return source ? sourceOriginScope(sourceId, source.local_path, source.config?.slug_root_mode) : undefined;
 }
 
-export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }], void> = async (brain, slug, opts) => {
+export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }], void> = async function deletePage(this: RustEngine, brain, slug, opts) {
+  markWriteTransaction(this);
   const scope = takeOptions('deletePage', opts, ['sourceId', 'ifUnchanged']);
   await refuseLegacySpelling(brain, 'deletePage', slug, scope.sourceId as string | undefined);
   await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, scope));
 };
 
-export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = async (brain, slug, opts) => {
+export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = async function deletePage(this: RustEngine, brain, slug, opts) {
+  markWriteTransaction(this);
   const scope = takeOptions('softDeletePage', opts, ['sourceId']);
   await refuseLegacySpelling(brain, 'softDeletePage', slug, scope.sourceId as string | undefined);
   return storeCall({ member: 'softDeletePage', slug }, () => brain.softDeletePage(slug, scope));
 };
 
-export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string }], boolean> = async (brain, slug, opts) => {
+export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string }], boolean> = async function deletePage(this: RustEngine, brain, slug, opts) {
+  markWriteTransaction(this);
   const scope = takeOptions('restorePage', opts, ['sourceId']);
   await refuseLegacySpelling(brain, 'restorePage', slug, scope.sourceId as string | undefined);
   return storeCall({ member: 'restorePage', slug }, () => brain.restorePage(slug, scope));

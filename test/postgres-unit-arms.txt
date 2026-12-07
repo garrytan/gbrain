@@ -807,6 +807,7 @@ test/engine-parity/write-misc.test.ts
 test/engine-parity/write-outcome-order.test.ts
 test/engine-parity/write-request-cancel.test.ts
 test/engine-parity/write-request-reads.test.ts
+test/engine-parity/write-tx-readback.test.ts
 test/engine-parity/writer-admin.test.ts
 test/engine-parity/writer-read-owner-only.test.ts
 test/engine-parity/writer-registration.test.ts
