@@ -24,19 +24,28 @@ export function reportsCapability(engine: object, capability: Capability): boole
 }
 
 /**
- * The family capability that owns each table a `to_regclass` / `information_schema.tables` probe asks about. A table
- * whose family has no capability yet (the write gate tables of the proposed `trust` family) maps to null: the probe
- * answers "absent" until that family lands and reports one.
+ * A table the Rust store keeps whatever its family reports: every member that reads or writes it is served, but the
+ * family's capability is held back by an unrelated member (test/engine-parity/trust-review-write-gate.test.ts pins that
+ * each member of the table is in the store member table).
  */
-export const TABLE_CAPABILITY: Readonly<Record<string, Capability | null>> = {
+const KEPT_BY_STORE = 'store' as const;
+
+/**
+ * The family capability that owns each table a `to_regclass` / `information_schema.tables` probe asks about. A table
+ * whose family has no capability yet maps to null: the probe answers "absent" until that family lands and reports one.
+ */
+export const TABLE_CAPABILITY: Readonly<Record<string, Capability | typeof KEPT_BY_STORE | null>> = {
   link_relationships: 'links',
   links: 'links',
   facts: 'facts',
   fact_relink_attempts: 'facts',
   persistence_requests: 'persistence_journal',
   persistence_worktrees: 'persistence_journal',
-  write_gate_holds: null,
-  write_gate_receipts: null,
+  // The write gate's receipt and hold members are all served (members/facts.ts, store-members/trust-write-gate.ts), but
+  // the `facts` capability is not reported while its two full-text index members still refuse, so these two tables are
+  // present on Rust without it.
+  write_gate_holds: KEPT_BY_STORE,
+  write_gate_receipts: KEPT_BY_STORE,
   mcp_request_log_rollup: null,
 };
 
@@ -47,6 +56,7 @@ export const TABLE_CAPABILITY: Readonly<Record<string, Capability | null>> = {
 export function catalogTableExists(engine: object, table: string): boolean {
   const name = table.replace(/^public\./, '');
   const capability = TABLE_CAPABILITY[name];
+  if (capability === KEPT_BY_STORE) return true;
   return capability != null && reportsCapability(engine, capability);
 }
 
