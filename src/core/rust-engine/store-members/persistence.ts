@@ -86,9 +86,8 @@ export const revokeLocalWriterRow: StoreMember<[id: string], boolean> = (brain, 
 const LIMITS_PREFIX = 'persistence.limits.';
 
 /**
- * The journal's config rows, then the largest page stored in segments (key null). The store keeps no segmented pages
- * (createSegmentedPageShell refuses on this engine), so that value is null, as PGLite's `max(body_bytes)` over no rows.
- * Rows are in key order; the caller reads them into a map.
+ * The journal's config rows, then the largest page stored in segments (key null), as PGLite's
+ * `max(body_bytes)` reads it. Rows are in key order; the caller reads them into a map.
  */
 export const readJournalLimitRows: StoreMember<[], Array<{ key: string | null; value: string | null }>> = async (brain) => {
   const all = await storeCall({ member: 'readJournalLimitRows' }, () => brain.getAllConfig()) as Record<string, string>;
@@ -97,7 +96,8 @@ export const readJournalLimitRows: StoreMember<[], Array<{ key: string | null; v
     .filter(key => key.startsWith(LIMITS_PREFIX) || exact.has(key))
     .sort()
     .map(key => ({ key, value: all[key] }));
-  rows.push({ key: null, value: null });
+  const max = await storeCall({ member: 'readJournalLimitRows' }, () => brain.readMaxSegmentedBodyBytes());
+  rows.push({ key: null, value: max == null ? null : String(max) });
   return rows;
 };
 
@@ -433,7 +433,7 @@ export const readLedgerSource = async function readLedgerSource(this: RustEngine
   const scope = this._txScope && !this._txScope.ended ? this._txScope : null;
   const planModePrev = scope?.settings.get(PLAN_CACHE_SETTING) ?? PLAN_CACHE_MODE;
   if (scope && row.coverage !== null && row.coverage !== 'coverage.stopped') scope.settings.set(PLAN_CACHE_SETTING, 'force_generic_plan');
-  return { ...row, managedRows: [{ enabled: false }], planModePrev };
+  return { ...row, managedRows: [{ enabled: (await readBrainMode(brain, 'readLedgerSource')).enabled }], planModePrev };
 };
 
 /** The sources with a coverage event about the subject in their current incarnation, by id. */

@@ -30,4 +30,13 @@ impl Brain {
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.read_page_body_sizes(page_id))
     }
+
+    /// The largest `body_bytes` of a page stored in segments, or null when there is none.
+    #[napi]
+    pub fn read_max_segmented_body_bytes<'env>(
+        &self,
+        env: &'env Env,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_max_segmented_body_bytes())
+    }
 }

@@ -11,11 +11,14 @@
 //! else the UTF-8 bytes of both body columns (NULL counts 0); `truth` is a segmented page's
 //! `truth_bytes`, else the UTF-8 bytes of `compiled_truth`. A missing page answers `None`.
 //!
+//! Member: readJournalLimitRows' last row: the largest `body_bytes` of any page stored in segments, deleted
+//! or not, as `max(body_bytes) FROM pages WHERE body_storage = 'segmented'`; `None` when no page is.
+//!
 //! Keys: this family adds none. It reads page records through `pages.rs` and body state through
 //! `page_body.rs`.
 
 use crate::page_body::{body_sizes, segmented_reference};
-use crate::pages::{read_page, read_page_by_id};
+use crate::pages::{all_pages, read_page, read_page_by_id};
 use crate::{Result, Store};
 use serde_json::{Value, json};
 
@@ -59,5 +62,17 @@ impl Store {
         Ok(Some(
             json!({ "bytes": body_bytes.unwrap_or(inline), "truth": truth }),
         ))
+    }
+
+    /// The largest `body_bytes` of a page stored in segments (deleted pages count), or `None`.
+    pub fn read_max_segmented_body_bytes(&self) -> Result<Option<i64>> {
+        let read = self.read()?;
+        let mut largest: Option<i64> = None;
+        for page in all_pages(&*read)? {
+            if let Some((true, Some(bytes), _)) = body_sizes(&*read, page.id)? {
+                largest = Some(largest.map_or(bytes, |seen| seen.max(bytes)));
+            }
+        }
+        Ok(largest)
     }
 }
