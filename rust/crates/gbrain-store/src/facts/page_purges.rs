@@ -89,6 +89,20 @@ pub(crate) fn has_page_purges(read: &dyn KvRead, source_id: &str) -> Result<bool
     Ok(found)
 }
 
+/// Whether any `page_purges` row of `source_id` names one of `content_hashes`.
+pub(crate) fn page_purged(
+    read: &dyn KvRead,
+    source_id: &str,
+    content_hashes: &[String],
+) -> Result<bool> {
+    for hash in content_hashes {
+        if read.get(&row_key(source_id, hash))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Every `(content_hash, row)` of a source, by content hash (bytewise, as the key orders).
 pub(crate) fn source_page_purges(
     read: &dyn KvRead,
@@ -310,6 +324,16 @@ impl Store {
     pub fn count_page_purge_tombstones(&self, source_id: &str, slug: &str) -> Result<u64> {
         let rows = source_purges(&*self.read()?, source_id, "countPagePurgeTombstones")?;
         Ok(rows.iter().filter(|(s, _)| s == slug).count() as u64)
+    }
+
+    /// `isPagePurged(sourceId, contentHashes)`: whether this source's page-purge ledger has one
+    /// of the content hashes. Empty input names no row.
+    pub fn is_page_purged(&self, source_id: &str, content_hashes: &[String]) -> Result<bool> {
+        no_nul("isPagePurged", &[("sourceId", source_id)])?;
+        for hash in content_hashes {
+            no_nul("isPagePurged", &[("contentHashes", hash)])?;
+        }
+        page_purged(&*self.read()?, source_id, content_hashes)
     }
 
     /// `listPagePurgeTombstones`: `{ content_hash, slug }` of the source's tombstones, newest first (equal times in

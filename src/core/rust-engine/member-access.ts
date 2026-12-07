@@ -93,7 +93,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'hasTakeClaim', 'hasUnsealedPages', 'hasWakeCron', 'hasWakeTermsAcceptance', 'hasWithdrawnFenceClaim',
   'heldEntityPageDeleted', 'heldMoveDue', 'heldTargetPageLive', 'holdsNotifierLease',
   'inboundLinkCoverage', 'insertImpactLogRow', 'invalidateQueryCacheRows', 'isAccessStateUnreadable',
-  'isCalibrationProfileUnchanged', 'isConceptStillHeld', 'isDrainClockPast', 'isFactWithdrawn', 'isFolderRestricted', 'isSourceClaimed',
+  'isCalibrationProfileUnchanged', 'isConceptStillHeld', 'isDrainClockPast', 'isFactPurged', 'isFactWithdrawn', 'isFolderRestricted', 'isPagePurged', 'isSourceClaimed',
   'linkRelationshipKeysForOrigin', 'linkRelationshipKeysForPages', 'listAbandonedTakes', 'listAcceptedTakeRemovals',
   'listAccessCoverage', 'listAccessGroupMemberships', 'listAccessMemberLinks', 'listAccessMemberRows',
   'listAccessMemberStatuses', 'listAccessPolicySourceIds', 'listAccessPolicySources', 'listAccessPrefixSlugs',

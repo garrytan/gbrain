@@ -491,6 +491,7 @@ export const FACTS_MEMBERS = {
   insertFactWithdrawal: 'facts',
   isFactWithdrawn: 'facts',
   isFactPurged: 'facts',
+  isPagePurged: 'facts',
   listGlobalPurgeWithdrawals: 'facts',
   listFactWithdrawalDates: 'facts',
   moveFactWithdrawalSubject: 'facts',
