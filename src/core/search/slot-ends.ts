@@ -3,7 +3,6 @@
  * which derives its own (slot-history.ts slotWindows). No writes.
  */
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { deriveSlotEnds, isSlotDimension, SLOT_DIMENSIONS } from '../facts/slots.ts';
 import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from './fact-relevance.ts';
@@ -83,10 +82,7 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
     const sk = key(sr.source_id, sr.entity_slug);
     activeCanonKeys.add(key(sr.source_id, canonical.get(sk) ?? sr.entity_slug));
   }
-  // GST-5166's unslotted-transition read is raw SQL. An engine without raw SQL (the Rust addon) skips it by a typed
-  // capability check and keeps the slot ends its typed listSlotRows already gives: a slot does not close at a later
-  // unslotted transition there. Known gap, pinned by a parity case; it closes in part 8 before the opt-in swap.
-  if (!lacksRawSql(engine) && Number.isFinite(earliestMs) && activeCanonKeys.size > 0) {
+  if (Number.isFinite(earliestMs) && activeCanonKeys.size > 0) {
     const activeEntities = [...keyed.entries()]
       .filter(([k, e]) => activeCanonKeys.has(key(e.source_id, canonical.get(k) ?? e.entity_slug)))
       .map(([, e]) => e);

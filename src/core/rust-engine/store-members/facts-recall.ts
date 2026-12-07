@@ -3,7 +3,7 @@
  * (rust/crates/gbrain-store/src/facts/recall.rs). A member not exported here refuses with `engine_capability_missing`.
  *
  * Served: `readFactsEmbeddingColumn`, `listNearestFacts`, `listTypedClaimFactsAtPages`, `listSlotRows`, `listPoolUnbackedKeys`, `listCallOffCueFacts`,
- * `listPoolEntityPairs`, `listEntityDatedFacts` and `listMentionedEntityDatedFacts` (the two dated history reads, facts/entity_dated.rs) and `listPooledFactRows` (recall's second read of its ranked ids, #10225), `readFactWrittenDates` (memory_recall's date column, a
+ * `listPoolEntityPairs`, `readUnslottedTransitionRows`, `listEntityDatedFacts` and `listMentionedEntityDatedFacts` (the two dated history reads, facts/entity_dated.rs) and `listPooledFactRows` (recall's second read of its ranked ids, #10225), `readFactWrittenDates` (memory_recall's date column, a
  * plain read by fact id) and `readOwnMemberFactIds` (its `own_page` flag, judged under the caller's member-page policy). Each of the pool reads reads under
  * the pool's read policy, which `poolArgs` (fact-pool.ts) resolves as it does for
  * `listFactsForRelevance`: the store answers it exactly when the visibility and privacy policies are ones it serves;
@@ -20,7 +20,7 @@ import { currentCallerAccess } from '../../search/private-visibility.ts';
 import { SCOPED_SLOT_BASES } from '../../facts/slots.ts';
 import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
-import { datedFactWindowBounds, mentionLikePattern, type DatedFactRows, type DatedFactWindow } from '../../engine-sql/facts-recall.ts';
+import { datedFactWindowBounds, mentionLikePattern, unslottedTransitionBounds, UNSLOTTED_TRANSITION_STEMS, type DatedFactRows, type DatedFactWindow } from '../../engine-sql/facts-recall.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
@@ -145,6 +145,22 @@ export const listMentionedEntityDatedFacts: Member<'listMentionedEntityDatedFact
   return datedRows(await storeCall({ member, sourceId: q.sourceId }, () => brain.listMentionedEntityDatedFacts({
     pool, sourceId: q.sourceId, excludeSlugs: [...q.excludeSlugs], phrases: q.phrases.map(text => ({ text, pattern: mentionLikePattern(text) })), ftsConfig, ...windowArgs(q.windows), limit: q.limit,
   })) as { active: Row[]; ended: Row[] });
+};
+
+/** GST-5166's unslotted-transition read (BrainEngine readUnslottedTransitionRows): the pool's unslotted conversation facts that match a transition cue, from the store's facts (facts/recall.rs). The cue stems are the SQL's own list. */
+export const readUnslottedTransitionRows: Member<'readUnslottedTransitionRows'> = async (brain, q) => {
+  const member = 'readUnslottedTransitionRows';
+  const pool = poolArgs(member, q.scope, { includeExpired: true });
+  const { entities, floor, limit } = unslottedTransitionBounds(q);
+  if (!entities.length) return [];
+  const found: Row[] = await storeCall({ member }, () => brain.readUnslottedTransitionRows({
+    pool,
+    entities: entities.map(e => ({ sourceId: e.source_id, entitySlug: e.entity_slug })),
+    ...(floor == null ? {} : { minValidFrom: floor }),
+    limit,
+    cues: [...UNSLOTTED_TRANSITION_STEMS],
+  }));
+  return rows(found);
 };
 
 export const listPoolUnbackedKeys: Member<'listPoolUnbackedKeys'> = async (brain, scope, keys, limit) => {
