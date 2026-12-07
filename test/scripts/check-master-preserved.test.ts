@@ -390,3 +390,54 @@ for (const [options, reason] of [
     expect(r.stdout.toString()).not.toContain('not a Rust PR');
   }
 });
+
+test('stale plain branch restoring a master-renamed base importer remains selected', () => {
+  const f = fixture(); const path = 'src/eval/example/direct.ts'; f.git('switch', '-q', 'master');
+  f.commit(path, '// pre-import'); const before = f.git('rev-parse', 'HEAD');
+  f.commit(path, "import '../../core/rust-engine/addon-loader.ts';");
+  f.git('branch', 'stale'); f.git('mv', path, 'src/eval/example/moved.ts'); f.git('commit', '-qm', 'move importer');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'stale');
+  f.commit(path, f.git('show', `${before}:${path}`));
+  expect(f.run().exitCode).toBe(1);
+  const r = f.run('--branch', 'vorflux/plain'); expect(r.exitCode).toBe(1);
+  expect(r.stdout.toString()).toContain(`STALE_COPY "${path}"`);
+});
+
+for (const capture of ['$&', '$1']) test(`alias capture ${capture} remains literal`, () => {
+  const f = fixture(); f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { paths: { '@*/core/*': ['src/*'] } } }));
+  // A supported single wildcard can capture slash-separated dollar-bearing path segments.
+  f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { paths: { '@*': ['src/*'] } } }));
+  f.commit('src/eval/example/capture.ts', `import '@${capture}/../core/rust-engine/addon-loader.ts';`);
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+});
+
+test('combined rollback exact approval can name a newer ancestral master commit', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); const old = f.commit('keep.txt', 'before combined');
+  writeFileSync(join(f.root, 'keep.txt'), 'combined new'); chmodSync(join(f.root, 'keep.txt'), 0o755);
+  f.git('add', 'keep.txt'); f.git('commit', '-qm', 'combined'); const current = f.git('rev-parse', 'HEAD');
+  const newer = f.commit('unrelated.txt', 'later');
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ path: 'keep.txt', masterBlob: f.git('rev-parse', `${current}:keep.txt`), masterMode: '100755', headBlob: f.git('rev-parse', `${old}:keep.txt`), headMode: '100755', masterCommit: newer, reason: 'Approved exact pair.' }]));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
+  f.commit('keep.txt', 'before combined'); expect(f.run().exitCode).toBe(0);
+});
+
+for (const config of [[], { compilerOptions: [] }, null, { compilerOptions: null }]) test(`non-object config fails closed: ${JSON.stringify(config)}`, () => {
+  const f = fixture(); f.commit('tsconfig.json', JSON.stringify(config)); const r = f.run('--branch', 'fix/plain');
+  expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('unsupported_tsconfig_object');
+});
+
+test('baseUrl dot-slash is equivalent to dot', () => {
+  const f = fixture(); f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { baseUrl: './' } }));
+  expect(f.run('--branch', 'fix/plain').exitCode).toBe(0);
+});
+
+for (const call of ['require', 'require.resolve']) test(`${call} literal loader call selects a plain branch`, () => {
+  const f = fixture(); f.commit('src/eval/example/common.ts', `${call}('../../core/rust-engine/addon-loader.ts');`);
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+});
+
+test('alias expansion never interprets JavaScript replacement tokens', () => {
+  const source = readFileSync(script, 'utf8');
+  expect(source).toContain("target.split('*').join(capture)");
+  for (const capture of ['$&', '$1']) expect('src/*'.split('*').join(capture)).toBe(`src/${capture}`);
+});

@@ -99,11 +99,11 @@ merged; until then the in-PR job is the only signal.
 Both workflows select matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
 For addon code, selection covers files matching `src/commands/rust-*` or directly importing
 `src/core/rust-engine/addon-loader.ts`. The checker computes direct literal importers from committed
-candidate and current-master blobs, including type imports, dynamic imports and re-exports; it never executes them.
+candidate, merge-base and current-master blobs, including type imports, dynamic imports, re-exports, `require` and `require.resolve` calls; it never executes them.
 Scanning master also selects deleted or renamed importers and removed imports. Each side's committed
 `tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
-Exact and single-wildcard aliases resolve before loader matching. Invalid JSON/config fails closed;
-inherited tsconfig aliases and nonliteral imports are outside this bounded rule, a named limit.
+Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. Invalid JSON/config fails closed;
+Named limit: tsconfig `extends` is not resolved. Nonliteral imports and transitive-only importers are outside this bounded rule.
 Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
 Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
 The checker compares the merge-base-to-head file list for plain branch names.

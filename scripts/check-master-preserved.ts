@@ -161,7 +161,7 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const [mode, , blob] = candidate.split(' ');
     const combinedRollback = history.find(row => row.oldBlob !== row.blob && row.oldMode !== row.mode
       && ((blob === row.oldBlob && mode === row.mode) || (mode === row.oldMode && blob === row.blob)));
-    if (combinedRollback && !(allow.get(path) ?? []).some(row => row.masterCommit === combinedRollback.commit)) { staleCopies.push(path); record(combinedRollback.commit, path); }
+    if (combinedRollback && !(allow.get(path) ?? []).some(row => row.masterCommit && spawnSync('git', ['merge-base', '--is-ancestor', row.masterCommit, master], { cwd: root }).status === 0)) { staleCopies.push(path); record(combinedRollback.commit, path); }
     const newer: string[] = [];
     for (const revision of history) {
       if (revision.blob === blob && revision.mode === mode) {
@@ -193,20 +193,22 @@ const ENGINE_WIRING = new Set([
 export function isRustPullRequest(root: string, headRef: string, branch: string): boolean {
   root = git(root, 'rev-parse', '--show-toplevel').trim();
   const head = commitId(root, headRef); const master = commitId(root, 'origin/master');
-  for (const ref of [head, master]) routingOptions(root, ref);
-  if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
   const base = uniqueMergeBase(root, master, head);
+  for (const ref of new Set([head, base, master])) routingOptions(root, ref);
+  if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
   const changed = git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').filter(Boolean);
   if (changed.some(path => ENGINE_WIRING.has(path) || /^(rust\/|src\/commands\/rust-|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path))) return true;
   // Scan both committed sides so deletion, rename and import removal still select.
   // Resolve each side's own tsconfig paths; never load or execute candidate code.
-  return [head, master].some(ref => hasChangedAddonImporter(root, ref, changed));
+  return [...new Set([head, base, master])].some(ref => hasChangedAddonImporter(root, ref, changed));
 }
 
 function routingOptions(root: string, ref: string) {
   const config = tree(root, ref).has('tsconfig.json') ? JSON.parse(git(root, 'show', `${ref}:tsconfig.json`)) : {};
+  const plain = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!plain(config) || (config.compilerOptions !== undefined && !plain(config.compilerOptions))) throw new Error('unsupported_tsconfig_object: expected plain tsconfig and compilerOptions objects');
   const options = config.compilerOptions ?? {};
-  if (options.baseUrl !== undefined && options.baseUrl !== '.') throw new Error('unsupported_tsconfig_baseUrl: expected "." or absent');
+  if (options.baseUrl !== undefined && options.baseUrl !== '.' && options.baseUrl !== './') throw new Error('unsupported_tsconfig_baseUrl: expected ".", "./" or absent');
   const paths = options.paths;
   if (paths !== undefined && (paths === null || typeof paths !== 'object' || Array.isArray(paths) ||
     Object.entries(paths).some(([pattern, targets]) => !pattern || (pattern.match(/\*/g)?.length ?? 0) > 1 ||
@@ -227,7 +229,7 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
   return changed.some(path => {
     if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(entries.get(path) ?? '')) return false;
     const source = git(root, 'show', `${ref}:${path}`);
-    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)["']([^"'\r\n]+)["']/g);
+    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require(?:\.resolve)?\s*\(\s*)["']([^"'\r\n]+)["']/g);
     for (const match of imports) {
       const specifier = match[1]!;
       const resolved = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(path), specifier)) : specifier;
@@ -238,7 +240,7 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
         const suffix = star < 0 ? '' : pattern.slice(star + 1);
         if (star < 0 ? specifier !== pattern : !specifier.startsWith(prefix) || !specifier.endsWith(suffix) || specifier.length < prefix.length + suffix.length) continue;
         const capture = star < 0 ? '' : specifier.slice(prefix.length, specifier.length - suffix.length);
-        if (targets.some(target => isLoader(posix.join(options.baseUrl ?? '.', target.replace('*', capture))))) return true;
+        if (targets.some(target => isLoader(posix.join(options.baseUrl ?? '.', target.split('*').join(capture))))) return true;
       }
     }
     return false;
