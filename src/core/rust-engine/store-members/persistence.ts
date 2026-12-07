@@ -114,7 +114,7 @@ export const readSourceCheckoutRoot: StoreMember<[sourceId: string, hostId: stri
   return state ? { incarnation: state.incarnation, root: state.local_path } : null;
 };
 
-/** The store holds one vector column, so `column` is the text column; it keeps no embedding budget rows, so `held` is 0. */
+/** The store holds one vector column, so `column` is the text column; `held` counts the waiting pages whose embedding budget row still applies. */
 export const readUnembeddedPageSummary: StoreMember<[sourceId: string, column: string], UnembeddedPageSummary> = async (brain, sourceId) => {
   await requireTextColumn(brain, 'readUnembeddedPageSummary');
   const row: UnembeddedPageSummary = await storeCall({ member: 'readUnembeddedPageSummary', sourceId }, () => brain.readUnembeddedPageSummary(sourceId));
