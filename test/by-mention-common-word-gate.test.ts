@@ -437,7 +437,7 @@ describe('Deliverable 3: safe, batched, dry-run-first prune-noisy-mentions repai
           return async <T>(fn: (tx: import('../src/core/engine.ts').BrainEngine) => Promise<T>): Promise<T> => {
             const res = await origTx(fn);
             txCount++;
-            if (txCount >= 1) controller.abort('SIGINT');
+            if (txCount >= 2) controller.abort('SIGINT');
             return res;
           };
         }
@@ -557,9 +557,9 @@ describe('Deliverable 3: safe, batched, dry-run-first prune-noisy-mentions repai
     const failingEngine = new Proxy(engine, {
       get(target, prop, receiver) {
         if (prop === 'executeRaw') {
-          return async (sql: string, params?: unknown[]) => {
+          return async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
             if (/FROM\s+page_aliases/i.test(sql)) throw new Error('simulated page_aliases read timeout');
-            return target.executeRaw(sql, params);
+            return PGLiteEngine.prototype.executeRaw.call(this === failingEngine ? target : this, sql, params);
           };
         }
         return Reflect.get(target, prop, receiver);
@@ -577,7 +577,7 @@ describe('Deliverable 3: safe, batched, dry-run-first prune-noisy-mentions repai
           return async <T>(fn: (tx: import('../src/core/engine.ts').BrainEngine) => Promise<T>): Promise<T> => {
             const res = await origTx(fn);
             txCount++;
-            if (txCount === 1) await engine.setConfig('mentions.allow', '["status"]');
+            if (txCount === 2) await engine.setConfig('mentions.allow', '["status"]');
             return res;
           };
         }
@@ -615,5 +615,88 @@ describe('Deliverable 3: safe, batched, dry-run-first prune-noisy-mentions repai
     const prev = await runner.run('prune-noisy-mentions', scope, { explicit: true, limit: 1, batchSize: 500 });
     expect(prev.apply_command).toContain('--limit 1');
     expect(prev.apply_command).toContain('--batch-size 500');
+  });
+
+  test('Pass-2 review regressions: excluded_slug preserves gazetteer entry, --source guards target index, slug/handle edits halt batches', async () => {
+    const { pruneNoisyMentionsRepair } = await import('../src/core/repair/prune-noisy-mentions.ts');
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('src-b', 'Source B') ON CONFLICT (id) DO NOTHING");
+    await engine.setConfig('mentions.cross_source', 'true');
+
+    // 1) excluded_slug MUST NOT delete mention_gazetteer_entries so saveEntries can retarget notes to a surviving same-name sibling.
+    await seedEntity('companies/cedar-old', 'Cedar');
+    await engine.setConfig('mentions.exclude_slugs', '["companies/cedar-old"]');
+    await engine.putPage('notes/c1', { type: 'note', title: 'C1', compiled_truth: 'Cedar', timeline: '', frontmatter: {} });
+    await engine.addLinksBatch([
+      { from_slug: 'notes/c1', to_slug: 'companies/cedar-old', link_type: 'mentions', link_source: 'mentions', context: 'Cedar', from_source_id: 'default', to_source_id: 'default' },
+    ]);
+    await engine.executeRaw(
+      "INSERT INTO mention_gazetteer_entries (source_id, name_norm, target_slug, case_sensitive) VALUES ('default', 'cedar', 'companies/cedar-old', false) ON CONFLICT DO NOTHING",
+    );
+    const scopeAll = await resolveRepairScope(engine);
+    const ctx = { engine, config: { engine: 'pglite' }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false } as never;
+    await runRepair(ctx, pruneNoisyMentionsRepair, scopeAll, { apply: true, explicit: true });
+    const cedarSaved = await engine.executeRaw<{ name_norm: string }>(
+      "SELECT name_norm FROM mention_gazetteer_entries WHERE source_id = 'default' AND target_slug = 'companies/cedar-old'",
+    );
+    expect(cedarSaved.map(r => r.name_norm)).toEqual(['cedar']);
+    await engine.unsetConfig('mentions.exclude_slugs');
+
+    // 2) --source default pruning the last cross-source edge to src-b:companies/status MUST NOT write src-b's gazetteer or generation.
+    await engine.putPage('companies/status', { type: 'company', title: 'Status', compiled_truth: '# Status', timeline: '', frontmatter: { type: 'company', title: 'Status' } }, { sourceId: 'src-b' });
+    await engine.putPage('notes/a1', { type: 'note', title: 'A1', compiled_truth: 'Status', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await engine.addLinksBatch([
+      { from_slug: 'notes/a1', to_slug: 'companies/status', link_type: 'mentions', link_source: 'mentions', context: 'Status', from_source_id: 'default', to_source_id: 'src-b' },
+    ]);
+    await engine.executeRaw(
+      "INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, updated_at) VALUES ('src-b', 10, 'complete', 0, NOW(), NOW()) ON CONFLICT (source_id) DO UPDATE SET generation = 10",
+    );
+    await engine.executeRaw(
+      "INSERT INTO mention_gazetteer_entries (source_id, name_norm, target_slug, case_sensitive) VALUES ('src-b', 'status', 'companies/status', false) ON CONFLICT DO NOTHING",
+    );
+    const scopeDefaultOnly = await resolveRepairScope(engine, 'default');
+    const crossRes = await runRepair(ctx, pruneNoisyMentionsRepair, scopeDefaultOnly, { apply: true, explicit: true });
+    expect((crossRes.details as { deleted_edges: number }).deleted_edges).toBe(1);
+    const srcBSaved = await engine.executeRaw<{ name_norm: string }>(
+      "SELECT name_norm FROM mention_gazetteer_entries WHERE source_id = 'src-b' AND target_slug = 'companies/status'",
+    );
+    expect(srcBSaved.map(r => r.name_norm)).toEqual(['status']);
+    const srcBGen = Number((await engine.executeRaw<{ generation: string }>(
+      "SELECT generation::text AS generation FROM mention_index_status WHERE source_id = 'src-b'",
+    ))[0]!.generation);
+    expect(srcBGen).toBe(10);
+
+    // 3) Adding a frontmatter handle mid-target stops remaining batch deletion via in-tx TOCTOU fence.
+    await seedEntity('companies/today', 'Today');
+    for (let i = 1; i <= 4; i++) {
+      await engine.putPage(`notes/h${i}`, { type: 'note', title: `H${i}`, compiled_truth: 'Today', timeline: '', frontmatter: {} });
+    }
+    await engine.addLinksBatch(Array.from({ length: 4 }, (_, idx) => ({
+      from_slug: `notes/h${idx + 1}`, to_slug: 'companies/today', link_type: 'mentions', link_source: 'mentions', context: 'Today',
+      from_source_id: 'default', to_source_id: 'default',
+    })));
+    let applyTxCount = 0;
+    const origTx = engine.transaction.bind(engine);
+    const handleDriftEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async <T>(fn: (tx: import('../src/core/engine.ts').BrainEngine) => Promise<T>): Promise<T> => {
+            const res = await origTx(fn);
+            applyTxCount++;
+            // tx #1 is plan() REPEATABLE READ; tx #2 is batch #1 delete -> mutate x_handle before batch #2.
+            if (applyTxCount === 2) {
+              await engine.executeRaw(
+                "UPDATE pages SET frontmatter = jsonb_set(COALESCE(frontmatter, '{}'::jsonb), '{x_handle}', to_jsonb('todayhq'::text)) WHERE source_id = 'default' AND slug = 'companies/today'",
+              );
+            }
+            return res;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as unknown as PGLiteEngine;
+    const ctxHandle = { engine: handleDriftEngine, config: { engine: 'pglite' }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false } as never;
+    const handleRes = await runRepair(ctxHandle, pruneNoisyMentionsRepair, scopeDefaultOnly, { apply: true, explicit: true, batchSize: 2 });
+    expect((handleRes.details as { deleted_edges: number }).deleted_edges).toBe(2);
+    expect((handleRes.details as { remaining_edges: number }).remaining_edges).toBe(2);
   });
 });
