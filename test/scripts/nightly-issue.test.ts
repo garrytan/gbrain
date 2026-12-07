@@ -103,6 +103,33 @@ describe('nightly-watch incidents', () => {
     expect(String(changed.calls.find(c => c.path.endsWith('/comments'))!.body!.body)).toContain('Failing set changed');
   });
 
+  test('a partially cancelled run retains an earlier failure until that job passes', async () => {
+    const first = fakeClient(heavy());
+    const initial = await watchRun({ client: first.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: true });
+    const previous = initial.plan.record!.failing[0]!;
+    const cancelled = fakeClient({
+      run: { ...heavy().run, conclusion: 'cancelled' },
+      jobs: { total_count: 2, jobs: [
+        { id: 9001, name: previous.job, conclusion: 'cancelled', steps: [] },
+        { id: 9002, name: 'new failure', conclusion: 'failure', steps: [{ number: 1, name: 'test', conclusion: 'failure' }] },
+      ] },
+      issues: [issueWith('open', { ...initial.plan.record!, failing: [previous] })],
+    });
+    const updated = await watchRun({ client: cancelled.client, repo: REPO, runId: 2, rows: [], today: TODAY, dryRun: true });
+    expect(updated.plan.record!.failing.map(f => f.job).sort()).toEqual([previous.job, 'new failure'].sort());
+    const green = fakeClient({
+      run: { ...heavy().run, conclusion: 'success' },
+      jobs: { total_count: 2, jobs: [
+        { id: 9003, name: previous.job, conclusion: 'skipped', steps: [] },
+        { id: 9004, name: 'new failure', conclusion: 'success', steps: [] },
+      ] },
+      issues: [issueWith('open', updated.plan.record!)],
+    });
+    const kept = await watchRun({ client: green.client, repo: REPO, runId: 3, rows: [], today: TODAY, dryRun: true });
+    expect(kept.plan.action).toBe('none');
+    expect(kept.plan.reason).toBe('green but previously failing jobs did not run');
+  });
+
   test('a closed incident that goes red again reopens with the run attempt (flap)', async () => {
     const { client, calls } = fakeClient({ ...heavy(), issues: [issueWith('closed', { failing: [] })] });
     const { plan } = await watchRun({ client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });

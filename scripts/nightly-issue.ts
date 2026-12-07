@@ -282,7 +282,11 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
     run_attempt: run.run_attempt,
     run_url: runUrl,
     head_sha: run.head_sha,
-    failing: assessment.failures.map(f => ({ job: inert(f.job), job_id: f.job_id, step: inert(f.step), errors: f.errors.slice(0, 3).map(e => inert(redactCredentials(e), 400)), files: f.files })),
+    failing: [
+      ...assessment.failures.map(f => ({ job: inert(f.job), job_id: f.job_id, step: inert(f.step), errors: f.errors.slice(0, 3).map(e => inert(redactCredentials(e), 400)), files: f.files })),
+      ...(continuing && run.conclusion === 'cancelled' ? previous.failing.filter(f =>
+        !succeededJobs.some(job => inert(job) === f.job) && !assessment.failures.some(next => inert(next.job) === f.job)) : []),
+    ],
     known: assessment.matched.map(m => ({ job: inert(m.row.job), signature: inert(m.row.signature), kind: m.row.kind, todo: inert(m.row.todo), review_by: m.row.review_by })),
     first_red: continuing ? previous!.first_red : { run_id: run.id, sha: run.head_sha },
     last_green_sha: lastGreenSha,
