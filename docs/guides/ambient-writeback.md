@@ -381,8 +381,10 @@ source already has the same normalized text, and
 
 Similar but differently worded facts are always kept. Capture counts them as
 near duplicates (cosine 0.92 or higher on the same entity, with no difference
-in a negation, number or date) so the threshold can be measured before it
-ever removes anything. A correction such as "is not moving" or a changed
+in a negation, number or date, and, under `facts.dedup_veto` (default `on`),
+no differing technical identifier, version, file path, signed number,
+comparison operator, paired slot label or mid-sentence proper name) so the
+threshold can be measured before it ever removes anything. A correction such as "is not moving" or a changed
 amount is never treated as a duplicate. If the duplicate check cannot read
 the database, the fact is kept and a warning names the lane. Explicit
 `remember` is never skipped, so use it for anything that must persist.
@@ -390,7 +392,7 @@ the database, the fact is kept and a warning names the lane. Explicit
 Each skip prints `[facts] capture dedup: lane=<lane> dropped a duplicate of
 fact #<id> (rule=same_entity|named_entity)` on stderr and adds a
 `writeback_dedup` heartbeat event (lane, `duplicate`, `near_duplicate`
-counts). `gbrain doctor` shows the 7-day totals as `cross_lane_duplicates_7d`
+and `dedup_vetoed` counts). `gbrain doctor` shows the 7-day totals as `cross_lane_duplicates_7d`
 and `near_duplicates_shadow_7d` under `memory_writeback`. Hot memory and the
 `context_pack`/`delta` facts show one line per duplicate group (the newest
 row, with every entity in `entity_slugs`).
