@@ -17,7 +17,7 @@ import { opError } from '../ops/contract.ts';
 import { hostOnlyError } from '../ops/op-fix.ts';
 import { ACCESS_ID_RE } from './principals.ts';
 import { assertAccessId, boundCredentials, existingMember, getMember, type MemberRecord } from './members.ts';
-import { labelledOnlyOwnerError, ownerMemberId } from './owner.ts';
+import { labelledOnlyOwnerError, ownerMemberId, readOwnerMemberId, underSourceLocks } from './owner.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 /**
@@ -38,7 +38,12 @@ export async function setMemberLabelledOnly(engine: BrainEngine, rawId: unknown,
   }
   if (on && await ownerMemberId(engine) === member.id) throw labelledOnlyOwnerError(member.id, 'grant');
   if (member.labelled_only === on) return { member, changed: false };
-  await engine.setAccessMemberLabelledOnly(member.id, on);
+  // Under the source locks an owner change takes, so an owner named while this waited is seen and refused. The owner
+  // is read strictly here: a fault reading it refuses the grant instead of reading as no owner.
+  await underSourceLocks(engine, async tx => {
+    if (on && await readOwnerMemberId(tx) === member.id) throw labelledOnlyOwnerError(member.id, 'grant');
+    await tx.setAccessMemberLabelledOnly(member.id, on);
+  });
   return { member: (await getMember(engine, member.id))!, changed: true };
 }
 

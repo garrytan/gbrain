@@ -150,14 +150,21 @@ for (const backend of testBackends()) {
         { operation: 'add_timeline_entry', params: { slug: NOTES[0], date: '2026-01-03', summary: 'two' } }])).rejects.toThrow('each page once');
     }, { databaseUrl, setup }), 120_000);
 
-    test('extract_entities naming one entity twice writes its page once, then plans the second mention against it', () => managedBrain(async ({ engine, ctx }) => {
+    // A new Dana would need a stub, which a managed brain refuses before any write until a managed entity publishes as one
+    // write (the lane owner's ruling, part b), so Dana's page exists first here; part b restores the new-page case.
+    test('extract_entities naming one entity twice writes its first mention, then plans the second mention against it', () => managedBrain(async ({ engine, ctx }) => {
       await strictSource(engine);
       await put(ctx, 'meetings/source-a', note('Source A', 'Met people.'));
-      const results = await enrichEntities(engine, [
-        { entityName: 'Dana Example', entityType: 'person', context: 'first mention at the review', sourceSlug: 'meetings/source-a' },
-        { entityName: 'Dana Example', entityType: 'person', context: 'second mention at the launch', sourceSlug: 'meetings/source-a' },
-      ], { ctx, sourceId: 'default', throttle: false });
-      expect(results.map(r => [r.slug, r.action, r.timelineAdded])).toEqual([['people/dana-example', 'created', true], ['people/dana-example', 'updated', true]]);
+      const mentions = [
+        { entityName: 'Dana Example', entityType: 'person' as const, context: 'first mention at the review', sourceSlug: 'meetings/source-a' },
+        { entityName: 'Dana Example', entityType: 'person' as const, context: 'second mention at the launch', sourceSlug: 'meetings/source-a' },
+      ];
+      const error = await enrichEntities(engine, mentions, { ctx, sourceId: 'default', throttle: false }).then(() => null, e => e as { code?: string });
+      expect({ code: error?.code, page: (await engine.executeRaw("SELECT 1 FROM pages WHERE slug='people/dana-example'")).length })
+        .toEqual({ code: 'managed_extract_stub_unavailable', page: 0 });
+      await put(ctx, 'people/dana-example', '---\ntype: person\ntitle: Dana Example\n---\n\nA person.\n');
+      const results = await enrichEntities(engine, mentions, { ctx, sourceId: 'default', throttle: false });
+      expect(results.map(r => [r.slug, r.action, r.timelineAdded])).toEqual([['people/dana-example', 'updated', true], ['people/dana-example', 'updated', true]]);
       const rows = await engine.executeRaw<{ summary: string }>(`SELECT te.summary FROM timeline_entries te JOIN pages p ON p.id=te.page_id
         WHERE p.source_id='default' AND p.slug='people/dana-example' ORDER BY te.summary`);
       expect(rows.map(row => row.summary.replace(/.* — /, ''))).toEqual(['first mention at the review', 'second mention at the launch']);
@@ -197,18 +204,20 @@ for (const backend of testBackends()) {
       expect(await commitsTouching(engine, root, since, [...first, ...second])).toBe(1);
     }, { databaseUrl, setup }), 240_000);
 
-    test('census: an extract_entities batch (a new stub and timeline bullets) publishes in one transaction and one commit', () => managedBrain(async ({ engine, ctx, root }) => {
+    // Three existing entities: a new stub is refused on a managed brain until part b of the lane owner's ruling lands.
+    test('census: an extract_entities batch (three timeline bullets) publishes in one transaction and one commit', () => managedBrain(async ({ engine, ctx, root }) => {
       await strictSource(engine);
       await put(ctx, 'meetings/source-a', note('Source A', 'Met people.'));
       await put(ctx, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\n---\n\nA person.\n');
       await put(ctx, 'people/carol-example', '---\ntype: person\ntitle: Carol Example\n---\n\nA person.\n');
+      await put(ctx, 'companies/acme-example-labs', '---\ntype: company\ntitle: Acme Example Labs\n---\n\nA company.\n');
       await settleManagedGitEffects(engine);
       const [after, since] = [await lastSequence(engine), await headCommit(root)];
       const op = operations.find(o => o.name === 'extract_entities')!;
       await op.handler(ctx, { text: 'lunch with Alice Example, then a call with Carol Example and a visit to Acme Example Labs.', source_slug: 'meetings/source-a' });
       await settleManagedGitEffects(engine);
       const rows = await published(engine, after, "operation IN ('put_page','add_timeline_entry')");
-      expect(rows.map(row => [row.slug, row.operation, row.state]).sort()).toEqual([['companies/acme-example-labs', 'put_page', 'committed'],
+      expect(rows.map(row => [row.slug, row.operation, row.state]).sort()).toEqual([['companies/acme-example-labs', 'add_timeline_entry', 'committed'],
         ['people/alice-example', 'add_timeline_entry', 'committed'], ['people/carol-example', 'add_timeline_entry', 'committed']]);
       expect(new Set(rows.map(row => row.grp)).size).toBe(1);
       expect(rows[0]!.grp).toStartWith('batch:');

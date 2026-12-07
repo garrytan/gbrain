@@ -1138,6 +1138,11 @@ async function runFederate(engine: BrainEngine, args: string[], value: boolean):
   // GST-1113: the mark check and the config write hold the source row, so a concurrent --attest-sources mark commits
   // before (and federate refuses) or after (and sees federated, so it refuses), never between them.
   const wasFederated = await engine.transaction(async tx => {
+    // Source default's federation decides whether a member's write to any other source is stamped with its readers
+    // (noGrantFloorReads), and that write holds only its own source's row until it commits. So a change to default's
+    // federation takes every source row first, in the order an owner change takes them (access/owner.ts), and waits
+    // for those writes instead of committing between their commit check and their page.
+    if (id === 'default') await tx.lockAllSourceRows('update');
     const row = await tx.lockSourceRow(id);
     if (value) await (await import('../core/access/attest-sources.ts')).assertNotScopeSource(tx, id);
     const config = parseConfig(row?.config ?? src.config), before = isFederated(config);

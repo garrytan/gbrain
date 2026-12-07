@@ -6,11 +6,15 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm a plain member's put_page and capture are written and the attested door marks only the
  *    member with the grant as labelled-only. A labelled-only member's unlabelled put_page is refused with
- *    access_labelled_only_unnamed on every arm (row 32e-b-3 made the Rust create check answer as PGLite does).
+ *    access_labelled_only_unnamed on every arm (row 32e-b-3 made the Rust create check answer as PGLite does), and so
+ *    is the new stub page its extract_entities would create on a source where no reader label applies.
  *  - Regression: the write check (persistence/page-visibility.ts writerLabelledOnly) read the owner with raw SQL, which
  *    the Rust engine refuses, so every remote write on a Rust brain with a labelled-only member was refused.
  *  - Why existing coverage misses it: the write parity cases run on brains with no labelled-only member, where the
  *    check never reads the owner.
+ *  - Must-fix B: the steps after a page is found (trust lowering, taint edges, timeline entry, backlink) apply to the row
+ *    the call found at the revision it read, never to a page another writer saved over it at the same slug meanwhile; a new
+ *    stub saves with its timeline entry and backlink in one transaction, so no save lands between them.
  *  - Seam: none. Members through addMember, tokens through mintLegacyToken and bindCredential, the real bearer check
  *    and dispatchToolCall. A refusal is returned as a value: the harness counts a thrown typed refusal as a pass.
  */
@@ -27,9 +31,30 @@ import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
+import { proposeRevision } from '../../src/core/access/policy.ts';
+import { maintenanceTransaction } from '../../src/core/persistence/attribution.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 const SRC = 'work';
+
+/**
+ * Removes the folder rule `ruleId` of `sourceId` right after `read` (an engine read the write's preparation makes) first
+ * answers for `slug`: the write is then prepared under the rule and committed after it is gone. Returns whether it fired.
+ */
+function removeRuleDuring(engine: BrainEngine, read: 'readSlugFolderRules' | 'listAccessRules', sourceId: string, slug: string | null): { fired: () => boolean; restore: () => void } {
+  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const original = target[read]!;
+  let fired = false;
+  target[read] = async function (this: unknown, ...args: unknown[]) {
+    const result = await original.apply(this, args);
+    if (!fired && args[0] === sourceId && (slug === null || args[1] === slug)) {
+      fired = true;
+      await proposeRevision(engine, sourceId, [], { origin: 'cli', approved: true });
+    }
+    return result;
+  };
+  return { fired: () => fired, restore: () => { target[read] = original; } };
+}
 
 async function seed(engine: BrainEngine, backend: ParityBackend): Promise<void> {
   await createSource(engine, backend, SRC);
@@ -38,12 +63,13 @@ async function seed(engine: BrainEngine, backend: ParityBackend): Promise<void> 
 }
 
 /** The outcome of one tool call by `member`'s bound token: 'written', or the error code it was refused with. */
-async function write(engine: BrainEngine, member: string, tool: 'put_page' | 'capture', slug: string): Promise<string> {
-  const minted = await mintLegacyToken(engine, { name: `k-${member}-${tool}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [SRC] });
+async function write(engine: BrainEngine, member: string, tool: 'put_page' | 'capture' | 'extract_entities', slug: string, src = SRC): Promise<string> {
+  const minted = await mintLegacyToken(engine, { name: `k-${member}-${tool}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [src] });
   await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
   const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
-  const params = tool === 'put_page' ? { slug, content: '---\ntitle: Note\n---\nHarbor notes.' } : { slug, content: 'Harbor notes.' };
-  return dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] })
+  const params = tool === 'put_page' ? { slug, content: '---\ntitle: Note\n---\nHarbor notes.' }
+    : tool === 'extract_entities' ? { text: 'Lunch with Kim Example went well.', source_slug: slug } : { slug, content: 'Harbor notes.' };
+  return dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId: src, takesHoldersAllowList: ['world'] })
     .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written',
       (e: { code?: string }) => String(e.code));
 }
@@ -89,6 +115,134 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
       await seed(arm.engine, arm.backend);
       const outcome = await write(arm.engine, 'carol-example', 'put_page', 'notes/by-carol');
       expect({ backend: arm.backend, outcome }).toEqual({ backend: arm.backend, outcome: 'access_labelled_only_unnamed' });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a labelled-only member\'s extract_entities stub on a source where no reader label applies is refused as put_page refuses it, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      const outcome = await write(arm.engine, 'carol-example', 'extract_entities', 'notes/lunch');
+      const stub = await arm.engine.getPage('people/kim-example', { sourceId: SRC });
+      expect({ backend: arm.backend, outcome, stub }).toEqual({ backend: arm.backend, outcome: 'access_labelled_only_unnamed', stub: null });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  // put_page refuses a remote write that removes a page's readable_by line (remoteReadersChecked); reviving the page
+  // needs its revision there. On the default source the member's own stamp would supply a line instead.
+  test('a member\'s extract_entities stub over a soft-deleted page whose readers name it keeps that page and is refused as put_page refuses dropping readers, on every arm', async () => {
+    const slug = 'people/kim-example';
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      await arm.engine.putPage(slug, { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example notes for alice and bob.', timeline: '',
+        frontmatter: { readable_by: ['member:alice-example', 'member:bob-example'] } } as never, { sourceId: SRC });
+      await arm.engine.softDeletePage(slug, { sourceId: SRC });
+      const extract = await write(arm.engine, 'bob-example', 'extract_entities', 'notes/lunch');
+      const page = await arm.engine.getPage(slug, { sourceId: SRC, includeDeleted: true } as never);
+      expect({ backend: arm.backend, extract, deleted: page?.deleted_at != null, readers: page?.frontmatter?.readable_by ?? null, text: page?.compiled_truth })
+        .toEqual({ backend: arm.backend, extract: 'readable_by_invalid', deleted: true, readers: ['member:alice-example', 'member:bob-example'], text: 'Kim Example notes for alice and bob.' });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+  // Must-fix A: the folder rules a remote write's readers rested on at preparation are read again inside the write. A
+  // rule removed while the call ran used to leave the new page with no reader limit: a labelled-only member's page it
+  // could not read back, or a default-source member's page every reader of the source reads.
+  test('a labelled-only member\'s put_page under a folder rule that names it, with the rule removed while the write runs, is refused and stores nothing, on every arm', async () => {
+    const slug = 'notes/by-carol';
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await proposeRevision(arm.engine, SRC, [{ id: 'carol-notes', prefix: 'notes/', readable_by: ['member:carol-example'] }], { origin: 'cli', store: 'database' });
+      const race = removeRuleDuring(arm.engine, 'readSlugFolderRules', SRC, slug);
+      let outcome: string;
+      try { outcome = await write(arm.engine, 'carol-example', 'put_page', slug); } finally { race.restore(); }
+      const page = await arm.engine.getPage(slug, { sourceId: SRC });
+      expect({ backend: arm.backend, fired: race.fired(), rules: await arm.engine.readSlugFolderRules(SRC, slug), outcome, page })
+        .toEqual({ backend: arm.backend, fired: true, rules: null, outcome: 'access_labelled_only_unnamed', page: null });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a labelled-only member\'s extract_entities stub under a folder rule that names it, with the rule removed while the write runs, is refused and stores nothing, on every arm', async () => {
+    const slug = 'people/kim-example';
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await proposeRevision(arm.engine, SRC, [{ id: 'carol-people', prefix: 'people/', readable_by: ['member:carol-example'] }], { origin: 'cli', store: 'database' });
+      await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      const race = removeRuleDuring(arm.engine, 'readSlugFolderRules', SRC, slug);
+      let outcome: string;
+      try { outcome = await write(arm.engine, 'carol-example', 'extract_entities', 'notes/lunch'); } finally { race.restore(); }
+      const stub = await arm.engine.getPage(slug, { sourceId: SRC });
+      expect({ backend: arm.backend, fired: race.fired(), outcome, stub })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'access_labelled_only_unnamed', stub: null });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a default-source member\'s put_page left unstamped because a folder rule lists it, with the rule removed while the write runs, is refused and stores nothing, on every arm', async () => {
+    const slug = 'notes/by-bob';
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await proposeRevision(arm.engine, 'default', [{ id: 'bob-notes', prefix: 'notes/', readable_by: ['member:bob-example'] }], { origin: 'cli', store: 'database' });
+      const race = removeRuleDuring(arm.engine, 'listAccessRules', 'default', null);
+      let outcome: string;
+      try { outcome = await write(arm.engine, 'bob-example', 'put_page', slug, 'default'); } finally { race.restore(); }
+      const page = await arm.engine.getPage(slug, { sourceId: 'default' });
+      expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+  // Must-fix B: the steps after a page is found used to find it again by its slug. A page the owner saved over it meanwhile
+  // (same row, new revision) then took the derived trust tier, the timeline entry and the backlink. A new stub now saves
+  // with its timeline entry and backlink in one transaction, so no save can land between them; the guard that remains is
+  // the existing page's later steps, which run at the revision the call read, so that is the path this test races.
+  test('a page the owner saves over a member\'s existing extract_entities target before its later steps run keeps its tier and takes no timeline entry or backlink, on every arm', async () => {
+    const slug = 'people/kim-example';
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      await arm.engine.putPage(slug, { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example works on the harbor.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      const target = arm.engine as unknown as { transaction: (fn: unknown) => Promise<unknown>; getPage: (...args: unknown[]) => Promise<unknown> };
+      const { transaction: original, getPage: originalGetPage } = target;
+      const owner: { saved: { id: number; tier: string | undefined } | null } = { saved: null };
+      let read = false;
+      target.getPage = async function (this: unknown, ...args: unknown[]) {
+        const found = await originalGetPage.apply(this, args);
+        if (args[0] === slug) read = true;
+        return found;
+      };
+      // The owner's save lands at the first transaction the call opens after it read the page: its id-and-revision-guarded
+      // later step.
+      target.transaction = async function (this: unknown, fn: unknown) {
+        if (read && !owner.saved) {
+          owner.saved = { id: 0, tier: undefined };
+          const page = await maintenanceTransaction(arm.engine, tx => tx.putPage(slug, { type: 'person', title: 'Kim Example', compiled_truth: 'Private notes the owner keeps.',
+            timeline: '', frontmatter: {} } as never, { sourceId: SRC }), { tier: 'operator_curated', origin: { channel: 'cli' } });
+          const [row] = await arm.engine.readPageTrustRows({ ids: [Number(page.id)] });
+          owner.saved = { id: Number(page.id), tier: row?.trust_tier };
+        }
+        return original.call(this, fn);
+      };
+      let outcome: string;
+      try { outcome = await write(arm.engine, 'bob-example', 'extract_entities', 'notes/lunch'); } finally { target.transaction = original; target.getPage = originalGetPage; }
+      const page = await arm.engine.getPage(slug, { sourceId: SRC });
+      const [row] = page ? await arm.engine.readPageTrustRows({ ids: [Number(page.id)] }) : [];
+      const seen = {
+        backend: arm.backend, outcome, replacedSameRow: owner.saved !== null && page !== null && Number(page.id) === owner.saved.id,
+        text: page?.compiled_truth, tierKept: row?.trust_tier === owner.saved?.tier,
+        timeline: (await arm.engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never)).length,
+        links: (await arm.engine.getLinks(slug, { sourceId: SRC } as never)).map(l => l.to_slug),
+      };
+      expect(seen).toEqual({ backend: arm.backend, outcome: 'written', replacedSameRow: true, text: 'Private notes the owner keeps.', tierKept: true, timeline: 0, links: [] });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

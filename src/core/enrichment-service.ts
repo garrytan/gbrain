@@ -15,7 +15,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
-import { OperationError } from './ops/contract.ts';
+import { OperationError, opError } from './ops/contract.ts';
 import { waitForCapacity } from './backoff.ts';
 import { quarantineMarkers } from './extraction-review.ts';
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
@@ -25,21 +25,21 @@ import { portableSegment, RESERVED_DEVICE_NAME, segmentByteBudget, truncateUtf8 
 // (the same parse→chunk→embed pipeline put_page uses) instead of a bare
 // engine.putPage, so fresh entity pages land in the retrieval surface
 // (content_chunks + embeddings) — the #2163 concept-page precedent.
-import { importFromContent } from './import-file.ts';
 import { serializeMarkdown } from './markdown.ts';
-import { isAvailable } from './ai/gateway.ts';
+import { EntityCreateRaced, existingEntityTarget, onWrittenStub, stubPlanSource, writeEntityStub, type WrittenStub } from './enrichment-stub-write.ts';
 // #4222: shared generic-token reject list — same list gates the by-mention
 // gazetteer and drives the junk_entity_hubs doctor check.
 import { isJunkEntityName } from './entity-name-quality.ts';
+import { validateSlug } from './utils.ts';
 import { followRetirement } from './entities/resolve.ts';
 import { confirmedCoMembers } from './entity-identity.ts';
 import type { SearchResult } from './types.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
-import { remoteTargetHidden } from './persistence/page-visibility.ts';
+import { remoteReadPolicySql, remoteTargetHidden, remoteTargetUnreadable } from './persistence/page-visibility.ts';
 import { resolveExcludePrivatePages } from './search/private-visibility.ts';
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
-import { deriveTrust, derivedMaintenanceTransaction, lowerDerivedPage, lowerDerivedPageIn, lowerToDerivedTier } from './trust/taint.ts';
+import { deriveTrust, lowerDerivedPageIn, lowerToDerivedTier, type TaintRef } from './trust/taint.ts';
 import { derivedGateConfig, derivedGateInput, recordTimelineFlag, timelineRowAllowed } from './trust/derived-gate.ts';
 import { assessTimelineForGate } from './write-gate.ts';
 import { renderTimelineEntry, spliceTimelineBlock } from './timeline-write-through.ts';
@@ -79,7 +79,23 @@ export interface EnrichmentTrustOptions {
   ctx?: OperationContext;
   /** GBRA-431: the source page exists but the remote caller cannot read it, so it is treated exactly as a missing page (no taint read from it, no backlink to it). */
   sourceHidden?: boolean;
+  /**
+   * secrets.on_write redacted the source slug, so the stored slug is its redacted spelling, which names no page: no
+   * backlink is made to it, and its timeline entry carries no link. `pageId` is the page the caller's own slug names
+   * when the caller may read it (that page's trust passes on, read by id so its slug is never stored), else null.
+   */
+  sourceRedacted?: { pageId: number | null };
 }
+
+/** The source page whose trust a stub and its timeline entry restate: by id when its slug was redacted (sourceRedacted). */
+function sourceTaintRef(sourceId: string, request: EnrichmentRequest, opts?: EnrichmentTrustOptions): TaintRef {
+  const pageId = opts?.sourceRedacted?.pageId;
+  if (pageId != null) return { table: 'pages', id: pageId };
+  return { table: 'pages', sourceId, slug: request.sourceSlug, hidden: opts?.sourceHidden === true || opts?.sourceRedacted !== undefined };
+}
+
+/** Whether the stored source slug may take a backlink: not when the caller cannot read the page, or its slug was redacted. */
+const sourceUnlinkable = (opts?: EnrichmentTrustOptions) => opts?.sourceHidden === true || opts?.sourceRedacted !== undefined;
 
 export interface EnrichmentResult {
   slug: string;
@@ -209,14 +225,30 @@ interface ManagedEntity {
   derivation: Awaited<ReturnType<typeof deriveTrust>>;
   sourceId: string;
   sourceSlug: string;
+  /** False when the source slug was redacted: its timeline entry carries no link, so the publication derives no backlink. */
+  sourceLinked: boolean;
   stub: { frontmatter: Record<string, unknown>; content: string; type: 'person' | 'company'; title: string } | null;
   entry: { date: string; summary: string; source: string } | null;
   /** The stub's markdown carries the bullet (the page add_timeline_entry would have left after it). */
   inline: boolean;
 }
 
-/** Everything enrichEntity decides and, on an unmanaged brain, writes; a managed entity comes back as its planned write. */
-async function planEntity(
+/**
+ * Everything enrichEntity decides and, on an unmanaged brain, writes; a managed entity comes back as its planned write.
+ * A stub whose slug a page took while the call ran (EntityCreateRaced) is never planned again inside the call, so no
+ * second try runs on a source or grant that changed meanwhile: the name skips as not found for a remote caller and
+ * refuses with the conflict for a local one, and the caller runs the whole call again.
+ */
+async function planEntity(engine: BrainEngine, request: EnrichmentRequest, opts?: EnrichmentTrustOptions): Promise<EnrichmentResult | ManagedEntity> {
+  try { return await planEntityOnce(engine, request, opts); } catch (e) {
+    if (!(e instanceof EntityCreateRaced)) throw e;
+    if (opts?.ctx && opts.ctx.remote !== false && e.skip) return e.skip as EnrichmentResult;
+    throw opError('revision_conflict', `A page appeared at ${request.entityName}'s slug while extract_entities ran; nothing was written for it.`,
+      'Read the page that holds the slug now, then run extract_entities again.');
+  }
+}
+
+async function planEntityOnce(
   engine: BrainEngine,
   request: EnrichmentRequest,
   opts?: EnrichmentTrustOptions,
@@ -225,12 +257,14 @@ async function planEntity(
   const prefix = request.entityType === 'person' ? 'people' : 'companies';
   const candidateSlug = `${prefix}/${entitySegment(base, request.entityType, false)}`;
   const sourceId = opts?.sourceId ?? 'default';
+  // Read before any slug is resolved: a stub write refuses if the source was replaced after the call planned on it.
+  const plannedIncarnation = await stubPlanSource(engine, opts?.ctx, sourceId);
   let slug = await engine.resolveSlugWithAlias(candidateSlug, sourceId);
   // Fail-closed: only an explicit `trusted: true` writes authoritative pages.
   const trusted = opts?.trusted === true;
   const scope = opts?.sourceId ? { sourceId: opts.sourceId } : undefined;
   // #5575 I2: a stub and its timeline row restate the source page's mention, so they carry its taint (capped at agent_written).
-  const derivation = await deriveTrust(engine, [{ table: 'pages', sourceId, slug: request.sourceSlug, hidden: opts?.sourceHidden === true }], { channel: 'derive:enrichment' });
+  const derivation = await deriveTrust(engine, [sourceTaintRef(sourceId, request, opts)], { channel: 'derive:enrichment' });
   const ctx = opts?.ctx;
   // #6262: a managed brain refuses direct writes, so each one goes through the coordinator under the caller's authority.
   const managedBrain = await managedPersistenceEnabled(engine);
@@ -252,14 +286,40 @@ async function planEntity(
   const tierEscalated = suggestedTier < (request.tier || 3); // lower tier number = higher importance
 
   // 3. Check if entity page exists
-  // GBRA-431: a remote caller never writes onto, or learns anything from, an entity page it cannot read: the first
-  // such page met while resolving the slug skips this entity as not found, under the slug its name maps to. A Rust
-  // brain's member read answers no page for a page it hides, so the probe runs whether or not the read found a row.
-  const hidden = async (at: string) => ctx !== undefined && await remoteTargetHidden(engine, ctx.remote, sourceId, at);
+  // GBRA-431: a remote caller never writes onto, or learns anything from, an entity page it cannot read. Each such page
+  // met while resolving the slug is resolved as if neither it nor an alias to it existed: the name goes on to the
+  // fallbacks a missing page reaches, under the slugs a missing page takes, so the reply, the refusal text and what the
+  // call writes never depend on the hidden page or name its slug. A Rust brain's member read answers no page for a page
+  // it hides, so the probe runs whether or not the read found a row.
+  let hiddenSeen = false;
+  const visible = async <P>(asked: string, resolved: string, read: (at: string) => Promise<P | null>): Promise<{ at: string; found: P | null }> => {
+    // An alias whose page is hidden is as if it did not exist, so the name's own slug is read, as without the alias.
+    for (const at of resolved === asked ? [asked] : [resolved, asked]) {
+      if (ctx === undefined || ctx.remote === false) return { at, found: await read(at) };
+      // The page used, its title included, must be the revision the visibility check judged: the page and its revision
+      // come from one snapshot, and the revision is read again after the check. A page that changed between them is read
+      // again; a page that keeps changing is treated as hidden. The engine's own page read still runs, so its refusals for
+      // this caller stand (a seeded Rust store refuses it), and a page that read does not return is hidden.
+      // An alias whose page is gone (purged after the alias was read, so no hidden row is left to judge) leads nowhere:
+      // the name's own slug is read, so the refusal or the new page never takes the slug the purged page had.
+      let missingAlias = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const snapshot = await engine.readPageSnapshot(at, { sourceId });
+        const engineRead = await read(at);
+        const hidden = (snapshot !== null && engineRead === null) || await remoteTargetHidden(engine, ctx.remote, sourceId, at);
+        if ((snapshot?.revision ?? null) !== ((await engine.readPageSnapshot(at, { sourceId }))?.revision ?? null)) continue;
+        if (!hidden && (snapshot !== null || at === asked)) return { at, found: (snapshot?.page ?? null) as P | null };
+        missingAlias = !hidden;
+        break;
+      }
+      if (!missingAlias) hiddenSeen = true;
+    }
+    return { at: asked, found: null };
+  };
   const notFound = (): EnrichmentResult => ({ slug: candidateSlug, action: 'skipped', skipped_reason: 'page_not_found', tier, backlinkCreated: false,
     timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated });
-  let existingPage = await engine.getPage(slug, scope);
-  if (await hidden(slug)) return notFound();
+  let existingPage: Awaited<ReturnType<BrainEngine['getPage']>>;
+  ({ at: slug, found: existingPage } = await visible(candidateSlug, slug, at => engine.getPage(at, scope)));
   // F8: a page whose title maps to this slug base names this entity; any other page at the slug may name another one.
   const namesEntity = (title: string | undefined) => entitySlugBase(title ?? '') === base;
   if (!existingPage || !namesEntity(existingPage.title)) {
@@ -267,9 +327,8 @@ async function planEntity(
     const legacy = legacyAsciiEntitySlug(request.entityName, request.entityType);
     let legacyFound = false;
     if (legacy !== candidateSlug && !/^(people|companies)\/$/.test(legacy)) {
-      const legacySlug = await engine.resolveSlugWithAlias(legacy, sourceId);
-      const legacyPage = await engine.getPage(legacySlug, { sourceId });
-      if (await hidden(legacySlug)) return notFound();
+      const resolvedLegacy = await engine.resolveSlugWithAlias(legacy, sourceId);
+      const { at: legacySlug, found: legacyPage } = await visible(legacy, resolvedLegacy, at => engine.getPage(at, { sourceId }));
       // The legacy slug is lossy (José -> people/jos), so only reuse a page that names this entity.
       const same = (t: string) => t.normalize('NFC').trim().toLowerCase();
       if (legacyPage && same(legacyPage.title ?? '') === same(request.entityName)) { slug = legacySlug; existingPage = legacyPage; legacyFound = true; }
@@ -277,9 +336,8 @@ async function planEntity(
     // An over-budget name an older gbrain minted at its cut slug with no hash tag; that slug is shared by every name with the same prefix.
     const untagged = `${prefix}/${portableSegment(base, true, request.entityType)}`;
     if (!legacyFound && !existingPage && untagged !== candidateSlug) {
-      const untaggedSlug = await engine.resolveSlugWithAlias(untagged, sourceId);
-      const untaggedPage = await engine.getPage(untaggedSlug, scope);
-      if (await hidden(untaggedSlug)) return notFound();
+      const resolvedUntagged = await engine.resolveSlugWithAlias(untagged, sourceId);
+      const { at: untaggedSlug, found: untaggedPage } = await visible(untagged, resolvedUntagged, at => engine.getPage(at, scope));
       if (untaggedPage && namesEntity(untaggedPage.title)) { slug = untaggedSlug; existingPage = untaggedPage; legacyFound = true; }
     }
     // An escaped slug (Aux -> companies/aux-company) can be another entity's natural slug, and a natural slug can be
@@ -290,9 +348,9 @@ async function planEntity(
       (candidateSlug !== `${prefix}/${base}` || slugifyEntity(existingPage.title ?? '', request.entityType) === candidateSlug);
     if (heldByOther) {
       const tagged = `${prefix}/${entitySegment(base, request.entityType, true)}`;
-      const taggedSlug = tagged === candidateSlug ? null : await engine.resolveSlugWithAlias(tagged, sourceId);
-      const taggedPage = taggedSlug === null ? null : await engine.getPage(taggedSlug, scope);
-      if (taggedSlug !== null && await hidden(taggedSlug)) return notFound();
+      const resolvedTagged = tagged === candidateSlug ? null : await engine.resolveSlugWithAlias(tagged, sourceId);
+      const { at: taggedSlug, found: taggedPage } = resolvedTagged === null ? { at: null, found: null }
+        : await visible(tagged, resolvedTagged, at => engine.getPage(at, scope));
       if (taggedSlug === null || (taggedPage && !namesEntity(taggedPage.title))) {
         return { slug, action: 'skipped', skipped_reason: 'entity_slug_taken', tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated };
@@ -312,10 +370,23 @@ async function planEntity(
     if (live.slug !== slug) { slug = live.slug; existingPage = await engine.getPage(slug, { sourceId }); }
   }
   let action: 'created' | 'updated' | 'skipped';
+  // The row the timeline entry and backlink go to, and only to (onWrittenStub): the stub this call saved, or the existing
+  // page a checked caller found, at the revision read now.
+  let stub: WrittenStub | null = null;
+  // One entity commits whole or not at all: its stub (when new), its timeline entry and its backlink are saved in one
+  // transaction (mentionIn), so a refusal or a fault at any step stores nothing for the name.
+  let mentioned: Mentioned = { timelineAdded: false, backlinkCreated: false };
+  // Read before any write transaction opens (the gate's config is read on the engine, never inside the write).
+  const mentionIn = managed ? null : await unmanagedMention(engine, ctx, opts, request, sourceId, scope, () => slug, derivation);
 
   if (existingPage) {
     // UPDATE path — add timeline entry
     action = 'updated';
+    if (!managed) {
+      const target = await existingEntityTarget(engine, ctx, sourceId, slug, Number(existingPage.id), existingPage.title, plannedIncarnation);
+      if (target === 'missing') return notFound();
+      stub = target;
+    }
   } else {
     // #4222: refuse to MINT a page for a junk entity name — a single
     // generic token ("Will", "Info", "Chief", "Unknown") or a bare
@@ -324,18 +395,12 @@ async function planEntity(
     // Existing pages are user-visible and stay trusted (CK12 precedent);
     // only creation is gated — no auto-delete, ever.
     if (isJunkEntityName(request.entityName)) {
-      return {
-        slug,
-        action: 'skipped',
-        tier,
-        backlinkCreated: false,
-        timelineAdded: false,
-        mentionCount,
-        mentionSources,
-        suggestedTier,
-        tierEscalated,
-      };
+      return { slug, action: 'skipped', tier, backlinkCreated: false, timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated };
     }
+    // An unmanaged brain writes a stub directly, so a name whose resolution met a page the caller cannot read is never
+    // created over it: it answers as not found (a missing page would get a stub here). A managed brain refuses every new
+    // stub below, so a hidden page and a missing one stop the call alike.
+    if (hiddenSeen && !managed) return notFound();
     // CREATE path — new entity page
     const title = request.entityName;
     const type = request.entityType;
@@ -350,62 +415,37 @@ async function planEntity(
     };
     if (managed) {
       // No direct-write fallback: a refusal or a pending write reaches the caller as its envelope.
-      return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: { frontmatter, content, type, title }, entry: null, inline: false,
+      return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: !sourceUnlinkable(opts), stub: { frontmatter, content, type, title }, entry: null, inline: false,
         result: { slug, action: 'created', ...(!trusted ? { quarantined: true } : {}), tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
-    } else try {
-      // #3994: canonical import pipeline so the stub is chunked (+ embedded
-      // when a provider is configured) and reachable by the recall arms.
-      const md = serializeMarkdown(frontmatter, content, '', { type, title, tags: [] });
-      await importFromContent(engine, slug, md, {
-        noEmbed: !isAvailable('embedding'), writeGate: derivedGateInput(derivation.trust),
-        ...(opts?.sourceId ? { sourceId: opts.sourceId } : {}),
-      });
-      await lowerDerivedPage(engine, derivation, sourceId, slug);
-    } catch (e) {
-      // Fail-open fallback: a pipeline error (parse edge case, size guard)
-      // must never regress the batch — the pre-#3994 direct write still
-      // produces a page (unchunked, but present + reviewable). Warn loudly:
-      // silence here would hide that the stub is invisible to vector recall
-      // until the next `gbrain embed --stale` / re-import sweep.
-      process.stderr.write(
-        `[enrich] import pipeline failed for stub ${slug} (${e instanceof Error ? e.message : String(e)}); ` +
-        'falling back to a direct unchunked write — the page exists but is not chunked/embedded until re-imported.\n',
-      );
-      await derivedMaintenanceTransaction(engine, derivation, async tx => {
-        const page = await tx.putPage(slug, { title, type, compiled_truth: content, timeline: '', frontmatter }, scope);
-        return { result: page, rows: [{ table: 'pages', id: page.id, sourceId }] };
-      });
     }
+    // A page that appeared at the slug since the call looked is never written over: the name skips or refuses (planEntity).
+    // The timeline entry and backlink are saved in the stub's own write transaction, after the stub is lowered.
+    try {
+      stub = await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title }, plannedIncarnation,
+        afterSave: async tx => { mentioned = await mentionIn!(tx); } });
+    } catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
-  if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, stub: null, entry: null, inline: false,
+  if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: !sourceUnlinkable(opts), stub: null, entry: null, inline: false,
     result: { slug, action, tier, backlinkCreated: false, timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
 
-  // 4. Add timeline entry
-  let timelineAdded = false;
-  try {
-    const entry = timelineEntryFor(request.sourceSlug, request.context);
-    // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
-    const assessment = assessTimelineForGate(entry, derivedGateInput(derivation.trust), await derivedGateConfig(engine));
-    const write = async (tx: BrainEngine) => {
-      const added = await tx.addTimelineEntry(slug, entry, scope); // gbrain-allow-direct-insert: auto-timeline reconciliation triggered by entity reference in source markdown
-      if (added) await recordTimelineFlag(tx, assessment, { slug, source_id: sourceId, ...entry });
-      return true;
-    };
-    timelineAdded = timelineRowAllowed(assessment) && await maintenanceTransaction(engine, write, derivation.trust);
-  } catch {
-    // Timeline add failed (page might not support it)
+  // 4-5. An existing page takes its timeline entry and backlink in one transaction: on the row and revision the call
+  // found, while the caller's grant and source still allow the write (onWrittenStub), or for a caller left as before in
+  // one maintenance transaction. A refused recheck stores neither; a fault in either step refuses the name.
+  if (action === 'updated') {
+    // The source page's key is locked with the entity's, in one sorted acquisition, so two calls that mention each
+    // other's pages never lock them in opposite orders; a source slug no page key accepts is left to the step, which
+    // refuses it after the recheck as before. A refused recheck wrote nothing, so the name answers as not found.
+    let done: { value: Mentioned } | null;
+    try {
+      done = stub ? await onWrittenStub(engine, stub, mentionIn!, derivation.trust, sourceUnlinkable(opts) || !lockableSlug(request.sourceSlug) ? [] : [{ sourceId, slug: request.sourceSlug }])
+        : { value: await maintenanceTransaction(engine, mentionIn!, derivation.trust) };
+    } catch (error) { throw mentionRefusal(slug, error); }
+    if (!done) return notFound();
+    mentioned = done.value;
   }
-
-  // 5. Add backlink from entity to source
-  let backlinkCreated = false;
-  if (!opts?.sourceHidden) try {
-    await engine.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
-    backlinkCreated = true;
-  } catch {
-    // Link might already exist
-  }
+  const { timelineAdded, backlinkCreated } = mentioned;
 
   return {
     slug,
@@ -419,6 +459,50 @@ async function planEntity(
     suggestedTier,
     tierEscalated,
   };
+}
+
+/** What an entity's mention steps saved: its timeline entry (written or already there) and its backlink. */
+interface Mentioned { timelineAdded: boolean; backlinkCreated: boolean }
+
+/**
+ * An unmanaged entity's timeline entry and backlink, as one step inside the transaction that saves them (the stub's own
+ * write transaction, or the existing page's onWrittenStub transaction), so they commit with the stub or not at all.
+ * The gate assessment is read before that transaction opens.
+ *
+ * D2, checked before the link: the source page's key is locked, then the page is read; a remote caller links only to a
+ * live page it can read at that point, and any caller only to a page row that exists. Otherwise the step saves no link
+ * and the timeline entry still commits, so the reply is the one a missing source page gets.
+ */
+async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | undefined, opts: EnrichmentTrustOptions | undefined,
+  request: EnrichmentRequest, sourceId: string, scope: { sourceId: string } | undefined, slugNow: () => string,
+  derivation: Awaited<ReturnType<typeof deriveTrust>>): Promise<(tx: BrainEngine) => Promise<Mentioned>> {
+  const entry = timelineEntryFor(request.sourceSlug, request.context, opts?.sourceRedacted === undefined);
+  // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
+  const assessment = assessTimelineForGate(entry, derivedGateInput(derivation.trust), await derivedGateConfig(engine));
+  const remoteCaller = ctx !== undefined && ctx.remote !== false;
+  return async tx => {
+    const slug = slugNow();
+    let timelineAdded = false;
+    if (timelineRowAllowed(assessment)) {
+      const added = await tx.addTimelineEntry(slug, entry, scope); // gbrain-allow-direct-insert: auto-timeline reconciliation triggered by entity reference in source markdown
+      if (added) await recordTimelineFlag(tx, assessment, { slug, source_id: sourceId, ...entry });
+      timelineAdded = true;
+    }
+    if (sourceUnlinkable(opts)) return { timelineAdded, backlinkCreated: false };
+    await tx.lockPageKeys([{ sourceId, slug: request.sourceSlug }]);
+    const linkable = remoteCaller ? !await remoteTargetUnreadable(tx, ctx!.remote, sourceId, request.sourceSlug)
+      : !!await tx.readPageSnapshot(request.sourceSlug, { sourceId }); // a live page only: a deleted source page gets no backlink
+    if (!linkable) return { timelineAdded, backlinkCreated: false };
+    await tx.addLink(slug, request.sourceSlug, `Entity mention from ${request.sourceSlug}`, undefined, undefined, undefined, undefined, opts?.sourceId ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId } : undefined); // gbrain-allow-direct-insert: auto-link reconciliation triggered by entity reference in source markdown
+    return { timelineAdded, backlinkCreated: true };
+  };
+}
+
+/** A fault in an entity's mention steps, as the typed refusal that names it (enrichEntities adds the entities written before it). */
+function mentionRefusal(slug: string, error: unknown): unknown {
+  if (error instanceof OperationError) return error;
+  return opError('internal_error', `extract_entities could not save the timeline entry or backlink for ${slug}, so it stored nothing for this name.`,
+    'Run extract_entities again on the same text; entities already written are updated, not duplicated. If it fails again, report it with gbrain doctor --json.');
 }
 
 /**
@@ -437,8 +521,10 @@ export async function enrichEntities(
   let pending: Array<{ step: ManagedEntity; name: string }> = [];
   const refused = (e: unknown, name: string) => {
     // #6262: a managed refusal stops the batch and says which entities were already written.
-    if (e instanceof OperationError && results.length) {
-      e.why = `${e.why ?? ''} ${results.length} of ${requests.length} entities were written before ${name}: ${results.map(r => r.slug).join(', ')}. Run extract_entities again on the same text once the write can commit; written entities are updated, not duplicated.`.trim();
+    // A skipped entity wrote nothing, so only the entities that were written are named.
+    const written = results.filter(r => r.action !== 'skipped');
+    if (e instanceof OperationError && written.length) {
+      e.why = `${e.why ?? ''} ${written.length} of ${requests.length} entities were written before ${name}: ${written.map(r => r.slug).join(', ')}. Run extract_entities again on the same text once the write can commit; written entities are updated, not duplicated.`.trim();
     }
     return e;
   };
@@ -458,12 +544,14 @@ export async function enrichEntities(
     if (config?.throttle !== false) {
       await waitForCapacity({ maxAttempts: 5 }); // shorter timeout for batch items
     }
-    const plan = () => planEntity(engine, req, { trusted: config?.trusted, sourceId: config?.sourceId, ctx: config?.ctx, sourceHidden: config?.sourceHidden });
-    let step: EnrichmentResult | ManagedEntity;
-    try {
-      step = await plan();
-      if ('managed' in step && pending.some(entry => entry.step.result.slug === (step as ManagedEntity).result.slug)) { await flush(); step = await plan(); }
-    } catch (e) { throw refused(e, req.entityName); }
+    // A name refused while it is planned stops the call, but the entities planned before it are written first (a
+    // failure there stops the call in their place), so the refusal names every entity that was written.
+    const plan = async () => {
+      try { return await planEntity(engine, req, { trusted: config?.trusted, sourceId: config?.sourceId, ctx: config?.ctx, sourceHidden: config?.sourceHidden, sourceRedacted: config?.sourceRedacted }); }
+      catch (e) { await flush(); throw refused(e, req.entityName); }
+    };
+    let step = await plan();
+    if ('managed' in step && pending.some(entry => entry.step.result.slug === (step as ManagedEntity).result.slug)) { await flush(); step = await plan(); }
     if ('managed' in step) pending.push({ step, name: req.entityName });
     else settle(step, req.entityName);
     if (pending.length >= MANAGED_ENTITY_BATCH) await flush();
@@ -475,16 +563,36 @@ export async function enrichEntities(
 /** Entities a managed batch submits at once: put_pages' page cap (page-batch.ts PAGE_BATCH_MAX_PAGES). */
 const MANAGED_ENTITY_BATCH = 50;
 
-const timelineEntryFor = (sourceSlug: string, context: string) =>
-  ({ date: new Date().toISOString().split('T')[0] ?? '', summary: `Referenced in [${sourceSlug}](${sourceSlug}) — ${context}`, source: sourceSlug });
+/** Whether a page key accepts `slug` (lockPageKeys validates every key's slug). */
+function lockableSlug(slug: string): boolean {
+  try { validateSlug(slug); return true; } catch { return false; }
+}
 
-/** Completes a managed entity's plan with its timeline bullet: the gate decides whether it is written and whether a stub carries it inline. */
+/** A mention's timeline entry; `linked: false` (a redacted source slug) leaves out the link a managed publication would turn into a backlink. */
+const timelineEntryFor = (sourceSlug: string, context: string, linked = true) =>
+  ({ date: new Date().toISOString().split('T')[0] ?? '', summary: `Referenced in ${linked ? `[${sourceSlug}](${sourceSlug})` : sourceSlug} — ${context}`, source: sourceSlug });
+
+/**
+ * Completes a managed entity's plan with its timeline bullet: the gate decides whether it is written and whether a stub
+ * carries it inline. An entity is one unit: until a managed entity publishes as one write, a name that needs a new stub
+ * (whose trust lowering, and a flagged bullet, follow it as separate writes) is refused here, before anything is written
+ * for it, so no stub ever commits without its bullet or its tier. A page the caller cannot read resolves as a missing
+ * one (planEntityOnce), so a hidden page and a missing one stop the call alike.
+ */
 async function managedEntity(engine: BrainEngine, step: ManagedEntity, context: string): Promise<ManagedEntity> {
-  const entry = timelineEntryFor(step.sourceSlug, context);
+  if (step.stub !== null) throw managedSecondWrite(step.result.slug, 'a new entity page');
+  const entry = timelineEntryFor(step.sourceSlug, context, step.sourceLinked);
   // #5575 B3: the caller's context lands on the entity page, so it passes the write gate at the derived tier.
   const assessment = assessTimelineForGate(entry, derivedGateInput(step.derivation.trust), await derivedGateConfig(engine));
   if (!timelineRowAllowed(assessment)) return step;
-  return { ...step, entry, inline: step.stub !== null && assessment.verdict === 'allow' && renderTimelineEntry(entry, step.result.slug) !== null };
+  return { ...step, entry, inline: false };
+}
+
+/** The typed refusal of a managed entity that would take more than one write. */
+function managedSecondWrite(slug: string, what: string): OperationError {
+  return opError('managed_extract_stub_unavailable',
+    `extract_entities did not write ${slug}: on a managed brain, ${what} takes more than one write, so nothing was written for this name.`,
+    'Create the entity page with put_page (its timeline entry inline), then run extract_entities again; entities already written are updated, not duplicated.');
 }
 
 /** A stub's markdown; an inline bullet is spliced into its timeline, as add_timeline_entry would after it. */
@@ -499,7 +607,9 @@ function stubMarkdown(step: ManagedEntity): string {
  * G6: writes planned managed entities as page-mutation batches: every entity's first write (its stub, or its bullet),
  * then the bullets of stubs whose bullet the gate flagged. A stub's page is lowered to the derived tier after it lands;
  * an unknown-tier derivation lowers its new timeline row as on an unmanaged brain. G5: the bullet's [source](source) link
- * is the backlink, derived by the publication from the page's markdown. Each entity settles on its own.
+ * is the backlink, derived by the publication from the page's markdown. Each entity settles on its own. While
+ * managedEntity refuses a new stub, every step here is an existing page's bullet; the stub paths stay for the single
+ * publication that replaces them.
  */
 async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[]): Promise<Array<EnrichmentResult | { error: unknown }>> {
   if (!steps.length) return [];
@@ -534,16 +644,31 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
     const slug = step.result.slug;
     try {
       const response = reply?.response;
-      // The door stamps agent_written or external_untrusted; an unknown-tier derivation lowers its new row as on an unmanaged brain.
+      // The door stamps agent_written (an unknown-tier derivation declares no content origin); the second write lowers the
+      // row as on an unmanaged brain. A duplicate is lowered too, so a retry after a failed lowering still lowers the entry.
+      // The second write finds the row again by its content, so it lowers only while the caller still reads the page
+      // (rechecked under the page's lock) and only a row at agent_written: a row another writer saved, or saved again
+      // between the two writes, at a higher tier keeps it.
       const stored = !response ? undefined : step.inline ? renderTimelineEntry(step.entry!, slug)!.canonical
-        : response.status === 'ok' ? response.entry as { date: string; summary: string; source: string } | undefined : undefined;
+        : response.status === 'ok' || response.reason === 'duplicate' ? response.entry as { date: string; summary: string; source: string } | undefined : undefined;
       if (stored && step.derivation.trust.tier === 'unknown') await coordinatedDatabaseWrite(ctx, 'extract_entities', slug, [slug], async tx => {
+        if (await remoteTargetHidden(tx, ctx.remote, step.sourceId, slug)) return;
         const rows = await tx.executeRaw<{ id: number }>(`SELECT te.id FROM timeline_entries te JOIN pages p ON p.id=te.page_id
-          WHERE p.source_id=$1 AND p.slug=$2 AND te.date=$3::date AND te.summary=$4 AND COALESCE(te.source,'')=$5`, [step.sourceId, slug, stored.date, stored.summary, stored.source]);
+          WHERE p.source_id=$1 AND p.slug=$2 AND te.date=$3::date AND te.summary=$4 AND COALESCE(te.source,'')=$5
+            AND te.trust_tier='agent_written'`, [step.sourceId, slug, stored.date, stored.summary, stored.source]);
         await lowerToDerivedTier(tx, 'timeline_entries', rows.map(row => Number(row.id)), step.derivation.trust);
       }, step.derivation.trust);
+      // D2: a source page the caller cannot read, or one with no live row, answers as a missing one, so the reply never
+      // says a link to it exists. One read checks the link, both live rows and the caller's read policy on the linked
+      // row, so a page renamed, replaced or made private around the read is judged as the row the link names. Only the
+      // entity page's own edge counts (no origin, or the entity page itself): an edge another page made, such as a
+      // private page's frontmatter, is never reported — and one whose origin page was purged (origin_page_id SET NULL)
+      // is still a frontmatter edge, so the no-origin arm counts markdown and wikilink edges only.
+      const readable = ctx.remote === false ? 'TRUE' : await remoteReadPolicySql(engine, 't');
       const backlinkCreated = (await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
-        WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 LIMIT 1`, [step.sourceId, slug, step.sourceSlug])).length > 0;
+        WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL
+          AND ((l.origin_page_id IS NULL AND l.link_source IN ('markdown','wikilink-resolved')) OR l.origin_page_id=f.id) AND (${readable}) LIMIT 1`,
+        [step.sourceId, slug, step.sourceSlug])).length > 0;
       return { ...step.result, timelineAdded: step.entry !== null, backlinkCreated };
     } catch (error) { return { error }; }
   }));

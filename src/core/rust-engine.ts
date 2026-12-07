@@ -159,6 +159,8 @@ export interface OpenRustEngineOptions {
  * disconnect rolled it back, so a later call on its engine rejects `engine_closed`.
  */
 export interface RustTransactionScope {
+  /** Raw saved-row readback is allowed only in an explicitly opened write transaction. */
+  writeTransaction?: boolean;
   readonly root: RustEngine;
   readonly brain: StoreBrain;
   live: boolean;

@@ -212,7 +212,7 @@ type Prepared = { snapshot: PageSnapshot; keysBefore: RelationshipKey[] };
  * origin read (the caller's snapshot or a fresh one) against the expected revision and incarnation. The store checks
  * the origin again inside its call. Also reads the origin's relationship keys before the write.
  */
-async function prepareDerived(brain: StoreBrain, origins: DerivedLinkOrigin[], opts: Array<DerivedLinkReplacementOptions | undefined>): Promise<Prepared[]> {
+async function prepareDerived(engine: RustEngine, brain: StoreBrain, origins: DerivedLinkOrigin[], opts: Array<DerivedLinkReplacementOptions | undefined>): Promise<Prepared[]> {
   // derived-links.ts: an origin whose caller did not prime the pack relation semantics primes them before the keys read.
   if (opts.some(o => !o?.semanticsPrimed)) {
     await primeRelationSemantics({ getConfig: key => getConfig(brain, key), listConfigKeys: prefix => listConfigKeys(brain, prefix) });
@@ -224,7 +224,7 @@ async function prepareDerived(brain: StoreBrain, origins: DerivedLinkOrigin[], o
   const temporal = temporalStore(brain);
   const prepared: Prepared[] = [];
   for (const origin of origins) {
-    const snapshot = origin.snapshot !== undefined ? origin.snapshot : await readPageSnapshot(brain, origin.slug, { sourceId: origin.sourceId });
+    const snapshot = origin.snapshot !== undefined ? origin.snapshot : await readPageSnapshot.call(engine, brain, origin.slug, { sourceId: origin.sourceId });
     assertPageRevision(snapshot, { expectedRevision: origin.expectedRevision });
     if (!snapshot || snapshot.sourceIncarnation !== origin.sourceIncarnation || snapshot.page.deleted_at) {
       throw new Error('Derived link origin changed or was deleted');
@@ -279,17 +279,17 @@ async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOr
  * write transaction, on a transaction-bound clone a savepoint. The edges, the wanted rows and the temporal and
  * relationship state commit together, or none do, even when a caller catches the failure inside its own transaction.
  */
-function atomically<T>(engine: RustEngine, member: string, body: (brain: StoreBrain) => Promise<T>): Promise<T> {
-  return (engine as unknown as BrainEngine).transaction(tx => body((tx as unknown as RustEngine).openStore(member).brain));
+function atomically<T>(engine: RustEngine, member: string, body: (brain: StoreBrain, engine: RustEngine) => Promise<T>): Promise<T> {
+  return (engine as unknown as BrainEngine).transaction(tx => body((tx as unknown as RustEngine).openStore(member).brain, tx as unknown as RustEngine));
 }
 
 export const replaceDerivedLinks = async function replaceDerivedLinks(this: RustEngine, _brain: StoreBrain, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions): Promise<Counts> {
   const item = derivedItem('replaceDerivedLinks', origin, links, opts);
-  return atomically(this, 'replaceDerivedLinks', async (brain) => {
+  return atomically(this, 'replaceDerivedLinks', async (brain, engine) => {
     // Wanted rows lock registered sources (lockRegisteredSourceIds) after the store publish commits: assert first, so a
     // store without serialized_transactions refuses before the replacement is written.
     if (opts?.wanted?.producers.length) assertStoreSerializedTransactions(brain, 'replaceDerivedLinks.wanted');
-    const [prepared] = await prepareDerived(brain, [origin], [opts]);
+    const [prepared] = await prepareDerived(engine, brain, [origin], [opts]);
     const [result] = await publish(brain, 'replaceDerivedLinks', [origin], [item]);
     await finishDerived(brain, prepared!, item, opts);
     return result!;
@@ -306,9 +306,9 @@ export const replaceDerivedLinksBatch = async function replaceDerivedLinksBatch(
   items: readonly DerivedLinkBatchItem[]): Promise<Counts[]> {
   const wire = items.map(item => derivedItem('replaceDerivedLinksBatch', item.origin, item.links, item.opts));
   if (!wire.length) return [];
-  return atomically(this, 'replaceDerivedLinksBatch', async (brain) => {
+  return atomically(this, 'replaceDerivedLinksBatch', async (brain, engine) => {
     if (items.some(item => item.opts?.wanted?.producers.length)) assertStoreSerializedTransactions(brain, 'replaceDerivedLinksBatch.wanted');
-    const prepared = await prepareDerived(brain, items.map(item => item.origin), items.map(item => item.opts));
+    const prepared = await prepareDerived(engine, brain, items.map(item => item.origin), items.map(item => item.opts));
     const results = await publish(brain, 'replaceDerivedLinksBatch', items.map(item => item.origin), wire);
     for (const [i, item] of items.entries()) await finishDerived(brain, prepared[i]!, wire[i]!, item.opts);
     return results;

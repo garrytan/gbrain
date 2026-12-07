@@ -99,6 +99,7 @@ test/engine-parity/delete-page.test.ts	5	0
 test/engine-parity/derivation-inputs.test.ts	5	0
 test/engine-parity/derivation-purge-record.test.ts	5	0
 test/engine-parity/derivation-sweep.test.ts	4	0
+test/engine-parity/derived-edge-nonowner-proof.test.ts	2	0
 test/engine-parity/disabled-member-writes.test.ts	6	0
 test/engine-parity/distinct-page-writers.test.ts	2	0
 test/engine-parity/doctor-acc.test.ts	9	0
@@ -130,7 +131,7 @@ test/engine-parity/enclosed-plain-root.test.ts	6	0
 test/engine-parity/enforced-member-reads.test.ts	8	0
 test/engine-parity/entity-anchor-reads.test.ts	2	0
 test/engine-parity/entity-basename.test.ts	3	0
-test/engine-parity/entity-card-option-reads.test.ts	6	0
+test/engine-parity/entity-card-option-reads.test.ts	10	0
 test/engine-parity/entity-card-references.test.ts	2	0
 test/engine-parity/entity-card-timeline.test.ts	2	0
 test/engine-parity/entity-fuzzy.test.ts	3	0
@@ -142,6 +143,7 @@ test/engine-parity/eval-harness-reads.test.ts	35	0
 test/engine-parity/export-bytes.test.ts	2	0
 test/engine-parity/extract-all-segmented.test.ts	1	0
 test/engine-parity/extract-bookkeeping.test.ts	2	0
+test/engine-parity/extract-entities-review-fixes.test.ts	0	0
 test/engine-parity/extract-takes-reads.test.ts	9	0
 test/engine-parity/extract-takes.test.ts	2	0
 test/engine-parity/extraction.test.ts	7	0
@@ -287,6 +289,7 @@ test/engine-parity/mcp-get-tags.test.ts	1	0
 test/engine-parity/meeting-pages.test.ts	1	0
 test/engine-parity/meetings-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/meetings-sync.test.ts	1	0
+test/engine-parity/member-write-rechecks.test.ts	0	0
 test/engine-parity/member-writes-hidden-entities.test.ts	16	0
 test/engine-parity/member-writes-on-hidden-pages.test.ts	19	0
 test/engine-parity/memory-mutation-reads.test.ts	6	0

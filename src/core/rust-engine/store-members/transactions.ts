@@ -35,6 +35,7 @@ import type { RustStore, StoreBrain } from '../store.ts';
 import { assertStoreSerializedTransactions, storeCall } from './common.ts';
 import { readPersistenceBrainId } from './persistence-identity.ts';
 import { readBrainMode } from './writer-release.ts';
+import { accessSessionReadOnly } from '../access-self-check.ts';
 import { WRITE_SCOPE_SETTINGS } from './write-scope.ts';
 
 type TransactionFn<T> = (engine: BrainEngine) => Promise<T>;
@@ -393,9 +394,13 @@ async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string 
 export const transaction = async function transaction<T>(this: RustEngine, brain: StoreBrain, fn: TransactionFn<T>, opts?: TransactionOptions): Promise<T> {
   if (this._txScope) {
     if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
-    return savepoint(this as BoundEngine, brain, fn);
+    const writeTransaction = this._txScope.writeTransaction;
+    if (opts?.readOnly === true || accessSessionReadOnly()) this._txScope.writeTransaction = false;
+    try { return await savepoint(this as BoundEngine, brain, fn); }
+    finally { this._txScope.writeTransaction = writeTransaction; }
   }
   return this._openTransaction(opts, (scope) => withHeldPageKeys(null, (held) => {
+    scope.writeTransaction = opts?.readOnly !== true && !accessSessionReadOnly();
     const bound = boundEngine(this, scope, held);
     // Lane LM slice 3: a managed operation on a multi-user store asserts the host fence and every managed lease it holds
     // inside this writing transaction, on every run of the callback (managed-operations.ts). No managed operation: no extra step.

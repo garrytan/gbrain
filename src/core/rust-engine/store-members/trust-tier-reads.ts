@@ -241,6 +241,7 @@ export const beginSnapshotRead = async function beginSnapshotRead(this: RustEngi
   const scope = this._txScope;
   if (scope?.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'beginSnapshotRead' });
   if (!scope || opts?.readOnly !== true) return;
+  scope.writeTransaction = false;
   try {
     await scope.brain.setTransactionReadOnly();
   } catch (error) {

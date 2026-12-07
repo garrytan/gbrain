@@ -663,6 +663,13 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       await declarePublication(tx);
       const journal = await tx.publicationJournalStore();
       const liveBinding = await guardOwnership(tx, journal, row, hostId);
+      // F2: a remote member's page takes the readers source default's sharing gives it, decided at this transaction's
+      // commit check (folderReadersStillHold through noGrantFloorReads). Lock default and this source FOR SHARE before
+      // the locked membership read below and the page keys: a change to default's federation that started before this
+      // write (runFederate holds every source row its scan found, missing a source registered after) then commits
+      // first and the fresh sharing check refuses the page unstamped, while a change that starts later waits for this
+      // write. Share locks only, taken first, so neither side waits on a lock the other takes after: no new cycle.
+      if (row.authority.remote) await tx.lockRegisteredSourceIds([...new Set(['default', row.source_id])]);
       if (prepared.sourceExclusive && !prepared.exclusiveSources?.length) await tx.lockSourceForUpdate(row.source_id);
       if (prepared.exclusiveSources?.length) await lockCoreSources(tx, prepared.sourceExclusive ? [row.source_id, ...prepared.exclusiveSources] : prepared.exclusiveSources);
       if (binding && String(liveBinding?.owner_epoch) !== String(binding.owner_epoch)) throw opError('owner_unavailable', 'Owner epoch changed before publication.',
@@ -689,7 +696,9 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         snapshot = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
         // A rename moves an existing page (its old slug is an additional key): not a new page.
         createdPage = snapshot === null && !prepared.additionalPageKeys?.length;
-        await authorizePageVisibility(tx, row.authority, row.slug);
+        // F3: in this publication transaction the owner-only check reads the owner key FOR SHARE, so an owner change
+        // still running commits first and the check refuses with its result.
+        await authorizePageVisibility(tx, row.authority, row.slug, { lock: true });
         if ((snapshot?.page.id ?? null) !== row.page_id && !rememberAcceptsPageCreatedSince(row, snapshot)) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted page was deleted or recreated.');
         await assertUnboundPublication(tx, row, snapshot?.page.source_path);
         if ((snapshot?.revision ?? null) !== prepared.observedRevision) throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');

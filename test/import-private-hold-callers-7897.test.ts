@@ -23,7 +23,7 @@ const AUDITED: Record<string, Audit> = {
   'src/core/cycle/pattern-claim-sources.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 're-serializes the stored page' },
   'src/core/cycle/patterns.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 're-serializes the stored page' },
   'src/core/cycle/synthesize-verify.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'the verified rewrite of a page gbrain synthesized' },
-  'src/core/enrichment-service.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'a stub whose frontmatter gbrain builds (serializeMarkdown)' },
+  'src/core/enrichment-stub-write.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'a stub whose frontmatter gbrain builds (serializeMarkdown)' },
   'src/core/generations/adapters/page.ts': { calls: { importFromContent: 1 }, disposition: 'derived', why: 'a stored preimage or a producer page gbrain serializes' },
   'src/core/import-file.ts': { calls: { importFromContent: 2 }, disposition: 'held', why: 'the identity-move retry passes the caller\'s options; importFromFile holds before it imports' },
   'src/core/minions/handlers/ingest-capture.ts': { calls: { importFromContent: 1 }, disposition: 'held', why: 'the shared import options set holdNoncanonicalPrivate (#7880)' },

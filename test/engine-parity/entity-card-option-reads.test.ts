@@ -43,10 +43,17 @@
  *    fresh brain per command, so no search runs before the card.
  *  - Seam: none. Real engines, typed methods only.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
+import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { openPrincipalSession } from '../../src/core/rust-engine/principal-session.ts';
+import { remoteCallerAccess } from '../../src/core/access/caller.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { resolvedMultiuser } from './rust-arm.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { Link, PageInput } from '../../src/core/types.ts';
-import { createSource, parityArms, sorted } from './harness.ts';
+import { createSource, parityArms, resetArm, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { TERMINAL_AUDIT_SOURCE } from '../../src/core/facts/audit-sources.ts';
 import { readReferrerGroups, readReferrerPage, readTargetReferences, type ReferrerScope } from '../../src/core/mentions/referrers.ts';
@@ -55,7 +62,7 @@ import { operations } from '../../src/core/operations.ts';
 import { awaitPendingLastRetrievedWrites } from '../../src/core/last-retrieved.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 
 const ALICE = 'people/alice-example';
 const ACME = 'companies/acme-example';
@@ -401,4 +408,130 @@ describe('engine parity: the referrer reads under the flag filter and with an un
       return out;
     },
   );
+});
+
+// Receiver regression: no supplied origin snapshot may hide the store member's transaction-scoped read.
+describe('engine parity: derived link snapshot receiver', () => {
+    parityTest('replacement without origin.snapshot keeps its outside transaction receiver', {
+      methods: ['putPage', 'readPageSnapshot', 'replaceDerivedLinks', 'getLinks'],
+    }, async engine => {
+      const mode = 'outside' as 'outside' | 'inside' | 'batch';
+      const slug = `notes/receiver-${mode}`;
+      const target = 'notes/receiver-target';
+      await engine.putPage(target, page('Receiver target'));
+      const replace = async (tx: BrainEngine) => {
+        // For inside mode the origin exists only in this transaction, not in the outer engine's snapshot.
+        await tx.putPage(slug, page('Receiver origin'));
+        const snapshot = (await tx.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        const origin = { slug, sourceId: 'default', expectedRevision: snapshot.revision, sourceIncarnation: snapshot.sourceIncarnation };
+        const links: LinkBatchInput[] = [{ from_slug: slug, to_slug: target, from_source_id: 'default', to_source_id: 'default',
+          link_type: 'mentions', link_source: 'markdown', context: 'receiver proof' }];
+        const result = mode === 'batch' ? (await tx.replaceDerivedLinksBatch([{ origin, links }]))[0]! : await tx.replaceDerivedLinks(origin, links);
+        return result;
+      };
+      const counts = mode === 'inside' ? await engine.transaction(replace) : await replace(engine);
+      const links = (await engine.getLinks(slug, { sourceId: 'default' })).map(row => `${row.from_slug}>${row.to_slug}:${row.link_type}`);
+      expect(counts).toEqual({ created: 1, removed: 0 });
+      expect(links).toEqual([`${slug}>${target}:mentions`]);
+      return { counts, links };
+    });
+    parityTest('replacement without origin.snapshot keeps its inside transaction receiver', {
+      methods: ['putPage', 'readPageSnapshot', 'replaceDerivedLinks', 'getLinks', 'transaction'],
+    }, async engine => {
+      const mode = 'inside' as 'outside' | 'inside' | 'batch';
+      const slug = `notes/receiver-${mode}`;
+      const target = 'notes/receiver-target';
+      await engine.putPage(target, page('Receiver target'));
+      const replace = async (tx: BrainEngine) => {
+        // For inside mode the origin exists only in this transaction, not in the outer engine's snapshot.
+        await tx.putPage(slug, page('Receiver origin'));
+        const snapshot = (await tx.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        const origin = { slug, sourceId: 'default', expectedRevision: snapshot.revision, sourceIncarnation: snapshot.sourceIncarnation };
+        const links: LinkBatchInput[] = [{ from_slug: slug, to_slug: target, from_source_id: 'default', to_source_id: 'default',
+          link_type: 'mentions', link_source: 'markdown', context: 'receiver proof' }];
+        const result = mode === 'batch' ? (await tx.replaceDerivedLinksBatch([{ origin, links }]))[0]! : await tx.replaceDerivedLinks(origin, links);
+        return result;
+      };
+      const counts = mode === 'inside' ? await engine.transaction(replace) : await replace(engine);
+      const links = (await engine.getLinks(slug, { sourceId: 'default' })).map(row => `${row.from_slug}>${row.to_slug}:${row.link_type}`);
+      expect(counts).toEqual({ created: 1, removed: 0 });
+      expect(links).toEqual([`${slug}>${target}:mentions`]);
+      return { counts, links };
+    });
+    parityTest('replacement without origin.snapshot keeps its batch transaction receiver', {
+      methods: ['putPage', 'readPageSnapshot', 'replaceDerivedLinksBatch', 'getLinks'],
+    }, async engine => {
+      const mode = 'batch' as 'outside' | 'inside' | 'batch';
+      const slug = `notes/receiver-${mode}`;
+      const target = 'notes/receiver-target';
+      await engine.putPage(target, page('Receiver target'));
+      const replace = async (tx: BrainEngine) => {
+        // For inside mode the origin exists only in this transaction, not in the outer engine's snapshot.
+        await tx.putPage(slug, page('Receiver origin'));
+        const snapshot = (await tx.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        const origin = { slug, sourceId: 'default', expectedRevision: snapshot.revision, sourceIncarnation: snapshot.sourceIncarnation };
+        const links: LinkBatchInput[] = [{ from_slug: slug, to_slug: target, from_source_id: 'default', to_source_id: 'default',
+          link_type: 'mentions', link_source: 'markdown', context: 'receiver proof' }];
+        const result = mode === 'batch' ? (await tx.replaceDerivedLinksBatch([{ origin, links }]))[0]! : await tx.replaceDerivedLinks(origin, links);
+        return result;
+      };
+      const counts = mode === 'inside' ? await engine.transaction(replace) : await replace(engine);
+      const links = (await engine.getLinks(slug, { sourceId: 'default' })).map(row => `${row.from_slug}>${row.to_slug}:${row.link_type}`);
+      expect(counts).toEqual({ created: 1, removed: 0 });
+      expect(links).toEqual([`${slug}>${target}:mentions`]);
+      return { counts, links };
+    });
+
+  parityTest('maintenance sweep reconciles links without swallowing a missing receiver', {
+    methods: ['putPage', 'replaceDerivedLinks', 'getLinks'], timeout: 120_000,
+  }, async engine => {
+    const { runMaintenanceSweep } = await import('../../src/core/sweep.ts');
+    await engine.putPage('notes/sweep-target', page('Sweep target'));
+    await engine.putPage('notes/sweep-origin', page('Sweep origin', { compiled_truth: 'See [[notes/sweep-target]].' }));
+    const report = await runMaintenanceSweep(engine, { sourceId: 'default', budgetMs: 60_000, corpus: false,
+      capabilities: { embeddings: { available: false }, extraction: { available: false }, search: 'keyword-only', mode: 'keyless' } });
+    const failed = report.skipped.filter(row => row.reason === 'link_reconcile_failed');
+    expect(failed).toEqual([]);
+    const links = (await engine.getLinks('notes/sweep-origin', { sourceId: 'default' })).map(row => `${row.to_slug}:${row.link_type}`).sort();
+    expect(links).toContain('notes/sweep-target:mentions');
+    return { failed, links };
+  });
+});
+
+
+describe('read-only snapshots keep member page policy', () => {
+  test('alice readOnly snapshot cannot read owner-private or bob-only pages', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const engine = arm.engine;
+      for (const id of ['owner-example', 'alice-example', 'bob-example']) await addMember(engine, id, { kind: 'person', groups: [] });
+      await engine.setConfig('access.owner_member', 'owner-example');
+      await engine.putPage('notes/secret', page('Secret', { frontmatter: { visibility: 'private' } }));
+      await engine.putPage('notes/bob', page('Bob', { frontmatter: { readable_by: ['member:bob-example'] } }));
+      const key = await mintLegacyToken(engine, { name: 'alice-snapshot', scopes: ['read'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: key.id }, { member: 'alice-example' });
+      const read = async () => {
+        const results = [];
+        for (const mode of (arm.backend === 'rust' && resolvedMultiuser(engine) ? ['snapshot', 'principal', 'nested'] : ['snapshot', 'nested']) as Array<'snapshot' | 'principal' | 'nested'>) {
+          results.push(await engine.transaction(async tx => {
+            if (mode !== 'principal') await tx.beginSnapshotRead({ readOnly: true });
+            // SQL snapshot reads use an explicit policy; Rust member sessions enforce it even when omitted.
+            const opts = arm.backend === 'rust' ? {} : { excludePrivate: true };
+            const rows = (reader: BrainEngine) => Promise.all(['notes/secret', 'notes/bob'].map(slug => reader.readPageSnapshot(slug, opts)));
+            return mode === 'nested' ? tx.transaction(rows, { readOnly: true }) : rows(tx);
+          }, mode === 'snapshot' ? { readOnly: true } : undefined));
+        }
+        return results;
+      };
+      let result;
+      if (arm.backend === 'rust' && resolvedMultiuser(engine)) {
+        const session = await openPrincipalSession((engine as unknown as RustEngine).openStore('snapshot-proof'), key.token);
+        try { result = await session.run('readPageSnapshot', { readOnly: true }, read); } finally { session.release(); }
+      } else {
+        const caller = await remoteCallerAccess(engine, { scopes: ['read'], tokenId: key.id, member: { id: 'alice-example', groups: [] } } as never, [], 'http', null, undefined, true);
+        result = await withCallerAccess(caller, read);
+      }
+      expect({ backend: arm.backend, result }).toEqual({ backend: arm.backend, result: arm.backend === 'rust' && resolvedMultiuser(engine) ? [[null, null], [null, null], [null, null]] : [[null, null], [null, null]] });
+    }
+  }, 120_000);
 });

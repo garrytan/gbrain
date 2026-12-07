@@ -49,9 +49,11 @@ export async function excludesPrivateWritesAtAdmission(engine: SqlEngine, remote
  * Recheck after page guards at publication; also hide inaccessible receipt targets. GBRA-218: on a brain with
  * member-access restrictions the writer's identity is re-resolved from the stored principal on every check, so a
  * member disabled or unbound after submission (a queued job, a replay) loses the page before commit, and the
- * member-access part applies even when an operator relaxed privacy.
+ * member-access part applies even when an operator relaxed privacy. `opts.lock` (a publication transaction's check,
+ * F3) reads the owner key FOR SHARE through storedOwnerSpeaksForItself, so the owner-only refusal waits for an owner
+ * change that is still running and answers with its result; the preparation reads stay unlocked.
  */
-export async function authorizePageVisibility(engine: VisibilityEngine, authority: WriteAuthority, page: string): Promise<void> {
+export async function authorizePageVisibility(engine: VisibilityEngine, authority: WriteAuthority, page: string, opts: { lock?: boolean } = {}): Promise<void> {
   if (!authority.remote) return;
   const slug = authorizedSlug(authority, page);
   // GBRA-108 design 1: a labelled-only writer reads only pages that name it, so the empty-identity shortcut (a page every
@@ -70,8 +72,9 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
     }
   }
   // An owner-only source takes remote writes only from the owner speaking for itself, so no other credential plants,
-  // rewrites or probes a page there; the refusal reads like any page it may not see.
-  if ((probe?.owner_only_source ?? await sourceIsOwnerOnly(engine, authority.sourceId)) && !await storedOwnerSpeaksForItself(engine, authority)) {
+  // rewrites or probes a page there; the refusal reads like any page it may not see. Under `lock` (F3) the owner key
+  // is read FOR SHARE, so an owner change still running commits first and the check refuses with its result.
+  if ((probe?.owner_only_source ?? await sourceIsOwnerOnly(engine, authority.sourceId)) && !await storedOwnerSpeaksForItself(engine, authority, undefined, { lock: opts.lock })) {
     throw pageNotVisibleError();
   }
   const ownerOnlyPresent = probe?.owner_only_any;
@@ -219,6 +222,59 @@ export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter:
 }
 
 /**
+ * Inside the write transaction: the folder rules a remote page write's readers rested on at preparation still hold. A
+ * new page a default-source member writer leaves unstamped because folder rules list it (`folderWriter`, from
+ * defaultSourceWriterFolderShared) still falls under rules that list it, and a labelled-only writer's new page is still
+ * named by its readers or by covering rules that list it (assertLabelledOnlyCreate, with its own refusal). The caller
+ * holds the source lock a folder-rule change takes (access/policy.ts lockSource), so a rule removed while the call ran
+ * refuses here and never leaves the page with no reader limit. `what` names the write in the refusal.
+ *
+ * `writerStamp`: preparation gave the write the default-source writer's reader rule (defaultSourceWriterReaders). An
+ * unstamped new page is then left so only while that rule still leaves it unstamped, read again live: no member writer
+ * (defaultSourceMemberWriter: an unbound credential, or a source that is neither default nor federated), the writer the
+ * folder rules list, or the owner. The caller holds the source row lock `sources federate`, a binding's source and an
+ * owner change (access/owner.ts setOwner, clearOwner) take, so a source federated, or an owner changed, while the call
+ * ran refuses here instead of publishing the page shared. The owner is read FOR SHARE, so an owner change still running
+ * on a source registered after it locked the source rows also refuses here once it commits (p2#12). A change to source default's federation, which this check
+ * also reads for another source (noGrantFloorReads), takes every source row (commands/sources.ts runFederate), so it
+ * waits for this page.
+ */
+export async function folderReadersStillHold(tx: BrainEngine, authority: WriteAuthority, slug: string,
+  stored: { deleted_at?: unknown } | null | undefined, frontmatter: unknown, folderWriter: string | null, what: string, writerStamp: boolean): Promise<void> {
+  // Admission records the owner's own authority before any member-liveness read. Losing that authority refuses
+  // publication even when preparation already applied the new owner's member-only reader labels.
+  if (authority.ownerWrite && !await defaultSourceWriterIsOwner(tx, authority.ownerWrite, { lock: true })) {
+    throw opError('revision_conflict', `The owner changed while ${what} ran, so it wrote nothing at ${slug}.`,
+      `Run ${what} again under the current owner policy.`);
+  }
+  const unstampedCreate = !(stored && stored.deleted_at == null) && !hasReaders(frontmatter);
+  if (folderWriter && unstampedCreate && !await defaultSourceWriterFolderShared(tx, authority, authority.sourceId, slug, folderWriter)) {
+    throw opError('revision_conflict', `The folder rules that decide who reads ${slug} changed while ${what} ran, so it wrote nothing there.`,
+      `Run ${what} again: the page then takes the readers the folder rules give it now.`);
+  }
+  if (writerStamp && unstampedCreate) {
+    const writer = await withLiveConfigRead(() => defaultSourceMemberWriter(tx, authority));
+    if (writer && writer !== folderWriter && !await defaultSourceWriterIsOwner(tx, writer, { lock: true })) {
+      throw opError('revision_conflict', `The sharing of source ${authority.sourceId} changed while ${what} ran (it was federated, or its owner changed), so it wrote nothing at ${slug}.`,
+        `Run ${what} again: the page then takes the readers the source's sharing gives it now.`);
+    }
+  }
+  await assertLabelledOnlyCreate(tx, authority, slug, stored, frontmatter);
+}
+
+/**
+ * Inside the write transaction, under the source lock: an owner-only source takes a remote write only from the owner
+ * speaking for itself (authorizePageVisibility's rule), read again so a source made owner-only while the write ran
+ * refuses it, with the refusal a page the caller may not see gets.
+ */
+export async function ownerOnlyWriteStillAllowed(tx: BrainEngine, authority: WriteAuthority): Promise<void> {
+  // F3: the owner key is read FOR SHARE, so an owner change (which writes it after locking the source rows) still
+  // running commits first and this check refuses with its result, instead of a former owner's write passing against
+  // the owner it names while it ran — on a source the change's lock scan never saw too.
+  if (authority.remote && await sourceIsOwnerOnly(tx, authority.sourceId) && !await storedOwnerSpeaksForItself(tx, authority, undefined, { lock: true })) throw pageNotVisibleError();
+}
+
+/**
  * The identities a stored write is checked under, re-resolved live: the principal's member, or (GBRA-231) every entry
  * of the audience it was accepted for, bounded by the principal's live may_act_for. An audience no longer permitted,
  * naming a disabled member or an actor no longer covered (a coded refusal) resolves to the guest identity, which reads
@@ -264,6 +320,15 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
   if (remote === false) return false;
   const policy = memberAccessOnly ? 'access' : await remoteReadPolicyPart(engine);
   return engine.readPageHiddenFromCaller(sourceId, slug, { policy });
+}
+
+/**
+ * D2: whether a remote caller must treat page `slug` of `sourceId` as missing: the caller may not read it, or no live row
+ * holds it (never written, soft-deleted or purged). False for a local caller.
+ */
+export async function remoteTargetUnreadable(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string): Promise<boolean> {
+  if (remote === false) return false;
+  return await remoteTargetHidden(engine, remote, sourceId, slug) || !await engine.readPageSnapshot(slug, { sourceId });
 }
 
 /**
@@ -372,11 +437,13 @@ export async function defaultSourceMemberWriter(engine: BrainEngine, authority: 
  * GST-2059: whether a default-source member writer is the brain owner (config access.owner_member, an enabled member),
  * whose new pages stay shared. A disabled or removed owner member is not the owner here, so its pages keep the stamp.
  */
-export async function defaultSourceWriterIsOwner(engine: Pick<BrainEngine, 'getConfigValues' | 'readLiveMember'>, writer: string | null): Promise<boolean> {
+export async function defaultSourceWriterIsOwner(engine: Pick<BrainEngine, 'getConfigValues' | 'readLiveMember'>, writer: string | null, opts?: { lock?: boolean }): Promise<boolean> {
   if (!writer) return false;
   // The config table itself through the keyed typed read, never `getConfig`: a batch's config snapshot would keep a former
   // owner exempt from the member-only reader labels (master's P-0 fix, test/owner-writer-fresh-read.test.ts).
-  const owner = (await engine.getConfigValues([OWNER_MEMBER_KEY])).find(row => row.key === OWNER_MEMBER_KEY)?.value?.trim();
+  // `lock` (a write's commit check) reads the owner row FOR SHARE: an owner change writes that row, so the check waits
+  // for the change to commit and reads the new owner, on a source the change's lock scan never saw too.
+  const owner = (await engine.getConfigValues([OWNER_MEMBER_KEY], opts?.lock ? { forShare: true } : undefined)).find(row => row.key === OWNER_MEMBER_KEY)?.value?.trim();
   if (!owner || !ACCESS_ID_RE.test(owner) || writer !== `member:${owner}`) return false;
   return (await engine.readLiveMember('member', owner)) !== null;
 }
@@ -386,14 +453,15 @@ export async function defaultSourceWriterIsOwner(engine: Pick<BrainEngine, 'getC
  * live from the stored authority (the request-time twin is ownerSpeaksForItself): no attested actor, no audience, no
  * subagent and no slug fence, stored or live (an OAuth client's bound_slug_prefixes, a local writer's grant ceiling), and the
  * principal's member is the enabled owner now. A credential unbound or fenced, a member disabled or an owner changed after
- * submission is not the owner here.
+ * submission is not the owner here. `opts.lock` (a write's commit check, F3) reads the owner key FOR SHARE, so the
+ * answer waits for an owner change that is still running instead of naming the owner it writes.
  */
-export async function storedOwnerSpeaksForItself(engine: FenceEngine, authority: WriteAuthority, member?: string): Promise<boolean> {
+export async function storedOwnerSpeaksForItself(engine: FenceEngine, authority: WriteAuthority, member?: string, opts?: { lock?: boolean }): Promise<boolean> {
   if (!authority.remote || authority.actingFor || authority.restrictedNamespace || authority.slugPrefixes != null) return false;
   const { principal } = authority;
   if (await engine.readWriterSlugFence(principal) != null) return false;
   const bound = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:')) ?? null;
-  return (member === undefined || bound === member) && defaultSourceWriterIsOwner(engine, bound);
+  return (member === undefined || bound === member) && defaultSourceWriterIsOwner(engine, bound, opts);
 }
 
 /**

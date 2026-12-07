@@ -3290,6 +3290,7 @@
     "maintenance_owned_by_autopilot": 0,
     "maintenance_owned_by_serve": 0,
     "malformed_request": 1,
+    "managed_extract_stub_unavailable": 1,
     "managed_failure_unsettled": 1,
     "managed_pull_skipped": 1,
     "managed_remedy_unavailable": 1,
