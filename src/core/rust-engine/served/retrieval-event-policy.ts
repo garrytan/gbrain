@@ -7,6 +7,8 @@
  * refuses the whole batch with `permission_denied` (nothing written) otherwise:
  *   - the call frame carries a claim (member-claim.ts) and every event names exactly that claim's client;
  *   - each event is well formed and bounded (answer id, op, page and link counts, field sizes);
+ *   - the claim grants a source: a claim whose source list is present but empty grants none (as grantedSources reads
+ *     it), so it stores nothing;
  *   - every page, link target and edge end the event names, that names a stored page, is a page the caller may read
  *     (persistence/page-visibility.ts remotePageAccess) and, when the claim lists sources, in the claim's sources. A
  *     slug that names no page is harmless: the store keeps rows for existing pages only;
@@ -51,9 +53,11 @@ function checked(args: readonly unknown[], claim: MemberClaim): { events: Raw[];
   if (args.length !== 1 || !Array.isArray(events) || events.length < 1 || events.length > MAX_EVENTS) throw refused('event_malformed', `the batch is not 1 to ${MAX_EVENTS} events`);
   const ids = new Set<string>();
   const refs = new Map<string, Ref>();
-  // A non-empty allowlist replaces the scalar source (sourceScopeOpts' precedence). With no allowlist the claim's scalar
-  // source may be the 'default' a claim fills in for an unscoped caller, so no source is checked; page readability still is.
-  const allowed = claim.allowedSources && claim.allowedSources.length > 0 ? new Set(claim.allowedSources) : null;
+  // A listed allowlist replaces the scalar source, as the served reads take it (remote-arg-scope.ts grantedSources): an
+  // empty list grants no source, so the batch stores nothing. With no allowlist the claim's scalar source may be the
+  // 'default' a claim fills in for an unscoped caller, so no source is checked; page readability still is.
+  const allowed = claim.allowedSources ? new Set(claim.allowedSources) : null;
+  if (allowed && allowed.size === 0) throw refused('source_out_of_scope', 'the caller\'s grant names no source');
   const note = (source: unknown, slug: unknown): void => {
     if (!isText(source) || !isText(slug)) throw refused('event_malformed', 'a page or link names no source and slug');
     if (allowed && !allowed.has(source)) throw refused('source_out_of_scope', 'a page or link names a source outside the caller\'s sources');
