@@ -3,7 +3,7 @@
  * (rust/crates/gbrain-store/src/cli_reads/doctor_checkpoints.rs, rust/docs/store/cli-reads-doctor-checkpoints.md).
  *
  * Served from the store: the doctor last-known pair, the latest connector receipt and the facts-absorb failure groups
- * (`ingest_log`), the sync-admission setting's config value, the fence census candidate rows (written by the census,
+ * (`ingest_log`), the sync-admission setting (its config value and the dating row `writeSyncAdmissionStamp` writes), the fence census candidate rows (written by the census,
  * rust/docs/store/cli-reads-doctor-fence.md), and the derived-origin parks whose page is a tombstone (the checkpoint and
  * page records, persistence/diagnostic_checkpoints.rs; any typed `writeOpCheckpointRecord(s)` writes a park), and the
  * soak counter rows (`readSoakCounterRows`, written by the typed `addSoakCounterEvent`).
@@ -47,9 +47,16 @@ export const writeDoctorLastKnown: Member<'writeDoctorLastKnown'> = async (brain
   await storeCall({ member: 'writeDoctorLastKnown' }, () => brain.writeDoctorLastKnown({ op, rows }));
 };
 
-/** The store keeps the config value; the dating row is an `op_checkpoints` row only `writeSyncAdmission` writes (through `executeRaw`), so none exists. */
-export const readSyncAdmissionSettingRow: Member<'readSyncAdmissionSettingRow'> = async (brain, key) =>
-  ({ stored: (await storeCall({ member: 'getConfig' }, () => brain.getConfig(key))) ?? null, row_value: null, set_at: null });
+/**
+ * The store keeps the config value and the dating row (`writeSyncAdmissionStamp`, an `op_checkpoints` row): the row's first
+ * record is `{ value, set_at }`, read here as the SQL's `completed_keys->0->>'value'` and `->>'set_at'`; none when no row is there.
+ */
+export const readSyncAdmissionSettingRow: Member<'readSyncAdmissionSettingRow'> = async (brain, key, op, fingerprint) => {
+  const stored = ((await storeCall({ member: 'getConfig' }, () => brain.getConfig(key))) ?? null) as string | null;
+  const [record] = (await storeCall({ member: 'readOpCheckpointRecords' }, () => brain.readOpCheckpointRecords(op, [fingerprint]))) as Array<Record<string, unknown> | null>;
+  const text = (cell: unknown): string | null => (cell === undefined || cell === null ? null : typeof cell === 'string' ? cell : JSON.stringify(cell));
+  return { stored, row_value: text(record?.value), set_at: text(record?.set_at) };
+};
 
 export const readLatestConnectorReceipt: Member<'readLatestConnectorReceipt'> = async (brain) =>
   (await storeCall({ member: 'readLatestConnectorReceipt' }, () => brain.readLatestConnectorReceipt())) ?? null;
