@@ -17,7 +17,7 @@
  *  - Seam: none. Facts, pages and the withdrawal ledger are seeded through typed members. Fact ids differ between arms, so each
  *    row is named by its fact text.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { readEntityDatedFacts, type FactCandidate } from '../../src/core/search/fact-relevance.ts';
 import { createSource, parityArms } from './harness.ts';
@@ -121,6 +121,9 @@ const view = (r: FactCandidate) => ({
   visibility: r.visibility, value: r.value ?? null, entityFlag: r.entity, ended: r.is_ended ?? null,
 });
 const facts = (rows: FactCandidate[]) => rows.map(r => r.fact);
+
+// TODO: all three engines must hide an ended claim withdrawn under its en_US.utf8 circled-letter fingerprint; this waits for the shared fingerprint helper on master.
+test.todo('an ended fact withdrawn under its en_US circled-letter fingerprint stays out of the dated read');
 
 describe('engine parity: the dated-fact relevance read of one entity', () => {
   parityTest('the active and the ended branch: active rows, ended rows and the rows each branch leaves out', {
