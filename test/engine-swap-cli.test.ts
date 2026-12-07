@@ -125,6 +125,14 @@ describe('engine swap --plan', () => {
     expect(r.stdout).not.toContain('VALUECANARY');
   });
 
+  test('the human plan prints the readiness policy exactly once', async () => {
+    for (const args of [['--to', 'rust', '--plan'], ['--to', 'rust', '--dry-run']]) {
+      const r = await run(args);
+      expect(r.code).toBe(0);
+      expect(r.stdout.match(/Readiness policy:/g) ?? []).toHaveLength(1);
+    }
+  });
+
   test('the human plan prints the minimum in force under criterion 1: the 2-day override until the end of Dec 13 PST, then 14 days', async () => {
     const before = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-14T07:59:59Z') });
     expect(before.stdout).toContain(' 1. [missing] shadow duration, follower lag and clean reconciles: ');
