@@ -1418,4 +1418,28 @@ return finalFourCases;
     const r = run('--root', root); expect(r.code).toBe(c.want); if (c.diagnostic) expect(r.stdout).toContain(c.diagnostic);
   });
 
+  const twoCases = (() => {
+type TwoCase = { id: string; files: Record<string, string>; serde?: boolean; want: number; diagnostic?: string };
+const finalTwoCases: TwoCase[] = [
+  { id: 'F1-empty-all-serde', serde: true, files: { pages: '#[derive(serde::Deserialize)]\npub struct Record {\n #[cfg_attr(all(), serde(default))]\n value: u32,\n}\n' }, want: 1, diagnostic: 'empty_cfg_predicate' },
+  { id: 'F1-empty-any-serde', serde: true, files: { pages: '#[derive(serde::Deserialize)]\npub struct Record {\n #[cfg_attr(any(), serde(default))]\n value: u32,\n}\n' }, want: 1, diagnostic: 'empty_cfg_predicate' },
+  { id: 'F1-nonempty-unix-serde-control', serde: true, files: { pages: '#[derive(serde::Deserialize)]\npub struct Record {\n #[cfg_attr(unix, serde(default))]\n value: u32,\n}\n' }, want: 0 },
+  { id: 'F1-empty-all-direct-control', files: { pages: '#[cfg_attr(all(), allow(dead_code))]\npub struct Record;\n' }, want: 1, diagnostic: 'empty_cfg_predicate' },
+  { id: 'F2-uninvoked-declaration-macro', files: { kv: 'pub struct Ordinary;\nmacro_rules! made { () => { struct Unused; }; }\n', pages: 'use crate::kv::*;\npub fn take(_: Ordinary) {}\n' }, want: 0 },
+  { id: 'F2-uninvoked-sibling-scope-macro', files: { kv: 'pub mod ordinary { pub struct Ordinary; }\nmod sibling { macro_rules! made { () => { struct Unused; }; } }\n', pages: 'use crate::kv::ordinary::*;\npub fn take(_: Ordinary) {}\n' }, want: 0 },
+  { id: 'F2-ordinary-glob-control', files: { kv: 'pub struct Ordinary;\n', pages: 'use crate::kv::*;\npub fn take(_: Ordinary) {}\n' }, want: 0 },
+  { id: 'F2-invoked-generated-glob-control', files: { kv: 'macro_rules! made { () => { pub struct Generated; }; }\nmade!();\n', pages: 'use crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+];
+return finalTwoCases;
+})();
+  for (const c of twoCases) it(`closing ${c.id}`, () => {
+    const root = mkdtempSync(join(tmpdir(), 'store-final-two-')); tempDirs.push(root);
+    const files = { lib: 'pub mod kv;\npub mod pages;\npub mod facts;\n', kv: '', pages: '', facts: '', ...c.files };
+    for (const [n, text] of Object.entries(files)) { const p = join(root, STORE_SRC, n + '.rs'); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); }
+    const data = join(root, 'rust/scripts/store-boundaries'); mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, 'domains.tsv'), 'kv\tcore\npages\tpages\nfacts\tfacts\n');
+    for (const n of ['allowlist.tsv', 'baseline.tsv']) writeFileSync(join(data, n), '\n');
+    const r = run('--root', root); expect(r.code).toBe(c.want); if (c.diagnostic) expect(r.stdout).toContain(c.diagnostic);
+  });
+
 });

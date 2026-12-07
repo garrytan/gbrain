@@ -339,7 +339,7 @@ export function analyzeCrate(crateDir) {
           const compact = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
           if (compact === 'test' || isTestCfg(/^cfg\((.*)\)$/.exec(compact)?.[1])) pendingTest = true;
           const attrName = attr.some(t => t.t === 'serde') ? 'serde' : attr[0]?.t;
-          if (['cfg', 'cfg_attr'].includes(attrName)) {
+          if (['cfg', 'cfg_attr'].includes(attr[0]?.t)) {
             if (/\b(?:any|all)\(\)/.test(compact)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
             if (!pendingTest) conditionalBinding = true;
           }
@@ -504,7 +504,7 @@ export function analyzeCrate(crateDir) {
                 else if (body[k + 1]?.t === '$') generated.push('*');
               }
             }
-            macroDefinitions.push({ name, owner: current.owner, file, pos: toks[i].pos, generated });
+            macroDefinitions.push({ name, module: current.module, owner: current.owner, file, pos: toks[i].pos, generated });
             scanPaths(i + 4, end, current, test(), { macroBody: true });
             i = end;
             continue;
@@ -675,7 +675,7 @@ export function analyzeCrate(crateDir) {
   for (const ref of references.filter(r => r.isUse)) {
     const name = ref.segs.at(-1);
     const importTargets = resolvePath(ref.segs, ref.scope, ref.test);
-    if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.owner === t.value.owner && d.generated.length))) {
+    if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.module === t.value && d.generated.length && macroCalls.some(c => c.name === d.name && c.scope.module === d.module)))) {
       diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'globs cannot import from a module with macro-generated items');
     }
     for (const def of macroDefinitions) {
