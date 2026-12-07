@@ -2237,6 +2237,44 @@ for (const backend of testBackends()) {
       }, { remote: true, transport: 'http', sessionId: 'sess-sealed', sourceId: 'default', advisoryDedup: sealedDedup });
       const sealed2Json = JSON.parse(sealed2.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
       expect(sealed2Json.dangling_links?.findings.map(f => f.target)).toEqual(['people/sealed-missing']);
+      // Fresh sealed facade ALSO enforces the 4-scan concurrency cap (5th scan drops with 0 getPage calls).
+      const sealedCapGates: Array<() => void> = [];
+      let sealedCapEntered = 0;
+      let onSealedCapFull!: () => void;
+      const sealedCapFull = new Promise<void>(resolve => { onSealedCapFull = resolve; });
+      const freshSealedCap = new Proxy(Object.preventExtensions({}), {
+        get(_t, prop) {
+          if (prop === 'getPage') {
+            return async (slug: string, opts?: unknown) => {
+              if (slug === 'notes/sealed-cap-hold') {
+                sealedCapEntered++;
+                await new Promise<void>(r => {
+                  sealedCapGates.push(r);
+                  if (sealedCapGates.length === MAX_INFLIGHT_ADVISORIES_PER_ENGINE) onSealedCapFull();
+                });
+                return null;
+              }
+              return harness.engine.getPage(slug, opts as any);
+            };
+          }
+          const v = Reflect.get(harness.engine, prop, harness.engine);
+          return typeof v === 'function' ? v.bind(harness.engine) : v;
+        },
+        defineProperty() { throw new TypeError('cannot define property on fresh sealed facade'); },
+      }) as unknown as BrainEngine;
+      const sealedCapScans = Array.from({ length: MAX_INFLIGHT_ADVISORIES_PER_ENGINE }, () =>
+        danglingLinksForCommittedWrite({ ...makeCtx({ remote: false }), engine: freshSealedCap }, { ...slotRow, slug: 'notes/sealed-cap-hold' }),
+      );
+      try {
+        await sealedCapFull;
+        expect(sealedCapEntered).toBe(MAX_INFLIGHT_ADVISORIES_PER_ENGINE);
+        const fifthSealed = await danglingLinksForCommittedWrite({ ...makeCtx({ remote: false }), engine: freshSealedCap }, { ...slotRow, slug: 'notes/sealed-cap-hold' });
+        expect(fifthSealed).toBeUndefined();
+        expect(sealedCapEntered).toBe(MAX_INFLIGHT_ADVISORIES_PER_ENGINE);
+      } finally {
+        for (const r of sealedCapGates) r();
+        await Promise.all(sealedCapScans);
+      }
 
       // 9b) Rendered replay passed through filterWriteResponse a second time preserves replay marker (never suppressed)
       const { createAdvisoryCallSidecar, markReplayedWriteResponse } = await import('../src/core/persistence/page-advisories.ts');

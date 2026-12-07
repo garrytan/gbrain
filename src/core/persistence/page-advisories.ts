@@ -162,16 +162,18 @@ function hasProjectionSensitiveText(text: string): boolean {
   return text.includes('\0') || text.includes('<!--');
 }
 
-function engineInflightCounter(engine: object): { count: number } | null {
+const sealedInflightFallback = { count: 0 };
+
+function engineInflightCounter(engine: object): { count: number } {
   const existing = (engine as Record<symbol, unknown>)[ENGINE_ADVISORY_INFLIGHT_SYMBOL] as { count: number } | undefined;
   if (existing) return existing;
-  if (!Object.isExtensible(engine)) return null;
+  if (!Object.isExtensible(engine)) return sealedInflightFallback;
   const created = { count: 0 };
   try {
     Object.defineProperty(engine, ENGINE_ADVISORY_INFLIGHT_SYMBOL, { value: created, enumerable: false, configurable: true });
     return created;
   } catch {
-    return null;
+    return sealedInflightFallback;
   }
 }
 
@@ -186,12 +188,12 @@ function withAdvisoryDeadline<T>(
   fn: (deadline: number) => Promise<T | undefined>,
 ): Promise<T | undefined> {
   const counter = engineInflightCounter(engine);
-  if (counter && counter.count >= MAX_INFLIGHT_ADVISORIES_PER_ENGINE) return Promise.resolve(undefined);
-  if (counter) counter.count += 1;
+  if (counter.count >= MAX_INFLIGHT_ADVISORIES_PER_ENGINE) return Promise.resolve(undefined);
+  counter.count += 1;
   const deadline = Date.now() + budgetMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const work = Promise.resolve().then(() => fn(deadline)).finally(() => {
-    if (counter) counter.count = Math.max(0, counter.count - 1);
+    counter.count = Math.max(0, counter.count - 1);
   });
   const timeout = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => resolve(undefined), budgetMs);
