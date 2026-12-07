@@ -31,7 +31,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentSizeHold, frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
-import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, isReplayedAdmissionRow, type WriteAdmission } from './journal.ts';
+import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, type WriteAdmission } from './journal.ts';
 import { submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
 import { currentVerifiedLocalWriter, hostIdFor, readLocalWriter, registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -283,8 +283,13 @@ export async function submitPageMutation(ctx: OperationContext,
   const brainId = cached ? cachedPreadmitBrain(ctx.engine) : undefined;
   // Phase 4.4: the admission transaction runs on the warm single-write lane when it is free.
   // GST-1387: an explicit wait_ms also bounds the refresh-fence wait, so wait_ms 0 is refused at once, never held.
-  const admit = (admission: WriteAdmission) => withRefreshFenceBudget(() => onPersistenceLane(ctx.engine, transaction => admitWrite(ctx.engine, admission, undefined, transaction),
-    () => admitWrite(ctx.engine, admission)), wireWaitMs !== undefined ? waitMs() : undefined);
+  let replayedAtAdmit = false;
+  const admitHooks = { onReplay: () => { replayedAtAdmit = true; } };
+  const admit = (admission: WriteAdmission) => {
+    replayedAtAdmit = false;
+    return withRefreshFenceBudget(() => onPersistenceLane(ctx.engine, transaction => admitWrite(ctx.engine, admission, undefined, transaction, admitHooks),
+      () => admitWrite(ctx.engine, admission, undefined, undefined, admitHooks)), wireWaitMs !== undefined ? waitMs() : undefined);
+  };
   let row: WriteRequest;
   try { row = await admit(brainId ? { ...prepared.admission, brainId } : prepared.admission); }
   catch (error) {
@@ -294,7 +299,6 @@ export async function submitPageMutation(ctx: OperationContext,
     if (prepared.prior) return finishSettled(await waitForWrite(ctx.engine, prepared.prior, ctx.config, waitMs()), true);
     row = await admit(prepared.admission);
   }
-  const replayedAtAdmit = isReplayedAdmissionRow(ctx.engine, row);
   const settled = await waitForWrite(ctx.engine, row, ctx.config, waitMs());
   const response = await finishSettled(settled, replayedAtAdmit);
   emitFenceNotice(ctx, response, row.slug);
@@ -306,7 +310,7 @@ export async function submitPageMutation(ctx: OperationContext,
   }
   const merged = { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
     ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) };
-  return input.includeDanglingLinks ? copyWriteAdvisoryMarkers(ctx.engine, response, merged) : merged;
+  return input.includeDanglingLinks ? copyWriteAdvisoryMarkers(ctx.advisorySidecar, response, merged) : merged;
 }
 
 /**

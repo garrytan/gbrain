@@ -34,7 +34,7 @@ import { cliRenderContext, orderNotices, redactForTransport, renderAction, rende
 import { cliOnlyRefusal, isCallable } from '../core/ops/callable.ts';
 import { hostFix, scopeDeniedError } from '../core/ops/op-fix.ts';
 import { mutedNoticeCodes, processNoticeLedger, __resetProcessNoticeLedgerForTests, type NoticeLedger, type NoticeAudience } from '../core/notice-ledger.ts';
-import { applySessionAdvisoryDedup, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
+import { applySessionAdvisoryDedup, createAdvisoryCallSidecar, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { logVerbUsage, recordsFiring, type RecordsFiring } from '../core/verbs/usage-log.ts';
 import { searchCountLine } from '../core/search/keyword-paging.ts';
 import { pageCapLine } from '../core/search/remote-page-cap.ts';
@@ -1375,7 +1375,7 @@ async function dispatchResolvedCall(
   // failure renders the envelope's `notices` key (one block).
   const notices: Notice[] = [];
   ctx.emitNotice = (n) => { if (n) notices.push(n); };
-  let tail: ToolTail | undefined; ctx.emitToolTail = (t) => { tail = t; }; // Wakeshift's addition, appended last on success
+  let tail: ToolTail | undefined; ctx.emitToolTail = (t) => { tail = t; }; const advisorySidecar = createAdvisoryCallSidecar(); ctx.advisorySidecar = advisorySidecar;
 
   try {
     if (ctx.remote !== false && op.requiredScopes?.length) {
@@ -1416,7 +1416,7 @@ async function dispatchResolvedCall(
             'Previews the agent-facing stdio registration; the user reruns it without --dry-run (with --replace and the complete grant when a registration exists).') });
         return op.handler(ctx, safeParams);
       })
-      : await op.handler(ctx, safeParams)), { engine, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
+      : await op.handler(ctx, safeParams)), { sidecar: advisorySidecar, auth: opts.auth, transport: opts.transport, sessionId: ctx.sessionId, sourceId: ctx.sourceId, applyRemoteReadPolicy: ctx.applyRemoteReadPolicy, render: dispatchRenderContext(opts) }, safeParams);
     if (emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
     // Hot memory built before a write (forget, remember, …) is never served after it, on every transport;
     // #6696 (A4): the write's receipt carries the capacity notices (60 s snapshot, at most hourly per scope).

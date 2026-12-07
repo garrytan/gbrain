@@ -101,59 +101,53 @@ export interface DanglingLinksAdvisory {
   fix: Action | RenderedAction;
 }
 
-/** Per-engine WeakMap state for internal advisory metadata (zero symbols on returned objects, zero module state). */
+/** Lifecycle-owned mutable sidecar for per-call advisory metadata (never mutates engine or returned objects; zero module state). */
 interface ResponseAdvisoryMarkers { replayed?: true; skipped?: true; }
 interface AdvisoryInternalMeta { fullFindings: readonly DanglingLinkFinding[]; canReadSource?: (sourceId: string) => boolean; }
-interface EngineAdvisoryState {
-  inflight: number;
+export interface AdvisoryCallSidecar {
   responses: WeakMap<object, ResponseAdvisoryMarkers>;
   advisories: WeakMap<object, AdvisoryInternalMeta>;
 }
-const ENGINE_ADVISORY_STATE_SYMBOL = Symbol('gbrain.advisory_state');
+export function createAdvisoryCallSidecar(): AdvisoryCallSidecar {
+  return { responses: new WeakMap(), advisories: new WeakMap() };
+}
+const ENGINE_ADVISORY_INFLIGHT_SYMBOL = Symbol('gbrain.advisory_inflight');
 export const MAX_INFLIGHT_ADVISORIES_PER_ENGINE = 4;
 
-function advisoryStateFor(engine: object): EngineAdvisoryState {
-  const existing = (engine as Record<symbol, unknown>)[ENGINE_ADVISORY_STATE_SYMBOL] as EngineAdvisoryState | undefined;
-  if (existing) return existing;
-  const created: EngineAdvisoryState = { inflight: 0, responses: new WeakMap(), advisories: new WeakMap() };
-  Object.defineProperty(engine, ENGINE_ADVISORY_STATE_SYMBOL, { value: created, enumerable: false, configurable: true });
-  return created;
-}
-
-function setResponseMarker(engine: object, target: object, patch: ResponseAdvisoryMarkers): void {
-  const map = advisoryStateFor(engine).responses;
-  map.set(target, { ...map.get(target), ...patch });
+function setResponseMarker(sidecar: AdvisoryCallSidecar | undefined, target: object, patch: ResponseAdvisoryMarkers): void {
+  if (!sidecar) return;
+  sidecar.responses.set(target, { ...sidecar.responses.get(target), ...patch });
 }
 
 /** Mark a write response (and its attached advisory, if any) as an idempotent replay of an earlier request_id. */
-export function markReplayedWriteResponse<T extends Record<string, unknown>>(engine: object, response: T): T {
-  setResponseMarker(engine, response, { replayed: true });
-  if (isPlainObject(response.dangling_links)) setResponseMarker(engine, response.dangling_links, { replayed: true });
+export function markReplayedWriteResponse<T extends Record<string, unknown>>(sidecar: AdvisoryCallSidecar | undefined, response: T): T {
+  setResponseMarker(sidecar, response, { replayed: true });
+  if (isPlainObject(response.dangling_links)) setResponseMarker(sidecar, response.dangling_links, { replayed: true });
   return response;
 }
 
-function markSkippedAdvisoryScan<T extends Record<string, unknown>>(engine: object, response: T): T {
-  setResponseMarker(engine, response, { skipped: true });
+function markSkippedAdvisoryScan<T extends Record<string, unknown>>(sidecar: AdvisoryCallSidecar | undefined, response: T): T {
+  setResponseMarker(sidecar, response, { skipped: true });
   return response;
 }
 
-function hasMarker(engine: object | undefined, value: unknown, key: keyof ResponseAdvisoryMarkers): boolean {
-  return engine !== undefined && isPlainObject(value) && advisoryStateFor(engine).responses.get(value)?.[key] === true;
+function hasMarker(sidecar: AdvisoryCallSidecar | undefined, value: unknown, key: keyof ResponseAdvisoryMarkers): boolean {
+  return sidecar !== undefined && isPlainObject(value) && sidecar.responses.get(value)?.[key] === true;
 }
 
-function isSkippedAdvisoryScanResponse(response: Record<string, unknown>, engine?: object): boolean {
-  if (hasMarker(engine, response, 'skipped')) return true;
-  if (isPlainObject(response.receipt) && hasMarker(engine, response.receipt, 'skipped')) return true;
+function isSkippedAdvisoryScanResponse(response: Record<string, unknown>, sidecar?: AdvisoryCallSidecar): boolean {
+  if (hasMarker(sidecar, response, 'skipped')) return true;
+  if (isPlainObject(response.receipt) && hasMarker(sidecar, response.receipt, 'skipped')) return true;
   return false;
 }
 
 /** Preserve write advisory markers (replay + skipped-scan) across response wrappers without mutating returned objects. */
-export function copyWriteAdvisoryMarkers<T extends Record<string, unknown>>(engine: object, from: unknown, to: T): T {
-  if (!isPlainObject(from) || from === to) return to;
-  if (hasMarker(engine, from, 'replayed') || (isPlainObject(from.dangling_links) && hasMarker(engine, from.dangling_links, 'replayed'))) {
-    markReplayedWriteResponse(engine, to);
+export function copyWriteAdvisoryMarkers<T extends Record<string, unknown>>(sidecar: AdvisoryCallSidecar | undefined, from: unknown, to: T): T {
+  if (!sidecar || !isPlainObject(from) || from === to) return to;
+  if (hasMarker(sidecar, from, 'replayed') || (isPlainObject(from.dangling_links) && hasMarker(sidecar, from.dangling_links, 'replayed'))) {
+    markReplayedWriteResponse(sidecar, to);
   }
-  if (hasMarker(engine, from, 'skipped')) markSkippedAdvisoryScan(engine, to);
+  if (hasMarker(sidecar, from, 'skipped')) markSkippedAdvisoryScan(sidecar, to);
   return to;
 }
 
@@ -168,6 +162,24 @@ function sanitizeExplicitSourceId(raw: string | undefined): string | undefined {
   return raw;
 }
 
+/** True when text holds bytes sanitizeRemoteBody can remove or rewrite (NUL or HTML comment fences/markers). */
+function hasProjectionSensitiveText(text: string): boolean {
+  return text.includes('\0') || text.includes('<!--');
+}
+
+function engineInflightCounter(engine: object): { count: number } | null {
+  const existing = (engine as Record<symbol, unknown>)[ENGINE_ADVISORY_INFLIGHT_SYMBOL] as { count: number } | undefined;
+  if (existing) return existing;
+  if (!Object.isExtensible(engine)) return null;
+  const created = { count: 0 };
+  try {
+    Object.defineProperty(engine, ENGINE_ADVISORY_INFLIGHT_SYMBOL, { value: created, enumerable: false, configurable: true });
+    return created;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Hard wall-clock deadline + per-engine concurrency cap (max 4 outstanding scans, matching health.ts).
  * A timed-out scan holds its slot until the underlying promise actually settles so repeated polls
@@ -178,13 +190,13 @@ function withAdvisoryDeadline<T>(
   budgetMs: number,
   fn: (deadline: number) => Promise<T | undefined>,
 ): Promise<T | undefined> {
-  const state = advisoryStateFor(engine);
-  if (state.inflight >= MAX_INFLIGHT_ADVISORIES_PER_ENGINE) return Promise.resolve(undefined);
-  state.inflight += 1;
+  const counter = engineInflightCounter(engine);
+  if (counter && counter.count >= MAX_INFLIGHT_ADVISORIES_PER_ENGINE) return Promise.resolve(undefined);
+  if (counter) counter.count += 1;
   const deadline = Date.now() + budgetMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const work = Promise.resolve().then(() => fn(deadline)).finally(() => {
-    state.inflight = Math.max(0, state.inflight - 1);
+    if (counter) counter.count = Math.max(0, counter.count - 1);
   });
   const timeout = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => resolve(undefined), budgetMs);
@@ -307,7 +319,7 @@ function buildDanglingLinksAdvisory(
     suppressedCount?: number;
     canReadSource?: (sourceId: string) => boolean;
     render?: RenderContext;
-    engine?: object;
+    sidecar?: AdvisoryCallSidecar;
   },
 ): DanglingLinksAdvisory | undefined {
   if (allFindings.length === 0) return undefined;
@@ -337,9 +349,9 @@ function buildDanglingLinksAdvisory(
     };
     const redacted = redactRetrievalOutput([rawAdvisory], {}, { uncapped: false }).results[0]!;
     if (Buffer.byteLength(JSON.stringify(redacted), 'utf8') <= DANGLING_LINKS_MAX_BYTES) {
-      if (meta.engine) {
+      if (meta.sidecar) {
         const redactedAll = redactRetrievalOutput([[...allFindings]], {}, { uncapped: false }).results[0]!;
-        advisoryStateFor(meta.engine).advisories.set(redacted, {
+        meta.sidecar.advisories.set(redacted, {
           fullFindings: redactedAll,
           ...(meta.canReadSource ? { canReadSource: meta.canReadSource } : {}),
         });
@@ -916,8 +928,8 @@ async function scanDanglingLinksForCommittedWrite(
     : undefined;
   if (intentKind && INTERNAL_MANAGED_INTENT_KINDS.has(intentKind)) return { status: 'skipped' };
   if (!row.slug || !row.source_id) return { status: 'skipped' };
-  // Zero-DB fast path for receipt-only scans of newly created (page_id === null, no prior snapshot) link-free puts.
-  if (opts.receiptOnly && (row.operation === 'put_page' || row.operation === 'capture') && row.page_id === null && row.compacted === false && isPlainObject(row.intent) && typeof row.intent.content === 'string' && !row.intent.body_ref && !mayContainInternalLink(row.intent.content)) {
+  // Zero-DB fast path for receipt-only scans of newly created (page_id === null, no prior snapshot) link-free puts without projection-sensitive markers.
+  if (opts.receiptOnly && (row.operation === 'put_page' || row.operation === 'capture') && row.page_id === null && row.compacted === false && isPlainObject(row.intent) && typeof row.intent.content === 'string' && !row.intent.body_ref && !mayContainInternalLink(row.intent.content) && !hasProjectionSensitiveText(row.intent.content)) {
     return { status: 'clean' };
   }
 
@@ -947,7 +959,7 @@ async function scanDanglingLinksForCommittedWrite(
         // Remote receipts never auto-scan quarantined origin bodies (get_page requires explicit include_quarantined + audit).
         if ((ctx.remote !== false || !canReadQuarantined) && isQuarantined(committedPage.frontmatter)) return { status: 'skipped' };
         if (committedPage.knowledge_revision !== committedRevision) return { status: 'skipped' };
-        if (opts.receiptOnly && !mayContainInternalLink(committedPage.compiled_truth) && !mayContainInternalLink(committedPage.timeline ?? '')) {
+        if (opts.receiptOnly && !mayContainInternalLink(committedPage.compiled_truth) && !mayContainInternalLink(committedPage.timeline ?? '') && !hasProjectionSensitiveText(committedPage.compiled_truth) && !hasProjectionSensitiveText(committedPage.timeline ?? '')) {
           return { status: 'clean' };
         }
 
@@ -1033,7 +1045,7 @@ async function scanDanglingLinksForCommittedWrite(
           targetsChecked: extracted.targets.length,
           targetsCapped: extracted.targetsCapped,
           canReadSource,
-          engine: ctx.engine,
+          sidecar: ctx.advisorySidecar,
         });
         return advisory ? { status: 'advisory', advisory } : { status: 'skipped' };
       });
@@ -1065,14 +1077,15 @@ export function attachDanglingLinksToResponse(
   return { ...response, dangling_links: advisory };
 }
 
-/** Strip or replace `dangling_links` on a write response clone (and append_page receipt). */
+/** Strip or replace `dangling_links` on a write response clone (and append_page receipt), preserving sidecar markers. */
 function replaceDanglingLinksOnResponse(
   response: Record<string, unknown>,
   advisory: DanglingLinksAdvisory | undefined,
+  sidecar?: AdvisoryCallSidecar,
 ): Record<string, unknown> {
   const apply = (obj: Record<string, unknown>): Record<string, unknown> => {
     const { dangling_links: _removed, ...rest } = obj;
-    return advisory ? { ...rest, dangling_links: advisory } : { ...rest };
+    return copyWriteAdvisoryMarkers(sidecar, obj, advisory ? { ...rest, dangling_links: advisory } : { ...rest });
   };
   const next = apply(response);
   if (isPlainObject(response.receipt)) next.receipt = apply(response.receipt);
@@ -1091,16 +1104,16 @@ export async function withLiveDanglingLinks(
   opts: { internal?: boolean; replayed?: boolean } = {},
 ): Promise<Record<string, unknown>> {
   if (opts.internal || row.state !== 'committed') {
-    const skipped = markSkippedAdvisoryScan(ctx.engine, { ...response });
-    return opts.replayed ? markReplayedWriteResponse(ctx.engine, skipped) : skipped;
+    const skipped = markSkippedAdvisoryScan(ctx.advisorySidecar, { ...response });
+    return opts.replayed ? markReplayedWriteResponse(ctx.advisorySidecar, skipped) : skipped;
   }
   const scan = await scanDanglingLinksForCommittedWrite(ctx, row);
   const next = scan.status === 'advisory'
     ? attachDanglingLinksToResponse(response, scan.advisory)
     : scan.status === 'skipped'
-      ? markSkippedAdvisoryScan(ctx.engine, { ...response })
+      ? markSkippedAdvisoryScan(ctx.advisorySidecar, { ...response })
       : response;
-  return opts.replayed ? markReplayedWriteResponse(ctx.engine, next) : next;
+  return opts.replayed ? markReplayedWriteResponse(ctx.advisorySidecar, next) : next;
 }
 
 const SESSION_DEDUP_MAX_KEYS = 2_000;
@@ -1130,11 +1143,11 @@ function extractResponseAdvisory(response: Record<string, unknown>): DanglingLin
   return undefined;
 }
 
-function isReplayedWriteResponse(response: Record<string, unknown>, engine?: object): boolean {
-  if (response.replayed === true || hasMarker(engine, response, 'replayed')) return true;
-  if (hasMarker(engine, response.dangling_links, 'replayed')) return true;
-  if (isPlainObject(response.write_request) && (response.write_request.replayed === true || hasMarker(engine, response.write_request, 'replayed'))) return true;
-  if (isPlainObject(response.receipt) && (response.receipt.replayed === true || hasMarker(engine, response.receipt, 'replayed') || hasMarker(engine, response.receipt.dangling_links, 'replayed'))) return true;
+function isReplayedWriteResponse(response: Record<string, unknown>, sidecar?: AdvisoryCallSidecar): boolean {
+  if (response.replayed === true || hasMarker(sidecar, response, 'replayed')) return true;
+  if (hasMarker(sidecar, response.dangling_links, 'replayed')) return true;
+  if (isPlainObject(response.write_request) && (response.write_request.replayed === true || hasMarker(sidecar, response.write_request, 'replayed'))) return true;
+  if (isPlainObject(response.receipt) && (response.receipt.replayed === true || hasMarker(sidecar, response.receipt, 'replayed') || hasMarker(sidecar, response.receipt.dangling_links, 'replayed'))) return true;
   return false;
 }
 
@@ -1161,9 +1174,9 @@ function renderAdvisoryForConnection(
   advisory: DanglingLinksAdvisory,
   sourceId: string,
   render: RenderContext,
-  engine?: object,
+  sidecar?: AdvisoryCallSidecar,
 ): DanglingLinksAdvisory | undefined {
-  const advisoryMeta = engine ? advisoryStateFor(engine).advisories.get(advisory) : undefined;
+  const advisoryMeta = sidecar?.advisories.get(advisory);
   const fullFindings = advisoryMeta?.fullFindings ?? advisory.findings;
   return buildDanglingLinksAdvisory(sourceId, fullFindings, {
     targetsChecked: advisory.targets_checked,
@@ -1171,7 +1184,7 @@ function renderAdvisoryForConnection(
     suppressedCount: advisory.suppressed_count,
     canReadSource: advisoryMeta?.canReadSource,
     render,
-    engine,
+    sidecar,
   });
 }
 
@@ -1179,7 +1192,7 @@ function renderAdvisoryOnResponse<T>(
   result: T,
   fallbackSourceId: string,
   render?: RenderContext,
-  engine?: object,
+  sidecar?: AdvisoryCallSidecar,
 ): T {
   if (!render || !isPlainObject(result)) return result;
   const advisory = extractResponseAdvisory(result);
@@ -1189,8 +1202,8 @@ function renderAdvisoryOnResponse<T>(
     : isPlainObject(result.receipt) && typeof result.receipt.source_id === 'string'
       ? result.receipt.source_id
       : fallbackSourceId;
-  const rendered = renderAdvisoryForConnection(advisory, sourceId, render, engine);
-  return replaceDanglingLinksOnResponse(result, rendered) as T;
+  const rendered = renderAdvisoryForConnection(advisory, sourceId, render, sidecar);
+  return replaceDanglingLinksOnResponse(result, rendered, sidecar) as T;
 }
 
 export interface SessionDedupScope {
@@ -1201,7 +1214,7 @@ export interface SessionDedupScope {
   sourceId?: string;
   slug?: string;
   render?: RenderContext;
-  engine?: object;
+  sidecar?: AdvisoryCallSidecar;
 }
 
 /**
@@ -1238,9 +1251,9 @@ export class SessionAdvisoryDedup {
       : isPlainObject(result.receipt) && typeof result.receipt.source_id === 'string'
         ? result.receipt.source_id
         : scope.sourceId ?? 'default';
-    if (!scope.sessionId) return renderAdvisoryOnResponse(result, sourceId, scope.render, scope.engine);
+    if (!scope.sessionId) return renderAdvisoryOnResponse(result, sourceId, scope.render, scope.sidecar);
     // Never suppress warnings on idempotent request_id replays (a client retrying a dropped response).
-    if (isReplayedWriteResponse(result, scope.engine)) return renderAdvisoryOnResponse(result, sourceId, scope.render, scope.engine);
+    if (isReplayedWriteResponse(result, scope.sidecar)) return renderAdvisoryOnResponse(result, sourceId, scope.render, scope.sidecar);
     // Never update standing state for pending/non-committed responses.
     if (result.status === 'write_pending' || result.state === 'accepted' || result.state === 'running') {
       return result;
@@ -1251,7 +1264,7 @@ export class SessionAdvisoryDedup {
       : isPlainObject(result.receipt) && typeof result.receipt.slug === 'string'
         ? result.receipt.slug
         : scope.slug;
-    if (!rawSlug) return renderAdvisoryOnResponse(result, sourceId, scope.render, scope.engine);
+    if (!rawSlug) return renderAdvisoryOnResponse(result, sourceId, scope.render, scope.sidecar);
 
     const accessKey = scope.callerAccessKey ?? '';
     const key = `${scope.principal}\0${accessKey}\0${scope.sessionId}\0${sourceId}\0${normalizeSlug(rawSlug)}`;
@@ -1260,11 +1273,11 @@ export class SessionAdvisoryDedup {
     if (!advisory) {
       // Only clear standing warnings after an observed clean scan; skipped scans (timeout,
       // concurrency cap saturation, internal puts, read errors) preserve standing state.
-      if (!isSkippedAdvisoryScanResponse(result, scope.engine)) this.standing.delete(key);
+      if (!isSkippedAdvisoryScanResponse(result, scope.sidecar)) this.standing.delete(key);
       return result;
     }
 
-    const advisoryMeta = scope.engine ? advisoryStateFor(scope.engine).advisories.get(advisory) : undefined;
+    const advisoryMeta = scope.sidecar?.advisories.get(advisory);
     const fullFindings = advisoryMeta?.fullFindings ?? advisory.findings;
     const now = this.now();
     const prev = this.standing.get(key);
@@ -1272,26 +1285,26 @@ export class SessionAdvisoryDedup {
 
     // Track only targets that were actually shown to the agent (never hide unshown post-cap findings).
     if (!prevShown || prevShown.size === 0) {
-      const rendered = scope.render ? renderAdvisoryForConnection(advisory, sourceId, scope.render, scope.engine) : advisory;
+      const rendered = scope.render ? renderAdvisoryForConnection(advisory, sourceId, scope.render, scope.sidecar) : advisory;
       if (rendered) {
         this.standing.delete(key);
         this.standing.set(key, { targets: new Set(rendered.findings.map(findingTargetKey)), at: now });
         this.prune();
       }
-      return scope.render ? replaceDanglingLinksOnResponse(result, rendered) as T : result;
+      return scope.render ? replaceDanglingLinksOnResponse(result, rendered, scope.sidecar) as T : result;
     }
 
     const unshown = fullFindings.filter(f => !prevShown.has(findingTargetKey(f)));
     const suppressedCount = fullFindings.length - unshown.length;
     const filtered = suppressedCount === 0
-      ? (scope.render ? renderAdvisoryForConnection(advisory, sourceId, scope.render, scope.engine) : advisory)
+      ? (scope.render ? renderAdvisoryForConnection(advisory, sourceId, scope.render, scope.sidecar) : advisory)
       : buildDanglingLinksAdvisory(sourceId, unshown, {
           targetsChecked: advisory.targets_checked,
           targetsCapped: advisory.targets_capped === true,
           suppressedCount,
           canReadSource: advisoryMeta?.canReadSource,
           render: scope.render,
-          engine: scope.engine,
+          sidecar: scope.sidecar,
         });
     const nextShown = new Set<string>();
     for (const f of fullFindings) {
@@ -1304,7 +1317,7 @@ export class SessionAdvisoryDedup {
     this.prune();
 
     if (suppressedCount === 0 && !scope.render) return result;
-    return replaceDanglingLinksOnResponse(result, filtered) as T;
+    return replaceDanglingLinksOnResponse(result, filtered, scope.sidecar) as T;
   }
 }
 
@@ -1318,7 +1331,7 @@ export function applySessionAdvisoryDedup<T>(
   operation: string,
   result: T,
   ctx: {
-    engine?: object;
+    sidecar?: AdvisoryCallSidecar;
     auth?: { principal?: { kind: string; id: string }; clientId?: string; minTrust?: string };
     transport?: string;
     sessionId?: string;
@@ -1333,7 +1346,7 @@ export function applySessionAdvisoryDedup<T>(
   try {
     const fallbackSourceId = typeof params.source_id === 'string' ? params.source_id : ctx.sourceId ?? 'default';
     if (!dedup || !isWrite) {
-      return renderAdvisoryOnResponse(result, fallbackSourceId, ctx.render, ctx.engine);
+      return renderAdvisoryOnResponse(result, fallbackSourceId, ctx.render, ctx.sidecar);
     }
     const principal = ctx.auth?.principal
       ? `${ctx.auth.principal.kind}:${ctx.auth.principal.id}`
@@ -1350,7 +1363,7 @@ export function applySessionAdvisoryDedup<T>(
       sourceId: fallbackSourceId,
       slug: typeof params.slug === 'string' ? params.slug : undefined,
       render: ctx.render,
-      engine: ctx.engine,
+      sidecar: ctx.sidecar,
     });
   } catch { // silent-read-ok: best-effort post-commit session dedup must never turn a committed write into an error
     return result;

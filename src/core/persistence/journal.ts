@@ -279,24 +279,10 @@ export function assertReplayIntent(row: WriteRequest, expectedDigest: string): W
       : { mcp: { tool: 'get_write_request', arguments: { request_id: row.client_request_id ?? row.request_id } } }) });
   return row;
 }
-const REPLAYED_ADMISSION_ROWS = Symbol('gbrain.replayed_admission_rows');
-
-function replayedAdmissionRowsFor(engine: object): WeakSet<object> {
-  const existing = (engine as Record<symbol, unknown>)[REPLAYED_ADMISSION_ROWS] as WeakSet<object> | undefined;
-  if (existing) return existing;
-  const created = new WeakSet<object>();
-  Object.defineProperty(engine, REPLAYED_ADMISSION_ROWS, { value: created, enumerable: false, configurable: true });
-  return created;
-}
-
-/** True when admitWrite returned an existing journal row inside the locked admission transaction. */
-export function isReplayedAdmissionRow(engine: object, row: unknown): boolean {
-  return typeof row === 'object' && row !== null && replayedAdmissionRowsFor(engine).has(row);
-}
-
 export async function admitWrite(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>,
-  transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration })): Promise<WriteRequest> {
-  const { requestId, apply } = await prepareAdmission(engine, input, overrides);
+  transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }),
+  hooks?: { onReplay?: () => void }): Promise<WriteRequest> {
+  const { requestId, apply } = await prepareAdmission(engine, input, overrides, hooks);
   // #6355: a lent connection (the consumer's warm lane) whose session dropped is dead for every later attempt, so the
   // re-run takes a transaction from the engine's pool after the pool itself is rebuilt.
   let run = transaction;
@@ -311,7 +297,7 @@ export async function admitWrite(engine: BrainEngine, input: WriteAdmission, ove
 export async function admitWriteInTransaction(tx: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>): Promise<WriteRequest> {
   return (await prepareAdmission(tx, input, overrides)).apply(tx);
 }
-async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>) {
+async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>, hooks?: { onReplay?: () => void }) {
   const limits = await readJournalLimits(engine,overrides);
   const requestId = requireUuid(input.requestId ?? randomUUID());
   const fingerprint = intentDigest(input);
@@ -355,9 +341,8 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
           prior.principal_kind === 'local_cli' ? { fix: requestInspectFix(prior) } : {});
       }
       const verified = assertReplayIntent(prior, fingerprint);
-      const copy = { ...verified };
-      replayedAdmissionRowsFor(engine).add(copy);
-      return copy;
+      hooks?.onReplay?.();
+      return verified;
     }
     // #6904: only after a replay returned, so an accepted request id reconciles whatever the schema reads.
     const schemaRefusal = await schemaAdmissionRefusal(tx);

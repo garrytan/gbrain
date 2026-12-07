@@ -30,7 +30,7 @@ import {
   type DanglingLinksAdvisory,
 } from '../src/core/persistence/page-advisories.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
-import { admitWrite, claimNextWrite, isReplayedAdmissionRow } from '../src/core/persistence/journal.ts';
+import { admitWrite, claimNextWrite } from '../src/core/persistence/journal.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { readServesPolicy, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { heldRowsForCaller } from '../src/core/eligibility/fence-overlay.ts';
@@ -1322,10 +1322,15 @@ for (const backend of testBackends()) {
       expect(crossFallbackRes.dangling_links).toBeUndefined();
 
       // 5) Hard 500ms wall-clock deadline: stalled read does not hang committed write reply
+      let releaseStall!: () => void;
+      const stallGate = new Promise<void>(resolve => { releaseStall = resolve; });
+      let stallReadDone: Promise<unknown> = Promise.resolve();
       const stalledEngine = Object.create(harness.engine) as BrainEngine;
       stalledEngine.getPage = async (...args: Parameters<BrainEngine['getPage']>) => {
         if (args[0] === 'notes/stalled-advisory') {
-          await new Promise(resolve => setTimeout(resolve, 1500));
+          const p = stallGate.then(() => null);
+          stallReadDone = p;
+          return p;
         }
         return harness.engine.getPage(...args);
       };
@@ -1335,13 +1340,20 @@ for (const backend of testBackends()) {
       }) as { revision: string };
       const { danglingLinksForCommittedWrite } = await import('../src/core/persistence/page-advisories.ts');
       const tStart = performance.now();
-      const timedOut = await danglingLinksForCommittedWrite(
-        { ...makeCtx({ remote: true }), engine: stalledEngine },
-        { state: 'committed', operation: 'put_page', source_id: 'default', slug: 'notes/stalled-advisory', outcome: { revision: seedStalled.revision }, intent: null },
-      );
-      const stallElapsed = performance.now() - tStart;
-      expect(timedOut).toBeUndefined();
-      expect(stallElapsed).toBeLessThan(1100);
+      try {
+        const timedOut = await danglingLinksForCommittedWrite(
+          { ...makeCtx({ remote: true }), engine: stalledEngine },
+          { state: 'committed', operation: 'put_page', source_id: 'default', slug: 'notes/stalled-advisory', outcome: { revision: seedStalled.revision }, intent: null },
+        );
+        const stallElapsed = performance.now() - tStart;
+        expect(timedOut).toBeUndefined();
+        expect(stallElapsed).toBeLessThan(1100);
+      } finally {
+        releaseStall();
+        await stallReadDone.catch(() => undefined);
+        // Drain the timed-out background scan's .finally() microtasks (getPage returned null -> immediate exit, 0 follow-up DB calls).
+        await new Promise(resolve => setImmediate(resolve));
+      }
 
       // 6) Real prepared.prior idempotent replay through dispatchToolCall is NOT suppressed by SessionAdvisoryDedup
       const dedup = createSessionAdvisoryDedup();
@@ -1481,10 +1493,13 @@ for (const backend of testBackends()) {
       }) as { revision: string };
       const releases: Array<() => void> = [];
       let capGetPageCalls = 0;
+      let onAllCapEntered!: () => void;
+      const allCapEntered = new Promise<void>(resolve => { onAllCapEntered = resolve; });
       const capEngine = Object.create(harness.engine) as BrainEngine;
       capEngine.getPage = async (...args: Parameters<BrainEngine['getPage']>) => {
         if (args[0] === 'notes/cap-target-p3') {
           capGetPageCalls++;
+          if (capGetPageCalls === MAX_INFLIGHT_ADVISORIES_PER_ENGINE) onAllCapEntered();
           await new Promise<void>(resolve => { releases.push(resolve); });
         }
         return harness.engine.getPage(...args);
@@ -1494,16 +1509,18 @@ for (const backend of testBackends()) {
       const inflight = Array.from({ length: MAX_INFLIGHT_ADVISORIES_PER_ENGINE }, () =>
         danglingLinksForCommittedWrite(ctxCap, rowCap),
       );
-      // Let the 4 inflight calls enter getPage.
-      await new Promise(resolve => setTimeout(resolve, 60));
-      expect(capGetPageCalls).toBe(MAX_INFLIGHT_ADVISORIES_PER_ENGINE);
-      const t5 = performance.now();
-      const fifth = await danglingLinksForCommittedWrite(ctxCap, rowCap);
-      expect(fifth).toBeUndefined();
-      expect(performance.now() - t5).toBeLessThan(100);
-      expect(capGetPageCalls).toBe(MAX_INFLIGHT_ADVISORIES_PER_ENGINE);
-      for (const r of releases) r();
-      await Promise.all(inflight);
+      try {
+        await allCapEntered;
+        expect(capGetPageCalls).toBe(MAX_INFLIGHT_ADVISORIES_PER_ENGINE);
+        const t5 = performance.now();
+        const fifth = await danglingLinksForCommittedWrite(ctxCap, rowCap);
+        expect(fifth).toBeUndefined();
+        expect(performance.now() - t5).toBeLessThan(100);
+        expect(capGetPageCalls).toBe(MAX_INFLIGHT_ADVISORIES_PER_ENGINE);
+      } finally {
+        for (const r of releases) r();
+        await Promise.all(inflight);
+      }
 
       // 4) Upfront maxChars slice bounds huge single-line bodies AND still finds early links
       const hugeLine = 'See [[people/early-before-cap]] ' + 'x'.repeat(2_000_000);
@@ -1773,12 +1790,15 @@ for (const backend of testBackends()) {
       // Hold 3 other slots on the same proxy so MAX_INFLIGHT (4) saturates if the failing scan still holds its 4th slot
       const holdGates: Array<() => void> = [];
       let heldGetCalls = 0;
+      let onAllHeld!: () => void;
+      const allHeld = new Promise<void>(resolve => { onAllHeld = resolve; });
       const cappedSqlErrorProxy = new Proxy(sqlErrorProxy, {
         get(target, prop, receiver) {
           if (prop === 'getPage') {
             return async (slug: string, opts?: unknown) => {
               if (slug === 'notes/slot-hold') {
                 heldGetCalls++;
+                if (heldGetCalls === MAX_INFLIGHT_ADVISORIES_PER_ENGINE - 1) onAllHeld();
                 await new Promise<void>(r => { holdGates.push(r); });
                 return null;
               }
@@ -1795,7 +1815,7 @@ for (const backend of testBackends()) {
         slotRow,
       );
       await siblingStartedReady;
-      // Wait one macrotask so Promise.all would have rejected early if buggy
+      // Flush microtask + timer queue so a buggy Promise.all would have already rejected early
       await new Promise(r => setTimeout(r, 15));
       callsWhileHeld = readCalls;
       // Fill the remaining 3 slots and prove the 5th scan is skipped because the failing scan STILL holds its slot
@@ -1805,7 +1825,7 @@ for (const backend of testBackends()) {
           { ...slotRow, slug: 'notes/slot-hold' },
         ),
       );
-      await new Promise(r => setTimeout(r, 10));
+      await allHeld;
       let probeGetCalled = false;
       const probeProxy = new Proxy(cappedSqlErrorProxy, {
         get(target, prop, receiver) {
@@ -1932,7 +1952,7 @@ for (const backend of testBackends()) {
       const secondRaceJson = JSON.parse(secondRace.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
       expect(skippedFirstLookup).toBe(true);
       expect(secondRaceJson.dangling_links?.findings.map(f => f.target)).toEqual(['people/race-missing']);
-      // Direct check on isReplayedAdmissionRow
+      // Direct check on admitWrite onReplay hook (works on non-extensible engines and stamps zero own symbols)
       await seedOAuthClient('admit-replay-client', 'read write');
       const admitInc = (await harness.engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', ['default']))[0]!.incarnation;
       const admitAuth = {
@@ -1946,6 +1966,7 @@ for (const backend of testBackends()) {
         operations: null,
         slugPrefixes: null,
       };
+      let firstFired = false;
       const directReplayed = await admitWrite(harness.engine, {
         principal: admitAuth.principal,
         requestId: randomUUID(),
@@ -1959,8 +1980,9 @@ for (const backend of testBackends()) {
         intent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
         callerIntent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
         authority: admitAuth,
-      });
-      expect(isReplayedAdmissionRow(harness.engine, directReplayed)).toBe(false);
+      }, undefined, undefined, { onReplay: () => { firstFired = true; } });
+      expect(firstFired).toBe(false);
+      let secondFired = false;
       const directReplaySecond = await admitWrite(harness.engine, {
         principal: admitAuth.principal,
         requestId: directReplayed.request_id,
@@ -1974,8 +1996,8 @@ for (const backend of testBackends()) {
         intent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
         callerIntent: { slug: 'notes/admit-flag-test', content: md('Ok.') },
         authority: admitAuth,
-      });
-      expect(isReplayedAdmissionRow(harness.engine, directReplaySecond)).toBe(true);
+      }, undefined, undefined, { onReplay: () => { secondFired = true; } });
+      expect(secondFired).toBe(true);
       // Zero own symbols on returned WriteRequest rows (no hidden symbol pollution on toEqual).
       expect(Object.getOwnPropertySymbols(directReplayed)).toEqual([]);
       expect(Object.getOwnPropertySymbols(directReplaySecond)).toEqual([]);
@@ -2042,12 +2064,17 @@ for (const backend of testBackends()) {
 
       // Saturate MAX_INFLIGHT on harness.engine during edit #2 so advisory scan is skipped
       const skipGates: Array<() => void> = [];
+      let onAllBusy!: () => void;
+      const allBusy = new Promise<void>(resolve => { onAllBusy = resolve; });
       const busyProxy = new Proxy(harness.engine, {
         get(target, prop, receiver) {
           if (prop === 'getPage') {
             return async (slug: string, opts?: unknown) => {
               if (slug === 'notes/skip-hold') {
-                await new Promise<void>(r => { skipGates.push(r); });
+                await new Promise<void>(r => {
+                  skipGates.push(r);
+                  if (skipGates.length === MAX_INFLIGHT_ADVISORIES_PER_ENGINE) onAllBusy();
+                });
                 return null;
               }
               return target.getPage(slug, opts as any);
@@ -2063,16 +2090,20 @@ for (const backend of testBackends()) {
           { ...slotRow, slug: 'notes/skip-hold' },
         ),
       );
-      await new Promise(r => setTimeout(r, 15));
-      const sk2 = await dispatchToolCall(busyProxy, 'put_page', {
-        slug: 'notes/skip-preserve',
-        content: md('Keep [[people/standing-miss]] edited during saturation.'),
-        expected_revision: sk1Json.revision,
-      }, { remote: true, transport: 'http', sessionId: 'sess-skip', sourceId: 'default', advisoryDedup: dedupSkip });
-      const sk2Json = JSON.parse(sk2.content.map(c => c.text).join('\n')) as { revision: string; dangling_links?: DanglingLinksAdvisory };
-      expect(sk2Json.dangling_links).toBeUndefined();
-      for (const release of skipGates) release();
-      await Promise.all(busyScans);
+      let sk2Json: { revision: string; dangling_links?: DanglingLinksAdvisory };
+      try {
+        await allBusy;
+        const sk2 = await dispatchToolCall(busyProxy, 'put_page', {
+          slug: 'notes/skip-preserve',
+          content: md('Keep [[people/standing-miss]] edited during saturation.'),
+          expected_revision: sk1Json.revision,
+        }, { remote: true, transport: 'http', sessionId: 'sess-skip', sourceId: 'default', advisoryDedup: dedupSkip });
+        sk2Json = JSON.parse(sk2.content.map(c => c.text).join('\n')) as { revision: string; dangling_links?: DanglingLinksAdvisory };
+        expect(sk2Json.dangling_links).toBeUndefined();
+      } finally {
+        for (const release of skipGates) release();
+        await Promise.all(busyScans);
+      }
 
       // Edit #3 succeeds normally with the SAME unchanged broken link: standing warning MUST still be suppressed!
       const sk3 = await dispatchToolCall(harness.engine, 'put_page', {
@@ -2178,6 +2209,106 @@ for (const backend of testBackends()) {
       );
       expect(receiptGetPageCalls).toBeGreaterThan(0);
       expect(updatedScanRes?.findings.map(f => f.target)).toEqual(['people/sym-missing']);
+
+      // 9) Astra diff-confirm regressions:
+      // 9a) Non-extensible / sealed engine facade never throws TypeError on advisory scans or replay tracking
+      const sealedTarget = Object.preventExtensions({});
+      const sealedFacade = new Proxy(sealedTarget, {
+        get(_t, prop) {
+          const v = Reflect.get(harness.engine, prop, harness.engine);
+          return typeof v === 'function' ? v.bind(harness.engine) : v;
+        },
+        defineProperty() { throw new TypeError('cannot define property on non-extensible facade'); },
+      }) as unknown as BrainEngine;
+      const sealedDedup = createSessionAdvisoryDedup();
+      const sealedReqId = randomUUID();
+      const sealed1 = await dispatchToolCall(sealedFacade, 'put_page', {
+        slug: 'notes/sealed-engine',
+        content: md('Ref [[people/sealed-missing]].'),
+        request_id: sealedReqId,
+      }, { remote: true, transport: 'http', sessionId: 'sess-sealed', sourceId: 'default', advisoryDedup: sealedDedup });
+      const sealed1Json = JSON.parse(sealed1.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(sealed1Json.dangling_links?.findings.map(f => f.target)).toEqual(['people/sealed-missing']);
+      // Replay through sealed engine preserves replay marker via lifecycle-owned sidecar (not suppressed by dedup!)
+      const sealed2 = await dispatchToolCall(sealedFacade, 'put_page', {
+        slug: 'notes/sealed-engine',
+        content: md('Ref [[people/sealed-missing]].'),
+        request_id: sealedReqId,
+      }, { remote: true, transport: 'http', sessionId: 'sess-sealed', sourceId: 'default', advisoryDedup: sealedDedup });
+      const sealed2Json = JSON.parse(sealed2.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(sealed2Json.dangling_links?.findings.map(f => f.target)).toEqual(['people/sealed-missing']);
+
+      // 9b) Rendered replay passed through filterWriteResponse a second time preserves replay marker (never suppressed)
+      const { createAdvisoryCallSidecar, markReplayedWriteResponse } = await import('../src/core/persistence/page-advisories.ts');
+      const reuseSidecar = createAdvisoryCallSidecar();
+      const reuseDedup = createSessionAdvisoryDedup();
+      const reuseBase = {
+        slug: 'notes/reuse-replay',
+        source_id: 'default',
+        dangling_links: sealed1Json.dangling_links,
+      };
+      reuseDedup.filterWriteResponse(reuseBase, { principal: 'p1', sessionId: 's1', sourceId: 'default', sidecar: reuseSidecar });
+      const markedReplay = markReplayedWriteResponse(reuseSidecar, { ...reuseBase });
+      const dummyRender = { transport: 'http' as const, isCallable: () => true, preapproved: () => false };
+      const pass1 = reuseDedup.filterWriteResponse(markedReplay, { principal: 'p1', sessionId: 's1', sourceId: 'default', render: dummyRender, sidecar: reuseSidecar });
+      const pass2 = reuseDedup.filterWriteResponse(pass1, { principal: 'p1', sessionId: 's1', sourceId: 'default', render: dummyRender, sidecar: reuseSidecar });
+      expect((pass2 as { dangling_links?: DanglingLinksAdvisory }).dangling_links?.findings.map(f => f.target)).toEqual(['people/sealed-missing']);
+
+      // 9c) Projection-formed link across a protected takes fence warns identically on sync put_page and get_write_request
+      const fenceBody = [
+        '---',
+        'title: Fence Split Link',
+        'type: note',
+        '---',
+        '',
+        '[<!--- gbrain:takes:begin -->',
+        '<!-- gbrain:takes:schema v1 -->',
+        '| # | Date | Holder | Kind | Weight | Claim | Source |',
+        '|---|---|---|---|---|---|---|',
+        '| 1 | 2026-12-06 | private-holder | take | 0.5 | Secret take | manual |',
+        '<!--- gbrain:takes:end -->[notes/fence-split-missing]]',
+      ].join('\n');
+      await op('put_page').handler(makeCtx({ remote: false }), {
+        slug: 'notes/fence-split',
+        content: fenceBody,
+      });
+      const fenceSnap = (await harness.engine.readPageSnapshot('notes/fence-split', { sourceId: 'default' }))!;
+      await seedOAuthClient('fence-split-client', 'read write');
+      const fenceAuth = { token: 'test', clientId: 'fence-split-client', scopes: ['read', 'write'], principal: { kind: 'oauth_client' as const, id: 'fence-split-client' } };
+      const fenceReqId = randomUUID();
+      const fencePut = await dispatchToolCall(harness.engine, 'put_page', {
+        slug: 'notes/fence-split',
+        expected_revision: fenceSnap.revision,
+        content: md('[notes/fence-split-missing]]'),
+        request_id: fenceReqId,
+      }, { remote: true, transport: 'http', sourceId: 'default', auth: fenceAuth });
+      const fencePutJson = JSON.parse(fencePut.content.map(c => c.text).join('\n')) as { revision: string; dangling_links?: DanglingLinksAdvisory };
+      // Directly store a page where takes fence sits strictly between '[' and '[notes/fence-split-missing]]' so raw bytes lack '[[' while sanitized remote body forms '[[notes/fence-split-missing]]'
+      const fenceReceipt = await dispatchToolCall(harness.engine, 'get_write_request', {
+        request_id: fenceReqId,
+      }, { remote: true, transport: 'http', sourceId: 'default', auth: fenceAuth });
+      const fenceReceiptJson = JSON.parse(fenceReceipt.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
+      expect(fenceReceiptJson.dangling_links?.findings.map(f => f.target)).toEqual(fencePutJson.dangling_links?.findings.map(f => f.target));
+      // Direct receipt scan on the exact raw fence-split body verifies the post-getPage shortcut is bypassed when '<!--' is present
+      await op('put_page').handler(makeCtx({ remote: false }), {
+        slug: 'notes/fence-split-direct',
+        content: fenceBody,
+      });
+      const directSnap = (await harness.engine.readPageSnapshot('notes/fence-split-direct', { sourceId: 'default' }))!;
+      const splitDirectAdvisory = await danglingLinksForCommittedWrite(
+        makeCtx({ remote: true, auth: fenceAuth }),
+        {
+          state: 'committed',
+          operation: 'put_page',
+          source_id: 'default',
+          slug: 'notes/fence-split-direct',
+          page_id: directSnap.page.id,
+          compacted: false,
+          outcome: { revision: directSnap.revision },
+          intent: { slug: 'notes/fence-split-direct', content: md('Plain text') },
+        },
+      );
+      expect(splitDirectAdvisory?.findings.map(f => f.target)).toEqual(['notes/fence-split-missing']);
     });
   });
 }
