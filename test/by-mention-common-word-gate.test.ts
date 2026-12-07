@@ -698,5 +698,79 @@ describe('Deliverable 3: safe, batched, dry-run-first prune-noisy-mentions repai
     const handleRes = await runRepair(ctxHandle, pruneNoisyMentionsRepair, scopeDefaultOnly, { apply: true, explicit: true, batchSize: 2 });
     expect((handleRes.details as { deleted_edges: number }).deleted_edges).toBe(2);
     expect((handleRes.details as { remaining_edges: number }).remaining_edges).toBe(2);
+
+    // 4) Adding a surviving alias mid-target (between batch #1 and batch #2) aborts remaining batch deletion.
+    await seedEntity('companies/update', 'Update');
+    for (let i = 1; i <= 4; i++) {
+      await engine.putPage(`notes/u${i}`, { type: 'note', title: `U${i}`, compiled_truth: 'Update', timeline: '', frontmatter: {} });
+    }
+    await engine.addLinksBatch(Array.from({ length: 4 }, (_, idx) => ({
+      from_slug: `notes/u${idx + 1}`, to_slug: 'companies/update', link_type: 'mentions', link_source: 'mentions', context: 'Update',
+      from_source_id: 'default', to_source_id: 'default',
+    })));
+    let aliasTxCount = 0;
+    const aliasDriftEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async <T>(fn: (tx: import('../src/core/engine.ts').BrainEngine) => Promise<T>): Promise<T> => {
+            const res = await origTx(fn);
+            aliasTxCount++;
+            // tx #1 is plan() REPEATABLE READ; tx #2 is batch #1 delete -> add surviving alias before batch #2.
+            if (aliasTxCount === 2) {
+              await engine.setPageAliases('companies/update', 'default', ['update corp']);
+            }
+            return res;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as unknown as PGLiteEngine;
+    const ctxAlias = { engine: aliasDriftEngine, config: { engine: 'pglite' }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false } as never;
+    const aliasRes = await runRepair(ctxAlias, pruneNoisyMentionsRepair, scopeDefaultOnly, { apply: true, explicit: true, batchSize: 2 });
+    expect((aliasRes.details as { deleted_edges: number }).deleted_edges).toBe(2);
+    expect((aliasRes.details as { remaining_edges: number }).remaining_edges).toBe(2);
+
+    // 5) Archiving target source after final batch commits MUST prevent gazetteer cleanup and generation bump.
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('src-c', 'Source C') ON CONFLICT (id) DO NOTHING");
+    await engine.putPage('companies/notes', { type: 'company', title: 'Notes', compiled_truth: '# Notes', timeline: '', frontmatter: { type: 'company', title: 'Notes' } }, { sourceId: 'src-c' });
+    await engine.putPage('notes/c1', { type: 'note', title: 'C1', compiled_truth: 'Notes', timeline: '', frontmatter: {} }, { sourceId: 'src-c' });
+    await engine.addLinksBatch([
+      { from_slug: 'notes/c1', to_slug: 'companies/notes', link_type: 'mentions', link_source: 'mentions', context: 'Notes', from_source_id: 'src-c', to_source_id: 'src-c' },
+    ]);
+    await engine.executeRaw(
+      "INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, updated_at) VALUES ('src-c', 7, 'complete', 0, NOW(), NOW()) ON CONFLICT (source_id) DO UPDATE SET generation = 7",
+    );
+    await engine.executeRaw(
+      "INSERT INTO mention_gazetteer_entries (source_id, name_norm, target_slug, case_sensitive) VALUES ('src-c', 'notes', 'companies/notes', false) ON CONFLICT DO NOTHING",
+    );
+    let archiveTxCount = 0;
+    const archiveRaceEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async <T>(fn: (tx: import('../src/core/engine.ts').BrainEngine) => Promise<T>): Promise<T> => {
+            const res = await origTx(fn);
+            archiveTxCount++;
+            // tx #1 is plan(), tx #2 is the batch delete; archive src-c right before tx #3 (gazetteer cleanup).
+            if (archiveTxCount === 2) {
+              await engine.executeRaw("UPDATE sources SET archived = true WHERE id = 'src-c'");
+            }
+            return res;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as unknown as PGLiteEngine;
+    const scopeC = await resolveRepairScope(engine, 'src-c');
+    const ctxArchive = { engine: archiveRaceEngine, config: { engine: 'pglite' }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false } as never;
+    const archiveRes = await runRepair(ctxArchive, pruneNoisyMentionsRepair, scopeC, { apply: true, explicit: true });
+    expect((archiveRes.details as { deleted_edges: number }).deleted_edges).toBe(1);
+    const srcCSaved = await engine.executeRaw<{ name_norm: string }>(
+      "SELECT name_norm FROM mention_gazetteer_entries WHERE source_id = 'src-c' AND target_slug = 'companies/notes'",
+    );
+    expect(srcCSaved.map(r => r.name_norm)).toEqual(['notes']);
+    const srcCGen = Number((await engine.executeRaw<{ generation: string }>(
+      "SELECT generation::text AS generation FROM mention_index_status WHERE source_id = 'src-c'",
+    ))[0]!.generation);
+    expect(srcCGen).toBe(7);
   });
 });

@@ -18,13 +18,18 @@
  *     `REPEATABLE READ READ ONLY` snapshot transaction: a failed pack or
  *     `page_aliases` read aborts rather than authorizing deletion, and target
  *     slug/title/handle/alias validation snapshots match classification atomically.
- *   - In-transaction TOCTOU & concurrency hardening: each batch transaction locks
- *     the target page `FOR SHARE`, re-checks policy, slug, title, frontmatter
- *     handles, and aliases inside `tx`, locks selected active origin `sources` rows
- *     `FOR SHARE` before checking `beliefCoveredSources` (probing `belief_events`
- *     via `to_regclass` so Postgres transactions never enter `25P02`), and binds
- *     the `DELETE` to exact selected `(l.id, l.from_page_id, f.source_id, f.slug)`
- *     tuples plus `to_page_id` and provenance predicates.
+ *   - In-transaction TOCTOU & concurrency hardening: each batch transaction
+ *     acquires `tx.lockPageKeys` across the target page (and any belief-covered
+ *     origin pages in canonical sorted order) — sharing the same conflicting
+ *     page-write guard as `putPage`, `setPageAliases`, `writeDerivedAliases`, and
+ *     `refreshDerivedAliases` — before re-checking policy, slug, title,
+ *     frontmatter handles, and aliases inside `tx`; locks selected active origin
+ *     `sources` rows `FOR SHARE` before checking `beliefCoveredSources` (probing
+ *     `belief_events` via `to_regclass` so Postgres transactions never enter
+ *     `25P02`); binds the `DELETE` to exact selected `(l.id, l.from_page_id,
+ *     f.source_id, f.slug)` tuples plus `to_page_id`, provenance, and an in-DELETE
+ *     `page_aliases` predicate; and locks the target source `FOR SHARE` checking
+ *     `archived IS NOT TRUE` inside the gazetteer cleanup transaction.
  *   - Scale-safe on multi-million-row Postgres brains: deletes in bounded short-transaction
  *     batches (`--batch-size`, default 10,000) via `idx_links_to` with zero sort and zero
  *     long-running table lock. Interruptible and idempotent on resume; works on PGLite,
@@ -42,6 +47,8 @@ import {
 } from '../by-mention.ts';
 import { readMentionPolicy, type MentionPolicy } from '../mentions/policy.ts';
 import { beliefCoveredSources, unmanagedBeliefPoint } from '../belief/projection-point.ts';
+import { PageSourceMissingError } from '../page-state/guards.ts';
+import type { PageKey } from '../page-state/types.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import type { RepairHandler, RepairItem, RepairPlan, RepairPlanOptions, RepairScope } from './core.ts';
@@ -273,17 +280,23 @@ async function verifyTargetUnchangedInTx(
  * `scopeSources`, in one short transaction.
  *
  * Inside `tx`:
- *   1. Locks target page `FOR SHARE` and re-verifies policy, slug, title,
- *      handles, and aliases (in-tx TOCTOU fence).
- *   2. Selects up to `batchSize` edges via `idx_links_to` + `pages_pkey` with
- *      `LIMIT $3` and no sort.
- *   3. Locks selected origin `sources` rows `FOR SHARE` in deterministic order,
+ *   1. Selects up to `batchSize` candidate edges via `idx_links_to` + `pages_pkey`
+ *      with `LIMIT $3` and no sort (no locks held yet).
+ *   2. Locks selected origin `sources` rows `FOR SHARE` in deterministic order,
  *      verifying `archived IS NOT TRUE` and probing `to_regclass('belief_events')`
  *      without raising an error (avoiding Postgres `25P02` aborted transactions).
- *   4. Reads `beliefCoveredSources` under the `FOR SHARE` source locks so live
+ *   3. Reads `beliefCoveredSources` under the `FOR SHARE` source locks so live
  *      coverage activation cannot race with unjournaled deletion.
- *   5. Executes `DELETE` bound to the exact selected `(l.id, l.from_page_id,
- *      f.source_id, f.slug)` tuples plus `to_page_id` and provenance predicates.
+ *   4. Acquires `tx.lockPageKeys` ONCE in canonical sorted order across BOTH
+ *      the target page and every belief-covered origin page (sharing the exact
+ *      conflicting page-write guard used by `putPage`, `setPageAliases`,
+ *      `writeDerivedAliases`, `refreshDerivedAliases`, and `unmanagedBeliefPoint`,
+ *      with zero lock-order inversion).
+ *   5. Re-verifies policy, slug, title, handles, and aliases under the target
+ *      page guard (in-tx TOCTOU fence).
+ *   6. Executes `DELETE` bound to the exact selected `(l.id, l.from_page_id,
+ *      f.source_id, f.slug)` tuples plus `to_page_id`, provenance, and an
+ *      in-DELETE `page_aliases` InitPlan check (defense-in-depth).
  */
 async function deleteOneMentionBatch(
   engine: BrainEngine,
@@ -294,9 +307,6 @@ async function deleteOneMentionBatch(
 ): Promise<{ selected: number; deleted: number; driftReason?: string }> {
   const beliefs: Array<ReturnType<typeof unmanagedBeliefPoint>> = [];
   const res = await engine.transaction(async tx => {
-    const driftReason = await verifyTargetUnchangedInTx(tx, target, plannedPolicyHash);
-    if (driftReason) return { selected: 0, deleted: 0, driftReason };
-
     const rows = await tx.executeRaw<{
       id: number;
       from_page_id: number;
@@ -345,6 +355,24 @@ async function deleteOneMentionBatch(
       bySource.set(r.from_source_id, list);
     }
 
+    if (typeof tx.lockPageKeys === 'function') {
+      const keysToLock: PageKey[] = [{ sourceId: target.source_id, slug: target.slug }];
+      for (const [src, slugs] of bySource) {
+        for (const slug of slugs) keysToLock.push({ sourceId: src, slug });
+      }
+      try {
+        await tx.lockPageKeys(keysToLock);
+      } catch (err) {
+        if (err instanceof PageSourceMissingError) {
+          return { selected: rows.length, deleted: 0, driftReason: 'target source was deleted since preview' };
+        }
+        throw err;
+      }
+    }
+
+    const driftReason = await verifyTargetUnchangedInTx(tx, target, plannedPolicyHash);
+    if (driftReason) return { selected: rows.length, deleted: 0, driftReason };
+
     const selIds = activeRows.map(r => Number(r.id));
     const selFromIds = activeRows.map(r => Number(r.from_page_id));
     const selFromSources = activeRows.map(r => r.from_source_id);
@@ -363,8 +391,14 @@ async function deleteOneMentionBatch(
             AND l.link_type = 'mentions'
             AND l.link_source = 'mentions'
             AND (l.link_kind IS NULL OR l.link_kind = 'plain')
+            AND COALESCE(
+              (SELECT array_agg(pa.alias_norm ORDER BY pa.alias_norm)
+                 FROM page_aliases pa
+                WHERE pa.source_id = $6 AND pa.slug = $7),
+              ARRAY[]::text[]
+            ) = $8::text[]
           RETURNING l.id`,
-        [selIds, selFromIds, selFromSources, selFromSlugs, target.page_id],
+        [selIds, selFromIds, selFromSources, selFromSlugs, target.page_id, target.source_id, target.slug, target.planned_aliases],
       );
       return deleted.length;
     };
@@ -404,6 +438,11 @@ async function clearStaleSingleTokenGazetteerEntry(
 ): Promise<void> {
   try {
     await engine.transaction(async tx => {
+      const activeTargetSource = await tx.executeRaw<{ id: string }>(
+        `SELECT id FROM sources WHERE id = $1 AND archived IS NOT TRUE FOR SHARE`,
+        [sourceId],
+      );
+      if (!activeTargetSource.length) return;
       await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`gbrain:mention-entries:${sourceId}`]);
       const removed = await tx.executeRaw<{ name_norm: string }>(
         `DELETE FROM mention_gazetteer_entries
@@ -653,7 +692,8 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
     // same-name sibling may rely on `saveEntries` invalidation to retarget notes,
     // and never writing out-of-scope or archived target sources).
     if (
-      target.reason !== 'excluded_slug'
+      deletedEdges > 0
+      && target.reason !== 'excluded_slug'
       && target.single_token_norm
       && scopeSources.includes(target.source_id)
     ) {
