@@ -1150,11 +1150,9 @@ jobs:
           lane principal-session "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store principal-session -- $t test/rust-principal-session.serial.test.ts"
           lane principal-session-writes "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store principal-session-writes -- $t test/rust-principal-session-commit.serial.test.ts test/rust-session-background-consumer.serial.test.ts test/rust-principal-session-two-images.serial.test.ts"
           lane raw-read-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-raw-read-refusal.serial.test.ts"
-          # A member's calls on the brain host's own HTTP server of a multi-user brain: the session each call runs in, the reads it
           # Addon test files that no job ran with the addon before (scripts/trunk/addon-test-gaps.tsv held them): one Bun process
-          # The comment after each lane is its solo run time on Linux in seconds.
           # each, the addon required (a missing build fails, no test may skip), no database. Two read the Rust arm switch instead.
-          # may make, its bound token, and the stub pages extract_entities creates for it. A missing addon is an error.
+          # The comment after each lane is its solo run time on Linux in seconds.
           lane bench-rust-owner-cleanup "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/bench-rust-owner-cleanup.test.ts"   # 2s
           lane doctor-missing-brain-rust "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/doctor-missing-brain-rust.test.ts"   # 8s
           lane doctor-rust-owner-client "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/doctor-rust-owner-client.serial.test.ts"   # 76s
@@ -1185,6 +1183,8 @@ jobs:
           lane rust-store-newer-format-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-store-newer-format-refusal.test.ts"   # 0s
           lane rust-withdrawal-effects "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-withdrawal-effects.test.ts"   # 4s
           lane serve-transport-application-name "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/serve-transport-application-name.test.ts"   # 2s
+          # A member's calls on the brain host's own HTTP server of a multi-user brain: the session each call runs in, the reads it
+          # may make, its bound token, and the stub pages extract_entities creates for it. A missing addon is an error.
           lane served-member-sessions "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store served-member-sessions -- $t test/rust-http-session-post-call.serial.test.ts test/rust-owner-ipc-audience-takeover.serial.test.ts test/rust-host-member-reads.serial.test.ts test/rust-served-member-token.serial.test.ts test/rust-host-member-entity-stubs.serial.test.ts"
           lane shadow-rechunk-chunk-ids "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/shadow-rechunk-chunk-ids.test.ts"   # 1s
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
