@@ -32,3 +32,11 @@ test('proposal and batch receipts cannot escape the source grant in the policy s
   };
   await withCallerAccess({ identity: [], hidePrivate: true }, () => withMemberClaim(claim, execute));
 });
+
+test('the receipt principal parser refuses malformed identities without weakening the trust floor', () => {
+  const valid = { clientId: 'display-name', sourceId: 'default', allowedSources: [], minTrust: 'operator_curated' as const, principal: { kind: 'oauth_client' as const, id: 'verified-client' } };
+  expect(parseMemberClaim(valid)).toEqual(valid);
+  for (const principal of [null, { kind: 'other', id: 'verified-client' }, { kind: 'oauth_client', id: '' }, { kind: 'oauth_client', id: 'verified-client', extra: true }]) {
+    expect(parseMemberClaim({ ...valid, principal })).toBeNull();
+  }
+});
