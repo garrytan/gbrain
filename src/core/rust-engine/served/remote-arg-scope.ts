@@ -723,6 +723,14 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   ...hitScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
   // Slice g4, group E: the reads of the fact pool and the typed claim read (remote-pool-scope.ts).
   ...poolScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
+  listPendingCoreEditNotices: async (engine, grant, [given]) => {
+    const sources = narrowList(given, grant);
+    if (sources.length === 0) return empty([]);
+    // The member has a fixed fifty-row cap. Filter its bounded answer in this call's admission snapshot.
+    const rows = await engine.listPendingCoreEditNotices(sources);
+    const readable = await readableRefKeys(engine, grant, rows);
+    return empty(rows.filter(row => readable.has(refKey(row))));
+  },
   listPagesTitledIn: (_e, grant, [query, given], { floor }) => {
     const scope = pageScope(given, grant, floor);
     return scope ? run(query, scope) : empty([]);

@@ -105,7 +105,6 @@ listPageQuoteTiers	Spec by id, or by (slug, sourceIds), both client-chosen; retu
 listPageRefsByIds	Client picks page ids; returns source_id and slug of any page, private pages of other sources included; ids are sequential, so they are enumerable; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listPageStatusByRef	Client picks refs and scope (excludePrivate, includeQuarantined); status of pages in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listPages	page list; privacy flag-gated
-listPendingCoreEditNotices	A null sourceIds means every source; returns up to 50 pending notices (slug, actor, revision) across all sources; severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listPrefixSampledPages	prefix sample exposes private slugs
 listRestrictedIdentityMembers	restricted identity data; no remote need
 listSharedSkillPackRoots	lists every shared skill pack with its source root and worktree path for a client-named host, across all sources; the server guard (served/remote-arg-scope.ts) keeps only the packs of granted sources, row kept by ruling EMBER-L3-g1-split:1727-PST
