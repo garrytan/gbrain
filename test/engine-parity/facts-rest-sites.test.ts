@@ -31,6 +31,7 @@ import { ensureFactsFtsIndex } from '../../src/core/facts/fts-index.ts';
 import { getFtsLanguage } from '../../src/core/fts-language.ts';
 import { basisEmbedding, createSource, archiveSource, parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { V2_CLAIM, V2_HASH, ledgerWithdrawals, v2Reference } from './v2-ledger.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { factWithdrawnRefusal } from '../../src/core/facts/single-prepare.ts';
 import { FACT_WITHDRAWN_MESSAGE } from '../../src/core/facts/withdrawal.ts';
@@ -459,6 +460,39 @@ describe('engine parity: facts write-path and recall statements that left execut
     }
     expect(await engine.readReplacementTarget({ targetId: 999_999, sourceId: SRC, ownPage: null })).toBeNull();
     return out;
+  });
+
+  // A withdrawal recorded under the v2 hash of a claim that holds U+0085 (see v2-ledger.ts): the remember reads must honour it
+  // where the arm computes that hash. The ledger row goes in first: the Rust seed needs a store nothing has written to.
+  const replaceV2 = v2Reference({ replacement: { withdrawn: true }, otherReplacement: { withdrawn: false } },
+    { replacement: { withdrawn: false }, otherReplacement: { withdrawn: false } });
+  parityTest('readReplacementTarget honours a withdrawal recorded under the v2 fingerprint of a claim that holds U+0085, where the arm computes one', {
+    methods: ['readReplacementTarget', 'insertFact'],
+  }, async (engine, backend) => {
+    await ledgerWithdrawals(engine, backend, [{ visibility: 'world', subject: '*', hash: V2_HASH }]);
+    const ids = await remember(engine, [
+      { fact: V2_CLAIM, entity_slug: 'people/a', visibility: 'world' },
+      { fact: 'Alpha Gamma.', entity_slug: 'people/a', visibility: 'world' },
+    ]);
+    const target = async (fact: string) => (await engine.readReplacementTarget({ targetId: ids.get(fact)!, sourceId: SRC, ownPage: null }))?.withdrawn;
+    const out = { replacement: { withdrawn: await target(V2_CLAIM) }, otherReplacement: { withdrawn: await target('Alpha Gamma.') } };
+    return replaceV2(engine, backend, out);
+  });
+
+  const anchorV2 = v2Reference({ anchor: { withdrawn: true }, other: { withdrawn: false } }, { anchor: { withdrawn: false }, other: { withdrawn: false } });
+  parityTest('readWithdrawalAnchor honours a withdrawal recorded under the v2 fingerprint of a claim that holds U+0085, where the arm computes one', {
+    methods: ['readWithdrawalAnchor', 'insertFact'],
+  }, async (engine, backend) => {
+    await ledgerWithdrawals(engine, backend, [{ visibility: 'world', subject: '*', hash: V2_HASH }]);
+    const ids = await remember(engine, [
+      { fact: V2_CLAIM, entity_slug: 'people/a', visibility: 'world' },
+      { fact: 'Alpha Gamma.', entity_slug: 'people/a', visibility: 'world' },
+    ]);
+    const out = {
+      anchor: await engine.readWithdrawalAnchor(ids.get(V2_CLAIM)!, SRC),
+      other: await engine.readWithdrawalAnchor(ids.get('Alpha Gamma.')!, SRC),
+    };
+    return anchorV2(engine, backend, out);
   });
 
   // A remote caller reads inside a caller record: the floor then has no live pending-coverage test, an owner read drops
