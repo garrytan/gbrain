@@ -58,6 +58,7 @@ import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
 import { writeEntityStub } from '../../src/core/enrichment-stub-write.ts';
 import { deriveTrust } from '../../src/core/trust/taint.ts';
 import { runSources } from '../../src/commands/sources.ts';
+import { runConfig } from '../../src/commands/config.ts';
 
 const { arms } = parityArms(testBackends());
 const SRC = 'work';
@@ -825,6 +826,50 @@ describe('engine parity: a change to source default\'s federation never lands be
       // With default federated again, the same write is stamped.
       expect(await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob-2')).toBe('written');
       expect((await arm.engine.getPage('notes/by-bob-2', { sourceId: SRC }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
+    }
+  }, 120_000);
+});
+
+describe('engine parity: gbrain config names or clears the brain owner only as gbrain access owner does', () => {
+  const settle = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string }) => e?.code ?? String(e));
+
+  test('config set access.owner_member refuses a labelled-only member and leaves the owner as it was, on every arm', async () => {
+    const got: unknown[] = [], want: unknown[] = [];
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      await setOwner(arm.engine, 'bob-example');
+      await setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false });
+      const outcome = await settle(runConfig(arm.engine, ['set', 'access.owner_member', 'alice-example']));
+      got.push({ backend: arm.backend, outcome, owner: await arm.engine.getConfig('access.owner_member') });
+      want.push({ backend: arm.backend, outcome: 'access_labelled_only_owner', owner: 'bob-example' });
+    }
+    expect(got).toEqual(want);
+  }, 120_000);
+
+  // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can show the wait.
+  test.skipIf(!process.env.DATABASE_URL)('config set and config unset of access.owner_member wait for a page write that holds the source rows (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      await setOwner(arm.engine, 'bob-example');
+      const waits: Record<string, unknown> = {};
+      for (const args of [['set', 'access.owner_member', 'alice-example'], ['unset', 'access.owner_member']]) {
+        let release!: () => void, locked!: () => void;
+        const held = new Promise<void>(r => { release = r; }), isLocked = new Promise<void>(r => { locked = r; });
+        const blocker = arm.engine.transaction(async tx => { await tx.lockAllSourceRows('update'); locked(); await held; });
+        await isLocked;
+        const change = settle(runConfig(arm.engine, args));
+        const waited = await waitsOnLock(arm.engine, change);
+        release();
+        await blocker;
+        waits[args[0]!] = { waited, outcome: await change, owner: await arm.engine.getConfig('access.owner_member') ?? null };
+      }
+      expect(waits).toEqual({ set: { waited: true, outcome: 'ok', owner: 'alice-example' }, unset: { waited: true, outcome: 'ok', owner: null } });
     }
   }, 120_000);
 });
