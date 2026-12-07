@@ -498,6 +498,8 @@ fn fold_reason(fm: &Map<String, Value>) -> &'static str {
 pub struct ExtractionPendingInput {
     pub source_ids: Option<Vec<String>>,
     pub source_id: Option<String>,
+    /// `excludePrivate`: the caller's page policy (`storePagePolicy` with caller readers).
+    pub exclude_private: Option<PrivacyPolicy>,
     pub limit: i64,
     pub offset: i64,
 }
@@ -937,6 +939,11 @@ impl Store {
                 || page_marked(&*read, page.id)?
             {
                 continue;
+            }
+            if let Some(policy) = &input.exclude_private {
+                if page_hidden(&*read, &page, policy)? {
+                    continue;
+                }
             }
             found.push(page);
         }

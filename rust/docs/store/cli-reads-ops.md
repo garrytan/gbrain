@@ -20,7 +20,7 @@ The store answers from its page, chunk, link, extraction, wanted-link and source
 | `brain.readRankCoverage({ sourceId, versionTs, mentionTypes, excludePrivate })` | over the pages of the source the caller may read: `{ link_behind, mention_due }` | `readRankCoverage` |
 | `brain.readExactSnippetChunks({ keys, excludePrivate })` | per `{ pageId, chunkIndex, snippet }` key, its visible chunk when the chunk holds the snippet, in key order: `{ i, chunk_text }` (`i` from 1) | `readExactSnippetChunks` |
 | `brain.listExactRescanChunks({ pageIds, excludePrivate })` | the visible chunks of the safe-fenced pages, by page id then chunk index: `{ page_id, chunk_index, chunk_source, chunk_text }` | `listExactRescanChunks` |
-| `brain.listExtractionPendingPages({ sourceIds, sourceId, limit, offset })` | unverified auto-extracted pages in scope, newest first: `{ slug, title, type, source_id, extracted_from, created_at }` | `listExtractionPendingPages` |
+| `brain.listExtractionPendingPages({ sourceIds, sourceId, excludePrivate, limit, offset })` | unverified auto-extracted pages in scope, newest first: `{ slug, title, type, source_id, extracted_from, created_at }` | `listExtractionPendingPages` |
 
 The TypeScript member of `scanExactBatch` splits the phrase into words as `phrasePattern` does (JavaScript `trim` and
 `\s+`) and passes the longest word. The store matches the words joined by one or more `[[:space:]]` characters. A
@@ -64,8 +64,8 @@ negative `LIMIT` or `OFFSET` is an `invalid_argument` error, as Postgres rejects
   source id in byte order. `folded_total` counts the pages folded in; `folded` lists up to `foldedCap` of them by slug,
   `{ slug, reason }`, or is `null` when it would be empty.
 - **listExtractionPendingPages.** Frontmatter `provenance` is `auto-extracted` and `status` is `unverified` (as text);
-  the page is live, served, has no `quarantine` or `pinned_question` key, is in scope and its source exists and is not
-  archived. `extracted_from` is frontmatter `source` as `->>` reads it. `created_at` is `timestamptz::text` in UTC.
+  the page is live, served, has no `quarantine` or `pinned_question` key, is in scope, its source exists and is not
+  archived, and the caller's page policy (when sent) does not hide it. `extracted_from` is frontmatter `source` as `->>` reads it. `created_at` is `timestamptz::text` in UTC.
 
 - **readRankCoverage.** A readable page is live, in `sourceId`, has no `quarantine` key, its source exists and is not
   archived, and the caller's page policy (when sent) does not hide it. `link_behind` is true when a readable page outside
