@@ -664,3 +664,71 @@ describe('a rollback-only transaction refuses the members that run no store stat
     expect(calls).toEqual([]);
   });
 });
+
+/**
+ * Fixed-answer reads do not need a store row on Rust, but SQL still executes a statement to produce each answer. A
+ * rollback-only SQL transaction refuses those reads with 25P02 rather than returning the fixed value. Rust's public
+ * error remains the store's `invalid_state`: store-errors.ts deliberately preserves that code for the store's
+ * "the transaction is aborted" refusal, and current master has the same mapping.
+ */
+const FIXED_ANSWER_READS: Array<[member: string, call: (tx: BrainEngine) => Promise<unknown>]> = [
+  ['listStagingPartEdges', (tx) => tx.listStagingPartEdges('default', 1, { id: '', part: 0 })],
+  ['readPageViewDigest', (tx) => tx.readPageViewDigest({ pageId: 1, revision: 1 } as never)],
+  ['relationExists', (tx) => tx.relationExists('pages')],
+  ['readServerEncoding', (tx) => tx.readServerEncoding()],
+  ['readTokenLifetimeClampedClients', (tx) => tx.readTokenLifetimeClampedClients()],
+];
+
+async function fixedAnswerOutcomes(tx: BrainEngine): Promise<Record<string, string>> {
+  const seen: Record<string, string> = {};
+  for (const [member, call] of FIXED_ANSWER_READS) seen[member] = await outcome(() => call(tx));
+  return seen;
+}
+
+describe('a rollback-only transaction refuses fixed-answer reads', () => {
+  const expectAll = (code: string) => Object.fromEntries(FIXED_ANSWER_READS.map(([member]) => [member, code]));
+
+  for (const arm of ARMS.filter((a) => a.name !== 'rust')) {
+    test.skipIf(arm.skip)(`${arm.name}: fixed-answer reads reject with 25P02 after a failed statement`, async () => {
+      const seen = await arm.run(async (engine) => {
+        let result: Record<string, string> = {};
+        await engine.transaction(async (tx) => {
+          await tx.executeRaw('SELECT 1/0').catch(() => undefined);
+          result = await fixedAnswerOutcomes(tx);
+        }).catch(() => undefined);
+        return result;
+      });
+      expect(seen).toEqual(expectAll('25P02'));
+    }, 60_000);
+  }
+
+  test.skipIf(!HAVE_ADDON)('rust: fixed-answer reads preserve their normal answers but reject with the store aborted error after a panic', async () => {
+    const addon = await loadRustArmAddon();
+    const state = { poisoned: false };
+    const Real = (addon as unknown as { Brain: new (pool: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>> }).Brain;
+    class PoisonedBrain extends Real {}
+    Object.defineProperty(PoisonedBrain.prototype, 'checkTransaction', {
+      value(this: Record<string, (...args: unknown[]) => Promise<unknown>>, ...args: unknown[]) {
+        return state.poisoned ? Promise.reject(aborted()) : (Real.prototype as Record<string, (...a: unknown[]) => Promise<unknown>>).checkTransaction!.apply(this, args);
+      },
+    });
+    const poisoned = Object.create(addon, { Brain: { value: PoisonedBrain } });
+    const engine = openRustEngine({ addon: poisoned, databasePath: mkdtempSync(join(tmpdir(), 'gbrain-aborted-fixed-read-')) });
+    await engine.connect({ engine: 'pglite', database_path: engine.databasePath } as never);
+    try {
+      let healthy: Record<string, string> = {};
+      let refused: Record<string, string> = {};
+      await (engine as unknown as BrainEngine).transaction(async (tx) => {
+        healthy = await fixedAnswerOutcomes(tx);
+        state.poisoned = true;
+        refused = await fixedAnswerOutcomes(tx);
+      }).catch(() => undefined);
+      expect(healthy).toEqual(expectAll('ok'));
+      expect(refused).toEqual(expectAll('invalid_state'));
+    } finally {
+      state.poisoned = false;
+      await engine.disconnect();
+      removeBrainDir(engine.databasePath);
+    }
+  }, 60_000);
+});
