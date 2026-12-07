@@ -294,6 +294,7 @@ describe('the readers of the real tree', () => {
       { member: 'scopeGrant', receiver: 'brain', first: 'handle' },
       { member: 'checkScope', receiver: 'brain', first: 'handle' },
       { member: 'scopeCallerRecord', receiver: 'brain', first: 'handle' },
+      { member: 'checkScope', receiver: 'brain', first: 'handle' },
     ]);
     expect(new Set(calls.map(call => call.member))).toEqual(new Set(ADMISSION_READS.keys()));
     for (const member of ADMISSION_READS.keys()) expect(real.classed.has(member)).toBe(true);

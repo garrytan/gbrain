@@ -1,5 +1,5 @@
 /**
- * A `bun --preload` seam for test/rust-owner-notsent-rerun.serial.test.ts: it holds a real `gbrain` CLI writer inside
+ * A `bun --preload` seam for test/rust-owner-notsent-rerun.serial.test.ts and test/rust-owner-notsent-rerun-multiuser.serial.test.ts: it holds a real `gbrain` CLI writer inside
  * the window of owner-ipc/whole-op.ts `forwardOwnerOperation` between its `connection.closed` check and the
  * `runOperation` request, so the test can make the owner exit while the writer is mid-write.
  *

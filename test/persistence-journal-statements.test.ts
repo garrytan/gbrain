@@ -499,9 +499,9 @@ describe('the idle probe is one text on both engines', () => {
   }
   const H = 'f0000000-0000-4000-8000-0000000000e2';
   const specs: [string, IdleProbeSpec][] = [
-    ['first', { hostId: H, excludedRoots: [], publishing: false, retryingTopologies: [], laneRoots: [], cursor: { after: { source_incarnation: 'b0000000-0000-4000-8000-0000000000b1', slug: '' }, highWater: null }, abandonedBefore: null, foregroundPriority: null }],
-    ['later', { hostId: H, excludedRoots: ['db:x'], publishing: true, retryingTopologies: ['9'], laneRoots: ['w'], cursor: { after: { source_incarnation: 'b0000000-0000-4000-8000-0000000000b1', slug: 'notes/a' }, highWater: '2026-11-19 00:00:00+00' }, abandonedBefore: '2026-11-19T00:00:00.000Z', foregroundPriority: true }],
-    ['fifo', { hostId: H, excludedRoots: [], publishing: false, retryingTopologies: [], laneRoots: [], cursor: { after: { source_incarnation: 'b0000000-0000-4000-8000-0000000000b1', slug: '' }, highWater: null }, abandonedBefore: null, foregroundPriority: false }],
+    ['first', { hostId: H, excludedRoots: [], publishing: false, retryingTopologies: [], laneRoots: [], cursor: { after: { source_incarnation: 'b0000000-0000-4000-8000-0000000000b1', slug: '' }, highWater: null }, abandonedBefore: null, foregroundPriority: null, effectsPaused: false }],
+    ['later', { hostId: H, excludedRoots: ['db:x'], publishing: true, retryingTopologies: ['9'], laneRoots: ['w'], cursor: { after: { source_incarnation: 'b0000000-0000-4000-8000-0000000000b1', slug: 'notes/a' }, highWater: '2026-11-19 00:00:00+00' }, abandonedBefore: '2026-11-19T00:00:00.000Z', foregroundPriority: true, effectsPaused: false }],
+    ['fifo', { hostId: H, excludedRoots: [], publishing: false, retryingTopologies: [], laneRoots: [], cursor: { after: { source_incarnation: 'b0000000-0000-4000-8000-0000000000b1', slug: '' }, highWater: null }, abandonedBefore: null, foregroundPriority: false, effectsPaused: false }],
   ];
 
   // The engine-sql copy binds each value where it is read (renderFragment numbers them); the consumer hand-numbered

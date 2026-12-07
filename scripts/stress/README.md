@@ -109,9 +109,8 @@ shards.
   budget) pack into the fewest shards whose measured estimates stay under 12
   minutes, so the gate finishes about when the other cheap-tier lanes do. A
   file's estimate is its measured stress iteration
-  (`scripts/stress/iteration-weights.json`, mined from stress shard job logs
-  with `bun scripts/stress/gate.ts mine-iterations <log>…`, which merges into
-  the map), else its lane weight, else the lane's p95 (the race hunt uses p75;
+  (restored from CI cache into `.context/shard-weights/stress-iteration-weights.json`
+  and updated on master by `scripts/ci-shard-weights.ts`), else its lane weight, else the lane's p95 (the race hunt uses p75;
   an unmeasured `*.slow.test.ts` file is planned at a fixed 120 s):
   a fresh database per iteration can make a stress iteration slower than the
   file's lane run, and a new file has no history. At p75, a new Postgres-arm

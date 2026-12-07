@@ -61,12 +61,15 @@ describe('W4.3: repository filters never run', () => {
     const root = repo();
     for (const args of [['status', '--porcelain'], ['diff'], ['show', 'HEAD'], ['add', '-A'], ['checkout', '--', '.'],
       ['hash-object', '--', 'note.md'], ['cat-file', '--filters', 'HEAD:note.md'], ['cat-file', '--textconv', 'HEAD:note.md'],
-      ['diff-index', 'HEAD'], ['diff-index', '--cached', '-p', 'HEAD']]) {
+      ['diff-index', 'HEAD'], ['diff-index', '--cached', '-p', 'HEAD'],
+      ['config', '--get', 'core.symlinks'], ['config', '--bool', '--get', 'core.symlinks'],
+      ['config', '--no-includes', '--bool', '--get', '--includes', 'core.symlinks']]) {
       expect(() => hardenedGitSync(root, args, { timeoutMs: 5_000, maxBytes: 1024 })).toThrow(/hardened git refuses/);
     }
     expect(() => assertHardenedGitArgs(['hash-object', '--no-filters', '--', 'note.md'])).not.toThrow();
     expect(() => assertHardenedGitArgs(['diff-index', '--cached', '--quiet', 'HEAD'])).not.toThrow();
     expect(() => assertHardenedGitArgs(['ls-tree', '-r', '-z', 'HEAD'])).not.toThrow();
+    expect(() => assertHardenedGitArgs(['config', '--no-includes', '--bool', '--get', 'core.symlinks'])).not.toThrow();
   });
 });
 

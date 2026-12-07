@@ -1,5 +1,5 @@
 /**
- * The write-journal members the Rust store answers: the state reads (readManagedModeRows, readLocalWriterRow,
+ * The write-journal members the Rust store answers: the state reads (readManagedModeRows, readLocalWriterRow, listLocalWriters,
  * insertLocalWriterRow, revokeLocalWriterRow, readJournalLimitRows; the held-file reads are in sync-hold-store.ts), the request rows the put path
  * reads and writes (readWriteRequest, readWriteRequestById, listWriteRequestRows, readWriteRequestProgress, countOutstandingBySource, ownsSchemaTables, readOAuthClientWriteGrant, readAccessTokenWriteGrant, shareLockWriteCredential, readCounterRows, readAdmissionRate, lockPersistenceCounters, insertWriteRequest,
  * insertWriteRequestGroup, readWriteRequestsByRequestIds, readOwnerHostBinding,
@@ -18,7 +18,7 @@
  * rust/docs/store/persistence.md.
  */
 import type { RemirrorEffectState } from '../../engine-sql/segmented-mirror-effects.ts';
-import type { LocalWriterInsert, LocalWriterRow } from '../../engine-sql/persistence-state.ts';
+import type { LocalWriterInsert, LocalWriterListRow, LocalWriterRow } from '../../engine-sql/persistence-state.ts';
 import type { AccessTokenWriteGrant, AdmissionRate, ClaimedWriteRow, CompletedWriteRow, CounterRow, OAuthClientWriteGrant, OutstandingBySource, PublicationEffectsSpec, WithdrawalEffectsSpec, WriteCancellation, WriteCancelResult, WriteCompletion, WriteRequestGroupInsert, WriteRequestInsert, WriteRequestListFilter, WriteRequestProgress, HeldCoverageRow, TerminalIntentCompaction } from '../../engine-sql/persistence-journal.ts';
 import type { ClaimExpiry, ClaimHeadSpec, ClaimRelease, ClaimRenewal, LaneHeadSpec, LaneHeadStamp, TransientCharge, ConsumerProbe, ConsumerRenewal, ConsumerRowKey, ConsumerRowRead, SourceMembership, TopologyChange, TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
 import type { LedgerSource } from '../../engine-sql/belief.ts';
@@ -45,17 +45,33 @@ export const readManagedModeRows: StoreMember<[], Array<{ enabled: unknown }>> =
   [{ enabled: (await readBrainMode(brain, 'readManagedModeRows')).enabled }];
 
 /**
- * The registration row of a local writer, or undefined. `lock` asks PGLite for FOR SHARE so a revocation waits; it is
- * skipped while explicit transactions hold the writer (`serialized_transactions`), and asserts that.
+ * The registration row of a local writer, or undefined. `lock` asks PGLite for FOR SHARE (`'update'`: FOR UPDATE) so a
+ * revocation waits; it is skipped while explicit transactions hold the writer (`serialized_transactions`), and asserts
+ * that.
  * `revoked_at` comes back as a Date, as PGLite returns a timestamptz.
  */
-export const readLocalWriterRow: StoreMember<[id: string, opts?: { lock?: boolean }], LocalWriterRow | undefined> =
+export const readLocalWriterRow: StoreMember<[id: string, opts?: { lock?: boolean | 'update' }], LocalWriterRow | undefined> =
   async (brain, id, opts) => {
     if (opts?.lock) assertStoreSerializedTransactions(brain, 'readLocalWriterRow');
     const row = await storeCall({ member: 'readLocalWriterRow' }, () => brain.readLocalWriter(id)) as
       { lane: string; credential_hash: string; grant_ceiling: LocalWriterRow['grant_ceiling']; revoked_at: string | null } | null;
     if (!row) return undefined;
     return { lane: row.lane, credential_hash: row.credential_hash, grant_ceiling: row.grant_ceiling, revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at) };
+  };
+
+/**
+ * Local writer registrations by id descending, revoked ones included, before `before` (gbrain-store
+ * `journal::list_local_writers`, a reverse scan of the writer records). The store never returns the credential hash.
+ * Both times come back as Dates, as PGLite returns a timestamptz.
+ */
+export const listLocalWriters: StoreMember<[opts: { before: string | null; limit: number }], LocalWriterListRow[]> =
+  async (brain, opts) => {
+    // The cursor reads as `$1::uuid` reads it (any case, braces, optional hyphens); anything else throws Postgres's message.
+    const before = opts.before === null ? null : uuidText(opts.before);
+    const rows = await storeCall({ member: 'listLocalWriters' }, () => brain.listLocalWriters(before, opts.limit)) as
+      Array<{ id: string; lane: string; grant_ceiling: LocalWriterListRow['grant_ceiling']; revoked_at: string | null; created_at: string }>;
+    return rows.map(row => ({ id: row.id, lane: row.lane, grant_ceiling: row.grant_ceiling,
+      revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at), created_at: new Date(row.created_at) }));
   };
 
 /** Stores a local writer unless its id or credential hash is registered already; true when this call stored it. */

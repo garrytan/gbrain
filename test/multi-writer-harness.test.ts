@@ -17,10 +17,10 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, UNBOUND_KEY_DETAIL, UNBOUND_KEY_MESSAGE, UNBOUND_KEY_STOP, pinnedMultiuserStop, REMOTE_WRITE_REFUSALS, REMOTE_WRITE_STOP, stopOnUnboundKeyRefusal, stopOnRemoteWriteRefusal, type MwArmHandle, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
+import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, SESSION_REFUSAL_MESSAGE, MEMBER_KEY_SERVED_DETAIL, MEMBER_KEY_SERVED_STOP, OAUTH_TOKEN_DETAIL, OAUTH_TOKEN_SERVED_DETAIL, OAUTH_TOKEN_HOST_STOP, stopOnOauthTokenRefusal, stopOnMemberKeyRefusal, stopOnTwinReadRefusal, TWIN_READ_SERVED_CODE, TWIN_READ_SERVED_MESSAGE, type MwArmHandle, type ParityCaseOpts, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
 import { checkRustTally } from './engine-parity/rust-tally.ts';
 import { MW_ARMS, type MwArm, type MwCase, type MwCell } from './engine-parity/multi-writer-cases.ts';
 import { type LedgerLine } from './engine-parity/multi-writer-ledger.ts';
@@ -630,36 +630,25 @@ describe('the Rust arm under an ambient multi-user mode', () => {
   });
 });
 
-describe('rustMultiuserStop: a case pinned to the multi-user refusal of an unbound key (checkRustArm)', () => {
-  const refusalText = JSON.stringify({ error: 'permission_denied', code: 'permission_denied', message: UNBOUND_KEY_MESSAGE, detail: UNBOUND_KEY_DETAIL });
-  const stop = () => { stopOnUnboundKeyRefusal(refusalText, ['a page body'], 'env'); };
+describe('rustMultiuserStop: a case pinned to a refusal the multi-user store gives by design (checkRustArm)', () => {
+  // A synthetic pin and refusal, so the generic stop machinery stays covered whatever pins the suite carries and whenever they fall due.
+  const CODE = 'permission_denied';
+  const MESSAGE = 'a refusal the store gives by design';
+  const PIN = (noEffect?: (e: never) => Promise<void>) => ({ code: CODE, message: MESSAGE, owner: 'test', due: '2999-01-01', ...(noEffect && { noEffect }) }) as NonNullable<ParityCaseOpts['rustMultiuserStop']>;
+  const stop = () => { throw new MultiuserStopError(CODE, `${CODE}: ${MESSAGE}`); };
   const tally = (): RustTally => ({ compared: 0, refused: 0, diverged: 0, stops: [] });
   const engine = { marker: 'engine' } as never;
-  const kase = (over: { run: () => Promise<unknown>; mode?: 'off' | 'env' | 'config' | 'ambient'; pin?: ReturnType<typeof UNBOUND_KEY_STOP> }) => ({
-    name: 'a case', opts: { methods: ['getConfig'], rustMultiuserStop: over.pin ?? UNBOUND_KEY_STOP() } as never, run: over.run, calls: new Set(['getConfig']), refusals: [],
+  const kase = (over: { run: () => Promise<unknown>; mode?: 'off' | 'env' | 'config' | 'ambient'; pin?: ReturnType<typeof PIN> }) => ({
+    name: 'a case', opts: { methods: ['getConfig'], rustMultiuserStop: over.pin ?? PIN() } as never, run: over.run, calls: new Set(['getConfig']), refusals: [],
     reference: { backend: 'pglite' as const, value: 'same' }, divergence: undefined, multiuserMode: over.mode ?? 'env', engine });
 
-  test('mode on, the scenario ends on the unbound-key refusal: accepted, named, counted as a known gap and never as equal or stopped', async () => {
+  test('mode on, the scenario ends on the pinned refusal: accepted, named, counted as a known gap and never as equal or stopped', async () => {
     const t = tally();
     const seen: unknown[] = [];
-    await checkRustArm(kase({ run: async () => { stop(); return 'x'; }, pin: UNBOUND_KEY_STOP(async (e) => { seen.push(e); }) }), t);
+    await checkRustArm(kase({ run: async () => { stop(); }, pin: PIN(async (e) => { seen.push(e); }) }), t);
     expect([t.compared, t.refused, t.diverged, t.multiuserStops]).toEqual([0, 0, 0, ['a case']]);
     expect(seen).toEqual([engine]); // the no-effect check ran on the case's engine
-    for (const mode of ['env', 'config', 'ambient'] as const) await checkRustArm(kase({ mode, run: async () => { stop(); return 'x'; } }), tally());
-  });
-
-  test("the matcher takes exactly the two session-gate details: the host's `reason=mint` and the served front's `credential_member=none`", () => {
-    const withDetail = (detail: string, message = UNBOUND_KEY_MESSAGE) => JSON.stringify({ error: 'permission_denied', code: 'permission_denied', message, detail });
-    const served = withDetail('front=served owner_member=unset credential_member=none');
-    expect(() => stopOnUnboundKeyRefusal(served, ['a page body'], 'env')).toThrow(MultiuserStopError);
-    expect(() => stopOnUnboundKeyRefusal(withDetail('front=owner_client owner_member=set credential_member=none'), [], 'env')).toThrow(MultiuserStopError);
-    expect(() => stopOnUnboundKeyRefusal(served, [], 'off')).not.toThrow(); // switch off: changes nothing
-    // any other detail, a bound-but-other member's refusal, or another message is not this refusal and returns
-    expect(() => stopOnUnboundKeyRefusal(withDetail('front=served owner_member=set credential_member=other'), [], 'env')).not.toThrow();
-    expect(() => stopOnUnboundKeyRefusal(withDetail('reason=something_else'), [], 'env')).not.toThrow();
-    expect(() => stopOnUnboundKeyRefusal(withDetail('credential_member=none', 'another message'), [], 'env')).not.toThrow();
-    // the leak check still holds on the served front's text
-    expect(() => stopOnUnboundKeyRefusal(`${served} a page body`, ['a page body'], 'env')).toThrow(/its reply carries what the call would have returned/);
+    for (const mode of ['env', 'config', 'ambient'] as const) await checkRustArm(kase({ mode, run: async () => { stop(); } }), tally());
   });
 
   test('mode on, the case returns: the pin fails and says to remove it (the key is admitted)', async () => {
@@ -668,109 +657,114 @@ describe('rustMultiuserStop: a case pinned to the multi-user refusal of an unbou
 
   test('mode on, the case ends on anything else (another error, or another refusal text): the pin fails and names what it ended on', async () => {
     await expect(checkRustArm(kase({ run: async () => { throw new Error('boom'); } }), tally())).rejects.toThrow(/ended on something else.*boom/);
-    await expect(checkRustArm(kase({ run: async () => { throw new MultiuserStopError('permission_denied', 'permission_denied: another reason'); } }), tally())).rejects.toThrow(/ended on something else/);
-    await expect(checkRustArm(kase({ run: async () => { throw new MultiuserStopError('invalid_params', `invalid_params: ${UNBOUND_KEY_MESSAGE}`); } }), tally())).rejects.toThrow(/ended on something else/);
+    await expect(checkRustArm(kase({ run: async () => { throw new MultiuserStopError(CODE, `${CODE}: another reason`); } }), tally())).rejects.toThrow(/ended on something else/);
+    await expect(checkRustArm(kase({ run: async () => { throw new MultiuserStopError('invalid_params', `invalid_params: ${MESSAGE}`); } }), tally())).rejects.toThrow(/ended on something else/);
   });
 
   test('mode on, the refusal came but the case left an effect: the no-effect check fails the case', async () => {
-    await expect(checkRustArm(kase({ run: async () => { stop(); return 'x'; }, pin: UNBOUND_KEY_STOP(async () => { throw new Error('a row exists'); }) }), tally())).rejects.toThrow(/a row exists/);
+    await expect(checkRustArm(kase({ run: async () => { stop(); }, pin: PIN(async () => { throw new Error('a row exists'); }) }), tally())).rejects.toThrow(/a row exists/);
   });
 
   test('a pin past its due date fails even on the right refusal', async () => {
-    await expect(checkRustArm(kase({ run: async () => { stop(); }, pin: { ...UNBOUND_KEY_STOP(), due: '2020-01-01' } }), tally())).rejects.toThrow(/has passed its due date/);
+    await expect(checkRustArm(kase({ run: async () => { stop(); }, pin: { ...PIN(), due: '2020-01-01' } }), tally())).rejects.toThrow(/has passed its due date/);
   });
 
-  test('mode off: the pin does nothing, the case compares with the reference as before, and a refusal is no stop', async () => {
+  test('mode off: the pin does nothing, and the case compares with the reference as before', async () => {
     const t = tally();
     await checkRustArm(kase({ mode: 'off', run: async () => 'same' }), t);
     expect([t.compared, t.multiuserStops]).toEqual([1, undefined]);
     // A case that differs from its reference fails with the pin present (the pin does not hide a switch-off failure).
     await expect(checkRustArm(kase({ mode: 'off', run: async () => 'other' }), tally())).rejects.toThrow();
-    // The helper itself does nothing off, even on the refusal text, so the scenario's own failure path runs unchanged.
-    expect(() => stopOnUnboundKeyRefusal(refusalText, [], 'off')).not.toThrow();
   });
 
-  test('the helper stops only on the unbound-key refusal, and fails loudly when the refusal carries what the call would have returned', () => {
-    expect(() => stopOnUnboundKeyRefusal(refusalText, [], 'env')).toThrow(MultiuserStopError);
-    expect(() => stopOnUnboundKeyRefusal('plain text', [], 'env')).not.toThrow();
-    expect(() => stopOnUnboundKeyRefusal(JSON.stringify({ code: 'permission_denied' }), [], 'env')).not.toThrow(); // the code alone is not the unbound-key refusal
-    expect(() => stopOnUnboundKeyRefusal(JSON.stringify({ code: 'permission_denied', message: UNBOUND_KEY_MESSAGE, detail: 'reason=revalidate member=getPage' }), [], 'env')).not.toThrow(); // a revoked key is not an unbound one
-    expect(() => stopOnUnboundKeyRefusal(`${refusalText} a page body`, ['a page body'], 'env')).toThrow(/yet its reply carries what the call would have returned/);
-  });
+  describe('MEMBER_KEY_SERVED_STOP: the served front\'s refusal of a member\'s key (stopOnMemberKeyRefusal)', () => {
+    const withDetail = (detail: string, message = SESSION_REFUSAL_MESSAGE) => JSON.stringify({ error: 'permission_denied', code: 'permission_denied', message, detail });
+    const refusalText = withDetail(MEMBER_KEY_SERVED_DETAIL);
 
-  describe('a served-only pin (REMOTE_WRITE_STOP): the served client\'s refusal of a remote write', () => {
-    const refusalText = (site: 'member' | 'operation') => JSON.stringify({ error: 'engine_capability_missing', code: 'engine_capability_missing', message: REMOTE_WRITE_REFUSALS[site].message, detail: `member=x ${REMOTE_WRITE_REFUSALS[site].capability} outcome=none` }, null, 2);
-    const served = (over: { run: () => Promise<unknown>; mode?: 'off' | 'env' | 'config' | 'ambient'; served: boolean; site?: 'member' | 'operation' }) => ({
-      ...kase({ run: over.run, mode: over.mode ?? 'env', pin: REMOTE_WRITE_STOP(over.site ?? 'member', async () => { effectChecks++; }) }), served: over.served });
-    let effectChecks = 0;
+    test('the matcher takes exactly the served front\'s `credential_member=other` refusal, and only while the store is multi-user', () => {
+      expect(() => stopOnMemberKeyRefusal(refusalText, ['a page body'], 'env')).toThrow(MultiuserStopError);
+      expect(() => stopOnMemberKeyRefusal(refusalText, [], 'off')).not.toThrow(); // switch off: changes nothing
+      // an unbound key's refusal, a revoked key's, another detail or another message is not this refusal and returns
+      expect(() => stopOnMemberKeyRefusal(withDetail('front=served owner_member=unset credential_member=none'), [], 'env')).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal(withDetail('reason=mint'), [], 'env')).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal(withDetail('reason=revalidate member=getPage'), [], 'env')).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal(withDetail(MEMBER_KEY_SERVED_DETAIL, 'another message'), [], 'env')).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal('plain text', [], 'env')).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal(JSON.stringify({ code: 'permission_denied' }), [], 'env')).not.toThrow(); // the code alone is not this refusal
+    });
 
-    test('armed only while the store is multi-user and the arm is served; the unbound-key pin needs no served arm', () => {
-      const pin = REMOTE_WRITE_STOP('member');
+    test('the matcher fails loudly when the refusal carries what the call would have returned', () => {
+      expect(() => stopOnMemberKeyRefusal(`${refusalText} a page body`, ['a page body'], 'env')).toThrow(/yet its reply carries what the call would have returned/);
+    });
+
+    test('the pin is armed on the served arm only, while the store is multi-user, and names the served refusal', () => {
+      const pin = MEMBER_KEY_SERVED_STOP();
       expect([multiuserStopArmed(pin, 'env', true), multiuserStopArmed(pin, 'config', true), multiuserStopArmed(pin, 'ambient', true)]).toEqual([true, true, true]);
-      expect([multiuserStopArmed(pin, 'env', false), multiuserStopArmed(pin, 'off', true), multiuserStopArmed(pin, 'off', false)]).toEqual([false, false, false]);
-      expect([multiuserStopArmed(UNBOUND_KEY_STOP(), 'env', false), multiuserStopArmed(UNBOUND_KEY_STOP(), 'off', true)]).toEqual([true, false]);
-      expect(pin).toMatchObject({ code: 'engine_capability_missing', owner: 'L4 per-user remote writes', due: '2026-12-09', served: true });
-      expect(pin.message).toContain(REMOTE_WRITE_REFUSALS.member.message);
-      expect(pin.message).toContain('capability=pages');
-      expect(REMOTE_WRITE_STOP('operation').message).toContain('capability=raw_sql');
+      expect([multiuserStopArmed(pin, 'env', false), multiuserStopArmed(pin, 'off', true)]).toEqual([false, false]);
+      expect(pin).toMatchObject({ code: 'permission_denied', message: SESSION_REFUSAL_MESSAGE, served: true });
     });
 
-    test('served and multi-user, the case ends on the pinned refusal: accepted after its no-effect check, counted as a known gap', async () => {
-      for (const site of ['member', 'operation'] as const) {
-        effectChecks = 0;
-        const t = tally();
-        await checkRustArm(served({ served: true, site, run: async () => { stopOnRemoteWriteRefusal(refusalText(site), site, [], 'env'); return 'x'; } }), t);
-        expect([t.compared, t.refused, t.multiuserStops, effectChecks], site).toEqual([0, 0, ['a case'], 1]);
-      }
-    });
-
-    test('served and multi-user, the case returns or ends elsewhere: the pin fails (the case returned; another site\'s refusal; another error; an effect; past due)', async () => {
-      await expect(checkRustArm(served({ served: true, run: async () => 'same' }), tally())).rejects.toThrow(/returned in multi-user mode/);
-      // The refusal of the other site is not the pinned one: the helper does not stop on it, so the case ends on its own result.
-      expect(() => stopOnRemoteWriteRefusal(refusalText('operation'), 'member', [], 'env')).not.toThrow();
-      expect(() => stopOnRemoteWriteRefusal(refusalText('member'), 'operation', [], 'env')).not.toThrow();
-      await expect(checkRustArm(served({ served: true, site: 'member', run: async () => { throw new MultiuserStopError('engine_capability_missing', `engine_capability_missing: ${REMOTE_WRITE_REFUSALS.operation.message} (${REMOTE_WRITE_REFUSALS.operation.capability})`); } }), tally())).rejects.toThrow(/ended on something else/);
-      await expect(checkRustArm(served({ served: true, run: async () => { throw new Error('boom'); } }), tally())).rejects.toThrow(/ended on something else.*boom/);
-      const stops = served({ served: true, run: async () => { stopOnRemoteWriteRefusal(refusalText('member'), 'member', [], 'env'); } });
-      await expect(checkRustArm({ ...stops, opts: { ...(stops.opts as object), rustMultiuserStop: { ...REMOTE_WRITE_STOP('member'), noEffect: async () => { throw new Error('a page was written'); } } } as never }, tally())).rejects.toThrow(/a page was written/);
-      await expect(checkRustArm({ ...stops, opts: { ...(stops.opts as object), rustMultiuserStop: { ...REMOTE_WRITE_STOP('member'), due: '2020-01-01' } } as never }, tally())).rejects.toThrow(/has passed its due date/);
-    });
-
-    test('not served, or the switch off: the pin does nothing and the case compares as before (a case that returns is not a failure)', async () => {
+    test('OAUTH_TOKEN_HOST_STOP is armed on every multi-user arm, served or not, on the host\'s `reason=mint` refusal and the served front\'s OAuth refusal only', async () => {
+      const pin = OAUTH_TOKEN_HOST_STOP();
+      expect([multiuserStopArmed(pin, 'env', false), multiuserStopArmed(pin, 'config', false), multiuserStopArmed(pin, 'ambient', false)]).toEqual([true, true, true]);
+      expect([multiuserStopArmed(pin, 'env', true), multiuserStopArmed(pin, 'config', true), multiuserStopArmed(pin, 'off', false), multiuserStopArmed(pin, 'off', true)]).toEqual([true, true, false, false]);
+      const host = withDetail(OAUTH_TOKEN_DETAIL);
+      const served = withDetail(OAUTH_TOKEN_SERVED_DETAIL);
+      expect(OAUTH_TOKEN_SERVED_DETAIL).toBe('front=served owner_member=set credential_kind=oauth_client');
+      expect(() => stopOnOauthTokenRefusal(host, ['a page body'], 'env', false)).toThrow(MultiuserStopError);
+      expect(() => stopOnOauthTokenRefusal(served, ['a page body'], 'config', true)).toThrow(MultiuserStopError);
+      expect(() => stopOnOauthTokenRefusal(served, [], 'off', true)).not.toThrow();
+      // Each arm takes only its own gate's refusal, so a refusal from the wrong gate fails the case.
+      expect(() => stopOnOauthTokenRefusal(host, [], 'env', true)).not.toThrow();
+      expect(() => stopOnOauthTokenRefusal(served, [], 'env', false)).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal(served, [], 'env')).not.toThrow(); // an OAuth refusal is never taken as a member key's stop
+      expect(() => stopOnOauthTokenRefusal(host, [], 'off', false)).not.toThrow();
+      expect(() => stopOnOauthTokenRefusal(refusalText, [], 'env', false)).not.toThrow(); // the served front's member refusal is another stop
+      expect(() => stopOnMemberKeyRefusal(host, [], 'env')).not.toThrow();
+      expect(() => stopOnOauthTokenRefusal(`${host} a page body`, ['a page body'], 'env', false)).toThrow(/yet its reply carries what the call would have returned/);
+      // The gate is named by the reply's own `detail` field: the other gate's detail, with this arm's detail text placed in
+      // another field, is not this arm's stop.
+      const misplaced = (detail: string, elsewhere: string) => JSON.stringify({ error: 'permission_denied', code: 'permission_denied', message: SESSION_REFUSAL_MESSAGE, detail, suggestion: elsewhere });
+      expect(() => stopOnOauthTokenRefusal(misplaced(OAUTH_TOKEN_SERVED_DETAIL, OAUTH_TOKEN_DETAIL), [], 'env', false)).not.toThrow();
+      expect(() => stopOnOauthTokenRefusal(misplaced(OAUTH_TOKEN_DETAIL, OAUTH_TOKEN_SERVED_DETAIL), [], 'env', true)).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal(misplaced(OAUTH_TOKEN_SERVED_DETAIL, MEMBER_KEY_SERVED_DETAIL), [], 'env')).not.toThrow();
       const t = tally();
-      await checkRustArm(served({ served: false, run: async () => 'same' }), t);
-      await checkRustArm(served({ served: true, mode: 'off', run: async () => 'same' }), t);
-      expect([t.compared, t.multiuserStops]).toEqual([2, undefined]);
-      expect(() => stopOnRemoteWriteRefusal(refusalText('member'), 'member', [], 'off')).not.toThrow();
+      await checkRustArm(kase({ run: async () => { stopOnOauthTokenRefusal(host, [], 'env', false); }, pin: { ...pin, due: '2999-01-01' } }), t); // dated far out: this checks the matching, never the pin's own due date
+      expect(t.multiuserStops).toEqual(['a case']);
     });
 
-    test('the helper stops only on its own site\'s refusal, and fails loudly when the refusal carries what the call would have returned', () => {
-      expect(() => stopOnRemoteWriteRefusal(refusalText('member'), 'member', [], 'env')).toThrow(MultiuserStopError);
-      expect(() => stopOnRemoteWriteRefusal(JSON.stringify({ code: 'engine_capability_missing' }), 'member', [], 'env')).not.toThrow(); // the code alone is not the refusal
-      expect(() => stopOnRemoteWriteRefusal('written', 'member', [], 'env')).not.toThrow();
-      expect(() => stopOnRemoteWriteRefusal(`${refusalText('member')} a page body`, 'member', ['a page body'], 'env')).toThrow(/yet its reply carries what the call would have returned/);
+    test('a case that stops on the served refusal is accepted, as a known gap of the served multi-user run', async () => {
+      const t = tally();
+      await checkRustArm({ ...kase({ run: async () => { stopOnMemberKeyRefusal(refusalText, [], 'env'); }, pin: { ...MEMBER_KEY_SERVED_STOP(), due: '2999-01-01' } }), served: true }, t); // dated far out: this checks the matching, never the pin's own due date
+      expect([t.compared, t.multiuserStops]).toEqual([0, ['a case']]);
     });
+  });
 
-    test('pinnedMultiuserStop (a case that is not a parityTest): armed on the served multi-user Rust arm, it demands the pinned stop; elsewhere it runs the body as it was', async () => {
-      const rust = { backend: 'rust', engine: { marker: 'engine' } } as never;
-      const stopBody = async () => { stopOnRemoteWriteRefusal(refusalText('operation'), 'operation', [], 'env'); };
-      await withEnv({ GBRAIN_TEST_RUST_MU_ARM: 'env', GBRAIN_TEST_RUST_SERVED: '1' }, async () => {
-        expect(await pinnedMultiuserStop(rust, 'a plain case', REMOTE_WRITE_STOP('operation'), stopBody)).toBe(true);
-        await expect(pinnedMultiuserStop(rust, 'a plain case', REMOTE_WRITE_STOP('operation'), async () => 'returned')).rejects.toThrow(/returned in multi-user mode/);
-        // A SQL arm runs its body untouched, even with the pin armed for Rust.
-        let ran = 0;
-        expect(await pinnedMultiuserStop({ backend: 'pglite', engine: {} } as never, 'a plain case', REMOTE_WRITE_STOP('operation'), async () => { ran++; })).toBe(false);
-        expect(ran).toBe(1);
-      });
-      for (const env of [{ GBRAIN_TEST_RUST_MU_ARM: undefined, GBRAIN_TEST_RUST_SERVED: '1' }, { GBRAIN_TEST_RUST_MU_ARM: 'env', GBRAIN_TEST_RUST_SERVED: undefined }]) {
-        await withEnv(env, async () => {
-          let ran = 0;
-          expect(await pinnedMultiuserStop(rust, 'a plain case', REMOTE_WRITE_STOP('operation'), async () => { ran++; })).toBe(false);
-          expect(ran).toBe(1);
-          // The refusal is the case's own failure there: the body's error is not turned into a stop.
-          await expect(pinnedMultiuserStop(rust, 'a plain case', REMOTE_WRITE_STOP('operation'), async () => { throw new Error('its own failure'); })).rejects.toThrow('its own failure');
-        });
-      }
+  describe('TWIN_READ_SERVED_STOP: the served twin-read refusal (stopOnTwinReadRefusal)', () => {
+    const envelope = (fields: Record<string, unknown>) => JSON.stringify({ code: TWIN_READ_SERVED_CODE, error: TWIN_READ_SERVED_CODE, message: TWIN_READ_SERVED_MESSAGE, ...fields });
+    const reply = (result: unknown) => JSON.stringify({ jsonrpc: '2.0', id: 1, result });
+    const toolError = (text: string, isError: unknown = true) => reply({ isError, content: [{ type: 'text', text }] });
+    const refusal = toolError(envelope({}));
+
+    test('the matcher takes only a tool error whose envelope is exactly the refusal, on the served multi-user arm', () => {
+      expect(() => stopOnTwinReadRefusal(refusal, ['a page body'], 'env', true)).toThrow(MultiuserStopError);
+      expect(() => stopOnTwinReadRefusal(`event: message\ndata: ${refusal}\n\n`, [], 'config', true)).toThrow(MultiuserStopError);
+      expect(() => stopOnTwinReadRefusal(refusal, [], 'off', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(refusal, [], 'env', false)).not.toThrow(); // the in-process arm reads the twins
+      // A reply that only carries the refusal's words somewhere else is not the refusal.
+      expect(() => stopOnTwinReadRefusal(`${TWIN_READ_SERVED_CODE} ${TWIN_READ_SERVED_MESSAGE}`, [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(toolError(envelope({}), false), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(reply({ content: [{ type: 'text', text: `a page that quotes ${envelope({})}` }] }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(toolError(envelope({ message: `${TWIN_READ_SERVED_MESSAGE} and more` })), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(toolError(envelope({ code: 'permission_denied', error: 'permission_denied' })), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(reply({ isError: true, content: [{ type: 'text', text: envelope({}) }, { type: 'text', text: 'a page body' }] }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32603, message: envelope({}) } }), [], 'env', true)).not.toThrow();
+      // A malformed JSON-RPC reply is not the refusal, and a null content item never throws while matching.
+      const result = { isError: true, content: [{ type: 'text', text: envelope({}) }] };
+      expect(() => stopOnTwinReadRefusal(JSON.stringify({ id: 1, result }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(JSON.stringify({ jsonrpc: '2.0', result }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(JSON.stringify({ jsonrpc: '2.0', id: 1, result, error: { code: -32603, message: 'x' } }), [], 'env', true)).not.toThrow();
+      expect(() => stopOnTwinReadRefusal(reply({ isError: true, content: [null] }), [], 'env', true)).not.toThrow();
     });
   });
 
@@ -797,3 +791,22 @@ describe('the commit log check on a served client', () => {
   });
 });
 
+describe('the multi-user stop pins the harness exports', () => {
+  // A pin no parity case uses stops nothing, yet its own self-tests still turn red on its due date: a pin whose last case is gone
+  // must go with it. The harness text is read statically (exported functions named *_STOP that return a rustMultiuserStop pin).
+  test('every multi-user stop pin the harness exports is used by a parity case', () => {
+    const dir = join(import.meta.dir, 'engine-parity');
+    const harness = readFileSync(join(dir, 'harness.ts'), 'utf8');
+    const pins = [...harness.matchAll(/export function ([A-Z][A-Z0-9_]*_STOP)\(/g)].map((m) => m[1]!);
+    const cases = readdirSync(dir).filter((f) => f.endsWith('.test.ts')).map((f) => readFileSync(join(dir, f), 'utf8'));
+    const unused = pins.filter((pin) => !cases.some((text) => new RegExp(`\\b${pin}\\(`).test(text)));
+    expect(unused).toEqual([]);
+  });
+
+  test('a pin for every arm is armed exactly when the store runs multi-user, served or not', () => {
+    const pin = { code: 'permission_denied', message: 'a refusal', owner: 'test', due: '2999-01-01' };
+    for (const served of [false, true]) {
+      expect((['off', 'env', 'config', 'ambient'] as const).map((mode) => multiuserStopArmed(pin, mode, served))).toEqual([false, true, true, true]);
+    }
+  });
+});

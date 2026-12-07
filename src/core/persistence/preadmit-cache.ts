@@ -120,7 +120,7 @@ export async function preadmitReads(engine: BrainEngine, now: () => number = Dat
     };
     // The authorization's plain local writer read is the typed readLocalWriterRow member; a live row is kept like the
     // writer statements above. A locking read is never answered here.
-    if (key === 'readLocalWriterRow') return async (id: string, opts?: { lock?: boolean }) => {
+    if (key === 'readLocalWriterRow') return async (id: string, opts?: { lock?: boolean | 'update' }) => {
       if (opts?.lock || caches.get(engine) !== held || !held.brainId) return target.readLocalWriterRow(id, opts);
       const memo = JSON.stringify([held.brainId.id, 'readLocalWriterRow', id]);
       const hit = held.reads.get(memo);

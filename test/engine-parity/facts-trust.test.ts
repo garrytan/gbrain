@@ -307,6 +307,79 @@ describe('engine parity: facts relevance and trust statements', () => {
     return out;
   });
 
+  parityTest('listFactsForRelevance mentioned_dated arm reads other keys\' dated facts that mention a phrase, active then ended', { methods: ['listFactsForRelevance'] }, async (engine) => {
+    const ids = await remember(engine, [
+      { fact: 'Alice Example became the lead on Project Alpha', entity_slug: 'people/alice-example', valid_from: at('2021-03-01T00:00:00Z') },
+      { fact: 'Project Alpha shipped', entity_slug: 'projects/project-alpha', valid_from: at('2021-04-01T00:00:00Z') },
+      { fact: 'An unfiled note on project alpha budgets', entity_slug: null, valid_from: at('2020-02-01T00:00:00Z') },
+      { fact: 'Bob ran Project Alpha until spring', entity_slug: 'people/bob-example', valid_from: at('2019-05-01T00:00:00Z'), valid_until: at('2020-03-01T00:00:00Z') },
+      { fact: 'Project Beta started', entity_slug: 'people/carol-example', valid_from: at('2021-05-01T00:00:00Z') },
+      { fact: 'Undated mention of Project Alpha', entity_slug: 'people/dan-example', valid_from: null },
+      { fact: 'Forgotten Project Alpha rumour', entity_slug: 'people/erin-example', valid_from: at('2021-06-01T00:00:00Z') },
+    ]);
+    await engine.expireFact(ids.get('Forgotten Project Alpha rumour')!);
+    const mentioned = (phrases: string[], extra: { windows?: Array<{ start: string; end: string }>; limit?: number; exclude?: string[] } = {}) => engine.listFactsForRelevance({
+      arm: 'mentioned_dated', scope: scope(), vector: null, entity: { sourceId: SRC, slug: 'projects/project-alpha' }, limit: extra.limit ?? 50,
+      dated: { slugs: [], targetWindows: extra.windows }, mentioned: { excludeSlugs: extra.exclude ?? ['projects/project-alpha'], phrases },
+    }).then(fullRows);
+    const out = {
+      alpha: await mentioned(['Project Alpha']),
+      windowed: await mentioned(['Project Alpha'], { windows: [{ start: '2020-01-01', end: '2020-12-31' }] }),
+      limited: await mentioned(['Project Alpha'], { limit: 1 }),
+      noExclude: await mentioned(['Project Alpha'], { exclude: [] }),
+      beta: await mentioned(['project beta', 'nothing here']),
+      none: await mentioned([]),
+    };
+    const names = (rows: Array<{ fact: string; is_ended?: boolean }>) => rows.map(r => `${r.fact}${r.is_ended ? ' (ended)' : ''}`);
+    expect(names(out.alpha)).toEqual(['Alice Example became the lead on Project Alpha', 'An unfiled note on project alpha budgets',
+      'Bob ran Project Alpha until spring (ended)']);
+    expect(out.alpha[0]!.keys).toContain('value');
+    expect(out.alpha[0]!.keys).not.toContain('similarity');
+    expect(names(out.windowed)).toEqual(['An unfiled note on project alpha budgets', 'Alice Example became the lead on Project Alpha',
+      'Bob ran Project Alpha until spring (ended)']);
+    expect(names(out.limited)).toEqual(['Alice Example became the lead on Project Alpha', 'Bob ran Project Alpha until spring (ended)']);
+    expect(names(out.noExclude)).toEqual(['Project Alpha shipped', 'Alice Example became the lead on Project Alpha',
+      'An unfiled note on project alpha budgets', 'Bob ran Project Alpha until spring (ended)']);
+    expect(names(out.beta)).toEqual(['Project Beta started']);
+    expect(out.none).toEqual([]);
+    return out;
+  });
+
+  parityTest('listFactsForRelevance unslotted_transition arm reads active unslotted conversation transitions per key', { methods: ['listFactsForRelevance'] }, async (engine) => {
+    const conv = (fact: string, entity_slug: string, from: string, extra: Record<string, unknown> = {}) =>
+      ({ fact, entity_slug, kind: 'fact' as const, visibility: 'private' as const, source: 'cli:extract-conversation-facts', valid_from: at(from), ...extra });
+    await engine.insertFacts([
+      conv('Alice moved to Lisbon', 'people/alice-example', '2021-01-01T00:00:00Z'),
+      conv('Alice Relocated to Porto', 'people/alice-example', '2021-06-01T00:00:00Z'),
+      conv('Alice likes tea', 'people/alice-example', '2021-07-01T00:00:00Z'),
+      conv('Alice joined Acme', 'people/alice-example', '2021-08-01T00:00:00Z', { attributed_to: 'assistant' }),
+      conv('Alice switched teams', 'people/alice-example', '2021-09-01T00:00:00Z', { dimension: 'role', value: 'lead' }),
+      conv('Alice started a preference', 'people/alice-example', '2021-10-01T00:00:00Z', { kind: 'preference' }),
+      conv('Alice took a break', 'people/alice-example', '2021-11-01T00:00:00Z', { valid_until: at('2021-12-01T00:00:00Z') }),
+      conv('Alice was hired by Acme', 'people/alice-example', '2020-01-01T00:00:00Z'),
+      conv('Bob moved to Berlin', 'people/bob-example', '2021-02-01T00:00:00Z', { attributed_to: 'other' }),
+      conv('Carol moved to Rome', 'people/carol-example', '2021-03-01T00:00:00Z'),
+    ] as never, { source_id: SRC });
+    await remember(engine, [{ fact: 'Alice moved by remember', entity_slug: 'people/alice-example', valid_from: at('2021-05-01T00:00:00Z') }]);
+    const unslotted = (entities: Array<{ sourceId: string; slug: string }>, extra: { floor?: string | null; limit?: number } = {}) => engine.listFactsForRelevance({
+      arm: 'unslotted_transition', scope: scope(), vector: null, limit: extra.limit ?? 200, unslotted: { entities, minValidFrom: extra.floor ?? null },
+    }).then(fullRows);
+    const alice = { sourceId: SRC, slug: 'people/alice-example' }, bob = { sourceId: SRC, slug: 'people/bob-example' };
+    const out = {
+      both: await unslotted([alice, bob]),
+      floored: await unslotted([alice, bob], { floor: '2021-01-01T00:00:00.000Z' }),
+      newestPerKey: await unslotted([alice, bob], { limit: 1 }),
+      none: await unslotted([]),
+    };
+    const names = (rows: Array<{ fact: string }>) => rows.map(r => r.fact);
+    expect(names(out.both)).toEqual(['Alice was hired by Acme', 'Alice moved to Lisbon', 'Bob moved to Berlin', 'Alice Relocated to Porto']);
+    expect(out.both[0]!.keys).not.toContain('similarity');
+    expect(names(out.floored)).toEqual(['Bob moved to Berlin', 'Alice Relocated to Porto']);
+    expect(names(out.newestPerKey)).toEqual(['Bob moved to Berlin', 'Alice Relocated to Porto']);
+    expect(out.none).toEqual([]);
+    return out;
+  });
+
   parityTest('countUncomparableFacts counts, per source, the pool facts the cosine arm cannot compare', { methods: ['countUncomparableFacts'] }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     await remember(engine, [

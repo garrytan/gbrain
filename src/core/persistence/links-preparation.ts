@@ -134,7 +134,8 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     if (admitted.reason === 'cross_source') skippedCrossSource++;
     return [];
   });
-  return { attendanceComplete, settings, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
+  const originRow = metadata.get(`${sourceId}\0${slug}`);
+  return { attendanceComplete, settings, originUpdatedAtIso: originRow?.updated_at_iso ?? null, originKnowledgeRevision: originRow?.knowledge_revision ?? null, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
     { sourceId: row.from_source_id!, slug: row.from_slug }, { sourceId: row.to_source_id!, slug: row.to_slug },
   ])], apply: async (tx: BrainEngine) => {
     if (!attendanceComplete) return { created: 0, removed: 0, errors: 1, unresolved_count: Math.max(1, unresolved.length) };

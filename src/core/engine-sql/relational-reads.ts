@@ -3,6 +3,7 @@
  * statement text is what the arm sent through `executeRaw`. The decisions (which seeds to resolve, what to hydrate)
  * stay in the arm.
  */
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { PageReadPolicy } from '../types.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { buildVisibilityClause } from '../search/sql-ranking.ts';
@@ -98,7 +99,7 @@ export async function readPageSynopses(exec: LegacyUnscopedRead, refs: readonly 
  * seed when entity resolution only slugified the phrase.
  */
 export async function readSeedTitleSlugs(exec: LegacyUnscopedRead, sourceId: string, types: readonly string[], title: string, privacy: ResolverPrivacy = 'none'): Promise<string[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.type = ANY(${[...types]}::text[])
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.type = ANY(${[...types]}::text[])
            AND lower(p.title) = lower(${title}) AND NOT ${trustedSql(retiredPageSql('p'))} ${retirementPrivacySql(privacy)} LIMIT 2`);
   const rows = await exec.executeRaw<{ slug: string }>(text, params);
   return rows.map(row => row.slug);

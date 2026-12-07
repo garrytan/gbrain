@@ -10,11 +10,12 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { probeSourceGitState } from '../../../core/git-head.ts';
 // v0.41.32.0: remote staleness reads the stored newest_content_at column via
 // this pure comparator (no git subprocess on the HTTP MCP doctor path).
-import { lagFromContentMs, loadSyncFreshnessSources, resolveStalenessCeilingSeconds } from '../../../core/source-health.ts';
+import { lagFromContentMs, loadSyncFreshnessSources, resolveStalenessCeilingSeconds, syncIncludesWorkingTree } from '../../../core/source-health.ts';
 import { resolveHoursEnv } from '../../../core/env-number.ts';
 import { chunkerStamp } from '../../../core/chunkers/code.ts';
-import { smallBrainBacklogNote } from '../../../core/link-extraction-watermark.ts';
+import { formatSmallBrainBacklogNote } from '../../../core/link-extraction-watermark.ts';
 import { extractionLagVerdict, extractionRoutes, heldExtractionReport, readExtractionLag } from '../../../core/extraction-lag.ts';
+import { StatementDeadlineError } from '../../../core/statement-deadline.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { unchangedBodyAtoms } from './atom-body-recheck.ts';
 import { countRetirableStaleAtoms } from '../../../core/repair/stale-atoms.ts';
@@ -103,14 +104,14 @@ export { EXTRACTION_LAG_WARN_PCT_DEFAULT, EXTRACTION_LAG_MIN_PAGES } from '../..
  */
 export async function checkLinksExtractionLag(
   engine: BrainEngine,
-  opts?: { sourceId?: string; remote?: boolean },
+  opts?: { sourceId?: string; remote?: boolean; deadlineAt?: number },
 ): Promise<Check> {
   const name = 'links_extraction_lag';
   const sourceId = opts?.sourceId;
   try {
     // #6803 (D1): one statement and one verdict shared with the sync nudge; attendance-blocked pages (#5761: stale
     // only by an unresolved attendee, `extract --stale` cannot clear them) are reported apart from lag.
-    const lag = await readExtractionLag(engine, { sourceId });
+    const lag = await readExtractionLag(engine, { sourceId, deadlineAt: opts?.deadlineAt });
     const { total, actionable: stale, attendance_blocked: attendanceBlocked, held = 0 } = lag;
     if (total === 0) {
       return { name, status: 'ok', message: 'Extraction lag not applicable (no pages)' };
@@ -121,7 +122,7 @@ export async function checkLinksExtractionLag(
       return { name, status: 'warn', message: `Extraction lag not graded (${total} pages, too few to assess)${heldNote}`, details: { total, stale, held, source_id: sourceId ?? null }, fix: heldFix };
     }
     if (verdict.skipped) {
-      return { name, status: 'ok', message: `Extraction lag not applicable (${total} pages — too few to assess)${await smallBrainBacklogNote(engine)}` };
+      return { name, status: 'ok', message: `Extraction lag not applicable (${total} pages — too few to assess)${formatSmallBrainBacklogNote(stale)}` };
     }
     const pctStr = verdict.pct.toFixed(0);
     const scope = sourceId ? ` in source '${sourceId}'` : '';
@@ -143,6 +144,7 @@ export async function checkLinksExtractionLag(
     if (heldFix) details.held_fix = heldFix;
     return { name, status: verdict.status, message: `${stale}/${total} pages (${pctStr}%)${scope} ${what}${mentionNote}. ${fixText}${blockedNote}${heldNote}`, details, fix };
   } catch (e) {
+    if (e instanceof StatementDeadlineError) throw e;
     // Pre-v112 brain: links_extracted_at column doesn't exist yet. Graceful OK
     // (migration/bootstrap adds it; nothing to assess until then).
     if (isMissingSchemaObject(e, 'column', 'links_extracted_at')) {
@@ -1168,6 +1170,7 @@ export async function checkSyncFreshness(
     let upstream_unknown_count = 0, upstream_behind_count = 0;
     const staleIds: string[] = [];
     const stoppedConnectors = await stoppedConnectorIssues(engine, sources, now - failMs).catch(() => new Map());
+    const includeWorkingTree = await syncIncludesWorkingTree(engine);
     for (const source of sources) {
       if (ownedContent.has(source.id)) { writer_owned_count++; continue; }
       if (catalogPacks.ids.has(source.id)) { read_only_pack_count++; continue; }
@@ -1280,11 +1283,7 @@ export async function checkSyncFreshness(
       // masked (D7): it disables the fallback too.
       let cloneUnavailable = false;
       if (localOnly) {
-        const gitState = probeSourceGitState(
-          source.local_path,
-          source.last_commit,
-          { requireCleanWorkingTree: 'ignore-untracked' },
-        );
+        const gitState = probeSourceGitState(source.local_path, source.last_commit, { requireCleanWorkingTree: includeWorkingTree === false ? 'ignore-untracked-when-detached' : 'ignore-untracked' });
         const chunkerMatch = source.chunker_version === currentChunkerVersion;
         if (gitState === 'unchanged' && chunkerMatch) {
           unchanged_count++;

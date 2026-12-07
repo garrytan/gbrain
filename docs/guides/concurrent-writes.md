@@ -507,11 +507,18 @@ on providers. `withdrawal_capacity` or `withdrawal_provenance` refuses the
 attempt before ledger, expiry, revision or chunk changes. Matching malformed
 fences need canonical repair.
 
-A facts fence that crosses a forced segment cut is read whole and checked in
-one batch, so one such fence over 16,384 rows (or 8 MiB of rows to check)
-refuses `withdrawal_capacity` with reason `split_fence_rows`, naming the page
-and the fence's row count. Split that fence into fences of at most 16,384 rows,
-write the page again, then retry.
+A facts fence that crosses a forced segment cut is verified in bounded batches
+of at most 16,384 rows (and 8 MiB of serialized rows) per lookup up to the
+24 MiB withdrawal fence read bound, so single fences over 16,384 rows no longer
+refuse `split_fence_rows` or require splitting. The batched lookups stay
+subject to the 10-second scan budget alongside that 24 MiB read bound, so a
+fence within both still refuses `withdrawal_capacity` when its lookups outlast
+the budget. Each page section holds at most
+one facts fence, and segmented derived passes (such as `extract_facts`) still
+enforce an 8 MiB single-block bound; keep a page's single facts fence under
+8 MiB by copying older or archival facts onto a separate page and verifying
+them there before removing them from the original page, rather than opening a
+second facts fence on the same page.
 
 When the claim itself is carried by more than 256 pages, the refusal names the
 matched count and up to 20 matched pages. Reduce the matched set, then retry:
@@ -731,7 +738,7 @@ gbrain sources writer retry-effects <source> --parked-code git_unavailable --dry
 
 Run the printed command without `--dry-run` to retry them. PGLite, Postgres and a Rust brain (single-host or
 multi-user) work this way: the failure record reads its recovery through a typed read
-([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict row 55a, closed), and `gbrain sync status` reads the holds the
+([RUST_ENGINE.md](../../internal/docs/designs/RUST_ENGINE.md) conflict row 55a, closed), and `gbrain sync status` reads the holds the
 same way on each ([troubleshooting](troubleshooting.md#symptom-table)).
 
 CLI and stdio registrations are durable, separate principals. The CLI lane is

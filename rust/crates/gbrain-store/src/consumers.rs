@@ -1,5 +1,5 @@
 //! Persistence consumer heartbeat rows for a Rust brain in multi-user mode (audit row B8 of
-//! `docs/designs/rust-engine/multi-user-server.md`; the SQL engines' `persistence_consumers` table and its four
+//! `internal/docs/designs/rust-engine/multi-user-server.md`; the SQL engines' `persistence_consumers` table and its four
 //! statements in `src/core/engine-sql/persistence-claims.ts`).
 //!
 //! One process owned a Rust brain until now, so the store kept no consumer rows and the TypeScript members answered

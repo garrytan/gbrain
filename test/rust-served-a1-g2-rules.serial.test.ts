@@ -18,6 +18,8 @@
  *      it, except a default-source core page (always_load) for a caller with no allowlist (the core block a bound caller
  *      reads in process); any other default-source page stays refused; the core check reads the named pages only, so a
  *      readable core page after 200 private core pages still reads, and an ordinary page is refused without a core list;
+ *    - the version history page rows (Ask B, served/remote-output-guard.ts) apply the same rule: for a caller with no
+ *      allowlist the default core pages come back by id and by slug, an ordinary default page does not;
  *    - the private-slug probe takes at most 64 slugs of at most 4096 bytes each, and checks the (granted source, slug)
  *      pairs in batches of at most 1024 pairs and 1 MiB of slugs, so one call cannot make the owner build every pair of
  *      a long list and a wide grant at once, or copy one long slug across a whole batch; a source named twice is read
@@ -244,6 +246,25 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g2 rules of t
       'page probe of a granted source list': twice(1),
       'page probe of a source list narrower than the grant': twice(0),
       'page probe of an empty source list': twice(0),
+    });
+  });
+
+  test('the version history page rows (Ask B output guard) keep the default core block for a caller with no allowlist, and no other default page', async () => {
+    const rows = (v: unknown) => (Array.isArray(v) ? (v as Array<{ id: unknown }>).map(r => Object.keys(ids).find(k => ids[k] === Number(r.id)) ?? `unknown:${String(r.id)}`).sort() : v);
+    const spec = { ids: [ids.core, ids.late, ids.open, ids.team], slug: 'notes/zz-missing' };
+    expect({
+      'caller bound to team with no allowlist': await both('readVersionHistoryPageRows', [spec], BOUND_TEAM, rows),
+      'caller whose allowlist leaves default out': await both('readVersionHistoryPageRows', [spec], TEAM_LIST, rows),
+      'caller bound to default with no allowlist': await both('readVersionHistoryPageRows', [spec], BOUND_DEFAULT, rows),
+      'a default core slug, caller bound to team with no allowlist': await both('readVersionHistoryPageRows', [{ ids: [], slug: 'notes/core' }], BOUND_TEAM, rows),
+      'a default slug, caller bound to team with no allowlist': await both('readVersionHistoryPageRows', [{ ids: [], slug: 'notes/open' }], BOUND_TEAM, rows),
+    }).toEqual({
+      // The core pages of the default source cross for a caller with no allowlist, as in process; an ordinary default page does not.
+      'caller bound to team with no allowlist': twice(['core', 'late', 'team']),
+      'caller whose allowlist leaves default out': twice(['team']),
+      'caller bound to default with no allowlist': twice(['core', 'late', 'open']),
+      'a default core slug, caller bound to team with no allowlist': twice(['core']),
+      'a default slug, caller bound to team with no allowlist': twice([]),
     });
   });
 

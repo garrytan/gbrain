@@ -39,12 +39,22 @@ const note = (title: string, body: string) => `---\ntype: concept\ntitle: ${titl
 const KEY = ['source-a', 'incarnation-1'];
 const sorted = (tree: Map<string, GitTreeEntry>) => [...tree].sort(([a], [b]) => (a < b ? -1 : 1));
 /**
- * #7358: which of `refs` one full collection frees, the collection made from a timer callback. JSC scans the machine stack
- * conservatively: a collection made in the test's own continuation also keeps what the frames under it still hold, a pointer
- * into an earlier pass that no JS can reach (7 runs in about 1,950 on a 4-core machine). A timer callback runs once
- * those frames have returned, and anything JS still reaches (a timer, a cache, a closure) keeps a pass there as well.
+ * #7358 / GST-5063: full GC from a timer callback, retrying up to 10x20ms within a 1.5s elapsed cap (well under the 5s
+ * idle timer and 10m reuse expiry) so transient JSC JITWorkList compilations don't flake while pinned refs stay false.
  */
-const collected = (refs: ReadonlyArray<WeakRef<object>>) => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
+const collected = async (refs: ReadonlyArray<WeakRef<object>>): Promise<boolean[]> => {
+  const deadline = performance.now() + 1_500;
+  const pass = () => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
+  let result = await pass();
+  if (performance.now() >= deadline) return refs.map(() => false);
+  for (let i = 0; i < 10 && result.some(ok => !ok) && performance.now() < deadline; i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const next = await pass();
+    if (performance.now() >= deadline) break;
+    result = next;
+  }
+  return result;
+};
 
 describe('readTreeLevelReusing: T across passes', () => {
   let root: string;

@@ -424,8 +424,9 @@ fn counter_text(first: &Value, kind: &str) -> Option<String> {
 
 /// `addSoakCounterEvent(op, day, kind, n)` (engine-sql/soak-counters.ts): the row `(op, day)` becomes
 /// `[{ day, kind: n }]` when new; otherwise its first record gets `kind` = `(first->>kind)::int` (0 when absent) + `n`.
-/// As in Postgres: `kind` = "day" overwrites the day in a new row, a first record that is NULL leaves `[null]`, an
-/// array or scalar first record concatenates (`||`), and a count that is not an int4 or overflows one refuses.
+/// As in Postgres: `kind` = "day" overwrites the day in a new row, a missing first record (`->0` is SQL NULL) leaves
+/// `[null]`, an array or scalar first record (JSON null included) concatenates (`||`), and a count that is not an int4
+/// or overflows one refuses.
 pub(crate) fn add_soak_counter_event_in(
     tx: &mut dyn KvWrite,
     env: &dyn Env,
@@ -443,8 +444,9 @@ pub(crate) fn add_soak_counter_event_in(
             json!([Value::Object(record)])
         }
         Some(row) => {
-            let first = row.completed_keys.get(0).cloned().unwrap_or(Value::Null);
-            let old = match counter_text(&first, kind) {
+            // `completed_keys->0`: SQL NULL when there is no first element; a JSON null element is a jsonb scalar.
+            let first = row.completed_keys.get(0).cloned();
+            let old = match first.as_ref().and_then(|f| counter_text(f, kind)) {
                 Some(text) => int4_text(&text)?,
                 None => 0,
             };
@@ -453,16 +455,16 @@ pub(crate) fn add_soak_counter_event_in(
             let mut add = serde_json::Map::new();
             add.insert(kind.to_owned(), json!(sum));
             let merged = match first {
-                Value::Null => Value::Null,
-                Value::Object(mut record) => {
+                None => Value::Null,
+                Some(Value::Object(mut record)) => {
                     record.extend(add);
                     Value::Object(record)
                 }
-                Value::Array(mut items) => {
+                Some(Value::Array(mut items)) => {
                     items.push(Value::Object(add));
                     Value::Array(items)
                 }
-                scalar => json!([scalar, Value::Object(add)]),
+                Some(scalar) => json!([scalar, Value::Object(add)]),
             };
             json!([merged])
         }
@@ -547,6 +549,9 @@ const KEPT_WITH_INCARNATION: &[&str] = &[
 /// `SYNC_DELETE_TOMBSTONE_OP`.
 const SYNC_DELETE_TOMBSTONE: &str = "sync-delete-tombstone";
 
+/// `OWNER_ENTITY_RECORD_OP`: the owner identity entity record, fingerprinted by its source id.
+const OWNER_ENTITY_RECORD: &str = "owner-identity-entity";
+
 /// One parent the purge reads: its op, fingerprint, first completed key and stamp.
 struct Parent {
     key: Vec<u8>,
@@ -609,6 +614,15 @@ fn exempt(read: &dyn KvRead, p: &Parent, parents: &[Parent]) -> Result<bool> {
     if op == "sync-identity-downgrade" {
         return Ok(p.field("disposition").is_none()
             && page_deleted_at(read, &p.fingerprint, p.field("old_deleted_at"))?);
+    }
+    if op == OWNER_ENTITY_RECORD {
+        // `EXISTS (SELECT 1 FROM sources s WHERE s.id = fingerprint AND s.incarnation::text =
+        // completed_keys->0->>'source_incarnation' AND s.archived IS NOT TRUE)`.
+        let Some(incarnation) = p.field("source_incarnation") else {
+            return Ok(false);
+        };
+        return Ok(read_source(read, &p.fingerprint)?
+            .is_some_and(|s| !s.archived && s.incarnation == incarnation));
     }
     if KEPT_WITH_INCARNATION.contains(&op) {
         if op == "sync-hold-summary" {
@@ -1161,6 +1175,17 @@ mod tests {
             "999",
             json!({ "deleted_at": "2026-01-01T00:00:00Z" }),
         );
+        // An owner identity entity record is kept while its live source keeps the recorded incarnation.
+        put(
+            "owner-identity-entity",
+            "default",
+            json!({ "source_incarnation": incarnation }),
+        );
+        put(
+            "owner-identity-entity",
+            "no-such-source",
+            json!({ "source_incarnation": incarnation }),
+        );
         put(
             "trust_scan",
             "v1",
@@ -1175,8 +1200,9 @@ mod tests {
             .unwrap();
 
         // Deleted: embed/old, managed-sync/finished, managed-sync-manifest/manifest-2,
-        // sync-hold/gone, sync-hold-summary/empty and the tombstone with no page.
-        assert_eq!(store.purge_stale_checkpoints(7.0).unwrap(), 6);
+        // sync-hold/gone, sync-hold-summary/empty, the tombstone with no page and the owner
+        // identity entity record of no source.
+        assert_eq!(store.purge_stale_checkpoints(7.0).unwrap(), 7);
         let none = json!({ "keys": [], "corruptParent": false });
         assert_eq!(store.read_op_checkpoint_keys("embed", "old").unwrap(), none);
         assert_eq!(
@@ -1205,6 +1231,7 @@ mod tests {
                 "managed-sync/running",
                 "managed-sync-failure/failed",
                 "managed-sync-manifest/manifest-1",
+                "owner-identity-entity/default",
                 "sync-hold/live",
                 "sync-hold-summary/counted",
                 "trust_scan/v1",

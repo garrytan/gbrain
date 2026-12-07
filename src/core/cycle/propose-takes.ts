@@ -41,6 +41,8 @@ import { observationDateLine, observationDateRule, resolveObservationDate, type 
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { BaseCyclePhase, CYCLE_DEADLINE_RESERVE_MS, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
+import { locateOutsideCode, unclosedCodeFenceStart } from '../fence-scan.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { defaultTimeoutMsFor } from '../minions/handler-timeouts.ts';
 import {
   PROPOSE_TAKES_CALL_TIMEOUT_KEY, PROPOSE_TAKES_CALL_TIMEOUT_MAX_MS, PROPOSE_TAKES_CALL_TIMEOUT_MIN_MS, readPhaseConfigNumber,
@@ -337,6 +339,26 @@ export async function proposeTakesTypes(engine: BrainEngine): Promise<string[] |
  */
 export function contentHash(pageBody: string): string {
   return createHash('sha256').update(pageBody).digest('hex');
+}
+
+export function proposalKey(pageBody: string): string {
+  let text = pageBody;
+  const { beginIdx, endIdx } = locateOutsideCode(text, TAKES_FENCE_BEGIN, TAKES_FENCE_END);
+  if (beginIdx !== -1 && endIdx !== -1) {
+    const before = text.slice(0, beginIdx);
+    const after = text.slice(endIdx + TAKES_FENCE_END.length);
+    const trimmedBefore = before.replace(/\n*## Takes[ \t]*\n+$/, '');
+    if (trimmedBefore !== before) {
+      const trimmedAfter = after.replace(/^\n+/, trimmedBefore.length > 0 && after.trim().length > 0 ? '\n\n' : '');
+      text = trimmedBefore + trimmedAfter;
+    }
+  }
+  const clean = publicBody(text).trim();
+  const codeAt = unclosedCodeFenceStart(clean);
+  if (codeAt > 0) {
+    return contentHash(`${clean.slice(0, codeAt).replace(/\n+$/, '')}\n\n${clean.slice(codeAt)}`);
+  }
+  return contentHash(clean);
 }
 
 /**
@@ -911,7 +933,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
     // the list cannot halt the run before the rest are tried.
     const listed = await listCandidatePages(engine, scope, pageLimit, await proposeTakesTypes(engine));
     const failures = await ProposeTakesFailures.load(engine, listed.map(page => page.source_id ?? scope.sourceId ?? 'default'), promptVersion);
-    const pages = failures.order(listed, page => [page.source_id ?? scope.sourceId ?? 'default', contentHash(page.compiled_truth ?? '')]);
+    const pages = failures.order(listed, page => [page.source_id ?? scope.sourceId ?? 'default', proposalKey(page.compiled_truth ?? '')]);
 
     if (opts.reporter) {
       opts.reporter.start('propose_takes.pages' as never, pages.length);
@@ -943,13 +965,21 @@ class ProposeTakesPhase extends BaseCyclePhase {
       if (body.trim().length === 0) continue;
       if (skipPagesWithFence && hasCompleteFence(body)) continue;
 
-      const ch = contentHash(body);
+      const ch = proposalKey(body);
+      const rawCh = contentHash(body);
+      const cacheKeys = rawCh === ch ? [ch] : [ch, rawCh];
       const existingTakes = extractExistingTakesForDedup(body);
 
       // Idempotency check. If a row exists for (source_id, page_slug, content_hash,
       // prompt_version), this page was already processed — skip and count as cache hit.
       const sourceId = page.source_id ?? scope.sourceId ?? 'default';
-      if (await engine.takeProposalCached({ sourceId, pageSlug: page.slug, contentHash: ch, promptVersion })) {
+      // The cache key is the fence-free proposal key, or the raw content hash an older run stored (#10763): one typed
+      // read per key, a hit under either skips the page.
+      let cached = false;
+      for (const contentHash of cacheKeys) {
+        if (await engine.takeProposalCached({ sourceId, pageSlug: page.slug, contentHash, promptVersion })) { cached = true; break; }
+      }
+      if (cached) {
         result.cache_hits += 1;
         continue;
       }

@@ -27,6 +27,7 @@ import {
 } from '../../src/core/persistence/sync-holds.ts';
 import { readLivePassRows, readPassRow, writePassRow } from '../../src/core/persistence/sync-pass-row.ts';
 import { heldFileCount } from '../../src/core/persistence/applied-watermark.ts';
+import { reconcileEmptyHoldSummary } from '../../src/core/persistence/sync-hold-reconcile.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -272,4 +273,28 @@ describe('engine parity: git sync holds', () => {
     await engine.requestGitHoldRetry('default', inc, ['a.md', 'b.md', 'Z.md'], '2026-01-02T00:00:00.000Z');
     return { none, first, merged: await readGitHoldRetryPaths(engine, 'default', inc) };
   });
+
+  parityTest('reconcileEmptyHoldSummary zeroes a summary that counts holds no row backs, and leaves a summary with a live hold',
+    { methods: ['lockGitHoldSummary', 'adjustGitHoldSummary', 'deleteGitHoldRow', 'countGitHolds', 'readGitHoldRecords', 'readGitImageHoldCountRows'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'stale', {}, '/srv/brain/stale');
+      await createSource(engine, backend, 'live', {}, '/srv/brain/live');
+      const staleInc = await incarnationOf(engine, 'stale');
+      const liveInc = await incarnationOf(engine, 'live');
+      await writeGitHold(engine, hold('stale', staleInc, 'img.md', { code: 'managed_image_sync_unsupported' }));
+      await writeGitHold(engine, hold('live', liveInc, 'a.md'));
+      // A hold row removed without its summary adjustment leaves the counters stale (#11032).
+      await engine.deleteGitHoldRow('stale', staleInc, 'img.md');
+      const before = { stale: await countGitHolds(engine, 'stale', staleInc), images: [...(await readGitImageHoldCounts(engine, ['stale']))] };
+      const cleared = await reconcileEmptyHoldSummary(engine, 'stale', staleInc);
+      const kept = await reconcileEmptyHoldSummary(engine, 'live', liveInc);
+      const none = await reconcileEmptyHoldSummary(engine, 'stale', staleInc);
+      expect(before).toEqual({ stale: 1, images: [['stale', 1]] });
+      expect({ cleared, kept, none }).toEqual({ cleared: 1, kept: 0, none: 0 });
+      expect(before).toEqual({ stale: 1, images: [['stale', 1]] });
+      expect({ cleared, kept, none }).toEqual({ cleared: 1, kept: 0, none: 0 });
+      const after = { stale: await countGitHolds(engine, 'stale', staleInc), live: await countGitHolds(engine, 'live', liveInc), images: [...(await readGitImageHoldCounts(engine, ['stale']))] };
+      expect(after).toEqual({ stale: 0, live: 1, images: [] });
+      return { before, cleared, kept, none, after };
+    });
 });

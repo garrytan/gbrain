@@ -44,15 +44,16 @@ beforeAll(async () => {
 afterAll(async () => { await engine?.disconnect(); });
 
 async function call(name: string, params: Record<string, unknown>, opts: DispatchOpts = REMOTE) {
-  const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name, params, opts));
+  const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0', OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, GEMINI_API_KEY: undefined, COHERE_API_KEY: undefined }, () => dispatchToolCall(engine, name, params, opts));
   expect(res.isError, res.content[0]?.text).not.toBe(true);
   return { rows: JSON.parse(res.content[0].text) as Array<Record<string, unknown>>, meta: res._meta?.retrieval as Record<string, unknown> | undefined };
 }
 
 describe('lean rows for remote callers', () => {
   for (const name of ['search', 'query'] as const) {
-    test(`${name}: a remote caller gets lean rows and _meta.retrieval.rows = "lean"`, async () => {
-      const { rows, meta } = await call(name, { query: 'ocelot pricing', ...(name === 'query' ? { expand: false } : {}), return_unit: 'chunk' });
+    test(`${name}: a remote caller gets lean rows (and _meta.retrieval.rows = "lean" when include_meta is true)`, async () => {
+      const params = { query: 'ocelot pricing', ...(name === 'query' ? { expand: false } : {}), return_unit: 'chunk' };
+      const { rows, meta } = await call(name, params);
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) {
         for (const key of LEAN_ALWAYS) expect(row, key).toHaveProperty(key);
@@ -61,12 +62,14 @@ describe('lean rows for remote callers', () => {
         // Cat 40 Hard F4: a dated row says what kind of date it is.
         if (row.effective_date !== null) expect(typeof row.effective_date_source).toBe('string');
       }
-      expect(meta?.rows).toBe('lean');
+      expect(meta?.rows).toBeUndefined();
+      const withMeta = await call(name, { ...params, include_meta: true });
+      expect(withMeta.meta?.rows).toBe('lean');
     });
 
     test(`${name}: fields "full" restores every field the local caller sees`, async () => {
       const params = { query: 'ocelot pricing', ...(name === 'query' ? { expand: false } : {}), return_unit: 'chunk' };
-      const full = await call(name, { ...params, fields: 'full' });
+      const full = await call(name, { ...params, fields: 'full', include_meta: true });
       const local = await call(name, params, { remote: false, sourceId: 'default' });
       expect(full.meta?.rows).toBe('full');
       // GST-2762: the keyless any-word fill lets the local caller see a private page the remote caller cannot; compare the rows both may read.
@@ -85,7 +88,7 @@ describe('lean rows for remote callers', () => {
   });
 
   test('a transport that chose full rows (thin client, mcp.result_rows: full) gets them; fields "lean" still wins', async () => {
-    const full = await call('search', { query: 'ocelot', return_unit: 'chunk' }, { ...REMOTE, resultRows: 'full' });
+    const full = await call('search', { query: 'ocelot', return_unit: 'chunk', include_meta: true }, { ...REMOTE, resultRows: 'full' });
     expect(full.rows[0]).toHaveProperty('page_id');
     expect(full.meta?.rows).toBe('full');
     const lean = await call('search', { query: 'ocelot', return_unit: 'chunk', fields: 'lean' }, { ...REMOTE, resultRows: 'full' });
@@ -127,11 +130,12 @@ describe('id rides a lean row only when fetch is callable at call time', () => {
   const ids = (rows: Array<Record<string, unknown>>) => rows.map(r => 'id' in r);
 
   test('an HTTP starter client (fetch not callable) gets no id; slug and source_id still identify the page', async () => {
-    const { rows, meta } = await call('search', params, HTTP_STARTER);
+    const { rows } = await call('search', params, HTTP_STARTER);
     expect(rows.length).toBeGreaterThan(0);
     expect(ids(rows).every(x => !x)).toBe(true);
     for (const r of rows) for (const key of ['slug', 'source_id', 'chunk_id', 'score']) expect(r, key).toHaveProperty(key);
-    expect(meta?.rows).toBe('lean');
+    const withMeta = await call('search', { ...params, include_meta: true }, HTTP_STARTER);
+    expect(withMeta.meta?.rows).toBe('lean');
   });
 
   test('an HTTP full-surface client without a read grant cannot call fetch, so gets no id', async () => {
@@ -145,7 +149,7 @@ describe('id rides a lean row only when fetch is callable at call time', () => {
   });
 
   test('fields "full" restores id on a starter client', async () => {
-    const { rows, meta } = await call('search', { ...params, fields: 'full' }, HTTP_STARTER);
+    const { rows, meta } = await call('search', { ...params, fields: 'full', include_meta: true }, HTTP_STARTER);
     expect(meta?.rows).toBe('full');
     expect(ids(rows).every(Boolean)).toBe(true);
     expect(rows[0]).toHaveProperty('page_id');

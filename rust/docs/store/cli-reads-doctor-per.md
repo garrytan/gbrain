@@ -31,7 +31,7 @@ here.
 | `listRefusalBreakerRows(...)` | slugs refused at least `threshold` times in the window | `listRefusalBreakerRows` |
 | `readCounterDrift(clampedKey)` | per counter: receipt rows and bytes, topology rows and bytes, the clamp tally | `readCounterDrift` |
 | `readPublicationRefusals()` | refusals by origin: guard, trigger, opaque | `readPublicationRefusals` |
-| `listRunningClaimOwners()` | running requests on no worktree with a claim owner | `listRunningClaimOwners` |
+| `listRunningClaimOwners(hostId)` | running requests with a claim owner, on no worktree or on a worktree `hostId` owns | `listRunningClaimOwners` |
 | `listLocalEditAdoptions()` | adopted local edits per source, with their paths | `listLocalEditAdoptions` |
 | `listCallerRefusalRows(sources, operations)` | refused caller writes, with whether the revision is stale or the write unpinned | `listCallerRefusalRows` |
 | `countCompactedCallerRefusals(sources, operations)` | the same refusals whose row was compacted | `countCompactedCallerRefusals` |
@@ -43,8 +43,8 @@ Where the statements differ from what Postgres does, the store follows the effec
 
 - `countPersistenceRequestRows` ignores `estimate`: the store counts exactly (there is no planner to be cheaper than).
 - `listOlderDriftReceiptSlugs` ignores `timeoutMs`: the store scans in memory, so there is no statement to cut short.
-- `listRunningClaimOwners` ignores `hostId`: the store records no worktree, so a running claim on one has no host to
-  match. It reads claims on no worktree only.
+- `listRunningClaimOwners` lists the claims on no worktree plus those on worktrees `hostId` owns, as the SQL does. With
+  no `hostId` it lists only the claims on no worktree.
 - `listRunningRequestStalls` reports `no_root_progress` and `waiting` as the SQL does for a request with no worktree.
 - Postgres rejects a malformed uuid or bigint argument in a cast. The store compares text and does not reproduce that
   error, except `floor`, which must parse as an integer.

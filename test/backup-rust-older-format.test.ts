@@ -21,7 +21,7 @@ import { hashFile, readBackupManifest } from '../src/core/backup/archive.ts';
 import { restoreBackup as restore, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
+import { openRustStore, verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { brainDir } from './helpers/rust-backup-fixture.ts';
 import { OLDER_FORMAT_DIR, readOlderFormatManifest } from './helpers/rust-older-format-fixture.ts';
 
@@ -50,7 +50,14 @@ test('the fixture pins at least one archive, and each file is the one the manife
   beforeAll(async () => {
     temporary = mkdtempSync(join(tmpdir(), 'gbrain-rust-older-format-'));
     addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
-    current = Math.max(...(addon.formatVersions as number[]));
+    // The native format a fresh store is written at. Not the newest `formatVersions` entry: that can be the seeded-store
+    // number, above the native format.
+    const fresh = join(temporary, 'fresh');
+    const store = await openRustStore(addon, brainDir(fresh));
+    await store.close();
+    const written = (await verifyStoreDir(addon, brainDir(fresh))).engine_format_version;
+    if (written === null) throw new Error('a fresh Rust store reported no format');
+    current = written;
   });
   afterAll(() => { rmSync(temporary, { recursive: true, force: true }); });
 
@@ -68,7 +75,7 @@ test('the fixture pins at least one archive, and each file is the one the manife
       const child = Bun.spawn(['bun', 'run', join(import.meta.dir, 'helpers', 'rust-reopen.ts'), BUILT, brainDir(into), 'notes/a', 'zebra'], { cwd: join(import.meta.dir, '..'), stdout: 'pipe', stderr: 'pipe' });
       const out = await new Response(child.stdout).text();
       expect(await child.exited).toBe(0);
-      expect(JSON.parse(out)).toEqual({ title: 'Alpha note', hits: ['notes/a'], role: 'owner' });
+      expect(JSON.parse(out)).toEqual({ title: 'Alpha note', hits: ['notes/a'], titles: ['notes/b'], role: 'owner' });
     }, 120_000);
   }
 });

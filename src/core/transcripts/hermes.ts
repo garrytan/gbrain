@@ -98,6 +98,15 @@ function contentToText(content: unknown): string {
   return t;
 }
 
+const HERMES_SKILL_SCAFFOLDING_RE = /^\[IMPORTANT: The user has invoked the "[^"\n]*" skill\b/;
+const HERMES_SKILL_INSTRUCTION_MARKER = '\n\nThe user has provided the following instruction alongside the skill invocation:';
+
+function extractHermesSkillUserInstruction(text: string): string {
+  const idx = text.lastIndexOf(HERMES_SKILL_INSTRUCTION_MARKER);
+  if (idx === -1) return '';
+  return text.slice(idx + HERMES_SKILL_INSTRUCTION_MARKER.length).trim();
+}
+
 interface SessionRow {
   id: string;
   title: string | null;
@@ -267,7 +276,13 @@ export const hermesAdapter: TranscriptAdapter = {
               if (!role) continue;
               const text = contentToText(m.content);
               if (!text) continue;
-              messages.push({ role, timestamp: epochToIso(m.timestamp), text });
+              let outText = text;
+              if (role === 'user' && HERMES_SKILL_SCAFFOLDING_RE.test(text)) {
+                if (row.source === 'cron') continue;
+                outText = extractHermesSkillUserInstruction(text);
+                if (!outText) continue;
+              }
+              messages.push({ role, timestamp: epochToIso(m.timestamp), text: outText });
             }
             if (messages.length) {
               built = {

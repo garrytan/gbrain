@@ -12,7 +12,7 @@
  *    dropped, a count or a curve bucket that moved, a vector hit missing) fails the harness comparison; a refusal fails
  *    the case.
  *  - Why existing coverage misses it: takes, extract-takes and take-vector-search call these members on the arm's own
- *    engine, and no served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    engine, and no served case calls them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Takes are written with addTakesBatch, resolveTake and updateTakeEmbeddings; the reads run inside
  *    withRemoteCaller with the options the takes operations pass (readPolicyOpts). Ids and times are per arm, so answers
  *    name rows by page slug and claim.

@@ -39,6 +39,7 @@ import { ghostPageNamed, ghostPageNow, scanGhostSource, sourceContext, type Ghos
 import { MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, massReconcileAllowed } from '../sync-reconcile.ts';
 import { ghostScanRefusal, GHOST_PURGE_FUSE_HOURS, GHOST_REPAIR_LIMIT } from './ghost-pages.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export const MOVED_PAGES_INTENT = 'managed_maintenance_fold_moved_page';
 export const MOVED_PAGES_PURGE_FUSE_HOURS = GHOST_PURGE_FUSE_HOURS;
@@ -223,7 +224,7 @@ export async function foldMovedPage(ctx: OperationContext, pair: MovedPair, owne
       const receipt = await submitDatabaseMaintenanceIntent(engine, authority, pair.old.slug, { kind: MOVED_PAGES_INTENT, expected_revision: pair.old.revision, pair, owner }, await requestId());
       return { applied: true, outcome: 'folded', detail: receipt };
     } catch (error) {
-      if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'source_changed'].includes(error.code)) return changed(error.message);
+      if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'source_changed'].includes(error.code)) return changed(error.message);
       throw error;
     }
   }

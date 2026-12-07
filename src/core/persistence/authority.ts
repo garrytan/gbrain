@@ -13,6 +13,7 @@ import { authorizedSlug, type Principal, type SqlEngine, type WriteAuthority, ty
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
+import { boundMemberNotLive } from '../access/caller.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -74,6 +75,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     // GBRA-231: a channel audience (anything but one member) never relaxes privacy, so its ceiling hides private pages.
     excludePrivate: (actingFor !== undefined && currentCallerAccess().hidePrivate) || await excludesPrivateWritesAtAdmission(ctx.engine, ctx.remote !== false),
     ...(actingFor ? { actingFor } : {}),
+    ...(access ? { ownerReads: access.owner === true } : {}),
     // GST-363: a stdio server started with --stdio-member stamps that member, so preparation and publication re-resolve
     // the same member (live) instead of whatever config mcp.stdio_member names then.
     ...(principal.kind === 'local_stdio' && ctx.stdioMember !== undefined ? { stdioMember: ctx.stdioMember } : {}),
@@ -103,7 +105,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
  * registration check just made answers the authorization that follows it (`withRegisteredLocalWriter`, once).
  */
 /** The engine authorization reads through: its raw statements plus the typed local writer and source membership reads. */
-export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'listTakeHoldersAtRows' | 'readAccessTokenAttest' | 'readOauthClientAttest' | 'hasLabelledOnlyMember' | 'hasLabelledOnlyMemberAmong' | 'getConfig' | 'getConfigValues' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readPagePrivacyHidden' | 'refreshStore' | 'readLinkTargetPages' | 'readPageHiddenFromWriter' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential'>;
+export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'listTakeHoldersAtRows' | 'readAccessTokenAttest' | 'readOauthClientAttest' | 'hasLabelledOnlyMember' | 'hasLabelledOnlyMemberAmong' | 'getConfig' | 'getConfigValues' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readPagePrivacyHidden' | 'refreshStore' | 'readLinkTargetPages' | 'readPageHiddenFromWriter' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential' | 'readCredentialMemberId'>;
 function localWriterRow(engine: AuthorityEngine, id: string, lock: boolean): Promise<Array<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>> {
   const registered = lock ? undefined : takeRegisteredWriterRow(id);
   if (registered) return Promise.resolve([registered]);
@@ -169,6 +171,15 @@ export async function slugDisclosable(engine: AuthorityEngine, a: WriteAuthority
   if ((a.delegated || a.restrictedNamespace) && !matchesSlugAllowList(slug, a.delegatedPrefixes ?? [])) return false;
   return authorizePageVisibility(engine, a, slug).then(() => true, () => false);
 }
+/**
+ * A credential bound to a member writes only while that member is enabled: the verifier refuses such a credential
+ * (access_member_disabled), and admission and publication read the binding and the member again in the write's own
+ * transaction, so a member disabled or removed after the call was accepted stops its queued write. An unbound
+ * credential reads no member and is unaffected.
+ */
+async function assertBoundMemberEnabled(engine: AuthorityEngine, kind: 'token' | 'client', id: string): Promise<void> {
+  if (await boundMemberNotLive(engine, kind, id)) deny('The member this credential is bound to is disabled or removed.');
+}
 /** Caller holds source guards first. FOR SHARE serializes publication against revocation. */
 export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false): Promise<void> {
   const slug = authorizedSlug(a, page);
@@ -200,6 +211,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
       if (!matchesSlugAllowList(slug, liveDelegation(row, a.delegatedJobId))) deny('The delegated namespace was narrowed.');
     } else if (!operationAllowed(row.allowed_operations, granted) ||
       (row.bound_slug_prefixes != null && (!strings(row.bound_slug_prefixes) || !prefixAllowed(row.bound_slug_prefixes, slug)))) deny('The current operation or slug grant excludes this write.');
+    await assertBoundMemberEnabled(engine, 'client', a.principal.id);
     return;
   }
   if (a.principal.kind === 'legacy_token') {
@@ -212,6 +224,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     const liveOperations = grant.allowedOperations;
     if (!operationAllowed(liveOperations, granted) || skillWrite(operation) && !liveOperations?.includes(operation)) deny('The current legacy operation grant excludes this write.');
     if (!hasScope(grant.scopes, 'write') || !ownSource(authSourcesFromGrant(grant).sourceId, grant.sources.kind === 'none')) deny('The current token no longer permits this source write.');
+    await assertBoundMemberEnabled(engine, 'token', a.principal.id);
     return;
   }
   if (a.principal.kind === 'local_cli' || a.principal.kind === 'local_stdio') {
@@ -316,7 +329,7 @@ function onceReads(engine: BrainEngine): BrainEngine {
     // The writer-policy test of a slug's rows (authorizePageVisibility's hiddenUnder fallback) was a plain executeRaw read this memo answered once; typed, it still is.
     if (key === 'readPageHiddenFromWriter') return (sourceId: string, slug: string, policy: WriterReadPolicy, hidePrivate: boolean) =>
       memo(JSON.stringify(['typed:writer-hidden', sourceId, slug, policy, hidePrivate]), () => target.readPageHiddenFromWriter(sourceId, slug, policy, hidePrivate));
-    if (key === 'readLocalWriterRow') return (id: string, opts?: { lock?: boolean }) => opts?.lock ? target.readLocalWriterRow(id, opts)
+    if (key === 'readLocalWriterRow') return (id: string, opts?: Parameters<BrainEngine['readLocalWriterRow']>[1]) => opts?.lock ? target.readLocalWriterRow(id, opts)
       : memo(JSON.stringify(['typed:writer', id]), () => target.readLocalWriterRow(id));
     // attestRightOf's credential reads were plain executeRaw reads this memo answered once; as typed members they still are.
     if (key === 'readAccessTokenAttest') return (id: string) => memo(JSON.stringify(['typed:token-attest', id]), () => target.readAccessTokenAttest(id));

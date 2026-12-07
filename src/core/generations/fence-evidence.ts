@@ -9,7 +9,7 @@ import type { BrainEngine } from '../engine.ts';
 import { scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { extractFactsFromFenceText } from '../facts/extract-from-fence.ts';
 import { factRowIdentity, fenceOwnerKey, fenceRowKey, FACT_FENCE_KIND } from './fence.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
 
 export interface FenceRowRef { id: number; row_num: number | null; fact: string; visibility: string }
@@ -23,14 +23,16 @@ const rowKey = (row: { row_num: number | null; fact: string; visibility?: string
 
 /** The (row number, claim, visibility) of every row a body's facts fence holds; nothing for a body that was not read whole. */
 export function fenceRowKeys(body: FenceBody, slug: string, sourceId: string): Set<string> {
-  if (isSegmentedPage(body as { body_storage?: 'segmented' | null }) || body.compiled_truth == null) return new Set();
+  if (bodyUnread(body) || body.compiled_truth == null) return new Set();
   const scan = scanCanonicalFences({ compiled_truth: body.compiled_truth, timeline: body.timeline ?? '', slug });
   return new Set(extractFactsFromFenceText(scan.facts, slug, sourceId).map(rowKey));
 }
 
 /** fenceRowKeys of a stored page, a segmented one read from the runs that hold its fence markers. */
 export async function pageFenceRowKeys(db: BrainEngine, page: FenceBody, slug: string, sourceId: string): Promise<Set<string>> {
-  if (!isSegmentedPage(page as { body_storage?: 'segmented' | null })) return fenceRowKeys(page, slug, sourceId);
+  if (!bodyUnread(page) && (!isSegmentedPage(page as { body_storage?: 'segmented' | null }) || page.compiled_truth != null)) {
+    return fenceRowKeys(page, slug, sourceId);
+  }
   const view = await segmentedFactsFenceView(db, { id: Number(page.id), slug, source_id: sourceId });
   return new Set(extractFactsFromFenceText([...view.body.facts, ...view.timeline.facts], slug, sourceId).map(rowKey));
 }

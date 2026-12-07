@@ -34,6 +34,27 @@ function urlFor(entry: DocEntry): string {
   return `${PROJECT.rawBaseUrl}/${entry.path}`;
 }
 
+export const INTERNAL_ARTIFACT_PREFIXES = [
+  "internal/",
+  "docs/eval/",
+  "docs/designs/",
+  "docs/research/",
+  "docs/test-audit/",
+  "docs/fix-wave-notes/",
+  "docs/plans/",
+  "docs/superpowers/",
+  "docs/incidents/",
+  "docs/issues/",
+  "docs/proposals/",
+  "docs/v0.38-smoke-test-report.md",
+] as const;
+
+export function isInternalArtifactPath(path: string): boolean {
+  return INTERNAL_ARTIFACT_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(prefix),
+  );
+}
+
 function isDirectoryPath(path: string): boolean {
   return path.endsWith("/");
 }
@@ -91,6 +112,7 @@ function renderLlmsFullTxt(): { content: string; sizes: Array<{ path: string; by
     for (const entry of section.entries) {
       if (entry.includeInFull === false) continue;
       if (isDirectoryPath(entry.path)) continue;
+      if (isInternalArtifactPath(entry.path)) continue;
 
       const absPath = join(repoRoot, entry.path);
       if (!existsSync(absPath)) {
@@ -122,6 +144,11 @@ function renderLlmsFullTxt(): { content: string; sizes: Array<{ path: string; by
 function validateConfig(): void {
   for (const section of SECTIONS) {
     for (const entry of section.entries) {
+      if (isInternalArtifactPath(entry.path)) {
+        throw new Error(
+          `llms-config must not include internal artifact path: ${entry.path}`,
+        );
+      }
       const absPath = join(repoRoot, entry.path);
       if (!existsSync(absPath)) {
         throw new Error(

@@ -48,6 +48,9 @@ number Postgres prints for it.
   fewer whole hours holds nothing: every engine answers empty (zeros for `decideConflictNoEntityCounts`) before it reads
   the clock or a row, after the window and any slot are checked, so a receipt stamped in the read's own clock tick or
   transaction is never counted.
+- Inside a transaction, `now()` is the time the transaction began, on Postgres and on Rust alike: a store bound to a
+  transaction reads one clock for the whole transaction (`TransactionClock`, `transactions.rs`), and receipt writes and
+  window reads both use it. Outside a transaction each call reads the clock when it runs.
 - Days are 24 hours (no daylight-saving nuance).
 - The SQL does not pin text orderings to `COLLATE "C"` (the calibration list, the receipt stats and slot usage, and the
   replay read order by `slot`, `decision_id` and similar text columns as written). PGLite and the Rust store sort text

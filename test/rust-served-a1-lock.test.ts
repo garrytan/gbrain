@@ -269,14 +269,20 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     expect(session).toContain('row = await brain.scopeGrant(handle) as Record<string, unknown>;');
     expect(session.split(/\brow\s*=(?!=)/).length).toBe(2); // the store's token row is the only value row takes
     expect(session).toContain('const grant = grantFromTokenRow(row as never);');
-    expect(session).toContain('try { await brain.checkScope(handle); } catch (error) { released = true; asDenied(error, `reason=revalidate member=${member}`); }');
+    expect(session).toContain('try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asDenied(error, `reason=revalidate member=${member}`); }');
+    // Only the store's refusal drops the session in the store; on a store fault release() must still free it.
+    expect(session).toContain("try { return (error as { code?: unknown } | null)?.code === 'permission_denied'; } catch { return false; }");
     // run() admits the member before anything else, then builds the store's record.
     const runFn = session.slice(session.indexOf('async run<T>(member: string, opts: SessionCallOptions, fn: () => Promise<T>): Promise<T> {'), session.indexOf('release() {'));
     expect(runFn.indexOf('await admit(member);')).toBeGreaterThan(-1);
     expect(runFn.indexOf('record = await brain.scopeCallerRecord(handle, {')).toBeGreaterThan(runFn.indexOf('await admit(member);'));
-    expect(runFn.indexOf('return withoutCallerAccess(')).toBeGreaterThan(runFn.indexOf('record = await brain.scopeCallerRecord(handle, {'));
+    expect(runFn.indexOf('const result = await withoutCallerAccess(')).toBeGreaterThan(runFn.indexOf('record = await brain.scopeCallerRecord(handle, {'));
+    // The store's check runs again once the call ends, before its result is returned (a key moved mid-call withholds it).
+    const recheck = runFn.indexOf('try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asMoved(error, opts.readOnly); }');
+    expect(recheck).toBeGreaterThan(runFn.indexOf('const result = await withoutCallerAccess('));
+    expect(runFn.indexOf('return result;')).toBeGreaterThan(recheck);
     expect(session).toContain('record = await brain.scopeCallerRecord(handle, {');
-    expect(session).toContain('return withoutCallerAccess(() => withCallerAccess(record as Partial<CallerAccess>,');
+    expect(session).toContain('const result = await withoutCallerAccess(() => withCallerAccess(record as Partial<CallerAccess>,');
     const scope = read('rust/crates/gbrain-store/src/scope.rs');
     expect(scope).toContain('let owner = store.live_owner_member()?.ok_or_else(refused)?;');
     expect(scope.split('if !store.member_is_active(principal.member_id.as_deref())? {').length).toBe(3); // admit and revalidate

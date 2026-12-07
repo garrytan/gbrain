@@ -23,6 +23,7 @@ use crate::facts::{PrivacyPolicy, like, page_hidden, privacy_allows, source_rows
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::{LinkRecord, check_link, in_links, link_at, out_links, put_link};
 use crate::pages::{PageRecord, all_pages, next_id, read_page, read_page_by_id};
+use crate::telemetry::{TIMESTAMP_END_US, TIMESTAMP_MIN_US};
 use crate::timeline_queries::jsonb_field_text;
 use crate::{Store, keys};
 use serde::{Deserialize, Serialize};
@@ -601,6 +602,10 @@ impl Store {
             return Err(out_of_range());
         }
         let until = deleted.checked_add(span as i64).ok_or_else(out_of_range)?;
+        // The sum must also be a timestamp PostgreSQL stores, or `deleted_at + interval` errors there.
+        if !(TIMESTAMP_MIN_US..TIMESTAMP_END_US).contains(&i128::from(until)) {
+            return Err(out_of_range());
+        }
         let text = iso(until);
         Ok(Some(TombstoneWindow {
             // A year past 9999 has more than four digits, so cut at the fraction, not at a fixed width.

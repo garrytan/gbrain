@@ -1,5 +1,5 @@
-//! The quote reads of a fact surface (src/core/engine-sql/facts-trust.ts): `listFactsFromQuotedPages`
-//! and `listOwnerTierFacts`. search/transcript-quote.ts fences the facts these name before a model
+//! The quote reads of a fact surface (src/core/engine-sql/facts-trust.ts): `listFactsFromQuotedPages`,
+//! `listFactQuotedPageMatches` and `listOwnerTierFacts`. search/transcript-quote.ts fences the facts these name before a model
 //! reads them.
 //!
 //! A fact is from a quoted page through the page that holds it (`source_markdown_slug`), the page a
@@ -10,10 +10,11 @@ use super::{FactRecord, read_fact};
 use crate::Store;
 use crate::error::{Result, StoreError};
 use crate::kv::KvRead;
-use crate::pages::{read_page, read_page_by_id};
+use crate::pages::{PageRecord, read_page, read_page_by_id, versions_of};
 use crate::trust::TrustTier;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -68,13 +69,23 @@ fn derived_from_quoted_page(read: &dyn KvRead, id: u64, types: &[String]) -> Res
     Ok(false)
 }
 
-/// The slug a backstop fact's `source_session` names, when its source is one of `backstop`'s.
+/// The slug a backstop fact's `source_session` names: the first `[source, prefix]` pair of `backstop` whose source is the
+/// fact's and whose prefix starts the session, as the SQL's `CASE WHEN source = .. AND left(session, ..) = prefix ..` reads.
 fn backstop_slug<'a>(row: &'a FactRecord, backstop: &[(String, String)]) -> Option<&'a str> {
     let session = row.source_session.as_deref()?;
     backstop
         .iter()
-        .find(|(source, _)| *source == row.source)
-        .and_then(|(_, prefix)| session.strip_prefix(prefix.as_str()))
+        .filter(|(source, _)| *source == row.source)
+        .find_map(|(_, prefix)| session.strip_prefix(prefix.as_str()))
+}
+
+/// Whether `page` changed after the fact was saved: updated after it, or holding a version taken after it. Every
+/// timestamp is stored (`NOT NULL` in the SQL), so the SQL's `COALESCE(.. > .., true)` for a missing one never applies.
+fn page_changed_since(read: &dyn KvRead, page: &PageRecord, fact_created_us: i64) -> Result<bool> {
+    Ok(page.updated_at_us > fact_created_us
+        || versions_of(read, page.id)?
+            .iter()
+            .any(|v| v.snapshot_at_us > fact_created_us))
 }
 
 impl Store {
@@ -98,6 +109,51 @@ impl Store {
                 !held && !named && derived_from_quoted_page(&*read, row.id, &q.page_types)?;
             if held || named || derived {
                 out.push(row.id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `listFactQuotedPageMatches`: for each of `ids` (ascending), every page of a type in `pageTypes` it was taken from
+    /// (the page that holds it, a recorded input page, the page a backstop session names; deleted pages too), once per
+    /// page and ascending by page id, as `{id, page_id, source_id, slug, type, changed}`.
+    pub fn list_fact_quoted_page_matches(&self, q: &QuotedPagesQuery) -> Result<Vec<Value>> {
+        let read = self.read()?;
+        let mut out = Vec::new();
+        for row in fact_rows(&*read, &q.ids)? {
+            let mut pages: BTreeMap<u64, PageRecord> = BTreeMap::new();
+            let mut take = |page: Option<PageRecord>| {
+                if let Some(p) = page.filter(|p| q.page_types.contains(&p.page_type)) {
+                    pages.insert(p.id, p);
+                }
+            };
+            if let Some(slug) = row.source_markdown_slug.as_deref() {
+                take(read_page(&*read, &row.source_id, slug)?);
+            }
+            for (table, input_id) in
+                crate::generations::inputs_of(&*read, "facts", &row.id.to_string())?
+            {
+                if table == "pages"
+                    && !input_id.is_empty()
+                    && input_id.len() <= 18
+                    && input_id.bytes().all(|b| b.is_ascii_digit())
+                    && let Ok(page_id) = input_id.parse::<u64>()
+                {
+                    take(read_page_by_id(&*read, page_id)?);
+                }
+            }
+            if let Some(slug) = backstop_slug(&row, &q.backstop) {
+                take(read_page(&*read, &row.source_id, slug)?);
+            }
+            for page in pages.values() {
+                out.push(json!({
+                    "id": row.id,
+                    "page_id": page.id,
+                    "source_id": page.source_id,
+                    "slug": page.slug,
+                    "type": page.page_type,
+                    "changed": page_changed_since(&*read, page, row.created_at_us)?,
+                }));
             }
         }
         Ok(out)

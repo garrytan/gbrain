@@ -192,7 +192,7 @@ describe('meta-hook cache hygiene (bounded, expired-entry eviction)', () => {
   /**
    * Typed reads for engine stubs: each fact's activation verdict (#5575 ENG-11)
    * is `readRowTrustRows` (`stubTrustRows`), the chat-page quote check (#8042)
-   * is `listFactsFromQuotedPages` (`stubQuotedPages`: none), and the trust
+   * is `listFactQuotedPageMatches` (`stubQuotedPages`: none), and the trust
    * policy generation is `readTrustGeneration` (`stubGeneration`). The stubs
    * have no `readFactCacheWatermark`, so the TTL alone governs expiry.
    */
@@ -205,7 +205,7 @@ describe('meta-hook cache hygiene (bounded, expired-entry eviction)', () => {
     return {
       executeRaw: stubRaw,
       readRowTrustRows: stubTrustRows,
-      listFactsFromQuotedPages: stubQuotedPages,
+      listFactQuotedPageMatches: stubQuotedPages,
       readTrustGeneration: stubGeneration,
       listFactsBySession: async () => [],
       listFactsSince: async () => [],
@@ -289,7 +289,7 @@ describe('meta-hook cache hygiene (bounded, expired-entry eviction)', () => {
       const engine = {
         executeRaw: stubRaw,
         readRowTrustRows: stubTrustRows,
-        listFactsFromQuotedPages: stubQuotedPages,
+        listFactQuotedPageMatches: stubQuotedPages,
         readTrustGeneration: stubGeneration,
         listFactsBySession: async () => [],
         listFactsSince: async () => { n++; return [factRow(validUntil)]; },

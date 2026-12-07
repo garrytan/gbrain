@@ -268,6 +268,11 @@ export interface RenderedPage {
   markdown: string;
 }
 
+function threadSender(m: GmailMessageMeta): string {
+  const from = (m.from || m.fromAddress).replace(/[\r\n]+/g, ' ');
+  return m.labelIds.includes('SENT') ? from : from.replace(/^[\s→]+/u, '');
+}
+
 /**
  * Render one Gmail thread as a page. Returns null for pure noise (every
  * message from a noise sender) — those threads never materialize.
@@ -316,7 +321,7 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
     ...(signature ? [`noise: signature-request`] : []),
   ];
   if (owner) {
-    const turns = thread.messages.map((m) => ({ label: cleanSpeaker(m.from || m.fromAddress, EMAIL_THREAD_SPEAKER_CLEAN), owner: m.labelIds.includes('SENT') }));
+    const turns = thread.messages.map((m) => ({ label: cleanSpeaker(threadSender(m), EMAIL_THREAD_SPEAKER_CLEAN), owner: m.labelIds.includes('SENT') }));
     const marker = speakerOwnerFromTurns(turns, 'gmail_sent', owner.member);
     if (marker) fm.push(`speaker_owner: ${JSON.stringify(marker)}`);
   }
@@ -332,7 +337,7 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
     }) : 'Gmail message link unavailable.';
     const sent = m.labelIds.includes('SENT');
     body.push(
-      neutralizeOutsideText(`## ${sent ? '→ ' : ''}${m.from || m.fromAddress} · ${m.dateIso.slice(0, 16).replace('T', ' ')}`),
+      neutralizeOutsideText(`## ${sent ? '→ ' : ''}${threadSender(m)} · ${m.dateIso.slice(0, 16).replace('T', ' ')}`),
       '',
       cite,
       '',
@@ -369,7 +374,7 @@ export function calendarRelPath(ev: CalendarEventData): string {
 }
 
 /** Cancelled instances return null (and the caller reconciles deletions). */
-export function renderCalendarEventPage(ev: CalendarEventData): RenderedPage | null {
+export function renderCalendarEventPage(ev: CalendarEventData, opts?: { includeEventDate?: boolean }): RenderedPage | null {
   if (ev.status === 'cancelled') return null;
   const attendees = ev.attendees.filter((a) => a.email.length > 0);
   const fm: string[] = [
@@ -380,6 +385,7 @@ export function renderCalendarEventPage(ev: CalendarEventData): RenderedPage | n
     `account: ${yamlStr(ev.account)}`,
     `start: ${yamlStr(ev.startIso)}`,
     `end: ${yamlStr(ev.endIso)}`,
+    ...(opts?.includeEventDate !== false && /^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? [`event_date: ${yamlStr(ev.startIso.slice(0, 10))}`] : []),
     `all_day: ${ev.allDay}`,
     `organizer: ${yamlStr(ev.organizer ?? '')}`,
     `attendees: ${yamlList(attendees.map((a) => a.email))}`,

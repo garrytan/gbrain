@@ -332,7 +332,10 @@ fn a_conflict_give_back_never_hands_out_a_committed_id_after_a_crash() {
             let txn = store.begin_with(optimistic()).unwrap();
             let refused = put(txn.store(), "notes/in-flight");
             put(txn.store(), "notes/hot");
-            put(&store, "notes/hot");
+            // The concurrent writer changes the page the transaction read without drawing a page id: a put_page
+            // draws one even for an update (its INSERT ... ON CONFLICT, as on Postgres), which would take the
+            // id after the transaction's range and leave nothing to give back.
+            store.soft_delete_page("notes/hot", None).unwrap();
             assert_eq!(
                 txn.commit().unwrap_err().code,
                 gbrain_store::error::WRITE_CONFLICT
@@ -364,5 +367,58 @@ fn a_conflict_give_back_never_hands_out_a_committed_id_after_a_crash() {
             )
             .unwrap_or_else(|e| panic!("{mode:?} retake={retake}: {e}"));
         }
+    }
+}
+
+/// Main's page-id rule on a multi-user store (pages.rs `put_page_counting`): a put_page that updates a page draws a page
+/// id too, as Postgres's INSERT ... ON CONFLICT spends one, so the next new page skips it. A commit refused for a
+/// conflict still gives its own drawn id back, and after a crash no id a committed page holds is handed out again.
+/// Ruling EMBER-mu2-D-done:1644-PST 3(1).
+#[test]
+fn an_update_draws_a_page_id_and_a_refused_id_still_goes_back_after_a_crash() {
+    for (n, mode) in CRASH_MODES.into_iter().enumerate() {
+        let disk = SimDisk::new(970 + n as u64, FaultPlan::none());
+        let (store, kv) = open_mu(&disk, 1).unwrap();
+        let a = put(&store, "notes/a");
+        assert_eq!(
+            put(&store, "notes/a"),
+            a,
+            "{mode:?}: an update kept its page id"
+        );
+        let b = put(&store, "notes/b");
+        assert_eq!(
+            b,
+            a + 2,
+            "{mode:?}: the update of notes/a did not draw a page id"
+        );
+        // A transaction whose read of notes/b another writer changes before the commit: the commit is refused.
+        let txn = store.begin_with(optimistic()).unwrap();
+        let refused = put(txn.store(), "notes/in-flight");
+        assert_eq!(
+            refused,
+            b + 1,
+            "{mode:?}: the transaction's put drew the next id"
+        );
+        put(txn.store(), "notes/b");
+        store.soft_delete_page("notes/b", None).unwrap();
+        assert_eq!(
+            txn.commit().unwrap_err().code,
+            gbrain_store::error::WRITE_CONFLICT
+        );
+        let again = put(&store, "notes/in-flight");
+        assert_eq!(
+            again, refused,
+            "{mode:?}: the refused commit's page id did not go back"
+        );
+        crash(&disk, mode, || {
+            drop(store);
+            drop(kv);
+        });
+        let (store, _kv) = open_mu(&disk, 100).unwrap();
+        let next = put(&store, "notes/after");
+        assert!(
+            [a, b, again].iter().all(|&id| next > id),
+            "{mode:?}: page id {next} was handed out again (committed: {a}, {b}, {again})"
+        );
     }
 }

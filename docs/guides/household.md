@@ -250,6 +250,19 @@ is final, a paused record is resumed before it can be done, and a done record ca
 happened with `gbrain household mark <slug> <event>` (it keeps the event in the record's timeline), or add a new record
 when the old one is archived. This applies to every write, `put_page` and `edit_page` included.
 
+## write_resubmit_required
+
+A household record that was queued before an upgrade, and names a subject page
+that only the brain's owner reads, was not written. The queued write does not
+show whether its request read as the owner, and reading that subject or not
+places the record differently, so the brain cannot tell which placement its
+reply named. Only the record was not written: a subject role that the same
+`household_add` set with `about_role` is a separate write and may already be
+saved. Send the same write again with a new `request_id` (the original one
+returns the same failure): the new request is admitted afresh, placed from what
+it reads, and keeps a subject role that is already saved. A queued record whose
+placement is the same either way is written as usual.
+
 ## account_number_key
 
 A field, the body or the timeline of a household record looked like a full account, card or routing number (on any

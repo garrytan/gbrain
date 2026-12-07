@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Bench: many processes on one Rust brain through the owner socket (docs/designs/RUST_ENGINE.md, "PR sequence"
+ * Bench: many processes on one Rust brain through the owner socket (internal/docs/designs/RUST_ENGINE.md, "PR sequence"
  * step 18). This process owns a fresh brain; each client process alternates putPage and getPage. Prints one JSON line
  * with the throughput, p50/p99/max latency, and every error code a client saw (busy errors must be zero).
  *

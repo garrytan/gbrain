@@ -79,6 +79,16 @@ export interface SessionCallsContext {
   callQueued?(id: number): boolean;
 }
 
+/**
+ * The id of a frame: NaN unless it is a number or a numeric string. A frame field is converted only once its type is known,
+ * because a JSON object whose conversions are not functions throws a TypeError out of the socket reader (review G14).
+ */
+export const wireId = (value: unknown): number => (typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN);
+
+/** The transaction reference of a frame: undefined when absent, null when it is neither a string nor a number. */
+export const wireTxnRef = (value: unknown): string | undefined | null =>
+  value === undefined ? undefined : typeof value === 'string' || typeof value === 'number' ? String(value) : null;
+
 export function sessionCalls(ctx: SessionCallsContext) {
   const { side, opts, writeFrame, encodeErr, replyDirect } = ctx;
   const txns = new Map<string, OpenTxn>();
@@ -151,7 +161,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
 
   // ---- transactions over the wire (decision 2b) ----
   const runInTransaction = async (id: number, member: string, ref: string, args: Wire, remote: boolean, inScope?: <T>(fn: () => T) => T,
-    frameOpts: { access?: Wire; deadlineAt?: number; claim?: MemberClaim | null } = {}) => {
+    frameOpts: { access?: Wire; deadlineAt?: number; claim?: MemberClaim | null; memberKey?: boolean } = {}) => {
     const open = txns.get(ref);
     if (!open) { replyDirect(id, member, ownerIpcRefusal(member, 'its transaction is not open on this connection')); return; }
     // An id still open on this connection keeps its call, its cancel and its abort, as on the ordinary route (owner-ipc/server.ts).
@@ -198,7 +208,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
         } else if (Object.hasOwn(OWNER_IPC_ROUTES, member) && (OWNER_IPC_ROUTES as Record<string, string>)[member] === 'forward') {
           // The same per-member policy as an ordinary call frame (served/remote-member-policy.ts), on the transaction handle.
           const raw = (open.engine as unknown as Record<string, unknown>)[member];
-          method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>) : raw;
+          method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>, 'served', frameOpts.memberKey === true) : raw;
         } else throw ownerIpcRefusal(member, 'it is not sent across the owner socket');
       } catch (error) { replyDirect(id, member, error); return; }
       if (typeof method !== 'function') { replyDirect(id, member, ownerIpcRefusal(member, 'it is not a member of the transaction handle')); return; }
@@ -237,20 +247,37 @@ export function sessionCalls(ctx: SessionCallsContext) {
   };
 
   const reusedId = (id: number, member: string) => ownerIpcProtocol('duplicate_id', member, `id=${id} is still open on this connection`);
-  /** Refuses (`duplicate_id`) a call whose id a call in a transaction the client holds still runs under; true when it did. */
-  const refusedReusedId = (id: number, member: string): boolean => {
-    if (!txnCalls.has(id)) return false;
+  /**
+   * Refuses (`duplicate_id`) a call whose id a transaction call, a dispatched call or a call being prepared owns (review G10); true
+   * when it did. `arriving` is the check of a frame that has just arrived: a frame already queued owns its id too (review G12).
+   */
+  const refusedReusedId = (id: number, member: string, arriving = false): boolean => {
+    if (!txnCalls.has(id) && !ctx.callOpen?.(id) && !(arriving && ctx.callQueued?.(id))) return false;
     replyDirect(id, member, reusedId(id, member));
     return true;
+  };
+
+  /**
+   * The refusal of a frame with a malformed field (`frame_malformed`, `reason`). A frame whose own id is usable is answered
+   * under that id, unless a live call owns it (then `duplicate_id`, as for any frame). A frame without a usable id is answered
+   * by a result whose id is null: the client reads only a numeric id off a result, so it settles no call, and an id the server
+   * accepts (0 included) is never borrowed for a reply that is not the frame's (review G18).
+   */
+  const refuseMalformed = (id: number, label: string, reason: string) => {
+    if (!Number.isInteger(id)) writeFrame({ t: 'result', id: null, ok: false, error: encodeErr(servedProtocol('frame_malformed', `reason=${reason}`)) });
+    else if (!refusedReusedId(id, label)) replyDirect(id, label, servedProtocol('frame_malformed', `reason=${reason}`));
   };
 
   /** A cancel frame for a call running in a transaction the client holds: its request signal aborts. */
   const cancelInTransaction = (id: number) => txnCalls.get(id)?.abort(new DOMException('The caller cancelled the call.', 'AbortError'));
 
-  const onTxnFrame = (frame: Record<string, unknown>) => {
-    const id = Number(frame.id);
+  /** A transaction control frame; `probeRefusal` is the refusal of a probe-token peer, sent once the frame's fields are known good. */
+  const onTxnFrame = (frame: Record<string, unknown>, probeRefusal: Error | null) => {
+    const id = wireId(frame.id);
+    if (!Number.isInteger(id) || wireTxnRef(frame.txn) === null) { refuseMalformed(id, 'transaction', 'txn_fields'); return; }
     if (refusedReusedId(id, 'transaction')) return;
     if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }
+    if (probeRefusal) { replyDirect(id, 'transaction', probeRefusal); return; }
     const op = frame.op;
     // Begin and commit do work: once the credential stopped working they refuse, and a commit rolls back instead
     // (review G2). Rollback always runs, so cleanup never needs a working credential.
@@ -357,5 +384,5 @@ export function sessionCalls(ctx: SessionCallsContext) {
     reruns.clear();
   };
 
-  return { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls };
+  return { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, refuseMalformed, onTxnFrame, closeCalls };
 }

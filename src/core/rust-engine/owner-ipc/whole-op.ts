@@ -56,6 +56,9 @@
  * stays permanent), and a cancel or deadline during the election ends it at once. A registry operation sent through
  * `forwardOwnerOperation` waits the same way, and when this process became the owner its caller runs the handler in
  * process, since nothing of it was sent.
+ * An owner that goes away after the operation checked its connection but before the request was sent (the registration
+ * and settings reads in between yield) is the same case: nothing was sent, so the operation goes back to the election
+ * under the same request id, at most HANDOFF_RESENDS times.
  *
  * The owner side table is owner-ops.ts; it is kept apart so the import modules can call this one without a cycle.
  */
@@ -295,15 +298,17 @@ export function forwardWholeOperation<T>(engine: object, name: WholeOperationNam
   });
 }
 
+/** How many times a handed-over operation goes to a next owner before its refusal is the answer. */
+const HANDOFF_RESENDS = 5;
+
 /**
  * Sends a registry operation (OWNER_FORWARDED_OPERATIONS) to the owner and returns its result, or returns undefined
  * when `ctx.engine` is not an owner client, or this process became the owner after the old one went away (the caller
  * then runs the handler in process). Notices and log lines the handler gave in the owner are given to `ctx` here.
+ * `resends` and `rerunId` are this function's own: the sends so far and the request id the first try made.
  */
-/** How many times a handed-over operation goes to a next owner before its refusal is the answer. */
-const HANDOFF_RESENDS = 5;
-
-export async function forwardOwnerOperation(ctx: OperationContext, name: string, params: Record<string, unknown>, resends = 0): Promise<{ result: unknown } | undefined> {
+export async function forwardOwnerOperation(ctx: OperationContext, name: string, params: Record<string, unknown>,
+  resends = 0, rerunId?: string): Promise<{ result: unknown } | undefined> {
   const connection = ownerConnectionFor(ctx.engine);
   // The brain's mode is the owner's answer (its hello), so a brain on only through its config row forwards the same.
   if (!connection || !forwardsWhole(name, rustMultiuserOfOwner(connection.hello.capabilities))) return undefined;
@@ -319,7 +324,7 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
     });
     stillWanted();
     if (ownerConnectionFor(ctx.engine) === connection) throw ownerGone(name, connection.hello.pid, false);
-    return forwardOwnerOperation(ctx, name, params, resends);
+    return forwardOwnerOperation(ctx, name, params, resends, rerunId);
   }
   if (carriesUnforwardedAuthority(ctx)) throw ownerIpcRefusal(name, 'only the trusted local CLI\'s operations are sent to the brain owner');
   refuseUntrustedCaller(name);
@@ -330,8 +335,9 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   for (const key of FORWARDED_CONTEXT_KEYS) if (ctx[key] !== undefined) (context as Record<string, unknown>)[key] = ctx[key];
   context.settings = await forwardedSettings(ctx.engine, { name, params, sourceId: ctx.sourceId });
   // A retry of this call must reuse its request id, so the owner replays the receipt instead of writing again.
-  // A request id the caller gave goes as given (the owner's handler checks it, as in process).
-  const sent: Record<string, unknown> = params.request_id === undefined ? { ...params, request_id: randomUUID() } : { ...params };
+  // A request id the caller gave goes as given (the owner's handler checks it, as in process). A rerun keeps the id the
+  // first try made, and `params` stays the caller's, so `params.request_id` still says whether the caller gave one.
+  const sent: Record<string, unknown> = params.request_id === undefined ? { ...params, request_id: rerunId ?? randomUUID() } : { ...params };
   const requestId = String(sent.request_id);
   const answer = await (connection.request('fn', OWNER_RUN_OPERATION, [name, sent, context, registration]) as Promise<ForwardedOperationResult>)
     .catch(async (error: unknown): Promise<ForwardedOperationResult | { rerun: true }> => {
@@ -349,8 +355,8 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
       await untilOwnerClosed(connection);
       return { rerun: true };
     });
-  // The next owner gets the same request id (`sent`), so a write the old owner may have run is replayed, never repeated.
-  if ('rerun' in answer) return forwardOwnerOperation(ctx, name, sent, resends + 1);
+  // The next owner gets the same request id, so a write the old owner may have run is replayed, never repeated.
+  if ('rerun' in answer) return forwardOwnerOperation(ctx, name, params, resends + 1, requestId);
   for (const notice of answer.notices) ctx.emitNotice?.(notice);
   for (const [level, message] of answer.logs) ctx.logger?.[level]?.(message);
   return { result: answer.result };

@@ -309,6 +309,30 @@ describe('engine parity: timeline entries', () => {
     },
   );
 
+  // The table's column order on a brain at schema v121 or later: schema.sql's columns (event_page_id is v121's, created in
+  // the table itself), then the write-attribution columns v193 adds, then the trust columns v226 adds. A brain created
+  // before v121 added event_page_id by ALTER, after created_at, so its rows list it later; that order is not matched.
+  const TIMELINE_ROW_KEYS = [
+    'id', 'page_id', 'date', 'source', 'summary', 'detail', 'event_page_id', 'created_at',
+    'write_request_id', 'write_principal_kind', 'write_principal_id',
+    'last_write_request_id', 'last_write_principal_kind', 'last_write_principal_id', 'last_written_at',
+    'trust_tier', 'write_origin',
+  ];
+
+  parityTest(
+    'getTimeline rows list their keys in the table\'s column order (receipt columns before trust columns)',
+    { methods: ['getTimeline', 'addTimelineEntry', 'putPage'] },
+    async (engine) => {
+      await putPlain(engine, 'people/alice');
+      await engine.addTimelineEntry('people/alice', { date: '2026-01-02', source: 'cal', summary: 'Joined Acme', detail: 'day one' });
+      const rows = await engine.getTimeline('people/alice');
+      expect(rows.length).toBe(1);
+      const keys = Object.keys(rows[0]!);
+      expect(keys).toEqual(TIMELINE_ROW_KEYS);
+      return { keys };
+    },
+  );
+
   parityTest(
     'getTimeline under eligibility suppressFlagged drops flagged rows at or below agent_written',
     { methods: ['transaction', 'applyTransactionSettings', 'getTimeline', 'addTimelineEntry', 'putPage', 'upsertWriteGateReceipt'] },

@@ -25,7 +25,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { lockingMembers } from './helpers/lock-inventory.ts';
 import {
-  type Disposition, SINGLE_WRITER, baselineDrift, discovered, duplicateSites, rustMarks, sitesWithoutCases, tsMarks,
+  type Disposition, SINGLE_WRITER, baselineDrift, discovered, duplicateSites, rustMarks, sitesWithoutCases, sitesWithoutProof, tsMarks,
   uncoveredLockingMembers,
 } from './helpers/lock-skip-guard.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
@@ -67,6 +67,7 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/core/rust-engine/store-members/access-grants.ts': ['readOAuthClientReceiptGrant', 'readAccessTokenReceiptGrant', 'readOAuthClientMemberGrant', 'readAccessTokenMemberGrant', 'readLocalWriterMemberGrant'],
   'src/core/rust-engine/store-members/access-members.ts': ['readCredentialBindingForUpdate', 'readOauthClientAttest'],
   'src/core/rust-engine/store-members/cli-sources.ts': ['lockAllSourceRows', 'lockSourceRow', 'lockSourceForUpdate'],
+  'src/core/rust-engine/store-members/config.ts': ['getConfigValues'],
   'src/core/rust-engine/store-members/decide-proposals.ts': ['getDecideProposal', 'getDecideReviewProposal'],
   'src/core/rust-engine/store-members/effect-worker.ts': ['lockEffectGuard'],
   'src/core/rust-engine/store-members/embed-stale-work.ts': ['lockContentDriftState'],
@@ -90,6 +91,7 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/core/rust-engine/store-members/publication-journal.ts': ['publicationJournal.shareWorktreeOwner', 'publicationJournal.shareWorktree', 'publicationJournal.lockSource', 'publicationJournal.recoveryStaging'],
   'src/core/rust-engine/store-members/repair-applies.ts': ['lockApprovedFacts'],
   'src/core/rust-engine/store-members/repair-bookkeeping.ts': ['readLoopFactState', 'listConnectorSources'],
+  'src/core/rust-engine/store-members/retention-purge.ts': ['listExpiredPages'],
   'src/core/rust-engine/store-members/secret-store.ts': ['listSecretHoldingPages'],
   'src/core/rust-engine/store-members/shared-skill-members.ts': ['readSharedSkillPolicyRow', 'lockSharedSkillBrainId', 'readSharedSkillMember', 'readSharedSkillDeliveryBatch'],
   'src/core/rust-engine/store-members/topology-store.ts': ['topologyStore.lockBrain', 'topologyStore.shareBrain', 'topologyStore.lockSources', 'topologyStore.sharePrincipal', 'topologyStore.shareLocalWriter', 'topologyStore.lockWorktrees', 'topologyStore.lockChange'],
@@ -106,9 +108,6 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/core/rust-engine/store-members/writer-admin.ts': ['readWriterAdminState', 'writerAdmin.lockBrain', 'writerAdmin.assertAdminUnlocked', 'writerAdmin.lockWorktree'],
   'src/core/rust-engine/store-members/writer-release.ts': ['writerRelease.shareBrain', 'writerRelease.lockWorktreesAndSources', 'writerRelease.lockCycleLocks', 'writerRelease.shareWorktree', 'writerRelease.configuredSources'],
 };
-
-/** The stated gap of a locking member whose lock reads span store calls and that has no proving row yet (listExpiredPages). */
-const UNPROVEN_MULTIUSER = 'UNPROVEN under multi-user: lock reads across store calls inside engine.transaction rely on the optimistic read set, with no assertion and no MULTIUSER_PROVEN row. Single-user is safe: the store writer serializes it. This BLOCKS turning multi-user on, and blocks any multi-user master snapshot that claims multi-writer safety for it, until its proving row lands.';
 
 /** Rust-served members whose SQL takes a lock but that hold no site of their own name: the sites that cover them, or why none is needed. */
 const DISPOSITIONS: Readonly<Record<string, Disposition>> = {
@@ -131,9 +130,9 @@ const DISPOSITIONS: Readonly<Record<string, Disposition>> = {
   insertFact: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   insertRetrievalEvents: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   insertVolunteerEvents: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
+  installFactEmbeddings: { atomic: 'one store write: the Rust install reads the embedding config rows and writes the fact vectors in the same store write transaction (facts/embed_backfill.rs install_fact_embeddings), atomic in both store modes; each fact is compared by its version token' },
   invalidateContentDriftChunks: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   invalidateStaleSignatureEmbeddings: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
-  listExpiredPages: { unproven: UNPROVEN_MULTIUSER },
   killTimedOutJobs: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   killWallClockJobs: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   logEvalCandidate: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
@@ -187,6 +186,8 @@ const PROVEN_NOT_A_SKIP: Readonly<Record<string, { reason: string; test: string 
 
 /** Files that state the single-writer model or name a SQL lock, and hold no skip of their own: why. */
 const NOT_A_SKIP: Readonly<Record<string, string>> = {
+  'rust/crates/gbrain-store/src/transactions/exclusive_panic_tests.rs': 'panic rollback-only tests take the exclusive transaction lock; the serialized case names the mode under test, not a skipped lock',
+  'rust/crates/gbrain-store/src/facts/page_purges.rs': 'deletePagePurgeTombstones is one store write: it reads and deletes the tombstones in the same write transaction, atomic in both store modes; the doc names the caller\'s source write lock, it takes and skips no lock',
   'src/core/rust-engine/served/remote-arg-scope.ts': 'the served arg scope refuses a remote caller\'s locked readScopeSourceConfigs (scope_source_lock_refused); "row locks" names what it refuses, it takes and skips no lock',
   'src/core/rust-engine/served/remote-member-policy.ts': 'doc of the served member policy: "row locks" names arguments the server sets from the frame; it takes and skips no lock',
   'rust/crates/gbrain-napi/src/families/seed.rs': 'napi doc of the seed plan read: it opens no store and takes no lock; `advisory` means the answer is advice, the fence step decides',
@@ -206,7 +207,7 @@ const NOT_A_SKIP: Readonly<Record<string, string>> = {
   'rust/crates/gbrain-store/src/facts/entity_order.rs': 'per-entity commit order is a counter in the write (multi-user lane); names the single-writer store, skips no lock',
   'rust/crates/gbrain-store/src/facts/entity_order_tests.rs': 'tests of the per-entity commit order',
   'rust/crates/gbrain-store/src/facts/loops.rs': 'the `lock` option is dropped by readLoopFactState, which asserts',
-  'rust/crates/gbrain-store/src/persistence/retention_purge.rs': 'list_expired_pages serves listExpiredPages, whose FOR UPDATE (master #10776 purge-set check) is a DISPOSITIONS unproven row; the store fn skips no lock of its own',
+  'rust/crates/gbrain-store/src/persistence/retention_purge.rs': 'list_expired_pages serves listExpiredPages, whose FOR UPDATE (master #10776 purge-set check) the TypeScript member asserts (listExpiredPages, MULTIUSER_PROVEN); the store fn skips no lock of its own',
   'rust/crates/gbrain-store/src/facts/purge_journal.rs': 'its reads take no lock; the FOR UPDATE OF e reads are persistence/purge_effects.rs, which assert',
   'rust/crates/gbrain-store/src/facts/write_path.rs': 'lockSourceShared is served in TypeScript (facts-write-path.ts), which asserts',
   'rust/crates/gbrain-store/src/fjall_kv.rs': 'record store infrastructure (the single-writer turn itself)',
@@ -396,6 +397,11 @@ describe('lock skips that run in multi-user mode name a marked site and a provin
     const { MULTIUSER_PROVEN } = await import('../src/core/rust-engine/lock-skip-guarantees.ts');
     expect(Object.entries(MULTIUSER_PROVEN).filter(([site, row]) => !tsSites.has(site) || !testExists(row.test)).map(([s]) => s)).toEqual([]);
   });
+
+  test('every marked site, TypeScript and Rust, has a proving row for multi-user mode', async () => {
+    const { MULTIUSER_PROVEN } = await import('../src/core/rust-engine/lock-skip-guarantees.ts');
+    expect(sitesWithoutProof(found, new Set(Object.keys(MULTIUSER_PROVEN)), new Set(rustRows.map(([site]) => site)))).toEqual([]);
+  });
 });
 
 describe('the guard checks on fixtures', () => {
@@ -413,6 +419,12 @@ describe('the guard checks on fixtures', () => {
     const rs = `// self.assert_serialized_transactions("inComment")?;\n/* store.assert_serialized_transactions("inBlock") */\nself.assert_serialized_transactions("real")?;\npub fn assert_serialized_transactions(&self, site: &str) {}`;
     expect(rustMarks(rs)).toEqual({ sites: ['real'], stray: 2 });
     expect(sitesWithoutCases({ 'a.ts': ['covered', 'uncovered'], 'b.rs': ['rustSite'] }, "['covered', run]", '')).toEqual(['a.ts: uncovered', 'b.rs: rustSite']);
+  });
+
+  test('a marked site with no proving row is named; a row on the other side of the language line does not count', () => {
+    const found = { 'a.ts': ['proven', 'unproven', 'onlyInRust'], 'b.rs': ['rustProven', 'rustUnproven', 'proven'] };
+    expect(sitesWithoutProof(found, new Set(['proven']), new Set(['rustProven', 'onlyInRust'])))
+      .toEqual(['a.ts: unproven', 'a.ts: onlyInRust', 'b.rs: rustUnproven', 'b.rs: proven']);
   });
 
   test('duplicate ids and baseline drift are reported', () => {

@@ -104,7 +104,7 @@ for (const kind of testBackends()) {
       rescopeClientGrant(engine, clientId, parseClientRescopeArgs(clientId, args).patch, { actor: 'test', expectedRevision: (await readClientGrant(engine, clientId)).revision });
 
     /** One MCP call as serve --http makes it: the verifier's AuthInfo, read live, and the transport's dispatch options. */
-    async function call(token: string, op: string, params: Record<string, unknown>, extra: { metaHook?: typeof getBrainHotMemoryMeta; sessionId?: string } = {}): Promise<{ isError: boolean; text: string; meta?: Record<string, unknown> }> {
+    async function call(token: string, op: string, params: Record<string, unknown>, extra: { metaHook?: typeof getBrainHotMemoryMeta; sessionId?: string; includeMeta?: boolean } = {}): Promise<{ isError: boolean; text: string; meta?: Record<string, unknown> }> {
       __resetPrivateVisibilityCacheForTests();
       const auth = await verify(token);
       const sourceId = auth.sourceId ?? 'default';
@@ -240,7 +240,7 @@ for (const kind of testBackends()) {
     }, 120_000);
 
     test('the hot-memory cache never serves a payload read under the grant to a credential without it', async () => {
-      const hot = async (who: string) => JSON.stringify((await call(tokens[who], 'search', { query: 'orchardline canary', fields: 'full' }, { metaHook: getBrainHotMemoryMeta, sessionId: 'pf-hot-session' })).meta?.brain_hot_memory ?? null);
+      const hot = async (who: string) => JSON.stringify((await call(tokens[who], 'search', { query: 'orchardline canary', fields: 'full' }, { metaHook: getBrainHotMemoryMeta, sessionId: 'pf-hot-session', includeMeta: true })).meta?.brain_hot_memory ?? null);
       __resetHotMemoryCacheForTests();
       const cold = await hot('facts-plain');
       __resetHotMemoryCacheForTests();

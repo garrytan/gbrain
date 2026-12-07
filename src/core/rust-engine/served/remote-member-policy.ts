@@ -38,6 +38,16 @@
  * two side writes (OWNER_IPC_REMOTE_SIDE_WRITES) keep their check and their write in two snapshots: a page hidden in between
  * can still be stamped or recorded once (a named loss). With multi-user mode off no member principal exists, so the call runs
  * as before.
+ * Two reads whose rows name pages with no page-policy predicate (served/remote-output-guard.ts, Ask B) run and come back
+ * cut to the pages the caller may read: the recall fence's quoted page matches and the version history's page rows.
+ *
+ * Under a caller credential's trust floor (served/remote-trust-floor.ts, follow-ups D and D2), a remote read the server
+ * cannot run under that floor is refused before every guard above, and the reads whose floor is an argument the client
+ * chose run with the credential's floor raised into the arguments the member itself receives, after every guard above
+ * has rewritten them, so no guard's rewrite can drop it.
+ *
+ * A member key's source-registry and config reads (served/remote-registry-guard.ts) are cut to its grant and to the
+ * config keys a member may read.
  *
  * A local caller's call, and every member off the table, runs unchanged.
  */
@@ -51,6 +61,9 @@ import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } fro
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
 import { OWNER_IPC_REMOTE_SIDE_WRITES } from '../owner-ipc/routes.ts';
 import { withRollbackOnly } from '../optimistic-transaction.ts';
+import { remoteTrustFloor, remoteTrustFloorGate } from './remote-trust-floor.ts';
+import { remoteRegistryGuard } from './remote-registry-guard.ts';
+import { remoteOutputGuard } from './remote-output-guard.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -98,12 +111,11 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
  * The owner's call target for `member` on `engine` (the engine or a transaction handle): the remote caller's check first,
  * else the member itself. `route` is how the call came (the served wire unless the owner socket says otherwise).
  */
-export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served'): Member {
-  const guarded = guardedCall(engine, member, method, route);
-  if (!guarded) return (...args) => method.apply(engine, args);
+export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served', memberKey = false): Member {
+  const guarded = guardedCall(engine, member, method, route, memberKey);
   if (OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return guarded;
   return (...args) => (oneSnapshot(engine)
-    ? inOneSnapshot(engine as BrainEngine, tx => guardedCall(tx, member, method, route)!(...args))
+    ? inOneSnapshot(engine as BrainEngine, tx => guardedCall(tx, member, method, route, memberKey)(...args))
     : guarded(...args));
 }
 
@@ -125,9 +137,15 @@ function inOneSnapshot(engine: BrainEngine, run: (tx: BrainEngine) => Promise<un
   return engine.transaction(run, withRollbackOnly({ signal: requestSignal() }));
 }
 
-/** The remote caller's check for `member` on `engine`, or undefined when the member has none (it runs unchanged). */
-function guardedCall(engine: object, member: string, method: Member, route: CallRoute): Member | undefined {
-  const plain: Member = (...args) => method.apply(engine, args);
+/** Both guard families run inside the same admission snapshot; the trust gate runs before all reads. */
+function guardedCall(engine: object, member: string, method: Member, route: CallRoute, memberKey: boolean): Member {
+  const floored = remoteTrustFloor(member, (...args) => method.apply(engine, args), isRemoteCaller);
+  const scoped = guardedMember(engine, member, floored, route) ?? floored;
+  const registry = remoteRegistryGuard(engine, member, scoped, memberKey);
+  return remoteTrustFloorGate(member, registry ?? scoped, isRemoteCaller);
+}
+
+function guardedMember(engine: object, member: string, plain: Member, route: CallRoute): Member | undefined {
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
   if (scoped) return scoped;
@@ -135,6 +153,9 @@ function guardedCall(engine: object, member: string, method: Member, route: Call
   if (member === 'nextLivePageAfter') return (...args) => (isRemoteCaller() ? nextReadablePage(engine, plain)(...args) : plain(...args));
   // The fact-id pre-check (served/remote-fact-guard.ts): memory_recall's date and own-page reads name fact ids the client chose.
   const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
+  // Output guards (served/remote-output-guard.ts, Ask B): rows that name pages are cut to the pages the caller may read.
+  const outputGuarded = remoteOutputGuard(engine, member, factGuarded ?? plain, plain, isRemoteCaller);
+  if (outputGuarded) return outputGuarded;
   if (factGuarded) return factGuarded;
   const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
   if (!guard) return undefined;

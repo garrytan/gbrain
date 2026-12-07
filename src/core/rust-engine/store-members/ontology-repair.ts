@@ -17,7 +17,7 @@ import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
-const WHERE_NAMES = ['entity_unfenced', 'unbacked_id', 'entity_off_page', 'entity', 'page', 'page_live'] as const;
+const WHERE_NAMES = ['entity_unfenced', 'unbacked_id', 'entity_off_page', 'entity', 'page', 'page_live', 'ids'] as const;
 const ENTITY_NAMES = ['param3', 'own', 'param2'] as const;
 const SMS_NAMES = ['own', 'param3', 'param2'] as const;
 
@@ -39,6 +39,14 @@ function paramText(member: string, value: unknown): string | null {
   return refuseMember(member, 'a re-key parameter that is not text, a number or null');
 }
 
+/** The `$2::bigint[]` of the `f.id = ANY($2::bigint[])` shape, sent to the store as a JSON array of integers. */
+function idsText(where: string, value: unknown): string | null {
+  if (where !== 'f.id = ANY($2::bigint[])') return null;
+  if (!Array.isArray(value)) return refuseMember('listRekeyLosers', 'an id list that is not an array');
+  wholeIds('listRekeyLosers', value as readonly number[]);
+  return JSON.stringify(value);
+}
+
 /** `listRekeyLosers`: every row of the source that loses its ontology key to another once `move` applies, by id. */
 export const listRekeyLosers: Member<'listRekeyLosers'> = (brain, sourceId, move: RekeyMove) => {
   const args = {
@@ -46,7 +54,7 @@ export const listRekeyLosers: Member<'listRekeyLosers'> = (brain, sourceId, move
     where: shapeName(move.where, REKEY_WHERE_SHAPES, WHERE_NAMES),
     entity: shapeName(move.entity, REKEY_ENTITY_SHAPES, ENTITY_NAMES),
     sms: shapeName(move.sms, REKEY_SMS_SHAPES, SMS_NAMES),
-    params: [paramText('listRekeyLosers', move.params[0]), paramText('listRekeyLosers', move.params[1])],
+    params: [idsText(move.where, move.params[0]) ?? paramText('listRekeyLosers', move.params[0]), paramText('listRekeyLosers', move.params[1])],
   };
   return storeCall({ member: 'listRekeyLosers' }, () => brain.listRekeyLosers(args));
 };

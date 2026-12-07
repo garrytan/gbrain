@@ -1,5 +1,5 @@
 /**
- * Catalog probes (docs/designs/RUST_ENGINE_INTERFACES.md, "catalog probes (core)"): the doctor checks, migration
+ * Catalog probes (internal/docs/designs/RUST_ENGINE_INTERFACES.md, "catalog probes (core)"): the doctor checks, migration
  * probes and session settings that ask Postgres about itself. The Rust store keeps no Postgres catalog, so each probe
  * either gets a fixed answer or answers from the capability of the family that owns the table it asks about.
  *

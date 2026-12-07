@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348870,
-    "stdoutSha256": "b9543447a3e114f000d24e96390ac93231e20a982ca776e6a05fe14ac8f5b685",
+    "stdoutBytes": 349477,
+    "stdoutSha256": "a9a2c3554c106f5a07435ce2ee6965b0e74e1881659d8e07f1aeb2b31c2eb33d",
     "toolNames": [
       "remember",
       "entity",
@@ -350,7 +350,7 @@
               "type": "string"
             },
             "share": {
-              "description": "Members save privately, owner shared; true: all source readers recall it. Not for facts about a person.",
+              "description": "Members private, owner shared; true shares to source. Not for facts about a person.",
               "type": "boolean"
             },
             "source_id": {
@@ -358,7 +358,7 @@
               "type": "string"
             },
             "ttl": {
-              "description": "\"30d\", \"12h\", ISO; omit = never.",
+              "description": "\"30d\", \"12h\", ISO; omit=never.",
               "type": "string"
             },
             "valid_from": {
@@ -380,12 +380,13 @@
         "scope": "write"
       },
       {
-        "description": "Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.",
+        "description": "Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety). Facts: recall.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
         "name": "entity",
         "parameters": {
+          "include_meta": "boolean?",
           "name": "string?",
           "names": "array?",
           "prefer_source_id": "string?",
@@ -395,12 +396,16 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "include_meta": {
+              "description": "Full card & _meta.",
+              "type": "boolean"
+            },
             "name": {
               "description": "Name, alias or slug.",
               "type": "string"
             },
             "names": {
-              "description": "Or up to 50 names/codes at once: compact rows.",
+              "description": "Up to 50 names/codes: compact rows.",
               "items": {
                 "type": "string"
               },
@@ -459,13 +464,14 @@
         "scope": "read"
       },
       {
-        "description": "Expire a remembered fact by its fact_id (never a page slug). Idempotent; the audit trail is kept.",
+        "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
         "name": "forget",
         "parameters": {
-          "id": "string",
+          "fact_id": "string?",
+          "id": "string?",
           "reason": "string?",
           "request_id": "string?",
           "semantic_review": "boolean?"
@@ -473,12 +479,16 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "fact_id": {
+              "description": "From remember/recall.",
+              "type": "string"
+            },
             "id": {
-              "description": "fact_id from remember or recall.",
+              "description": "fact_id alias.",
               "type": "string"
             },
             "reason": {
-              "description": "Audit note (default \"forgotten\").",
+              "description": "Audit note.",
               "type": "string"
             },
             "request_id": {
@@ -490,9 +500,7 @@
               "type": "boolean"
             }
           },
-          "required": [
-            "id"
-          ],
+          "required": [],
           "type": "object"
         },
         "scope": "write"
@@ -682,7 +690,7 @@
         "scope": "read"
       },
       {
-        "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3 pages: put_pages.",
+        "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3: put_pages.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -889,7 +897,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -1003,7 +1011,7 @@
         "scope": "admin"
       },
       {
-        "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + content hash, so recapturing is idempotent. put_page controls slug or type; remember is for facts about entities.",
+        "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -1756,7 +1764,7 @@
         "schema": {
           "properties": {
             "request_id": {
-              "description": "The id you sent, or the receipt's.",
+              "description": "Sent or receipt id.",
               "type": "string"
             }
           },
@@ -1776,6 +1784,7 @@
         "parameters": {
           "cursor": "string?",
           "fields": "string?",
+          "include_meta": "boolean?",
           "limit": "number?",
           "match": "string?",
           "min_trust": "string?",
@@ -1807,6 +1816,10 @@
                 "full"
               ],
               "type": "string"
+            },
+            "include_meta": {
+              "description": "Full _meta.",
+              "type": "boolean"
             },
             "limit": {
               "description": "Default 20.",
@@ -1841,7 +1854,7 @@
               "type": "number"
             },
             "query": {
-              "description": "Exact tokens or names, e.g. 'acme-example series A'.",
+              "description": "Exact tokens or names.",
               "type": "string"
             },
             "recency": {
@@ -1854,7 +1867,7 @@
               "type": "string"
             },
             "return_unit": {
-              "description": "Default auto: whole conversations.",
+              "description": "auto = whole chats.",
               "enum": [
                 "chunk",
                 "window",
@@ -1886,7 +1899,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -1897,7 +1910,7 @@
               "type": "number"
             },
             "types": {
-              "description": "Page types, e.g. ['person'].",
+              "description": "Page types.",
               "items": {
                 "type": "string"
               },
@@ -1933,6 +1946,7 @@
           "fields": "string?",
           "image": "string?",
           "image_mime": "string?",
+          "include_meta": "boolean?",
           "lang": "string?",
           "limit": "number?",
           "min_trust": "string?",
@@ -2013,6 +2027,10 @@
               "description": "MIME type of image.",
               "type": "string"
             },
+            "include_meta": {
+              "description": "Full _meta.",
+              "type": "boolean"
+            },
             "lang": {
               "description": "Code language.",
               "type": "string"
@@ -2046,7 +2064,7 @@
               "type": "number"
             },
             "query": {
-              "description": "Question or topic (required unless image).",
+              "description": "Question or topic (or image).",
               "type": "string"
             },
             "recency": {
@@ -2063,7 +2081,7 @@
               "type": "boolean"
             },
             "return_unit": {
-              "description": "Default auto: whole conversations.",
+              "description": "auto = whole chats.",
               "enum": [
                 "chunk",
                 "window",
@@ -2099,7 +2117,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -2114,7 +2132,7 @@
               "type": "number"
             },
             "types": {
-              "description": "Page types, e.g. ['person'].",
+              "description": "Page types.",
               "items": {
                 "type": "string"
               },
@@ -2940,7 +2958,7 @@
         "scope": "read"
       },
       {
-        "description": "Append a dated entry to a page timeline. Replays change nothing; the Timeline section needs no call. To change or remove one, edit its bullet via edit_page with expected_revision.",
+        "description": "Append a dated timeline entry (replays no-op; Timeline section needs no call). To change or remove, edit its bullet via edit_page with expected_revision.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -3057,7 +3075,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -3828,7 +3846,7 @@
         "schema": {
           "properties": {
             "expected_revision": {
-              "description": "Current revision UUID; JSON null for creation.",
+              "description": "Current revision UUID.",
               "type": "string"
             },
             "name": {
@@ -3840,7 +3858,7 @@
               "type": "string"
             },
             "request_id": {
-              "description": "Durable idempotency UUID; reuse only with identical intent.",
+              "description": "Idempotency UUID; reuse only to retry.",
               "type": "string"
             },
             "source_id": {
@@ -4197,7 +4215,7 @@
         "schema": {
           "properties": {
             "enrollment_epoch": {
-              "description": "Current enrollment epoch; a previous installation cannot leave its replacement.",
+              "description": "Current enrollment epoch (must match active install).",
               "type": "number"
             },
             "installation_id": {
@@ -4978,7 +4996,7 @@
         "scope": "read"
       },
       {
-        "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
+        "description": "Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -5208,7 +5226,7 @@
         "scope": "read"
       },
       {
-        "description": "After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.",
+        "description": "Record an outside action (send, spend, cancel...). Amounts need evidence (page slug) or estimated: true. action_id settles a policy_reserve hold. Retry with same request_id.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -5242,7 +5260,7 @@
         "schema": {
           "properties": {
             "action_id": {
-              "description": "An action you logged or reserved, to move on.",
+              "description": "Logged or reserved action_id.",
               "type": "string"
             },
             "approval_by": {
@@ -5271,11 +5289,11 @@
               "type": "string"
             },
             "currency": {
-              "description": "Three-letter code for spent or saved.",
+              "description": "ISO code for spent/saved.",
               "type": "string"
             },
             "estimated": {
-              "description": "The amount is an estimate.",
+              "description": "Amount is estimated.",
               "type": "boolean"
             },
             "evidence": {
@@ -5300,7 +5318,7 @@
               "type": "string"
             },
             "minutes_saved": {
-              "description": "Minutes saved; an estimate until the user confirms it.",
+              "description": "Minutes saved (estimate until confirmed).",
               "type": "number"
             },
             "owner_only": {
@@ -5320,7 +5338,7 @@
               "type": "string"
             },
             "request_id": {
-              "description": "A UUID; reuse it only to replay the same call.",
+              "description": "UUID; reuse only to replay.",
               "type": "string"
             },
             "saved": {
@@ -5818,7 +5836,7 @@
         "scope": "admin"
       },
       {
-        "description": "Cancel a waiting, active or delayed job you may manage. Needs admin scope.",
+        "description": "Cancel a waiting, active or delayed job you may manage (admin).",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -5830,7 +5848,7 @@
         "schema": {
           "properties": {
             "id": {
-              "description": "Job id.",
+              "description": "ID.",
               "type": "number"
             }
           },
@@ -6002,7 +6020,7 @@
         "scope": "admin"
       },
       {
-        "description": "Submit an agent job (agent scope; tools and budget bound to your client). Poll get_agent_job.",
+        "description": "Submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -6026,7 +6044,7 @@
               "type": "array"
             },
             "allowed_tools": {
-              "description": "Subset of your bound tools.",
+              "description": "Subset of bound tools.",
               "items": {
                 "type": "string"
               },
@@ -7307,20 +7325,44 @@
         "scope": "read"
       },
       {
-        "description": "More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).",
+        "description": "Tools: {} lists catalog; {tools} schemas; {pack} opt-in pack; {surface} widens.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
         "name": "request_tools",
         "parameters": {
+          "area": "string?",
+          "detail": "string?",
+          "pack": "string?",
           "surface": "string?",
           "tools": "array?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "area": {
+              "description": "Area.",
+              "type": "string"
+            },
+            "detail": {
+              "description": "Level.",
+              "enum": [
+                "summary",
+                "full"
+              ],
+              "type": "string"
+            },
+            "pack": {
+              "description": "Opt-in pack.",
+              "enum": [
+                "household",
+                "action-policy",
+                "skills"
+              ],
+              "type": "string"
+            },
             "surface": {
-              "description": "stdio: this session only.",
+              "description": "New surface.",
               "enum": [
                 "verbs",
                 "starter",
@@ -7329,7 +7371,7 @@
               "type": "string"
             },
             "tools": {
-              "description": "Tool names to fetch.",
+              "description": "Tool names.",
               "items": {
                 "type": "string"
               },
@@ -7915,7 +7957,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -8232,7 +8274,7 @@
         "scope": "write"
       },
       {
-        "description": "Read facts by entity, since or session_id; `query` also searches pages. Remote callers: world facts only. One card: entity; reasoning: synthesize.",
+        "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8243,6 +8285,7 @@
           "entity": "string?",
           "grep": "string?",
           "include_expired": "boolean?",
+          "include_meta": "boolean?",
           "include_pending": "boolean?",
           "include_undated": "boolean?",
           "limit": "number?",
@@ -8270,11 +8313,11 @@
               "type": "string"
             },
             "budget_tokens": {
-              "description": "Token budget; facts pack first.",
+              "description": "Token budget (facts first).",
               "type": "number"
             },
             "entity": {
-              "description": "Entity slug; its facts.",
+              "description": "Entity slug.",
               "type": "string"
             },
             "grep": {
@@ -8283,6 +8326,10 @@
             },
             "include_expired": {
               "description": "Also expired; question ranks them.",
+              "type": "boolean"
+            },
+            "include_meta": {
+              "description": "Full _meta.",
               "type": "boolean"
             },
             "include_pending": {
@@ -8318,7 +8365,7 @@
               "type": "string"
             },
             "question": {
-              "description": "Rank facts by relevance to it.",
+              "description": "Rank facts by relevance.",
               "type": "string"
             },
             "return_unit": {
@@ -8345,11 +8392,11 @@
               "type": "string"
             },
             "source_id": {
-              "description": "One readable source.",
+              "description": "One source.",
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -8366,7 +8413,7 @@
         "scope": "read"
       },
       {
-        "description": "Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.",
+        "description": "Core memory, cards, threads, facts (max 8 entities, zero LLM). Call at session start or compaction.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8396,7 +8443,7 @@
               "type": "boolean"
             },
             "budget_tokens": {
-              "description": "Token budget; cards pack first.",
+              "description": "Token cap.",
               "type": "number"
             },
             "counterparty": {
@@ -8404,8 +8451,18 @@
               "type": "string"
             },
             "entities": {
-              "description": "Comma-separated names or slugs (max 8).",
-              "type": "string"
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Slugs/names as array or CSV (max 8)."
             },
             "entity_refs": {
               "description": "Source-qualified entities: [{\"source_id\":\"wiki\",\"slug\":\"people/alice-example\"}].",
@@ -8515,8 +8572,18 @@
               "type": "string"
             },
             "entities": {
-              "description": "Entities for thread events (max 8).",
-              "type": "string"
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Entities for thread events (array or CSV, max 8)."
             },
             "include_private": {
               "description": "Local trusted callers only.",
@@ -8999,7 +9066,7 @@
         "scope": "admin"
       },
       {
-        "description": "Use when the user says \"save everything from here\" (all) or \"stop saving\" (off): returns this conversation's memory rule. Stores nothing.",
+        "description": "Returns this conversation's memory rule when user says \"save everything\" (all) or \"stop saving\" (off). Stores nothing.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -9011,7 +9078,7 @@
         "schema": {
           "properties": {
             "mode": {
-              "description": "all | salient | off (explicit saves only) | brain (this brain's mode).",
+              "description": "all | salient | off (explicit only) | brain (brain default).",
               "enum": [
                 "brain",
                 "off",
@@ -9102,7 +9169,7 @@
               "type": "number"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -9173,7 +9240,7 @@
       {
         "description": "BEFORE editing any function, run code_callers with the symbol name to find every caller (the people who'd be affected by your change). Returns direct callers from the tree-sitter call graph. Use during plan-mode to size the change. Defaults to source-scoped; for multi-source brains pass source_id or all_sources=true. `resolved:false` marks a call matched by name only: the resolver links calls within one file, so a cross-file call stays unresolved and may name a different symbol with the same name. Returns: `{symbol, count, callers: [{from_symbol_qualified, to_symbol_qualified, edge_type, resolved}]}`. Example: `{symbol:'parseMarkdown', count:4, callers:[{from_symbol_qualified:'callerInA', to_symbol_qualified:'parseMarkdown', edge_type:'calls', resolved:true}]}`. Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.",
         "idempotent": true,
-        "local_only": false,
+        "local_only": true,
         "mutating": false,
         "name": "code_callers",
         "parameters": {
@@ -9212,7 +9279,7 @@
       {
         "description": "When tracing how a function flows to its dependencies (DB calls, HTTP calls, file I/O), run code_callees from the entry point. Forward view of the call graph: what does this symbol call? Use this when debugging unexpected behavior or when planning to extract / inline a function. Same shape as code_callers but the field is `callees` and the edge direction is reversed. Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.",
         "idempotent": true,
-        "local_only": false,
+        "local_only": true,
         "mutating": false,
         "name": "code_callees",
         "parameters": {
@@ -9251,7 +9318,7 @@
       {
         "description": "Where is this symbol defined? Returns one row per definition site (function, class, type, interface, enum, struct, trait, module, contract). Use this BEFORE reaching for grep when you want to read a definition. Single-result is the common case; multiple results indicate same-name symbols across files (which is information in itself). Returns: `{symbol, count, defs: [{slug, file, language, symbol_type, start_line, end_line, snippet}]}`. Filter by --lang to scope a polyglot brain (e.g., lang='typescript'). Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.",
         "idempotent": true,
-        "local_only": false,
+        "local_only": true,
         "mutating": false,
         "name": "code_def",
         "parameters": {
@@ -9285,7 +9352,7 @@
       {
         "description": "Find every reference to a symbol across the codebase (every file, every line). Differs from code_callers in two ways: (1) catches references in comments, strings, imports, type annotations — not just call sites; (2) returns line numbers, not symbol-qualified edges. Use this when planning a rename or deprecation where you need to touch every literal mention. Returns: `{symbol, count, refs: [{slug, file, language, line, context}]}`. Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.",
         "idempotent": true,
-        "local_only": false,
+        "local_only": true,
         "mutating": false,
         "name": "code_refs",
         "parameters": {
@@ -9319,7 +9386,7 @@
       {
         "description": "BEFORE editing any function, run code_blast with the symbol name to surface every transitive caller grouped by depth (direct → 2-hop → 3-hop). Use this during plan-mode to size the change. Returns up to 200 nodes. Trust an empty/not_found result only when ready=true; ready=false means impact is unknown and requires a safe fallback. Returns: {result, status, ready, depth_groups?, truncation?, cycles_detected?, did_you_mean?, candidates?}. Example ok: {result:\"ok\", status:\"ready\", ready:true, depth_groups:[{depth:1, nodes:[{symbol,chunk_id}], confidence:0.77}], truncation:\"none\"}. Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.",
         "idempotent": true,
-        "local_only": false,
+        "local_only": true,
         "mutating": false,
         "name": "code_blast",
         "parameters": {
@@ -9363,7 +9430,7 @@
       {
         "description": "When tracing how a request flows through the codebase from entry point to side effect (DB write, HTTP call, file I/O), run code_flow from the entry point. Returns ordered execution chain with terminal-node tags. Returns: same envelope as code_blast plus terminal_nodes: [{symbol, sink_kind}] where sink_kind ∈ \"db_call\"|\"http_call\"|\"file_io\"|\"process_exec\"|\"unknown\". Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.",
         "idempotent": true,
-        "local_only": false,
+        "local_only": true,
         "mutating": false,
         "name": "code_flow",
         "parameters": {

@@ -1,4 +1,4 @@
-//! The lease-fence follow-up (lane L5; `docs/designs/rust-engine/multi-user-server.md`, "I-5, host fence table"): the
+//! The lease-fence follow-up (lane L5; `internal/docs/designs/rust-engine/multi-user-server.md`, "I-5, host fence table"): the
 //! lease families that kept only their own token and TTL carry the host fence. In each test a host takes its lease,
 //! starts the family's lease under that fence, loses its host lease to a takeover (a new epoch), and then every
 //! renewal, release or new take under the old fence is refused at commit with `lease_lost` and changes nothing.

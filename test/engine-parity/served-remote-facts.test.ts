@@ -13,7 +13,7 @@
  *  - Regression: a served answer that differs from the in-process one (a hidden fact shown or an open one dropped, a count taken
  *    over the wrong source, a page cursor that skips or repeats a row) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: facts, collate-engine-sql and the fact-caller cases call these members on the arm's own
- *    engine, and no served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    engine, and no served case calls them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages and facts are written with typed members (putPage, insertFacts, insertFact, expireFact); the reads run
  *    inside withRemoteCaller as the recall, delta, find_trajectory and doctor callers call them. Fact ids and times are per arm,
  *    so answers name facts by their text and lists with no defined order are sorted.

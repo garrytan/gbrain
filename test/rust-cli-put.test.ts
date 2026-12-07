@@ -4,7 +4,7 @@
  * Every CLI write registers the CLI's local writer first (persistence/identity.ts registerLocalWriter), then admits,
  * journals and publishes the page, then runs post-write housekeeping; `get` reads the page snapshot. On the Rust engine
  * each step needs a served store member. Part B serves the local-writer members; part E serves the rest of the path
- * (docs/research/rust-put-get-member-trace.md). Until E is complete the Rust arm stops with engine_capability_missing,
+ * (internal/docs/research/rust-put-get-member-trace.md). Until E is complete the Rust arm stops with engine_capability_missing,
  * so no release built from master can write a page to a Rust brain through `gbrain put`.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):

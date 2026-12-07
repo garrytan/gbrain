@@ -1,6 +1,6 @@
 /**
  * The statements a page write ran through `executeRaw` that belong to no other storage domain
- * (docs/research/rust-put-write-path.md): the source-state reads of admission, publication and effect recovery, the
+ * (internal/docs/research/rust-put-write-path.md): the source-state reads of admission, publication and effect recovery, the
  * shared-skillpack screen, the writer-binding read of ownership, the chronicle retire check, the access-member
  * read of `brainServes`, the credential-holder read of whoami's `shared`, memory-proposal upkeep and the path attach of
  * `sources add`. Each function keeps the statement text its call site ran, so PGLite

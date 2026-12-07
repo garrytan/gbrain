@@ -63,11 +63,16 @@ const FAULT = 'XX000';
 const DROPPED = '08006';
 const LOCK_TIMEOUT = '55P03';
 const ONE_FAILURE = 1;
+const PRIVATE_SLUG = 'notes/private-probe-example';
+const PRIVATE_CANARY = 'canarylofcprivatex';
 const SUBMIT_SLUG = 'notes/owner-submit-example';
 const SUBMIT_CANARY = 'canarylofcsubmitx';
 const SUBMIT_REQUEST = '00000000-0000-4000-8000-00000000a1f1';
-/** Submission checks the writer's member twice (writerIdentities, writerLabelledOnly); the stored write's checks come after. */
-const SUBMISSION_LOOKUPS = 2;
+/**
+ * Submission checks the writer's member three times (writerIdentities, writerLabelledOnly, and the admission write
+ * authority, which refuses a credential bound to a member that is not live); the stored write's checks come after.
+ */
+const SUBMISSION_LOOKUPS = 3;
 /**
  * The opening probe of a remote page write's visibility check. It runs through the typed engine member
  * readWriteVisibilityProbe, not executeRaw, so failStatements fails that member's call instead of matching a text.
@@ -474,6 +479,37 @@ for (const kind of testBackends()) {
       const unboundBaseline = await checks(unbound.id);
       expect(unboundBaseline).toEqual({ open: 'pass', labelled: 'page_not_found', missing: 'pass' });
       expect(await probeFails(unbound.id)).toEqual({ failed: PROBE_FAILURES, value: unboundBaseline });
+    }, SLOW_MS);
+
+    test('Q2 outside a transaction: a combined probe that fails sends no raw SQL; the typed policy read decides each page as the probe would have (unbound and owner writers; open, labelled, private and missing pages)', async () => {
+      await importFromContent(engine, PRIVATE_SLUG, note('Private example', ['visibility: private'], 'Harbor ledger planning notes ' + PRIVATE_CANARY + ' here.'), { sourceId: SRC });
+      // The owner's own page write (storedOwnerWrite) records the owner it writes as; a private live page is then its own.
+      const checks = async (id: string) => {
+        const out: Record<string, string> = {};
+        const authority = id === owner.id ? { ...authorityFor(id), ownerWrite: `member:${OWNER}` } : authorityFor(id);
+        for (const slug of [OPEN, LABELLED, PRIVATE_SLUG, MISSING]) out[slug] = await outcome(authorizePageVisibility(engine, authority, slug));
+        return out;
+      };
+      // A raw statement is what the Rust engine refuses (engine_capability_missing, raw_sql): count every one sent.
+      const raw: string[] = [];
+      const original = engine.executeRaw;
+      engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[], opts?: unknown) {
+        raw.push(sql);
+        return (original as (...a: unknown[]) => Promise<unknown[]>).call(this, sql, params, opts);
+      } as BrainEngine['executeRaw'];
+      try {
+        for (const [who, id] of [['unbound', unbound.id], ['owner', owner.id]] as const) {
+          const baseline = await checks(id);
+          const before = raw.filter(sql => !sql.startsWith(FAILING_STATEMENT)).length;
+          const failing = await withProbeFailures(engine, 4, () => checks(id));
+          const sent = raw.filter(sql => !sql.startsWith(FAILING_STATEMENT)).slice(before).filter(sql => sql.includes('identity_may_open') || sql.includes('page_readers IS NOT NULL'));
+          expect({ who, failed: failing.failed, value: failing.value, sent }).toEqual({ who, failed: 4, value: baseline, sent: [] });
+          if (who === 'unbound') expect(baseline).toEqual({ [OPEN]: 'pass', [LABELLED]: 'page_not_found', [PRIVATE_SLUG]: 'page_not_found', [MISSING]: 'pass' });
+          else expect(baseline[PRIVATE_SLUG]).toBe('pass');
+        }
+      } finally {
+        delete (engine as { executeRaw?: unknown }).executeRaw;
+      }
     }, SLOW_MS);
 
     test('Q1(a): on one long-lived engine, after an unrestricted remote write, the first member added with the grant and bound to a credential has its unnamed create refused', async () => {

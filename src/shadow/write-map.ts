@@ -196,6 +196,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   retireSupersededFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]?.oldId) } }] },
   migrateFactsToCanonical: { tables: ['facts', 'owner_only_marks'] },
   mergeOntologyFact: { tables: ['facts', 'owner_only_marks'] },
+  // embed --stale --facts (engine-sql/facts-doctor.ts): the stale-fact vector install, one statement per fact that writes only its embedding columns. Before ab4172be47 it was a raw statement the follower read as a relation-level facts item; the same answer stays.
+  installFactEmbeddings: { tables: ['facts'] },
   // Takes
   addTakesBatch: { tables: ['takes'], plan: (a) => each<any>(a[0], (t) => [childById('takes', t.page_id)]) },
   updateTakeEmbeddings: { tables: ['takes'], plan: (a) => each<any>(a[0], (t) => [{ relation: 'takes', sel: { id: id(t.take_id) } }]) },
@@ -325,7 +327,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
   'dailyDecideSpend', 'decideConflictNoEntityCounts', 'decideSlotUsage',
-  'normalizeFenceLines', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sharedSkillPackTablePresent',
+  'normalizeFenceLines', 'sampleDefaultHashTwinSlugs', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sampleImportedDirSlugs', 'sharedSkillPackTablePresent',
   'storedTimelineRowsByPageIds',
   // The commit position of the newest write (engine-members/commit-log.ts; readCommitLog is read-named): a read, and
   // the SQL engines refuse it.
@@ -373,7 +375,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The trunk's typed write members the write map does not cover yet (TODOS.md, loss row 46 in docs/designs/RUST_ENGINE.md).
+ * The trunk's typed write members the write map does not cover yet (TODOS.md, loss row 46 in internal/docs/designs/RUST_ENGINE.md).
  * Each one writes through its own statement, so a write through it is unmapped: the wrapper publishes `invalid`
  * (`unmapped_write:<member>`) and reconcile re-reads what changed, as for any member outside the map. The set is exact
  * (test/shadow-follow-producer.test.ts): a member that gains a write plan leaves it, and an engine member that is
@@ -424,7 +426,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertOauthClient', 'insertOauthClientGrant', 'insertOauthCode', 'insertOauthGrantAudit', 'insertOauthToken',
   'insertPublicationEffects', 'insertPurgeEffects', 'insertReasonPurgeTombstones', 'insertSource', 'insertSpendLog',
   'insertSpendReservation', 'insertSubagentMessage', 'insertTakePurge', 'insertTopologyChange', 'insertTrustProposal',
-  'insertWithdrawalEffects', 'insertWriteRequest', 'insertWriteRequestGroup', 'installChunkEmbeddings', 'killTimedOutJobs',
+  'insertWithdrawalEffects', 'insertWriteRequest', 'insertWriteRequestGroup', 'installChunkEmbeddings',
+  'killTimedOutJobs',
   'killWallClockJobs', 'leaveSharedSkillMember', 'linkConversationFact', 'linkEntityIdentityRow', 'linkSupersededFact',
   'lockAccessPolicy', 'lockAgentWritebackSetting', 'lockDreamMapConfigRow', 'lockEffectClaimRow', 'lockEffectGuard',
   'lockEmbeddingSwitch', 'lockFactForWithdrawal', 'lockFactRows', 'lockGenerationKey', 'lockGitHoldSummary',

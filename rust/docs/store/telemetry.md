@@ -29,9 +29,17 @@ Keys: every record starts with the family tag `a` (`keys::TELEMETRY`) and the ta
 - `a 0x0E <source> 0x00 <page id BE8> <hash> 0x00 <version BE4>` holds one chronicle ledger row, `a 0x0F <id BE8>` one judge
   reservation and `a 0x10` the reservation id counter ([chronicle-ledger.md](chronicle-ledger.md)).
 
-The other sub-tags of `a` (retrieval feedback, budget ledger) have no records yet. Only the chronicle ledger rows
-(`0x0E`) carry a source and page: a page or source delete removes them (`chronicle_state.rs`, [chronicle-state.md](chronicle-state.md)).
-No other table has a source or page column, so page and source deletes never touch them.
+Retrieval feedback holds records under `a 0x04` to `a 0x08` ([retrieval-feedback.md](retrieval-feedback.md)), and the
+budget ledger under `a 0x09` and `a 0x0A`. Page and source deletes reach several of these tables:
+
+- The chronicle ledger rows (`0x0E`) carry a source and page: a page or source delete removes them (`chronicle_state.rs`,
+  [chronicle-state.md](chronicle-state.md)).
+- The retrieval event pages and links, ratings and weights (`0x05` to `0x08`) and the volunteer log (`0x0C`) name a slug and
+  source rather than a page id. A bulk hard delete (`deletePages`, `purgeDeletedPages`) scrubs the rows naming its slugs
+  (`retrieval_feedback::scrub_purged_slugs`, `volunteer_events::scrub_purged_slugs`, called from `page_ops.rs`); the single
+  `deletePage` does not. Removing a source drops the weights and events of the source.
+- The search telemetry, request log, tally and chat usage tables have no source or page column, so page and source deletes
+  never touch them.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |

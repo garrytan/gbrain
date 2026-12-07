@@ -350,6 +350,17 @@ export async function listCompletedSynthJobs(raw: EngineRawRead, key: string): P
     "SELECT id,idempotency_key FROM minion_jobs WHERE status='completed' AND (idempotency_key=$1 OR left(idempotency_key,length($1)+2)=$1||':c') ORDER BY id", [key]);
 }
 
+/** The exact-key batch lookup behind {@link listCompletedSynthJobsByKeys}; served by `uniq_minion_jobs_idempotency`. */
+export const COMPLETED_SYNTH_JOBS_BY_KEYS_SQL =
+  "SELECT id, idempotency_key FROM minion_jobs WHERE status = 'completed' AND idempotency_key = ANY($1::text[]) ORDER BY id";
+
+/** The id and idempotency key of each completed job whose key is exactly one of `keys`, by id. */
+export async function listCompletedSynthJobsByKeys(raw: EngineRawRead, keys: string[]): Promise<Array<{ id: number; idempotency_key: string }>> {
+  if (keys.length === 0) return [];
+  const rows = await raw<{ id: number | string; idempotency_key: string }>(COMPLETED_SYNTH_JOBS_BY_KEYS_SQL, [keys]);
+  return rows.map(row => ({ id: Number(row.id), idempotency_key: row.idempotency_key }));
+}
+
 /** How many jobs under `keys` still count as existing (not cancelled or dead). */
 export async function countCoalescibleSynthJobs(raw: EngineRawRead, keys: string[]): Promise<number> {
   const rows = await raw<{ n: number }>(

@@ -6,7 +6,7 @@
  *  - Contract: every probe answers on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with
  *    GBRAIN_TEST_RUST_ARM=1). On PGLite and Postgres the probe runs the same SQL as before. On the Rust engine it answers
  *    from the store's capability list, or the doctor check reports "skipped: not applicable on this engine" with
- *    `details.outcome: 'skipped'` and a reason, never a pass it did not measure (docs/designs/RUST_ENGINE_INTERFACES.md,
+ *    `details.outcome: 'skipped'` and a reason, never a pass it did not measure (internal/docs/designs/RUST_ENGINE_INTERFACES.md,
  *    "catalog probes").
  *  - Regression: before the change each probe sent catalog SQL through `executeRaw`, which the Rust engine refuses
  *    (`engine_capability_missing`, raw_sql), so `gbrain doctor` on a Rust brain reported "probe failed" for checks that do

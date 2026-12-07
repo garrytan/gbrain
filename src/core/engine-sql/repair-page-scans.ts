@@ -44,6 +44,8 @@ export interface LiveOriginPage { id: number; source_path: string }
 export interface RepairScanPage {
   id: number; slug: string; revision: string; content_hash: string | null; source_path: string | null; source_uri: string | null;
   request_id: string | null; updated_ms: number; deleted: boolean; database_only_reason: string | null;
+  /** The origin a privacy rule withheld from `source_path`, when one did (the Rust store keeps none: always null there). */
+  withheld_source_path: string | null;
 }
 
 /**
@@ -85,7 +87,7 @@ export async function listRepairScanPages(exec: LegacyUnscopedRead, sourceId: st
   const limit = 'afterId' in q ? sqlFragment` LIMIT ${Math.max(1, Math.floor(q.limit))}` : sqlFragment``;
   const { text, params } = renderFragment(sqlFragment`SELECT id, slug, knowledge_revision::text AS revision, content_hash, source_path, source_uri,
       revision_write_request_id::text AS request_id, (extract(epoch FROM updated_at) * 1000)::float8 AS updated_ms,
-      deleted_at IS NOT NULL AS deleted, database_only_reason
+      deleted_at IS NOT NULL AS deleted, database_only_reason, withheld_source_path
     FROM pages WHERE source_id=${sourceId} AND ${where} ORDER BY id${limit}`);
   const rows = await exec.executeRaw<RepairScanPage>(text, params);
   return rows.map(row => ({ ...row, id: Number(row.id), updated_ms: Number(row.updated_ms), deleted: row.deleted === true }));

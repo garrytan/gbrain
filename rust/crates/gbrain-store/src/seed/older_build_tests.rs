@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 
 /// The formats the base release opens (`FORMAT_VERSIONS` there): 1 to 7.
 const BASE_RELEASE_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7];
-/// The formats the native line opens without the seeded number (the trunk before this change).
+/// The formats the native line opened before the seeded number existed.
 const NATIVE_LINE_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 20];
+/// The formats the build before format 25 opens: it knows the seeded number 19 but not 26, so it must refuse a store
+/// this build seeded or moved to 26, which carries the segment-text index it would not keep up to date.
+const PREVIOUS_BUILD_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20];
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir =
@@ -61,7 +64,10 @@ fn a_build_before_the_row_marks_refuses_a_seeded_store_and_changes_no_byte() {
         assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
         assert_eq!(
             error.message,
-            "this brain has store format 19, newer than the formats this build opens ([1, 2, 3, 4, 5, 6, 7]); nothing was changed"
+            format!(
+                "this brain has store format {}, newer than the formats this build opens ([1, 2, 3, 4, 5, 6, 7]); nothing was changed",
+                crate::format::SEEDED_FORMAT_VERSION
+            )
         );
         assert_eq!(before, files(&dir), "a refused open changed a file");
     }
@@ -69,23 +75,34 @@ fn a_build_before_the_row_marks_refuses_a_seeded_store_and_changes_no_byte() {
 }
 
 #[test]
-fn a_build_of_the_native_line_without_19_refuses_a_seeded_store_and_changes_no_byte() {
+fn a_build_without_the_seeded_number_refuses_a_seeded_store_and_changes_no_byte() {
     let dir = seeded_store_dir("refuse-native-line");
-    for without_format_file in [false, true] {
-        if without_format_file {
-            fs::remove_file(dir.join("FORMAT")).unwrap();
+    for known in [NATIVE_LINE_KNOWN, PREVIOUS_BUILD_KNOWN] {
+        for without_format_file in [false, true] {
+            if without_format_file {
+                let _ = fs::remove_file(dir.join("FORMAT"));
+            }
+            let before = files(&dir);
+            let error = Store::open_dir_in(&dir, OpenOptions::default(), known)
+                .err()
+                .expect("a build that does not list the seeded number must refuse a seeded store");
+            assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
+            assert!(
+                error.message.starts_with(&format!(
+                    "this brain has store format {},",
+                    crate::format::SEEDED_FORMAT_VERSION
+                )),
+                "{known:?}: {}",
+                error.message
+            );
+            assert_eq!(
+                before,
+                files(&dir),
+                "{known:?}: a refused open changed a file"
+            );
         }
-        let before = files(&dir);
-        let error = Store::open_dir_in(&dir, OpenOptions::default(), NATIVE_LINE_KNOWN)
-            .err()
-            .expect("a build that does not list 19 must refuse a seeded store");
-        assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
-        assert!(
-            error.message.starts_with("this brain has store format 19,"),
-            "{}",
-            error.message
-        );
-        assert_eq!(before, files(&dir), "a refused open changed a file");
+        // Put FORMAT back for the next build.
+        drop(Store::open_dir(&dir, OpenOptions::default()).unwrap());
     }
     let _ = fs::remove_dir_all(dir.parent().unwrap());
 }

@@ -15,9 +15,9 @@ use gbrain_store::facts::conversation::{
     WindowMoveArgs, WindowStampArgs,
 };
 use gbrain_store::facts::conversation_reads::{
-    BatchRequestArgs, CounterArgs, EmbeddedAmongArgs, OntologyTwinArgs, PagesToExtractArgs,
-    SameClaimArgs, SlotValueArgs, SourceArgs, SourceSlugsArgs, SpentRequestArgs, StoredEntryArgs,
-    TombstoneMatchArgs,
+    BatchRequestArgs, ClearedRelinkedArgs, CounterArgs, EmbeddedAmongArgs, OntologyTwinArgs,
+    PagesToExtractArgs, SameClaimArgs, SlotValueArgs, SourceArgs, SourceSlugsArgs,
+    SpentRequestArgs, StoredEntryArgs, TombstoneMatchArgs,
 };
 
 #[napi]
@@ -269,6 +269,19 @@ impl Brain {
         })
     }
 
+    /// `listActiveDerivedOwnerEntities`: resolves the entity slugs, each once in byte order.
+    #[napi]
+    pub fn list_active_derived_owner_entities<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: SourceSlugsArgs = required(args, "listActiveDerivedOwnerEntities args")?;
+            s.list_active_derived_owner_entities(&a)
+        })
+    }
+
     /// `readRelinkSource`: resolves `{ incarnation, archived, local_path, kind }` or null.
     #[napi]
     pub fn read_relink_source<'env>(
@@ -381,7 +394,7 @@ impl Brain {
         args: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let a: ConversationPageArgs = required(args, "listClearedRelinkedFacts args")?;
+            let a: ClearedRelinkedArgs = required(args, "listClearedRelinkedFacts args")?;
             s.list_cleared_relinked_facts(&a)
         })
     }

@@ -64,6 +64,8 @@ const MEMBERS: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
   ['hasUnsealedPages', e => e.hasUnsealedPages({ sourceIds: ['default'], excludePrivate: false, excludeSlugPrefixes: [] } as never)],
   ['readLinkContextMatches', e => e.readLinkContextMatches([{ sourceId: 'default', name: 'a' } as never])],
   ['readLinkContextOriginPages', e => e.readLinkContextOriginPages([1])],
+  ['readPageTwinCandidates', e => e.readPageTwinCandidates('a', { sourceIds: ['default'] })],
+  ['readPageTwinMeta', e => e.readPageTwinMeta([1])],
   ['readManifest', e => e.readManifest(1, { generation: 1 })],
   ['deleteChunksExcept', e => e.deleteChunksExcept('a', [1], { sourceId: 'default' })],
 ];

@@ -11,7 +11,7 @@
  */
 import { MULTIUSER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/forwarded-names.ts';
 import { brainMultiuserOf } from './rust-engine/brain-multiuser.ts';
-import { claimedAuth, finishRemoteWholeOperation, remoteWholeOperation, remoteWholeOperationForm, servedMultiuserClient, servedRemoteFloor } from './rust-engine/served/remote-whole-ops.ts';
+import { claimedAuth, credentialRefusal, finishRemoteWholeOperation, remoteWholeOperation, remoteWholeOperationForm, servedMultiuserClient, servedRemoteFloor } from './rust-engine/served/remote-whole-ops.ts';
 import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
 import { withEngineScope } from './engine-scope.ts';
@@ -21,6 +21,7 @@ import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
+import { OP_DESTRUCTIVE } from './ops/destructive.ts';
 import { ownerWriteAgentMarker } from './interaction.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
@@ -186,6 +187,10 @@ export function finalizeOperation(op: Operation): void {
     op.area = OP_AREAS[op.name];
   }
   op.effect ??= op.mutating === true ? 'brain' : 'read';
+  if (op.destructive === undefined) {
+    if (op.mutating === false) op.destructive = false;
+    else if (op.mutating === true && Object.prototype.hasOwnProperty.call(OP_DESTRUCTIVE, op.name)) op.destructive = OP_DESTRUCTIVE[op.name];
+  }
   const policy = POLICY_EFFECTS[op.name];
   if (policy) {
     op.policyVerb = policy.verb;
@@ -235,6 +240,9 @@ function remoteToServer(name: string, local: Operation['handler']): Operation['h
     const remote = ctx.remote !== false || isRemoteCaller() || servedRemoteFloor(ctx.engine);
     if ((ctx.engine?.kind as string) !== 'rust' || !remote || ctx.dryRun || !servedMultiuserClient(ctx.engine)
       || !remoteWholeOperationForm(name, params, claimedAuth(ctx))) return local(ctx, params);
+    // A receipt read with no credential is refused here, not answered under the brain server's own stdio writer (remote-whole-ops.ts).
+    const refused = credentialRefusal(name, ctx, servedRemoteFloor(ctx.engine));
+    if (refused) throw refused;
     const { forwardRemoteWholeOperation } = await import('./rust-engine/owner-ipc/whole-op.ts');
     return finishRemoteWholeOperation(name, ctx, (await forwardRemoteWholeOperation(ctx, name, params)).result);
   };

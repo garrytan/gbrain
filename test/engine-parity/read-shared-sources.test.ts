@@ -33,7 +33,8 @@ import { importFromContent } from '../../src/core/import-file.ts';
 import { startHttpTransport } from '../../src/mcp/http-transport.ts';
 import { RateLimiter } from '../../src/mcp/rate-limit.ts';
 import { hashToken } from '../../src/core/utils.ts';
-import { archiveSource, createSource, UNBOUND_KEY_STOP, parityArms, stopOnUnboundKeyRefusal, type ParityBackend } from './harness.ts';
+import { archiveSource, createSource, parityArms, stopOnTwinReadRefusal, TWIN_READ_SERVED_STOP, type ParityBackend } from './harness.ts';
+import { bindKey } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -97,18 +98,20 @@ describe('engine parity: the read-shared source set', () => {
     });
 
   parityTest('the legacy MCP transport: a switched token reads a page in a shared source',
-    // While the Rust store is multi-user the session gate refuses this key, bound to no member (UNBOUND_KEY_STOP); nothing is read.
-    { methods: ['setConfig'], rustMultiuserStop: UNBOUND_KEY_STOP() }, async (engine, backend) => {
+    // On the network server the owner's key, reading two or more sources, stops on the refused twin read (TWIN_READ_SERVED_STOP); nothing is read.
+    { methods: ['setConfig'], rustMultiuserStop: TWIN_READ_SERVED_STOP() }, async (engine, backend) => {
       await seed(engine, backend);
       await importFromContent(engine, 'wiki/roadmap', ['---', 'type: note', 'title: Roadmap', '---', '# Roadmap', '', 'Harbor rsharedroadmap.'].join('\n'), { sourceId: 'team' });
       const minted = await mintLegacyToken(engine, { name: 't-mcp', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['private-src'], readShared: true });
+      // Bound to the brain owner (the seed's `owner-1`) on every arm: a multi-user brain admits only a member's key, and a served client only the owner's.
+      await bindKey(engine, { token: 't-mcp' });
       const server = await startHttpTransport({ port: 0, engine, surface: 'full', limiters: {
         ip: new RateLimiter({ limit: 10_000, windowMs: 60_000, lruCap: 100 }), token: new RateLimiter({ limit: 10_000, windowMs: 60_000, lruCap: 100 }) } });
       try {
         const res = await fetch(`http://127.0.0.1:${server.port}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_page', arguments: { slug: 'wiki/roadmap' } } }) });
         const text = await res.text();
-        stopOnUnboundKeyRefusal(text);
+        stopOnTwinReadRefusal(text, ['rsharedroadmap']);
         const out = { status: res.status, readsTheSharedPage: text.includes('rsharedroadmap'), unresolvedNotice: text.includes('read_shared_unresolved') };
         if (!out.readsTheSharedPage) throw new Error(`the shared page was not read: ${text.slice(0, 300)}`);
         return out;

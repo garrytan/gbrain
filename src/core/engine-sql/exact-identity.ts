@@ -27,6 +27,7 @@ import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragmen
 import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/entity-types.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
 export interface ExactIdentityProbes {
   /** Keys for lower(title), already lowercased. */
@@ -53,6 +54,8 @@ export interface ExactIdentityStatementOpts {
   remote?: { excludePrivate: boolean };
   /** Probe only the email arms (the owner identity proves a page by its email alone, so title matches never take the limit). */
   emailsOnly?: boolean;
+  /** Internal write-path callers (contact identity linking) include needs_rederive pages so links are not dropped. */
+  includeMarked?: boolean;
   limit: number;
 }
 
@@ -117,7 +120,8 @@ export function exactIdentityStatement(opts: ExactIdentityStatementOpts): { text
            p.frontmatter->'email' AS email, p.frontmatter->'emails' AS emails,
            p.frontmatter->'phone' AS phone, p.frontmatter->'phones' AS phones, p.frontmatter->'aliases' AS aliases
       FROM cand JOIN pages p ON p.id = cand.id
-     WHERE p.deleted_at IS NULL
+     WHERE p.deleted_at IS NULL${opts.includeMarked ? sqlFragment`` : sqlFragment`
+       AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`}
        AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived IS NOT TRUE)
        AND ${entityTypePredicateSql('p', opts.types)}${remote}
      ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"

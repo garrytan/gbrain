@@ -40,9 +40,12 @@ describe('migrations full-record golden', () => {
     // (oauth_refresh_rotations, #10485) and the open master PRs' claims (sync 20). Sync 21 brought master's 338 to 343
     // (oauth_refresh_rotations, facts_valid_from_nullable, engine_writer_observations_write_protocol, atom_scan_input_digest,
     // content_author_attribution and its backfill). Sync 22 brought master's 344 (persistence_request_window_indexes) and 345
-    // (managed_read_indexes). Sync 23 brought master's 346 (model_batches) and 347 (people_candidates); 348 and 349 stay gaps until master's
-    // next migrations arrive.
-    expect(golden.gaps).toEqual([17, 18, 19, 100, 348, 349]);
+    // (managed_read_indexes). Sync 23 brought master's 346 (model_batches) and 347 (people_candidates). Sync 23 part 2 brought master's 348
+    // (backfill_needs_rederive_source_id, #10924); 354 is the trunk-line repair that runs again for a brain already past 348 on main
+    // (repair_needs_rederive_source_id). Sync 24 brought master's 349 (index_unfinished_persistence_effects, #11043), which fills
+    // the gap the trunk kept for it; a trunk brain already past 349 does not run it (an index only; fresh schemas carry it), so
+    // 355 builds that index again for such a brain (repair_unfinished_persistence_effects_index).
+    expect(golden.gaps).toEqual([17, 18, 19, 100]);
     expect(sorted[0]).toBe(2);
     expect(sorted[sorted.length - 1]).toBe(LATEST_VERSION);
   }, 60_000);

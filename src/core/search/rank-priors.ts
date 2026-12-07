@@ -21,6 +21,10 @@
  *     or a row of the archive source) ranks below a non-archive row that scores
  *     close below it, and one list keeps at most ARCHIVE_HITS_PER_DAY archive
  *     rows per day; a query that asks for a conversation or a date is unchanged.
+ *   - superseded pages (#10952): in a reranked list with at least one current
+ *     rerank-scored row, a row stamped `superseded` carries its stamped
+ *     `supersede_penalty` onto its rerank score so current pages are preferred
+ *     over stale material; unreranked lists already carry the penalty in `score`.
  * `search.rank_priors false` turns them off.
  */
 import type { SearchResult } from '../types.ts';
@@ -99,12 +103,16 @@ export function rankPriors(rows: SearchResult[], query: string): number[] {
   const reranked = rows.some(r => Number.isFinite(r.rerank_score));
   const value = (r: SearchResult) => (reranked ? r.rerank_score ?? -Infinity : r.score);
   const written = archiveGated(query) ? rows.filter(r => archiveDay(r) === undefined).map(value) : [];
+  const supersededDemoted = reranked && rows.some(r => !r.superseded && Number.isFinite(r.rerank_score));
   return rows.map(r => {
     let prior = 1;
     if (personDemoted && PERSON_TYPES.has(r.type)) prior *= PERSON_PRIOR;
     if (isImageRow(r) && coverage(content, r.chunk_text ?? '') <= 0.5) prior *= OCR_PRIOR;
     if (temporal && !isDated(r)) prior *= UNDATED_PRIOR;
     if (r.redirect_to) prior *= REDIRECT_STUB_PRIOR;
+    if (supersededDemoted && r.superseded && Number.isFinite(r.rerank_score) && Number.isFinite(r.supersede_penalty) && r.supersede_penalty! > 0 && r.supersede_penalty! < 1) {
+      prior *= r.supersede_penalty!;
+    }
     if (written.length && archiveDay(r) !== undefined && written.some(v => v < value(r) && v >= value(r) * ARCHIVE_PRIOR)) prior *= ARCHIVE_PRIOR;
     return prior;
   });
@@ -138,18 +146,29 @@ export function applyRankPriors(input: SearchResult[], query: string): SearchRes
   for (let i = 0; i < stamped.length; i++) {
     if (priors[i] === 1) continue;
     if (!reranked) stamped[i] = { ...stamped[i], score: stamped[i].score * priors[i] };
-    else if (Number.isFinite(stamped[i].rerank_score)) stamped[i] = { ...stamped[i], rank_score: stamped[i].rerank_score! * priors[i] };
+    else if (Number.isFinite(stamped[i].rerank_score)) {
+      const base = stamped[i].rerank_score!;
+      stamped[i] = { ...stamped[i], rank_score: base >= 0 ? base * priors[i] : base / priors[i] };
+    }
   }
   const value = (r: SearchResult) => (reranked ? r.rank_score ?? r.rerank_score! : r.score);
   // Pinned rows and (in a reranked list) rows without a rerank score keep their slots.
   const slots = stamped.map((r, i) => i).filter(i => !stamped[i].relational_pinned && (!reranked || Number.isFinite(stamped[i].rerank_score)));
-  // Unchanged rows keep their relative order (feedback and any later adjustment included); a demoted row moves
-  // down to before the first unchanged-or-placed row whose order value is below its own.
-  const seq = slots.filter(i => priors[i] === 1).map(i => stamped[i]);
+  // Unchanged rows keep their relative order (feedback and any later adjustment included); a demoted row never
+  // climbs above an unchanged row that ranked ahead of it, while multiple demoted rows still order by score.
+  const seq = slots.filter(i => priors[i] === 1).map(i => ({ row: stamped[i], orig: i, penalized: false }));
   for (const i of slots.filter(i => priors[i] !== 1)) {
-    const at = seq.findIndex(r => value(r) < value(stamped[i]));
-    seq.splice(at < 0 ? seq.length : at, 0, stamped[i]);
+    const v = value(stamped[i]);
+    let minPos = 0;
+    for (let j = seq.length - 1; j >= 0; j--) {
+      if (!seq[j].penalized && seq[j].orig < i) { minPos = j + 1; break; }
+    }
+    let at = seq.length;
+    for (let j = minPos; j < seq.length; j++) {
+      if (value(seq[j].row) < v) { at = j; break; }
+    }
+    seq.splice(at, 0, { row: stamped[i], orig: i, penalized: true });
   }
-  slots.forEach((slot, n) => { stamped[slot] = seq[n]; });
+  slots.forEach((slot, n) => { stamped[slot] = seq[n].row; });
   return stamped;
 }

@@ -87,7 +87,7 @@ describe('matchesWatchPattern semantics', () => {
   });
 
   test('non-matching path returns false', () => {
-    expect(matchesWatchPattern('docs/eval/METRIC_GLOSSARY.md')).toBe(false);
+    expect(matchesWatchPattern('internal/docs/eval/METRIC_GLOSSARY.md')).toBe(false);
     expect(matchesWatchPattern('test/foo.test.ts')).toBe(false);
     expect(matchesWatchPattern('README.md')).toBe(false);
   });

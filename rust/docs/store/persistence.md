@@ -187,7 +187,7 @@ The consumer's housekeeping after a write (`persistence-housekeeping.ts`).
 | `brain.claimHousekeepingTurn({ op, hostId, intervalMs, leaseMs, consumerKinds, consumerLiveMs })` | `true` when the turn is free (no row, or a stamp older than the interval after a finished turn, or than the lease while one is held); the row is then leased to the caller. No resident consumer is ever live here, so none blocks a claim | `claimHousekeepingTurn` |
 | `brain.completeHousekeepingTurn({ op, hostId })` | marks a leased turn done; any other row is left as it is | `completeHousekeepingTurn` |
 | `brain.readReceiptBudget(retentionKey, floorDays)` | `{ retention, used, cutoff }`: the config value, the brain counter's terminal bytes, and now minus `floorDays` | `readReceiptBudget` |
-| `brain.listCompactableReceipts(retentionDays)` | compactable receipts completed more than `retentionDays` ago that are not an unresolved caller refusal, oldest first, at most 100. The open-sync-cursor and newest-sync-receipt exclusions never match (no managed-sync rows, no worktree) | `listCompactableReceipts` |
+| `brain.listCompactableReceipts(retentionDays)` | compactable receipts completed more than `retentionDays` ago with every effect committed and not an unresolved caller refusal, oldest completion first (`(completed_at, sequence)`), at most 100. The open-sync-cursor and newest-sync-receipt exclusions never match (no managed-sync rows, no worktree) | `listCompactableReceipts` |
 | `brain.readReceiptCompactionWindow(hours)`, `brain.listReceiptCompactionCandidates(states, cutoff, maxSequence)`, `brain.countKeptFailedReceipts(cutoff)` | the `repair receipt-compaction` reads: now minus `hours` as a UTC ISO time with microseconds and the newest request sequence as text (null on an empty journal); the receipts in `states` with no recovery, not compacted, completed before `cutoff`, at or below `maxSequence` and with every effect committed, leaving out a receipt of a managed-sync run whose cursor is not done or a pass whose outcome is `open`, oldest first; and the count of failed, conflicted and cancelled receipts before `cutoff`. The newest-sync-receipt exclusion never matches (no worktree). `repair receipt-compaction` (`src/core/repair/receipt-compaction.ts:55-97`) reads these with `executeRaw`, which a Rust brain refuses with `raw_sql`; no TypeScript member calls these methods | `readReceiptCompactionWindow`, `listReceiptCompactionCandidates`, `countKeptFailedReceipts` |
 | `brain.listReservationsAfter(after, limit)` | `{ id, sequence, compacted }` past `after`, in sequence order | `listReservationsAfter` |
 | `brain.listTrueUpRequests(ids)` | the terminal requests among `ids`, in no set order, with `effect_bytes` (the request's effect rows summed as `EFFECT_BYTES_SQL` sums them, as text) and `unfinished` (an effect is `queued` or `running`) | `listTrueUpRequests` |
@@ -566,8 +566,9 @@ syntax message.
 
 `brain.probeIdleWork(spec)` answers the consumer's idle probe (`persistence-idle-probe.ts`):
 `{ work, projection_work, projection_last, high_water }`. `spec` holds `hostId`, `excludedRoots`,
-`publishing`, `retryingTopologies`, `laneRoots`, the projection `cursor`, `abandonedBefore` and
-`foregroundPriority`. `work` is true when one of these holds:
+`publishing`, `retryingTopologies`, `laneRoots`, the projection `cursor`, `abandonedBefore`,
+`foregroundPriority` and `effectsPaused` (a maintenance pass holds the effect worker off: no effect row
+counts as due, recovering or abandoned work while it is set; writes are unaffected). `work` is true when one of these holds:
 
 - a write the claim may take (`queued`, or `deferred` with its refresh released) is claimable (the
   claim rules above, with `excludedRoots` and `laneRoots`) and is not blocked for writer pool capacity,
@@ -644,13 +645,18 @@ receipts by sequence as `{ request_id, slug, state, code, index, recovery }`.
 `brain.readOpenPassWork({ worktreeId, selfRequestId, ownRecovery })` answers the first request with
 a recovery record (not the stamp's own when `ownRecovery`), else the first other open
 `managed_sync_import`, `managed_sync_delete` or `managed_sync_checkpoint` request, or `null`. A
-request matches the worktree through the `worktree_id` the TypeScript journal members store beside
-the record, and a Rust brain stores none (an insert that names a worktree refuses), so on a brain
-that admitted its writes natively every read answers `null` or an empty list, as Postgres answers a
-worktree with no rows. The statements fix no order inside a probe; the store answers in sequence
-order. A worktree or own-request id that is not a uuid refuses with the uuid cast message, and a stored
+request matches the worktree through the `worktree_id` stored beside the record. A native request
+that names a worktree stores it there (`insertWriteRequest` accepts a worktree id once its
+`persistence_worktrees` row exists, see "Worktree rows"), so these reads do find the recovery
+records, open page receipts and open pass work of a worktree's requests, as Postgres does. They
+answer `null` or an empty list only for a worktree none of whose requests holds one, and for a
+request that names no worktree. The statements fix no order inside a probe; the store answers in
+sequence order. A worktree or own-request id that is not a uuid refuses with the uuid cast message, and a stored
 index that is not an integer refuses with the integer cast message. The caller maps a statement
 timeout to `checkpoint_validation_timeout`; the store has none.
+
+`brain.listWorktreeBlockerRequests` and `brain.listOpenPassCheckpointBlockers` (the doctor's checkpoint blocker map) read the same
+requests and are described in [cli-reads-doctor-terminal.md](cli-reads-doctor-terminal.md), "Open-pass blockers".
 
 ## Identity-downgrade read
 

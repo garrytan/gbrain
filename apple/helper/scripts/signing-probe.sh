@@ -78,25 +78,26 @@ keyUsage = critical,digitalSignature
 extendedKeyUsage = critical,codeSigning
 subjectKeyIdentifier = hash
 EOF
-/usr/bin/openssl req -new -x509 -newkey rsa:2048 -nodes -days 3650 -config "$work/cert.cnf" \
-  -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-legacy=""
-case "$(/usr/bin/openssl version)" in
-  OpenSSL\ 3*) legacy="-legacy" ;;
-esac
-p12_unlock="$(/usr/bin/openssl rand -hex 16)"
-# shellcheck disable=SC2086
-/usr/bin/openssl pkcs12 -export $legacy -inkey "$work/key.pem" -in "$work/cert.pem" \
-  -name "GBrain Helper Local Signing" -out "$work/identity.p12" -passout "pass:$p12_unlock"
-security import "$work/identity.p12" -k "$keychain" -P "$p12_unlock" -T /usr/bin/codesign >/dev/null
+(umask 077 && /usr/bin/openssl ecparam -name secp384r1 -genkey -noout -out "$work/key.pem")
+/usr/bin/openssl req -new -x509 -key "$work/key.pem" -sha384 -days 3650 -config "$work/cert.cnf" \
+  -out "$work/cert.pem" 2>/dev/null
+security import "$work/key.pem" -k "$keychain" -t priv -f openssl -x -T /usr/bin/codesign >/dev/null
+security import "$work/cert.pem" -k "$keychain" -t cert -f x509 >/dev/null
 security set-key-partition-list -S apple-tool:,apple: -s -k "$unlock" "$keychain" >/dev/null
-rm -f "$work/key.pem" "$work/identity.p12"
+rm -f "$work/key.pem"
 
+leaf_sha256="$(/usr/bin/openssl x509 -in "$work/cert.pem" -outform der | shasum -a 256 | awk '{print toupper($1)}')"
+cert_info="$(security find-certificate -a -Z "$keychain")"
+found_sha256="$(printf '%s\n' "$cert_info" | awk '/^SHA-256 hash:/ {print toupper($3)}' | sort -u)"
+[ "$found_sha256" = "$leaf_sha256" ] || {
+  note "- Certificate SHA-256 verification failed in $keychain"
+  exit 1
+}
 leaf="$(/usr/bin/openssl x509 -in "$work/cert.pem" -outform der | shasum -a 1 | awk '{print toupper($1)}')"
 requirement="identifier \"$bundle_id\" and certificate leaf = H\"$leaf\""
 listed="$(security find-identity -p codesigning "$keychain" | grep -c "$leaf" || true)"
 valid="$(security find-identity -v -p codesigning "$keychain" | grep -c "$leaf" || true)"
-note "- Certificate: self-signed, code-signing key use, 10 years, own keychain; listed as a signing identity: $listed, listed as valid: $valid"
+note "- Certificate: self-signed ECDSA P-384 (SHA-384), code-signing key use, 10 years, own keychain; SHA-256 verified: 1, listed as a signing identity: $listed, listed as valid: $valid"
 
 sign() {
   limited codesign --force --keychain "$keychain" --sign "$leaf" --options runtime --timestamp=none \

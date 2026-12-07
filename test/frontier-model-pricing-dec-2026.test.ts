@@ -34,7 +34,8 @@ import {
 } from '../src/core/ai/gateway.ts';
 import { getProviderCapabilities } from '../src/core/ai/capabilities.ts';
 import { rankOpenAIChatModels } from '../src/core/ai/openai-latest.ts';
-import { pickerChat, pickerReasons } from '../src/core/skills/resolver/router-http.ts';
+import { routerSettings } from '../src/core/skills/resolver/config.ts';
+import { PICKER_MAX_OUTPUT_TOKENS, PICKER_REASONING_OUTPUT_TOKENS, pickSkills } from '../src/core/skills/resolver/router.ts';
 import { ANTHROPIC_OUTPUT_CAPS } from '../src/core/brainstorm/judges.ts';
 
 interface ExpectedFrontierRow {
@@ -305,22 +306,6 @@ describe('GST-4681 — Gemini 4 thinking-off floor, skill-resolver Google thinki
   });
 
   test('skill-resolver router-http uses thinkingLevel:low and pickerReasons:true for Gemini 4 and 3.7/3.8-flash/3*-pro while keeping minimal for 3.5-flash-lite', async () => {
-    for (const lowModel of [
-      'google:gemini-4-neon',
-      'google:gemini-4-carbon',
-      'google:gemini-4-argon',
-      'google:gemini-4-hydrogen',
-      'google:gemini-3.8-flash',
-      'google:gemini-3.7-flash',
-      'google:gemini-3.1-pro',
-    ]) {
-      expect(pickerReasons(lowModel)).toBe(true);
-    }
-    expect(pickerReasons('google:gemini-3.5-flash-lite')).toBe(false);
-    expect(pickerReasons('google:gemini-3.7-flash-lite')).toBe(false);
-    expect(pickerReasons('google:gemini-3.8-flash-lite')).toBe(false);
-    expect(pickerReasons('google:gemini-4.1-neon')).toBe(false);
-
     const captured: Array<{ path: string; body: any }> = [];
     const srv = Bun.serve({
       port: 0,
@@ -341,24 +326,41 @@ describe('GST-4681 — Gemini 4 thinking-off floor, skill-resolver Google thinki
         });
       },
     });
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-frontier-picker-'));
     try {
-      const env = { GOOGLE_GENERATIVE_AI_BASE_URL: `http://127.0.0.1:${srv.port}` } as unknown as NodeJS.ProcessEnv;
-      for (const [model, expectedLevel] of [
-        ['google:gemini-4-neon', 'low'],
-        ['google:gemini-3.8-flash', 'low'],
-        ['google:gemini-3.5-flash-lite', 'minimal'],
-      ] as const) {
-        const reply = await pickerChat(
-          { model, system: 'sys', message: 'hi', maxTokens: 1024, signal: new AbortController().signal },
-          'stub-key',
-          env,
-        );
+      const env = {
+        GOOGLE_GENERATIVE_AI_BASE_URL: `http://127.0.0.1:${srv.port}`,
+        GOOGLE_GENERATIVE_AI_API_KEY: 'stub-key',
+      } as unknown as NodeJS.ProcessEnv;
+      const stubPricing = {
+        canonicalLookup: () => ({ input: 1, output: 2 }),
+        priceAtPromptSize: (p: { input: number; output: number }) => p,
+      };
+      const cases: Array<[string, 'low' | 'minimal', number]> = [
+        ['google:gemini-4-neon', 'low', PICKER_REASONING_OUTPUT_TOKENS],
+        ['google:gemini-4-carbon', 'low', PICKER_REASONING_OUTPUT_TOKENS],
+        ['google:gemini-4-argon', 'low', PICKER_REASONING_OUTPUT_TOKENS],
+        ['google:gemini-4-hydrogen', 'low', PICKER_REASONING_OUTPUT_TOKENS],
+        ['google:gemini-3.8-flash', 'low', PICKER_REASONING_OUTPUT_TOKENS],
+        ['google:gemini-3.7-flash', 'low', PICKER_REASONING_OUTPUT_TOKENS],
+        ['google:gemini-3.1-pro', 'low', PICKER_REASONING_OUTPUT_TOKENS],
+        ['google:gemini-3.5-flash-lite', 'minimal', PICKER_MAX_OUTPUT_TOKENS],
+        ['google:gemini-3.7-flash-lite', 'minimal', PICKER_MAX_OUTPUT_TOKENS],
+        ['google:gemini-3.8-flash-lite', 'minimal', PICKER_MAX_OUTPUT_TOKENS],
+        ['google:gemini-4.1-neon', 'minimal', PICKER_MAX_OUTPUT_TOKENS],
+      ];
+      for (const [model, expectedLevel, expectedTokens] of cases) {
+        const s = routerSettings({ router: true, router_model: model });
+        const out = await pickSkills(home, 'hi', [{ id: 'deploy', description: 'Deploy service' }], s, 5000, env, Date.now, { pricing: stubPricing });
+        expect(out.ok).toBe(true);
+        if (out.ok) expect(out.needed).toBe(false);
         const last = captured[captured.length - 1]!;
         expect(last.body.generationConfig.thinkingConfig).toEqual({ thinkingLevel: expectedLevel });
-        expect(reply.text).toBe('{"needed":false,"skills":[]}');
+        expect(last.body.generationConfig.maxOutputTokens).toBe(expectedTokens);
       }
     } finally {
       srv.stop(true);
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

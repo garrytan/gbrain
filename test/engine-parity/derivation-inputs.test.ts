@@ -1,6 +1,6 @@
 /**
  * Engine parity for the derivation edges (`derivation_inputs`, src/core/facts/derivation-inputs.ts): the deriver's write
- * (`recordDerivationEdges`) and every read of the edges, on every engine (loss row 34 of docs/designs/RUST_ENGINE.md).
+ * (`recordDerivationEdges`) and every read of the edges, on every engine (loss row 34 of internal/docs/designs/RUST_ENGINE.md).
  *
  * Fail-first: on rust-engine/cli-members-next 3c72fae727 the Rust arm stopped on the typed refusal of
  * `recordDerivationEdges` in every case (the store kept no `derivation_inputs`); its tally pin, all equal, failed.

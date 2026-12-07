@@ -26,6 +26,7 @@ import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { PURGED_NOTE, scanUncommittedDeletions, type UncommittedDeletion } from '../uncommitted-deletions.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 /** Pages one preview lists; a larger set is restored in rounds (preview, apply, preview again). */
 export const UNCOMMITTED_DELETIONS_LIMIT = 1000;
@@ -150,7 +151,7 @@ async function restoreDeletion(ctx: OperationContext, page: UncommittedDeletion)
     await submitPageMutation({ ...ctx, sourceId: page.source_id }, { operation: 'restore_page', databaseOnly: 'detached',
       params: { slug: page.slug, source_id: page.source_id, detach: true, expected_revision: page.revision, request_id: requestId } });
   } catch (error) {
-    if (error instanceof OperationError && ['revision_conflict', 'page_identity_changed', 'page_not_found'].includes(error.code)) return changed(error.message);
+    if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_identity_changed', 'page_not_found'].includes(error.code)) return changed(error.message);
     throw error;
   }
   return { applied: true, outcome: 'restored_detached', detail: { request_id: requestId, evidence: page.evidence, deleted_by: page.deleted_by } };

@@ -360,7 +360,7 @@ for (const backend of testBackends()) {
           .filter(([fact]) => fact.startsWith('Alice Example')));
       async function op(as: As, name: string, params: Record<string, unknown>) {
         __resetPrivateVisibilityCacheForTests();
-        const r = await dispatchToolCall(engine, name, params, { ...as, metaHook: (n, ctx) => getBrainHotMemoryMeta(n, ctx) });
+        const r = await dispatchToolCall(engine, name, params, { ...as, metaHook: (n, ctx) => getBrainHotMemoryMeta(n, ctx), includeMeta: true });
         if (r.isError) throw new Error(name + ': ' + r.content.map(c => c.text).join(' '));
         return { json: JSON.parse(r.content[0]!.text!) as Record<string, any>, meta: r._meta as Record<string, any> | undefined };
       }

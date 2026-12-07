@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full Test (unit) CI before a push to rust-engine/main (Ember ruling ~10:00 PM PST Nov 20, after the
+# Full Test (unit) CI before a push to rust-engine/main (trunk lead ruling ~10:00 PM PST Nov 20, after the
 # 78d30a2be4 gate passed while CI's full E2E had 2 PG reds the local diff-selected subset never ran).
 #
 #   full-test-ci.sh <sha>

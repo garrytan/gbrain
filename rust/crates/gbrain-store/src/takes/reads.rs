@@ -393,8 +393,9 @@ impl Store {
     }
 
     /// `readTakeTrustRef(id)`: `{ id, source_id, claim, trust_tier, write_origin, active,
-    /// quarantined }` of the take, its page's source and whether that page's frontmatter holds the
-    /// quarantine key; null for an unknown id.
+    /// quarantined, needs_rederive }` of the take, its page's source, whether that page's frontmatter
+    /// holds the quarantine key and whether a `needs_rederive` mark hides the take (its own or its
+    /// page's, as `rederiveHiddenSql('takes', ..)`); null for an unknown id.
     pub fn read_take_trust_ref(&self, id: i64) -> Result<Option<Value>> {
         let Ok(id) = u64::try_from(id) else {
             return Ok(None);
@@ -414,6 +415,7 @@ impl Store {
             "write_origin": take.trust.write_origin.as_ref().map(jsonb_value),
             "active": take.active,
             "quarantined": page.frontmatter.contains_key(QUARANTINE_KEY),
+            "needs_rederive": crate::generations::take_hidden_by_rederive(&*read, take.id, take.page_id)?,
         })))
     }
 

@@ -14,7 +14,7 @@
  *    edge of a private page shown to one arm only) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: code-eval-salience, refusal-swallow-health and repair-secret-spans call these members on
  *    the arm's own engine, and no served case calls them with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv).
+ *    (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Code pages are written with putPage, upsertChunks and sealChunks, and edges with addCodeEdges; the reads run
  *    inside withRemoteCaller with the options code_callers and code_callees pass (limit, allSources, sourceId, bareFallback)
  *    and the options two-pass retrieval passes to getEdgesByChunk (direction, edgeType, limit). Chunk and edge ids are per

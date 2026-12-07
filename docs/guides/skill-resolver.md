@@ -158,7 +158,7 @@ and gives the harness's own load line; Codex lines also carry the SKILL.md path.
 The lane always exits 0 and prints nothing when it cannot deliver:
 
 - **Deadline:** 50 ms for the turn (100 ms when the turn's catalogs hold
-  more than 500 skills in all, by their build receipts), counted from the moment the ranking
+  more than 200 skills in all, by their build receipts), counted from the moment the ranking
   worker thread has loaded and the hook's input has been read, plus at most
   250 ms for both. A cold machine can take most of 50 ms just to load the
   worker (measured: up to about 50 ms on an idle 4-core machine with an empty
@@ -319,7 +319,7 @@ workspace under `tools.fs.workspaceOnly`, or anywhere in a sandbox), the
 block leads with `skills_read` instead. A turn whose run OpenClaw already ended (its
 `assertActive` check throws) commits nothing toward the session. Ranking runs
 in a worker thread with a 50 ms deadline, or 100 ms while the agent's catalog
-holds more than 500 skills (read from its build receipt, so the deadline
+holds more than 200 skills (read from its build receipt, so the deadline
 follows skills added or removed without rerunning setup), plus `router_timeout_ms` and
 100 ms while the [model picker](#model-picker-opt-in) is opted on for OpenClaw: a miss injects nothing, commits
 nothing and is logged as `timeout`; three misses in a row restart the worker.
@@ -332,7 +332,10 @@ loads the library only from `~/.gbrain/lib`, owned by the gateway's user, not
 writable by others and matching the recorded sha256.
 
 Flipping modes or knobs only rewrites the state file, which the plugin reads
-on its next turn, so no OpenClaw command runs and the gateway does not reload:
+without restarting OpenClaw or tearing down its warm worker thread. Metadata-only
+state rewrites keep the existing warm worker running, and library updates pre-warm
+a replacement worker asynchronously before swapping atomically with bounded
+cleanup of the old worker so active turns never hit a cold respawn inside the deadline:
 
 - `--skill-loading shadow`: rank and log what would have been suggested
   (`would_suggest`), inject nothing. Use it to measure before going live.
@@ -408,7 +411,7 @@ way every lane does, so a bad value makes setup refuse with
 the next `gbrain setup openclaw`.
 
 Each turn appends one line (agent, outcome, duration, error code, arm,
-suggested ids, the session class, each suggestion's OpenClaw source and, with
+suggested ids, the timing split (`worker_wait_ms`, `rank_ms`, and `cold` for the first resolve after worker spawn or index reload), the session class, each suggestion's OpenClaw source and, with
 the model picker on, `router`, which `gbrain doctor` counts; never
 turn text) to `skill-index/logs/openclaw-<date>.jsonl`, and a `read` line
 when the model opens a skill, by `skills_read` or by `read` of its
@@ -423,6 +426,7 @@ channel context does not contradict, and no `senderIsOwner: false`), else
 `false`. The line never names the sender. A line with `brief: true` delivered the session-start
 brief, and worker index rebuilds record `rebuild_cause` (`skill_changed_hook`,
 `missing_index`, `incompatible_index`, `file_mtime_changed`, `version_mismatch`,
+`bundled_content_changed`, `picker_prompt_changed`, `tokenizer_changed`,
 `vectors_changed`, `audiences_missing`, `index_publishing`, `index_stale`;
 background refreshes for stale conversation pins log `stale_pins`),
 debouncing and coalescing bursts per catalog (while running immediate rebuilds
@@ -664,7 +668,7 @@ Pi does not show the model on that run (not loaded, or
 
 Ranking runs in a worker thread. A run waits at most 150 ms while the worker
 starts (the first run of a `pi -p` process) and 50 ms after that (100 ms
-over a catalog of more than 500 skills); a miss sends
+over a catalog of more than 200 skills); a miss sends
 nothing and is logged as `timeout`. Measured with Pi 1.5.2 on a 4-core cloud
 machine, a cold `pi -p` run waited 70 to 100 ms, and the whole run took about
 150 ms longer than with `--no-extensions`. Each run appends one line (outcome,
@@ -1181,8 +1185,11 @@ machine; see [Skill vectors](#skill-vectors) and
 
 The hook lane also writes `$GBRAIN_HOME/.gbrain/skill-surfaced.json`, outside
 `skill-index/`: the names of the skills it surfaced and the UTC day, plus the
-days it ran for each harness; never turn text. `gbrain skills candidates`
-reads it ([skill-development.md](skill-development.md#check-a-skill-before-it-goes-live)).
+days it ran for each harness; never turn text. From plugin code 18 on, the
+OpenClaw plugin also writes `$GBRAIN_HOME/.gbrain/skill-activated.json`: the
+names of the skills an agent read on a turn that was not automated, and the
+UTC day; never turn text. `gbrain skills candidates`
+reads both ([skill-development.md](skill-development.md#check-a-skill-before-it-goes-live)).
 
 The block never echoes the user's text. Summaries (each skill's description
 cut at 120 characters, the `summary` field) are catalog text, so they are
@@ -1313,7 +1320,7 @@ holder is reclaimed when its lease expires.
 ### skill_resolve_timeout
 
 The turn ran past the caller's deadline. Nothing was committed. Check the
-catalog size with `gbrain skills index status`: catalogs over 500 skills get
+catalog size with `gbrain skills index status`: catalogs over 200 skills get
 100 ms instead of 50 ms in every harness. For OpenClaw, doctor names the
 deadline that was missed and the p50, p95 and p99 turn durations, and warns
 above 5% over at least 20 turns. From the hook lane, doctor
@@ -1482,7 +1489,8 @@ not withdraw the owner's context on another person's turn, and before
 version 8 it counts a main or direct session as the owner's from the sender
 id alone, without the trigger and chat checks, and before version 10 its turn
 lines do not say `owner_sender` and a verified owner sender's group turns get
-no owner-only suggestions. This happens when only the state was refreshed
+no owner-only suggestions, and before version 18 it does not record skill
+activations in `skill-activated.json`. This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

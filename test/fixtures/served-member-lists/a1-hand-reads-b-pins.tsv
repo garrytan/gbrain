@@ -1,0 +1,155 @@
+# The B flow each member of a1-hand-reads.tsv is pinned to (multi-user lane L3, master-blocker M12; coordinator ruling EMBER-L3-S5ckpt).
+# One row per data row of a1-hand-reads.tsv. The B flows are B0 (config scoped form and get_page), B1 (search and query),
+# B2 (list_pages, get_backlinks, get_links, get_tags, get_timeline, get_versions) and B3 (recall, listFactsSince).
+# Every B0-B3 placement is an inference: it came from matching the member's name against the B flow lists, not from a
+# trace of the flow's code, so its placement column says `inferred`. UNPLACED (placement `none`) means no B flow names the member.
+# Each UNPLACED a1 row must be placed or closed before multi-user lands on master (master-blocker M12).
+# test/rust-served-b-pin-map.test.ts keeps the rows in step with a1-hand-reads.tsv. Keep rows sorted (LC_ALL=C) and unique.
+member	class	b_pin	placement	basis
+aliasCanonicalRefs	a1 row	B1	inferred	name match: search/query path
+batchLoadEmotionalInputs	denied	UNPLACED	none	no B flow names it
+cosinesByChunkIds	a1 row	B1	inferred	name match: search/query path
+countChunklessPagesWithContent	a1 row	UNPLACED	none	no B flow names it
+countEmbeddingHeldPages	a1 row	UNPLACED	none	no B flow names it
+countKeywordPages	a1 row	UNPLACED	none	no B flow names it
+countOnboardSignal	a1 row	UNPLACED	none	no B flow names it
+countPagesBy	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+countPendingProjectionPages	a1 row	UNPLACED	none	no B flow names it
+countStaleChunks	a1 row	UNPLACED	none	no B flow names it
+countStaleFrontmatterKeyPages	a1 row	UNPLACED	none	no B flow names it
+countStalePagesForExtraction	a1 row	UNPLACED	none	no B flow names it
+countStaleTakes	a1 row	UNPLACED	none	no B flow names it
+countUnconsolidatedFacts	a1 row	UNPLACED	none	no B flow names it
+discoverOntologyDimensions	a1 row	UNPLACED	none	no B flow names it
+findAnomalies	a1 row	UNPLACED	none	no B flow names it
+findByTitleFuzzy	a1 row	B1	inferred	name match: search/query path
+findCandidateDuplicates	a1 row	UNPLACED	none	no B flow names it
+findDuplicatePage	a1 row	UNPLACED	none	no B flow names it
+findDuplicatePages	a1 row	UNPLACED	none	no B flow names it
+findOntologyConflicts	a1 row	UNPLACED	none	no B flow names it
+findOrphanPages	a1 row	UNPLACED	none	no B flow names it
+findPages	a1 row	UNPLACED	none	no B flow names it
+findPagesByTitles	a1 row	UNPLACED	none	no B flow names it
+findTrajectory	a1 row	UNPLACED	none	no B flow names it
+generatedPagesIn	a1 row	UNPLACED	none	no B flow names it
+getAdjacencyBoosts	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getAllConfig	denied	B0	inferred	name match: config scoped form or get_page
+getAllSlugs	a1 row	UNPLACED	none	no B flow names it
+getBacklinkCounts	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getBacklinks	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getCalibrationCurve	a1 row	UNPLACED	none	no B flow names it
+getCalleesOf	a1 row	UNPLACED	none	no B flow names it
+getCallersOf	a1 row	UNPLACED	none	no B flow names it
+getChunkPage	a1 row	B1	inferred	name match: search/query path
+getChunkReuseRows	denied	UNPLACED	none	no B flow names it
+getChunkWindows	a1 row	B1	inferred	name match: search/query path
+getChunks	a1 row	B1	inferred	name match: search/query path
+getChunksWithEmbeddings	a1 row	B1	inferred	name match: search/query path
+getConfig	a1 row	B0	inferred	name match: config scoped form or get_page
+getConfigValues	a1 row	B0	inferred	name match: config scoped form or get_page
+getContentFlagsByPageIds	a1 row	UNPLACED	none	no B flow names it
+getContradictionCacheEntry	denied	UNPLACED	none	no B flow names it
+getDreamVerdict	denied	UNPLACED	none	no B flow names it
+getEdgesByChunk	a1 row	UNPLACED	none	no B flow names it
+getEffectiveDates	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getEmbeddingsByChunkIds	a1 row	B1	inferred	name match: search/query path
+getFactsHealth	a1 row	UNPLACED	none	no B flow names it
+getFile	denied	UNPLACED	none	no B flow names it
+getHealth	a1 row	UNPLACED	none	no B flow names it
+getIngestLog	a1 row	UNPLACED	none	no B flow names it
+getLastSeen	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getLinks	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getOnThisDay	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getOntology	a1 row	UNPLACED	none	no B flow names it
+getPage	server-pinned	B0	inferred	name match; server-pinned, already served with a server pin, B0 only confirms it
+getPageSealState	a1 row	UNPLACED	none	no B flow names it
+getPageTimestamps	denied	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getRawData	a1 row	UNPLACED	none	no B flow names it
+getRecentSalience	a1 row	B3	inferred	name match: recall / listFactsSince
+getSalienceScores	a1 row	B3	inferred	name match: recall / listFactsSince
+getScorecard	a1 row	B3	inferred	name match: recall / listFactsSince
+getSince	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getSource	a1 row	UNPLACED	none	no B flow names it
+getSourceStrictness	a1 row	UNPLACED	none	no B flow names it
+getStats	a1 row	UNPLACED	none	no B flow names it
+getTags	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getTakeEmbeddings	denied	B1	inferred	name match: search/query path
+getTimeline	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getTimelineForDate	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+getUnverifiedExtractionPageIds	a1 row	UNPLACED	none	no B flow names it
+getVersions	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+hasNonOwnerAccessHolder	a1 row	UNPLACED	none	no B flow names it
+hasNotifierCoverage	a1 row	UNPLACED	none	no B flow names it
+hasSupersedeEdges	a1 row	UNPLACED	none	no B flow names it
+hasUnsealedPages	a1 row	UNPLACED	none	no B flow names it
+isFolderRestricted	a1 row	UNPLACED	none	no B flow names it
+listActiveTakesForPages	a1 row	B3	inferred	name match: recall / listFactsSince
+listAllPageRefs	a1 row	UNPLACED	none	no B flow names it
+listAllSources	a1 row	UNPLACED	none	no B flow names it
+listChunklessPagesWithContent	a1 row	UNPLACED	none	no B flow names it
+listConfigKeys	a1 row	B0	inferred	name match: config scoped form or get_page
+listCorpusSample	a1 row	UNPLACED	none	no B flow names it
+listEmbeddingStateRows	a1 row	UNPLACED	none	no B flow names it
+listEnrichCandidates	a1 row	UNPLACED	none	no B flow names it
+listEntityKeyRows	a1 row	UNPLACED	none	no B flow names it
+listEvalCandidates	denied	UNPLACED	none	no B flow names it
+listEvalCaptureFailures	a1 row	UNPLACED	none	no B flow names it
+listFactsByEntity	a1 row	B3	inferred	name match: recall / listFactsSince
+listFactsBySession	a1 row	B3	inferred	name match: recall / listFactsSince
+listFactsKeyset	a1 row	B3	inferred	name match: recall / listFactsSince
+listFactsSince	a1 row	B3	inferred	name match: recall / listFactsSince
+listFilesForPage	a1 row	UNPLACED	none	no B flow names it
+listIdentityDecisions	a1 row	UNPLACED	none	no B flow names it
+listKnownNames	a1 row	UNPLACED	none	no B flow names it
+listLinkSources	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+listPages	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+listPrefixSampledPages	a1 row	UNPLACED	none	no B flow names it
+listRestrictedIdentityMembers	a1 row	UNPLACED	none	no B flow names it
+listSourceLocalPaths	a1 row	UNPLACED	none	no B flow names it
+listStaleChunks	a1 row	UNPLACED	none	no B flow names it
+listStaleFrontmatterKeyPages	a1 row	UNPLACED	none	no B flow names it
+listStalePagesForExtraction	denied	UNPLACED	none	no B flow names it
+listStaleTakes	denied	UNPLACED	none	no B flow names it
+listSupersessions	a1 row	UNPLACED	none	no B flow names it
+listTakes	a1 row	B3	inferred	name match: recall / listFactsSince
+livePageIdsAt	a1 row	UNPLACED	none	no B flow names it
+loadContradictionsTrend	a1 row	UNPLACED	none	no B flow names it
+pageCollapseFacts	a1 row	UNPLACED	none	no B flow names it
+pagesLinkingTo	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+projectionRebuildProgress	a1 row	UNPLACED	none	no B flow names it
+readCycleLocks	a1 row	UNPLACED	none	no B flow names it
+readEmbeddingStateCounts	a1 row	UNPLACED	none	no B flow names it
+readHeldCoverageRows	a1 row	UNPLACED	none	no B flow names it
+readLedgerSource	a1 row	UNPLACED	none	no B flow names it
+readLocalWriterRow	a1 row	UNPLACED	none	no B flow names it
+readManagedModeRows	a1 row	UNPLACED	none	no B flow names it
+readManifest	a1 row	UNPLACED	none	no B flow names it
+readPageSnapshot	a1 row	B0	inferred	name match: config scoped form or get_page
+readPageSnapshotsBatch	a1 row	B0	inferred	name match: config scoped form or get_page
+readPersistenceBrainId	a1 row	UNPLACED	none	no B flow names it
+readProjectionReadiness	a1 row	UNPLACED	none	no B flow names it
+readProjectionReadinessGeneration	a1 row	UNPLACED	none	no B flow names it
+readSegmentDerivations	a1 row	UNPLACED	none	no B flow names it
+readSegmentTexts	a1 row	UNPLACED	none	no B flow names it
+readTransactionSettings	a1 row	UNPLACED	none	no B flow names it
+relationalChainHop	a1 row	UNPLACED	none	no B flow names it
+relationalFanout	a1 row	UNPLACED	none	no B flow names it
+resolveAliases	a1 row	B1	inferred	name match: search/query path
+resolveCaseSensitiveAliases	a1 row	B1	inferred	name match: search/query path
+resolveSlugWithAlias	a1 row	B1	inferred	name match: search/query path
+resolveSlugWithAliasDetailed	denied	B1	inferred	name match: search/query path
+resolveSlugs	a1 row	B1	inferred	name match: search/query path
+resolveSlugsByPaths	a1 row	B1	inferred	name match: search/query path
+searchKeyword	a1 row	B1	inferred	name match: search/query path
+searchKeywordChunks	denied	B1	inferred	name match: search/query path
+searchKeywordPages	a1 row	B1	inferred	name match: search/query path
+searchTakes	a1 row	B1	inferred	name match: search/query path
+searchTakesVector	a1 row	B1	inferred	name match: search/query path
+searchTitles	a1 row	B1	inferred	name match: search/query path
+searchVector	a1 row	B1	inferred	name match: search/query path
+slugsEndingIn	a1 row	UNPLACED	none	no B flow names it
+sumStaleChunkChars	denied	UNPLACED	none	no B flow names it
+supersedingPageSlugs	a1 row	UNPLACED	none	no B flow names it
+traverseGraph	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+traversePaths	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions
+traversePathsDetailed	a1 row	B2	inferred	name match: list_pages / backlinks / links / tags / timeline / versions

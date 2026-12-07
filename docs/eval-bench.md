@@ -11,7 +11,7 @@ that lives on top of that format.
 If you're touching **memory behavior** rather than retrieval ranking — the
 Retrieval Reflex push path, conversation→facts write-back, cross-session
 continuity, source isolation — the gate for that layer is **BrainBench**
-(`gbrain eval brainbench`): see [`eval/BRAINBENCH.md`](./eval/BRAINBENCH.md).
+(`gbrain eval brainbench`): see [`internal/docs/eval/BRAINBENCH.md`](../internal/docs/eval/BRAINBENCH.md).
 The two stack: this doc's capture→baseline→replay loop gates query-level
 result sets; BrainBench gates the memory behaviors above them, with its own
 committed baseline (`evals/brainbench/baselines/main.json`) compared against
@@ -21,16 +21,16 @@ MAIN's copy in CI so a PR can't self-approve a regression.
 
 Before repeating an approach, read its measured outcome and limitations. Every
 experiment, eval, pilot and trial since November 2026 has a page in
-[research/README.md](research/README.md); the older ones are below.
+[research/README.md](../internal/docs/research/README.md); the older ones are below.
 
-- [Answer-evidence packets: did not help](eval/ANSWER_PACKET_RESULTS.md).
+- [Answer-evidence packets: did not help](../internal/docs/eval/ANSWER_PACKET_RESULTS.md).
   Query-selected conversational excerpts over fixed retrieved sessions produced
   zero answer improvements and five judged regressions on a 60-question holdout
   (48/60 correct versus 53/60 for full sessions). A wider-context variant only
   tied in development, mostly with unchanged prompts. The notes cover both
   attempts, every regression, grading caveats, the $8.01 total usage-priced cost,
   and why full sessions remain the default. This tested presentation, not
-  retrieval quality. The [experiment guide](eval/ANSWER_PACKET.md) records the
+  retrieval quality. The [experiment guide](../internal/docs/eval/ANSWER_PACKET.md) records the
   reproducible setup and spending safeguards.
 
 - [Relative dates, reranker fusion, titled reranker documents, rank labels and tail trim: not adopted](https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-10-21-external-ideas-wave-a.md).
@@ -52,16 +52,16 @@ experiment, eval, pilot and trial since November 2026 has a page in
   ([wave A2](https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-10-21-external-ideas-wave-a2.md)).
   It's a candidate, not shipped.
 
-- [What actually helps an AI use its memory?](research/answer-evidence/compendium.md)
+- [What actually helps an AI use its memory?](../internal/docs/research/answer-evidence/compendium.md)
   explains the relevant research in plain English, separates published findings
   from GBrain's measured failures, and ranks narrowly testable next experiments.
-  Its [source index](research/answer-evidence/index.md) records primary citations,
+  Its [source index](../internal/docs/research/answer-evidence/index.md) records primary citations,
   per-paper summaries and limits on what the results establish.
 
-- [Intact-evidence reading replication](eval/READING_NOTES_REPLICATION.md)
+- [Intact-evidence reading replication](../internal/docs/eval/READING_NOTES_REPLICATION.md)
   records a frozen follow-up: 361 fresh GBrain comparisons and the full
   500-question, four-condition published reading comparison. The completed
-  [GBrain results](eval/READING_NOTES_RESULTS.md) improved from 308/361 to
+  [GBrain results](../internal/docs/eval/READING_NOTES_RESULTS.md) improved from 308/361 to
   324/361 under automated judging, with source-verified wins, grading caveats
   and nine truncated notes responses. The completed paper replication improved
   from 424/500 to 463/500; notes helped in both formats, while JSON alone did
@@ -671,7 +671,7 @@ unchanged. A `max_tokens` finish is recorded as `reader_max_tokens`, with no
 completed hypothesis or judge verdict; its question still counts as an error in
 the judged headline denominator, and the run exits nonzero. A larger cap avoids
 known cutoffs but does not establish a new measured accuracy figure. A bounded
-[completion smoke](eval/reading-notes-completion-smoke.json) replayed the nine
+[completion smoke](../internal/docs/eval/reading-notes-completion-smoke.json) replayed the nine
 original cutoff inputs through the packaged reader request and gateway at 1024:
 all nine finished naturally with nonempty outputs (445–603 tokens), at $0.562143
 for nine calls and no retries. This selected-case completion check was not a
@@ -986,7 +986,7 @@ sessions. There is no default conversation list, and the sealed split is
 converted only with `--custodian`.
 
 Kill gates, sealed bars and budgets are fixed in
-[`docs/eval/TIME_AWARE_RETRIEVAL_PREREG.md`](eval/TIME_AWARE_RETRIEVAL_PREREG.md).
+[`internal/docs/eval/TIME_AWARE_RETRIEVAL_PREREG.md`](../internal/docs/eval/TIME_AWARE_RETRIEVAL_PREREG.md).
 
 ### System One arms (`--decide`)
 
@@ -1244,10 +1244,13 @@ the same scoring over an entire LongMemEval JSONL output, with cost guardrails.
 gbrain eval longmemeval ~/datasets/longmemeval_s.jsonl \
   --limit 10 --output /tmp/run.jsonl
 
-# Step 2: batch-score those hypotheses (real cost: ~$0.70 for 10 questions,
-# 1 cycle, 3 model slots at default --max-usd 5 budget cap).
+# Step 2: batch-score those hypotheses (1 cycle, 3 model slots;
+# google:gemini-4-neon keeps thinking at low with a 32,000-token output cap, so
+# the pre-flight estimate is ~$0.62/question — ~$6.20 for 10 questions. Omitting
+# --limit and --yes fits the batch under --max-usd 5 automatically at 8 rows;
+# pass --max-usd 7 or --yes to run all 10).
 gbrain eval cross-modal --batch /tmp/run.jsonl \
-  --limit 10 --cycles 1 --concurrent 3 --max-usd 5 --json
+  --limit 10 --cycles 1 --concurrent 3 --max-usd 7 --json
 echo "exit=$?"  # 0=all-pass, 1=any-fail, 2=any-error-or-inconclusive
 ```
 
@@ -1325,17 +1328,21 @@ a key-aware default can differ from the daemon's.
 |---|---|---|
 | Reader | `models.eval.longmemeval` → `models.tier.reasoning` → `models.default` → `GBRAIN_MODEL` → key-aware reasoning default | `gbrain eval longmemeval --model` |
 | Trajectory extractor | `models.tier.utility` → `models.default` → `GBRAIN_MODEL` → key-aware utility default | the claim extractor; the rows' `methodology_note` names it |
-| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `openai:gpt-5.2` / `anthropic:claude-opus-4-7` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
+| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `google:gemini-4-neon` / `anthropic:claude-opus-5-5` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
 
 A slot key always wins, even when its provider has no key here (that slot
 then errors at call time). An unset slot whose default provider has no key on
-this install takes the brain's chat model instead (#4636). Slots A and C share
-that substitute: on a brain with no OpenAI or DeepSeek key, two of the three
-judges are one model, and setting only `slot_b` to the chat model makes all
-three judges one model. When `models.tier.reasoning` is set and neither
+this install takes a substitute instead (#4636): first a keyed model from a
+provider not yet on the panel, then a keyed model not yet on the panel, and
+the brain's chat model only as the last resort. With keys for two or more
+providers the judges stay distinct models. On a single-provider brain the
+unkeyed slots share the chat model unless its configured fallback chain
+offers another keyed model: on an Anthropic-only brain two of the three
+judges are one model, and setting only `slot_b` to the chat model makes
+all three judges one model. When `models.tier.reasoning` is set and neither
 `models.chat` nor `models.eval.longmemeval` is, the chat model and the reader
-both resolve to that tier, so the substitute is also the reader: those judges
-grade their own answers.
+both resolve to that tier, so a chat-model substitute is also the reader:
+those judges grade their own answers.
 
 **No metered chat calls on a subscription-only brain.** Route the reader and
 the extractor through tiers on `claude-cli`, and set the three slot keys to
@@ -1417,9 +1424,11 @@ agent reads the `detail` and `failures` of the latest
 
 Cost: two numbers that cover different calls, so neither bounds the other.
 - `est_cost_usd` is the batch's pre-flight estimate for its judge calls
-  only (an assumed 5,000 input and 4,000 output tokens per judge call). At
-  the fixture's 10 questions it depends on the panel: about $1.80 on the
-  default three-provider panel and $2.80 on a sonnet/opus/sonnet panel (the
+  only (an assumed 5,000 input tokens plus each judge's thinking-off output
+  cap per call: 32,000 for `google:gemini-4-neon`, 4,096 for
+  `anthropic:claude-opus-5-5`, and 4,000 for `deepseek:deepseek-v4-pro`). At
+  the fixture's 10 questions it depends on the panel: about $6.20 on the
+  default three-provider panel and $2.00 on a sonnet/opus/sonnet panel (the
   #4636 substitute on an Anthropic-only brain). Unpriced judges such as
   `claude-cli:*` add nothing, and a row written without a batch summary (a
   run that failed part-way) records 0.

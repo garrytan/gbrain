@@ -21,6 +21,10 @@
 //!   non-extractable (v2) outcome row.
 //! - `listMergedEntityAliases(sourceId, slugs)`: for each distinct slug that is an alias with no
 //!   live page of its own and a live canonical page, `{ alias_slug, canonical_slug }`.
+//! - `listActiveDerivedOwnerEntities(sourceId, slugs)`: the distinct slugs among `slugs` that are the
+//!   entity of a live (unexpired, not past `valid_until`) derived conversation row of the source
+//!   (source `cli:extract-conversation-facts%`, no audit-row source), as a JSON array of strings in
+//!   byte order. It reads fact rows only: no page, visibility or soft-delete filter applies.
 //! - `listEntityHintPages(sourceId, slugs)`: the live pages among `slugs`, in page id order, each
 //!   `{ slug, type, frontmatter, retired, folder_restricted }`. `folder_restricted` is
 //!   `folderRestrictedSql`: the page carries a stamped folder rule or sits under a pending prefix.
@@ -46,17 +50,25 @@
 //! - `listUnbackedConversationRows` / `listUnlinkedConversationRows(sourceId, slugs)`: the live
 //!   derived conversation rows of the pages on an unbacked name key / with no entity, by page then
 //!   id.
-//! - `listClearedRelinkedFacts(sourceId, slug)`: the page's expired conversation rows, newest
-//!   first, `{ fact, entity_slug, context, carried }` (#10443); `carried` is true for a relinked
-//!   row whose entity page is live.
+//! - `listClearedRelinkedFacts(sourceId, slug, candidates?, activeScope?)`: the page's expired
+//!   conversation rows, newest first, `{ fact, entity_slug, context, carried }` (#10443); `carried`
+//!   is true for a relinked row whose entity page is live. `candidates` keeps only those claims.
+//!   With `activeScope` (GST-5200) active rows are read too: an active row the publication retires
+//!   (`none`: no row; `all`: every active row; `windows`: an anchored row whose window key is in
+//!   `replace`, or with `live` set an unanchored row or one whose key is not in `live`) sorts
+//!   first and may be carried, an expired row may be carried, and a kept active row is listed but
+//!   never carried.
 //! - `countEmbeddedFactsAmong(sourceId, ids)`: how many of the distinct `ids` are rows of the
 //!   source with an embedding.
 
-use super::conversation::{ConversationPageArgs, derived_row, relinked};
+use super::conversation::{
+    ConversationPageArgs, anchored, derived_row, key_in, relinked, speaker_unknown, window_key,
+};
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
 use super::{
-    AUDIT_ROW_SOURCES, FactRecord, fact_by_number, fact_fingerprint, page_rows, read_fact,
+    AUDIT_ROW_SOURCES, FactRecord, entity_rows, fact_by_number, fact_fingerprint, page_rows,
+    read_fact,
 };
 use crate::Store;
 use crate::aliases::read_slug_alias;
@@ -120,6 +132,61 @@ pub struct PagesToExtractArgs {
     pub source_id: String,
     pub page_types: Vec<String>,
     pub force: bool,
+}
+
+/// `listClearedRelinkedFacts`: the page, the claims to read (all when absent) and the active
+/// rows the enclosing publication retires (expired rows only when absent).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClearedRelinkedArgs {
+    pub source_id: String,
+    pub slug: String,
+    pub candidates: Option<Vec<String>>,
+    pub active_scope: Option<RelinkCarryActiveScope>,
+}
+
+/// `RelinkCarryActiveScope`: which active rows of the page the publication retires.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RelinkCarryActiveScope {
+    None,
+    All,
+    Windows {
+        replace: Vec<String>,
+        live: Option<Vec<String>>,
+    },
+}
+
+impl RelinkCarryActiveScope {
+    /// Whether the publication retires the row (an active row only).
+    fn retiring(&self, f: &FactRecord) -> bool {
+        if f.expired_at_us.is_some() {
+            return false;
+        }
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Windows { replace, live } => {
+                let key = window_key(f);
+                let replaced = !replace.is_empty()
+                    && anchored(f)
+                    && key_in(key.as_deref(), replace) == Some(true);
+                let outside_live = live.as_ref().is_some_and(|live| {
+                    !anchored(f) || key_in(key.as_deref(), live) == Some(false)
+                });
+                replaced || outside_live
+            }
+        }
+    }
+
+    /// Whether the row may hand its relink to a replacement row.
+    fn eligible(&self, f: &FactRecord) -> bool {
+        match self {
+            Self::None => f.expired_at_us.is_some(),
+            Self::All => true,
+            Self::Windows { .. } => f.expired_at_us.is_some() || self.retiring(f),
+        }
+    }
 }
 
 /// A source and a list of slugs.
@@ -417,6 +484,29 @@ impl Store {
         Ok(out)
     }
 
+    /// `listActiveDerivedOwnerEntities(sourceId, slugs)`: the entity slugs among `slugs` with a live derived
+    /// conversation row of the source, each once, in byte order.
+    pub fn list_active_derived_owner_entities(&self, a: &SourceSlugsArgs) -> Result<Vec<String>> {
+        if a.source_id.contains('\0') {
+            return Ok(Vec::new());
+        }
+        let read = self.read()?;
+        let now = self.env.now_micros();
+        let mut out = BTreeSet::new();
+        for slug in a.slugs.iter().filter(|s| !s.contains('\0')) {
+            if out.contains(slug.as_str()) {
+                continue;
+            }
+            if entity_rows(&*read, &a.source_id, slug)?
+                .iter()
+                .any(|row| row.active(now) && derived_row(row))
+            {
+                out.insert(slug.clone());
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
     /// `listEntityHintPages(sourceId, slugs)`.
     pub fn list_entity_hint_pages(&self, a: &SourceSlugsArgs) -> Result<Vec<Value>> {
         if a.source_id.contains('\0') {
@@ -637,29 +727,53 @@ impl Store {
         let now = self.env.now_micros();
         Ok(conversation_page_rows(&*read, a)?
             .into_iter()
-            .filter(|row| row.entity_slug.is_none() && row.active(now))
+            .filter(|row| row.entity_slug.is_none() && row.active(now) && !speaker_unknown(row))
             .map(|row| Value::Object(relink_row(&row)))
             .collect())
     }
 
-    /// `listClearedRelinkedFacts(sourceId, slug)`.
-    pub fn list_cleared_relinked_facts(&self, a: &ConversationPageArgs) -> Result<Vec<Value>> {
-        a.check("listClearedRelinkedFacts")?;
+    /// `listClearedRelinkedFacts(sourceId, slug, { candidates, activeScope })`.
+    pub fn list_cleared_relinked_facts(&self, a: &ClearedRelinkedArgs) -> Result<Vec<Value>> {
+        ConversationPageArgs {
+            source_id: a.source_id.clone(),
+            slug: a.slug.clone(),
+        }
+        .check("listClearedRelinkedFacts")?;
+        let claims: Option<BTreeSet<&str>> = a
+            .candidates
+            .as_ref()
+            .map(|c| c.iter().map(String::as_str).collect());
         let read = self.read()?;
-        let mut out = Vec::new();
+        let mut retiring = Vec::new();
+        let mut rest = Vec::new();
         for f in page_rows(&*read, &a.source_id, &a.slug)?.into_iter().rev() {
-            if !(f.conversation_slot() && f.expired_at_us.is_some()) {
+            if !f.conversation_slot()
+                || claims
+                    .as_ref()
+                    .is_some_and(|c| !c.contains(f.fact.as_str()))
+            {
                 continue;
             }
+            let (eligible, first) = match &a.active_scope {
+                None if f.expired_at_us.is_none() => continue,
+                None => (true, false),
+                Some(scope) => (scope.eligible(&f), scope.retiring(&f)),
+            };
             // `carried`: a relink had linked the row to an entity page that is still live.
             let entity = f.entity_slug.as_deref().unwrap_or_default();
-            let carried = relinked(&f) && live_page(&*read, &a.source_id, entity)?;
-            out.push(json!({
+            let carried = eligible && relinked(&f) && live_page(&*read, &a.source_id, entity)?;
+            let row = json!({
                 "fact": f.fact, "entity_slug": f.entity_slug, "context": f.context,
                 "carried": carried,
-            }));
+            });
+            if first {
+                retiring.push(row)
+            } else {
+                rest.push(row)
+            }
         }
-        Ok(out)
+        retiring.extend(rest);
+        Ok(retiring)
     }
 
     /// `countEmbeddedFactsAmong(sourceId, ids)`.
@@ -717,4 +831,149 @@ fn relink_row(row: &FactRecord) -> Map<String, Value> {
     m.insert("slug".into(), json!(row.source_markdown_slug));
     m.insert("attributed_to".into(), json!(row.attributed_to));
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{InsertFactsArgs, NewFactInput};
+    use super::*;
+    use crate::sources::SourceInput;
+    use crate::test_support::store;
+
+    const EXTRACTOR: &str = "cli:extract-conversation-facts:v1";
+
+    /// One fact row `(source_id, entity_slug, source, valid_until, expired_at)` on the page `meetings/one`.
+    type Row<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, Option<&'a str>);
+
+    fn insert(store: &Store, rows: &[Row]) {
+        for (source_id, entity, source, valid_until, expired_at) in rows {
+            store
+                .upsert_source(&SourceInput {
+                    id: (*source_id).into(),
+                    ..SourceInput::default()
+                })
+                .unwrap();
+            store
+                .insert_facts(&InsertFactsArgs {
+                    rows: vec![NewFactInput {
+                        fact: Some(format!("{entity} {source} {valid_until:?} {expired_at:?}")),
+                        source: Some((*source).into()),
+                        entity_slug: Some((*entity).into()),
+                        valid_from: Some("2026-01-01T00:00:00.000Z".into()),
+                        valid_until: valid_until.map(Into::into),
+                        expired_at: expired_at.map(Into::into),
+                        source_markdown_slug: Some("meetings/one".into()),
+                        ..NewFactInput::default()
+                    }],
+                    source_id: (*source_id).into(),
+                    delete_for_page_first: None,
+                })
+                .unwrap();
+        }
+    }
+
+    fn active(store: &Store, source_id: &str, slugs: &[&str]) -> Vec<String> {
+        store
+            .list_active_derived_owner_entities(&SourceSlugsArgs {
+                source_id: source_id.into(),
+                slugs: slugs.iter().map(|s| (*s).into()).collect(),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn active_derived_owner_entities_keep_only_live_conversation_rows_of_the_source() {
+        let store = store();
+        insert(
+            &store,
+            &[
+                ("default", "people/live", EXTRACTOR, None, None),
+                (
+                    "default",
+                    "people/future",
+                    EXTRACTOR,
+                    Some("2999-01-01T00:00:00.000Z"),
+                    None,
+                ),
+                (
+                    "default",
+                    "people/lapsed",
+                    EXTRACTOR,
+                    Some("2020-01-01T00:00:00.000Z"),
+                    None,
+                ),
+                (
+                    "default",
+                    "people/expired",
+                    EXTRACTOR,
+                    None,
+                    Some("2026-02-01T00:00:00.000Z"),
+                ),
+                (
+                    "default",
+                    "people/audit",
+                    "cli:extract-conversation-facts:terminal:v2",
+                    None,
+                    None,
+                ),
+                (
+                    "default",
+                    "people/legacy-audit",
+                    "cli:extract-conversation-facts:terminal",
+                    None,
+                    None,
+                ),
+                ("default", "people/typed", "mcp:put_fact", None, None),
+                ("other", "people/elsewhere", EXTRACTOR, None, None),
+            ],
+        );
+        let all = [
+            "people/live",
+            "people/future",
+            "people/lapsed",
+            "people/expired",
+            "people/audit",
+            "people/legacy-audit",
+            "people/typed",
+            "people/elsewhere",
+            "people/nobody",
+        ];
+        assert_eq!(
+            active(&store, "default", &all),
+            ["people/future", "people/live"]
+        );
+        assert_eq!(active(&store, "other", &all), ["people/elsewhere"]);
+        assert!(active(&store, "missing", &all).is_empty());
+    }
+
+    #[test]
+    fn active_derived_owner_entities_name_each_slug_once_in_byte_order_and_only_those_asked() {
+        let store = store();
+        insert(
+            &store,
+            &[
+                ("default", "people/b", EXTRACTOR, None, None),
+                (
+                    "default",
+                    "people/b",
+                    "cli:extract-conversation-facts:v2",
+                    None,
+                    None,
+                ),
+                ("default", "people/a", EXTRACTOR, None, None),
+                ("default", "people/c", EXTRACTOR, None, None),
+            ],
+        );
+        assert_eq!(
+            active(
+                &store,
+                "default",
+                &["people/b", "people/a", "people/b", "people/zz"]
+            ),
+            ["people/a", "people/b"]
+        );
+        assert!(active(&store, "default", &[]).is_empty());
+        assert!(active(&store, "default", &["people/a\0"]).is_empty());
+        assert!(active(&store, "de\0fault", &["people/a"]).is_empty());
+    }
 }

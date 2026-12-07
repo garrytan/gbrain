@@ -107,7 +107,7 @@ export async function listCorePageRows(tx: Raw, spec: CorePageRowSpec): Promise<
   const got = await rows<Record<string, unknown>>(tx, sqlFragment`SELECT p.id, p.source_id, p.slug, p.title, p.compiled_truth, p.frontmatter,
       p.body_storage, p.body_bytes,${trustCols}
       EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = p.source_id AND (w.subject = '*' OR w.subject = p.slug)) AS withdrawn
-    FROM pages p WHERE p.deleted_at IS NULL AND p.frontmatter @> '{"always_load": true}'::jsonb${sources}${exclude}${privacy}${eligible}
+    FROM pages p WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.frontmatter @> '{"always_load": true}'::jsonb${sources}${exclude}${privacy}${eligible}
     ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C" LIMIT ${spec.limit}`);
   return got.map(r => {
     const segmented = r.body_storage === 'segmented';
@@ -261,11 +261,15 @@ export async function listVisibleBeliefLifetimes(tx: Raw, lifetimes: readonly st
 // ---------------------------------------------------------------------------------------------------------------
 // Page history
 
-/** The stored snapshot tier of each listed version (null when none was stamped), by id. */
-export async function listVersionTrustTiers(tx: Raw, ids: readonly number[]): Promise<Array<{ id: number; trust_tier: string | null }>> {
-  const got = await rows<{ id: number | string; trust_tier: string | null }>(tx,
-    sqlFragment`SELECT pv.id, pv.trust_tier FROM page_versions pv WHERE pv.id = ANY(${[...ids]}::bigint[]) ORDER BY pv.id`);
-  return got.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier ?? null }));
+/**
+ * The stored snapshot tier of each listed version (null when none was stamped), by id. With `writeOrigin` each row also
+ * carries the version's own stored `write_origin` (null when none was stamped).
+ */
+export async function listVersionTrustTiers(tx: Raw, ids: readonly number[], opts?: { writeOrigin?: boolean }): Promise<Array<{ id: number; trust_tier: string | null; write_origin?: unknown }>> {
+  const withOrigin = opts?.writeOrigin === true;
+  const got = await rows<{ id: number | string; trust_tier: string | null; write_origin?: unknown }>(tx,
+    sqlFragment`SELECT pv.id, pv.trust_tier${withOrigin ? sqlFragment`, pv.write_origin` : none} FROM page_versions pv WHERE pv.id = ANY(${[...ids]}::bigint[]) ORDER BY pv.id`);
+  return got.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier ?? null, ...(withOrigin ? { write_origin: r.write_origin ?? null } : {}) }));
 }
 
 /**
@@ -494,12 +498,14 @@ export interface PageVersionEditionRow {
   /** `segmented` on the snapshot of a segmented page, else null. */
   body_storage: string | null;
   body_generation: number | null;
+  /** The version's own stored write origin; null when none was stamped. */
+  write_origin: unknown;
 }
 
 /** The version `versionId` of page `pageId`, or null when the page keeps no such version. */
 export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; versionId: number }): Promise<PageVersionEditionRow | null> {
   const [v] = await rows<Record<string, unknown>>(tx, sqlFragment`SELECT id, title, type, tags, frontmatter, compiled_truth, timeline,
-           knowledge_revision::text AS revision, body_storage, body_generation
+           knowledge_revision::text AS revision, body_storage, body_generation, write_origin
       FROM page_versions WHERE id = ${spec.versionId} AND page_id = ${spec.pageId}`);
   if (!v) return null;
   const tags = Array.isArray(v.tags) ? v.tags.map(String) : typeof v.tags === 'string' ? (JSON.parse(v.tags) as unknown[]).map(String) : [];
@@ -509,6 +515,7 @@ export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; ve
     compiled_truth: v.compiled_truth == null ? null : String(v.compiled_truth), timeline: v.timeline == null ? null : String(v.timeline),
     revision: v.revision == null ? null : String(v.revision), body_storage: v.body_storage == null ? null : String(v.body_storage),
     body_generation: v.body_generation == null ? null : Number(v.body_generation),
+    write_origin: v.write_origin ?? null,
   };
 }
 

@@ -44,6 +44,15 @@ export interface WriteAuthority {
    * lift the privacy part of the writer's read policy only while storedOwnerWrite still holds; member access always applies.
    */
   ownerWrite?: string;
+  /**
+   * Whether a remote request read as the brain owner (CallerAccess.owner) when it was admitted. A stored write reads
+   * owner-only lineage as the owner only while the live owner checks hold, and never when this is false, so a key bound
+   * to the owner after admission, or a request that could not read the owner policy, gains no owner reads at storage.
+   * Absent on writes admitted before it was recorded; an owner page write (ownerWrite) is judged as the owner, and any
+   * other household record is placed both ways and refused for resubmission (write_resubmit_required) when the two
+   * placements differ.
+   */
+  ownerReads?: boolean;
   databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'entity_page_missing' | 'foreign_checkout';
   autoLinkTrusted?: boolean;
   restrictedNamespace?: boolean;

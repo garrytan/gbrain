@@ -30,6 +30,7 @@ use crate::chunks::{
     ChunkRecord, EmbedState, SegmentView, chunk_rows, read_chunks, read_segment_view,
 };
 use crate::error::{STORE_CORRUPT, StoreError};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageRecord, all_pages, read_page};
 use crate::sources::{DEFAULT_SOURCE, read_source};
@@ -316,7 +317,8 @@ pub fn read_chunk_vector(
 }
 
 /// The vector generation: 0 on a store that never held a vector, then one more for every vector
-/// write or delete.
+/// write or delete, and for a statement that changes the chunk id under a kept vector
+/// (`keyed_index::KeyedWriter::flush`).
 pub fn vector_generation(read: &dyn KvRead) -> Result<u64> {
     match read.get(&generation_key())? {
         None => Ok(0),
@@ -324,11 +326,21 @@ pub fn vector_generation(read: &dyn KvRead) -> Result<u64> {
     }
 }
 
+/// Whether `key` is the vector generation's key.
+pub(crate) fn is_generation_key(key: &[u8]) -> bool {
+    key == generation_key()
+}
+
+/// Whether the chunk at `page_id`, `chunk_index` has a stored vector.
+pub(crate) fn has_chunk_vector(read: &dyn KvRead, page_id: u64, chunk_index: u32) -> Result<bool> {
+    Ok(read.get(&chunk_vector_key(page_id, chunk_index))?.is_some())
+}
+
 /// Raises the vector generation by one, in `tx`. The raise reads nothing (`KvWrite::add_u64_be`), so
 /// writers of vectors for different pages never conflict on the generation: in multi-user mode the
 /// add applies to the latest committed value at commit, so every committed vector change still
 /// gives the generation a value no other committed state had.
-fn bump_generation(tx: &mut dyn KvWrite) -> Result<()> {
+pub(crate) fn bump_generation(tx: &mut dyn KvWrite) -> Result<()> {
     tx.add_u64_be(&generation_key(), 1)
 }
 
@@ -1180,7 +1192,10 @@ impl Store {
                 continue;
             }
             for chunk in ctx.visible() {
-                if !wanted.contains(&chunk.id) || !chunk.embed.has_vector() {
+                if !wanted.contains(&chunk.id)
+                    || !chunk.embed.has_vector()
+                    || page_marked(&*read, chunk.page_id)?
+                {
                     continue;
                 }
                 if let Some(stored) = read_chunk_vector(&*read, chunk.page_id, chunk.chunk_index)? {
@@ -1210,7 +1225,10 @@ impl Store {
                 continue;
             }
             for chunk in ctx.visible() {
-                if !wanted.contains(&chunk.id) || !chunk.embed.has_vector() {
+                if !wanted.contains(&chunk.id)
+                    || !chunk.embed.has_vector()
+                    || page_marked(&*read, chunk.page_id)?
+                {
                     continue;
                 }
                 if let Some(stored) = read_chunk_vector(&*read, chunk.page_id, chunk.chunk_index)? {
@@ -1245,7 +1263,7 @@ impl Store {
             };
             let sealed =
                 page.text_projection_revision.as_deref() == Some(page.knowledge_revision.as_str());
-            if !options.include_unsealed && !sealed {
+            if !options.include_unsealed && (!sealed || page_marked(&*read, page.id)?) {
                 continue;
             }
             for row in chunk_rows(&*read, &page, true, options.include_unsealed)? {

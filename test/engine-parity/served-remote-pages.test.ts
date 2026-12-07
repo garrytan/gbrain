@@ -17,7 +17,7 @@
  *    applied for the wrong caller) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: pages, extraction, search-reads, private-page-reads, sync-aliases, known-names and
  *    collate-engine-sql call these members on the arm's own engine, countMentionDueSince has no parity case, and no
- *    served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    served case calls them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages are written with typed members (putPage, sealChunks, setPageAliases, addLink, updateSlug,
  *    softDeletePage); the reads run inside withRemoteCaller as the production callers call them. Page ids and times are
  *    per arm, so answers name pages by slug.
@@ -238,7 +238,7 @@ parityTest('a remote caller samples pages, reads entity keys and counts stale pa
 });
 
 // The Rust store holds listKnownNames as raw_sql, so the Rust arm (embedded and served) stops this case on the typed
-// refusal (docs/research/served-remote-proof-overrides.tsv, held); PGLite and Postgres still compare it.
+// refusal (internal/docs/research/served-remote-proof-overrides.tsv, held); PGLite and Postgres still compare it.
 parityTest('a remote caller reads the known people names list as the in-process read does', {
   methods: ['putPage', 'sealChunks', 'setPageAliases', 'addLink', 'setConfig', 'listKnownNames'],
   timeout: 240_000,

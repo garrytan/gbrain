@@ -29,7 +29,7 @@ import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { segmentedFactsFenceView } from '../page-body/segment-facts.ts';
-import { parseFactsFence, type FactsFenceParseResult } from '../facts-fence.ts';
+import { hasRepeatedFactsFenceMarker, parseFactsFenceFor, type FactsFenceParseResult } from '../facts-fence.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { bodyStagingGoneError } from '../engine-sql/page-body.ts';
@@ -44,7 +44,7 @@ import { assertPrivateRequestKept, privateRequestGuarded, readPrivateRequest } f
 import { assertReadersKeyCanonical } from './readers-request.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
-import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked } from './page-visibility.ts';
+import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterReadsHeld } from './page-visibility.ts';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
@@ -52,9 +52,10 @@ const text = (value: unknown) => (typeof value === 'string' ? value : null);
  * put_page keeps, for a remote writer, the takes fence and the non-world facts rows remote reads hide
  * (preserveProtectedTakes, mergeHiddenFactRowsIntoBody) and refuses to drop timeline rows its content omits
  * (assertTimelineNotOmitted); all compare whole bodies. Streamed, this refuses instead: a remote replace over the
- * ceiling of a page holding a takes fence, a facts fence with a non-world row (or one that does not parse), or timeline
- * rows (unless drop_timeline), is `upload_protected_content`. Bounded: one probe of the live manifest and of
- * timeline_entries, and the facts fence alone (segmentedFactsFenceView reads only the runs holding a fence marker).
+ * ceiling of a page holding a takes fence, a repeated or malformed facts fence or one with a non-world row or a world
+ * row held from the writer (GST-2891), or timeline rows (unless drop_timeline), is `upload_protected_content`. Bounded:
+ * one probe of the live manifest and of timeline_entries, the facts fence alone (segmentedFactsFenceView reads only the
+ * runs holding a fence marker) and one overlay read of its rows.
  */
 async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, p: Record<string, unknown>): Promise<void> {
   const [found] = await engine.executeRaw<{ has_takes: boolean; has_timeline: boolean }>(`SELECT
@@ -64,10 +65,23 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
       EXISTS (SELECT 1 FROM timeline_entries WHERE page_id = $1) AS has_timeline`, [Number(snapshot.page.id)]);
   const segmented = isSegmentedPage(snapshot.page);
   const inline = segmented ? null : await inlineRegions(engine, Number(snapshot.page.id));
-  const fences = inline ? Object.values(inline).map(region => parseFactsFence(region))
-    : Object.values(await segmentedFactsFenceView(engine, { id: Number(snapshot.page.id), slug: row.slug, source_id: row.source_id }))
-      .filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
-  const hiddenFacts = fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  let repeated: boolean;
+  let fences: FactsFenceParseResult[];
+  if (inline) {
+    repeated = Object.values(inline).some(hasRepeatedFactsFenceMarker);
+    fences = Object.values(inline).map(region => parseFactsFenceFor(region, { slug: row.slug }));
+  } else {
+    const view = await segmentedFactsFenceView(engine, { id: Number(snapshot.page.id), slug: row.slug, source_id: row.source_id });
+    repeated = Object.values(view.repeated).some(Boolean);
+    fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
+  }
+  let hiddenFacts = repeated || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
+  // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
+  // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
+  if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {
+    const rows = fences.flatMap(fence => fence.facts).map(fact => ({ row_num: fact.rowNum, claim: fact.claim, visibility: fact.visibility, fp: null }));
+    hiddenFacts = (await engine.readFenceOverlayRows({ sourceId: row.source_id, slug: row.slug }, rows, { hideHeld: true })).some(found => found.narrower);
+  }
   const reason = found?.has_takes || (inline && Object.values(inline).some(region => region.includes(TAKES_FENCE_BEGIN))) ? 'takes'
     : hiddenFacts ? 'facts'
     : found?.has_timeline && p.drop_timeline !== true ? 'timeline' : null;
@@ -75,7 +89,7 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
   throw opError('upload_protected_content', reason === 'takes'
     ? `Page ${row.slug} holds a takes fence that remote reads hide, and a remote replace over ${PAGE_MAX_BYTES} bytes cannot carry it over, so nothing was written.`
     : reason === 'facts'
-      ? `Page ${row.slug} holds facts rows that remote reads hide, and a remote replace over ${PAGE_MAX_BYTES} bytes cannot carry them over, so nothing was written.`
+      ? `Page ${row.slug} has hidden facts rows or a facts fence that cannot be read unambiguously. A remote replace over ${PAGE_MAX_BYTES} bytes cannot safely carry those rows over, so nothing was written.`
       : `Page ${row.slug} has timeline rows, and a remote replace over ${PAGE_MAX_BYTES} bytes cannot check which of them its content keeps, so nothing was written.`,
     reason === 'takes' || reason === 'facts'
       ? `Replace the page with content of at most ${PAGE_MAX_BYTES} bytes (put_page keeps the hidden ${reason === 'takes' ? 'takes fence' : 'facts rows'}), or ask the user to write it locally on the brain host.`

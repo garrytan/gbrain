@@ -19,16 +19,29 @@
 #                  test/rust-vector-search-cli.serial.test.ts, one bun process per file, GBRAIN_TEST_RUST_ADDON_REQUIRED=1, no
 #                  DATABASE_URL. A skipped test fails the step: with the addon required, nothing may skip. This step stands
 #                  in for a rust-engine.yml line until the .github freeze ends (20:30Z Nov 24); drop it when that line lands.
-#   3c addon-job   everything else the rust-engine.yml addon job runs with the addon (added 2026-11-22 after rust-engine/main
-#                  720bc21296 passed this gate and then failed the "Rust engine" workflow): test/rust-cli-parity.serial.test.ts
-#                  (GBRAIN_TEST_RUST_ADDON_REQUIRED=1), the addon-required files (install, swap run and kill, the managed
-#                  parity files and tests with the multi-user switch on, the apply-migrations files), and the receipt lanes
-#                  (test/rust-engine-withdrawn-lead.test.ts and the shadow, transaction, private-read and source-target files)
-#                  through scripts/run-with-receipt.sh (GBRAIN_TEST_REQUIRE_RUST_ADDON=1, a receipt dir), then
-#                  scripts/require-executed-tests.ts rust-store, rust-private-reads and rust-cli. The workflow runs the
-#                  pool lanes and the steps after it in two halves per target; this gate runs every file once. First it reads the addon job out of the checked-out
-#                  rust-engine.yml and fails if that job names a test or script file, or a GBRAIN_ variable, that this
-#                  script does not know, so the list cannot drift from the workflow.
+#   3c addon-job   the whole rust-engine.yml addon job pool, as Linux runs it (part 1/1: all 85 lanes today), after a drift check
+#                  (added 2026-11-22 after rust-engine/main 720bc21296 passed this gate and then failed the "Rust engine" workflow;
+#                  rewritten after the addon job moved its engine tests into one pool of lanes).
+#                  Drift check, scripts/trunk/addon-job-census.ts (read from beside this script): it compares the workflow with the
+#                  test tree, not with itself. Every test file that is an addon test by code (a test/engine-parity file, or a file
+#                  that reads GBRAIN_TEST_RUST_ADDON_REQUIRED, GBRAIN_TEST_REQUIRE_RUST_ADDON or GBRAIN_TEST_RUST_ARM, or looks for
+#                  the built addon file) must sit in a pool lane, in another job that runs it with the addon, in this script's
+#                  addon-serial step, or on a row of addon-test-gaps.tsv (files no job runs with the addon today; a ratchet). A lane
+#                  must name files and scripts that exist and a file only once (but the GBRAIN_TEST_PART parts of one file); every
+#                  GBRAIN_ variable the job sets must be read somewhere under src/, test/ or scripts/; every scripts/ file the job
+#                  names must exist and be run by this script or by the pool run; every receipt name needs its
+#                  require-executed-tests.ts run.
+#                  Run: scripts/build-pglite-snapshot.ts (a failure is a warning, as in the workflow), then the pool step of the job
+#                  builds its lane list (a stand-in xargs, so no lane runs there) and this script runs the lane commands itself, one
+#                  bun process per lane, 4 at a time (GATE_ADDON_JOB_JOBS) under one hold of the bun lock, then the lanes named in
+#                  ADDON_JOB_SERIAL_LANES one at a time, with the workflow's own env and flags (run-with-receipt.sh wrappers, a
+#                  receipt dir, snapshot and no-snapshot lanes, GBRAIN_TEST_REQUIRE_RUST_ADDON=1, no database). Every lane runs; it
+#                  prints one `lane <id> <name> rc=<rc> <secs>s` line per lane and is red if any lane is. An addon-required lane with no receipt
+#                  wrapper and no Rust arm (token and member parity, MCP receipts, raw read refusal, addon install) also fails when
+#                  it skips a test or runs none. Last, scripts/require-executed-tests.ts for each receipt name the lanes write
+#                  (rust-store, rust-private-reads, rust-cli).
+#                  Not run here: the job's MEMORY_VERBS conformance and smoke steps (rust/smoke/run.ts). Keep addon-job-census.ts and
+#                  addon-test-gaps.tsv in the same directory as this script, wherever it is copied to.
 #   TMPDIR         parity-arm and addon-job run with TMPDIR set to $G/linktmp, a symlink to $G/realtmp, as macOS tmpdir() goes
 #                  through /var -> /private/var (the export-bytes and notifier tests failed there only). Removed after each step.
 #   4 unit-lane    DATABASE_URL unset. The full CI unit lane (40 shards, serial lane) takes about 100 minutes here and
@@ -167,7 +180,7 @@ say "setup rc=0 $(( $(date +%s) - t0 ))s"
 cd "$WT"
 
 # ---- 1 cargo store tests (the workspace, which holds gbrain-store)
-# Ember ruling Nov 20 ~8:55 PM PST: build and test the whole workspace (every crate's integration tests, not --lib),
+# trunk lead ruling Nov 20 ~8:55 PM PST: build and test the whole workspace (every crate's integration tests, not --lib),
 # and run the dupfn check (one store method defined twice for one type in one crate).
 s_dupfn() { python3 /var/tmp/trunk/dupfn-check.py "$WT/rust"; }
 step dupfn 0 0 s_dupfn
@@ -229,114 +242,134 @@ s_addon_serial() {
 }
 step addon-serial 1 0 s_addon_serial
 
-# ---- 3c the rest of the rust-engine.yml addon job (see header): CLI parity, withdrawn-lead with its receipt, the receipt check
-ADDON_JOB_FILES=(test/rust-cli-parity.serial.test.ts test/token-member-cli-parity.serial.test.ts test/rust-mcp-receipts.serial.test.ts test/rust-engine-withdrawn-lead.test.ts scripts/run-with-receipt.sh scripts/require-executed-tests.ts)
-# <file>:<bun timeout ms>, each in its own bun process with GBRAIN_TEST_RUST_ADDON_REQUIRED=1 (the workflow's addon-install lane and swap step).
-ADDON_PLAIN_FILES=(test/rust-engine-addon-install.test.ts:60000 test/engine-swap-run.serial.test.ts:120000 test/engine-swap-kill.serial.test.ts:300000)
-# The managed-mode step: the multi-user switch on for the Rust arm (GBRAIN_TEST_RUST_MU_ARM=env, GBRAIN_TEST_RUST_ARM=1); the parity files are a glob and one file.
-ADDON_MU_FILES=(test/managed-lock.test.ts:120000 test/managed-multiuser-callers.test.ts:120000 test/managed-multiuser-fairness.test.ts:120000 test/rust-managed-claim-fences.test.ts:120000 test/managed-lock-callers.test.ts:120000 test/engine-parity/sync-stamp.test.ts:240000)
-ADDON_MU_GLOB='test/engine-parity/managed-*-on-rust.test.ts'
-# <receipt group>:<lane>:<file>:<bun timeout ms>: run through scripts/run-with-receipt.sh with GBRAIN_TEST_REQUIRE_RUST_ADDON=1 (the workflow's receipt lanes and steps).
-ADDON_RECEIPT_LANES=(
-  rust-store:write-compare:test/shadow-write-compare.test.ts:60000
-  rust-store:drill-addon:test/shadow-drill-addon.test.ts:60000
-  rust-store:writer-seed:test/shadow-writer-seed.test.ts:60000
-  rust-store:transaction-gate:test/rust-engine-transaction-gate.test.ts:60000
-  rust-store:transaction-lifetime:test/rust-engine-transaction-lifetime.test.ts:60000
-  rust-store:write-drain:test/rust-engine-write-drain.test.ts:60000
-  rust-store:apply-migrations-rust-owner:test/apply-migrations-rust-owner.serial.test.ts:900000
-  rust-store:apply-migrations-rust-swap:test/apply-migrations-rust-swap.serial.test.ts:900000
-  rust-store:apply-migrations-rust-client-conflict:test/apply-migrations-rust-client-conflict.serial.test.ts:900000
-  rust-store:apply-migrations-rust-skill-adoption:test/apply-migrations-rust-skill-adoption.serial.test.ts:900000
-  rust-private-reads:private-reads:test/rust-engine-private-reads.test.ts:60000
-  rust-cli:source-target:test/rust-cli-source-target.test.ts:60000
-)
-ADDON_JOB_VARS=(GBRAIN_TEST_RUST_ADDON_REQUIRED GBRAIN_TEST_RUST_ARM GBRAIN_TEST_RUST_MU_ARM GBRAIN_TEST_REQUIRE_RUST_ADDON GBRAIN_TEST_RECEIPT_DIR GBRAIN_RUST_ENGINE_ADDON GBRAIN_PGLITE_SNAPSHOT GBRAIN_NO_SNAPSHOT)
-addon_job_drift() {   # fail when the workflow's addon job names a file or GBRAIN_ variable this script does not run or set
-  local wf=.github/workflows/rust-engine.yml job known tok bad=0
-  [ -f "$wf" ] || { echo "PARITY_FAIL $wf does not exist"; return 1; }
-  job=$(awk '/^  addon:[[:space:]]*$/ { on=1; next } on && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { exit } on' "$wf" | grep -Ev '^[[:space:]]*#')
-  [ -n "$job" ] || { echo "PARITY_FAIL no addon job found in $wf"; return 1; }
-  set -f   # the workflow names a glob (test/engine-parity/*.test.ts): compare it as text, never expand it
-  local lane
-  known=" ${PARITY_HEAD_FILES[*]} $PARITY_GLOB $ADDON_MU_GLOB ${ADDON_JOB_FILES[*]} ${ADDON_PLAIN_FILES[*]%%:*} ${ADDON_MU_FILES[*]%%:*} scripts/ci-bun-install.ts "
-  for lane in "${ADDON_RECEIPT_LANES[@]}"; do lane=${lane#*:*:}; known="$known${lane%%:*} "; done
-  for tok in $(printf '%s\n' "$job" | grep -oE '(^|[^A-Za-z0-9_/.-])(test|scripts)/[A-Za-z0-9_./*-]+\.(ts|sh)' | sed -E 's/^[^ts]//' | sort -u); do
-    case "$known" in *" $tok "*) ;; *) echo "PARITY_FAIL $wf addon job names $tok, which trunk-push-gate.sh does not run (add it to ADDON_JOB_FILES and s_addon_job)"; bad=1 ;; esac
-  done
-  known=" ${ADDON_JOB_VARS[*]} "
-  for tok in $(printf '%s\n' "$job" | grep -oE 'GBRAIN_[A-Z0-9_]+' | sort -u); do
-    case "$known" in *" $tok "*) ;; *) echo "PARITY_FAIL $wf addon job sets $tok, which trunk-push-gate.sh does not know (add it to ADDON_JOB_VARS and s_addon_job)"; bad=1 ;; esac
-  done
-  set +f
-  [ "$bad" -eq 0 ] && echo "addon job of $wf: every test file, script and GBRAIN_ variable is covered by this gate"
-  return "$bad"
+# ---- 3c the rust-engine.yml addon job (see header): the drift check against the test tree, then every lane of its pool
+# The drift check and the lane list come from scripts/trunk/addon-job-census.ts, read from beside this script (never from the
+# tree under test, so a commit cannot weaken its own check). Its known-gap file addon-test-gaps.tsv sits there too.
+SELF=${BASH_SOURCE[0]}
+SELF_DIR=$(cd "$(dirname "$SELF")" && pwd)
+CENSUS=$SELF_DIR/addon-job-census.ts
+ADDON_SERIAL_FILES_TEXT="${ADDON_SERIAL_FILES[*]}"
+# Reuse (trunk lead ruling of Dec 4, 9:12 PM PST): a passing pool run is kept under ADDON_JOB_PASS_DIR/<key>, and a later run whose
+# key matches prints that log instead of running the lanes again. The drift check always runs. The key hashes the whole tree under
+# test (every top-level entry of HEAD but the release-note files below, which no lane and no src/ file reads), this script,
+# the census script, the gap list, and the bun, rustc and host versions. It is not narrowed to test/, rust/ and src/: the lanes
+# also read the lane list in .github/workflows/rust-engine.yml, scripts/ (run-with-receipt.sh and more), skills/, VERSION and
+# other root files, so a narrower key could reuse a pass for a tree it never ran. A tree with tracked edits gets no key, so it
+# neither reuses nor records. GATE_ADDON_JOB_REUSE=0 forces a full run.
+ADDON_JOB_PASS_DIR=${GATE_ADDON_JOB_PASS_DIR:-/var/tmp/trunk/pushgate-logs/addon-job-pass}
+# Lanes (by pool lane name, space-separated) that fail only beside other lanes and so run alone, after the parallel ones.
+ADDON_JOB_SERIAL_LANES=""
+ADDON_JOB_KEY_SKIP='^(changelog[.]d|behavior-changes[.]d|deprecations[.]d|llms[.]txt|llms-full[.]txt)$'
+addon_job_key() {   # print the reuse key of the tree in $WT, or fail (tracked edits, no git, a missing gate file or tool)
+  local tree gate tools
+  [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || return 1
+  tree=$(git -C "$WT" ls-tree HEAD | awk -F'\t' -v skip="$ADDON_JOB_KEY_SKIP" '$2 !~ skip') && [ -n "$tree" ] || return 1
+  gate=$(sha256sum < "$SELF") && gate+=$(sha256sum < "$CENSUS") && gate+=$(sha256sum < "$SELF_DIR/addon-test-gaps.tsv") || return 1
+  tools=$(bun --version && rustc --version && uname -sm) || return 1
+  printf '%s\n' "$tree" "$gate" "$tools" | sha256sum | cut -d' ' -f1
+}
+addon_job_census() {   # fail when the addon job and the test tree disagree (the rules are in the census script header)
+  [ -f "$CENSUS" ] && [ -f "$SELF_DIR/addon-test-gaps.tsv" ] || { echo "PARITY_FAIL $CENSUS or addon-test-gaps.tsv is missing: keep scripts/trunk/addon-job-census.ts and addon-test-gaps.tsv beside this script"; return 1; }
+  bun "$CENSUS" check --root "$WT" --serial "$ADDON_SERIAL_FILES_TEXT" --gate "$SELF"
+}
+# bun prints "N pass" / "N skip" / "N fail" for a lane; a JUnit lane (the shared parity lanes) prints nothing, so read its report.
+lane_counts() {   # <junit file or empty>: print pass, skip and fail lines in bun's format
+  local xml=$1 t f s
+  if [ -n "$xml" ]; then
+    [ -f "$xml" ] || { echo "ERROR: no JUnit report $xml"; return 1; }
+    read -r t f s < <(sed -n 's/^<testsuites [^>]*tests="\([0-9]*\)"[^>]*failures="\([0-9]*\)"[^>]*skipped="\([0-9]*\)".*/\1 \2 \3/p' "$xml" | head -1)
+    [ "${t:-0}" -gt 0 ] || { echo "ERROR: the JUnit report $xml holds no test"; return 1; }
+    echo " $((t - f - s)) pass"; [ "$s" -eq 0 ] || echo " $s skip"; echo " $f fail"
+  fi
+  return 0
 }
 s_addon_job() {
   cd "$WT"
-  addon_job_drift || return 1
+  addon_job_census || return 1
+  local key
+  rm -f "$G/addon-job.key"
+  if key=$(addon_job_key) && [ -n "$key" ]; then
+    if [ "${GATE_ADDON_JOB_REUSE:-1}" = 1 ] && [ -f "$ADDON_JOB_PASS_DIR/$key/addon-job.log" ]; then
+      echo "addon job pool: REUSED the passing run of key $key ($(cat "$ADDON_JOB_PASS_DIR/$key/from.txt" 2>/dev/null)); its log follows"
+      cat "$ADDON_JOB_PASS_DIR/$key/addon-job.log"
+      return 0
+    fi
+    echo "$key" > "$G/addon-job.key"
+    echo "addon job pool: key $key, full run"
+  else
+    echo "addon job pool: no reuse key (tracked edits in $WT), full run, nothing recorded"
+  fi
   link_tmp || return 1
   export GBRAIN_RUST_ENGINE_ADDON=$ADDON
-  local out rc dir="$G/receipts"
-  rm -rf "$dir"; mkdir -p "$dir"
-  echo "== test/rust-cli-parity.serial.test.ts"
-  out="$G/addon-job-cli.out"
-  F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_TEST_RUST_ARM GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=60000 test/rust-cli-parity.serial.test.ts > "$out" 2>&1; rc=$?
-  cat "$out"
-  [ "$rc" -eq 0 ] || { echo "PARITY_FAIL test/rust-cli-parity.serial.test.ts"; return 1; }
-  if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL test/rust-cli-parity.serial.test.ts skipped or ran no test with the addon required"; return 1; fi
-  # The other addon-required serial files the workflow's addon job runs (a file the checkout lacks is skipped: older bases).
-  local f t
-  for f in test/token-member-cli-parity.serial.test.ts:60000 test/rust-mcp-receipts.serial.test.ts:150000; do
-    t=${f#*:}; f=${f%%:*}
-    [ -f "$f" ] || continue
-    echo "== $f"
-    out="$G/addon-job-$(basename "$f" .ts).out"
-    F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_TEST_RUST_ARM GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout="$t" "$f" > "$out" 2>&1; rc=$?
-    cat "$out"
-    [ "$rc" -eq 0 ] || { echo "PARITY_FAIL $f"; return 1; }
-    if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL $f skipped or ran no test with the addon required"; return 1; fi
-  done
-  echo "== test/rust-engine-withdrawn-lead.test.ts (with a receipt)"
-  F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_TEST_RUST_ARM GBRAIN_TEST_REQUIRE_RUST_ADDON=1 GBRAIN_TEST_RECEIPT_DIR="$dir" bash scripts/run-with-receipt.sh rust-store withdrawn-lead -- bun test --timeout=60000 test/rust-engine-withdrawn-lead.test.ts || { echo "PARITY_FAIL test/rust-engine-withdrawn-lead.test.ts"; return 1; }
-  # The receipt lanes the workflow's pool and steps run (a file the checkout lacks is a red step: the workflow names it).
-  local entry group name file tmo rest
-  for entry in "${ADDON_RECEIPT_LANES[@]}"; do
-    group=${entry%%:*}; rest=${entry#*:}; name=${rest%%:*}; rest=${rest#*:}; file=${rest%%:*}; tmo=${rest#*:}
-    echo "== $file (with a receipt: $group $name)"
-    [ -f "$file" ] || { echo "PARITY_FAIL $file does not exist"; return 1; }
-    F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_TEST_RUST_ARM GBRAIN_TEST_REQUIRE_RUST_ADDON=1 GBRAIN_TEST_RECEIPT_DIR="$dir" bash scripts/run-with-receipt.sh "$group" "$name" -- bun test --timeout="$tmo" "$file" || { echo "PARITY_FAIL $file"; return 1; }
-  done
-  # Addon-required files without a receipt: the install lane and the swap run and kill tests.
-  for entry in "${ADDON_PLAIN_FILES[@]}"; do
-    file=${entry%%:*}; tmo=${entry#*:}
-    echo "== $file"
-    [ -f "$file" ] || { echo "PARITY_FAIL $file does not exist"; return 1; }
-    out="$G/addon-job-$(basename "$file" .ts).out"
-    F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL -u GBRAIN_TEST_RUST_ARM GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout="$tmo" "$file" > "$out" 2>&1; rc=$?
-    cat "$out"
-    [ "$rc" -eq 0 ] || { echo "PARITY_FAIL $file"; return 1; }
-    if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL $file skipped or ran no test with the addon required"; return 1; fi
-  done
-  # Managed mode on a multi-user Rust brain: the multi-user switch on for the Rust arm.
-  local mu
-  # shellcheck disable=SC2086
-  for entry in "${ADDON_MU_FILES[@]}" $ADDON_MU_GLOB; do
-    file=${entry%%:*}; tmo=240000; case "$entry" in *:*) tmo=${entry#*:} ;; esac
-    echo "== $file (multi-user switch on)"
-    [ -f "$file" ] || { echo "PARITY_FAIL $file does not exist"; return 1; }
-    out="$G/addon-job-mu-$(basename "$file" .ts).out"
-    F env -u DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1 GBRAIN_TEST_RUST_MU_ARM=env bun test --timeout="$tmo" "$file" > "$out" 2>&1; rc=$?
-    cat "$out"
-    [ "$rc" -eq 0 ] || { echo "PARITY_FAIL $file"; return 1; }
-    if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL $file skipped or ran no test with the addon required"; return 1; fi
-  done
-  echo "== scripts/require-executed-tests.ts (every receipt lane ran, nothing skipped)"
-  for group in rust-store rust-private-reads rust-cli; do
-    F bun scripts/require-executed-tests.ts "$dir" "$group" || { echo "PARITY_FAIL scripts/require-executed-tests.ts $group"; return 1; }
-  done
+  local run="$G/addon-pool" pool receipts out rc id name cmd xml t0 n=0 secs=0 snapshot=off
+  pool="$run/tmp/test-pool"; receipts="$run/tmp/receipts"
+  # The addon job's snapshot step: a failed or stopped snapshot is a warning there, and the lanes run with a cold PGLite init.
+  echo "== scripts/build-pglite-snapshot.ts"
+  if F timeout 600 bun scripts/build-pglite-snapshot.ts > "$G/addon-snapshot.out" 2>&1; then export GBRAIN_PGLITE_SNAPSHOT=test/fixtures/pglite-snapshot.tar; snapshot=on
+  else echo "warning: the PGLite schema snapshot did not build; the lanes run with a cold PGLite init"; cat "$G/addon-snapshot.out"; fi
+  # Every lane of the addon job's pool step, part 1/1 (Linux runs them all): the step builds the list, this runs each command.
+  bun "$CENSUS" lanes --root "$WT" --out "$run" || return 1
+  # The lanes run ADDON_JOB_JOBS at a time (default 4; the CI pool runs as many as the runner has cpus), all under one hold
+  # of the bun lock. A lane named in ADDON_JOB_SERIAL_LANES runs alone, after the others: a lane that fails only beside
+  # other lanes goes there (trunk lead ruling of Dec 4, 9:19 PM PST). Every lane runs; then each is checked in list order.
+  local jobs=${GATE_ADDON_JOB_JOBS:-4} wall0
+  : > "$pool/par.txt"; : > "$pool/ser.txt"
+  while read -r id; do
+    if printf ' %s ' "$ADDON_JOB_SERIAL_LANES" | grep -qF " $(cat "$pool/$id.name") "; then echo "$id" >> "$pool/ser.txt"; else echo "$id" >> "$pool/par.txt"; fi
+  done < "$pool/order.txt"
+  cat > "$pool/gate-lane.sh" <<'LANE'
+id=$1; pool=$2; tmo=$3; t0=$(date +%s)
+# The addon job has no database: its pool step env is GBRAIN_TEST_REQUIRE_RUST_ADDON=1 and nothing else the tests read.
+timeout --kill-after=30 "$tmo" env -u DATABASE_URL -u GBRAIN_DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL GBRAIN_TEST_REQUIRE_RUST_ADDON=1 \
+  bash "$pool/$id.cmd" > "$pool/$id.log" 2>&1
+echo "$? $(( $(date +%s) - t0 ))" > "$pool/$id.rc"
+echo "finished lane $id $(cat "$pool/$id.name"): exit $(cut -d' ' -f1 "$pool/$id.rc"), $(cut -d' ' -f2 "$pool/$id.rc")s"
+exit 0
+LANE
+  echo "addon job pool: $(wc -l < "$pool/par.txt") lanes $jobs at once, then $(wc -l < "$pool/ser.txt") serial lanes (${ADDON_JOB_SERIAL_LANES:-none})"
+  wall0=$(date +%s)
+  ( flock 8; echo "[lock waited $(( $(date +%s) - wall0 ))s]"
+    xargs -P "$jobs" -I '{}' bash "$pool/gate-lane.sh" '{}' "$pool" "$STEP_TIMEOUT" < "$pool/par.txt"
+    xargs -P 1 -I '{}' bash "$pool/gate-lane.sh" '{}' "$pool" "$STEP_TIMEOUT" < "$pool/ser.txt" ) 8> "$LOCK"
+  echo "addon job pool wall time: $(( $(date +%s) - wall0 ))s"
+  local red=0
+  while read -r id; do
+    n=$((n + 1)); name=$(cat "$pool/$id.name"); cmd="$pool/$id.cmd"; out="$pool/$id.log"
+    echo "== lane $id $name: $(cat "$cmd")"
+    if [ -f "$pool/$id.rc" ]; then read -r rc secs < "$pool/$id.rc"; else rc=1; secs=0; echo "ERROR: lane $name left no exit status"; fi
+    cat "$out" 2>/dev/null
+    xml=$(sed -n 's/.*--reporter-outfile=\([^ ]*\).*/\1/p' "$cmd" | head -1)
+    lane_counts "${xml//\\/}" || rc=1
+    echo "lane $id $name rc=$rc ${secs}s"
+    if [ "$rc" -ne 0 ]; then echo "PARITY_FAIL addon job lane $name (exit $rc)"; red=1; continue; fi
+    # An addon-required lane that is no receipt lane and no Rust-arm lane (token and member parity, MCP receipts, raw read refusal,
+    # addon install) must not skip a test: with the addon required, nothing may skip, as in the addon-serial step.
+    case "$(cat "$cmd")" in
+      *run-with-receipt.sh*|*GBRAIN_TEST_RUST_ARM=1*|*--reporter=junit*) ;;
+      *GBRAIN_TEST_RUST_ADDON_REQUIRED=1*)
+        if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL addon job lane $name skipped or ran no test with the addon required"; red=1; fi ;;
+    esac
+  done < "$pool/order.txt"
+  [ "$red" -eq 0 ] || return 1
+  echo "addon job pool: $n lanes ran, snapshot $snapshot"
+  # The addon job's no-test-ran checks, one for each receipt name its lanes write (the census check requires a check for each).
+  while read -r id; do
+    echo "== scripts/require-executed-tests.ts $id (a lane ran, nothing skipped)"
+    F bun scripts/require-executed-tests.ts "$receipts" "$id" || { echo "PARITY_FAIL scripts/require-executed-tests.ts $id"; return 1; }
+  done < "$run/receipts.txt"
+}
+addon_job_record() {   # after a green addon-job step: keep its log under its key (once per key; written to a temp dir, then renamed)
+  local key dir
+  key=$(cat "$G/addon-job.key" 2>/dev/null) && [ -n "$key" ] || return 0
+  dir=$ADDON_JOB_PASS_DIR/$key
+  [ -e "$dir" ] && return 0
+  mkdir -p "$ADDON_JOB_PASS_DIR" && mkdir "$dir.tmp.$$" || return 0
+  cp "$G/addon-job.log" "$dir.tmp.$$/addon-job.log" && echo "sha $SHA $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$dir.tmp.$$/from.txt" &&
+    mv -T "$dir.tmp.$$" "$dir" && { echo "addon job pool: recorded pass under $dir"; return 0; }
+  rm -rf "$dir.tmp.$$"
 }
 step addon-job 1 0 s_addon_job
+addon_job_record
 
 # ---- 4 unit lane (subset, see header)
 s_unit() {

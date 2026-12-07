@@ -14,7 +14,7 @@ import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.
 import { ownerReadPolicyFragment, privatePagesFilterFragment, withoutCallerAccess, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
-import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
+import { MARK_NEEDS_REDERIVE_SQL, rederiveRowIds } from '../facts/derivation-inputs.ts';
 import { eligibleFactEmbedding, OVERSIZED_SCAN_CAP, staleFactEmbedding } from '../facts/embedding-identity.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import type { FactCandidate as ReplacementFact } from '../facts/single-prepare.ts';
@@ -68,7 +68,7 @@ function oversizedStaleSql(): string { return staleFactEmbedding; }
 function oversizedScanCapSql(): string { return String(OVERSIZED_SCAN_CAP); }
 
 /** The columns every pool arm returns, in this order. */
-export const FACT_POOL_COLUMNS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash';
+export const FACT_POOL_COLUMNS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';
 
 /**
  * The pool's WHERE clause as one fragment: the caller's read policy plus the filters. `search/fact-relevance.ts`
@@ -138,7 +138,7 @@ function comparable(model: string, dims: number | null): SqlFragment {
 export interface RelevanceVector { literal: string; type: 'vector' | 'halfvec'; model: string; dims: number }
 
 /** Which pool arm a `listFactsForRelevance` read runs. */
-export type RelevanceArm = 'keyword' | 'entity' | 'entity_ended' | 'entity_dated';
+export type RelevanceArm = 'keyword' | 'entity' | 'entity_ended' | 'entity_dated' | 'mentioned_dated' | 'unslotted_transition';
 
 export interface FactRelevanceQuery {
   arm: RelevanceArm;
@@ -157,15 +157,41 @@ export interface FactRelevanceQuery {
    * (inclusive day ranges) rank the rows a window holds or spans first, round-robin by window.
    */
   dated?: { slugs: readonly string[]; allowedDimensions?: readonly string[]; targetWindows?: ReadonlyArray<{ start: string; end: string }> };
+  /**
+   * The `mentioned_dated` arm (GST-5166): dated facts of `entity.sourceId` filed under another entity key (or none) whose
+   * text mentions one of `phrases` (at most 4, each 2+ characters, de-duplicated by the caller). The active branch needs the
+   * phrase's full-text match (when it has lexemes) and its words in order (`ILIKE '%w1%w2%'`); the ended branch only the
+   * words. `dated.targetWindows` ranks each branch as the `entity_dated` arm does; `dated.slugs` and dimensions are unused.
+   */
+  mentioned?: { excludeSlugs: readonly string[]; phrases: readonly string[] };
+  /**
+   * The `unslotted_transition` arm (GST-5166): active, unslotted, dated conversation facts (not the assistant's, kind fact,
+   * event or none) of the given entity keys whose text holds a transition cue (`UNSLOTTED_TRANSITION_STEMS` at a word start),
+   * dated after `minValidFrom` when set; the newest `limit` per key, then ordered by `valid_from`, `id`.
+   */
+  unslotted?: { entities: ReadonlyArray<{ sourceId: string; slug: string }>; minValidFrom?: string | null };
   limit: number;
 }
+
+/**
+ * The transition cue stems of the `unslotted_transition` arm, each matched at the start of a word, case-insensitively
+ * (the Postgres `\m(...)` prefilter; the Rust store reads the same list: facts/relevance_mentions.rs). Fixed.
+ */
+export const UNSLOTTED_TRANSITION_STEMS: readonly string[] = ['moved', 'relocat', 'joined', 'hired', 'employ', 'work', 'switched', 'left',
+  'started', 'took', 'stepped', 'promoted', 'named', 'appointed', 'became', 'lead', 'head', 'run', 'oversee', 'use', 'buy', 'contract',
+  'replaced', 'migrated', 'report', 'manager', 'transferred', 'reassigned', 'upgraded', 'downgraded', 'entered', 'shifted',
+  'transitioned', 'changed', 'updated', 'salary', 'pay', 'compensation', 'wage', 'stipend', 'budget', 'spending', 'spend', 'valuation',
+  'market', 'based', 'living', 'located', 'headquartered', 'lives', 'resides'];
+function unslottedTransitionRe(): string { return `\\m(${UNSLOTTED_TRANSITION_STEMS.join('|')})`; }
 
 export interface FactRelevanceRow {
   id: number; fact: string; kind: string; entity_slug: string | null; source_id: string; source: string;
   valid_from: Date | string | null; valid_until: Date | string | null; created_at: Date | string | null;
   claim_metric: string | null; claim_period: string | null; source_markdown_slug: string | null; visibility: string;
-  attributed_to: unknown; dimension: string | null; value_hash: string | null;
+  attributed_to: unknown; dimension: string | null; value: string | null; value_hash: string | null;
   similarity: number | null;
+  /** The history arms (`entity_dated`, `mentioned_dated`): whether the row came from the ended branch. */
+  is_ended?: boolean;
 }
 
 export function relevanceSimilarity(vector: RelevanceVector | null): SqlFragment {
@@ -204,6 +230,8 @@ export async function listFactsForRelevance(raw: EngineRawRead, transaction: Eng
        ORDER BY (${doc} @@ plainto_tsquery('${trustedSql(getFtsLanguage())}'::regconfig, ${q.terms ?? ''})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT ${q.limit}`);
   }
   if (q.arm === 'entity_dated') return listEntityDatedRows(raw, q);
+  if (q.arm === 'mentioned_dated') return listMentionedDatedRows(raw, q);
+  if (q.arm === 'unslotted_transition') return listUnslottedTransitionRows(raw, q);
   const named = q.entity!;
   // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;
   // each active branch keeps an index-ordered scan.
@@ -228,14 +256,48 @@ async function listEntityDatedRows(raw: EngineRawRead, q: FactRelevanceQuery): P
   const d = q.dated!;
   const named = q.entity!;
   const dims = d.allowedDimensions?.length ? [...d.allowedDimensions] : null;
-  const windows = d.targetWindows?.length ? [...d.targetWindows] : null;
-  const branch = (pool: SqlFragment, extra: SqlFragment): SqlFragment => {
-    const dimSql = dims
-      ? sqlFragment` AND (f.dimension IS NULL OR f.dimension = ANY(${dims}::text[]) OR split_part(f.dimension, ':', 1) = ANY(${dims}::text[]))`
-      : sqlFragment``;
-    const baseWhere = sqlFragment`${pool}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
-         AND f.source_id = ${named.sourceId} AND f.entity_slug = ANY(${[...d.slugs]}::text[])
+  const dimSql = dims
+    ? sqlFragment` AND (f.dimension IS NULL OR f.dimension = ANY(${dims}::text[]) OR split_part(f.dimension, ':', 1) = ANY(${dims}::text[]))`
+    : sqlFragment``;
+  const match = sqlFragment`f.source_id = ${named.sourceId} AND f.entity_slug = ANY(${[...d.slugs]}::text[])
          AND f.valid_from IS NOT NULL${dimSql}`;
+  return datedBranches(raw, q, () => match);
+}
+
+/**
+ * GST-5166: readable dated facts of `entity.sourceId` filed under another entity key (or none) whose text mentions one of
+ * the phrases, both branches as `listEntityDatedRows` reads them (the active branch also needs the phrase's full-text match).
+ */
+async function listMentionedDatedRows(raw: EngineRawRead, q: FactRelevanceQuery): Promise<FactRelevanceRow[]> {
+  const m = q.mentioned!;
+  if (!m.phrases.length) return [];
+  const named = q.entity!;
+  const doc = trustedSql(factsFtsDocument('f'));
+  const lang = trustedSql(getFtsLanguage());
+  const phraseMatch = (ended: boolean) => joinFragments(m.phrases.map(phrase => {
+    const like = `%${phrase.split(/[\s_-]+/).filter(Boolean).map(escapeLikePattern).join('%')}%`;
+    return ended
+      ? sqlFragment`f.fact ILIKE ${like} ESCAPE '\\'`
+      : sqlFragment`((NULLIF(plainto_tsquery('${lang}'::regconfig, ${phrase})::text, '') IS NULL OR ${doc} @@ plainto_tsquery('${lang}'::regconfig, ${phrase})) AND f.fact ILIKE ${like} ESCAPE '\\')`;
+  }), ' OR ');
+  return datedBranches(raw, q, ended => sqlFragment`f.source_id = ${named.sourceId}
+         AND (f.entity_slug IS NULL OR NOT (f.entity_slug = ANY(${[...m.excludeSlugs]}::text[])))
+         AND f.valid_from IS NOT NULL
+         AND (${phraseMatch(ended)})`);
+}
+
+/**
+ * The two branches of a dated history arm: the active rows plus the ended rows that are not retired conversation slots
+ * (`endedFactSql()`), each read under the pool's read policy alone, of an active dim_status and `match`, at most `limit`
+ * per branch, each row tagged `is_ended` by its branch. Both branches' rows come back (the caller de-duplicates by id);
+ * without windows each branch is newest `valid_from` first, with windows the rows a window holds (tier 2) or spans
+ * (tier 1) come first, round-robin by window.
+ */
+async function datedBranches(raw: EngineRawRead, q: FactRelevanceQuery, match: (ended: boolean) => SqlFragment): Promise<FactRelevanceRow[]> {
+  const windows = q.dated?.targetWindows?.length ? [...q.dated.targetWindows] : null;
+  const branch = (pool: SqlFragment, extra: SqlFragment, ended: boolean): SqlFragment => {
+    const baseWhere = sqlFragment`${pool}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
+         AND ${match(ended)}`;
     const cols = trustedSql(FACT_POOL_COLUMNS);
     if (!windows) return sqlFragment`SELECT ${cols} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT ${q.limit}`;
     return sqlFragment`WITH w(idx, s, e) AS (
@@ -261,12 +323,35 @@ async function listEntityDatedRows(raw: EngineRawRead, q: FactRelevanceQuery): P
          f._wtier DESC, f.valid_from DESC, f.id DESC
        LIMIT ${q.limit}`;
   };
-  const active = branch(poolWhere(q.scope, undefined), sqlFragment``);
+  const active = branch(poolWhere(q.scope, undefined), sqlFragment``, false);
   const ended = branch(poolWhere(q.scope, { includeExpired: true }),
-    sqlFragment` AND ${endedFactSql()} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
+    sqlFragment` AND ${endedFactSql()} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, true);
   const run = (fragment: SqlFragment) => { const { text, params } = renderFragment(fragment); return raw<FactRelevanceRow>(text, params); };
   const [activeRows, endedRows] = await Promise.all([run(active), run(ended)]);
-  return [...activeRows, ...endedRows];
+  return [...activeRows.map(r => ({ ...r, is_ended: false })), ...endedRows.map(r => ({ ...r, is_ended: true }))];
+}
+
+/**
+ * GST-5166: active, unslotted, dated conversation facts of the given entity keys that hold a transition cue, under the pool's
+ * read policy (expired rows admitted by the policy, then dropped), dated after `minValidFrom` when set: the newest `limit`
+ * per key, ordered by `valid_from`, `id`.
+ */
+async function listUnslottedTransitionRows(raw: EngineRawRead, q: FactRelevanceQuery): Promise<FactRelevanceRow[]> {
+  const u = q.unslotted!;
+  if (!u.entities.length) return [];
+  const floor = u.minValidFrom ? sqlFragment` AND f.valid_from > ${u.minValidFrom}::text::timestamptz` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM (
+       SELECT f.*, ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
+       FROM facts f
+       WHERE ${poolWhere(q.scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+         AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}
+         AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
+         AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
+         AND f.fact ~* ${unslottedTransitionRe()}
+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${u.entities.map(e => e.sourceId)}::text[], ${u.entities.map(e => e.slug)}::text[]))${floor}
+     ) f WHERE f._rn <= ${q.limit}
+     ORDER BY f.valid_from, f.id`);
+  return raw<FactRelevanceRow>(text, params);
 }
 
 export interface UncomparableFactsQuery {
@@ -488,6 +573,36 @@ export async function listFactsFromQuotedPages(raw: EngineRawRead,
   return rows.map(r => Number(r.id));
 }
 
+/** One page a fact was taken from (`listFactQuotedPageMatches`): the page, and whether it changed after the fact was saved. */
+export interface FactQuotedPageMatch { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean }
+
+/**
+ * Every page of a type in `pageTypes` that a fact of `ids` was taken from, by the same three routes as
+ * `listFactsFromQuotedPages` (the page that holds the fact, a recorded derivation input, the page a backstop fact's
+ * `source_session` names; any page row counts, a soft-deleted one too). One row per fact and page, by fact id then page
+ * id. `changed`: the page was updated after the fact was saved, or one of its saved versions was taken after it (a missing
+ * timestamp counts as changed). GST-4961: search/transcript-quote.ts does not quote a fact whose every such page is an
+ * unchanged, verified operator-authored meeting.
+ */
+export async function listFactQuotedPageMatches(raw: EngineRawRead,
+  opts: { ids: readonly number[]; pageTypes: readonly string[]; backstop: readonly [readonly [string, string], readonly [string, string]] }): Promise<FactQuotedPageMatch[]> {
+  if (!opts.ids.length) return [];
+  const [[syncSource, syncPrefix], [putSource, putPrefix]] = opts.backstop;
+  const rows = await raw<{ id: number | string; page_id: number | string; source_id: string; slug: string; type: string; changed: boolean }>(
+    `SELECT DISTINCT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
+       SELECT p.id AS page_id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
+       UNION ALL
+       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
+       UNION ALL
+       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
+         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
+         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
+     ) m WHERE f.id = ANY($1::bigint[]) ORDER BY f.id, m.page_id`,
+    [[...new Set(opts.ids.map(Number))], [...opts.pageTypes], syncSource, syncPrefix, putSource, putPrefix]);
+  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug, type: r.type, changed: r.changed === true }));
+}
+
 /**
  * Refuses an owner-tier floor that names no trust tier. Without this, Postgres refuses the missing rank in its driver
  * (UNDEFINED_VALUE) while PGLite binds NULL and returns no fact, so one call answers differently per engine.
@@ -688,10 +803,9 @@ export interface LiveEntityPageRow { slug: string; title: string | null; type: s
  * among them and withholds a restricted page from a world-visibility fact.
  */
 export async function listLiveEntityPages(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<LiveEntityPageRow[]> {
-  const head = `SELECT p.slug, p.title, p.type, (${withoutCallerAccess(() => privatePagesFilterFragment('p'))}) AS world_readable FROM pages p
-    WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND NOT `;
-  const { text } = renderFragment(sqlFragment`${trustedSql(head)}${trustedSql(retiredPageSql('p'))}`);
-  return raw<LiveEntityPageRow>(text, [sourceId, slugs]);
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.title, p.type, (${trustedSql(withoutCallerAccess(() => privatePagesFilterFragment('p')))}) AS world_readable FROM pages p
+    WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.slug = ANY(${slugs}::text[]) AND NOT ${trustedSql(retiredPageSql('p'))}`);
+  return raw<LiveEntityPageRow>(text, params);
 }
 
 const LIVE_ENTITY_PAGE = 'SELECT p.slug, p.type FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ';
@@ -788,7 +902,18 @@ export async function softDeleteDerivedPages(raw: EngineRawRead, ids: number[], 
  * #9653). Runs in the caller's transaction.
  */
 export async function markNeedsRederive(raw: EngineRawRead, table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]): Promise<void> {
-  await raw(MARK_NEEDS_REDERIVE_SQL, [table, ids, sourceId, requestId, reason, hiddenNow]);
+  await raw(MARK_NEEDS_REDERIVE_SQL, [table, ids, sourceId, requestId, reason, hiddenNow, rederiveRowIds(ids)]);
+  if (table === 'takes' && ids.length > 0) {
+    const numeric = ids.filter(id => /^(0|[1-9][0-9]{0,17})$/.test(id) || (/^[1-9][0-9]{18}$/.test(id) && id <= '9223372036854775807'));
+    if (numeric.length > 0) {
+      await raw(
+        `UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
+          WHERE id IN (SELECT DISTINCT page_id FROM takes WHERE id = ANY($1::bigint[]))
+            AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`,
+        [numeric],
+      );
+    }
+  }
 }
 
 export interface MemberPageWithdrawalQuery {

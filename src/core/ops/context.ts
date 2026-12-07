@@ -28,6 +28,7 @@ import { stampEvidence, type EvidenceOpts } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { SearchResult, HybridSearchMeta, PageReadScope, PageReadPolicy } from '../types.ts';
 import { ownerWidened, resolveExcludePrivatePages, isPrivatePage } from '../search/private-visibility.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { assertMemberPageWriter, assertScopePageWriter } from '../access/member-facts.ts';
 import { pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
 
@@ -1117,19 +1118,25 @@ export async function requireWritablePage(
   });
   // GBRA-218 / GBRA-431: a page the remote caller cannot read answers exactly as a missing slug. A delegated subagent
   // write keeps its own privacy refusal below.
-  const hidden = !!writable && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, ctx.viaSubagent === true);
+  const hidden = (!!writable || allowCreate) && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, ctx.viaSubagent === true);
+  const outsideDelegatedVisibility = () => opError('permission_denied', `${operation}: this page is outside your write visibility.`,
+    'The page is private and this delegated write cannot see it; choose a different slug, or report the refusal to the user.');
   if (writable && !hidden) {
     if (ctx.viaSubagent === true && ctx.auth && isPrivatePage(writable)
       && await resolveExcludePrivatePages(ctx.engine, ctx.remote)) {
-      throw opError('permission_denied', `${operation}: this page is outside your write visibility.`,
-        'The page is private and this delegated write cannot see it; choose a different slug, or report the refusal to the user.');
+      throw outsideDelegatedVisibility();
     }
     return;
   }
-  if (allowCreate) {
-    if (hidden) throw pageNotVisibleError();
-    return;
+  if (allowCreate && hidden) throw pageNotVisibleError();
+  // A delegated write judged by member access alone cannot see a page hidden only by privacy (a Rust brain's member
+  // read answers no page for it): it gets the delegated refusal it gets when its read finds the page, never a create.
+  // A page its member access hides still answers as missing below.
+  if (ctx.viaSubagent === true && !writable && !hidden) {
+    const accessHidden = !allowCreate && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug, true);
+    if (!accessHidden && await remoteTargetHidden(ctx.engine, ctx.remote, writeSource, slug)) throw outsideDelegatedVisibility();
   }
+  if (allowCreate) return;
 
   const visibleScope = federatedSearchScope(ctx);
   // GBRA-218: the diagnostic reads only the other sources, under the caller's read policy, so a page the caller cannot
@@ -1137,7 +1144,7 @@ export async function requireWritablePage(
   const otherSources = (visibleScope.sourceIds ?? (visibleScope.sourceId !== undefined ? [visibleScope.sourceId] : [])).filter(id => id !== writeSource);
   if (otherSources.length) {
     const visible = await ctx.engine.getPage(slug, await readPolicyOpts(ctx, { sourceIds: otherSources }));
-    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, slug)) {
+    if (visible && !await remoteTargetHidden(ctx.engine, ctx.remote, visible.source_id, slug) && !await isPageHiddenByRederive(ctx.engine, visible)) {
       throw opError(
         'permission_denied',
         `${operation}${endpoint === 'page' ? '' : ` ${endpoint}`} page "${slug}" is readable from source "${visible.source_id}" but this client writes to source "${writeSource}".`,

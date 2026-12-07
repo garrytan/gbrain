@@ -1,6 +1,6 @@
 /** Config members: key and value strings in the store's `config` table (BrainEngine getConfig .. getAllConfig, getConfigValues). */
 import { assertReservedConfigWrite } from '../../config-snapshot.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { assertStoreSerializedTransactions, storeCall, type StoreMember } from './common.ts';
 
 export const getConfig: StoreMember<[key: string], string | null> = (brain, key) =>
   storeCall({ member: 'getConfig' }, () => brain.getConfig(key));
@@ -26,8 +26,15 @@ export const listConfigKeys: StoreMember<[prefix: string], string[]> = (brain, p
 export const getAllConfig: StoreMember<[], Record<string, string>> = (brain) =>
   storeCall({ member: 'getAllConfig' }, () => brain.getAllConfig());
 
-export const getConfigValues: StoreMember<[keys: readonly string[]], Array<{ key: string; value: string }>> = (brain, keys) =>
-  storeCall({ member: 'getConfigValues' }, () => brain.getConfigValues([...keys]));
+/**
+ * `forShare` is the SQL engines' `FOR SHARE` on the config rows: a store call takes no lock, so it is a lock skip and
+ * runs only where the skip is safe (one writer at a time, or multi-user mode, where the transaction's read set holds the
+ * rows and a change committed before its commit reruns it; lock-skip-guarantees.ts).
+ */
+export const getConfigValues: StoreMember<[keys: readonly string[], opts?: { forShare?: boolean }], Array<{ key: string; value: string }>> = async (brain, keys, opts) => {
+  if (opts?.forShare) assertStoreSerializedTransactions(brain, 'getConfigValues');
+  return storeCall({ member: 'getConfigValues' }, () => brain.getConfigValues([...keys]));
+};
 
 /** `LIKE 'schema_pack.source.%'`: each `_` matches any one character, `%` any run, and the rest literally. */
 const SCHEMA_PACK_SOURCE_KEY = /^schema.pack\.source\./su;

@@ -19,12 +19,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { CONTRACT_VERSION, cliRenderContext, invalidArgument, jsonText, renderAction, shellQuote, type Action, type Actor, type CliErrorRender, type Effect, type RenderContext, type RenderedAction } from './agent-output.ts';
-import { actionCommandField, AGENT_FIELD_MAX, agentBlock, argvCommand, commandField } from './agent-markers.ts';
+import { actionCommandField, AGENT_FIELD_MAX, argvCommand, commandField, directiveBlock } from './agent-markers.ts';
 import { writeJsonDocument } from './cli-force-exit.ts';
 import { recordAgentContractEvent } from './agent-contract-log.ts';
 import { gbrainPath } from './config.ts';
 import { PREAPPROVE_PAID_MAX_USD_PER_RUN, PREAPPROVE_PERSISTENT_INSTALL, preapprovalCommand, readConsentPreapprovals, type ConsentPreapprovals } from './consent-preapproval.ts';
-import { isInteractive, readLine, type LineRead } from './interaction.ts';
+import { isHumanStdout, isInteractive, readLine, type LineRead } from './interaction.ts';
 import { OperationError, opError } from './ops/contract.ts';
 import { SPEND_POSTURE_CONFIG_KEY, normalizeSpendPosture } from './spend-posture.ts';
 
@@ -343,7 +343,7 @@ function previewChangedError(req: ConsentRequest, expected: string): OperationEr
  * Human: the `[AGENT]` block (fenced `[SHOW USER]` relay of user_message) on
  * stdout and the one-line error on stderr. Pure: callers write the strings.
  */
-export function renderConsentRefusal(p: ConfirmationPayload, opts: { json: boolean }): CliErrorRender {
+export function renderConsentRefusal(p: ConfirmationPayload, opts: { json: boolean; human?: boolean }): CliErrorRender {
   if (opts.json) return { stdout: `${jsonText(p, 2)}\n`, exitCode: 3 };
   // GCH5-05: each command prints whole or not at all; the field budget is agentBlock's cap.
   const preview = p.preview ? actionCommandField(' To look first (read-only): ', p.preview, AGENT_FIELD_MAX - 'Nothing runs; nothing was changed.'.length) ?? '' : '';
@@ -352,7 +352,7 @@ export function renderConsentRefusal(p: ConfirmationPayload, opts: { json: boole
   const preapprove = !preapproveArgv ? '' : 'command' in preapproveArgv
     ? commandField(preapprovePrefix, preapproveArgv.command, AGENT_FIELD_MAX / 2) : `${preapprovePrefix}${preapproveArgv.unavailable}`;
   const run = actionCommandField('', p.fix, AGENT_FIELD_MAX - (preapprove ? preapprove.length + 3 : 0));
-  const block = agentBlock({
+  const block = directiveBlock({
     ask: p.user_message,
     why: p.why,
     risk: p.risk,
@@ -361,13 +361,13 @@ export function renderConsentRefusal(p: ConfirmationPayload, opts: { json: boole
     next: p.fix.next,
     if_yes: [run, preapprove].filter(Boolean).join(' — '),
     if_no: `Nothing runs; nothing was changed.${preview}`,
-  }, { showUser: p.user_message });
+  }, { showUser: p.user_message, human: opts.human });
   return { stdout: block, stderr: `Error [confirmation_required]: ${p.message}\n`, exitCode: 3 };
 }
 
 /** Write a refusal and return its exit code (3). The one way a CLI handler reports `confirmation_required`. */
-export function printConsentRefusal(e: ConsentRefusal, opts: { json: boolean }): number {
-  const out = renderConsentRefusal(e.consent, opts);
+export function printConsentRefusal(e: ConsentRefusal, opts: { json: boolean; human?: boolean }): number {
+  const out = renderConsentRefusal(e.consent, { ...opts, human: opts.human ?? isHumanStdout() });
   // D2: under the --json guard only writeStdoutFinal reaches fd 1 (the payload / [AGENT] block is the final document).
   if (out.stdout) void writeJsonDocument(out.stdout, t => process.stdout.write(t));
   if (out.stderr) process.stderr.write(out.stderr);

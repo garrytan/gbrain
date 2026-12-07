@@ -24,7 +24,7 @@ import { dirname, join, relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { loadRustAddon, loadRustEngineAddon, type RustAddonLoaderDeps } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { parseRustAddonManifest, RUST_ENGINE_ABI, type RustAddonManifest } from '../src/core/rust-engine/addon-manifest.ts';
+import { parseRustAddonManifest, RUST_ABORTED_TRANSACTION_REVISION, RUST_ENGINE_ABI, type RustAddonManifest } from '../src/core/rust-engine/addon-manifest.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const TARGET = detectAddonTarget();
@@ -260,6 +260,48 @@ describe('GBRAIN_RUST_ENGINE_ADDON (development override)', () => {
         .toMatchObject({ code: 'rust_engine_addon_missing', reason: 'override_not_found' });
     }
     expect(existsSync(h.rustDir)).toBe(false);
+  });
+
+  test('an addon whose Brain has no checkTransaction is rust_engine_addon_mismatch (engine_abi), not loaded', async () => {
+    // An addon built from source older than the rollback-only transaction state reports the same engine_abi, but the
+    // engine's settings members and its commit call checkTransaction: without it they would fail at the first call, not at load.
+    const h = gbrainHome();
+    const dummy = join(h.home, 'old-build.node');
+    writeFileSync(dummy, 'x');
+    const env = { GBRAIN_RUST_ENGINE_ADDON: dummy };
+    const exports = (Brain?: unknown) => () => ({ target: h.deps.target, engineAbi: RUST_ENGINE_ABI, abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION, engineBuild: 'e'.repeat(64), catalogVersion: 1, formatVersions: [], ...(Brain ? { Brain } : {}) });
+    for (const Brain of [undefined, class {}, class { checkTransaction = 'not a method'; }]) {
+      const refused = await refusal(loadRustAddon({ ...h.deps, env, dlopen: exports(Brain) }));
+      expect(refused).toMatchObject({ code: 'rust_engine_addon_mismatch', reason: 'engine_abi' });
+      expect(refused.message).toContain('checkTransaction');
+    }
+    const current = await loadRustAddon({ ...h.deps, env, dlopen: exports(class { checkTransaction() { return Promise.resolve(); } }) });
+    expect(current.target).toBe(h.deps.target!);
+  });
+
+  test('a local build with checkTransaction but an older aborted-transaction revision is rust_engine_addon_mismatch (engine_abi)', async () => {
+    // A build between the first rollback-only state and the guarded write trust members has checkTransaction, but its
+    // readWriteTrust and applyWriteTrust still answer on an aborted transaction; the development override loads it too.
+    const h = gbrainHome();
+    const dummy = join(h.home, 'mid-build.node');
+    writeFileSync(dummy, 'x');
+    const env = { GBRAIN_RUST_ENGINE_ADDON: dummy };
+    const Brain = class { checkTransaction() { return Promise.resolve(); } };
+    const exports = (extra: Record<string, unknown>) => () => ({ target: h.deps.target, engineAbi: RUST_ENGINE_ABI, engineBuild: 'e'.repeat(64), catalogVersion: 1, formatVersions: [], Brain, ...extra });
+    for (const extra of [{}, { abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION - 1 }, { abortedTransactionRevision: String(RUST_ABORTED_TRANSACTION_REVISION) },
+      // Not a whole number: a revision must be a safe integer at least the one this source needs.
+      { abortedTransactionRevision: Number.NaN }, { abortedTransactionRevision: Number.POSITIVE_INFINITY }, { abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION + 0.5 }]) {
+      const refused = await refusal(loadRustAddon({ ...h.deps, env, dlopen: exports(extra) }));
+      expect(refused).toMatchObject({ code: 'rust_engine_addon_mismatch', reason: 'engine_abi' });
+      expect(refused.message).toContain('abortedTransactionRevision');
+    }
+    const current = await loadRustAddon({ ...h.deps, env, dlopen: exports({ abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION }) });
+    expect(current.abortedTransactionRevision).toBe(RUST_ABORTED_TRANSACTION_REVISION);
+  });
+
+  withAddon('the built addon reports the aborted-transaction revision this source needs', async () => {
+    const addon = await loadRustAddon({ ...gbrainHome().deps, env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    expect(addon.abortedTransactionRevision).toBe(RUST_ABORTED_TRANSACTION_REVISION);
   });
 });
 

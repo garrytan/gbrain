@@ -4,15 +4,19 @@ import { chunkGenerationProbe, currentTextProjectionFilter, protectedBodyFilter,
 import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { ownerWidened } from './private-visibility.ts';
 import { relationshipFilterSql } from '../link-validity.ts';
+import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 
 /** Narrow query dependency shared by both engines. */
 export type ReadQuery = <T = Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<T[]>;
 type PageRef = { slug: string; source_id: string };
 
+function enrichmentPageFilter(alias: string, scope: PageReadScope | undefined, params: unknown[]): string {
+  return scope ? pageReadFilter(alias, scope, params, true) : rederiveHiddenSql('pages', alias);
+}
+
 function originFilter(scope: PageReadScope | undefined, params: unknown[]): string {
-  if (!scope) return 'TRUE';
-  const filter = pageReadFilter('origin', scope, params, true);
+  const filter = enrichmentPageFilter('origin', scope, params);
   return `(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${filter}))`;
 }
 
@@ -24,8 +28,8 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
   const limit = Math.min(Math.max(1, opts?.limit ?? 50), 200);
   const params: unknown[] = [seeds, depth, limit];
   const policy = hasReadPolicy(opts) ? opts : undefined;
-  const seed = pageReadFilter('p', policy, params, !!policy);
-  const step = pageReadFilter('p2', policy, params, !!policy);
+  const seed = enrichmentPageFilter('p', policy, params);
+  const step = enrichmentPageFilter('p2', policy, params);
   const origin = originFilter(policy, params);
   let seedIdentities = '';
   if (opts?.seedRefs !== undefined) {
@@ -248,19 +252,19 @@ export async function readBacklinkCounts(query: ReadQuery, ids: number[], scope?
   const result = new Map(ids.map(id => [id, 0]));
   if (!ids.length) return result;
   const params: unknown[] = [ids];
-  const target = pageReadFilter('p', scope, params, !!scope);
-  const contributor = pageReadFilter('contributor', scope, params, true);
+  const target = enrichmentPageFilter('p', scope, params);
+  const contributor = enrichmentPageFilter('contributor', scope, params);
   const origin = originFilter(scope, params);
   // Distinct linking pages, not link rows: duplicate edges (several link
   // types between one pair) and self-links would inflate the boost
   // (adjacency's COUNT(DISTINCT) shape). A policy additionally requires live,
-  // authorized contributors; the trusted unscoped call counts every page.
+  // authorized contributors; the trusted unscoped call counts every unmarked page.
   const rows = await query<{ page_id: number; cnt: number }>(`
     SELECT p.id AS page_id, COUNT(DISTINCT l.from_page_id)::int AS cnt
     FROM pages p LEFT JOIN links l ON l.to_page_id = p.id
       AND l.from_page_id <> p.id
       AND l.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('l')}
-      ${scope ? `AND EXISTS (SELECT 1 FROM pages contributor WHERE contributor.id = l.from_page_id AND ${contributor}) AND ${origin}` : ''}
+      AND EXISTS (SELECT 1 FROM pages contributor WHERE contributor.id = l.from_page_id AND ${contributor}) AND ${origin}
     WHERE p.id = ANY($1::int[]) AND ${target} GROUP BY p.id`, params);
   for (const row of rows) result.set(Number(row.page_id), Number(row.cnt));
   return result;
@@ -277,8 +281,8 @@ export async function readAdjacencyBoosts(query: ReadQuery, ids: number[], scope
     return id;
   }).join(',')}]::int[]`;
   const params: unknown[] = [];
-  const from = pageReadFilter('p', scope, params, !!scope);
-  const to = pageReadFilter('t', scope, params, !!scope);
+  const from = enrichmentPageFilter('p', scope, params);
+  const to = enrichmentPageFilter('t', scope, params);
   const origin = originFilter(scope, params);
   const rows = await query<{ to_page_id: number; hits: number; cross_source_hits: number }>(`
     SELECT l.to_page_id, COUNT(DISTINCT l.from_page_id)::int AS hits,
@@ -294,7 +298,7 @@ export async function readAdjacencyBoosts(query: ReadQuery, ids: number[], scope
 export async function readContentFlags(query: ReadQuery, ids: number[], scope?: PageReadScope): Promise<Map<number, { reason: string; detail: string }>> {
   if (!ids.length) return new Map();
   const params: unknown[] = [ids];
-  const filter = pageReadFilter('p', scope, params, !!scope);
+  const filter = enrichmentPageFilter('p', scope, params);
   const rows = await query<{ id: number; reason: string | null; detail: string | null }>(`
     SELECT p.id, p.frontmatter->'content_flag'->>'reason' AS reason,
       p.frontmatter->'content_flag'->>'detail' AS detail FROM pages p
@@ -305,7 +309,7 @@ export async function readContentFlags(query: ReadQuery, ids: number[], scope?: 
 export async function readExtractionStates(query: ReadQuery, ids: number[], scope?: PageReadScope): Promise<Map<number, { unverified: boolean; status: string }>> {
   if (!ids.length) return new Map();
   const params: unknown[] = [ids];
-  const filter = pageReadFilter('p', scope, params, !!scope);
+  const filter = enrichmentPageFilter('p', scope, params);
   const rows = await query<{ id: number; status: string; unverified: boolean }>(`
     SELECT p.id, p.frontmatter->>'status' AS status, (${unverifiedExtractionFragment('p')}) AS unverified
     FROM pages p WHERE p.id = ANY($1::int[]) AND p.frontmatter->>'status' IS NOT NULL AND ${filter}`, params);
@@ -315,7 +319,7 @@ export async function readExtractionStates(query: ReadQuery, ids: number[], scop
 export async function readEffectiveDates(query: ReadQuery, refs: PageRef[], scope?: PageReadScope): Promise<Map<string, Date>> {
   if (!refs.length) return new Map();
   const params: unknown[] = [refs.map(r => r.slug), refs.map(r => r.source_id)];
-  const filter = pageReadFilter('p', scope, params, !!scope);
+  const filter = enrichmentPageFilter('p', scope, params);
   const rows = await query<{ slug: string; source_id: string; ts: string | Date }>(`
     SELECT p.slug, p.source_id, COALESCE(p.effective_date, p.updated_at, p.created_at) AS ts
     FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(slug, source_id)
@@ -326,7 +330,7 @@ export async function readEffectiveDates(query: ReadQuery, refs: PageRef[], scop
 export async function readSalienceScores(query: ReadQuery, refs: PageRef[], scope?: PageReadPolicy): Promise<Map<string, number>> {
   if (!refs.length) return new Map();
   const params: unknown[] = [refs.map(r => r.slug), refs.map(r => r.source_id)];
-  const filter = pageReadFilter('p', scope, params, !!scope);
+  const filter = enrichmentPageFilter('p', scope, params);
   const restricted = scope?.takesHoldersAllowList !== undefined;
   let holder = '';
   if (restricted) {
@@ -335,10 +339,10 @@ export async function readSalienceScores(query: ReadQuery, refs: PageRef[], scop
   }
   const rows = await query<{ slug: string; source_id: string; score: number }>(`
     SELECT p.slug, p.source_id,
-      (${restricted ? '0' : 'COALESCE(p.emotional_weight, 0) * 5'} + ln(1 + COUNT(DISTINCT t.id))) AS score
+      (${restricted ? '0' : `CASE WHEN ${pageHasMarkedTakeSql('p')} THEN 0 ELSE COALESCE(p.emotional_weight, 0) * 5 END`} + ln(1 + COUNT(DISTINCT t.id))) AS score
     FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(slug, source_id)
       ON p.slug = u.slug AND p.source_id = u.source_id
-    LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE ${holder}
+    LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE AND ${rederiveHiddenSql('takes', 't')} ${holder}
     WHERE ${filter} GROUP BY p.id`, params);
   return new Map(rows.map(row => [`${row.source_id}::${row.slug}`, Number(row.score)]));
 }

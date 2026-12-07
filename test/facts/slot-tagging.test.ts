@@ -170,6 +170,96 @@ describe('through extract-conversation-facts', () => {
     expect(rows.every(r => r.dimension === null)).toBe(true);
     expect(result.slot_tagging_failed).toBe(1);
   });
+
+  test('GST-4871 remaps unbacked indices after purge/withdrawal filtering so surviving unbacked rows stay eligible and fuzzy rows never inherit shifted unbacked keys', async () => {
+    const purgedClaim = 'Owner moved to Seattle.';
+    const [{ h: purgedHash }] = await engine.executeRaw<{ h: string }>('SELECT gbrain_fact_fingerprint($1) AS h', [purgedClaim]);
+    await engine.insertFactPurge({
+      sourceId: 'default',
+      visibility: 'world',
+      subject: 'memory/owner',
+      factHash: purgedHash!,
+      requestId: null,
+      actor: 'test',
+      reason: 'withdrawn owner claim',
+    });
+
+    const slug = 'conversations/2026-03-10/unbacked-remap';
+    await engine.putPage(slug, {
+      type: 'conversation' as never,
+      title: 'Conversation 2026-03-10 remap',
+      compiled_truth: body('Beta Labs upgraded to the Enterprise plan.'),
+      timeline: '',
+      frontmatter: { date: '2026-03-10' },
+    });
+    const extractedPayload = JSON.stringify({
+      facts: [
+        // Row 0: owner subject without trusted speaker_owner -> moved to null -> purged -> DROPPED from kept
+        { fact: purgedClaim, kind: 'event', entity: 'memory/owner', confidence: 1, notability: 'high' },
+        // Row 1: unbacked full name -> survives at k=0 and MUST remap from index 1 to 0
+        { fact: 'Beta Labs upgraded to the Enterprise plan.', kind: 'event', entity: 'Beta Labs', confidence: 1, notability: 'high' },
+        // Row 2: prefix/fuzzy match (non-exact, NOT unbacked) -> survives at k=1 and MUST NOT inherit pre-filter unbacked key 1
+        { fact: 'Alice works from Lisbon.', kind: 'fact', entity: 'alice', confidence: 1, notability: 'high' },
+      ],
+    });
+    const seen = stub(opts => opts.system === SLOT_TAG_SYSTEM
+      ? reply('{"slots":[{"i":1,"dimension":"plan","value":"Enterprise"}]}')
+      : reply(extractedPayload));
+    const spy = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await runExtractConversationFactsCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, overrideDisabled: true });
+    } finally {
+      spy.mockRestore();
+    }
+
+    const tagCalls = seen.filter(o => o.system === SLOT_TAG_SYSTEM);
+    expect(tagCalls).toHaveLength(1);
+    expect(tagCalls[0]!.messages).toEqual([{
+      role: 'user',
+      content: '1. [Beta Labs] Beta Labs upgraded to the Enterprise plan.',
+    }]);
+
+    const stored = await engine.executeRaw<{ fact: string; entity_slug: string | null; dimension: string | null; value: string | null }>(
+      "SELECT fact, entity_slug, dimension, value FROM facts WHERE source_markdown_slug = $1 AND fact NOT LIKE 'EXTRACTION_%' ORDER BY id",
+      [slug],
+    );
+    expect(stored.map(r => [r.fact, r.entity_slug, r.dimension, r.value])).toEqual([
+      ['Beta Labs upgraded to the Enterprise plan.', 'beta-labs', 'plan', 'Enterprise'],
+      ['Alice works from Lisbon.', ALICE, null, null],
+    ]);
+
+    // Also verify out-of-bounds shift when fuzzy row sits before surviving unbacked row (row 0 dropped, row 1 fuzzy -> k=0, row 2 unbacked -> k=1)
+    const slug2 = 'conversations/2026-03-10/unbacked-remap-oob';
+    await engine.putPage(slug2, {
+      type: 'conversation' as never,
+      title: 'Conversation 2026-03-10 remap oob',
+      compiled_truth: body('Gamma Labs switched to the Pro plan.'),
+      timeline: '',
+      frontmatter: { date: '2026-03-10' },
+    });
+    const extractedOob = JSON.stringify({
+      facts: [
+        { fact: purgedClaim, kind: 'event', entity: 'memory/owner', confidence: 1, notability: 'high' },
+        { fact: 'Alice works from Porto.', kind: 'fact', entity: 'alice', confidence: 1, notability: 'high' },
+        { fact: 'Gamma Labs switched to the Pro plan.', kind: 'event', entity: 'Gamma Labs', confidence: 1, notability: 'high' },
+      ],
+    });
+    const seen2 = stub(opts => opts.system === SLOT_TAG_SYSTEM
+      ? reply('{"slots":[{"i":1,"dimension":"plan","value":"Pro"}]}')
+      : reply(extractedOob));
+    const spy2 = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await runExtractConversationFactsCore(engine, { sourceId: 'default', slugs: [slug2], sleepMs: 0, overrideDisabled: true });
+    } finally {
+      spy2.mockRestore();
+    }
+    const tagCalls2 = seen2.filter(o => o.system === SLOT_TAG_SYSTEM);
+    expect(tagCalls2).toHaveLength(1);
+    expect(tagCalls2[0]!.messages).toEqual([{
+      role: 'user',
+      content: '1. [Gamma Labs] Gamma Labs switched to the Pro plan.',
+    }]);
+  });
 });
 
 test('the --dry-run estimate adds one tagging call per segment at its largest', async () => {

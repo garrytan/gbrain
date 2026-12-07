@@ -84,6 +84,7 @@ for (const kind of testBackends()) {
         ...(as.actor !== undefined ? { actor: { header: as.actor } } : {}),
         ...(extra.sessionId ? { sessionId: extra.sessionId } : {}),
         metaHook: (name, ctx) => getBrainHotMemoryMeta(name, ctx),
+        includeMeta: true,
       });
       const text = out.content.map(c => c.text).join('\n');
       let json: Record<string, any> = {};

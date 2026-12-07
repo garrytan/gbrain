@@ -271,16 +271,15 @@ export async function selfTest(message) {
 `;
 
 const OPENCLAW_REBUILD = "harness: 'openclaw' }, { home })";
-const OPENCLAW_COMMIT = "if (p && loaded.lib) loaded.lib.commitSessionAsync(home, p.key, p.delta).catch(() => {});\n    return;";
+const OPENCLAW_COMMIT_ACK = "type: 'committed'";
 
-/** The OpenClaw worker with two changes: rebuilds use harness pi, and every commit is acknowledged once it settles. */
+/** The OpenClaw worker with rebuilds targeted to harness pi (commit acknowledgements are native in the OpenClaw worker). */
 export function piSkillWorkerJs(): string {
   const base = openclawSkillWorkerJs();
-  if (!base.includes(OPENCLAW_REBUILD) || !base.includes(OPENCLAW_COMMIT)) throw new Error('the OpenClaw resolver worker changed shape; update piSkillWorkerJs');
+  if (!base.includes(OPENCLAW_REBUILD) || !base.includes(OPENCLAW_COMMIT_ACK)) throw new Error('the OpenClaw resolver worker changed shape; update piSkillWorkerJs');
   return base
     .replace('// Managed by gbrain setup openclaw (gbrain-skill-resolver worker thread)', '// Managed by gbrain setup pi (gbrain-skill-resolver worker thread)')
-    .replace(OPENCLAW_REBUILD, "harness: 'pi' }, { home })")
-    .replace(OPENCLAW_COMMIT, "const ack = () => parentPort.postMessage({ type: 'committed', id: m.id });\n    if (p && loaded.lib) loaded.lib.commitSessionAsync(home, p.key, p.delta).then(ack, ack); else ack();\n    return;");
+    .replace(OPENCLAW_REBUILD, "harness: 'pi' }, { home })");
 }
 
 export function piSkillLoaderJs(c: PiLoaderConstants): string {

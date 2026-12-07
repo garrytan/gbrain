@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
-import { assertPhysicalRoot, movedPhysicalRootRefusal } from './physical-root.ts';
+import { assertPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
 import { inspectRelocatedPhysicalRoot, PHYSICAL_ROOT_MARKER, physicalRootError, readPhysicalRootReservation } from './physical-root-record.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
@@ -14,6 +14,7 @@ import { completeWrite, lockCounters } from './journal.ts';
 import { principalKey, requestPrincipal, type WriteRequest } from './model.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { discoverGitRoot } from '../sync-git.ts';
+import { checkoutGitMetadata } from './root-registry.ts';
 
 export type TopologyBinding=WorktreeBinding & { unbound?:boolean };
 
@@ -92,16 +93,17 @@ function assertBindingPhysicalRoot(item: TopologyBinding, sourceId: string, addi
  * new root. Read-only: it takes no lock and writes no stamp, reservation or row.
  */
 export async function inspectTopologyPhysicalRoot(engine: BrainEngine, sourceId: string, additionalRoot?: string,
-  opts: { relocation?: boolean; operation?: string } = {}): Promise<void> {
+  opts: { relocation?: boolean; operation?: string; requestedPath?: string } = {}): Promise<void> {
   const binding = await getWorktreeBinding(engine, sourceId);
   if (binding && binding.owner_host_id === hostIdFor(engine) && binding.coordination_path) assertBindingPhysicalRoot(binding, sourceId, additionalRoot, opts);
-  if (additionalRoot && (opts.operation === 'add' || opts.operation === 'claim')) await inspectClaimedPhysicalRoot(engine, sourceId, additionalRoot, opts.operation, hostIdFor(engine));
+  if (additionalRoot && (opts.operation === 'add' || opts.operation === 'claim')) await inspectClaimedPhysicalRoot(engine, sourceId, additionalRoot, opts.operation, hostIdFor(engine), opts.requestedPath);
 }
 
 /** #8625: the checkout root a claim of `path` reserves (its Git top, as claimWorktree resolves it), or null for a missing path. */
 export function claimedWorktreeRoot(path: string): string | null {
   let root: string;
   try { root = realpathSync(path); } catch { return null; }
+  if (!checkoutGitMetadata(root)) return root;
   try { return realpathSync(discoverGitRoot(root)); } catch { return root; }
 }
 
@@ -110,10 +112,12 @@ export function claimedWorktreeRoot(path: string): string | null {
  * `physical_root_moved` when it is a checkout of this host that moved. The claim reserves `root` itself only when no
  * local binding encloses it (otherwise it reuses that worktree's root), so only then does this predict the refusal.
  */
-export async function inspectClaimedPhysicalRoot(engine: BrainEngine, sourceId: string, root: string, operation: 'add' | 'claim', hostId: string | null): Promise<void> {
-  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root)) return;
+export async function inspectClaimedPhysicalRoot(engine: BrainEngine, sourceId: string, root: string, operation: 'add' | 'claim', hostId: string | null, requestedPath?: string): Promise<void> {
   const local = hostId ? await (await engine.topologyStore()).hostBindingPaths(hostId) : [];
   if (local.some(row => row.local_path && containsPath(row.local_path, root))) return;
+  const foreign = await foreignPhysicalRootRefusalFor(engine, root, { sourceId, operation, requestedPath });
+  if (foreign) throw foreign;
+  if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root)) return;
   throw await movedPhysicalRootRefusal(engine, root, { sourceId, operation }, hostId) ?? physicalRootError();
 }
 

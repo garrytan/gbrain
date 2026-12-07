@@ -55,7 +55,7 @@ export const BOOT_WITHOUT_INITIALIZE_MS = 1000;
 
 /** Skill resource reads dispatch ops, so they wait for the deferred boot; listing does not. */
 function bootGatedReads(skills: SkillResources, awaitBoot: () => Promise<void>): SkillResources {
-  return { list: () => skills.list(), read: async uri => { await awaitBoot(); return skills.read(uri); } };
+  return { list: () => skills.list(), read: async (uri, requestMeta, session) => { await awaitBoot(); return skills.read(uri, requestMeta, session); } };
 }
 
 /**
@@ -217,10 +217,14 @@ export async function stdioVisibleTools<T extends OperationMeta>(
   surfacedOps: T[],
 ): Promise<T[]> {
   let scopes: readonly string[] = [];
+  let scopedAllowedOps: readonly string[] | null = null;
   if (surfacedOps.some(op => op.requiredScopes?.length) && !isEngineDegraded(engine)) {
     try {
       const verified = await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'));
-      if (verified.remote) scopes = verified.grant.scopes;
+      if (verified.remote) {
+        scopes = verified.grant.scopes;
+        scopedAllowedOps = verified.grant.operations;
+      }
     } catch {}
   }
   // Degraded serve (db-availability 4c): fail-closed WITHOUT touching the
@@ -243,7 +247,10 @@ export async function stdioVisibleTools<T extends OperationMeta>(
   // Agent contract v1 (A2): the one callability predicate. The surface was
   // applied by the caller (surfacedOps), so 'full' here adds no filter.
   const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled);
-  return surfacedOps.filter(op => isCallable(op, { transport: 'stdio', surface: 'full', scopes, publishGates }));
+  return surfacedOps.filter(op =>
+    isCallable(op, { transport: 'stdio', surface: 'full', scopes, publishGates })
+    && (!op.requiredScopes?.length || scopedAllowedOps == null || scopedAllowedOps.includes(op.name)),
+  );
 }
 
 // ─── #4409: in-flight stdio RPC tracking ────────────────────────────────
@@ -291,6 +298,10 @@ function stdioSurfaceSession(
     surface: clampSurface(opts.surface ?? 'full'), source: opts.surfaceSource ?? (opts.surface ? 'flag' : 'default'), readOnly: opts.access === 'read-only',
     onWiden: ({ from, to, added }) => {
       process.stderr.write(`[gbrain-serve] surface_widened from=${from} to=${to} op=request_tools added=${added.length}\n`);
+      Promise.resolve(server()?.sendToolListChanged()).catch(() => { /* best-effort */ });
+    },
+    onEnablePack: ({ pack, added }) => {
+      process.stderr.write(`[gbrain-serve] pack_enabled pack=${pack} op=request_tools added=${added.length}\n`);
       Promise.resolve(server()?.sendToolListChanged()).catch(() => { /* best-effort */ });
     },
   });
@@ -430,16 +441,16 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
         if (verified.remote) scopes = verified.grant.scopes;
       } catch {}
     }
-    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId,
+    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId, ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
       available_operations: available,
       administration: mcpAdministrationGuidance(),
       shared_skills: { protocol_version: 2, catalog: available.includes('list_skills') && available.includes('get_skill'),
         can_join: available.includes('join_brain'), can_edit: available.includes('put_skill') && available.includes('delete_skill'), native_activation: 'unverified' },
       ...await stdioCapabilityReadiness(engine, config),
       note: 'This local MCP pipe has no OAuth profile; agent-facing operation restrictions still apply.' };
-  }, bootGatedReads(createSkillResources(engine, async () => {
+  }, bootGatedReads(createSkillResources(engine, async requestMeta => {
     const scope = await resolveMcpStdioSourceScope(engine);
-    return { remote: true, transport: 'stdio', sourceId: scope.sourceId,
+    return { remote: true, transport: 'stdio', sourceId: scope.sourceId, onBehalfOf: { requestMeta }, room: { requestMeta }, guest: { requestMeta }, // as tool calls thread them
       localFederatedSourceIds: scope.localFederatedSourceIds, allowedOps: session.allowedOps, surface: session.surface, config: config ?? undefined, ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}) };
   }), gate.awaitBoot));
 
@@ -479,7 +490,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // shape and cast through `any` (the SDK accepts it via the ServerResult union).
   server.setRequestHandler(CallToolRequestSchema, async (request: any): Promise<any> => trackStdioRpc(() => withRequestConfigSnapshot(engine, async () => {
     const { name, arguments: params } = request.params;
-    const [{ dispatchToolCall, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
+    const [{ dispatchToolCall, dispatchRenderContext, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn }, { getBrainHotMemoryMeta }] = await gate.awaitCall();
     // F4: status-only mode answers gbrain_status and refuses the rest until
     // a tool call's re-probe finds the brain openable (then dispatch normally).
     if (statusMode) {
@@ -519,7 +530,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       // stdio stays remote/untrusted.
       transport: 'stdio', inboundFrameBytes: MCP_STDIO_MAX_MESSAGE_BYTES,
       takesHoldersAllowList: ['world'],
-      ...(sessionId ? { sessionId } : {}), ...(hotMemoryOffIn(request.params) ? { hotMemoryOff: true } : {}), onBehalfOf: { requestMeta: request.params?._meta }, room: { requestMeta: request.params?._meta }, guest: { requestMeta: request.params?._meta },
+      ...(sessionId ? { sessionId } : {}), ...(hotMemoryOffIn(request.params) ? { hotMemoryOff: true } : {}), ...(hotMemoryOnIn(request.params) ? { hotMemoryOn: true } : {}), ...(includeMetaIn(request.params) !== undefined ? { includeMeta: includeMetaIn(request.params) } : {}), onBehalfOf: { requestMeta: request.params?._meta }, room: { requestMeta: request.params?._meta }, guest: { requestMeta: request.params?._meta },
       mcpCaller: { client: server?.getClientVersion()?.name, meta: request.params?._meta },
       sourceId: sourceScope.sourceId,
       ...(sourceScope.localFederatedSourceIds

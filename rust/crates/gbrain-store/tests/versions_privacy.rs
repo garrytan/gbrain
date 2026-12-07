@@ -272,3 +272,78 @@ fn a_caller_never_reads_the_reason_of_a_snapshot_whose_successor_was_pruned() {
     assert_eq!(remote.len(), 6);
     assert_eq!(remote[5], Value::Null);
 }
+
+/// An audience policy (GBRA-231): `identity` beside one entry per member.
+fn audience(identity: &[&str], members: &[&[&str]]) -> PrivacyPolicy {
+    PrivacyPolicy {
+        identity: identity.iter().map(|s| s.to_string()).collect(),
+        audience: members
+            .iter()
+            .map(|m| m.iter().map(|s| s.to_string()).collect())
+            .collect(),
+        ..PrivacyPolicy::default()
+    }
+}
+
+/// GBRA-231: an audience reads a snapshot only when every member may, as it reads the live page. A snapshot only alice may
+/// read stays hidden under a world live page from an audience of alice and bob, with alice's identity beside it or none, and
+/// its reason is withheld from the snapshot before it.
+#[test]
+fn an_audience_never_reads_a_snapshot_one_member_may_not() {
+    let (_dir, store) = brain("versions-privacy-audience");
+    snapshot(&store, "notes/doc", 1, json!({"visibility": "world"}));
+    snapshot(
+        &store,
+        "notes/doc",
+        2,
+        json!({"readable_by": ["alice-example"]}),
+    );
+    snapshot(&store, "notes/doc", 3, json!({"visibility": "world"}));
+
+    let alice = caller(&["member:alice-example"], false, &[]);
+    assert_eq!(
+        markers(&store, "notes/doc", Some(alice), None),
+        vec![3, 2, 1]
+    );
+    let pair: &[&[&str]] = &[&["member:alice-example"], &["member:bob-example"]];
+    for identity in [&["member:alice-example"][..], &[]] {
+        assert_eq!(
+            markers(&store, "notes/doc", Some(audience(identity, pair)), None),
+            vec![3, 1],
+            "identity {identity:?}"
+        );
+    }
+    // An audience whose every member is a reader reads it.
+    let both: &[&[&str]] = &[
+        &["member:alice-example"],
+        &["member:alice-example", "group:team-a"],
+    ];
+    assert_eq!(
+        markers(&store, "notes/doc", Some(audience(&[], both)), None),
+        vec![3, 2, 1]
+    );
+
+    let slug = "notes/why";
+    snapshot_with_reason(&store, slug, "one", json!({"visibility": "world"}), "r1");
+    snapshot_with_reason(
+        &store,
+        slug,
+        "two",
+        json!({"readable_by": ["alice-example"]}),
+        "r2",
+    );
+    snapshot_with_reason(&store, slug, "three", json!({"visibility": "world"}), "r3");
+    write(&store, slug, "live", json!({"visibility": "world"}));
+    let alice = caller(&["member:alice-example"], false, &[]);
+    assert_eq!(
+        reasons(&store, slug, Some(alice)),
+        [json!("r3"), json!("r2"), json!("r1")]
+    );
+    for identity in [&["member:alice-example"][..], &[]] {
+        assert_eq!(
+            reasons(&store, slug, Some(audience(identity, pair))),
+            [json!("r3"), Value::Null],
+            "identity {identity:?}"
+        );
+    }
+}

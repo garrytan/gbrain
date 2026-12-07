@@ -8,6 +8,7 @@
  * column, `embedding`; a member asked about any other column refuses `engine_capability_missing` there.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { CRMode } from '../types.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { quoteIdentifier } from '../search/embedding-column.ts';
 import { QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
@@ -204,12 +205,18 @@ export async function invalidateContentDriftChunks(raw: EngineRawRead, window: C
 
 
 /** What a backfill would embed, in characters (embed-consent.ts estimateEmbedBackfillUsd). */
-export interface EmbedBackfillChars { chunk_chars: number; chunkless_chars: number }
+export interface EmbedBackfillChars {
+  chunk_chars: number;
+  chunkless_chars: number;
+  /** Per page with a contextual-retrieval mode: how many counted chunks (not `fenced_code`) are embedded with a context wrapper. */
+  wrapper_pages: Array<{ title: string | null; mode: CRMode; wrappable: number }>;
+}
 
 /**
  * embed-consent.ts estimateEmbedBackfillUsd: the characters of live pages' chunks (only chunks with no `embedding`
  * vector unless `all`) and, unless `all`, of live chunkless pages' inline bodies; `sourceId` narrows both to one source.
- * With `all` the chunkless sum is not read and answers 0.
+ * With `all` the chunkless sum is not read and answers 0. `wrapper_pages` carries the per-page title, mode and count of
+ * wrappable (non-`fenced_code`) counted chunks, so the estimate can add the context wrapper those chunks are embedded with.
  */
 export async function sumEmbedBackfillChars(raw: EngineRawRead, sourceId: string | null, all: boolean): Promise<EmbedBackfillChars> {
   const bySource = sourceId === null ? trustedSql('') : sqlFragment` AND p.source_id = ${sourceId}`;
@@ -218,10 +225,18 @@ export async function sumEmbedBackfillChars(raw: EngineRawRead, sourceId: string
      SELECT COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars FROM content_chunks c JOIN pages p ON p.id = c.page_id
         WHERE p.deleted_at IS NULL${unembedded}${bySource}`);
   const [chunkRow] = await raw<{ chars: number | string }>(chunks.text, chunks.params);
-  if (all) return { chunk_chars: Number(chunkRow?.chars ?? 0), chunkless_chars: 0 };
+  const wrapped = renderFragment(sqlFragment`-- chunk-visibility-ok: the same chunk set as the sum above, grouped per page for the context wrapper.
+     SELECT p.title, p.contextual_retrieval_mode AS mode,
+          COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
+        FROM content_chunks c JOIN pages p ON p.id = c.page_id
+        WHERE p.deleted_at IS NULL AND p.contextual_retrieval_mode IS NOT NULL${unembedded}${bySource}
+        GROUP BY p.id, p.title, p.contextual_retrieval_mode ORDER BY p.id`);
+  const wrapperRows = await raw<{ title: string | null; mode: CRMode; wrappable: number | string }>(wrapped.text, wrapped.params);
+  const wrapper_pages = wrapperRows.map((r) => ({ title: r.title, mode: r.mode, wrappable: Number(r.wrappable) })).filter((r) => r.wrappable > 0);
+  if (all) return { chunk_chars: Number(chunkRow?.chars ?? 0), chunkless_chars: 0, wrapper_pages };
   const chunkless = renderFragment(sqlFragment`-- chunk-visibility-ok: moved from embed-consent.ts; a page with any chunk row is not chunkless, as before.
      SELECT COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
         WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id)${bySource}`);
   const [chunklessRow] = await raw<{ chars: number | string }>(chunkless.text, chunkless.params);
-  return { chunk_chars: Number(chunkRow?.chars ?? 0), chunkless_chars: Number(chunklessRow?.chars ?? 0) };
+  return { chunk_chars: Number(chunkRow?.chars ?? 0), chunkless_chars: Number(chunklessRow?.chars ?? 0), wrapper_pages };
 }

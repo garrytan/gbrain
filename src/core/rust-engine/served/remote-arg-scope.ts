@@ -154,7 +154,7 @@ export function grantedSources(): Grant | null {
  * allowlist (the default core block a bound caller reads in process: core-memory.ts sessionCoreSources). Empty with no
  * claim.
  */
-function coreGrant(): Grant {
+export function coreGrant(): Grant {
   const grant = grantedSources();
   if (!grant) return new Set();
   return currentMemberClaim()?.allowedSources?.length ? grant : new Set([...grant, 'default']);
@@ -192,7 +192,7 @@ const empty = (answer: unknown): Verdict => ({ empty: answer });
  * `sourceIds` with no `sourceId` names no source (null); a scope with neither (or a null list) reads every source, so it
  * is given the grant.
  */
-function narrowSources(opts: Raw, grant: Grant): Raw | null {
+export function narrowSources(opts: Raw, grant: Grant): Raw | null {
   const { sourceId, sourceIds, ...rest } = opts;
   if (Array.isArray(sourceIds) && sourceIds.length > 0) {
     const kept = [...new Set((sourceIds as unknown[]).filter((id): id is string => typeof id === 'string' && grant.has(id)))];

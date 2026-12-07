@@ -5,6 +5,9 @@
  * (or the file GBRAIN_TEST_RUST_ENGINE_ADDON names). With the flag set and no addon the run fails: an arm that was asked for never skips.
  * Without the flag nothing here runs and the parity files compare PGLite (and Postgres) exactly as before.
  *
+ * Future dates: the bun clock preload moves only the JavaScript clock; the Rust store and a served child read the real
+ * clock. Run a future-date pass under libfaketime (`faketime -f '@2026-12-10 12:00:00' bun test ...`) so they share it.
+ *
  * What the Rust arm owes each case:
  *  - A case that only calls members the store serves must return what PGLite returns, unless its row in
  *    `test/rust-expected-divergence/` names how it differs: Rust must still return a value, both answers must be equal
@@ -326,6 +329,16 @@ const SERVED_OWNER: unique symbol = Symbol('gbrain.test.served-owner') as never;
 /** The owner engine a served arm engine reaches, or undefined for any other engine. */
 export function servedOwnerOf(engine: object): object | undefined { return (engine as Record<symbol, object | undefined>)[SERVED_OWNER]; }
 
+/**
+ * Take `capability` off a Rust arm engine as a case's premise ("an engine whose store does not report it"). On the served arm
+ * the client's capabilities only mirror its owner's hello and every store call is answered by the owner, so the capability
+ * comes off the owner too: taking it off the client alone builds a state no served client can reach.
+ */
+export function dropArmCapability(engine: object, capability: string): void {
+  (engine as { capabilities: Set<string> }).capabilities.delete(capability);
+  (servedOwnerOf(engine) as { capabilities?: Set<string> } | undefined)?.capabilities?.delete(capability);
+}
+
 const SERVED_PEER: unique symbol = Symbol('gbrain.test.served-peer') as never;
 const SERVED_PEER_CREDENTIALS: unique symbol = Symbol('gbrain.test.served-peer-credentials') as never;
 
@@ -495,6 +508,16 @@ export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown>
     if (value === null || typeof value !== 'object' || !('refused' in value)) return value;
     const v = value as { refused: unknown };
     return { ...v, refused: v.refused === null ? null : 'refused' };
+  },
+  // GST-5166 on Rust (known gap, part 8): a slot ends at the next slotted value, not at a later unslotted transition, so
+  // the end dates differ. Set aside the date of each end (a YYYY-MM-DD string); which stints end must still match.
+  'slot-end-presence': (value): unknown => {
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return 'ended';
+    if (Array.isArray(value)) return value.map((item) => DIVERGENCE_NORMALIZERS['slot-end-presence']!(item));
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, DIVERGENCE_NORMALIZERS['slot-end-presence']!(item)]));
+    }
+    return value;
   },
 };
 

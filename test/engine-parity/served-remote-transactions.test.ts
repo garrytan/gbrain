@@ -13,7 +13,7 @@
  *    reading another's, names answered in another order, a remote caller's declared trust tier lost) fails the harness
  *    comparison; a refusal fails the case.
  *  - Why existing coverage misses it: doctor-acc and transaction-settings call readTransactionSettings on the arm's own engine
- *    with no remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    with no remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Settings are applied with applyTransactionSettings inside engine.transaction; the reads run inside
  *    withRemoteCaller. A setting belongs to a transaction, not to a page or a source, so the open / private / readers split
  *    does not apply: both remote callers read the same settings. Which value an unset name reads as (null on a fresh

@@ -11,7 +11,7 @@
  *    buckets, which days doctor and repair call bulk loads, the next fence row number and the entity card's fact count;
  *    the Rust engine has no SQL, so each read has to exist as a typed method it can implement or refuse.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    (D18), so no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: none; every row is seeded through the typed `putPage`, `softDeletePage`, `insertFact` and `insertFacts`.
  *    Generated values (fact ids, timestamps) are compared by relation or shape, never by value.
  */
@@ -79,7 +79,7 @@ describe('engine parity: facts command, cycle and fence reads', () => {
     return { rows, nothing };
   });
 
-  parityTest('listFenceRowGroups groups fenced rows per page with their row numbers and whether all are expired, leaving out cli rows', { methods: ['listFenceRowGroups'] }, async (engine, backend) => {
+  parityTest('listFenceRowGroups groups fenced rows per page with their row numbers and whether all are expired, and name each page\'s cli rows apart from the row numbers', { methods: ['listFenceRowGroups'] }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     await fenced(engine, [
       { fact: 'a3', row_num: 3, source_markdown_slug: 'n/a' },
@@ -93,8 +93,11 @@ describe('engine parity: facts command, cycle and fence reads', () => {
     await fenced(engine, [{ fact: 'o1', row_num: 1, source_markdown_slug: 'n/a' }], 'other');
     const groups = sorted(await engine.listFenceRowGroups(), (g) => `${g.source_id}:${g.source_markdown_slug}`);
     expect(groups.map((g) => `${g.source_id}:${g.source_markdown_slug}:${g.row_nums.join(',')}:${g.all_expired}`)).toEqual([
-      'default:n/a:1,3:false', 'default:n/b:1,2:true', 'default:n/m:1,2:false', 'other:n/a:1:false',
+      'default:n/a:1,3:false', 'default:n/b:1,2:true', 'default:n/c::true', 'default:n/m:1,2:false', 'other:n/a:1:false',
     ]);
+    // A page with only cli rows is a group with no row numbers; its cli rows (#10995) come apart from the fence rows.
+    const cli = (g: { cli_rows: unknown }) => (typeof g.cli_rows === 'string' ? JSON.parse(g.cli_rows) : g.cli_rows) as Array<{ row_num: number; fact: string; expired: boolean }>;
+    expect(groups.map((g) => cli(g).map((r) => `${r.row_num}:${r.fact}:${r.expired}`))).toEqual([[], [], ['1:c1:false'], [], []]);
     return groups;
   });
 

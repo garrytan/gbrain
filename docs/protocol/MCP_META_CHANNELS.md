@@ -30,10 +30,10 @@ shape for it.
 
 | Key | Producer | Contents |
 |-----|----------|----------|
-| `brain_hot_memory` | dispatch `metaHook` on stdio and HTTP (`getBrainHotMemoryMeta`, [details](#brain_hot_memory)) | Hot-memory facts relevant to the call; each fact carries `trust_tier` and `origin`, and `suppressed` (`{withheld, review}`, present only when non-zero) counts unconfirmed agent-written facts activation control withheld, never their content |
+| `brain_hot_memory` | dispatch `metaHook` on stdio and HTTP (`getBrainHotMemoryMeta`, [details](#brain_hot_memory)) | Harness opt-in hot-memory facts (request `_meta.include_meta: true` or `_meta.hot_memory: "on"`, unless `_meta.hot_memory: "off"`; tool-arg `include_meta` does not enable it); each fact carries `trust_tier` and `origin`, and `suppressed` (`{withheld, review}`, present only when non-zero) counts unconfirmed agent-written facts withheld, never their content |
 | `degraded` | dispatch (`src/core/degraded-stamp.ts`), on every transport | `{reasons: [...]}`: present only when the result is partial or degraded; sorted, unique stable codes ([AGENT_OPERATOR_v1.md, Degraded stamp](AGENT_OPERATOR_v1.md#degraded-stamp)). Mirrored as the last content block, `[gbrain degraded: <codes>] …` |
-| `retrieval` | `search`/`query` op handlers; `recall` and `find_experts` emit `{degraded[]}` when their page search degraded | `returned_count`, `retrieved_count`, `vector_enabled`, `expansion_applied`, `cache`, `token_budget`, `degraded[]` (closed stage vocabulary), `rerank_degraded` (on a call whose reranker failed: `{reason, fallback: "fused_order", calls_this_session}`; reason is `timeout`, `budget`, `rate_limited`, `unreachable`, `auth` or `provider_error`; no `fields: "full"` needed), `hint` (non-contractual prose), `rows` (`"lean"` or `"full"`: the row shape of content[0]; reported for remote callers and whenever `fields` is passed), `timings` (`{total_ms, stages_ms, other_ms, overlapped_ms?, parts_ms?}`, integer ms, every response; [search-explain.md](../guides/search-explain.md#see-where-the-time-went)) |
-| `access` | dispatch (`appliedAccessSummary`, `src/core/access/caller.ts`), every remote response that reached the operation | The view the call was answered under: `member` and `groups` it read as (null and `[]` for an unbound caller or an audience of several entries), `audience` (the normalized `on_behalf_of` principals, or null), `policy_rev` (each source's applied folder-rule revision; null on a brain with no restriction), `relaxation` (`none`, `granted_sources`, `operator` or `owner`: what relaxed `visibility: private`; `owner` is a credential bound to the brain owner, see [access designations](../guides/access-designations.md)). `whoami` returns the same object as `access.applied`. An attested call adds `actor` (`{system}`); an unlinked `memory_recall` carries `code: "actor_unlinked"`, `member: null` and the id as sent. |
+| `retrieval` | `search`/`query` op handlers; `recall` and `find_experts` emit `{degraded[]}` when their page search degraded | Lean MCP default sends only active signals (`degraded[]`, `rerank_degraded`, `coverage`, `held_files`, non-current `freshness`, `crag` when `escalate_to_think` is true, `page_cap`, `explain_target`, billable `cost`, `answer_id`/`feedback`, `saved_facts`, `fanout`, `other_names`, `type_filter_notice`, keyword paging, dropped `token_budget`/`delivery`, non-ready `projection_readiness`). Pass `include_meta: true` (or local CLI / thin client) for full diagnostics (`returned_count`, `retrieved_count`, `vector_enabled`, `expansion_applied`, `cache`, `rows`, `delivery`, full `crag`/`freshness`, `timings`; [search-explain.md](../guides/search-explain.md#see-where-the-time-went)) |
+| `access` | dispatch (`appliedAccessSummary`, `src/core/access/caller.ts`) | The view the call was answered under (`member`, `groups`, `audience`, `policy_rev`, `relaxation`, optional `actor`/`code`/`requester_scope`). Always sent when access control is active or `include_meta: true` is set; omitted on lean remote calls with the unbound single-user default view. `whoami` returns the same object as `access.applied` ([access designations](../guides/access-designations.md)). |
 | `room` | dispatch (`assessRoom`, `src/core/access/room.ts`), only on a call that declared a room | The shared chat the answer goes into, as read: `principals`, `declared_by` (`harness` or `argument`), `conflict` (present when the argument and the harness disagreed), `complete`, `counts` (`{items, readable, above, unknown}`), `by_reason`, `above` (references the room could not read) and `unavailable` (why no marks could be computed: `invalid`, `not_permitted`, `unknown_principal`, `unbound`, `mark_failed`, `deadline`, `op_not_covered`, `response_cap`, `not_supported`). Each page and fact in the body, each hot-memory fact and each entry of `retrieval.saved_facts` carries `room_access` (`{readable: true}`, `{readable: false, reason}` with reason `readers`, `folder_rule`, `labelled_only`, `private_label`, `derived` or `personal_source`, or `{readable: "unknown", reason}`). [Details](#room) |
 | `warnings` | dispatch strict-params warn mode | `[{code: 'unknown_param', param, suggestion?}]`: a parameter a read ignored. This is the only place the warning appears; no content block or notice carries it, so a harness that stores tool output in its turns never stores it (writes refuse unknown parameters instead). |
 | `pagination` | `list_pages` op handler | `truncated` (more rows match), `limit` (effective), `clamped_from?` (the caller's limit when capped), `next?` (params for the following page: `{sort, updated_after, updated_after_slug}` under `updated_asc`, else `{offset}`). The model-visible counterpart is the `listing_truncated` notice block (kind `info`, never deduped), whose `fix.mcp` is the next-page call. |
@@ -43,13 +43,14 @@ shape for it.
 The brain's recent facts, attached to tool results so a harness can keep them
 in front of the model without a separate call.
 
-**When it is sent.** On a successful tool call over stdio (`gbrain serve`) and
-over HTTP (`gbrain serve --http`), except `recall`, `extract_facts` and
-`forget_fact`, which already return facts, and except a call that names its own
-sources (a non-empty `source_ids`, or a `source_id` other than the connection's
-source), so a narrowed request never carries another source's facts. It is absent when there is nothing
-to send, and it is best-effort: if it cannot be built, the key is left out and
-the tool call still succeeds. It cannot be turned off per call.
+**When it is sent.** Harness opt-in on remote MCP calls over stdio (`gbrain serve`)
+and HTTP (`gbrain serve --http`) when the request passes `_meta.include_meta: true`
+or `_meta.hot_memory: "on"` (tool-arg `include_meta: true` restores cards and
+diagnostics without enabling hot memory), and default on for local CLI / thin-client calls. Never sent on `recall`,
+`extract_facts`, `forget_fact`, calls naming their own sources (`source_ids`
+or another `source_id`), errors, or any call carrying `_meta.hot_memory: "off"`
+(which overrides `include_meta: true` for shared channels). Best-effort: if it
+cannot be built or has no facts, the key is omitted and the call still succeeds.
 
 **Which facts.** Up to 10 facts from the call's source, ranked by decayed
 confidence, with duplicates collapsed:
@@ -118,40 +119,13 @@ recall rides content/hooks, not `_meta`.
 
 Adding a key: register it in the table above, one producer, additive-forever.
 
-## `brain_hot_memory`: when it appears and how to turn it off
-
-**When.** On every successful tool call over stdio (`gbrain serve`) and
-HTTP (`gbrain serve --http`), except `recall`, `extract_facts` and
-`forget_fact`, whenever the source below has facts to show. Errors never carry
-it.
-
-**Which facts.** Up to 10 recent facts from one source: the connection's own
-source. Over HTTP that is the token's or client's write source (the first id
-of its source grant), or `default` with no grant. Over stdio it is the source
-the server resolved (`GBRAIN_SOURCE`, `.gbrain-source`, then `default`). With
-a `_meta.session_id`, the block holds that session's facts. Without one, or
-when the session has none, it holds the source's facts from the last 24 hours
-(`context.hot_memory.session_only` does not narrow this key). A remote caller only
-ever gets facts with `visibility: world`, and never a fact from a source its
-grant can't read.
-
-**Why it matters for shared sessions.** A member token whose first source is
-that member's private source (`private-alice-example`) gets that member's own
-recent facts in the block, such as preferences from a direct message. That is
-correct for the member's own session. A harness that answers several people in
-a channel and puts the block into the model's context can carry those facts
-into a reply everyone reads.
-
-**Turning it off for one call.** Set `_meta.hot_memory: "off"` on the request,
-beside `arguments` (MCP request-level `_meta`), or inside the tool arguments
-(`{"query": "…", "_meta": {"hot_memory": "off"}}`) for clients that fold
-`_meta` into the arguments. That call's response carries no
-`brain_hot_memory`. Other values, or no value, leave the block as it is. A
-channel or shared session should send it on every call. A member's own
-direct-message session can leave it out. The opt-out removes only this
-`_meta` block: a `context_pack` or `delta` body still lists the connection's
-recent facts, so a channel harness should not call them with a member token
-whose first source is that member's private source.
+**Opting in or forcing off.** Pass request-level `_meta.include_meta: true` or
+`_meta.hot_memory: "on"` (sibling of `arguments`, harness-controlled) to
+receive `brain_hot_memory`. Tool-argument `include_meta: true` restores
+card/delivery/retrieval/access diagnostics only. For shared channels using a member
+token whose first source is private, pass `_meta.hot_memory: "off"` (request
+level or tool arguments) to force it off even when `_meta.include_meta` is true. The opt-out affects only this `_meta` key
+(`context_pack` and `delta` still return recent facts in their body).
 
 ```json
 {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
@@ -201,4 +175,4 @@ The codes in `_meta.degraded.reasons` ([AGENT_OPERATOR_v1.md, Degraded stamp](AG
 | `source_stale`, `held_items` | open_loops | `stale` or `completeness: "partial"` |
 | `link_coverage_behind`, `link_coverage_unread` | rank_entities | `coverage.state` |
 
-On a brain whose embeddings were turned off on purpose (`embedding_disabled`), search, query, find_experts and recall stamp neither `embed_unavailable` (reason `embedding_disabled`) nor `keyword_zero`: keyword-only is how that brain searches, and `_meta.retrieval` still records the run. A brain with no embedding provider configured (reason `no_provider`) is stamped as before.
+On a brain whose embeddings were turned off on purpose (`embedding_disabled`), search, query, find_experts and recall stamp neither `embed_unavailable` (reason `embedding_disabled`) nor `keyword_zero`: keyword-only is how that brain searches, and `_meta.retrieval` records the run when `include_meta: true` is set (or for local CLI / thin clients). A brain with no embedding provider configured (reason `no_provider`) is stamped as before.

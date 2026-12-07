@@ -1,5 +1,5 @@
 /**
- * BrainEngine parity — the refusal-swallow swap blockers with no lane owner (docs/research/rust-refusal-swallow-triage.tsv).
+ * BrainEngine parity — the refusal-swallow swap blockers with no lane owner (internal/docs/research/rust-refusal-swallow-triage.tsv).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each site's read or write answers on every engine through a typed member, so a Rust brain gets the same

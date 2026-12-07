@@ -815,7 +815,7 @@ pub(crate) fn probe_loops(read: &dyn KvRead, f: EachRow) -> Result<()> {
                     ProbeCell::opt_text(l.counterparty_email.as_deref()),
                 ),
                 ("summary", ProbeCell::text(&l.summary)),
-                ("evidence", ProbeCell::jsonb(&l.evidence)),
+                ("evidence", ProbeCell::exact(&l.evidence)),
                 ("thread_id", ProbeCell::opt_text(l.thread_id.as_deref())),
                 ("page_slug", ProbeCell::opt_text(l.page_slug.as_deref())),
                 ("status", ProbeCell::text(&l.status)),

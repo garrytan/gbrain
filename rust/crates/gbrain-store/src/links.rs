@@ -20,6 +20,7 @@
 //! bytes).
 
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, PAGE_NOT_FOUND, Result, StoreError};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageRecord, clean, double_option, next_id, read_page};
 use crate::sources::{DEFAULT_SOURCE, all_sources};
@@ -68,6 +69,22 @@ pub(crate) struct LinkRecord {
 }
 
 impl LinkRecord {
+    pub(crate) fn touches_marked_page(&self, read: &dyn KvRead) -> Result<bool> {
+        for id in [
+            Some(self.from_page_id),
+            Some(self.to_page_id),
+            self.origin_page_id,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if page_marked(read, id)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn unique_key(&self) -> Vec<u8> {
         keys::link_unique(
             self.from_page_id,
@@ -134,6 +151,9 @@ pub struct LinkScope {
     pub exclude_private: Option<PrivacyPolicy>,
     pub temporal: Option<EdgeTemporal>,
     pub page: Option<LinkPage>,
+    /// `getLinks` only, the engine migration's copy: a page a `needs_rederive` mark hides still answers
+    /// its links (and as an origin); soft-deleted pages stay out.
+    pub include_rederive_hidden: Option<bool>,
 }
 
 /// `TraverseGraphOpts`.
@@ -383,6 +403,8 @@ struct PageHead {
 /// A read's page cache, keyed by page id.
 struct Heads<'a> {
     read: &'a dyn KvRead,
+    /// A marked page still has a head (`includeRederiveHidden`).
+    include_marked: bool,
     cache: HashMap<u64, Option<Rc<PageHead>>>,
 }
 
@@ -390,8 +412,14 @@ impl<'a> Heads<'a> {
     fn new(read: &'a dyn KvRead) -> Self {
         Self {
             read,
+            include_marked: false,
             cache: HashMap::new(),
         }
+    }
+
+    fn including_marked(mut self, on: bool) -> Self {
+        self.include_marked = on;
+        self
     }
 
     fn get(&mut self, id: u64) -> Result<Option<Rc<PageHead>>> {
@@ -399,8 +427,10 @@ impl<'a> Heads<'a> {
             return Ok(head.clone());
         }
         let head = match self.read.get(&keys::page_id(id))? {
-            Some(key) => get_json::<PageHead>(self.read, &key)?.map(Rc::new),
-            None => None,
+            Some(key) if self.include_marked || !page_marked(self.read, id)? => {
+                get_json::<PageHead>(self.read, &key)?.map(Rc::new)
+            }
+            _ => None,
         };
         self.cache.insert(id, head.clone());
         Ok(head)
@@ -503,7 +533,7 @@ fn bfs_walk(
 ) -> Result<Vec<(u64, i64)>> {
     let mut seed: Vec<(String, u64)> = Vec::new();
     for page in scope.pages(read, slug)? {
-        if page.deleted_at_us.is_none() && rules.page_ok(page.id)? {
+        if page.deleted_at_us.is_none() && !page_marked(read, page.id)? && rules.page_ok(page.id)? {
             seed.push((page.slug, page.id));
         }
     }
@@ -817,7 +847,8 @@ impl Store {
             Scope::Many(_) => (&scope, &scope),
             _ => (&scope, &Scope::All),
         };
-        let mut heads = Heads::new(&*read);
+        let mut heads = Heads::new(&*read)
+            .including_marked(outgoing && options.include_rederive_hidden == Some(true));
         let mut rows: Vec<(u64, Value)> = Vec::new();
         for page in near_scope.pages(&*read, slug)? {
             if page.deleted_at_us.is_some() || pinned.is_some_and(|s| s != page.source_id) {

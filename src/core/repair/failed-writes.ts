@@ -66,6 +66,7 @@ import { readRequestIndexStates } from '../persistence/checkpoint-validation.ts'
 import { PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX } from '../persistence/schema.ts';
 import { StatementDeadlineError, withStatementDeadline } from '../statement-deadline.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 const REPLAYABLE = [...CALLER_REPLAYABLE_OPERATIONS];
 const REMEMBER_PREPARED_KEYS = ['entity_slug', 'fence', 'valid_from', 'valid_until', 'entity_inferred', 'entity_warning', 'visibility_defaulted'];
@@ -589,7 +590,7 @@ async function replay(ctx: OperationContext, failed: ApprovedWrite): Promise<Rep
     if (error instanceof OperationError && error.code === 'source_changed') {
       return { applied: false, outcome: 'file_database_drift', reason: driftDetail(failed.source_id, failed.slug) };
     }
-    if (error instanceof OperationError && !['write_pending', 'owner_unavailable', 'writer_lock_unavailable', 'writer_busy'].includes(error.code)) {
+    if (error instanceof OperationError && !isTransactionContention(error) && !['write_pending', 'owner_unavailable', 'writer_lock_unavailable', 'writer_busy'].includes(error.code)) {
       return { applied: false, outcome: ['revision_conflict', 'revision_required'].includes(error.code) ? 'conflict' : 'refused', reason: `${error.code}: ${error.message}` };
     }
     throw error;

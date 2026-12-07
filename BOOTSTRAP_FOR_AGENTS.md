@@ -1,4 +1,4 @@
-<!-- gbrain-runbook-stamp: 0.60.797.0 -->
+<!-- gbrain-runbook-stamp: 0.60.813.0 -->
 <!-- This stamp must equal the VERSION file at every release; CI enforces it
      (scripts/check-bootstrap-tag.sh). `gbrain bootstrap status` compares it to
      the installed binary and warns on skew. -->
@@ -101,8 +101,8 @@ registration only with `--mcp-even-if-plugin`.
      hook lane too: the IPC listener is engine-uniform and keys its socket off
      the connection URL, so the hooks fire whenever a `gbrain serve` for the
      brain is running, same as PGLite (the degradation matrix in
-     `docs/guides/bootstrap.md` carries the row; INSTALL_FOR_AGENTS.md "Engine
-     preference for harness installs" carries the ladder detail).
+     `docs/guides/bootstrap.md` carries the row; INSTALL_FOR_AGENTS.md Step 3
+     and docs/ENGINES.md carry the ladder detail).
 
    Search mode is
    auto-selected silently (conservative when keyless, tokenmax with an

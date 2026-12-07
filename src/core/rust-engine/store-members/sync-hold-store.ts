@@ -158,11 +158,13 @@ export const writeSyncPassRow: StoreMember<[sourceId: string, incarnation: strin
     if (opts.clock && telemetry !== null && typeof telemetry === 'object' && !Array.isArray(telemetry)) {
       next = { ...next, telemetry: { ...(telemetry as JsonObject), started_at: new Date().toISOString() } };
     }
-    const row = await readRow(brain, member, MANAGED_SYNC_PASS_OP, fingerprint);
-    if (!row) {
+    let row = await readRow(brain, member, MANAGED_SYNC_PASS_OP, fingerprint);
+    while (!row) {
       if (opts.onlyOpen) return false;
-      await storeCall({ member, sourceId }, () => brain.putOpCheckpointRow(MANAGED_SYNC_PASS_OP, fingerprint, [next]));
-      return true;
+      // Atomic like the SQL INSERT ... ON CONFLICT: of two racing first claims one inserts, and the other is fenced
+      // against the row that won.
+      if (await storeCall({ member, sourceId }, () => brain.insertOpCheckpointIfAbsent(MANAGED_SYNC_PASS_OP, fingerprint, [next]))) return true;
+      row = await readRow(brain, member, MANAGED_SYNC_PASS_OP, fingerprint);
     }
     const stored = first(row);
     const fenced = opts.pin === true || (value.lease_token !== undefined && value.lease_token !== null && text(stored?.lease_token) === String(value.lease_token));

@@ -16,7 +16,7 @@ import { assertPersistenceAccepting, waitForWrites } from './service.ts';
 import type { WriteAdmission } from './journal.ts';
 import type { WriteRequest } from './model.ts';
 import { digest, sha256 } from './digest.ts';
-import { assertImportPaths, managedImportContent, managedStreamedIdentity, prepareManagedImportMutation, readImportBytes, type ImportPack, type ManagedImportBodyRef,
+import { assertImportPaths, managedImportContent, managedStreamedIdentity, prepareManagedImportMutation, readImportBytes, reservedSkillPathRefusal, type ImportPack, type ManagedImportBodyRef,
   type ManagedImportIntent } from './import-prepare.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { submissionAuthority } from './authority.ts';
@@ -142,14 +142,17 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
       const canonicalInput = canonicalRelative && !isAbsolute(canonicalRelative) && canonicalRelative !== '..' && !canonicalRelative.startsWith(`..${sep}`);
       if (canonicalInput && !opts.slugRoot) sourcePath = canonicalRelative;
       const path = canonicalInput ? canonicalRelative : sourcePath;
+      // The slug path can differ from the path written into the checkout (slugRoot); neither may be a reserved skill path.
+      const reserved = path === sourcePath ? null : reservedSkillPathRefusal(path);
+      if (reserved) throw reserved;
       const target = resolve(root, path);
       await assertImportPaths(reads, sourceId, root, inputPath, target);
       const streamed = await managedStreamedIdentity(sourcePath, inputPath, target, bodyPolicy, sourceId);
       const bytes = streamed ? null : readImportBytes(inputPath);
-      const { slug, content } = streamed ? { slug: streamed.slug, content: undefined } : managedImportContent(sourcePath, bytes!, opts.activePack);
+      const { slug, content, frontmatter_recovery } = streamed ? { slug: streamed.slug, content: undefined, frontmatter_recovery: undefined } : managedImportContent(sourcePath, bytes!, opts.activePack);
       if (slugs.has(slug)) { rest = i; break; }
       slugs.add(slug);
-      planned.push({ i, slug, content, ...(streamed ? { bodyRef: streamed.bodyRef } : {}), sourcePath, path, inputPath,
+      planned.push({ i, slug, content, ...(frontmatter_recovery ? { frontmatter_recovery } : {}), ...(streamed ? { bodyRef: streamed.bodyRef } : {}), sourcePath, path, inputPath,
         inputHash: streamed ? streamed.bodyRef.sha256 : sha256(bytes!), target });
     } catch (error) { fail(i, error); }
   } });
@@ -159,7 +162,7 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
 }
 
 async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
-  planned: Array<{ i: number; slug: string; content?: string; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string }>,
+  planned: Array<{ i: number; slug: string; content?: string; frontmatter_recovery?: ImportResult['frontmatter_recovery']; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string }>,
   opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean },
   fail: (i: number, reason: unknown) => void, done: (i: number, value: ImportResult) => void): Promise<void> {
   const { engine } = ctx;
@@ -232,7 +235,8 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         ...(value.searchable !== undefined ? { searchable: value.searchable as ImportResult['searchable'] } : {}),
         ...(value.searchable === 'pending' ? { projection: 'pending' as const, request_id: String(value.request_id),
           searchable_retry_after_ms: Number(value.searchable_retry_after_ms), searchable_fix: value.searchable_fix as ImportResult['searchable_fix'] } : {}),
-        ...(value.type_warning ? { type_warning: value.type_warning as ImportResult['type_warning'] } : {}) });
+        ...(value.type_warning ? { type_warning: value.type_warning as ImportResult['type_warning'] } : {}),
+        ...(value.status === 'imported' && member.frontmatter_recovery ? { frontmatter_recovery: member.frontmatter_recovery } : {}) });
       return;
     }
     const error = outcome.reason;

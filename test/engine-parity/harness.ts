@@ -135,15 +135,16 @@ export interface ParityCaseOpts {
   /**
    * Rust only, and only while the Rust store runs multi-user (`rustArmMultiuser() !== 'off'`: either rust-mu route, or a lane
    * that started with the switch on): the case ends on a refusal the multi-user session gate gives by design until its owner's
-   * work lands (the case's key is bound to no member, refused `permission_denied` with the session text and `reason=mint`). On such a run the scenario must end on
-   * a `MultiuserStopError` (the scenario calls `stopOnUnboundKeyRefusal` where it sees the refusal) carrying exactly this `code`
+   * work lands (the case's key is bound to a member that is not the owner, refused `permission_denied` on the served front with the session text). On such a run the scenario must end on
+   * a `MultiuserStopError` (the scenario calls `stopOnMemberKeyRefusal` where it sees the refusal) carrying exactly this `code`
    * and `message`, and `noEffect` (when given) must then find that nothing the case would have written exists. The case counts
    * as a known gap of the multi-user run (never as equal), and the pin FAILS when the case does not stop that way (it flips
    * back when keys open: remove the pin) or its `due` date has passed. With the switch off the option does nothing at all.
-   * Use `UNBOUND_KEY_STOP()` for the pin an unbound fixture key needs. A pin with `served: true` (`REMOTE_WRITE_STOP()`) is armed only
-   * on the served arm (GBRAIN_TEST_RUST_SERVED=1) while the store is multi-user: elsewhere the case runs and compares as before.
+   * Use `MEMBER_KEY_SERVED_STOP()` for the pin a member-bound fixture key needs on the served arm. A pin with `served: true` is armed only
+   * on the served arm (GBRAIN_TEST_RUST_SERVED=1) and one with `served: false` only off it, while the store is multi-user: elsewhere
+   * the case runs and compares as before.
    */
-  rustMultiuserStop?: { code: string; message: string; owner: string; due: string; noEffect?: (engine: BrainEngine) => Promise<void>; served?: true };
+  rustMultiuserStop?: { code: string; message: string; owner: string; due: string; noEffect?: (engine: BrainEngine) => Promise<void>; served?: boolean };
   /**
    * A multi-writer conformance case id (`'C04'`, a string literal: coverage.ts reads it statically). The case's row in
    * multi-writer-cases.ts decides per arm whether it runs, is n/a or pending; a `runs` cell is held to strict acceptance
@@ -214,52 +215,122 @@ export function rustArmModeProblem(resolved: boolean | undefined, mode: 'off' | 
 }
 
 /**
- * The multi-user session gate's refusal of a key bound to no member (principal-session.ts, `reason=mint`): `permission_denied`,
- * with this text in its message and the detail. The gate admits a key bound to any enabled member; these cases mint keys bound
- * to none (the same fixture runs on every arm), so on a multi-user store they stop here until the fixtures bind their keys.
+ * The served Rust arm's refusal of a member's key, by design (served/http-session.ts `ownerOnlyGate`; member keys stay off the
+ * served wire, MEMBER_KEYS_ON_SERVED_WIRE=false in served/auth.ts): only the brain owner's key opens a served session, so a key
+ * bound to any other member gets `permission_denied` with the session text and `front=served owner_member=set credential_member=other`.
+ * A case whose meaning needs a member that is not the owner (the owner's writes carry the owner's trust and its reads see private pages)
+ * binds its key to a member (bound-key.ts `bindKey`) and carries this pin for the served arm.
  */
-export const UNBOUND_KEY_CODE = 'permission_denied';
-export const UNBOUND_KEY_MESSAGE = 'This credential cannot open a multi-user session on this brain.';
-export const UNBOUND_KEY_DETAIL = 'reason=mint';
-/**
- * The served Rust arm's storeless front refuses the same unbound key at its owner-only gate (served/http-session.ts `ownerOnlyGate`):
- * `front=served owner_member=unset credential_member=none`. The two details are the only session-gate refusals the matcher takes.
- */
-export const UNBOUND_KEY_SERVED_DETAIL = 'credential_member=none';
+export const SESSION_REFUSAL_CODE = 'permission_denied';
+export const SESSION_REFUSAL_MESSAGE = 'This credential cannot open a multi-user session on this brain.';
+export const MEMBER_KEY_SERVED_DETAIL = 'front=served owner_member=set credential_member=other';
 
-/** The pin for a case whose unbound key the gate refuses while the store is multi-user; `noEffect` asserts nothing was written. */
-export function UNBOUND_KEY_STOP(noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
-  return { code: UNBOUND_KEY_CODE, message: UNBOUND_KEY_MESSAGE, owner: 'L4 member-bound fixture keys', due: '2026-12-06', ...(noEffect && { noEffect }) };
+/** The pin for a case whose member key the served front refuses while the store is multi-user (armed on the served arm only); `noEffect` asserts nothing was written. */
+export function MEMBER_KEY_SERVED_STOP(noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
+  return { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: member keys on the network server', due: '2026-12-31', served: true, ...(noEffect && { noEffect }) };
 }
 
 /**
- * The refusal a served client gives a remote caller's write on a multi-user brain, by design until per-user remote writes land: the
- * owner's own remote put_page through a bound token ends `engine_capability_missing`, and nothing ran. Where it comes from depends on
- * the engine the scenario hands dispatchToolCall (`site`):
- *  - `member`: the put_page handler runs in the client process on the harness's recording engine, and its first write-side member,
- *    `readStoredBodyBytes`, is refused by the served client's request (served/client.ts `request`), capability `pages`;
- *  - `operation`: the scenario hands the arm's served engine itself, so the registry operation is forwarded as a whole and the served
- *    client refuses it (owner-ipc/whole-op.ts `forwardOwnerOperation`), capability `raw_sql` (the operation names no store member).
+ * A multi-user brain refuses an OAuth client-credentials token however the client is bound (`permission_denied`): the host's
+ * session gate with `reason=mint`, since the store admits only a bearer it verifies against its own `access_tokens` records
+ * (rust/crates/gbrain-store/src/scope.rs; napi `mintScope`) and an OAuth token is not one; the network server's owner-only
+ * front (served/http-session.ts) with `OAUTH_TOKEN_SERVED_DETAIL`, since it admits only the owner's own access-token key.
+ * This pin is armed on every multi-user arm, served or not.
  */
-export const REMOTE_WRITE_CODE = 'engine_capability_missing';
-export const REMOTE_WRITE_REFUSALS = {
-  member: { message: "readStoredBodyBytes cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.", capability: 'capability=pages' },
-  operation: { message: "put_page cannot run from a second process on this brain: only the trusted local CLI's operations are sent to the brain owner, so nothing ran.", capability: 'capability=raw_sql' },
-} as const;
-export type RemoteWriteSite = keyof typeof REMOTE_WRITE_REFUSALS;
+export const OAUTH_TOKEN_DETAIL = 'reason=mint';
+export const OAUTH_TOKEN_SERVED_DETAIL = 'front=served owner_member=set credential_kind=oauth_client';
+
+/** The pin for a case whose OAuth token a multi-user brain cannot verify (armed on every multi-user arm); there is nothing to check for no effect. */
+export function OAUTH_TOKEN_HOST_STOP(): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
+  return { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: OAuth tokens', due: '2026-12-31' };
+}
 
 /**
- * The pin for a case a served client's remote write ends on by design: armed only on the served arm while the store is multi-user;
- * `noEffect` asserts nothing was written.
+ * The network server's refusal of the twin read a remote get_page makes for a key that reads two or more sources
+ * (ops/get-page-twin.ts `readPageTwinCandidates`, kept in OWNER_IPC_REMOTE_DENY until a server guard narrows it to what the
+ * caller may read): the served client refuses it before anything is sent, so even the brain owner's own key stops there.
+ * Armed on the served arm only, while the store is multi-user.
  */
-export function REMOTE_WRITE_STOP(site: RemoteWriteSite, noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
-  const refusal = REMOTE_WRITE_REFUSALS[site];
-  return { code: REMOTE_WRITE_CODE, message: `${refusal.message} (${refusal.capability})`, owner: 'L4 per-user remote writes', due: '2026-12-09', served: true, ...(noEffect && { noEffect }) };
+export const TWIN_READ_SERVED_CODE = 'engine_capability_missing';
+export const TWIN_READ_SERVED_MESSAGE = "readPageTwinCandidates cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.";
+
+/** The pin for a served get_page that stops on the twin-read refusal (armed on the served arm only); a read, so nothing to check for no effect. */
+export function TWIN_READ_SERVED_STOP(): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
+  return { code: TWIN_READ_SERVED_CODE, message: TWIN_READ_SERVED_MESSAGE, owner: 'served twin reads: a server guard for readPageTwinCandidates', due: '2026-12-31', served: true };
+}
+
+/**
+ * Whether `text` is a JSON-RPC tool reply (plain or one SSE `data:` line) whose result is a tool error (`isError: true`) and
+ * whose content is the twin-read refusal envelope: its `code` (or `error`) and `message` equal the refusal's, exactly. The
+ * reply must be a well-formed JSON-RPC 2.0 response with an `id` and no top-level `error`. Any other reply, a reply that only
+ * quotes the refusal in some other field included, is not.
+ */
+function isTwinReadRefusal(text: string): boolean {
+  let body: { jsonrpc?: unknown; id?: unknown; error?: unknown; result?: { isError?: unknown; content?: Array<{ type?: unknown; text?: unknown } | null> } };
+  try { body = JSON.parse(text.startsWith('event:') ? (/^data: (.*)$/m.exec(text)?.[1] ?? '') : text); } catch { return false; }
+  if (body?.jsonrpc !== '2.0' || !Object.hasOwn(body, 'id') || Object.hasOwn(body, 'error')) return false;
+  if (body.result?.isError !== true || !Array.isArray(body.result.content) || body.result.content.length !== 1) return false;
+  const only = body.result.content[0];
+  if (only === null || typeof only !== 'object' || only.type !== 'text' || typeof only.text !== 'string') return false;
+  let envelope: { code?: unknown; error?: unknown; message?: unknown };
+  try { envelope = JSON.parse(only.text); } catch { return false; }
+  return (envelope?.code ?? envelope?.error) === TWIN_READ_SERVED_CODE && envelope?.message === TWIN_READ_SERVED_MESSAGE;
+}
+
+/**
+ * Call where a scenario sees a served get_page reply. While the store runs multi-user on the served arm and the reply carries
+ * exactly the twin-read refusal (code and message), throw `MultiuserStopError`; `mustNotContain` as in `stopOnMemberKeyRefusal`.
+ * Anything else, and any other arm, returns and changes nothing.
+ */
+export function stopOnTwinReadRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser(),
+  served = rustServedRequested()): void {
+  if (mode === 'off' || !served) return;
+  const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
+  if (!isTwinReadRefusal(text)) return;
+  const leaked = mustNotContain.filter((needle) => text.includes(needle));
+  if (leaked.length > 0) throw new Error(`the twin read was refused, yet the reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
+  throw new MultiuserStopError(TWIN_READ_SERVED_CODE, `${TWIN_READ_SERVED_CODE}: ${TWIN_READ_SERVED_MESSAGE}`);
+}
+
+/**
+ * The `detail` fields a refusal reply's text carries, each read as a JSON string field named `detail` (an envelope, a JSON-RPC
+ * `data`, or an object `error`, so a reply with trailing text still reads). The gate is named by this field only, never by the
+ * reply's whole text: another field that quotes another gate's detail is an escaped string inside that field and does not match.
+ */
+function refusalDetails(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/"detail"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try { const d = JSON.parse(m[1]!); if (typeof d === 'string') out.push(d); } catch { /* not a JSON string: no detail */ }
+  }
+  return out;
+}
+
+/**
+ * The shared body of the two matchers below: while the store runs multi-user and `reply` carries the session refusal (code, message
+ * and `detail`, all present), throw `MultiuserStopError`; `mustNotContain` as in `stopOnMemberKeyRefusal`.
+ */
+function stopOnSessionRefusal(reply: unknown, detail: string, mustNotContain: readonly string[], mode: ReturnType<typeof rustArmMultiuser>): void {
+  if (mode === 'off') return;
+  const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
+  if (!text.includes(SESSION_REFUSAL_CODE) || !text.includes(SESSION_REFUSAL_MESSAGE) || !refusalDetails(text).includes(detail)) return;
+  const leaked = mustNotContain.filter((needle) => text.includes(needle));
+  if (leaked.length > 0) throw new Error(`the session gate refused the key, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
+  throw new MultiuserStopError(SESSION_REFUSAL_CODE, `${SESSION_REFUSAL_CODE}: ${SESSION_REFUSAL_MESSAGE}`);
+}
+
+/**
+ * Call where a scenario sees the reply of a call made with an OAuth token; throws `MultiuserStopError` on the refusal of the
+ * arm's own gate (see `OAUTH_TOKEN_HOST_STOP`): the served front's OAuth refusal on the served arm, the host's `reason=mint`
+ * refusal elsewhere. A refusal from the other gate is not taken, so the case fails when the wrong gate answers.
+ */
+export function stopOnOauthTokenRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser(),
+  served = rustServedRequested()): void {
+  stopOnSessionRefusal(reply, served ? OAUTH_TOKEN_SERVED_DETAIL : OAUTH_TOKEN_DETAIL, mustNotContain, mode);
 }
 
 /** Whether `pin` is armed on this run: the store is multi-user, and a served-only pin needs the served arm. */
 export function multiuserStopArmed(pin: NonNullable<ParityCaseOpts['rustMultiuserStop']>, mode: 'off' | 'env' | 'config' | 'ambient', served: boolean): boolean {
-  return mode !== 'off' && (pin.served !== true || served);
+  return mode !== 'off' && (pin.served === undefined || pin.served === served);
 }
 
 /** What a scenario throws when a multi-user store refuses its call by design (see `rustMultiuserStop`). */
@@ -270,34 +341,13 @@ export class MultiuserStopError extends Error {
 
 /**
  * Call where a scenario sees the reply of a call to a served tool or route. While the Rust store runs multi-user and the reply
- * is the session gate's refusal of an unbound key (code, message text and one of the two known details, `reason=mint` or `credential_member=none`, all present), throw `MultiuserStopError` (the harness accepts it
- * only for a case that pins it). `mustNotContain` are strings the call would have returned had it run (a page body): the
- * refusal carrying one means the call ran. Anything else, and any run with the switch off, returns and changes nothing.
+ * is the served front's refusal of a member's key (code, message text and `MEMBER_KEY_SERVED_DETAIL`, all present), throw `MultiuserStopError`
+ * (the harness accepts it only for a case that pins it with `MEMBER_KEY_SERVED_STOP`). `mustNotContain` are strings the call would have
+ * returned had it run (a page body): the refusal carrying one means the call ran. Anything else, and any run with the switch off,
+ * returns and changes nothing.
  */
-export function stopOnUnboundKeyRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
-  if (mode === 'off') return;
-  const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
-  if (!text.includes(UNBOUND_KEY_CODE) || !text.includes(UNBOUND_KEY_MESSAGE)) return;
-  if (!text.includes(UNBOUND_KEY_DETAIL) && !text.includes(UNBOUND_KEY_SERVED_DETAIL)) return;
-  const leaked = mustNotContain.filter((needle) => text.includes(needle));
-  if (leaked.length > 0) throw new Error(`the session gate refused the unbound key, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
-  throw new MultiuserStopError(UNBOUND_KEY_CODE, `${UNBOUND_KEY_CODE}: ${UNBOUND_KEY_MESSAGE}`);
-}
-
-/**
- * Call where a scenario sees the reply of a remote put_page. While the Rust store runs multi-user and the reply is the served client's
- * refusal of a remote write at `site` (code, message and capability all present), throw `MultiuserStopError` (the harness accepts it
- * only for a case that pins it with `REMOTE_WRITE_STOP(site)`). `mustNotContain` as in `stopOnUnboundKeyRefusal`. Anything else, and any
- * run with the switch off, returns and changes nothing.
- */
-export function stopOnRemoteWriteRefusal(reply: unknown, site: RemoteWriteSite, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
-  if (mode === 'off') return;
-  const refusal = REMOTE_WRITE_REFUSALS[site];
-  const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
-  if (!text.includes(REMOTE_WRITE_CODE) || !text.includes(refusal.message) || !text.includes(refusal.capability)) return;
-  const leaked = mustNotContain.filter((needle) => text.includes(needle));
-  if (leaked.length > 0) throw new Error(`the served client refused the remote write, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
-  throw new MultiuserStopError(REMOTE_WRITE_CODE, `${REMOTE_WRITE_CODE}: ${refusal.message} (${refusal.capability})`);
+export function stopOnMemberKeyRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
+  stopOnSessionRefusal(reply, MEMBER_KEY_SERVED_DETAIL, mustNotContain, mode);
 }
 
 /** The Rust arm: a new brain directory per case (reset), removed when the arm closes. */
@@ -1234,19 +1284,6 @@ export async function acceptMultiuserStop(name: string, muPin: NonNullable<Parit
     if (engine === undefined) throw new Error(`${where} has a noEffect check but the case ran with no engine`);
     await muPin.noEffect(engine);
   }
-}
-
-/**
- * The same pin for a case that is not a `parityTest` (it loops over the arms itself): on the Rust arm, while the pin is armed, `body`
- * must end on the pinned refusal (`acceptMultiuserStop`) and the function answers true, so the caller moves to the next arm. Anywhere
- * else (another arm, the switch off, a served-only pin off the served arm) it runs `body` as it was and answers false.
- */
-export async function pinnedMultiuserStop(arm: ParityArm, name: string, pin: NonNullable<ParityCaseOpts['rustMultiuserStop']>, body: () => Promise<unknown>): Promise<boolean> {
-  if (arm.backend !== 'rust' || !multiuserStopArmed(pin, rustArmMultiuser(), rustServedRequested())) { await body(); return false; }
-  let outcome: { value: unknown } | { error: unknown };
-  try { outcome = { value: await body() }; } catch (error) { outcome = { error }; }
-  await acceptMultiuserStop(name, pin, outcome, arm.engine);
-  return true;
 }
 
 /**

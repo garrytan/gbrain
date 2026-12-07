@@ -26,7 +26,7 @@ by default: **dream triage** (`triage`) and **contradiction proposals**
 (`conflict`). They use the pinned `typesafe:jev-1.13.0` and their shipped
 reference calibrations. The other seven slots stay off, because on our eval
 sets they either did not help or could not pass the safety gate
-([`docs/eval/system-one/`](../eval/system-one/)). The default-on set is
+([`internal/docs/eval/system-one/`](../../internal/docs/eval/system-one/)). The default-on set is
 exactly the set `gbrain decide enable --recommended` turns on; both come
 from the same reference calibration rows.
 
@@ -693,7 +693,7 @@ cause, a fix command and a link to a row here.
 | <a id="reranker_not_jev"></a>`reranker_not_jev` | `rerank` is on but `search.reranker.model` is not a TypeSafe model, so it behaves as off. | `gbrain decide enable rerank`. |
 | <a id="slot_unavailable"></a>`slot_unavailable` | The slot is not included in this build. | `gbrain decide status`; upgrade when the slot ships. |
 | <a id="llm_capability"></a>`llm_capability` | The `llm:` route cannot enforce structured output or report its model identity. | Use a structured-output route: `gbrain config set decide.slots.<slot>.provider llm:<provider:model>`. |
-| <a id="no_recorded_win"></a>`no_recorded_win` | `enable --recommended` found no slot with a recorded win and a passing reference calibration for your model. Nothing changed. | See [`docs/eval/system-one/`](../eval/system-one/); enable a single slot with `gbrain decide enable <slot>`. |
+| <a id="no_recorded_win"></a>`no_recorded_win` | `enable --recommended` found no slot with a recorded win and a passing reference calibration for your model. Nothing changed. | See [`internal/docs/eval/system-one/`](../../internal/docs/eval/system-one/); enable a single slot with `gbrain decide enable <slot>`. |
 
 Receipt skip reasons (`error_reason` on skipped or error rows) also include
 `egress`, `late`, `timeout`, `rate_limited`, `provider_error`, `mixed_model`,
@@ -778,4 +778,4 @@ measured latency sample, and reports p50/p95/p99, the added latency per turn,
 the outcome mix and the deadline miss rate. It calls no provider.
 
 Row and summary fields: [`docs/eval-bench.md`](../eval-bench.md#system-one-arms---decide).
-Protocols and verdicts: [`docs/eval/system-one/`](../eval/system-one/).
+Protocols and verdicts: [`internal/docs/eval/system-one/`](../../internal/docs/eval/system-one/).

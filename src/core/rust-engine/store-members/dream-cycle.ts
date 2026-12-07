@@ -133,6 +133,9 @@ export const readDreamPreRunRevision: StoreMember<
 export const listCompletedSynthJobs: StoreMember<[key: string], Array<{ id: number; idempotency_key: string }>> = (brain, key) =>
   storeCall({ member: 'listCompletedSynthJobs' }, () => brain.listCompletedSynthJobs(key));
 
+export const listCompletedSynthJobsByKeys: StoreMember<[keys: string[]], Array<{ id: number; idempotency_key: string }>> = (brain, keys) =>
+  storeCall({ member: 'listCompletedSynthJobsByKeys' }, () => brain.listCompletedSynthJobsByKeys([...keys]));
+
 export const countCoalescibleSynthJobs: StoreMember<[keys: string[]], number> = (brain, keys) =>
   storeCall({ member: 'countCoalescibleSynthJobs' }, () => brain.countCoalescibleSynthJobs([...keys]));
 

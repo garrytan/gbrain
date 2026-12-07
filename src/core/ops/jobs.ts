@@ -3,9 +3,18 @@ import type { MinionJob } from '../minions/types.ts';
 import { jobAudienceKey, jobOwnedSql, jobOwnerParams, type JobActor, type JobOwner } from '../minions/types.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 
+/**
+ * A job as op output. The submission authority is dropped; the two capability tokens keep their keys and show
+ * '[redacted]' when set: private_queue_owner_token (lease renewal and attach) and lock_token (a running worker's
+ * fence). No worker reads either from an op answer; workers read MinionQueue rows.
+ */
 function publicJob(job: MinionJob) {
   const { submission_authority: _authority, ...visible } = job;
-  return { ...visible, private_queue_owner_token: job.private_queue_owner_token == null ? null : '[redacted]' };
+  return {
+    ...visible,
+    private_queue_owner_token: job.private_queue_owner_token == null ? null : '[redacted]',
+    lock_token: job.lock_token == null ? null : '[redacted]',
+  };
 }
 
 /** Public jobs for a caller; a fenced caller's rows leave out other callers' child tokens and parent id (withFencedCounts). */
@@ -387,11 +396,11 @@ const submit_agent: Operation = {
   name: 'submit_agent',
   idempotent: false,
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
-  description: 'Submit an agent job (agent scope; tools and budget bound to your client). Poll get_agent_job.',
+  description: 'Submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.',
   params: {
     prompt: { type: 'string', description: 'Task prompt.', required: true },
     model: { type: 'string', description: 'provider:model (default: subagent tier).', fullSurfaceOnly: true },
-    allowed_tools: { type: 'array', description: 'Subset of your bound tools.', items: { type: 'string' } },
+    allowed_tools: { type: 'array', description: 'Subset of bound tools.', items: { type: 'string' } },
     allowed_slug_prefixes: { type: 'array', description: 'Subset of your write prefixes.', items: { type: 'string' }, fullSurfaceOnly: true },
     max_turns: { type: 'number', description: 'Default 20, max 100.', fullSurfaceOnly: true },
     queue: { type: 'string', description: 'Default "default".', fullSurfaceOnly: true },
@@ -772,9 +781,9 @@ const cancel_job: Operation = {
   name: 'cancel_job',
   idempotent: false,
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
-  description: 'Cancel a waiting, active or delayed job you may manage. Needs admin scope.',
+  description: 'Cancel a waiting, active or delayed job you may manage (admin).',
   params: {
-    id: { type: 'number', description: 'Job id.', required: true },
+    id: { type: 'number', description: 'ID.', required: true },
   },
   mutating: true,
   scope: 'admin',

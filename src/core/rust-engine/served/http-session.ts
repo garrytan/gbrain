@@ -9,6 +9,7 @@
  */
 import { storeMultiuser } from '../access-self-check.ts';
 import { servedMultiuserClient } from './remote-whole-ops.ts';
+import { ownerKeyIsLive } from './post-call-recheck.ts';
 
 type HttpEngine = { kind?: unknown; openStoreIfOpen?: (member: string) => object | null; capabilities?: ReadonlySet<string>;
   ownerRole?: unknown; ownerStoreMultiuser?: unknown; storeFor?: (member: string) => Promise<object> };
@@ -37,6 +38,11 @@ export function rustHttpServing(engine: HttpEngine): boolean {
   return storelessFront(engine) !== null;
 }
 
+/** The credential the handler's bearer check verified (AuthInfo.principal): its kind and id. */
+type Credential = { kind?: unknown; id?: unknown };
+type OwnerGateEngine = { getConfig(key: string): Promise<string | null>;
+  readActiveAccessTokenByHash?: (hash: string, caller: 'transport') => Promise<Record<string, unknown> | null> };
+
 type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRunner;
 
 /**
@@ -47,7 +53,7 @@ type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRu
  * this process takes the brain over waits for the store, so it is gated as the store decides, never let through ungated.
  */
 export async function withHttpPrincipalSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
-  member?: { id?: unknown } | null, grantRevision?: number): Promise<T> {
+  member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null, readOnly = false): Promise<T> {
   const rust = engine as HttpEngine & { addon?: object };
   // A process taking the brain over is already the owner but has no store yet, so neither a store nor a storeless front
   // would decide: wait for the open, then decide on the store. A store that fails to open refuses with its own error.
@@ -57,7 +63,13 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
   if (!rustHttpServing(rust)) return fn(undefined);
   const store = rust.openStoreIfOpen?.('serveHttp');
   const front = store ? null : storelessFront(rust);
-  if (front) return fn(await ownerOnlyGate(engine as { getConfig(key: string): Promise<string | null> }, front, member));
+  if (front) {
+    const gate = await ownerOnlyGate(engine as OwnerGateEngine, front, member, bearer, grantRevision, credential);
+    const result = await fn(gate.session);
+    if (!gate.admitted) return result;
+    // The gate decided once, when the call started: check the owner and the key again now it has ended (served/post-call-recheck.ts).
+    return (await import('./post-call-recheck.ts')).withheldIfMoved(result, { engine: rust as never, bearer: bearer!, member, grantRevision, credentialId: String(credential!.id) }, readOnly);
+  }
   const { openPrincipalSession } = await import('../principal-session.ts');
   let opened: Awaited<ReturnType<typeof openPrincipalSession>> | null = null;
   let refusal: unknown = null;
@@ -71,11 +83,73 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
 }
 
 /**
+ * Runs one MCP resources/list or resources/read of a multi-user Rust brain behind the gate a tool call takes: the same principal
+ * session (or, on a front with no store, the owner-only gate) decides first, so an unbound, non-owner or revoked credential
+ * is refused `permission_denied` before anything is listed or read, and `fn` gets the session its own reads run in. The
+ * session's check runs again once `fn` ends, as a tool call's does, so a key revoked, rescoped or unbound while the read ran
+ * gets the refusal, not the result (a read: the refusal says nothing was written). An error `fn` raises passes unchanged; any
+ * other fault of the gate is a `ResourceGateFault`. Off, `fn` runs with no session.
+ */
+export async function withHttpResourceSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
+  member?: { id?: unknown } | null, grantRevision?: number, credential?: Credential | null): Promise<T> {
+  let readFailed = false;
+  let readError: unknown;
+  try {
+    return await withHttpPrincipalSession(engine, bearer, async session => {
+      // Only that the key is live, bound and admitted to the session: each resource read keeps its own scope check, so a
+      // key with no read scope still lists the resources and reads its capabilities, as on any other engine.
+      const { SESSION_CHECK_MEMBER } = await import('../principal-session.ts');
+      const check = () => session?.run(SESSION_CHECK_MEMBER, { readOnly: true }, async () => undefined);
+      await check();
+      let result: T;
+      try { result = await fn(session); } catch (error) { readFailed = true; readError = error; throw error; }
+      // The key moved while the read ran: the refusal a tool call's own after-call check gives, for a read.
+      try { await check(); } catch (error) { throw resourceRefusal(error) ? (await import('../principal-session.ts')).movedDuringCall(true) : error; }
+      return result;
+    }, member, grantRevision, credential, true);
+  } catch (error) {
+    if ((readFailed && Object.is(readError, error)) || resourceRefusal(error)) throw error;
+    throw new ResourceGateFault(error);
+  }
+}
+
+/** A fault of the resource gate that is not a refusal (a failed owner or key read): the caller answers `resourceFault`, never the fault's own text. */
+export class ResourceGateFault extends Error {
+  readonly fault: unknown;
+  constructor(fault: unknown) { super('the resource gate failed'); this.name = 'ResourceGateFault'; this.fault = fault; }
+}
+
+/**
+ * The JSON-RPC internal error a resource request answers when its gate failed: the fault's public code (a snake_case
+ * `code`, such as a retryable one) and a fixed message; the fault's message and stack stay on the server.
+ */
+export function resourceFault(error: ResourceGateFault): { code: number; message: string; data?: { code: string } } {
+  const code = codeOf(error.fault);
+  const named = typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : null;
+  console.error(`[gbrain] a resource request's gate failed (${named ?? 'no code'}); no resource result was returned`);
+  return { code: -32603, message: 'Internal error: the request could not be checked, so no resource result was returned.', ...(named ? { data: { code: named } } : {}) };
+}
+
+/** An error's `code`, read so that a throwing getter or a proxy reads as no code. */
+function codeOf(error: unknown): unknown {
+  try { return (error as { code?: unknown } | null)?.code; } catch { return undefined; }
+}
+
+/** The JSON-RPC error a resource request answers when the gate refused it (the shape the other refusals of a resource request use), or null for any other error. */
+export function resourceRefusal(error: unknown): { code: number; message: string; data: Record<string, unknown> } | null {
+  if (codeOf(error) !== 'permission_denied') return null;
+  const e = error as { code?: unknown; message?: unknown; detail?: unknown };
+  return { code: -32600, message: `permission_denied: ${String(e.message)}`, data: { code: 'permission_denied', message: e.message, ...(e.detail ? { detail: e.detail } : {}) } };
+}
+
+/**
  * The owner-only gate (A1) on a front with no store to open a principal session in: a served client, or a second
- * process on the brain host that is the owner's client. The request's credential gets in only when it is bound to the
- * brain's owner member (`access.owner_member`, read from the store's owner and normalized as every other owner check
+ * process on the brain host that is the owner's client. The request's credential gets in only when it is a legacy
+ * access token (never an OAuth client's) bound to the brain's owner member (`access.owner_member`, read from the store's owner and normalized as every other owner check
  * reads it: trimmed, ill-formed is no owner; a fault reading it refuses with that fault, so a retryable error never
- * reads as `permission_denied`). The owner's calls then go on as they did
+ * reads as `permission_denied`). The key's row is read again through the owner's store on every call, as the store's own
+ * scope revalidates (Scope::revalidate): a revoked key, one bound to another member since the handler's check, or one at
+ * another grant revision is refused, so no earlier verification outlives a revoke or a rebind. The owner's calls then go on as they did
  * before: a served client sends them as remote calls under the owner's narrowing record, and an owner's client runs
  * them with no session (undefined), so the dispatcher still builds the owner's caller record and sends it over the
  * owner socket; an empty session there would drop that record and leave the owner only world pages. Every other
@@ -85,13 +159,21 @@ export async function withHttpPrincipalSession<T>(engine: object, bearer: string
  * send that member's reads across the owner socket as hand reads the owner does not yet scope by itself. Members get in
  * on the process that owns the store, which opens the store's session for them.
  */
-async function ownerOnlyGate(engine: { getConfig(key: string): Promise<string | null> }, front: 'served' | 'owner_client',
-  member: { id?: unknown } | null | undefined): Promise<SessionLike | undefined> {
+async function ownerOnlyGate(engine: OwnerGateEngine, front: 'served' | 'owner_client', member: { id?: unknown } | null | undefined,
+  bearer: string | undefined, grantRevision: number | undefined, credential: Credential | null | undefined): Promise<{ session: SessionLike | undefined; admitted: boolean }> {
   const { readOwnerMemberId } = await import('../../access/owner.ts');
   let owner: string | null;
-  try { owner = await readOwnerMemberId(engine); } catch (error) { return { run: () => Promise.reject(error) }; }
-  if (owner && typeof member?.id === 'string' && member.id === owner) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };
+  try { owner = await readOwnerMemberId(engine); } catch (error) { return { session: { run: () => Promise.reject(error) }, admitted: false }; }
+  let live = false;
+  if (owner && typeof member?.id === 'string' && member.id === owner && credential?.kind === 'legacy_token' && typeof credential.id === 'string' && bearer && engine.readActiveAccessTokenByHash) {
+    try { live = ownerKeyIsLive(await engine.readActiveAccessTokenByHash((await import('../../utils.ts')).hashToken(bearer), 'transport'), owner, credential.id, grantRevision); }
+    catch (error) { return { session: { run: () => Promise.reject(error) }, admitted: false }; }
+  }
+  if (live) return { session: front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() }, admitted: true };
   const { denied } = await import('../principal-session.ts');
-  const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);
-  return { run: () => Promise.reject(refusal) };
+  // An OAuth client is refused whoever it is bound to (the store verifies only its own access-token keys), so its detail
+  // names its kind, never another member.
+  const who = credential?.kind === 'oauth_client' ? 'credential_kind=oauth_client' : `credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`;
+  const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} ${who}`);
+  return { session: { run: () => Promise.reject(refusal) }, admitted: false };
 }

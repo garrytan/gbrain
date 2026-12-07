@@ -29,7 +29,7 @@ import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import { trustFields } from '../eligibility/labels.ts';
+import { trustFields, type TrustFields } from '../eligibility/labels.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { loadPageTrust } from '../eligibility/stamp.ts';
 import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
@@ -69,7 +69,7 @@ export interface EntityCardEdge {
   type: string;
   direction: 'out' | 'in';
   slug: string;
-  context: string | null;
+  context?: string | null;
   /** Relationship status today: live, ended, ended_unknown_date, event, reference, … */
   status?: string;
   /** Latest stint bounds (YYYY-MM-DD) when the relationship has dated evidence. */
@@ -94,6 +94,10 @@ export interface EntityOpenThread {
   /** #5575 A6 (additive): the trust tier and short origin of the fact or timeline row behind the thread. */
   trust_tier?: TrustTier;
   origin?: string;
+  /** Additive page identity on timeline-backed threads so lifted lists (context_pack.open_threads, delta.threads) keep page-level provenance and guest stamps. */
+  slug?: string;
+  source_id?: string;
+  guest?: TrustFields['guest'];
 }
 
 export interface EntityCard {
@@ -232,7 +236,7 @@ export interface EntityCardOpts {
    */
   includeReferences?: boolean;
   /** The serving surface ceiling; on `verbs` a continuation names the starter surface. */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** Receives the degraded notice when the card's references or records could not be read. */
   emitNotice?: (n: Notice) => void;
   /**
@@ -726,11 +730,23 @@ async function assembleCard(
     rethrowCapabilityMissing(e);
     /* pre-v144 brains have no open_loops table — facts path below covers it */
   }
+  const pageTrust = typeof engine.readPageTrustRows === 'function'
+    ? (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }])).byKey.get(`${sourceId}\u0000${pageSlug}`)
+    : undefined;
   for (const f of facts) {
     if (openThreads.length >= OPEN_THREADS_CAP) break;
     if (f.kind !== 'commitment') continue;
     if (f.id !== undefined && loopFactIds.has(f.id)) continue; // already surfaced via its loop
-    openThreads.push({ kind: 'commitment', text: f.fact, date: (f.valid_from ?? f.created_at).toISOString(), ...trustFields(f.trust_tier, f.write_origin) });
+    openThreads.push({
+      kind: 'commitment',
+      text: f.fact,
+      date: (f.valid_from ?? f.created_at).toISOString(),
+      slug: pageSlug,
+      source_id: sourceId,
+      ...(pageTrust?.guest
+        ? { trust_tier: pageTrust.trust_tier, origin: pageTrust.origin, guest: pageTrust.guest }
+        : trustFields(f.trust_tier, f.write_origin)),
+    });
   }
   if (openThreads.length < OPEN_THREADS_CAP) {
     const cutoff = Date.now() - OPEN_THREAD_TIMELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
@@ -742,12 +758,19 @@ async function assembleCard(
       const ts = date === null ? NaN : Date.parse(date);
       if (!Number.isFinite(ts) || ts < cutoff) continue;
       const raw = t as unknown as { trust_tier?: unknown; write_origin?: unknown };
-      openThreads.push({ kind: 'recent_event', text: t.summary, date, ...trustFields(raw.trust_tier, raw.write_origin) });
+      openThreads.push({
+        kind: 'recent_event',
+        text: t.summary,
+        date,
+        slug: pageSlug,
+        source_id: sourceId,
+        ...(pageTrust?.guest
+          ? { trust_tier: pageTrust.trust_tier, origin: pageTrust.origin, guest: pageTrust.guest }
+          : trustFields(raw.trust_tier, raw.write_origin)),
+      });
       if (openThreads.length >= OPEN_THREADS_CAP) break;
     }
   }
-
-  const pageTrust = (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }]).catch(failOpen(null)))?.byKey.get(`${sourceId}\u0000${pageSlug}`);
   return { facts, card: {
     entity: { slug: pageSlug, title: row.title ?? pageSlug, type: row.type ?? null, source_id: sourceId },
     ...(pageTrust ?? { trust_tier: 'unknown' as const, origin: 'unrecorded' }),

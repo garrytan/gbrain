@@ -37,22 +37,20 @@ import type { Notice } from '../core/agent-output.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
+import { isMcpSurface, type McpSurface } from '../core/mcp-surface-names.ts';
+export { isMcpSurface, type McpSurface };
+import { FORMER_STARTER_AGENT_PACK_OPS, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec } from './packs.ts';
+export { FORMER_STARTER_AGENT_PACK_OPS, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS, type ToolPackName, type ToolPackSpec };
 import { opError } from '../core/ops/contract.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../core/minions/tools/brain-tool-allowlist.ts';
 import { flagValues } from '../core/direct-pool-profile.ts';
 import { SUBMIT_AGENT_DEFAULT_MAX_TURNS } from '../core/ops/jobs.ts';
 import { sessionWidenOff } from '../core/mcp-registration.ts';
 
-export type McpSurface = 'verbs' | 'starter' | 'full';
+/** Widening order for the D2 ceiling math: verbs < core < starter < full. */
+const SURFACE_RANK: Record<McpSurface, number> = { verbs: 0, core: 1, starter: 2, full: 3 };
 
-/** Widening order for the D2 ceiling math: verbs < starter < full. */
-const SURFACE_RANK: Record<McpSurface, number> = { verbs: 0, starter: 1, full: 2 };
-
-export function isMcpSurface(v: unknown): v is McpSurface {
-  return v === 'verbs' || v === 'starter' || v === 'full';
-}
-
-/** The narrower of two surfaces (verbs < starter < full). */
+/** The narrower of two surfaces (verbs < core < starter < full). */
 export function minSurface(a: McpSurface, b: McpSurface): McpSurface {
   return SURFACE_RANK[a] <= SURFACE_RANK[b] ? a : b;
 }
@@ -74,6 +72,22 @@ export function surfaceWiderThan(a: McpSurface, b: McpSurface): boolean {
  * stranded). Corrected later by `scripts/derive-starter-ops.ts` + the E3
  * advisor drift check once the histogram pull lands.
  */
+/**
+ * The 'core' surface membership set: 25 pure memory tools for hosts that do
+ * not reload tool lists after `request_tools` (such as Codex), keeping the
+ * serialized tools/list schema well under 5K tokens while listing every
+ * everyday memory, search, page, graph, timeline, conflict and correction op
+ * directly. Strictly a subset of STARTER_OPS (`verbs ⊂ core ⊂ starter ⊂ full`)
+ * and contains no household, skill-management, action-policy or job ops.
+ */
+export const CORE_OPS: ReadonlySet<string> = new Set([
+  ...VERB_NAMES,
+  'search', 'query',
+  'get_page', 'put_page', 'edit_page', 'list_pages', 'capture', 'resolve_slugs',
+  'get_backlinks', 'traverse_graph', 'add_timeline_entry', 'entity_timeline', 'find_conflicts', 'correct',
+  'whoami', 'memory_conversation_mode', 'get_recent_salience', 'get_write_request',
+]);
+
 const FALLBACK_DAILY_OPS: readonly string[] = [
   ...BRAIN_TOOL_ALLOWLIST,
   'submit_agent',
@@ -107,22 +121,12 @@ export const STARTER_OPS: ReadonlySet<string> = new Set([
   // capture, so subagents do not gain a new write tool).
   'edit_page',
   'get_write_request', 'list_write_requests', 'cancel_write_request',
-  'list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset',
-  'join_brain', 'sync_brain_skills', 'leave_brain', 'put_skill', 'delete_skill',
   // The dismissal for the coaching notices starter sessions receive (onboarding, features).
   'mute_notice',
   // GBRA-219: the per-conversation memory switch rides next to remember.
   'memory_conversation_mode',
-  // Agent platform H1: "what's at risk at home" is a daily-driver read (a direct literal, so subagents gain nothing).
-  'household_due',
-  // Three-features PR 1: what needs the user this week at home and on their teams (a direct literal, so subagents gain nothing).
-  'at_risk',
   // Agent platform C2: the user's correction saves a standing rule and fixes the fact (a direct literal, so subagents gain nothing).
   'correct',
-  // Value ledger (GST-4183): read one action back by action_id or request_id, the reconciliation step after a lost response (read-only, a direct literal).
-  'get_action',
-  // Three-features PR 3b (decision F): ask the agent policy before an outside action, and record it after (direct literals, so subagents gain nothing).
-  'policy_check', 'log_action',
   // GST-4628: deterministic zero-LLM entity conflict and timeline views join starter (direct literals, so subagents gain nothing).
   'find_conflicts', 'entity_timeline',
 ]);
@@ -146,8 +150,6 @@ export const ALWAYS_INCLUDED_STARTER_OPS: ReadonlySet<string> = new Set([
   // evicting it as a zero-usage newcomer.
   'capture',
   'get_write_request', 'list_write_requests', 'cancel_write_request',
-  'list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset',
-  'join_brain', 'sync_brain_skills', 'leave_brain', 'put_skill', 'delete_skill',
 ]);
 
 /**
@@ -159,11 +161,11 @@ export function parseSurfaceFlag(args: string[]): McpSurface | null {
   if (!values.length) return null;
   for (const raw of values) {
     if (!raw || raw.startsWith('--')) {
-      throw opError('invalid_params', `--surface requires a value: verbs | starter | full`, 'Pass --surface verbs, --surface starter or --surface full (default full).');
+      throw opError('invalid_params', `--surface requires a value: verbs | core | starter | full`, 'Pass --surface verbs, --surface core, --surface starter or --surface full (default full).');
     }
     if (!isMcpSurface(raw)) {
-      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | starter (the ~20 daily-driver ops) | full (all operations, default)`,
-        'Pass --surface verbs (the 7 memory verbs), --surface starter (the ~20 daily-driver ops) or --surface full (all operations, default).');
+      throw opError('invalid_params', `Unknown --surface "${raw}". Use: verbs (the 7 memory verbs) | core (the 25 core memory ops, <5K tokens) | starter (the daily-driver ops) | full (all operations, default)`,
+        'Pass --surface verbs (the 7 memory verbs), --surface core (the 25 core memory ops), --surface starter or --surface full (all operations, default).');
     }
   }
   return (values as McpSurface[]).reduce(minSurface);
@@ -180,8 +182,8 @@ export function parseAdvertiseFlag(args: string[]): McpSurface | null {
   if (inline === undefined && idx < 0) return null;
   const raw = inline !== undefined ? inline.slice('--advertise='.length) : args[idx + 1];
   if (raw === undefined || raw.startsWith('--') || !isMcpSurface(raw)) {
-    throw opError('invalid_params', `gbrain serve --advertise takes verbs, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
-      'Run gbrain serve --advertise verbs (list the 7 memory verbs, correct and request_tools), gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
+    throw opError('invalid_params', `gbrain serve --advertise takes verbs, core, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
+      'Run gbrain serve --advertise verbs (list the 7 memory verbs, correct and request_tools), gbrain serve --advertise core, gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
   }
   return raw;
 }
@@ -253,12 +255,78 @@ export function resolveStdioSurface(
   return { ...resolveSurfaceWithSource(flag, config), invalidEnv: env };
 }
 
-export function filterOpsForSurface<T extends OperationMeta>(ops: T[], surface: McpSurface): T[] {
+export interface GrantedCompatAuth {
+  scopes?: readonly string[];
+  allowedOperations?: readonly string[] | null;
+  surface?: string | null;
+  surfaceSetBy?: string | null;
+  grantProfile?: string | null;
+}
+
+const EMPTY_OP_SET: ReadonlySet<string> = new Set();
+
+/**
+ * Former-starter pack operations kept callable on `starter` for explicit HTTP
+ * grants behind a `full` server ceiling (never past a narrower ceiling or
+ * `GBRAIN_MCP_FORCE_SURFACE`, and never exposing previously `full`-only ops):
+ * - `skills_member_self` grants keep their explicitly permitted former-starter
+ *   `skills`-pack ops (9 ops; `get_skill_policy`/`set_skill_policy` stay full-only).
+ * - Operator-pinned `starter` delegating-agent grants keep their explicitly
+ *   permitted former-starter `household` (`household_due`, `at_risk`) and
+ *   `action-policy` (`policy_check`, `log_action`, `get_action`) ops.
+ */
+export function grantedCompatOpsForAuth(
+  auth: GrantedCompatAuth | undefined,
+  surface: McpSurface,
+  ceiling?: McpSurface,
+): ReadonlySet<string> {
+  if (surface !== 'starter' || ceiling !== 'full') return EMPTY_OP_SET;
+  const forced = readForceSurfaceEnv();
+  if (forced && forced !== 'full') return EMPTY_OP_SET;
+  if (!auth || !Array.isArray(auth.allowedOperations) || auth.allowedOperations.length === 0) return EMPTY_OP_SET;
+  const out = new Set<string>();
+  if (auth.scopes?.includes('skills_member_self')) {
+    const skillsOps = packOps('skills');
+    for (const name of auth.allowedOperations) {
+      if (skillsOps.has(name)) out.add(name);
+    }
+  }
+  const pinnedAgentStarter = auth.surface === 'starter' && auth.surfaceSetBy === 'operator'
+    && (auth.grantProfile === 'delegating-agent' || auth.scopes?.includes('agent') === true);
+  if (pinnedAgentStarter) {
+    for (const name of auth.allowedOperations) {
+      if (FORMER_STARTER_AGENT_PACK_OPS.has(name)) out.add(name);
+    }
+  }
+  return out.size > 0 ? out : EMPTY_OP_SET;
+}
+
+export function filterOpsForSurface<T extends OperationMeta>(
+  ops: T[],
+  surface: McpSurface,
+  enabledPacks?: Iterable<ToolPackName>,
+  extraOps?: Iterable<string>,
+): T[] {
   if (surface === 'full') return ops;
-  // FROZEN: 'verbs' is EXACTLY `op.verb === true` (MEMORY_VERBS v1) — starter
-  // extends the ladder above it and must never alter these semantics.
-  if (surface === 'verbs') return ops.filter(op => op.verb === true);
-  return ops.filter(op => STARTER_OPS.has(op.name)).map(starterParams);
+  // FROZEN: 'verbs' is EXACTLY `op.verb === true` (MEMORY_VERBS v1) — core and
+  // starter extend the ladder above it and must never alter these semantics.
+  const base = surface === 'verbs'
+    ? ops.filter(op => op.verb === true)
+    : surface === 'core'
+      ? ops.filter(op => CORE_OPS.has(op.name)).map(starterParams)
+      : ops.filter(op => STARTER_OPS.has(op.name)).map(starterParams);
+  if (!enabledPacks && !extraOps) return base;
+  const packNames = new Set<string>();
+  if (enabledPacks) {
+    for (const p of enabledPacks) for (const name of packOps(p)) packNames.add(name);
+  }
+  if (extraOps) {
+    for (const name of extraOps) packNames.add(name);
+  }
+  if (packNames.size === 0) return base;
+  const baseNames = new Set(base.map(op => op.name));
+  const extras = ops.filter(op => packNames.has(op.name) && !baseNames.has(op.name));
+  return extras.length ? [...base, ...extras] : base;
 }
 
 /** Shared params a starter op leaves off its schema; the op keeps the shared definition, so every surface validates the same object. */
@@ -274,7 +342,6 @@ function starterParams<T extends OperationMeta>(op: T): T {
 }
 
 const WINDOW = 'A window or part of the same page body that get_page already returns whole; gbrain\'s own large-page reads, next calls and refusals name it.';
-const SKILL = 'Sent by gbrain\'s shared-skill follower and named in its fixes; catalog reads stay confined to the grant.';
 const NARROW = 'Only narrows the read to sources the grant already reads, as search\'s listed source_ids does.';
 const LIST_FILTER = 'The starter list_pages description names it; it only filters pages the caller can already list.';
 const FULL_ROWS = 'The starter tool description and the lean-row contract name fields: "full" to restore every row field.';
@@ -327,9 +394,10 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE,
     profile: 'The brain-ops skill names it and gbrain profile on a thin client sends it; it adds only the caller\'s own profile, read at the caller\'s scope.',
   },
-  list_skills: { schema_version: SKILL, cursor: SKILL, source_id: SKILL },
-  get_skill: { schema_version: SKILL, qualified_id: SKILL, expected_brain_id: SKILL, source_incarnation: SKILL, pack_id: SKILL, revision: SKILL },
-  get_skill_asset: { source_incarnation: SKILL, pack_id: SKILL, qualified_id: SKILL, expected_brain_id: SKILL },
+  request_tools: {
+    area: 'The request_tools {} catalog note names {area: "name"} to drill into one area; it only narrows the caller-visible catalog.',
+    detail: 'The request_tools {} catalog note names {detail: "full"} for per-tool summaries; it only expands summaries of the same caller-visible catalog.',
+  },
 };
 
 /**
@@ -392,8 +460,13 @@ export function paramCeiling(op: OperationMeta, param: string, surface: McpSurfa
 }
 
 /** The fail-closed allow-set handed to dispatchToolCall. */
-export function allowedOpNames(ops: OperationMeta[], surface: McpSurface): ReadonlySet<string> {
-  return new Set(filterOpsForSurface(ops, surface).map(o => o.name));
+export function allowedOpNames(
+  ops: OperationMeta[],
+  surface: McpSurface,
+  enabledPacks?: Iterable<ToolPackName>,
+  extraOps?: Iterable<string>,
+): ReadonlySet<string> {
+  return new Set(filterOpsForSurface(ops, surface, enabledPacks, extraOps).map(o => o.name));
 }
 
 // ---------------------------------------------------------------------------
@@ -418,7 +491,7 @@ export function readForceSurfaceEnv(
   if (isMcpSurface(raw)) return raw;
   if (!warnedBadForceValue) {
     warnedBadForceValue = true;
-    warn(`[mcp] ignoring unknown GBRAIN_MCP_FORCE_SURFACE="${raw}" (use verbs | starter | full); surface stays as configured`);
+    warn(`[mcp] ignoring unknown GBRAIN_MCP_FORCE_SURFACE="${raw}" (use verbs | core | starter | full); surface stays as configured`);
   }
   return null;
 }
@@ -460,7 +533,7 @@ export function resolveClientRowSurface(
   if (!warnedUnknownRowSurface.has(clientId)) {
     if (warnedUnknownRowSurface.size >= WARNED_CLIENTS_CAP) warnedUnknownRowSurface.clear();
     warnedUnknownRowSurface.add(clientId);
-    warn(`[mcp] client ${clientId} carries unrecognized oauth_clients.surface value; ignoring it and falling back to the server/config surface (rescope with: gbrain auth rescope-client ${clientId} --surface verbs|starter|full|clear)`);
+    warn(`[mcp] client ${clientId} carries unrecognized oauth_clients.surface value; ignoring it and falling back to the server/config surface (rescope with: gbrain auth rescope-client ${clientId} --surface verbs|core|starter|full|clear)`);
   }
   return null;
 }
@@ -544,9 +617,12 @@ export async function clientAdvertisedSurface(
  */
 const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct']);
 
+/** Surfaces that include request_tools and can therefore narrow tools/list without stranding callable ops. */
+const SURFACE_HAS_DISCOVERY: Readonly<Record<McpSurface, boolean>> = { verbs: false, core: false, starter: true, full: true };
+
 /** The tools to list: the callable set narrowed to the advertised surface (never wider), plus ALWAYS_LISTED. */
 export function advertisedOps<T extends OperationMeta>(callable: T[], callableSurface: McpSurface, advertised: McpSurface | null): T[] {
-  if (!advertised || !surfaceWiderThan(callableSurface, advertised)) return callable;
+  if (!advertised || !SURFACE_HAS_DISCOVERY[callableSurface] || !surfaceWiderThan(callableSurface, advertised)) return callable;
   const listed = new Set(filterOpsForSurface(callable, advertised).map(op => op.name));
   return callable.filter(op => listed.has(op.name) || ALWAYS_LISTED.has(op.name));
 }
@@ -634,18 +710,32 @@ export interface StdioSurfaceState {
   readonly readOnly: boolean;
   /** `mcp.allow_session_widen` as last resolved (boot, then each request_tools call). */
   widenAllowed: boolean;
+  /** Opt-in tool packs loaded into this stdio session via `request_tools { pack }`. */
+  readonly enabledPacks: ReadonlySet<ToolPackName>;
+  /** Exact pack operations admitted into this stdio session (bounded by caller grants/host confirmation). */
+  readonly enabledPackOps: ReadonlySet<string>;
   surfacedOps: OperationMeta[];
   allowedOps: ReadonlySet<string> | undefined;
   widen(to: McpSurface): { from: McpSurface; to: McpSurface; added: string[] };
+  enablePack(pack: ToolPackName, allowedNames?: Iterable<string>): { pack: ToolPackName; alreadyEnabled: boolean; added: string[] };
 }
 
 export function createStdioSurfaceState(
   ops: OperationMeta[],
-  init: { surface: McpSurface; source: SurfaceSource; readOnly: boolean; onWiden?: (change: { from: McpSurface; to: McpSurface; added: string[] }) => void },
+  init: {
+    surface: McpSurface;
+    source: SurfaceSource;
+    readOnly: boolean;
+    onWiden?: (change: { from: McpSurface; to: McpSurface; added: string[] }) => void;
+    onEnablePack?: (change: { pack: ToolPackName; added: string[] }) => void;
+  },
 ): StdioSurfaceState {
+  const enabledPacks = new Set<ToolPackName>();
+  const enabledPackOps = new Set<string>();
   const compute = (surface: McpSurface) => {
-    const surfacedOps = filterOpsForSurface(ops, surface).filter(op => !init.readOnly || isReadOnlyOperation(op));
-    const allowedOps = init.readOnly ? new Set(surfacedOps.map(op => op.name)) : surface === 'full' ? undefined : allowedOpNames(ops, surface);
+    const merged = filterOpsForSurface(ops, surface, undefined, enabledPackOps);
+    const surfacedOps = merged.filter(op => !init.readOnly || isReadOnlyOperation(op));
+    const allowedOps = init.readOnly ? new Set(surfacedOps.map(op => op.name)) : surface === 'full' ? undefined : new Set(surfacedOps.map(op => op.name));
     return { surface, surfacedOps, allowedOps };
   };
   const state: StdioSurfaceState = {
@@ -653,6 +743,8 @@ export function createStdioSurfaceState(
     registered: init.surface,
     readOnly: init.readOnly,
     widenAllowed: true,
+    enabledPacks,
+    enabledPackOps,
     ...compute(init.surface),
     widen(to) {
       const from = state.surface;
@@ -661,6 +753,19 @@ export function createStdioSurfaceState(
       const change = { from, to, added: state.surfacedOps.filter(op => !before.has(op.name)).map(op => op.name) };
       init.onWiden?.(change);
       return change;
+    },
+    enablePack(pack, allowedNames) {
+      const alreadyEnabled = enabledPacks.has(pack);
+      const before = new Set(state.surfacedOps.map(op => op.name));
+      const packSet = packOps(pack);
+      for (const name of allowedNames ? allowedNames : packSet) {
+        if (packSet.has(name)) enabledPackOps.add(name);
+      }
+      enabledPacks.add(pack);
+      Object.assign(state, compute(state.surface));
+      const added = state.surfacedOps.filter(op => !before.has(op.name)).map(op => op.name);
+      if (added.length > 0) init.onEnablePack?.({ pack, added });
+      return { pack, alreadyEnabled, added };
     },
   };
   return state;
@@ -679,7 +784,22 @@ export async function sessionWidenAllowed(engine: BrainEngine | null, config: GB
 export function surfaceEnvInvalidNotice(raw: string, served: McpSurface, source: SurfaceSource): Notice {
   return {
     code: 'surface_env_invalid', kind: 'info',
-    why: `GBRAIN_SURFACE="${raw}" is not a tool surface (use verbs, starter or full), so this server ignored it and serves '${served}' (source: ${SURFACE_SOURCE_LABEL[source]}).`,
-    user_message: `The gbrain MCP server's GBRAIN_SURFACE setting ("${raw}") is not valid; it takes verbs, starter or full. Can you fix it in the env of your agent app's MCP server entry for gbrain?`,
+    why: `GBRAIN_SURFACE="${raw}" is not a tool surface (use verbs, core, starter or full), so this server ignored it and serves '${served}' (source: ${SURFACE_SOURCE_LABEL[source]}).`,
+    user_message: `The gbrain MCP server's GBRAIN_SURFACE setting ("${raw}") is not valid; it takes verbs, core, starter or full. Can you fix it in the env of your agent app's MCP server entry for gbrain?`,
   };
+}
+
+/**
+ * Stderr warning printed when `gbrain serve` runs without `--surface`,
+ * `GBRAIN_SURFACE` (stdio), or `config mcp_surface` and therefore falls back
+ * to the ~200-tool `full` surface (~40K+ tokens per tools/list).
+ */
+export function defaultFullSurfaceWarning(opts: { isHttp?: boolean; advertise?: McpSurface | null } = {}): string {
+  if (opts.isHttp) {
+    return `[gbrain serve] WARNING: no --surface or config mcp_surface given; defaulting HTTP ceiling to full (all operations). Pass --surface core|starter|full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
+  }
+  if (opts.advertise) {
+    return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting callable surface to full (all operations, advertising ${opts.advertise}). Pass --surface core|starter|full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
+  }
+  return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting to full (~200 tools, ~40K+ tokens per tools/list). Pass --surface core (${CORE_OPS.size} memory tools, <5K tokens), --surface starter, or --surface full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
 }

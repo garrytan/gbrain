@@ -11,7 +11,7 @@ stored in its one normal form (`normalizeSlug`): lower-cased, then composed to U
 or decomposed slug that PGLite or Postgres still store from before slugs were normalized, so a write addressed to
 such an exact stored spelling (`withStoredSlug`, master #9944) finds no page here. That is a named typed stop
 (the parity case "every write by the exact spelling of a capital-stored page ..." refuses with capability `pages`),
-listed as row 50 of docs/designs/RUST_ENGINE.md. Where an imported brain does hold such a row, every page write member of the TypeScript wrapper (`putPage`, `deletePage`,
+listed as row 50 of internal/docs/designs/RUST_ENGINE.md. Where an imported brain does hold such a row, every page write member of the TypeScript wrapper (`putPage`, `deletePage`,
 `softDeletePage`, `restorePage`, `addTag`, `removeTag`, `addTimelineEntry`, `createVersion`, `upsertChunks`, `putRawData`) reads
 the slug as sent (`exactSlug`) before it writes, and refuses by that same name when the row is held, so no write lands on a
 composed twin or creates a second page (`refuseLegacySpelling`; test/rust-engine-legacy-spelling-write.test.ts). `readPageSnapshot` finds a page by the caller's lower-cased spelling
@@ -135,7 +135,7 @@ PGLite lets four `pages` columns hold NULL, and the page record holds NULL in th
   throws the raw Postgres error (code `23514`); the store uses `constraint_violation` with the same message.
 - A version snapshot copies the page's NULLs.
 - Format: records written before these fields were nullable hold strings and read unchanged; a record without
-  `chunker_version` reads it as NULL, and `chunker_version` is written only when set. This change took no format number; the store is at format 20
+  `chunker_version` reads it as NULL, and `chunker_version` is written only when set. This change took no format number; the store is at format 25
   now ([format.md](format.md)).
 
 ## Search timeline

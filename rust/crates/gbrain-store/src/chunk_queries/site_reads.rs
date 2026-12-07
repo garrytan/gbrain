@@ -32,6 +32,7 @@ use crate::chunks::{
 };
 use crate::error::Result;
 use crate::facts::{PrivacyPolicy, like, page_hidden, pg_lower_char};
+use crate::generations::needs_rederive::page_marked;
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
@@ -224,7 +225,10 @@ impl<'a> Policy<'a> {
     }
 
     pub(crate) fn passes(&mut self, page: &PageRecord, scope: &ChunkReadScope) -> Result<bool> {
-        if !scope.source_ok(&page.source_id) || (scope.require_safe_chunks && !safe_chunks(page)) {
+        if !scope.source_ok(&page.source_id)
+            || (scope.require_safe_chunks && !safe_chunks(page))
+            || page_marked(self.read, page.id)?
+        {
             return Ok(false);
         }
         if let Some(policy) = &scope.exclude_private

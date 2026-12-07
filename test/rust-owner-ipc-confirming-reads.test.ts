@@ -148,7 +148,7 @@ describe('the docs list the members the owner socket refuses', () => {
   test('RUST_ENGINE.md and the key-files entry name exactly the refused members', () => {
     expect(refused).toContain('worktreeClaimStore');
     expect(refused).toContain('writerAdminStore');
-    const design = doc('docs/designs/RUST_ENGINE.md');
+    const design = doc('internal/docs/designs/RUST_ENGINE.md');
     const sentence = design.slice(design.indexOf('So `transaction`, `transactionDirect`'), design.indexOf('`owner-ipc/whole-op.ts` can send the four'));
     expect(sentence.length).toBeGreaterThan(200);
     expect(named(sentence)).toEqual(refused);

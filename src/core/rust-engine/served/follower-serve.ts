@@ -381,8 +381,9 @@ export async function followPrimary(opts: FollowPrimaryOptions): Promise<Followe
           }
           opts.onFrame?.(header);
           if (header.t === 'repl_detached') {
-            const replica = String(header.replica);
-            const waiter = detachWaiters.get(replica)?.shift();
+            // The reply names its replica by a string; anything else is a protocol error and the link stops (review G20).
+            if (typeof header.replica !== 'string') { opts.onStop?.(servedProtocol('frame_malformed', 'reason=repl_detached_replica')); s.destroy(); return; }
+            const waiter = detachWaiters.get(header.replica)?.shift();
             waiter?.(header);
             return;
           }

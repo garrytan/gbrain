@@ -16,6 +16,7 @@ import { withEnv } from './helpers/with-env.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { awaitWrite, disposePersistenceConsumer, registerMutationPreparer, startPersistenceConsumer, waitForWrite, WRITE_POLL_START_MS } from '../src/core/persistence/service.ts';
+import { currentCallerAccess, withCallerAccess } from '../src/core/search/private-visibility.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-consumer-scheduling-'));
 const config: HarnessConfig = {
@@ -1093,6 +1094,54 @@ test('a recovery-blocked pending head is classified as blocked with its request 
       command: `gbrain sources writer status ${sources[0].id} --json` });
     expect(await waitForWrite(engine, row, { engine: 'pglite' }, 100)).toMatchObject({ id: row.id, state: 'queued', blocked_reason: 'recovery_required' });
   } finally {
+    await disposePersistenceConsumer(engine);
+    await cancelWriteRequest(engine, { kind: 'local_cli', id: config.principalIds[0] }, row.request_id);
+  }
+}), 10_000);
+
+/**
+ * A waiter whose wait was cut short runs the consumer's tick itself (service.ts awaitWrite). That tick can claim another
+ * caller's queued write, so it must prepare it with no caller access, exactly as a scheduled tick does, never under the
+ * waiter's own (owner) access.
+ */
+test('a tick a waiter runs directly prepares each claimed write with no caller access', async () => withEnv(env, async () => {
+  const sources = await fixtures(engine, config);
+  const row = await admitWrite(engine, admission(config, sources[0], 'tick-caller-access', 'tick body'));
+  const seen: boolean[] = [];
+  const consumer = new PersistenceConsumer(engine, { engine: 'pglite' }, async (_e, current) => {
+    seen.push(currentCallerAccess().owner);
+    return prepared(current, sources);
+  }, { hostId: config.hostId, pollMs: 60_000 });
+  try {
+    await withCallerAccess({ owner: true }, () => consumer.tick());
+    await waitFor(async () => (await getWriteRequestById(engine, row.id))?.state === 'committed');
+    expect(seen).toEqual([false]);
+    await assertConservation(engine);
+  } finally {
+    await consumer.stop();
+  }
+}), 10_000);
+
+test('awaitWrite post-abort settle is bounded even when waitMs is long and consumer holds the row', async () => withEnv(env, async () => {
+  const sources = await fixtures(engine, config);
+  const row = await admitWrite(engine, admission(config, sources[0], 'wait-abort-bounded', 'body'));
+  const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as {
+    doTick(): Promise<void>;
+    holds(id: string): boolean;
+  };
+  consumer.doTick = async () => {};
+  const origHolds = consumer.holds.bind(consumer);
+  consumer.holds = (id: string) => id === row.id || origHolds(id);
+  const ac = new AbortController();
+  const started = performance.now();
+  setTimeout(() => ac.abort(), 40);
+  try {
+    const waited = await awaitWrite(engine, row, { engine: 'pglite' }, { waitMs: 5_000, signal: ac.signal });
+    const elapsed = performance.now() - started;
+    expect(waited.kind).toBe('pending');
+    expect(elapsed).toBeLessThan(2_000);
+  } finally {
+    consumer.holds = origHolds;
     await disposePersistenceConsumer(engine);
     await cancelWriteRequest(engine, { kind: 'local_cli', id: config.principalIds[0] }, row.request_id);
   }

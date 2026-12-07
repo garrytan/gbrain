@@ -58,6 +58,20 @@ impl Brain {
         self.run(env, move |s| s.read_local_writer(&id))
     }
 
+    /// `listLocalWriters(before, limit)`: `[{ id, lane, grant_ceiling, revoked_at, created_at }]` by id
+    /// descending, revoked writers included, ids below `before` (every id when null); no credential hash.
+    #[napi]
+    pub fn list_local_writers<'env>(
+        &self,
+        env: &'env Env,
+        before: Option<String>,
+        limit: u32,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_local_writers(before.as_deref(), limit as usize)
+        })
+    }
+
     /// `revokeLocalWriter(id)`: `true` when the registration exists.
     #[napi]
     pub fn revoke_local_writer<'env>(
@@ -941,6 +955,36 @@ impl Brain {
                 spec,
                 "readIncompleteSyncReceiptRows spec",
             )?)
+        })
+    }
+
+    /// `listOpenPassCheckpointBlockers({ passOp, sourceIds })`: the sources whose open pass has its
+    /// checkpoint request pending, each as `{ source_id, worktree_id, checkpoint }`
+    /// (`src/core/engine-sql/doctor-terminal.ts`).
+    #[napi]
+    pub fn list_open_pass_checkpoint_blockers<'env>(
+        &self,
+        env: &'env Env,
+        spec: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_open_pass_checkpoint_blockers(&required(
+                spec,
+                "listOpenPassCheckpointBlockers spec",
+            )?)
+        })
+    }
+
+    /// `listWorktreeBlockerRequests({ worktreeId, checkpoint })`: up to 20 recovery rows and 20 pending sync
+    /// requests of the worktree, one row per request.
+    #[napi]
+    pub fn list_worktree_blocker_requests<'env>(
+        &self,
+        env: &'env Env,
+        spec: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_worktree_blocker_requests(&required(spec, "listWorktreeBlockerRequests spec")?)
         })
     }
 

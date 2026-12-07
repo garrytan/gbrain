@@ -66,7 +66,7 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
  */
 async function readLinks(brain: StoreBrain, member: 'getLinks' | 'getBacklinks', slug: string,
   opts: LinkReadScope | undefined): Promise<Link[]> {
-  const o = takeOptions(member, opts, ['sourceId', 'sourceIds', 'temporal', 'page', 'excludePrivate'], ['requireSafeChunks', 'takesHoldersAllowList']);
+  const o = takeOptions(member, opts, ['sourceId', 'sourceIds', 'temporal', 'page', 'excludePrivate', 'includeRederiveHidden'], ['requireSafeChunks', 'takesHoldersAllowList']);
   checkTemporalDates((o.page as LinkReadPage | undefined)?.relationship?.policy);
   const { excludePrivate: _asked, ...rest } = o;
   const excludePrivate = storePagePolicy(member, o.excludePrivate, pageReadOpts(brain, CALLER_RECORD));

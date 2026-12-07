@@ -8,7 +8,7 @@
  * test/engine-parity/repair-hold-reads.test.ts; the named-page read of slug-conflicts is covered in
  * test/repair-slug-conflicts-sync-screen.test.ts.
  * Fails when: a report catches a refusal and answers with a default.
- * Why new: lane 8's refusal-swallow triage (docs/research/rust-refusal-swallow-triage.tsv) names these catches as swap blockers.
+ * Why new: lane 8's refusal-swallow triage (internal/docs/research/rust-refusal-swallow-triage.tsv) names these catches as swap blockers.
  * Seam: PGLite with one member swapped for the refusal, the way the Rust engine refuses a member it does not serve.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';

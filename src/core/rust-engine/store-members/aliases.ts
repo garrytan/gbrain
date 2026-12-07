@@ -16,7 +16,7 @@
 import type { DerivedAliasRow } from '../../engine-sql/pages.ts';
 import type { PageReadPolicy, PageReadScope } from '../../types.ts';
 import { validateSlug, warnOncePerProcess } from '../../utils.ts';
-import { storeErrorCode } from '../store-errors.ts';
+import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
@@ -52,10 +52,11 @@ export const updateSlug: StoreMember<[oldSlug: string, newSlug: string, opts?: {
   const o = takeOptions('updateSlug', opts, ['sourceId']);
   const sourceId = o.sourceId as string | undefined;
   // A segmented page is versioned by reference to its live body generation before the move, as the SQL engines do. A
-  // NULL body with no segmented generation (a row PGLite's CHECK forbids) answers `invalid_state` before any write.
+  // NULL body with no segmented generation (a row PGLite's CHECK forbids) answers `invalid_state` before any write. A
+  // transaction left rollback-only rejects with its own `invalid_state`, which passes through.
   return storeCall({ member: 'updateSlug', slug: oldSlug, sourceId }, () => brain.updateSlug(oldSlug, slug, sourceId ?? null)
     .catch((error: unknown) => {
-      if (storeErrorCode(error) === 'invalid_state') refuseMember('updateSlug', 'a page whose NULL body no segmented generation holds');
+      if (storeErrorCode(error) === 'invalid_state' && !isAbortedTransaction(error)) refuseMember('updateSlug', 'a page whose NULL body no segmented generation holds');
       throw error;
     }));
 };

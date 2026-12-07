@@ -51,6 +51,7 @@ import { attributionCompatible } from '../facts/attribution.ts';
 import type { FactPreimage } from '../generations/adapters/fact-rows.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 import { requireRawSql } from '../rust-engine/errors.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export const UNWITHDRAWN_FACTS_INTENT = 'managed_maintenance_restore_unwithdrawn_facts';
 const previewFix = (sourceId: string) => readFix('Previews the unwithdrawn-facts repair without changing anything.',
@@ -267,7 +268,7 @@ async function restoreManaged(engine: BrainEngine, page: UnwithdrawnFactsPage, h
       { kind: UNWITHDRAWN_FACTS_INTENT, expected_revision: page.revision, preview_hash: hash, page }, page.request_id);
     return { restored: (receipt.restored as number[] | undefined) ?? [], changed: (receipt.changed_since_preview as number[] | undefined) ?? [] };
   } catch (error) {
-    if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) return unchanged;
+    if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) return unchanged;
     throw error;
   }
 }

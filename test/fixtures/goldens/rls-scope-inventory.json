@@ -3025,6 +3025,17 @@
         ],
         "flagOnScopes": []
       },
+      "listActiveDerivedOwnerEntities#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listActiveSourceConfigs#default": {
         "flagOffLanes": [
           "pool"
@@ -3831,6 +3842,17 @@
         ],
         "flagOnScopes": []
       },
+      "listImportOriginDirs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listKeysReadingSource#default": {
         "flagOffLanes": [
           "pool"
@@ -3930,6 +3952,28 @@
         "flagOnScopes": []
       },
       "listLocalPathSources#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listLocalWriters#before": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listLocalWriters#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -4553,6 +4597,17 @@
         ],
         "flagOnScopes": []
       },
+      "listSourceBoundMemberIds#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listSourceIds#default": {
         "flagOffLanes": [
           "pool"
@@ -4587,6 +4642,28 @@
         "flagOnScopes": []
       },
       "listSourceLocalPaths#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listSourceOwnerRecordRows#all_sources": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listSourceOwnerRecordRows#one_source": {
         "flagOffLanes": [
           "pool"
         ],
@@ -6789,6 +6866,17 @@
         ],
         "flagOnScopes": []
       },
+      "readLocalWriterRow#update": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
       "readManagedModeRows#default": {
         "flagOffLanes": [
           "pool"
@@ -7840,6 +7928,45 @@
         ],
         "flagOnScopes": []
       },
+      "readVersionHistoryPageRows#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "*"
+        ]
+      },
+      "readVersionHistoryPageRows#sourceId": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a"
+        ]
+      },
+      "readVersionHistoryPageRows#sourceIds": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "scoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": [
+          "src-a,src-b"
+        ]
+      },
       "readVersionSourcePath#default": {
         "flagOffLanes": [
           "pool"
@@ -8564,6 +8691,28 @@
         "flagOnScopes": []
       },
       "revokeAccessTokensNamed#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "sampleDefaultHashTwinSlugs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "sampleImportedDirSlugs#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -9644,7 +9793,7 @@
       }
     },
     "static": {
-      "callSites": 37,
+      "callSites": 38,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
@@ -9676,6 +9825,7 @@
         "readEmbeddingStateCounts": 1,
         "readPageSnapshot": 1,
         "readPageSnapshotsBatch": 1,
+        "readVersionHistoryPageRows": 1,
         "runVectorAttempt": 1,
         "searchKeyword": 2,
         "searchKeywordChunks": 1,
@@ -10380,6 +10530,7 @@
         "insertWriteRequest": "none",
         "insertWriteRequestGroup": "none",
         "installChunkEmbeddings": "none",
+        "installFactEmbeddings": "none",
         "installSegmentedVectors": "none",
         "invalidateContentDriftChunks": "none",
         "invalidateContentDriftEmbeddings": "none",
@@ -10432,6 +10583,7 @@
         "listAccessTokens": "none",
         "listActiveAccessMembers": "none",
         "listActiveAccessTokenRows": "none",
+        "listActiveDerivedOwnerEntities": "none",
         "listActiveFactIdsOfPage": "none",
         "listActiveFactsForEntity": "none",
         "listActiveOauthClientRows": "none",
@@ -10508,6 +10660,7 @@
         "listCommittedRestorePages": "none",
         "listCompactableReceipts": "none",
         "listCompletedSynthJobs": "none",
+        "listCompletedSynthJobsByKeys": "none",
         "listConceptIncomingLinks": "none",
         "listConceptInputRows": "none",
         "listConceptLineageRows": "none",
@@ -10603,6 +10756,7 @@
         "listFactIdsBySourcePrefix": "none",
         "listFactIdsStillOnPage": "none",
         "listFactProvenance": "none",
+        "listFactQuotedPageMatches": "none",
         "listFactRelinkOutcomes": "none",
         "listFactRowsByIds": "none",
         "listFactSourcePages": "none",
@@ -10692,6 +10846,7 @@
         "listImageAssetFiles": "none",
         "listImageSealChunks": "none",
         "listImageSealWindow": "none",
+        "listImportOriginDirs": "none",
         "listInactiveTakeIds": "none",
         "listInlineVersionTexts": "none",
         "listInterimStoredObjectCounts": "none",
@@ -10745,6 +10900,7 @@
         "listLiveTakesByIds": "none",
         "listLocalEditAdoptions": "none",
         "listLocalPathSources": "none",
+        "listLocalWriters": "none",
         "listLoopSuppressions": "none",
         "listMalformedReaderPages": "none",
         "listManagedPurgeCandidates": "none",
@@ -11003,6 +11159,7 @@
         "listSlugPathCandidates": "none",
         "listSlugSpellingCandidates": "none",
         "listSourceBindingsForMovement": "none",
+        "listSourceBoundMemberIds": "none",
         "listSourceChangedPagesAfter": "none",
         "listSourceCheckpointRecords": "none",
         "listSourceHoldRecords": "none",
@@ -11012,6 +11169,7 @@
         "listSourceLocalPaths": "none",
         "listSourceManagedSyncFailures": "none",
         "listSourceOAuthClients": "none",
+        "listSourceOwnerRecordRows": "none",
         "listSourcePathPages": "none",
         "listSourcePathRows": "none",
         "listSourceRecords": "none",
@@ -11027,6 +11185,7 @@
         "listStaleChunks": "direct",
         "listStaleDerivedAliasSlugs": "none",
         "listStaleEmbeddingEffects": "none",
+        "listStaleFactEmbeddingBatch": "none",
         "listStaleFrontmatterKeyPages": "direct",
         "listStalePagesForExtraction": "direct",
         "listStaleSyncSourceIds": "none",
@@ -11645,6 +11804,7 @@
         "readMentionPolicyFingerprints": "none",
         "readMentionStatusStates": "none",
         "readMigrationPageColumns": "none",
+        "readMigrationRederiveState": "none",
         "readMigrationRows": "none",
         "readMirrorGateRows": "none",
         "readMovedBeliefLifetimes": "none",
@@ -11734,6 +11894,8 @@
         "readPageTombstoneSourcePath": "none",
         "readPageTrustRows": "none",
         "readPageTruthLead": "none",
+        "readPageTwinCandidates": "none",
+        "readPageTwinMeta": "none",
         "readPageVersionEdition": "none",
         "readPageVersionRow": "none",
         "readPageViewDigest": "none",
@@ -11882,6 +12044,7 @@
         "readSourcesNotReadable": "none",
         "readSpellingKeyPages": "none",
         "readStaleEmbeddingCounts": "none",
+        "readStaleFactEmbeddingCensus": "none",
         "readStaleMentionScan": "none",
         "readStoredBodyBytes": "none",
         "readStoredConfigValue": "none",
@@ -11933,6 +12096,7 @@
         "readUploadSessionByRequest": "none",
         "readVersionAttributions": "none",
         "readVersionContent": "none",
+        "readVersionHistoryPageRows": "direct",
         "readVersionSourcePath": "none",
         "readVisibleVariantPages": "none",
         "readVoiceGateHealth": "none",
@@ -12123,8 +12287,10 @@
         "runSyncStatement": "none",
         "runUnsafe": "none",
         "runVectorAttempt": "direct",
+        "sampleDefaultHashTwinSlugs": "none",
         "sampleEffectiveDateSources": "none",
         "sampleEffectiveDates": "none",
+        "sampleImportedDirSlugs": "none",
         "scanExactBatch": "none",
         "scanTextColumns": "none",
         "scanUnfencedFactRows": "none",
@@ -12263,6 +12429,7 @@
         "traversePaths": "none",
         "traversePathsDetailed": "none",
         "trueUpReservations": "none",
+        "twinRead": "none",
         "unapplyWaveTakeGrades": "none",
         "unlinkEntityIdentityRow": "none",
         "unsetConfig": "none",

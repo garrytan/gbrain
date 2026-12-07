@@ -16,7 +16,7 @@
  *    or a stale one kept, a private question page's pin shown to a caller that may not read it) fails the harness comparison;
  *    a refusal fails the case.
  *  - Why existing coverage misses it: collate-store-listings and cycle-locks call these members on the arm's own engine, and no
- *    served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    served case calls them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pins are written with insertPinnedQuestion and locks with acquireCycleLock; the reads run inside
  *    withRemoteCaller. Neither member is page-scoped (the queue and the lock table belong to the brain), so the open / private /
  *    readers split applies only to the question pages the readable-pin list judges. Ids, times, fences and lease tokens differ per

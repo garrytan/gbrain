@@ -3,7 +3,7 @@
  * (rust/crates/gbrain-store/src/cli_reads/doctor_checkpoints.rs, rust/docs/store/cli-reads-doctor-checkpoints.md).
  *
  * Served from the store: the doctor last-known pair, the latest connector receipt and the facts-absorb failure groups
- * (`ingest_log`), the sync-admission setting's config value, the fence census candidate rows (written by the census,
+ * (`ingest_log`), the sync-admission setting's config value and its dating record, the fence census candidate rows (written by the census,
  * rust/docs/store/cli-reads-doctor-fence.md), and the derived-origin parks whose page is a tombstone (the checkpoint and
  * page records, persistence/diagnostic_checkpoints.rs; any typed `writeOpCheckpointRecord(s)` writes a park), and the
  * soak counter rows (`readSoakCounterRows`, written by the typed `addSoakCounterEvent`).
@@ -47,9 +47,22 @@ export const writeDoctorLastKnown: Member<'writeDoctorLastKnown'> = async (brain
   await storeCall({ member: 'writeDoctorLastKnown' }, () => brain.writeDoctorLastKnown({ op, rows }));
 };
 
-/** The store keeps the config value; the dating row is an `op_checkpoints` row only `writeSyncAdmission` writes (through `executeRaw`), so none exists. */
-export const readSyncAdmissionSettingRow: Member<'readSyncAdmissionSettingRow'> = async (brain, key) =>
-  ({ stored: (await storeCall({ member: 'getConfig' }, () => brain.getConfig(key))) ?? null, row_value: null, set_at: null });
+/** `completed_keys->0->>name` of a checkpoint record: a string as stored, any other value as its JSON text, null when absent. */
+const recordText = (record: unknown, name: string): string | null => {
+  const value = record && typeof record === 'object' ? (record as Record<string, unknown>)[name] : undefined;
+  return value === undefined || value === null ? null : typeof value === 'string' ? value : JSON.stringify(value);
+};
+
+/**
+ * The store keeps the config value; the dating row is the `op_checkpoints` record `writeSyncAdmissionStamp` writes
+ * (`{ value, set_at }`), read here as Postgres reads `completed_keys->0`. The caller keeps `set_at` only while the
+ * record's value equals the stored one, so a value changed between the two reads dates nothing.
+ */
+export const readSyncAdmissionSettingRow: Member<'readSyncAdmissionSettingRow'> = async (brain, key, op, fingerprint) => {
+  const stored = ((await storeCall({ member: 'getConfig' }, () => brain.getConfig(key))) as string | null | undefined) ?? null;
+  const [record] = (await storeCall({ member: 'readSyncAdmissionSettingRow' }, () => brain.readOpCheckpointRecords(op, [fingerprint]))) as unknown[];
+  return { stored, row_value: recordText(record, 'value'), set_at: recordText(record, 'set_at') };
+};
 
 export const readLatestConnectorReceipt: Member<'readLatestConnectorReceipt'> = async (brain) =>
   (await storeCall({ member: 'readLatestConnectorReceipt' }, () => brain.readLatestConnectorReceipt())) ?? null;

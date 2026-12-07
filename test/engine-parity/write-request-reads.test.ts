@@ -195,11 +195,16 @@ describe('engine parity: write-request receipt reads', () => {
       list: await answer(engine, 'list_write_requests', {}),
       listBefore: await answer(engine, 'list_write_requests', { before: '5', limit: 3 }),
     };
-    expect(result.get).toEqual({ code: 'not_found' });
+    // A served client refuses a receipt read that names no credential, `permission_denied` (the brain server would answer it from its own
+    // stdio writer's receipts: review G1/G2, served/remote-whole-ops.ts). Every arm gives such a caller no receipt, which is what is compared.
+    const servedComparison = process.env.GBRAIN_TEST_RUST_SERVED === '1' && engine.kind === 'rust';
+    expect(result.get).toEqual({ code: servedComparison ? 'permission_denied' : 'not_found' });
     expect(result.cancel).toEqual({ code: 'not_found' });
-    expect(result.list).toEqual({ ok: { requests: [], next: null } });
-    expect(result.listBefore).toEqual({ ok: { requests: [], next: null } });
-    return result;
+    expect(result.list).toEqual(servedComparison ? { code: 'permission_denied' } : { ok: { requests: [], next: null } });
+    expect(result.listBefore).toEqual(servedComparison ? { code: 'permission_denied' } : { ok: { requests: [], next: null } });
+    // The list member itself still runs on every arm (a served client refuses the operation above before it reaches it): an empty brain lists nothing.
+    expect(await engine.listWriteRequestRows(PRINCIPAL.kind, PRINCIPAL.id, 'default', NONE)).toEqual([]);
+    return { get: 'no receipt', cancel: result.cancel, list: 'no receipt', listBefore: 'no receipt' }; // each asserted above, on every arm
   }));
 
   parityTest('readMemoryProposal finds no proposal on a fresh brain', { methods: ['readMemoryProposal'] }, async (engine) => {

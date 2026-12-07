@@ -72,6 +72,7 @@ import { commitPushCommand } from '../git/commit-push.ts';
 import { bindOrigin, originConflictMessage, pickCanonicalOrigin } from '../persistence/origin-guard.ts';
 import { readSourceStates } from '../source-rows.ts';
 import type { OriginPathPageRow } from '../engine-sql/repair-plan-scans.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 type Mode = 'managed' | 'legacy';
 type RepairClass = 'safe' | 'interpretive';
@@ -667,7 +668,7 @@ async function applyRepair(ctx: OperationContext, repair: ApprovedRepair, select
       return { applied: true, outcome: 'repaired', detail: { path: repair.path, written: repair.before !== repair.after, imported: outcome.status, hold_cleared: outcome.hold_cleared === true,
         committed: persistence?.git_state ?? 'not_requested' } };
     } catch (error) {
-      if (error instanceof OperationError && ['changed_since_preview', 'revision_conflict', 'page_identity_changed'].includes(error.code)) return changed(error.message);
+      if (error instanceof OperationError && !isTransactionContention(error) && ['changed_since_preview', 'revision_conflict', 'page_identity_changed'].includes(error.code)) return changed(error.message);
       // #6278: a sync that started since the preview and still names the file is refused at admission, not written.
       if (error instanceof OperationError && (error.code === 'source_changed' || error.code === 'sync_in_progress')) return { applied: false, outcome: 'refused', reason: error.message, detail: { path: repair.path } };
       throw error;

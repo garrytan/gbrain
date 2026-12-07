@@ -174,7 +174,7 @@ describe('the managed known losses match the open managed-mode rows of the confl
     '| 11 | After the section | Named stop, managed mode only | Open |'].join('\n');
 
   test('RUST_ENGINE.md has no open managed-mode row, and MANAGED_RUST_LOSSES is empty', () => {
-    const doc = readFileSync(new URL('../docs/designs/RUST_ENGINE.md', import.meta.url), 'utf8');
+    const doc = readFileSync(new URL('../internal/docs/designs/RUST_ENGINE.md', import.meta.url), 'utf8');
     // The parser reaches the rows past the prose paragraph in the table: rows 61a, 64, 74 and 74a are read, and closed.
     expect(managedRows(doc).filter(r => ['61a', '64', '74', '74a'].includes(r.row))).toEqual([{ row: '61a', open: false },
       { row: '64', open: false }, { row: '74', open: false }, { row: '74a', open: false }]);

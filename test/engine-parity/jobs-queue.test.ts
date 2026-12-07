@@ -707,7 +707,7 @@ describe('engine parity: minion queue', () => {
   // A generic remote submit (sync, import, lint) reads its source's registration (archived, root, config, creation
   // stamp) through readJobSourceState, at acceptance and again when the job runs; a Rust brain answers it from its store.
   parityTest('a remote import submit by an OAuth client reads its source registration through readJobSourceState, and refuses an archived, connector, relative or missing source',
-    { methods: ['readJobSourceState', 'readOauthClient', 'insertOauthClient', 'getSource'] }, async (engine, backend) => {
+    { methods: ['readJobSourceState', 'readJobPrincipal', 'insertOauthClient', 'getSource'] }, async (engine, backend) => {
       const scratch = mkdtempSync(join(tmpdir(), 'gbrain-remote-submit-'));
       try {
         const root = join(scratch, 'checkout');
@@ -773,7 +773,7 @@ describe('engine parity: minion queue', () => {
     });
 
   // With a current source the authority check goes on to the job owner's OAuth client. PGLite and Postgres find no
-  // client and deny the retry; the Rust store reads the missing row as absent through readOauthClient, so the Rust arm
+  // client and deny the retry; the Rust store reads the missing row as absent through readJobPrincipal, so the Rust arm
   // denies it the same way.
   parityTest('MinionQueue.retryJob refuses an agent job with a current source at the owner\'s grant read',
     { methods: ['admitJob', 'claimNextJob', 'failJob', 'retryJob', 'getJob', 'getSource'] }, async (engine) => {

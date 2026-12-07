@@ -10,7 +10,7 @@
  *    dropped, a floor applied for the wrong caller) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: private-page-reads, twin-merge-rows, repair-twin-merge and repair-secret-spans call
  *    getRawData on the arm's own engine, and no served case calls it with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv).
+ *    (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Raw data is written with putRawData; the reads run inside withRemoteCaller as get_raw_data calls them.
  */
 import { expect } from 'bun:test';

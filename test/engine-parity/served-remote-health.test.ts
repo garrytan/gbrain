@@ -15,7 +15,7 @@
  *    harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: persistence, access-policy, embed-stale-work and collate-engine-sql call these
  *    members on the arm's own engine with no remote caller, and countOnboardSignal, getStats and getHealth have no
- *    remote-caller case (docs/research/served-remote-proof-inventory.tsv).
+ *    remote-caller case (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages, tags, timeline entries, takes and activation claims are written with typed members; the reads run
  *    inside withRemoteCaller as the production callers call them (src/core/ops/admin.ts, ops/salience.ts, ops/search.ts,
  *    onboard/mcp-onboarding.ts). Page ids, times and the measured rebuild rate are per arm, so answers leave them out.

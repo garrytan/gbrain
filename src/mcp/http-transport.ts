@@ -49,15 +49,15 @@ import { qmMemoryToolResult } from '../core/ops/qm-memory.ts';
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import type { AuthInfo } from '../core/operations.ts';
 import { VERSION } from '../version.ts';
-import { audienceRefusal, dispatchToolCall, requestLogStatusForResult, errorResult } from './dispatch.ts';
-import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, resolveResultRowsMode, resultRowsForRequest } from './result-rows.ts';
+import { audienceRefusal, dispatchToolCall, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn, requestLogStatusForResult, errorResult, type DispatchOpts } from './dispatch.ts';
+import { GBRAIN_CLIENT_HEADER, clientShapeHints, resolveResultRowsMode, resultRowsForRequest } from './result-rows.ts';
 import { parseStrictParamsMode } from './validate-params.ts';
 import { filterOpsForSurface, clampSurface, advertisedOps, resolveAdvertisedSurface, type McpSurface } from './surface.ts';
 import { disabledOpsForPublishGates } from './publish-gates.ts';
 import { loadServeConfigs } from './serve-config.ts';
 import { buildDefaultLimiters, type RateLimiter } from './rate-limit.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
-import { rustHttpServing, withHttpPrincipalSession } from '../core/rust-engine/served/http-session.ts';
+import { resourceFault, resourceRefusal, ResourceGateFault, rustHttpServing, withHttpPrincipalSession, withHttpResourceSession } from '../core/rust-engine/served/http-session.ts';
 import { degradedLastError, isEngineDegraded } from '../core/degraded-marker.ts';
 import { classifyPgAccessError } from '../core/pg-access-classify.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
@@ -219,6 +219,18 @@ function qmAudienceRefusal(req: Request, body: { method?: string; params?: any; 
 async function healthProbe(engine: BrainEngine, sql: ReturnType<typeof sqlQueryForEngine>): Promise<void> {
   if (rustHttpServing(engine as never)) await engine.getConfig('version');
   else await sql`SELECT 1`;
+}
+
+/** The result of one resources/list or resources/read of the legacy HTTP transport, read in `principalSession` when the multi-user gate opened one; throws for an unknown or unavailable resource. */
+async function readResource(engine: BrainEngine, method: string, uri: unknown, auth: AuthInfo, ctx: Pick<DispatchOpts, 'sourceId' | 'allowedOps' | 'surface' | 'config'> & { fileConfig?: Parameters<typeof resolveAuthCapabilities>[2] | null },
+  principalSession: DispatchOpts['principalSession'], request: { headers: Headers; requestMeta: unknown }) {
+  const header = (name: string) => request.headers.get(name) ?? undefined;
+  const resources = createSkillResources(engine, async requestMeta => ({ ...(principalSession ? { principalSession } : {}), remote: true, transport: 'http', auth, sourceId: ctx.sourceId,
+    allowedOps: ctx.allowedOps, surface: ctx.surface, config: ctx.config, onBehalfOf: { header: header(ON_BEHALF_OF_HEADER), requestMeta },
+    room: { header: header(ROOM_HEADER), requestMeta }, guest: { header: header(GUEST_HEADER), requestMeta } }));
+  if (method === 'resources/list') return { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] };
+  if (uri !== CAPABILITIES_URI) return await resources.read(uri as string, request.requestMeta, principalSession);
+  return { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth, engine, ctx.fileConfig ?? { engine: engine.kind }, { surfaceCeiling: ctx.surface })) }] };
 }
 
 export async function startHttpTransport(opts: HttpTransportOptions) {
@@ -487,7 +499,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
               // #4748: contract (+ opt-in writeback section) + deployment identity.
               instructions: resolveMcpInstructions(fileConfig, process.env, {
                 writeback: ambientOptsFrom(writeback, { remember: canWriteOp('remember'), extractFacts: canWriteOp('extract_facts'), ...writebackCaller(auth.auth, writeback.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null) }),
-                tools: await httpInstructionTools(engine, fileConfig, { ops: surfacedOps, surface, auth: auth.auth!, allowedOps: surfaceAllowedOps }), // F1
+                tools: await httpInstructionTools(engine, fileConfig, { ops: surfacedOps, surface, surfaceCeiling: surface, auth: auth.auth!, allowedOps: surfaceAllowedOps }), // F1
                 ...await readInstructionContent(engine),
               }),
             },
@@ -504,19 +516,19 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       }
 
       if (method === 'resources/list' || method === 'resources/read') {
-        const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http',
-          auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));
+        // A multi-user Rust brain gates a resource request as it gates a tool call: the refusal comes before anything is listed or read.
         try {
-          const result = method === 'resources/list'
-            ? { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] }
-            : params?.uri === CAPABILITIES_URI
-              ? { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth.auth!, engine, fileConfig ?? { engine: engine.kind })) }] }
-              : await resources.read(params?.uri);
-          logRequest(auth.tokenName!, method, 'success', Date.now() - startedMs);
-          return Response.json({ jsonrpc: '2.0', id, result }, { headers: corsHeaders(origin) });
-        } catch {
-          logRequest(auth.tokenName!, method, 'error', Date.now() - startedMs);
-          return Response.json({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown or unavailable resource' } }, { headers: corsHeaders(origin) });
+          // The request's identity declarations reach a skill read's dispatch as a tool call's do (headers and `_meta`).
+          const read = await withHttpResourceSession(engine, auth.auth?.token, principalSession => readResource(engine, method, params?.uri, auth.auth!, { sourceId: auth.sourceId ?? 'default',
+            allowedOps: surfaceAllowedOps, surface, config: operationConfig, fileConfig }, principalSession, { headers: req.headers, requestMeta: params?._meta }).then(result => ({ result }), () => null),
+            auth.auth?.member, auth.auth?.principal?.kind === 'legacy_token' ? auth.auth.grantRevision : undefined, auth.auth?.principal);
+          logRequest(auth.tokenName!, method, read ? 'success' : 'error', Date.now() - startedMs);
+          return Response.json({ jsonrpc: '2.0', id, ...(read ?? { error: { code: -32602, message: 'Unknown or unavailable resource' } }) }, { headers: corsHeaders(origin) });
+        } catch (error) {
+          const refused = resourceRefusal(error);
+          if (!refused && !(error instanceof ResourceGateFault)) throw error;
+          logRequest(auth.tokenName!, method, refused ? 'denied' : 'error', Date.now() - startedMs);
+          return Response.json({ jsonrpc: '2.0', id, error: refused ?? resourceFault(error as ResourceGateFault) }, { headers: corsHeaders(origin) });
         }
       }
 
@@ -582,7 +594,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
           transport: 'http', inboundFrameBytes: bodyCap,
           takesHoldersAllowList: auth.takesHoldersAllowList,
           sourceId: auth.sourceId, agentLabel: parseAgentLabel(req.headers.get(AGENT_LABEL_HEADER)),
-          ...(localFederated ? { localFederatedSourceIds: localFederated } : {}), onBehalfOf: { header: req.headers.get(ON_BEHALF_OF_HEADER) ?? undefined, requestMeta: params?._meta }, room: { header: req.headers.get(ROOM_HEADER) ?? undefined, requestMeta: params?._meta }, guest: { header: req.headers.get(GUEST_HEADER) ?? undefined, requestMeta: params?._meta }, mcpCaller: { client: auth.auth?.clientName, userAgent: req.headers.get('user-agent') ?? undefined, meta: params?._meta },
+          ...(localFederated ? { localFederatedSourceIds: localFederated } : {}), ...(hotMemoryOffIn(params) ? { hotMemoryOff: true } : {}), ...(hotMemoryOnIn(params) ? { hotMemoryOn: true } : {}), ...(includeMetaIn(params) !== undefined ? { includeMeta: includeMetaIn(params) } : {}), onBehalfOf: { header: req.headers.get(ON_BEHALF_OF_HEADER) ?? undefined, requestMeta: params?._meta }, room: { header: req.headers.get(ROOM_HEADER) ?? undefined, requestMeta: params?._meta }, guest: { header: req.headers.get(GUEST_HEADER) ?? undefined, requestMeta: params?._meta }, mcpCaller: { client: auth.auth?.clientName, userAgent: req.headers.get('user-agent') ?? undefined, meta: params?._meta },
           actor: { header: req.headers.get(ACTOR_HEADER) ?? undefined, audience: req.headers.get(QM_AUDIENCE_HEADER) ?? undefined }, // #1336: thread the token's federated_read grant so read ops scope
           // to the operator-granted sources via sourceScopeOpts.
           auth: auth.auth,
@@ -593,8 +605,8 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
           // IS the ceiling request_tools bounds catalog + persist by.
           surfaceCeiling: surface,
           resultRows: resultRowsForRequest(req.headers.get(GBRAIN_CLIENT_HEADER), await resolveResultRowsMode(engine, fileConfig)), // C1; row shape only, never authority
-          ...(isGbrainThinClient(req.headers.get(GBRAIN_CLIENT_HEADER)) ? { thinClient: true } : {}), // large pages: default body mode only, never authority
-        }), auth.auth?.member, auth.auth?.principal?.kind === 'legacy_token' ? auth.auth.grantRevision : undefined);
+          ...clientShapeHints(req.headers.get(GBRAIN_CLIENT_HEADER)), // shape hints only (thinClient + legacyBridgeCatalog), never authority
+        }), auth.auth?.member, auth.auth?.principal?.kind === 'legacy_token' ? auth.auth.grantRevision : undefined, auth.auth?.principal);
         // Same status taxonomy as the OAuth transport (denied_after_list /
         // success_with_warnings feed the amendment-33 metric + E4 usage).
         const status = requestLogStatusForResult(result);

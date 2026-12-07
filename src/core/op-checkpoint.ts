@@ -422,7 +422,9 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * tombstone failure records and parks (#6741, purge-parks.ts) leave only with
  * their tombstone, its purge or a rearm; an open #6729 rename-identity downgrade
  * record stays until its pair is settled or its old page is restored or purged, and a #7130 managed sync
- * deletion record while its tombstone (same page id and deleted_at) exists.
+ * deletion record while its tombstone (same page id and deleted_at) exists, and
+ * GST-3216's recorded owner entity choice (`owner-identity-entity`) while its
+ * source incarnation is live and unarchived.
  */
 export async function purgeStaleCheckpoints(
   engine: BrainEngine,

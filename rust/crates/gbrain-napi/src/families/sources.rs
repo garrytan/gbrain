@@ -216,6 +216,41 @@ impl Brain {
         self.run(env, move |s| s.get_source_strictness(&id))
     }
 
+    /// `listImportOriginDirs(excludeSourceId)`: `{ source_id, dir_uri, local_path }[]`, by source then directory.
+    #[napi]
+    pub fn list_import_origin_dirs<'env>(
+        &self,
+        env: &'env Env,
+        exclude_source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_import_origin_dirs(&exclude_source_id))
+    }
+
+    /// `sampleImportedDirSlugs(sourceId, dirUris)`: `{ total, slug }[]`, up to five slugs in byte order.
+    #[napi]
+    pub fn sample_imported_dir_slugs<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        dir_uris: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.sample_imported_dir_slugs(&source_id, &dir_uris)
+        })
+    }
+
+    /// `sampleDefaultHashTwinSlugs(targetSourceId)`: `{ total, slug }[]`, up to five slugs in byte order.
+    #[napi]
+    pub fn sample_default_hash_twin_slugs<'env>(
+        &self,
+        env: &'env Env,
+        target_source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.sample_default_hash_twin_slugs(&target_source_id)
+        })
+    }
+
     /// `archiveSource(id, ttlHours)`: `{ id, name, archived_at, archive_expires_at }` of the
     /// source it archived, or null when the source is missing or already archived.
     #[napi]

@@ -31,18 +31,38 @@ moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow s
 
 ### The store format a seed writes
 
-A store the seed writes is at store format 19 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 20 today). The same
+A store the seed writes is at store format 26 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 25 today). The same
 transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
 then rewrites `FORMAT` to match (one call at a time, so concurrent calls on a store all succeed; a `FORMAT` that is missing from
-the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 19 refuses the store and cannot read it
-without the row marks the seed writes. A reseed into a new store directory writes 19 too. A store the
-previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 19 by the next writable open of this build, except the open the
+the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 26 refuses the store and cannot read it
+without the row marks the seed writes. A reseed into a new store directory writes 26 too. A store the
+previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 26 by the next writable open of this build (a store the previous build seeded at 19 is upgraded and moved to 26 the same way), except the open the
 seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
 leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
-moves the store. A refused resume therefore leaves a partial store the original build still opens. The shadow child's
+moves the store. A refused resume therefore leaves a partial store the original build still opens. That open never
+upgrades a store: one this build would upgrade (an older build wrote it, with or without a seed record) is refused with
+`format_upgrade_refused` and no record is written, and the seed reports it as `incompatible_build` with both format
+numbers. That includes an empty store an older build created before it wrote any seed progress;
+`gbrain engine shadow seed --restart` clears it. A store that holds a seed record but no format record is damaged and is
+refused with `store_corrupt`, by the admission's seed check (`storedSeedIdAt`) and by the open that keeps the
+format number, before it would be set up as a new brain. Before it creates or writes anything, that open classes the
+store from `FORMAT` and one read-only read of the record file (its presence, its tables, the commit sequence and every
+record the open reads before it writes, `config` `version` included). It sets up only an empty store (no `FORMAT` file,
+and a record file that is missing, has no byte or no table, or holds nothing but a commit sequence of 0) and opens only
+a healthy store at this build's format (a commit, and records that read). Every other store is refused with
+`store_corrupt`: one without a format record that holds a `FORMAT` file, any entry or a commit, a `FORMAT` that does not
+parse or names another brain, a record file redb does not read or with other tables, a format record with no commit, or
+a record the open-time steps cannot read. Each refusal comes before the open writes anything, and the write that sets
+up a new brain reads the commit sequence again inside itself. The open judges the format the records are at, never `FORMAT` alone, which can lag them: a record file another
+handle holds is `store_locked`, and one a crash left open gets redb's own recovery first (it rewrites pages, no record).
+A number of another line is `format_unknown`. The shadow child's
 admission asks which seed the store holds through a read-only open (`storedSeedIdAt` in the addon), and only a store of the
-right seed is then opened writable and moved to 19, so a misplaced store of another seed stays byte for byte as it was. When
-the read-only open cannot run (a record file a crash left open), it asks through the open that keeps the number instead (a store at an older native format is then upgraded and moved to 19 in one transaction). A read-only open
+right seed is then opened writable and moved to the seeded number, so a misplaced store of another seed stays as it was. A record file a crash left
+open is first repaired by redb's own recovery (no record and no format number changes) and then read. When the read-only
+open still cannot run (another handle has the store), it asks through the open that keeps the number instead: that open is
+then `store_locked` too, and the child asks again later. A `format_upgrade_refused` there refuses the store for the
+child, which names no evidence epoch, as for a store of another seed; but when the read-only open found the store held,
+that refusal stays `rust_store_locked` (the holder let go in between), and the next ask reads the seed read-only. A read-only open
 leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). See `docs/store/format.md`.
 
 ### The owner-only held flag and a store seeded by older code
@@ -272,7 +292,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `dream_synthesis_completions` | the completion and its time | |
 | `wake_crons`, `wake_cron_runs`, `wake_forgets`, `wake_terms_acceptances` | the row with its id and time, and the pending forget index | a second pending forget of one user is `constraint_violation` |
 | `mcp_request_log_rollup` | the lifetime tally per token | a null token name is the key `''`, as the family keys it |
-| `chronicle_page_state` | the ledger row with every column and its original `decided_at` and `updated_at` (`chronicle_ledger/seeded.rs`), not run through `upsertChronicleRow`'s decision rewrite | the source, then the page, must be seeded, as `upsertChronicleRow` checks them: else `source_not_found` or `page_not_found`, and nothing is written; deleting a page removes its rows and their digest entries |
+| `chronicle_page_state` | the ledger row with every column and its original `decided_at` and `updated_at` (`chronicle_ledger/seeded.rs`), not run through `upsertChronicleRow`'s decision rewrite | the source, then the page, must be seeded, as `upsertChronicleRow` checks them: else `source_not_found` or `page_not_found`, and nothing is written. An array column with a NULL element (`cost_attempts` `{1,NULL}`, `event_slugs`, `event_hashes`) is refused (`invalid_argument`, `seed refused: NULL element in array column: chronicle_page_state.<column> of source_id "<id>", page_id <n>, content_hash "<hash>", extractor_version <v>`, the row's whole primary key) and nothing is written: no gbrain writer puts one there, and dropping the element would let a spend update pass where Postgres's NULL comparison blocks it. The seed stops with `seed_import_failed` reason `null_array_element`; fix that one revision on the brain database with `UPDATE chronicle_page_state SET <column> = array_remove(<column>, NULL) WHERE source_id = '<id>' AND page_id = <n> AND content_hash = '<hash>' AND extractor_version = <v>`, then run `gbrain engine shadow seed` again (it resumes). A multidimensional (`{{1,NULL},{2,3}}`) or explicitly bounded (`[0:1]={1,NULL}`) array is refused the same way, with ` (a multidimensional or explicitly bounded array: edit the row by hand)` appended: `array_remove` cannot fix it, so the seed's fix asks for a hand edit of that row (the column must become a flat array, one dimension with no `[lo:hi]=` bounds, with no NULL element) and gives no SQL. A row whose `content_hash` the seed does not quote (a quote, backslash or apostrophe, or over 256 characters) keeps the same stop and reason, names source_id, page_id and extractor_version, and also gets the hand edit with no SQL. A text element is a NULL element only when Postgres prints it as the exact unquoted word `NULL`; deleting a page removes its rows and their digest entries |
 | `entity_identities` | the membership of a page in an entity group: group, source, confidence, author, time and the canonical flag | the store keys a membership by its page, so the serial `id` is not kept (named unmapped). The page must exist. A page that already holds the same source's membership is skipped (a retried batch); one that holds a membership of another source stops the import (`invalid_argument`): the store keeps one membership per page, and a loss would not stop a swap |
 | `link_relationships` | the derived state of a relationship (`from`, `to`, `link_type`, `scope`): ranges, status, dates, counts, evidence hash, `recorded_at`, `retired_at` and `refreshed_at` | both pages must exist. The row is stored under the source of its from page, as the family keys it. `refreshed_at` is the primary's, not the seed's clock. A range bound may be the explicit `-infinity` (lower) or `infinity` (upper), kept apart from an omitted bound as Postgres prints it; an exclusive `(-infinity` or inclusive `infinity]` bound is refused |
 | `link_transitions` | the dated start or end of a relationship, with its id, producer, origin page, `line_hash`, `link_source` and `created_at` | both pages, and the origin page when set, must exist. The row is stored under the source of its from page, where the evidence reads look, and keeps its own source id in the record. Another id with the identity of a held row (`origin, from, to, link_type, link_source, kind, occurred_on, producer`) is skipped. The transition id counter is raised past the highest id copied |
@@ -481,8 +501,8 @@ A row sent with a digest gets a digest entry, written in the same write transact
   the row again (for example a link's `from_page_id` and `to_page_id`). It is how a row is removed later, by sort key
   alone. A `guest_promotions` entry carries the link tuple (`guest_page_id`, `target_source_id`, `target_slug`) besides
   the `id`, because the store keeps one promotion per tuple: the remover keeps it while another entry holds the same
-  tuple. An entry written without the tuple removes the promotion by `id`, and gets the tuple when a reconcile pass
-  rewrites it. The identity is not part of any digest.
+  tuple. An entry written without the tuple finds the tuple from the record that names its row, treats another entry
+  without a tuple as a holder when that row owns no record, and gets the tuple when a reconcile pass rewrites it. The identity is not part of any digest.
 
 `importRelation` with digests stores an entry at generation 0 for every row it was given: stored, skipped and dropped.
 The entry records the primary row the caller read, whether or not the store could hold it, so a dropped row still counts
