@@ -156,4 +156,28 @@ describe('a Rust brain whose owner is killed mid-write', () => {
       await owner.disconnect().catch(() => undefined);
     }
   }, 30_000);
+
+  withAddon('a client of an existing brain whose store directory is gone when the owner leaves ends disconnected, with no owner role', async () => {
+    const db = join(SCRATCH, 'brain-gone');
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const owner = openRustEngine({ addon, databasePath: db });
+    await owner.connect({ engine: 'pglite', database_path: db } as never);
+    // The CLI's connect to an existing brain: the store must already be there, and a missing one is refused with brain_missing.
+    const c = openRustEngine({ addon, databasePath: db, createStore: false });
+    await c.connect({ engine: 'pglite', database_path: db } as never);
+    try {
+      await c.putPage('fo/gone', { type: 'note', title: 'Gone', compiled_truth: 'x' });
+      expect(c.ownerRole).toBe('client');
+      await owner.disconnect();
+      rmSync(db, { recursive: true, force: true });
+      const error = await c.getPage('fo/gone').then(() => null, (e: unknown) => e as OperationError);
+      expect(error?.code).toBe('brain_missing');
+      // The takeover was refused before this process held the lock, so no store open failed; the engine must still let go of the owner it had.
+      expect(c.ownerRole).toBeNull();
+      expect(c.connected).toBe(false);
+    } finally {
+      await c.disconnect().catch(() => undefined);
+      await owner.disconnect().catch(() => undefined);
+    }
+  }, 30_000);
 });
