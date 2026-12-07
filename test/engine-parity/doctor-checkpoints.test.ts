@@ -251,7 +251,8 @@ describe('doctor checkpoint reads', () => {
         stopsOther: await stops(['other']),
         stopsNone: await stops([]),
         headers: (await engine.listManagedSyncBacklogHeaders())
-          .map((h) => ({ run: h.runId as string, source: h.sourceId, incarnation: label(h.sourceId, h.incarnation as string | undefined) })).sort((a, b) => bytes(a.run, b.run)),
+          .map((row) => row as typeof row & { runId?: string; incarnation?: string })
+          .map((h) => ({ run: h.runId as string, source: h.sourceId, incarnation: label(h.sourceId, h.incarnation) })).sort((a, b) => bytes(a.run, b.run)),
         blocked: (await engine.listCheckpointBlockedSources()).sort(bytes),
         blockedDefault: await engine.listCheckpointBlockedSources(['default']),
         blockedOther: await engine.listCheckpointBlockedSources(['other', 'gone']),
@@ -381,7 +382,7 @@ describe('doctor checkpoint reads', () => {
       const shaped = async (ids?: string[]) => (await engine.listHeldManagedAtomRows(ids, STORAGE_ROLE)).map((row) => ({ ...row, held_at: stamp(row.held_at), attempts: String(row.attempts) }))
         .sort((a, b) => (a.request_id === null ? 1 : b.request_id === null ? -1 : bytes(a.request_id, b.request_id)));
       const out = { all: await shaped(), other: await shaped(['other']), none: await shaped([]) };
-      expect(out.all.map((row) => [row.request_id, row.source_id, row.kind, row.locator ?? null, row.attempts, row.failure])).toEqual([
+      expect(out.all.map((row): (string | null)[] => [row.request_id, row.source_id, row.kind, row.locator ?? null, row.attempts, row.failure])).toEqual([
         ['r1', 'default', 'page', null, '3', 'extraction_failed'],
         ['r2', 'default', 'transcript', 'transcripts/t2', '3', 'extraction_failed'],
         ['r3', 'other', 'page', null, '5', 'extraction_failed'],
