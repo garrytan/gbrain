@@ -87,8 +87,9 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
                 let done = false;
                 while (Date.now() < deadline) {
                   const receipt = await client.callTool({ name: step.verb === 'import' ? 'put_pages' : 'get_write_request', arguments: { request_id: id } }, undefined, { timeout: Math.max(1, deadline - Date.now()) });
-                  const body = JSON.parse((receipt.content as Array<{ text?: string }>).map(c => c.text ?? '').join('\n').split('\n')[0]);
-                  if (receipt.isError || ['failed', 'rejected', 'refused'].includes(body.state)) { code = 1; output = JSON.stringify(receipt); break; }
+                  if (receipt.isError) { code = 1; output = JSON.stringify(receipt); break; }
+                  const body = JSON.parse((receipt.content as Array<{ text?: string }>).map(c => c.text ?? '').join('\n'));
+                  if (['failed', 'rejected', 'refused'].includes(body.state)) { code = 1; output = JSON.stringify(receipt); break; }
                   if (step.verb === 'import') {
                     output = JSON.stringify(receipt);
                     if (importCommitted(body, Object.keys(PAGES).length)) { done = true; break; }
