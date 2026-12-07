@@ -126,6 +126,7 @@ import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
 import { proposeRevision } from '../../src/core/access/policy.ts';
 import type { FolderRule } from '../../src/core/access/folder-rules.ts';
 import { writeEntityStub } from '../../src/core/enrichment-stub-write.ts';
+import { opError } from '../../src/core/ops/contract.ts';
 import { deriveTrust } from '../../src/core/trust/taint.ts';
 import { runSources } from '../../src/commands/sources.ts';
 import { runConfig } from '../../src/commands/config.ts';
@@ -889,6 +890,32 @@ describe('engine parity: a storage failure in the write-time check of an existin
       const entity = entityResult(reply.reply, STUB);
       expect({ backend: arm.backend, failed: failed > 0, failedTheCall: reply.outcome !== 'written', reason: entity?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
         .toEqual({ backend: arm.backend, failed: true, failedTheCall: true, reason: null, timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: F6, a typed storage failure in the write-time check of an existing page fails the call', () => {
+  test('a typed storage error (rust_store_unreadable) raised while the timeline entry\'s write checks the caller still reads the page fails the call with that code, never reports page_not_found, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      let locked = false, failed = 0;
+      // Only the check in the write transaction of the timeline entry and backlink fails, as the Rust store failing to
+      // read its records would: that transaction locks the page key first, so the planning reads before it succeed.
+      const restores = [overrideMethod(arm.engine, 'lockPageKeys', original => async function (this: unknown, ...args: unknown[]) {
+        if ((args[0] as Array<{ slug: string }>)[0]?.slug === STUB) locked = true;
+        return original.apply(this, args);
+      }), overrideMethod(arm.engine, 'readPageHiddenFromCaller', original => async function (this: unknown, ...args: unknown[]) {
+        if (locked && args[1] === STUB) { failed++; throw opError('rust_store_unreadable', 'the store records failed their integrity check.', 'Check that the brain directory is the one you meant and that the disk is healthy.'); }
+        return original.apply(this, args);
+      })];
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { for (const restore of restores) restore(); }
+      const entity = entityResult(reply.reply, STUB);
+      expect({ backend: arm.backend, failed: failed > 0, outcome: reply.outcome, reason: entity?.skipped_reason ?? null, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, failed: true, outcome: 'rust_store_unreadable', reason: null, timeline: 0, links: 0 });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

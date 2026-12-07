@@ -245,8 +245,11 @@ function unreadable(slug: string): OperationError {
     'Run extract_entities again; if it fails again, report this with gbrain doctor --json.');
 }
 
-/** Typed errors of the write-time check that say the check could not run, not that the write is refused. */
-const CHECK_FAILURES: ReadonlySet<string> = new Set(['internal_error', 'access_identity_unavailable']);
+/** Typed errors of the write-time check that say the check could not run, not that the write is refused. F6: a storage
+ * or runtime failure (the store cannot read its records, a deadline passed, the engine closed, a capability is missing)
+ * is one of them, so it fails the call instead of failing open as a missing page. */
+const CHECK_FAILURES: ReadonlySet<string> = new Set(['internal_error', 'access_identity_unavailable',
+  'rust_store_unreadable', 'timeout', 'engine_closed', 'engine_capability_missing']);
 
 /**
  * Runs `step` on the stub this call saved, only while the page at its slug is still that row at that revision and the
