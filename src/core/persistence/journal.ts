@@ -1303,7 +1303,8 @@ export function receiptFor(stored: WriteRequest, facts?: WriteHealthFacts, now =
   // PR B: a deferred row reads as queued (every receipt reader, an older client's included, knows that state) plus `deferred`.
   const state: Exclude<RequestState, 'deferred'> = stored.state === 'deferred' ? 'queued' : stored.state;
   const row = { ...stored, state };
-  const outcome = row.outcome && 'private_rows_kept' in row.outcome && !ownerWidened() ? (({ private_rows_kept: _kept, ...rest }) => rest)(row.outcome) : row.outcome;
+  let outcome = row.outcome && 'private_rows_kept' in row.outcome && !ownerWidened() ? (({ private_rows_kept: _kept, ...rest }) => rest)(row.outcome) : row.outcome;
+  if (outcome && '_affected_withdrawal' in outcome) outcome = (({ _affected_withdrawal: _w, ...rest }) => rest)(outcome);
   return {
     ...(outcome ?? {}),
     ...(outcome ? { outcome } : {}),

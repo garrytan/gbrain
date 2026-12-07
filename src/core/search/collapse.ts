@@ -39,17 +39,16 @@ import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
 import { sameImportedFile } from '../duplicate-import-check.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
+import {
+  REDIRECT_BODY_MAX_CHARS,
+  REDIRECT_TYPE_RE as REDIRECT_TYPE,
+  extractRedirectTargetFromBody,
+} from './stub-hygiene.ts';
 
 export type CollapseReason = 'twin' | 'redirect' | 'family';
 export interface CollapsedRef { slug: string; source_id?: string; reason: CollapseReason }
 
 export interface CollapseDecision { twins: number; redirects: number; families: number; redirect_reads: number }
-
-/** A stub body: "This page has been merged into [[target]]" / "... moved to [Target](/companies/target)". */
-const REDIRECT_BODY = /\b(?:has been|was|is now|been)\s+(?:merged|moved|redirected|consolidated|folded)\s+(?:in)?to\s+(\[\[[^\]]+\]\]|\[[^\]]*\]\([^)]+\))/i;
-/** A page that also carries real content is not a redirect by its body text alone. */
-const REDIRECT_BODY_MAX_CHARS = 600;
-const REDIRECT_TYPE = /(?:^|-)redirect$/i;
 const DERIVATIVE_SUFFIX = /-(?:summary|summarized|summarised|transcript|transcription|verbatim|diarized|diarised|raw|clean|cleaned|full|copy)$/;
 const ENTITY_TYPES = new Set(['person', 'company', 'organization', 'deal', 'yc', 'civic', 'project']);
 const DATED_SOURCES = new Set(['date', 'published', 'filename', 'event_date']);
@@ -70,8 +69,8 @@ export function redirectTargetSlug(value: string): string | null {
   let v = value.trim();
   const md = v.match(/^\[[^\]]*\]\(([^)]+)\)$/);
   if (md) v = md[1];
-  v = v.replace(/^\[\[/, '').replace(/\]\]$/, '').split('|')[0].split('#')[0].trim();
-  v = v.replace(/^<|>$/g, '').replace(/^\.?\/+/, '').replace(/\.md$/i, '').trim();
+  v = v.replace(/^\[\[/, '').replace(/\]\]$/, '').replace(/^`+|`+$/g, '').split('|')[0].split('#')[0].trim();
+  v = v.replace(/^<|>$/g, '').replace(/[.,;:]+$/, '').replace(/^\.?\/+/, '').replace(/\.md$/i, '').trim();
   return v && !/^[a-z]+:\/\//i.test(v) ? v : null;
 }
 
@@ -132,7 +131,7 @@ class Groups {
 }
 
 
-export interface PageFacts { target: string | null; body: string | null; bodyChars: number | null; words: Set<string> | null }
+export interface PageFacts { target: string | null; body: string | null; bodyChars: number | null; words: Set<string> | null; lead?: string | null }
 
 /**
  * Per page id: the frontmatter redirect target, the body's length (bounded prefix: a body under the bound is whole),
@@ -141,8 +140,8 @@ export interface PageFacts { target: string | null; body: string | null; bodyCha
  */
 async function readFactRows(engine: Pick<BrainEngine, 'pageCollapseFacts'>, ids: number[], bodyIds: number[]): Promise<Map<number, PageFacts>> {
   const rows = await engine.pageCollapseFacts(ids, bodyIds);
-  const facts = new Map<number, PageFacts>(ids.map(id => [id, { target: null, body: null, bodyChars: null, words: null }]));
-  for (const r of rows) facts.set(Number(r.id), { target: r.target, body: r.body, bodyChars: r.body_chars === null ? null : Number(r.body_chars), words: wordSet(r.lead) });
+  const facts = new Map<number, PageFacts>(ids.map(id => [id, { target: null, body: null, bodyChars: null, words: null, lead: null }]));
+  for (const r of rows) facts.set(Number(r.id), { target: r.target, body: r.body, bodyChars: r.body_chars === null ? null : Number(r.body_chars), words: wordSet(r.lead), lead: r.lead });
   return facts;
 }
 
@@ -168,7 +167,7 @@ async function readPageFacts(engine: Pick<BrainEngine, 'pageCollapseFacts'>, all
   const bodies = new Set(bodyIds);
   for (const id of ids) {
     const known = early?.get(id);
-    if (known) cache.set(id, bodies.has(id) ? known : { ...known, body: null, words: null });
+    if (known) cache.set(id, bodies.has(id) ? known : { ...known, body: null, words: null, lead: null });
   }
   const unread = ids.filter(id => !cache.has(id));
   if (unread.length === 0) return cache;
@@ -273,11 +272,20 @@ export async function collapseResults(
     const fm = facts.get(r.page_id)?.target;
     const bodyChars = facts.get(r.page_id)?.bodyChars;
     const stubBody = bodyChars !== null && bodyChars !== undefined && bodyChars <= REDIRECT_BODY_MAX_CHARS;
-    const body = stubBody ? rows.map(x => (x.chunk_text ?? '').trim()).find(t => REDIRECT_BODY.test(t)) : undefined;
-    const raw = fm ?? body?.match(REDIRECT_BODY)?.[1] ?? (REDIRECT_TYPE.test(r.type) ? rows.map(x => x.chunk_text ?? '').join(' ').match(/\[\[[^\]]+\]\]|\[[^\]]*\]\([^)]+\)/)?.[0] : undefined);
+    const combinedChunks = stubBody
+      ? [...new Set(
+          [...rows]
+            .sort((a, b) => (a.chunk_index ?? 0) - (b.chunk_index ?? 0))
+            .map(x => (x.chunk_text ?? '').trim())
+            .filter(Boolean),
+        )].join('\n\n')
+      : '';
+    const bodyTarget = stubBody ? extractRedirectTargetFromBody(combinedChunks) : undefined;
+    const raw = fm ?? bodyTarget ?? (REDIRECT_TYPE.test(r.type) ? rows.map(x => x.chunk_text ?? '').join(' ').match(/\[\[[^\]]+\]\]|\[[^\]]*\]\([^)]+\)|`[^`\n\r]+`/)?.[0] : undefined);
     const written = raw ? redirectTargetSlug(raw) : null;
     if (!written || written === r.slug) continue;
     written_.set(k, written);
+    if (r.exact_lookup === 'slug') continue;
     const target = written.includes('/') ? written : await resolveBareTarget(engine, r.source_id ?? 'default', written, pages);
     if (target && target !== r.slug) targets.set(k, target);
   }

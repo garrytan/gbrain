@@ -28,6 +28,10 @@ import type { BrainEngine, FactRow } from '../../engine.ts';
 import type { PhaseResult } from '../../cycle.ts';
 import { cosineSimilarity } from '../../facts/classify.ts';
 import { claimsDiverge, EXPLICIT_DUPLICATE_THRESHOLD } from '../../facts/capture-dedup.ts';
+import {
+  emptyDedupVetoReasonCounts, evaluateDedupVeto, readDedupVetoMode,
+  type CorpusDfLookup, type DedupVetoMode, type DedupVetoResult,
+} from '../../facts/idf-veto.ts';
 import { sameInstantTies, type SameInstantTie } from '../../facts/claim-ties.ts';
 import { createHash } from 'node:crypto';
 import { isAborted } from '../../abort-check.ts';
@@ -175,6 +179,20 @@ async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Pro
   return facts.filter(f => !restricted.has(f.id));
 }
 
+async function createConsolidateVetoTracker(engine: BrainEngine) {
+  const dedupVetoMode = await readDedupVetoMode(engine);
+  let count = 0;
+  const reasons = emptyDedupVetoReasonCounts();
+  const onVeto = (v: DedupVetoResult) => {
+    count += 1;
+    if (v.reason) reasons[v.reason] += 1;
+  };
+  return {
+    clusterOpts: { dedupVetoMode, onVeto } as ClusterFactsOptions,
+    detailFields: () => (count > 0 ? { dedup_vetoed: count, dedup_veto_reasons: reasons } : {}),
+  };
+}
+
 export async function runPhaseConsolidate(
   engine: BrainEngine,
   opts: ConsolidatePhaseOpts = {},
@@ -195,6 +213,7 @@ export async function runPhaseConsolidate(
   let clustersGateHeld = 0;
   let clustersGateRejected = 0;
   let clustersHeldSameInstant = 0;
+  const vetoTracker = await createConsolidateVetoTracker(engine);
   const sameInstantClusters: SameInstantCluster[] = [];
   // #6023: a dry run lists the clusters it would write so an operator can
   // inspect them before `--yes`; capped so the envelope stays bounded.
@@ -287,7 +306,7 @@ export async function runPhaseConsolidate(
       // external facts cluster apart from owner facts and their takes are external.
       const taint = new Map((await readTaintInputs(engine, unconsolidated.map(f => ({ table: 'facts' as const, id: f.id })))).map(i => [Number(i.id), i]));
       const clusters = [false, true].flatMap(external =>
-        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims));
+        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims, vetoTracker.clusterOpts));
 
       // Resolve entity_slug → page_id. If page missing in this source, skip.
       const pageRows = await engine.executeRaw<{ id: number }>(
@@ -469,6 +488,7 @@ export async function runPhaseConsolidate(
       same_instant_clusters: sameInstantClusters,
       buckets_failed: bucketsFailed,
       bucket_failures: bucketFailures, ...deferral?.detailFields('buckets_deferred'),
+      ...vetoTracker.detailFields(),
       ...(factsConsolidated === 0 && clustersSkippedRetired > 0 ? { reason: 'retired_take' } : {}),
     },
   };
@@ -616,9 +636,21 @@ export function untypedClusterThreshold(threshold: number): number {
  * no-embedding singletons sit out the cycle. v0.32+ fact-extraction
  * pipeline ensures embeddings are computed at insertFact time.
  */
-export function clusterFacts(facts: FactRow[], threshold: number, claims: Map<number, ClaimShape> = new Map()): FactRow[][] {
+export interface ClusterFactsOptions {
+  dedupVetoMode?: DedupVetoMode;
+  dfLookup?: CorpusDfLookup;
+  onVeto?: (result: DedupVetoResult) => void;
+}
+
+export function clusterFacts(
+  facts: FactRow[],
+  threshold: number,
+  claims: Map<number, ClaimShape> = new Map(),
+  opts: ClusterFactsOptions = {},
+): FactRow[][] {
   const sorted = [...facts].sort((a, b) => (b.valid_from ?? b.created_at).getTime() - (a.valid_from ?? a.created_at).getTime());
   const clusters: FactRow[][] = [];
+  const vetoMode = opts.dedupVetoMode ?? 'on';
   for (const f of sorted) {
     if (!f.embedding || !f.embedding_model || f.embedded_text_hash !== createHash('md5').update(f.fact).digest('hex')) {
       clusters.push([f]);
@@ -634,6 +666,13 @@ export function clusterFacts(facts: FactRow[], threshold: number, claims: Map<nu
       const untyped = (claims.get(f.id)?.metric ?? null) === null;
       if (untyped && claimsDiverge(f.fact, head.fact)) continue;
       if (cosineSimilarity(f.embedding, head.embedding) >= (untyped ? untypedClusterThreshold(threshold) : threshold)) {
+        if (untyped && vetoMode !== 'off') {
+          const veto = evaluateDedupVeto(f.fact, head.fact, { dfLookup: opts.dfLookup });
+          if (veto.vetoed) {
+            opts.onVeto?.(veto);
+            if (vetoMode === 'on') continue;
+          }
+        }
         c.push(f);
         placed = true;
         break;

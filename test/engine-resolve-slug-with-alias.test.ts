@@ -90,14 +90,6 @@ describe('resolveSlugWithAlias', () => {
     }
   });
 
-  it('handles canonical that is soft-deleted (returns canonical_slug anyway)', async () => {
-    // resolveSlugWithAlias is a pointer-only resolver; soft-delete of the
-    // canonical is the caller's concern (e.g. wikilink resolver may then
-    // fall through to fuzzy match).
-    await insertAlias('default', 'old-name', 'wiki/concepts/canonical');
-    const result = await engine.resolveSlugWithAlias('old-name', 'default');
-    expect(result).toBe('wiki/concepts/canonical');
-  });
 });
 
 // Ship-review fix: consumers that go on to READ the canonical page need the

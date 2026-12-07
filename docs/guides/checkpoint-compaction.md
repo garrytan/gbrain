@@ -166,3 +166,17 @@ detector family. Engine read errors abort the run without writing. The
 openclaw target writes the file only — nothing auto-loads
 `.gbrain/compiled-context.md` yet; reference it from a workspace file your
 engine already loads.
+
+### Withdrawal and purge tracking
+
+Every file written by `gbrain compile-context` (core or non-core) is recorded
+in an owner-local `0600` ledger at `~/.gbrain/compiled-core.json` (schema v2)
+with the brain identifier (`brain_ref`), a canonical withdrawal/purge digest
+(`withdrawal_fp`), the rendered page list (`rendered_refs`), and the exact
+refresh arguments (`refresh_argv`). Compiled file headers stay byte-identical
+for `--check`, and `--stdout` / `--check` never mutate the ledger or git
+exclude files.
+
+- **Immediate local warnings:** after a local `gbrain forget` or `gbrain forget --purge` commits a world withdrawal or purge, the CLI prints a capped warning on stderr naming up to 3 affected summary files and their exact refresh command (JSON output carries `stale_compiled_views`). Files are never overwritten automatically, and remote MCP callers never see local paths or counts.
+- **Check mode reason:** `gbrain compile-context --check --json` adds `stale_reason: "withdrawal"` when a withdrawal or purge touched rendered pages, or `"content"` for ordinary edits.
+- **Doctor verification:** `gbrain doctor` runs a two-stage check with zero DB queries when the ledger is empty. Confirmed exposure of a withdrawn or purged world claim still on disk fails P0 check `compiled_context_withdrawal_stale` (without echoing the claim text, with a read-only `--check` fix). Legacy pre-upgrade records, unconfirmed drift, corrupt ledgers, symlinks, oversized files, damaged markers, and unsupported engines warn on hygiene check `compiled_context_withdrawal_hygiene`.

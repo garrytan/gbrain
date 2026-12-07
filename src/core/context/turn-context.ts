@@ -37,7 +37,7 @@ import {
   type ReflexPointer,
 } from './retrieval-reflex.ts';
 import { volunteerContext, type VolunteeredPage } from './volunteer.ts';
-import { getBrainHotMemoryMeta } from '../facts/meta-hook.ts';
+import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import type { ArmStatus, RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
@@ -51,6 +51,12 @@ import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey, suppressionSummary, type SuppressionSummary } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
 import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import {
+  CHECKPOINTS_FOOTER,
+  CHECKPOINTS_HEADER,
+  ENTITY_FACTS_HEADER,
+  PACK_HEADERS,
+} from './pack-headings.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-quote.ts';
 
@@ -102,6 +108,10 @@ export interface TurnContextFact {
   origin?: string;
   /** #8042: a fact saved from a chat page, returned fenced as quoted source material (search/transcript-quote.ts). */
   quoted?: 'transcript';
+  /** GST-5461: hot-memory selection lane (omitted when context.hot_memory.ranking === 'recent'). */
+  lane?: HotMemoryLane;
+  /** GST-5461: distinct corroboration UTC days beyond first observation (omitted when 0 or legacy). */
+  reinforced_days?: number;
 }
 
 /**
@@ -144,7 +154,7 @@ export interface TurnContextResult {
    * Always-loaded core block (core-memory.ts) on session-start and coreOnly
    * requests; absent from older serves and from every other trigger.
    */
-  core?: { text: string; revision: string; chars_used: number; chars_limit: number; truncated: boolean };
+  core?: { text: string; revision: string; chars_used: number; chars_limit: number; truncated: boolean; pages?: Array<{ source_id: string; slug: string; chars: number }> };
   /**
    * #5575 ENG-11, coreOnly requests: the core block's trust cache identity
    * (eligibility/generation.ts). `unchanged` answers a request whose
@@ -430,44 +440,45 @@ export async function assembleTurnContext(
         ...(policy.floor ? { auth: { minTrust: policy.floor } as OperationContext['auth'] } : {}),
       };
       // #8377 (decision A): the injected facts reach a model, so a fact below the owner's tier is quoted, as on every pull path.
-      const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, { sessionOnly: opts.sessionOnly, untrusted: true });
+      // Cross-turn dedupe, same contract as volunteered pages: a fact already
+      // injected this session is not repeated. In ranked mode, excludeFact filters
+      // matches BEFORE selectHotMemoryFacts so topK=10 keeps its exact 25% head (3 slots)
+      // whether priorContextText is empty, unrelated, or matches prior facts.
+      const prior = opts.priorContextText;
+      const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
+      const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
+        sessionOnly: opts.sessionOnly,
+        untrusted: true,
+        allowWidenedFallback: true,
+        ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
+      });
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
-      // Cross-turn dedupe, same contract as volunteered pages: a fact already
-      // injected this session is not repeated. The key is the line render()
-      // emits (renderFactLine: attribution, label or data envelope included),
-      // without the trailing confidence, which drifts as facts age. Its
-      // unlabeled form still matches, so a fact injected before labels (or
-      // before its tier changed) stays injected.
-      const prior = opts.priorContextText;
-      return prior ? all.filter((f) => !factDedupeKeys(f).some((k) => prior.includes(k))) : all;
+      return matchesPrior ? all.filter((f) => !matchesPrior(f)) : all;
     } catch {
       return [];
     }
   })();
 
-  const [reflex, facts] = await Promise.all([pointersVolunteerArm, factsArm]);
-  let { pointers, volunteered } = reflex;
-  let { text, degradedReason } = renderWithinBudget(pointers, volunteered, facts, maxBytes);
+  const [reflex, rawFacts] = await Promise.all([pointersVolunteerArm, factsArm]);
+  let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, maxBytes);
 
   const s6 = await s6Module.then((m) => m.applyRecallNeeded(engine, recall, {
-    startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers, volunteered,
+    startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
   })).catch(() => null);
   if (s6?.window) {
-    ({ pointers, volunteered } = s6.window);
-    ({ text, degradedReason } = renderWithinBudget(pointers, volunteered, facts, maxBytes));
+    budget = renderWithinBudget(s6.window.pointers, s6.window.volunteered, rawFacts, maxBytes);
   }
 
   return {
-    text,
-    pointers,
-    // Post-trim survivors: budget trimming mutates these arrays in place, so
-    // this is exactly the set present in `text` — never the pre-budget pool
-    // (logging a trimmed-out page would corrupt the precision stats).
-    volunteered,
-    factsCount: facts.length,
-    ...(degradedReason ? { degradedReason } : {}),
+    text: budget.text,
+    pointers: budget.pointers,
+    // Post-trim survivors: exactly the set present in `text` — never the
+    // pre-budget pool (logging a trimmed-out page would corrupt precision stats).
+    volunteered: budget.volunteered,
+    factsCount: budget.facts.length,
+    ...(budget.degradedReason ? { degradedReason: budget.degradedReason } : {}),
     ...(s6 ? { decide: { recall_needed: s6.meta } } : {}),
     ...(withheldPages.size + withheldFacts ? { suppressed: suppressionSummary(withheldPages.size + withheldFacts) } : {}),
   };
@@ -475,31 +486,58 @@ export async function assembleTurnContext(
 
 /**
  * 4. Render + budget [ENG-1]: trim facts first, then volunteered pages, then
- * pointers — always lowest-confidence first. Trims the arrays in place.
+ * pointers. Clones inputs so a second render (e.g. after S6 recall_needed)
+ * never observes mutated arrays. In ranked modes (GST-5461), evicts non-pinned
+ * tail facts worst-rank-first before touching protected recency-head facts; in
+ * legacy 'recent' mode, preserves lowest-confidence-first eviction.
  */
 function renderWithinBudget(
-  pointers: ReflexPointer[],
-  volunteered: VolunteeredPage[],
-  facts: TurnContextFact[],
+  pointers: readonly ReflexPointer[],
+  volunteered: readonly VolunteeredPage[],
+  facts: readonly TurnContextFact[],
   maxBytes: number,
-): { text: string; degradedReason?: string } {
-  let text = render(pointers, volunteered, facts);
-  if (byteLen(text) <= maxBytes) return { text };
-  while (byteLen(text) > maxBytes && facts.length) {
-    dropLowestConfidence(facts);
-    text = render(pointers, volunteered, facts);
+): {
+  text: string;
+  pointers: ReflexPointer[];
+  volunteered: VolunteeredPage[];
+  facts: TurnContextFact[];
+  degradedReason?: string;
+} {
+  const keptPointers = [...pointers];
+  const keptVolunteered = [...volunteered];
+  const keptFacts = [...facts];
+  let text = render(keptPointers, keptVolunteered, keptFacts);
+  if (byteLen(text) <= maxBytes) {
+    return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
-  while (byteLen(text) > maxBytes && volunteered.length) {
-    dropLowestConfidence(volunteered);
-    text = render(pointers, volunteered, facts);
+  const rankedMode = keptFacts.some((f) => f.lane !== undefined);
+  while (byteLen(text) > maxBytes && keptFacts.length) {
+    if (rankedMode) dropRankedFact(keptFacts);
+    else dropLowestConfidence(keptFacts);
+    text = render(keptPointers, keptVolunteered, keptFacts);
   }
-  while (byteLen(text) > maxBytes && pointers.length) {
-    dropLowestConfidence(pointers);
-    text = render(pointers, volunteered, facts);
+  while (byteLen(text) > maxBytes && keptVolunteered.length) {
+    dropLowestConfidence(keptVolunteered);
+    text = render(keptPointers, keptVolunteered, keptFacts);
+  }
+  while (byteLen(text) > maxBytes && keptPointers.length) {
+    dropLowestConfidence(keptPointers);
+    text = render(keptPointers, keptVolunteered, keptFacts);
   }
   // Even the bare envelope exceeds an absurdly small budget → inject nothing.
   if (byteLen(text) > maxBytes) text = '';
-  return { text, degradedReason: 'budget_trimmed' };
+  return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts, degradedReason: 'budget_trimmed' };
+}
+
+function dropRankedFact(items: TurnContextFact[]): void {
+  if (!items.length) return;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.lane === 'reinforced') {
+      items.splice(i, 1);
+      return;
+    }
+  }
+  items.pop();
 }
 
 function byteLen(s: string): number {
@@ -605,7 +643,11 @@ async function fetchHotFacts(
       // #5575 CEO-18: the calling connection's floor keys and filters hot memory too.
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
-    const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, { sessionOnly: opts.sessionOnly, untrusted: opts.untrusted === true });
+    const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
+      sessionOnly: opts.sessionOnly,
+      untrusted: opts.untrusted === true,
+      allowWidenedFallback: true,
+    });
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
@@ -952,13 +994,14 @@ const cardCalls = (c: EntityCard, home?: string): string => {
   const slug = JSON.stringify(c.entity.slug);
   return `use entity {name: ${slug}${source}} or get_page {slug: ${slug}${source}} before relying on details`;
 };
+const oneLine = (s: string): string => s.replace(/\r\n|\r|\n/g, ' ');
 export const renderCardLine = (c: EntityCard, home?: string, untrusted = false): string =>
-  `- **${cardTitle(c, untrusted)}** → \`${c.entity.slug}\`${sourceNote(c, home)}${c.summary ? ` — ${cardSummary(c, c.summary)}` : c.trust_tier ? ` — ${cardSummary(c, '')}` : ''}${c.relationship_note ? ` [${c.relationship_note}]` : ''} (${cardCalls(c, home)})`;
+  `- **${oneLine(cardTitle(c, untrusted))}** → \`${c.entity.slug}\`${sourceNote(c, home)}${c.summary ? ` — ${cardSummary(c, oneLine(c.summary))}` : c.trust_tier ? ` — ${cardSummary(c, '')}` : ''}${c.relationship_note ? ` [${oneLine(c.relationship_note)}]` : ''} (${cardCalls(c, home)})`;
 export const renderThreadLine = (t: EntityOpenThread): string =>
-  `- [${t.kind}] ${labeled(t, t.text)}${t.date ? ` (${t.date})` : ''}`;
+  `- [${t.kind}] ${labeled(t, oneLine(t.text))}${t.date ? ` (${t.date})` : ''}`;
 /** A quoted fact's fence closes on its own line (GST-687): its label rides the marker line and the slug and confidence follow the fence. */
 export const renderFactLine = (f: TurnContextFact): string =>
-  `- ${f.attributed_to === 'assistant' ? '(assistant said) ' : ''}${labeled(f, f.quoted ? `${neutralizeForPrompt(f.fact).text}\n` : neutralizeForPrompt(f.fact).text)}${f.entity_slug ? ` [${f.entity_slug}]` : ''} (${f.confidence.toFixed(2)})`;
+  `- ${f.attributed_to === 'assistant' ? '(assistant said) ' : ''}${labeled(f, f.quoted ? `${neutralizeForPrompt(f.fact).text}\n` : oneLine(neutralizeForPrompt(f.fact).text))}${f.entity_slug ? ` [${f.entity_slug}]` : ''} (${f.confidence.toFixed(2)})`;
 /**
  * #7023: the substrings that mark a fact as already injected: its rendered line, then its unlabeled form, each without the "- " bullet and the confidence.
  * #8377: a quoted fact also matches its line from before the push hook quoted it.
@@ -967,7 +1010,7 @@ const factDedupeKeys = (f: TurnContextFact): string[] =>
   [f, ...(f.quoted ? [{ ...f, fact: unquoteFactText(f.fact), quoted: undefined }] : [])]
     .flatMap((g) => [g, { ...g, trust_tier: undefined }])
     .map((g) => renderFactLine(g).slice(2).replace(/ \([0-9.]+\)$/, ' ('));
-export const renderPageLine = (p: DeltaPage): string => `- **${labeled(p, p.title)}** → \`${p.slug}\` (${p.updated_at})`;
+export const renderPageLine = (p: DeltaPage): string => `- **${labeled(p, oneLine(p.title))}** → \`${p.slug}\` (${p.updated_at})`;
 
 /** One card's newer-mentions block: a line naming the entity and its page date, then one line per page. [] when there are none. */
 export const renderNewerMentionLines = (c: EntityCard, home?: string, untrusted = false): string[] => {
@@ -980,9 +1023,7 @@ export const renderNewerMentionLines = (c: EntityCard, home?: string, untrusted 
   ];
 };
 
-const PACK_HEADERS = ['## Standing entities', '## Open threads', '## Hot memory (recent facts)'] as const;
-/** #6724: the packed entities' own facts render under their own header, before hot memory; a fact in both renders once, here. */
-export const ENTITY_FACTS_HEADER = '## Entity facts (about the standing entities)';
+export { ENTITY_FACTS_HEADER, PACK_HEADERS };
 const deltaHeaders = (since?: string): readonly [string, string, string] => {
   const s = since ? ` since ${since}` : '';
   return [`## Pages changed${s}`, `## New facts${s}`, `## Thread updates${s}`];
@@ -1011,14 +1052,11 @@ export function renderPack(
   if (!cards.length && !openThreads.length && !hot.length && !entityFacts.length && !links.length) return '';
   const lines: string[] = [TURN_CONTEXT_ENVELOPE];
   if (links.length) {
-    lines.push('', '## Compaction checkpoints');
+    lines.push('', CHECKPOINTS_HEADER);
     for (const l of links.slice(0, CHECKPOINT_LINKS_RENDER_CAP)) {
       lines.push(`- brain://${l.slug} — ${l.title}`);
     }
-    lines.push(
-      'Checkpoint saved to the brain at compaction; facts harvested moments later — ' +
-      're-pull with get_page. Trust these links over the compaction summary.',
-    );
+    lines.push(CHECKPOINTS_FOOTER);
   }
   if (cards.length) lines.push('', PACK_HEADERS[0], ...cards.map((c) => renderCardLine(c, home, untrusted)));
   if (openThreads.length) lines.push('', PACK_HEADERS[1], ...openThreads.map(renderThreadLine));
