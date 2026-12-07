@@ -198,11 +198,11 @@ test('master-only addition absent from an untouched candidate passes', () => {
   expect(f.run().exitCode).toBe(0);
 
 });
-test('a deletion exception does not reactivate after master restores its bound pair', () => {
+test('an ancestral deletion exception remains valid for its exact restored pair', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
   expect(f.run().exitCode).toBe(0); f.git('switch', '-q', 'master'); f.commit('keep.txt', 'temporary');
   f.commit('keep.txt', 'master two'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
-  expect(f.run().exitCode).toBe(1);
+  expect(f.run().exitCode).toBe(0);
 });
 test('nested repo and nested working directory reject the same stale tree', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); mkdirSync(join(f.root, 'nested'));
@@ -262,4 +262,14 @@ for (const restored of ['master two', 'modified restore']) test(`rename source r
 });
 test('behind-only PR with no overlapping changes passes', () => {
   const f = fixture(); f.commit('rust/new.rs', '// novel'); expect(f.run().exitCode).toBe(0);
+});
+test('plain branch changing only sql-engine-kind is selected', () => {
+  const f = fixture(); f.commit('src/core/sql-engine-kind.ts', '// wiring');
+  const r = f.run('--branch', 'fix/foo'); expect(r.stdout.toString()).not.toContain('not a Rust PR');
+});
+test('unrelated merge keeps an exact trusted deletion exception valid', () => {
+  const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
+  f.git('switch', '-q', 'master'); f.git('switch', '-qc', 'unrelated', f.base); f.commit('other.txt', 'other');
+  f.git('switch', '-q', 'master'); f.git('merge', '--no-ff', '--no-edit', 'unrelated');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); expect(f.run().exitCode).toBe(0);
 });

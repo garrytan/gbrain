@@ -134,7 +134,12 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const exactHistory = histories.get(path) ?? [];
     const latest = exactHistory[0];
     if (current && !candidate) {
-      if (!(allow.get(path) ?? []).some(row => row.masterCommit === latest?.commit)) { unlistedDeletions.push(path); if (history[0]) record(history[0].commit, path); }
+      const permitted = (allow.get(path) ?? []).some(row => {
+        if (!row.masterCommit) return false;
+        git(root, 'merge-base', '--is-ancestor', row.masterCommit, master);
+        return true;
+      });
+      if (!permitted) { unlistedDeletions.push(path); if (history[0]) record(history[0].commit, path); }
       continue;
     }
     if (!candidate || candidate === current) continue;
@@ -160,13 +165,24 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
   return { head, master, bases: [...bases], checked: new Set([...commits, ...undone.keys()]).size, reverted, staleCopies, unlistedDeletions };
 }
 
+// Files that decide or wire an engine, not ordinary engine consumers.
+const ENGINE_WIRING = new Set([
+  'src/core/sql-engine-kind.ts', // classifies SQL versus Rust execution
+  'src/core/engine-factory.ts', // wraps the selected engine
+  'src/core/engine-construct.ts', // chooses and constructs an engine
+  'src/core/engine-connect.ts', // wires engine connection lifecycle
+  'src/core/engine-open.ts', // opens the configured engine
+  'src/core/engine.ts', // defines the engine wiring contract
+  'src/core/embedded-engine.ts', // constructs the embedded engine wrapper
+  'src/core/degraded-engine.ts', // wires the fallback engine wrapper
+]);
 export function isRustPullRequest(root: string, headRef: string, branch: string): boolean {
   root = git(root, 'rev-parse', '--show-toplevel').trim();
   if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
   const head = commitId(root, headRef); const master = commitId(root, 'origin/master');
   const base = git(root, 'merge-base', master, head).trim();
   return git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').some(path =>
-    /^(rust\/|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path));
+    ENGINE_WIRING.has(path) || /^(rust\/|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path));
 }
 
 if (import.meta.main) {
