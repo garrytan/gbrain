@@ -224,7 +224,7 @@ listSourceIds	pages	yes	3	no	yes	yes	serves
 readSoleSourceId	pages	yes	1	no	yes	yes	serves
 readFirstSourceId	pages	yes	1	no	yes	yes	serves
 lockAllSourceRows	pages	yes	1	no	yes	yes	serves
-readSourceRow	pages	yes	10	no	yes	yes	serves
+readSourceRow	pages	yes	11	no	yes	yes	serves
 lockSourceRow	pages	yes	8	no	yes	yes	serves
 lockSourceForUpdate	pages	yes	4	no	yes	yes	serves
 advanceSourceCommit	pages	yes	8	no	yes	yes	serves
@@ -358,10 +358,10 @@ listLivePageSummaries	link_reads	yes	3	no	yes	yes	serves
 countInboundLinks	link_reads	yes	5	no	yes	yes	serves
 readEntityInboundEdges	link_reads	yes	2	no	yes	yes	serves
 listLinkEndpointPages	link_reads	yes	3	no	yes	yes	serves
-listPagesTitledIn	link_reads	yes	9	no	yes	yes	serves
+listPagesTitledIn	link_reads	yes	10	no	yes	yes	serves
 wordLexemes	link_reads	yes	4	no	yes	yes	serves
 readLinkContextMatches	link_reads	yes	2	no	yes	yes	serves
-readLinkContextOriginPages	link_reads	yes	2	no	yes	yes	serves
+readLinkContextOriginPages	link_reads	yes	3	no	yes	yes	serves
 readLinkRelationshipEvidence	link_temporal	yes	5	no	yes	yes	serves
 writeLinkRelationshipState	link_temporal	yes	5	no	yes	yes	serves
 linkRelationshipKeysForPages	link_temporal	yes	2	no	yes	yes	serves
@@ -984,12 +984,12 @@ listChronicleCoverageGapRows	persistence_journal	yes	1	no	yes	yes	serves
 readAtomOriginInput	persistence_journal	yes	2	no	yes	yes	serves
 listProducerVersionRows	persistence_journal	yes	1	no	yes	yes	serves
 listAtomWriteReceipts	persistence_journal	yes	1	no	yes	yes	serves
-readWriteRequest	persistence_journal	yes	25	no	yes	yes	serves
+readWriteRequest	persistence_journal	yes	26	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	yes	4	no	yes	yes	serves
 readWriteRequestsByRequestId	persistence_journal	yes	1	no	yes	yes	serves
 readWriteRequestById	persistence_journal	yes	22	no	yes	yes	serves
 listWriteRequestsByRequestIds	persistence_journal	yes	1	no	yes	yes	serves
-listWriteRequestRows	persistence_journal	yes	2	no	yes	yes	serves
+listWriteRequestRows	persistence_journal	yes	3	no	yes	yes	serves
 readWriteRequestProgress	persistence_journal	yes	1	no	yes	yes	serves
 countOutstandingBySource	persistence_journal	yes	2	no	yes	yes	serves
 readWorktreeAdmission	persistence_journal	yes	2	no	yes	yes	serves
@@ -1275,7 +1275,7 @@ readNamedEntitySlugs	entity_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_reads	yes	3	no	yes	yes	serves
 findExactBasenameCandidates	entity_reads	yes	3	no	yes	yes	serves
 readRetirementHop	entity_reads	yes	7	no	yes	yes	serves
-readEntityCardRows	entity_reads	yes	7	no	yes	yes	serves
+readEntityCardRows	entity_reads	yes	8	no	yes	yes	serves
 listUnretiredPagesBySlugPattern	entity_reads	yes	2	no	yes	yes	serves
 listNameVariantCandidates	entity_reads	yes	5	no	yes	yes	serves
 listVisibleNameVariantCandidates	entity_reads	yes	1	no	yes	yes	serves
@@ -1968,7 +1968,7 @@ listLifetimeClaimEvents	belief_purge_ledger	yes	1	no	yes	yes	serves
 listPurgeCarrierVersions	belief_purge_ledger	yes	2	no	yes	yes	serves
 listKnownBeliefSubjectKeys	belief_purge_ledger	yes	1	no	yes	yes	serves
 listCorePageRows	trust_tier_reads	yes	8	no	yes	yes	serves
-listPendingCoreEditNotices	trust_tier_reads	yes	4	no	yes	yes	serves
+listPendingCoreEditNotices	trust_tier_reads	yes	5	no	yes	yes	serves
 listTrustScanRows	trust_tier_reads	yes	4	no	yes	yes	serves
 countUnscannedTrustRows	trust_tier_reads	yes	4	no	yes	yes	serves
 readTrustScanCursor	trust_tier_reads	yes	3	no	yes	yes	serves
@@ -2188,7 +2188,7 @@ setSourceContextualMode	write_misc	yes	5	no	yes	yes	serves
 hasSynopsisFrontmatterOverride	write_misc	yes	1	no	yes	yes	serves
 expireMemoryProposals	write_misc	yes	1	no	yes	yes	serves
 listAwaitingMemoryProposals	write_misc	yes	1	no	yes	yes	serves
-readMemoryProposal	write_misc	yes	2	no	yes	yes	serves
+readMemoryProposal	write_misc	yes	3	no	yes	yes	serves
 purgeMemoryProposals	write_misc	yes	1	no	yes	yes	serves
 readPendingProposalSummary	write_misc	yes	1	no	yes	yes	serves
 listMemoryProposalRows	write_misc	yes	1	no	yes	yes	serves

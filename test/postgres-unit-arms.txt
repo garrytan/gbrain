@@ -658,6 +658,7 @@ test/engine-parity/served-remote-persistence-journal.test.ts
 test/engine-parity/served-remote-raw-data.test.ts
 test/engine-parity/served-remote-resolve.test.ts
 test/engine-parity/served-remote-salience.test.ts
+test/engine-parity/served-g5-member-reads.test.ts
 test/engine-parity/served-remote-search-reads.test.ts
 test/engine-parity/served-remote-segmented.test.ts
 test/engine-parity/served-remote-sources.test.ts
