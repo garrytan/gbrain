@@ -856,29 +856,4 @@ describe('engine parity: takes reads (group D)', () => {
       return out;
     },
   );
-
-  /** Pages that differ by privacy state, each with one resolved `mcp:` take; the soft-deleted ones keep their rows. */
-  async function mcpPrivacyFixture(engine: BrainEngine, backend: Parameters<typeof createSource>[1]) {
-    await createSource(engine, backend, 'mcp-priv-other');
-    const put = async (slug: string, frontmatter: Record<string, unknown>, sourceId?: string) =>
-      engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `Page ${slug}.`, timeline: '', frontmatter }, sourceId ? { sourceId } : undefined);
-    const pages = {
-      open: await put('notes/mcp-open', {}),
-      private: await put('notes/mcp-private', { visibility: 'private' }),
-      readers: await put('notes/mcp-readers', { readable_by: ['alice-example'] }),
-      alias: await put('notes/mcp-alias', { access: 'restricted' }),
-      gone: await put('notes/mcp-gone', {}),
-      otherOpen: await put('notes/mcp-other-open', {}, 'mcp-priv-other'),
-      otherPrivate: await put('notes/mcp-other-private', { visibility: 'private' }, 'mcp-priv-other'),
-    };
-    await engine.softDeletePage('notes/mcp-gone');
-    const done = { quality: 'correct' as const, outcome: true };
-    let n = 0;
-    for (const p of Object.values(pages)) {
-      n += 1;
-      await engine.addTakesBatch([take(p.id, 1, `resolved ${n}`, { holder: n % 2 ? 'garry' : 'alice' }), take(p.id, 2, `open ${n}`)]);
-      await engine.resolveTake(p.id, 1, { ...done, resolvedBy: `mcp:client-${n}` });
-    }
-    return pages;
-  }
 });
