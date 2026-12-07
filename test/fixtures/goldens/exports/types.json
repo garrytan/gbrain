@@ -6926,11 +6926,12 @@
           "frontmatter?: Record<string, unknown> | undefined",
           "globalBasename?: boolean | undefined",
           "lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; } | undefined",
-          "onResolvedFrontmatterTarget?: ((slug: string) => void) | undefined",
+          "onResolvedFrontmatterTarget?: ((slug: string, sourceId?: string) => void) | undefined",
           "pack?: LinkExtractionPack | null | undefined",
           "plainColonMinSpeakers?: number | undefined",
           "regexBudget?: PageRegexBudget | undefined",
           "roleText?: string | undefined",
+          "skipBodyLinks?: boolean | undefined",
           "skipFrontmatter?: boolean | undefined",
           "targetType?: ((slug: string, sourceId?: string) => string | undefined) | undefined",
           "window?: { start: number; end: number; offset: number; } | undefined"
@@ -7073,7 +7074,8 @@
         "members": [
           "resolve: (name: string, dirHint?: string | string[], opts?: ResolveOptions) => Promise<string | null>",
           "resolveAttendance?: ((name: string, dirHint?: string | string[]) => Promise<string | null>) | undefined",
-          "resolveBasenameMatches?: ((name: string) => Promise<string[]>) | undefined"
+          "resolveBasenameMatches?: ((name: string) => Promise<string[]>) | undefined",
+          "resolveQualified?: ((sourceId: string, slug: string) => Promise<string | null>) | undefined"
         ],
         "name": "SlugResolver"
       },
@@ -7109,7 +7111,7 @@
         "members": [
           "field: string",
           "name: string",
-          "reason?: \"target_type_mismatch\" | undefined"
+          "reason?: \"target_type_mismatch\" | \"missing_target\" | undefined"
         ],
         "name": "UnresolvedFrontmatterRef"
       },
@@ -7201,7 +7203,7 @@
         "kind": "function",
         "name": "extractFrontmatterLinks",
         "signature": [
-          "(slug: string, pageType: PageType, frontmatter: Record<string, unknown>, resolver: SlugResolver, globalBasename?: boolean, pack?: LinkExtractionPack | null, targetType?: (slug: string) => string | undefined, onResolvedTarget?: (slug: string) => void) => Promise<FrontmatterExtractResult>"
+          "(slug: string, pageType: PageType, frontmatter: Record<string, unknown>, resolver: SlugResolver, globalBasename?: boolean, pack?: LinkExtractionPack | null, targetType?: (slug: string, sourceId?: string) => string | undefined, onResolvedTarget?: (slug: string, sourceId?: string) => void) => Promise<FrontmatterExtractResult>"
         ]
       },
       {

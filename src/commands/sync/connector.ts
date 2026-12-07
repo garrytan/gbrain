@@ -64,6 +64,11 @@ async function runConnectorKind(engine: BrainEngine, sourceId: string, config: R
       const { runAppleContactsSync } = await import('../../core/apple-contacts/apple-contacts-source.ts');
       return runAppleContactsSync(engine, sourceId, parseAppleContactsSourceConfig(config), options);
     }
+    case 'published-works': {
+      const { parsePublishedWorksSourceConfig } = await import('../../core/published-works/source-config.ts');
+      const { runPublishedWorksSync } = await import('../../core/published-works/sync.ts');
+      return runPublishedWorksSync(engine, sourceId, parsePublishedWorksSourceConfig(config, fallbackDir), options, { env: process.env });
+    }
     default: return assertNever(config.kind);
   }
 }

@@ -16,7 +16,7 @@ import { adminHostConfig } from './persistence-admin.ts';
 import type { AddSourceOpts } from '../core/sources-ops.ts';
 
 export const SOURCE_LIFECYCLE_HELP = `Managed source administration:
-  gbrain sources add <id> [--path <directory> | --url <https-url> | --kind github|google|meetings|slack|imessage]
+  gbrain sources add <id> [--path <directory> | --url <https-url> | --kind github|google|meetings|slack|imessage|apple-contacts|published-works]
   gbrain sources archive <id>
   gbrain sources restore <id> [--no-federate]
   gbrain sources remove <id> --confirm-destructive
@@ -46,6 +46,12 @@ async function preflightSlack(parsed: ParsedSourceLifecycle): Promise<void> {
 export async function executeSourceLifecycle(engine: BrainEngine, parsed: ParsedSourceLifecycle): Promise<Record<string, unknown>> {
   checkManagedOptions(parsed);
   await preflightSlack(parsed);
+  const options = parsed.operation === 'source_add' ? parsed.params.options as AddSourceOpts | undefined : undefined;
+  if (options?.publishedWorks) {
+    const { preflightPublishedWorksAdd } = await import('../core/published-works/source-add.ts');
+    const pre = await preflightPublishedWorksAdd(engine, options.id, options.publishedWorks, { dryRun: parsed.params.dry_run === true });
+    options.publishedWorks = { ...options.publishedWorks, feeds: pre.feeds };
+  }
   return runPersistenceAdministration(engine, parsed.operation, parsed.params);
 }
 
@@ -59,7 +65,7 @@ async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSource
     federated = rows[0]?.f ?? (rows.length ? false : undefined);
   }
   if (federated === undefined) return result;
-  const connector = !!(options.github || options.google || options.meetings || options.slack);
+  const connector = !!(options.github || options.google || options.meetings || options.slack || options.publishedWorks);
   const notices = await (await import('./sources-add-next.ts')).reportAddOutcome({ id: options.id, chosen: connector ? true : options.federated,
     federated: federated === true,
     path: options.localPath && typeof result.local_path === 'string' ? result.local_path : null, json: false, say: line => console.error(line.trim()) });
@@ -104,8 +110,15 @@ export async function runSourceLifecycleCli(args: string[], getEngine: () => Pro
       return;
     }
     if (parsed) {
-      // --pat-file must refuse before the resident owner can create anything.
+      // --pat-file and published-works feeds must validate/resolve before the resident owner can create anything.
       await preflightSlack(parsed);
+      if (parsed.operation === 'source_add') {
+        const opts = parsed.params.options as AddSourceOpts | undefined;
+        if (opts?.publishedWorks) {
+          const { resolvePublishedWorksFeedsClient } = await import('../core/published-works/source-add.ts');
+          opts.publishedWorks.feeds = await resolvePublishedWorksFeedsClient(opts.id, opts.publishedWorks);
+        }
+      }
       const delegated = await maybeDelegateLocalAdministration(parsed.operation,
         { ...parsed.params, ...(parsed.legacyOnly ? { legacy_hardening: true } : {}) }, config,
         { timeoutMs: getCliOptions().timeoutMs ?? undefined });
