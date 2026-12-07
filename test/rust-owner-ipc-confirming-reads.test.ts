@@ -143,7 +143,9 @@ describe('the owner errors render a read-only fix and redact host details over H
  * is an object with a function-valued property (the stores), or is itself a function. A function does not cross the
  * owner socket, so a client given such an answer would receive it stripped to an empty object.
  */
+let answeringWithFunctions: { objects: string[]; functions: string[] } | undefined;
 function membersAnsweringWithFunctions(): { objects: string[]; functions: string[] } {
+  if (answeringWithFunctions) return answeringWithFunctions;
   const root = resolve(import.meta.dir, '..');
   const config = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile);
   const options = ts.parseJsonConfigFileContent(config.config, ts.sys, root).options;
@@ -168,7 +170,8 @@ function membersAnsweringWithFunctions(): { objects: string[]; functions: string
       }
     }
   }
-  return { objects: [...objects].sort(), functions: [...functions].sort() };
+  answeringWithFunctions = { objects: [...objects].sort(), functions: [...functions].sort() };
+  return answeringWithFunctions;
 }
 
 describe('a member whose answer holds functions is refused on the owner socket', () => {
