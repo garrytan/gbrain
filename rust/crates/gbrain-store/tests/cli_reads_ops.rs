@@ -152,6 +152,16 @@ fn extraction_queue_reads_unverified_auto_extracted_pages_as_text() {
         .map(|r| (r.slug.as_str(), r.extracted_from.as_deref()))
         .collect();
     assert_eq!(got, [("people/a", Some("5"))]);
+    let none = ExtractionPendingInput {
+        source_ids: Some(Vec::new()),
+        ..input.clone()
+    };
+    assert!(
+        store
+            .list_extraction_pending_pages(&none)
+            .unwrap()
+            .is_empty()
+    );
     assert!(rows[0].created_at.ends_with("+00"));
     let negative = ExtractionPendingInput {
         offset: -1,

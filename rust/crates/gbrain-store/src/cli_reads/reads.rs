@@ -918,8 +918,9 @@ impl Store {
         let offset = row_count(input.offset, "OFFSET")?;
         let read = self.read()?;
         let mut sources = Sources::new(&*read);
+        // An empty `sourceIds` names no source (it is read before `sourceId`): no page, not the unscoped read.
         let scope: Option<Vec<String>> = match (&input.source_ids, &input.source_id) {
-            (Some(ids), _) if !ids.is_empty() => Some(ids.clone()),
+            (Some(ids), _) => Some(ids.clone()),
             (_, Some(id)) if !id.is_empty() => Some(vec![id.clone()]),
             _ => None,
         };

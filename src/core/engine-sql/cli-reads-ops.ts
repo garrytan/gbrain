@@ -223,7 +223,9 @@ export interface ExtractionPendingRow {
 
 /** extraction_pending: unverified auto-extracted pages visible in the scope (sourceIds before sourceId), newest first. `excludePrivate` leaves out the pages the caller's read policy hides. */
 export async function listExtractionPendingPages(raw: EngineRawRead, opts: { sourceIds?: string[]; sourceId?: string; excludePrivate?: boolean; limit: number; offset: number }): Promise<ExtractionPendingRow[]> {
-  const srcClause = opts.sourceIds && opts.sourceIds.length > 0 ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
+  // An empty sourceIds names no source (sourceIds is read before sourceId): no row, never the unscoped read.
+  if (opts.sourceIds && opts.sourceIds.length === 0) return [];
+  const srcClause = opts.sourceIds ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
     : opts.sourceId ? sqlFragment`AND p.source_id = ${opts.sourceId}` : sqlFragment``;
   const privacy = opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}`) : sqlFragment``;
   const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.title, p.type, p.source_id,

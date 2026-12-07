@@ -64,7 +64,7 @@ negative `LIMIT` or `OFFSET` is an `invalid_argument` error, as Postgres rejects
   source id in byte order. `folded_total` counts the pages folded in; `folded` lists up to `foldedCap` of them by slug,
   `{ slug, reason }`, or is `null` when it would be empty.
 - **listExtractionPendingPages.** Frontmatter `provenance` is `auto-extracted` and `status` is `unverified` (as text);
-  the page is live, served, has no `quarantine` or `pinned_question` key, is in scope, its source exists and is not
+  the page is live, served, has no `quarantine` or `pinned_question` key, is in scope (an empty `sourceIds` names no source and lists nothing), its source exists and is not
   archived, and the caller's page policy (when sent) does not hide it. `extracted_from` is frontmatter `source` as `->>` reads it. `created_at` is `timestamptz::text` in UTC.
 
 - **readRankCoverage.** A readable page is live, in `sourceId`, has no `quarantine` key, its source exists and is not
