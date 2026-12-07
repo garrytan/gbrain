@@ -458,11 +458,16 @@ describe('deterministic meeting & transcript attended extraction', () => {
       { globalBasename: true, targetType: s => s.startsWith('team/') ? 'person' : s.startsWith('companies/') ? 'company' : undefined },
     );
     expect(pass2Mixed.candidates.filter(c => c.linkType === 'attended').map(c => c.fromSlug)).toEqual(['team/shared-name']);
-    // Same foreign-qualified refusal when resolver omits resolveAttendance
-    const noAttResolver = { async resolve() { return null; }, resolveBasenameMatches: mixedResolver.resolveBasenameMatches };
+    // Same foreign-qualified refusal when resolver omits resolveAttendance (including local dir-hint collision)
+    const noAttResolver = {
+      async resolve(n: string, dirHint?: string | string[]) {
+        return dirHint === 'people' && n.replace(/[^a-z0-9-]/gi, '').toLowerCase() === 'workalice-example' ? 'people/workalice-example' : null;
+      },
+      resolveBasenameMatches: mixedResolver.resolveBasenameMatches,
+    };
     const passNoAtt = await extractPageLinks(
-      'meetings/2026-06-24-mixed', 'Notes.', { type: 'meeting', attendees: ['[[work:alice-example]]'] }, 'meeting', noAttResolver,
-      { globalBasename: true, targetType: s => s.startsWith('team/') ? 'person' : undefined },
+      'meetings/2026-06-24-mixed', 'Notes.', { type: 'meeting', attendees: ['[[work:alice-example]]', 'work:alice-example'] }, 'meeting', noAttResolver,
+      { globalBasename: true, targetType: s => (s.startsWith('team/') || s.startsWith('people/')) ? 'person' : undefined },
     );
     expect(passNoAtt.candidates.filter(c => c.linkType === 'attended')).toEqual([]);
 

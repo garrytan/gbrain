@@ -2064,7 +2064,9 @@ export async function extractFrontmatterLinks(
         const allowBasename = globalBasename && !parsedAttendance?.sourcePrefix;
         let resolved = await (canonicalAttendance && resolver.resolveAttendance
           ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
-          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
+          : parsedAttendance?.sourcePrefix
+            ? Promise.resolve(null)
+            : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
         if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
           && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
           const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
