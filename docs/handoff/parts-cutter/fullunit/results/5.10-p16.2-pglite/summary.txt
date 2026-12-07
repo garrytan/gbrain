@@ -1,0 +1,12 @@
+Mon 02:31:43 start 5.10 arm pglite plan 3c8abc4f71 repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Mon 02:32:00 cut: blob check 5.10: 2627 of 2627 copied files match their source blob; 150 rebuilt hub files; 1008 absent
+Mon 02:32:00 cut committed in its worktree: 8e819c6841
+Mon 02:32:08 addon 5.10 c5681218f76931a5
+Mon 03:53:34 shards done in 4886s; rc!=0: 57
+Mon 03:53:34 suite: 67791 pass / 422 fail / 357 skip / 1 errors; failing files 153
+Mon 03:53:35 parse check: failing.tsv holds 422 (shards: 422 fail, 1 errors)
+Mon 03:53:36 addon G 5ff4162efe18f279
+Mon 03:53:47 addon master 45c1a800c89a0f0e
+Mon 04:13:16 solo: 153 files, 6 at once, 1169s
+Mon 04:13:16 solo done
+Mon 04:13:16 done 5.10

@@ -1,0 +1,154 @@
+file	fails	cut	gcopy	G	master	class	note
+test/ambient-recall.test.ts	1	cut=1/44/1	gcopy=0/45/0	G=0/45/0	master=0/45/0	cut-caused	passes with G copy of the test (test-copy)
+test/apple-contacts-write.test.ts	1	cut=1/16/1	gcopy=-	G=0/17/0	master=0/17/0	plan defect (missing member), fixed in p16.3/p16.4	members: executeRaw
+test/archived-source-scoping.test.ts	2	cut=1/8/2	gcopy=-	G=0/10/0	master=0/9/0	cut-caused	test file same on cut and G
+test/autopilot-transaction-fence.test.ts	2	cut=1/4/2	gcopy=-	G=0/6/0	master=0/6/0	cut-caused	test file same on cut and G
+test/behavior-change-notice.test.ts	3	cut=1/21/3	gcopy=0/24/0	G=0/24/0	master=0/24/0	cut-caused	passes with G copy of the test (test-copy)
+test/calibration-cli.test.ts	3	cut=1/20/3	gcopy=1/13/10	G=0/23/0	master=0/23/0	plan defect (missing member), fixed in p16.3/p16.4	members: readAccessMembers
+test/canonical-writer-inventory.test.ts	1	cut=1/4/1	gcopy=-	G=0/5/0	master=0/4/0	cut-caused	test file same on cut and G
+test/cli-flag-validation.test.ts	1	cut=1/37/1	gcopy=1/37/1	G=0/38/0	master=0/38/0	cut-caused	fails with G copy too
+test/cli-goldens.test.ts	1	cut=1/2/1	gcopy=-	G=0/3/0	master=0/3/0	cut-caused	test file same on cut and G
+test/cli-socket.test.ts	1	cut=1/35/1	gcopy=0/36/0	G=0/36/0	master=0/36/0	cut-caused	passes with G copy of the test (test-copy)
+test/cold-read-folded-statements.test.ts	1	cut=1/4/1	gcopy=-	G=0/5/0	master=0/5/0	plan defect (missing member), fixed in p16.3/p16.4	members: executeRaw
+test/config-embedding-disabled-planes.test.ts	1	cut=1/4/1	gcopy=0/5/0	G=0/5/0	master=0/5/0	cut-caused	passes with G copy of the test (test-copy)
+test/config-reader-keys-registered.test.ts	1	cut=1/18/1	gcopy=-	G=0/19/0	master=0/19/0	cut-caused	test file same on cut and G
+test/contacts-phone-only-groups-6324.test.ts	1	cut=1/17/1	gcopy=0/18/0	G=0/18/0	master=0/18/0	plan defect (missing member), fixed in p16.3/p16.4	members: listEntityIdentityRows
+test/conversation-facts-keyset-6500.test.ts	1	cut=1/4/1	gcopy=0/5/0	G=0/5/0	master=0/5/0	cut-caused	passes with G copy of the test (test-copy)
+test/coordinated-write-census.test.ts	1	cut=1/1/1	gcopy=-	G=0/2/0	master=0/2/0	cut-caused	test file same on cut and G
+test/corrective-containment.test.ts	12	cut=1/9/12	gcopy=0/21/0	G=0/21/0	master=0/21/0	plan defect (missing member), fixed in p16.3/p16.4	members: readVersionAttributions,readVersionHistoryPageRows
+test/cycle-phase-deadline.test.ts	1	cut=1/10/1	gcopy=1/0/1	G=0/11/0	master=0/11/0	cut-caused	fails with G copy too
+test/cycle-synthesize-slug-collection.test.ts	1	cut=1/14/1	gcopy=0/15/0	G=0/15/0	master=0/15/0	plan defect (missing member), fixed in p16.3/p16.4	members: listSubagentPutPageWrites
+test/destructive-guard.test.ts	4	cut=1/40/4	gcopy=1/42/2	G=0/44/0	master=0/44/0	plan defect (missing member), fixed in p16.3/p16.4	members: deleteSourceRecord
+test/docs-repo-paths.test.ts	1	cut=1/1/1	gcopy=-	G=0/2/0	master=0/2/0	cut-caused	test file same on cut and G
+test/doctor-atom-provenance-drift.test.ts	1	cut=1/20/1	gcopy=-	G=0/21/0	master=0/21/0	plan defect (missing member), fixed in p16.3/p16.4	members: executeRaw
+test/doctor-content-golden.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0	cut-caused	on the pin list, but no used_bytes gap: the cut lacks the topology-recovery doctor check that the golden lists; G and master pass with TMPDIR=/tmp
+test/doctor-embedding-plane-disagreement.test.ts	1	cut=1/0/1	gcopy=0/1/0	G=0/1/0	master=0/1/0	cut-caused	passes with G copy of the test (test-copy)
+test/doctor-hot-checks-golden.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0	cut-caused	on the pin list, but no used_bytes gap: the cut lacks the topology-recovery doctor check that the golden lists; G and master pass with TMPDIR=/tmp
+test/doctor-json-golden.test.ts	1	cut=1/2/1	gcopy=-	G=0/3/0	master=0/3/0	cut-caused	test file same on cut and G
+test/doctor-purge-mirror-cap.test.ts	2	cut=1/0/2	gcopy=-	G=0/2/0	master=0/2/0	cut-caused	test file same on cut and G
+test/doctor-registry-golden.test.ts	2	cut=1/2/2	gcopy=-	G=0/4/0	master=0/4/0	cut-caused	test file same on cut and G
+test/doctor-status-set.test.ts	1	cut=1/23/1	gcopy=0/24/0	G=0/24/0	master=0/24/0	cut-caused	passes with G copy of the test (test-copy)
+test/doctor-wedged-queue.test.ts	12	cut=1/28/12	gcopy=1/28/12	G=0/40/0	master=0/40/0	cut-caused	fails with G copy too
+test/doctor.test.ts	1	cut=1/104/1	gcopy=1/102/3	G=0/105/0	master=0/105/0	plan defect (missing member), fixed in p16.3/p16.4	members: executeRaw
+test/edges-backfill-max-chunks.test.ts	2	cut=1/5/2	gcopy=0/7/0	G=0/7/0	master=0/7/0	plan defect (missing member), fixed in p16.3/p16.4	members: hasCodeEdgesSymbol
+test/embed-chunk-statistics.test.ts	2	cut=1/0/2	gcopy=-	G=0/2/0	master=0/2/0	cut-caused	test file same on cut and G
+test/embed-default-concurrency.test.ts	2	cut=1/0/2	gcopy=-	G=0/2/0	master=0/2/0	cut-caused	test file same on cut and G
+test/embed-pool-abort.test.ts	2	cut=1/0/2	gcopy=-	G=0/2/0	master=0/2/0	cut-caused	test file same on cut and G
+test/embed-spend-refusal-stop.test.ts	2	cut=1/3/2	gcopy=-	G=0/5/0	master=0/5/0	cut-caused	test file same on cut and G
+test/embedding-dim-check-facts.test.ts	6	cut=1/14/6	gcopy=0/20/0	G=0/20/0	master=0/20/0	plan defect (missing member), fixed in p16.3/p16.4	members: readFactsEmbeddingColumn
+test/embedding-disabled-advice.test.ts	2	cut=1/1/2	gcopy=0/3/0	G=0/3/0	master=0/3/0	cut-caused	passes with G copy of the test (test-copy)
+test/embedding-readiness.test.ts	10	cut=1/0/10	gcopy=1/7/3	G=0/10/0	master=0/10/0	plan defect (missing member), fixed in p16.3/p16.4	members: countEmbedPendingProjections
+test/engine-keyed-caches.test.ts	1	cut=1/12/1	gcopy=0/13/0	G=0/13/0	master=0/13/0	plan defect (missing member), fixed in p16.3/p16.4	members: bumpPageRetrievals
+test/engine-open-lifecycle.test.ts	1	cut=1/3/1	gcopy=-	G=0/4/0	master=0/4/0	plan defect (missing member), fixed in p16.3/p16.4	members: executeRaw
+test/engine-parity/coverage.test.ts	2	cut=1/4/2	gcopy=-	G=1/5/1	master=0/6/0	G	fails on G, passes on master
+test/engine-parity/import-command.test.ts	4	cut=1/3/4	gcopy=-	G=0/7/0	master=0/7/0	cut-caused	test file same on cut and G
+test/engine-parity/search-privacy.test.ts	4	cut=1/38/4	gcopy=0/36/0	G=0/36/0	master=0/42/0	cut-caused	passes with G copy of the test (test-copy)
+test/engine-sql-sql-text.test.ts	11	cut=1/4/11	gcopy=-	G=0/15/0	master=0/15/0	cut-caused	golden/inventory text differs (lists groupPublishStore among others); test file same on cut and G
+test/engine-status.test.ts	2	cut=1/13/2	gcopy=0/15/0	G=0/15/0	master=0/15/0	cut-caused	passes with G copy of the test (test-copy)
+test/engine-surface-coverage.test.ts	1	cut=1/10/1	gcopy=1/9/2	G=0/11/0	master=0/11/0	cut-caused	golden/inventory text differs (lists groupPublishStore among others); fails with G copy too
+test/engine-swap-cli.test.ts	9	cut=1/42/9	gcopy=1/0/1	G=0/61/0	master=0/47/0	cut-caused	fails with G copy too
+test/enrich-background-consent.test.ts	2	cut=1/4/2	gcopy=-	G=0/6/0	master=0/6/0	cut-caused	test file same on cut and G
+test/error-catalogue.test.ts	3	cut=1/8/3	gcopy=-	G=0/11/0	master=0/11/0	cut-caused	test file same on cut and G
+test/eval-contradictions/no-valid-until-write.test.ts	1	cut=1/3/1	gcopy=-	G=0/4/0	master=0/4/0	cut-caused	test file same on cut and G
+test/export-surface-golden.test.ts	3	cut=1/1/3	gcopy=-	G=0/4/0	master=0/4/0	cut-caused	golden/inventory text differs (lists groupPublishStore among others); test file same on cut and G
+test/facts-meta-cache.test.ts	1	cut=1/9/1	gcopy=1/8/2	G=0/10/0	master=0/10/0	cut-caused	fails with G copy too
+test/fold-hook-noop-6712.test.ts	1	cut=1/0/1	gcopy=1/0/1	G=0/1/0	master=0/1/0	cut-caused	fails with G copy too
+test/get-job-stats-op.test.ts	1	cut=1/9/1	gcopy=1/9/1	G=0/10/0	master=0/10/0	cut-caused	fails with G copy too
+test/harness-recovery-errors.test.ts	1	cut=1/0/1	gcopy=0/1/0	G=0/1/0	master=0/1/0	cut-caused	passes with G copy of the test (test-copy)
+test/http-transport.test.ts	15	cut=1/19/15	gcopy=0/35/0	G=0/35/0	master=0/34/0	cut-caused	passes with G copy of the test (test-copy)
+test/hybrid-arm-rethrow.test.ts	1	cut=1/12/1	gcopy=1/12/1	G=0/13/0	master=0/13/0	cut-caused	fails with G copy too
+test/init-cold-home-embedding.test.ts	1	cut=1/4/1	gcopy=0/5/0	G=0/5/0	master=0/5/0	cut-caused	passes with G copy of the test (test-copy)
+test/large-pages/restore-deferred-retire.test.ts	1	cut=1/0/1	gcopy=0/1/0	G=0/1/0	master=0/1/0	cut-caused	passes with G copy of the test (test-copy)
+test/last-retrieved.test.ts	4	cut=1/3/4	gcopy=0/7/0	G=0/7/0	master=0/7/0	plan defect (missing member), fixed in p16.3/p16.4	members: bumpPageRetrievals
+test/list-pages-source-scope.test.ts	1	cut=1/7/1	gcopy=-	G=0/8/0	master=0/8/0	plan defect (missing member), fixed in p16.3/p16.4	members: executeRaw
+test/migration-host-work-owed.test.ts	1	cut=1/23/1	gcopy=0/24/0	G=0/24/0	master=0/24/0	cut-caused	passes with G copy of the test (test-copy)
+test/migrations-golden.test.ts	1	cut=1/1/1	gcopy=-	G=0/2/0	master=0/2/0	cut-caused	test file same on cut and G
+test/minion-queue-renewlock-signal.test.ts	3	cut=1/0/3	gcopy=0/3/0	G=0/3/0	master=0/3/0	plan defect (missing member), fixed in p16.3/p16.4	members: renewJobLease
+test/minions-legacy-coalesce.test.ts	1	cut=1/4/1	gcopy=0/5/0	G=0/5/0	master=0/5/0	cut-caused	passes with G copy of the test (test-copy)
+test/n3-typed-read-guards.test.ts	1	cut=1/20/1	gcopy=1/21/4	G=0/25/0	master=0/21/0	cut-caused	fails with G copy too
+test/ns-read-move-parity.test.ts	4	cut=1/14/4	gcopy=1/16/2	G=0/18/0	master=0/18/0	cut-caused	fails with G copy too
+test/page-projection-origin.test.ts	1	cut=1/13/1	gcopy=0/14/0	G=0/14/0	master=0/14/0	cut-caused	passes with G copy of the test (test-copy)
+test/page-row-deleters-guard-6712.test.ts	1	cut=1/1/1	gcopy=-	G=0/2/0	master=0/2/0	cut-caused	test file same on cut and G
+test/pathological/a12-withdrawal-mirror-gate.test.ts	6	cut=1/6/6	gcopy=0/12/0	G=0/12/0	master=0/12/0	cut-caused	passes with G copy of the test (test-copy)
+test/pathological/a50-unmanaged-expired-sources.test.ts	4	cut=1/2/4	gcopy=0/6/0	G=0/6/0	master=0/6/0	cut-caused	passes with G copy of the test (test-copy)
+test/pathological/a68-memory-proposal-upkeep.test.ts	4	cut=1/2/4	gcopy=0/6/0	G=0/6/0	master=0/6/0	cut-caused	passes with G copy of the test (test-copy)
+test/pathological/g6-fence-only-writers.test.ts	1	cut=1/1/1	gcopy=0/2/0	G=0/2/0	master=0/2/0	cut-caused	passes with G copy of the test (test-copy)
+test/pathological/s-51-rename-identity-unreadable.test.ts	2	cut=1/3/2	gcopy=0/5/0	G=0/5/0	master=0/5/0	cut-caused	passes with G copy of the test (test-copy)
+test/persistence-admin-lock-typed-read.test.ts	2	cut=1/2/2	gcopy=-	G=0/4/0	master=absent	cut-caused	test file same on cut and G
+test/persistence-effect-claim-loss.test.ts	3	cut=1/2/3	gcopy=0/5/0	G=0/5/0	master=0/5/0	cut-caused	passes with G copy of the test (test-copy)
+test/persistence-index-lock-reclaim-6932.test.ts	1	cut=1/15/1	gcopy=1/15/1	G=0/16/0	master=0/16/0	plan defect (missing member), fixed in p16.3/p16.4	members: listGitPushHoldRows
+test/persistence-mode-reader-guard.test.ts	1	cut=1/2/1	gcopy=0/3/0	G=0/3/0	master=0/3/0	cut-caused	passes with G copy of the test (test-copy)
+test/persistence-true-up-sites.test.ts	1	cut=1/2/1	gcopy=-	G=0/3/0	master=0/3/0	cut-caused	test file same on cut and G
+test/policy-enforcement.test.ts	1	cut=1/23/1	gcopy=0/24/0	G=0/24/0	master=0/24/0	cut-caused	passes with G copy of the test (test-copy)
+test/postgres-engine-gauge-golden.test.ts	2	cut=1/0/2	gcopy=1/1/1	G=0/2/0	master=0/2/0	fixed in p16.3	
+test/postgres-rls-scope-inventory.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0	cut-caused	golden/inventory text differs (lists groupPublishStore among others); test file same on cut and G
+test/pregate-allowlist-cache-keys.test.ts	3	cut=1/46/3	gcopy=-	G=0/49/0	master=0/47/0	cut-caused	test file same on cut and G
+test/projection-readiness.test.ts	10	cut=1/12/10	gcopy=0/22/0	G=0/22/0	master=0/22/0	plan defect (missing member), fixed in p16.3/p16.4	members: readProjectionReadinessGeneration
+test/publish-redact-unpushed-gst2988.test.ts	1	cut=1/30/1	gcopy=0/31/0	G=0/31/0	master=0/31/0	cut-caused	passes with G copy of the test (test-copy)
+test/purge-cross-source-rederive-10924.test.ts	2	cut=1/7/2	gcopy=-	G=0/9/0	master=0/9/0	cut-caused	test file same on cut and G
+test/queue-lock-retry.test.ts	2	cut=1/1/2	gcopy=1/2/1	G=0/3/0	master=0/3/0	plan defect (missing member), fixed in p16.3/p16.4	members: claimNextJob,promoteDelayedJobs
+test/readiness.test.ts	4	cut=1/16/4	gcopy=0/20/0	G=0/20/0	master=0/20/0	cut-caused	passes with G copy of the test (test-copy)
+test/recall-ranked-query-gst4039.test.ts	1	cut=1/6/1	gcopy=0/7/0	G=0/7/0	master=0/7/0	cut-caused	passes with G copy of the test (test-copy)
+test/repair-slug-spelling.test.ts	1	cut=1/25/1	gcopy=0/26/0	G=0/26/0	master=0/26/0	cut-caused	passes with G copy of the test (test-copy)
+test/response-deferral.test.ts	1	cut=1/1/1	gcopy=0/2/0	G=0/2/0	master=0/2/0	plan defect (missing member), fixed in p16.3/p16.4	members: bumpPageRetrievals
+test/rust-cli-source-target.test.ts	3	cut=1/1/3	gcopy=1/4/3	G=0/7/0	master=0/4/0	cut-caused	fails with G copy too
+test/rust-embedding-vector-presence.test.ts	1	cut=1/2/1	gcopy=-	G=0/3/0	master=absent	cut-caused	test file same on cut and G
+test/rust-engine-capability-classes.test.ts	2	cut=1/0/2	gcopy=-	G=0/2/0	master=absent	cut-caused	test file same on cut and G
+test/rust-engine-construct.test.ts	3	cut=1/5/3	gcopy=-	G=0/8/0	master=0/6/0	cut-caused	test file same on cut and G
+test/rust-engine-differential.test.ts	3	cut=1/37/3	gcopy=0/40/0	G=0/40/0	master=0/40/0	cut-caused	passes with G copy of the test (test-copy)
+test/rust-engine-private-reads.test.ts	24	cut=1/47/24	gcopy=1/70/1	G=0/71/0	master=0/71/0	cut-caused	fails with G copy too
+test/rust-engine-shell.test.ts	3	cut=1/17/3	gcopy=-	G=0/20/0	master=0/18/0	cut-caused	test file same on cut and G
+test/rust-engine-store.test.ts	1	cut=1/17/1	gcopy=1/0/1	G=0/50/0	master=0/18/0	cut-caused	fails with G copy too
+test/rust-engine-withdrawn-lead.test.ts	2	cut=1/1/2	gcopy=0/3/0	G=0/3/0	master=0/3/0	cut-caused	passes with G copy of the test (test-copy)
+test/rust-missing-store-read-commands.test.ts	4	cut=1/4/4	gcopy=-	G=0/16/0	master=absent	cut-caused	test file same on cut and G
+test/rust-owner-forwarded-writes.test.ts	22	cut=1/7/22	gcopy=-	G=0/29/0	master=absent	cut-caused	test file same on cut and G
+test/rust-owner-ipc-remote-mark-tools.test.ts	2	cut=1/8/2	gcopy=0/10/0	G=0/10/0	master=0/10/0	cut-caused	passes with G copy of the test (test-copy)
+test/rust-owner-ipc.test.ts	1	cut=1/49/1	gcopy=1/0/1	G=0/65/0	master=0/50/0	cut-caused	fails with G copy too
+test/rust-parity-tally.test.ts	2	cut=1/6/2	gcopy=-	G=0/8/0	master=absent	cut-caused	test file same on cut and G
+test/rust-raw-sql-inventory.test.ts	1	cut=1/1/1	gcopy=-	G=0/2/0	master=absent	cut-caused	test file same on cut and G
+test/schema-pack-type-conformance.test.ts	1	cut=1/9/1	gcopy=0/10/0	G=0/10/0	master=0/10/0	plan defect (missing member), fixed in p16.3/p16.4	members: countLivePagesByType
+test/schema-pack/suggest.test.ts	6	cut=1/1/6	gcopy=0/7/0	G=0/7/0	master=0/7/0	plan defect (missing member), fixed in p16.3/p16.4	members: pageTypeTotals
+test/scripts/capability-refusal-rule.test.ts	2	cut=1/12/2	gcopy=-	G=0/14/0	master=0/12/0	cut-caused	test file same on cut and G
+test/scripts/check-page-body-readers.test.ts	1	cut=1/6/1	gcopy=-	G=0/7/0	master=0/7/0	cut-caused	test file same on cut and G
+test/scripts/check-public-surface.test.ts	1	cut=1/36/1	gcopy=-	G=0/37/0	master=0/37/0	cut-caused	test file same on cut and G
+test/scripts/classify-tests.test.ts	1	cut=1/10/1	gcopy=-	G=0/11/0	master=0/11/0	fixed in p16.3	
+test/scripts/postgres-lane-coverage.test.ts	1	cut=1/13/1	gcopy=-	G=0/14/0	master=0/14/0	cut-caused	test file same on cut and G
+test/scripts/regen-all.test.ts	1	cut=1/7/1	gcopy=-	G=0/8/0	master=0/8/0	cut-caused	test file same on cut and G
+test/scripts/rust-cli-parity-workflow.test.ts	1	cut=1/0/1	gcopy=-	G=0/5/0	master=absent	cut-caused	test file same on cut and G
+test/scripts/rust-engine-addon-shards-workflow.test.ts	16	cut=1/4/16	gcopy=-	G=1/19/1	master=absent	pin/known-red	parts-cutter README known-red
+test/scripts/rust-raw-reads.test.ts	1	cut=1/16/1	gcopy=-	G=0/17/0	master=absent	cut-caused	test file same on cut and G
+test/scripts/serial-files.test.ts	1	cut=1/10/1	gcopy=-	G=0/11/0	master=0/11/0	cut-caused	test file same on cut and G
+test/scripts/sql-move-check.test.ts	7	cut=1/17/7	gcopy=1/19/4	G=0/23/0	master=0/24/0	cut-caused	fails with G copy too
+test/scripts/unit-shard-budget.test.ts	1	cut=1/2/1	gcopy=-	G=0/3/0	master=0/3/0	cut-caused	test file same on cut and G
+test/search-during-upgrade-rebuild-9192.test.ts	1	cut=1/14/1	gcopy=0/15/0	G=0/15/0	master=0/15/0	cut-caused	passes with G copy of the test (test-copy)
+test/search-post-rerank-concurrency.test.ts	2	cut=1/5/2	gcopy=0/7/0	G=0/7/0	master=0/7/0	cut-caused	passes with G copy of the test (test-copy)
+test/search-response-meta-concurrency.test.ts	1	cut=1/1/1	gcopy=0/2/0	G=0/2/0	master=0/2/0	cut-caused	passes with G copy of the test (test-copy)
+test/search-saved-facts-match.test.ts	1	cut=1/29/1	gcopy=0/30/0	G=0/30/0	master=0/30/0	cut-caused	passes with G copy of the test (test-copy)
+test/search-transcript-quote-coverage.test.ts	1	cut=1/20/1	gcopy=0/21/0	G=0/21/0	master=0/21/0	cut-caused	passes with G copy of the test (test-copy)
+test/search-transcript-quote-followups.test.ts	1	cut=1/21/1	gcopy=0/22/0	G=0/22/0	master=0/22/0	cut-caused	passes with G copy of the test (test-copy)
+test/search/rebuild-progress-queue-first-10367.test.ts	1	cut=1/0/1	gcopy=0/1/0	G=0/1/0	master=0/1/0	cut-caused	passes with G copy of the test (test-copy)
+test/search/rebuild-progress-steady-state.test.ts	2	cut=1/1/2	gcopy=0/3/0	G=0/3/0	master=0/3/0	cut-caused	passes with G copy of the test (test-copy)
+test/search/transcript-quote.test.ts	1	cut=1/56/1	gcopy=0/57/0	G=0/57/0	master=0/57/0	plan defect (missing member), fixed in p16.3/p16.4	members: listFactQuotedPageMatches
+test/shadow-adapter-identity.test.ts	7	cut=1/22/7	gcopy=-	G=0/29/0	master=0/29/0	cut-caused	test file same on cut and G
+test/shadow-follow.test.ts	1	cut=1/82/1	gcopy=-	G=0/83/0	master=0/83/0	cut-caused	test file same on cut and G
+test/shadow-write-compare.test.ts	1	cut=1/318/1	gcopy=1/318/1	G=0/321/0	master=0/319/0	cut-caused	fails with G copy too
+test/shared-skills-packaged-key-7734.test.ts	2	cut=1/3/2	gcopy=0/5/0	G=0/5/0	master=0/5/0	cut-caused	passes with G copy of the test (test-copy)
+test/shared-skills-setup.test.ts	21	cut=1/5/21	gcopy=1/6/29	G=0/35/0	master=0/26/0	plan defect (missing member), fixed in p16.3/p16.4	members: listOnboardingSources,readContentSetupSource
+test/slug-spelling-read-failure.test.ts	1	cut=1/1/1	gcopy=0/2/0	G=0/2/0	master=0/2/0	cut-caused	passes with G copy of the test (test-copy)
+test/source-boundary-mutation-errors.test.ts	2	cut=1/15/2	gcopy=0/17/0	G=0/17/0	master=0/17/0	plan defect (missing member), fixed in p16.3/p16.4	members: readPageHiddenFromCaller
+test/sources-add-default-search.test.ts	1	cut=1/9/1	gcopy=0/10/0	G=0/10/0	master=0/10/0	cut-caused	passes with G copy of the test (test-copy)
+test/sources.test.ts	9	cut=1/9/9	gcopy=1/16/2	G=0/18/0	master=0/18/0	plan defect (missing member), fixed in p16.3/p16.4	members: countSourcePages,getSource
+test/sync-inexact-rename-6729.test.ts	2	cut=1/14/2	gcopy=0/16/0	G=0/16/0	master=0/16/0	plan defect (missing member), fixed in p16.3/p16.4	members: readRenameIdentityRows
+test/sync-legacy-sweep-gbra108.test.ts	1	cut=1/2/1	gcopy=1/2/1	G=0/3/0	master=0/3/0	cut-caused	fails with G copy too
+test/timeline-date-parity.test.ts	3	cut=1/9/3	gcopy=0/12/0	G=0/12/0	master=0/12/0	cut-caused	passes with G copy of the test (test-copy)
+test/token-mint-shared-skills.test.ts	2	cut=1/0/2	gcopy=0/2/0	G=0/2/0	master=0/2/0	plan defect (missing member), fixed in p16.3/p16.4	members: insertAccessToken,readScopeSourceConfigs
+test/transcripts-archive-audience.test.ts	1	cut=1/3/1	gcopy=0/4/0	G=0/4/0	master=0/4/0	cut-caused	passes with G copy of the test (test-copy)
+test/transcripts-archive-maintenance.test.ts	1	cut=1/8/1	gcopy=0/9/0	G=0/9/0	master=0/9/0	cut-caused	passes with G copy of the test (test-copy)
+test/trust-claim.test.ts	1	cut=1/12/1	gcopy=0/13/0	G=0/13/0	master=0/13/0	plan defect (missing member), fixed in p16.3/p16.4	members: readDoctorSources
+test/trust-write-gate-drift.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0	cut-caused	test file same on cut and G
+test/tty-agent-suppression.test.ts	1	cut=1/12/1	gcopy=0/13/0	G=0/13/0	master=0/13/0	plan defect (missing member), fixed in p16.3/p16.4	members: readProjectionBacklog
+test/turn-context.test.ts	1	cut=1/21/1	gcopy=0/22/0	G=0/22/0	master=0/22/0	cut-caused	passes with G copy of the test (test-copy)
+test/visibility-repair-scale.test.ts	1	cut=1/3/1	gcopy=0/4/0	G=0/4/0	master=0/4/0	cut-caused	passes with G copy of the test (test-copy)
+test/withdrawal-discovery-reads-sql-pin.test.ts	4	cut=1/0/4	gcopy=0/5/0	G=0/5/0	master=0/4/0	cut-caused	passes with G copy of the test (test-copy)
+test/worker-configuration-release.test.ts	1	cut=1/20/1	gcopy=1/20/1	G=0/21/0	master=0/21/0	cut-caused	fails with G copy too
+test/write-attribution-legacy.test.ts	1	cut=1/4/1	gcopy=-	G=0/5/0	master=0/5/0	cut-caused	test file same on cut and G
