@@ -1854,6 +1854,46 @@ describe('engine parity: T2, a transaction the store runs again reports the ment
   }, 180_000);
 });
 
+describe('engine parity: MF3, a member disabled between the stub write\'s first checks and its write transaction', () => {
+  // The stub write checks the caller twice: once outside any transaction (stubWriterReaders, whose submissionAuthority
+  // call reads the caller's write grant), and again inside the write transaction (authorityStillHolds -> grantStillHolds,
+  // authorizeWrite under lock). The trunk's disabled-member check (0d354f91c2) runs inside authorizeWrite, so a member
+  // disabled after the first check is refused by the second, on the default source and on a non-federated one alike.
+  // On the default source the readers stamp's live identity check (remoteReadersChecked) sees the disabled writer
+  // first and refuses with readable_by_invalid (the stamp would leave the page unreadable by this connection); on a
+  // source that takes no reader stamp, the write-time grant check refuses with permission_denied. Both store nothing.
+  for (const sourceId of ['default', SRC]) {
+    test(`a member disabled while its new stub is imported on ${sourceId === 'default' ? 'the default source' : `the ${sourceId} source`} is refused and no stub is stored, on every arm`, async () => {
+      for (const arm of arms()) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        if (sourceId === 'default') await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: 'default' });
+        const admit = authority.submissionAuthority;
+        let checked = false;
+        const spy = spyOn(authority, 'submissionAuthority').mockImplementation(async (ctx, operation, sourceId, sourceIncarnation, slug) => {
+          const out = await admit(ctx, operation, sourceId, sourceIncarnation, slug);
+          if (operation === 'extract_entities' && !checked) { checked = true; await disableMember(arm.engine, 'bob-example'); }
+          return out;
+        });
+        let outcome: string;
+        try {
+          const minted = await mintLegacyToken(arm.engine, { name: `k-bob-mf3-${sourceId}-${Math.random().toString(36).slice(2)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [sourceId] });
+          await bindCredential(arm.engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+          const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(arm.engine), engine: arm.engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+          outcome = await dispatchToolCall(arm.engine, 'extract_entities', { text: 'Lunch with Kim Example went well.', source_slug: 'notes/lunch' },
+            { remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: ['world'] })
+            .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written',
+              (e: { code?: string }) => String(e.code));
+        } finally { spy.mockRestore(); await enableMember(arm.engine, 'bob-example').catch(() => undefined); }
+        expect({ backend: arm.backend, checked, outcome, stub: await arm.engine.getPage(STUB, { sourceId } as never),
+          ...await mentionWrites(arm.engine, STUB) })
+          .toEqual({ backend: arm.backend, checked: true, outcome: sourceId === 'default' ? 'readable_by_invalid' : 'permission_denied', stub: null, timeline: 0, links: 0 });
+      }
+      expect(arms().length).toBeGreaterThan(0);
+    }, 120_000);
+  }
+});
+
 /** Disables, relabels, rebinds or demotes the caller right after the mention's plan read its write authority
  * (existingEntityTarget's submissionAuthority call) and before the write transaction rechecks it. */
 function afterPlanAuthorityRead(engine: BrainEngine, change: () => Promise<unknown>): { fired: () => boolean; restore: () => void } {
