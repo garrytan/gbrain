@@ -28,6 +28,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { electOwner, type OwnerRole } from '../src/core/rust-engine/owner-ipc/election.ts';
 import { ownerWholeOperations } from '../src/core/rust-engine/owner-ipc/owner-ops.ts';
 import { forwardWholeOperation } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
+import { OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { importFromContent, type ImportResult } from '../src/core/import-file.ts';
 import { connectOwner, installOwnerClient, ownerConnectionFor } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
@@ -234,6 +235,26 @@ describe('two or more client processes on one owner', () => {
       expect((reserved as OperationError).code).toBe('engine_capability_missing');
       expect(Date.now() - started).toBeLessThan(1_000);
     } finally { close(); }
+  });
+
+  // A store member answers an object of functions, which cannot cross the owner socket: a client refuses each of the 8 by name.
+  test.each(['gitDurabilityStore', 'topologyStore', 'groupPublishStore', 'persistenceUpkeepStore', 'publicationJournalStore',
+    'worktreeClaimStore', 'writerAdminStore', 'writerReleaseStore'])('%s refuses on a client with the typed error', async member => {
+    expect(OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES]).toBe('refuse');
+    const { engine, close } = await clientOf(ownerSocketPath(db));
+    try {
+      const error = await (engine as unknown as Record<string, () => Promise<unknown>>)[member]!().then(() => null, e => e);
+      expect(error).toBeInstanceOf(OperationError);
+      expect((error as OperationError).code).toBe('engine_capability_missing');
+      expect((error as OperationError).detail).toContain(`member=${member}`);
+      expect((error as OperationError).detail).toContain('via=owner_ipc');
+    } finally { close(); }
+  });
+
+  test('every BrainEngine member that answers a store is refused on a client', () => {
+    const stores = Object.keys(OWNER_IPC_ROUTES).filter(member => /Store$/.test(member));
+    expect(stores.sort()).toHaveLength(8);
+    expect(stores.filter(member => OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES] !== 'refuse')).toEqual([]);
   });
 });
 

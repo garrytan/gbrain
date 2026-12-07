@@ -109,10 +109,8 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   rechainBeliefPriorHash: 'readBeliefEventValue for that subject\'s later events',
   advanceSyncCheckpoint: 'getSource for that source id',
   clearFenceCandidateParts: 'listFenceCandidateRecords for that page',
-  persistenceUpkeepStore: 'a SELECT of the rows the call writes',
   runSyncStatement: 'a SELECT of the rows the call writes',
   revokeLocalWriterRow: 'readLocalWriterRow for that writer',
   upsertFenceCandidatePart: 'listFenceCandidateRecords for that page',
   writeFenceScanRecord: 'readFenceScanRecord for that scan',
-  writerReleaseStore: 'a SELECT of the rows the call writes',
 };
