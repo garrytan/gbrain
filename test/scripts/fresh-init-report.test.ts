@@ -1,0 +1,46 @@
+/** Protects report-only fresh-init evidence: refusals and common-mode failures never read as passes. */
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { YAML } from 'bun';
+import { classify, compareRows, renderReport, type ProbeRow } from '../../scripts/fresh-init/report.ts';
+
+const row = (arm: string, patch: Partial<ProbeRow> = {}): ProbeRow => ({
+  arm, surface: 'cli', verb: 'get', status: 'pass', code: '0', output: 'Bicycle chain care', ms: 1, ...patch,
+});
+describe('fresh-init diagnostic report', () => {
+  test('nightly keeps the diagnostic nonblocking and publishes its evidence', () => {
+    const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8')) as { jobs: { pregate: { steps: Array<{ id?: string; run?: string; 'continue-on-error'?: boolean; with?: Record<string, string> }> } } };
+    const steps = workflow.jobs.pregate.steps;
+    const diagnostic = steps.find((s: { id?: string }) => s.id === 'freshinit');
+    expect(diagnostic?.['continue-on-error']).toBe(true);
+    expect(diagnostic?.run).toContain('scripts/fresh-init-report.ts');
+    expect(steps.some((s: { with?: Record<string, string> }) => s.with?.name === 'fresh-init-diagnostic' && s.with.path === '.context/fresh-init/')).toBe(true);
+  });
+  test('typed refusals keep their operator code', () => {
+    expect(classify(1, '{"code":"engine_capability_missing","message":"not served"}')).toEqual({ status: 'refused', code: 'engine_capability_missing' });
+    expect(classify(1, 'ordinary crash')).toEqual({ status: 'fail', code: '1' });
+    expect(classify(0, '{"isError":true,"code":"engine_unsupported"}')).toEqual({ status: 'refused', code: 'engine_unsupported' });
+  });
+  test('identical failures on both engines remain failures', () => {
+    const rows = [row('pglite', { status: 'fail' }), row('rust', { status: 'fail' })];
+    compareRows(rows);
+    expect(rows.map(r => r.status)).toEqual(['fail', 'fail']);
+  });
+  test('a failed reference cannot validate a successful candidate', () => {
+    const rows = [row('pglite', { status: 'fail' }), row('rust')];
+    compareRows(rows);
+    expect(rows[1].comparison).toBe('reference_failed');
+  });
+  test('content differences remain visible; named volatile fields do not', () => {
+    const rows = [row('pglite', { output: '{"created_at":"2026-01-01","body":"1.12345671"}' }), row('rust', { output: '{"created_at":"2026-02-01","body":"1.12345672"}' })];
+    compareRows(rows);
+    expect(rows[1].comparison).toBe('different');
+    expect(rows[1].status).toBe('fail');
+  });
+  test('the summary names every arm, surface, verb, refusal and runtime', () => {
+    const text = renderReport([row('rust', { surface: 'mcp', verb: 'import', status: 'refused', code: 'engine_capability_missing' })], 1234);
+    expect(text).toContain('| rust | mcp | import | refused(engine_capability_missing) |');
+    expect(text).toContain('1.23');
+    expect(text).toContain('Report only');
+  });
+});
