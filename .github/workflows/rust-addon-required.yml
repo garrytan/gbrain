@@ -198,6 +198,7 @@ jobs:
           t='timeout 900 bun test --timeout=240000'
           pg="env DATABASE_URL=$(printf '%q' "$PG_URL") GBRAIN_TEST_ALLOW_DATABASE_URL=1"
           # Files that load the addon and that no other workflow runs, longest first (measured).
+          lane backup-rust-roundtrip all:5 test/backup-rust-roundtrip.test.ts "$t"
           lane shadow-seed-pieces all:23 test/shadow-seed-pieces.test.ts "$t"
           lane shadow-replay all:3 test/shadow-replay.serial.test.ts "$t"
           # The follower files register both addon tests once per engine; on Postgres once in each pool block (1 and 4).
