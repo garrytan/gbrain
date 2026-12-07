@@ -8,7 +8,10 @@
  * The generation key lock is the store's write: a `transaction` holds the store's writer gate from open to commit or
  * rollback, so two writers of one key already run one after the other, and the lock adds nothing.
  *
- * The two page reads answer from the store's pages by exact slug (no alias), as the SQL reads `pages`.
+ * The two page reads answer from the store's pages by exact slug (no alias) and exact source id, as the SQL reads
+ * `pages`: the store's page read would lowercase the slug and treat an empty source id as every source, so both reads
+ * ask for the exact key (`exactSlug`) and skip an empty source id. A page records no file when `btrim(source_path)` is
+ * empty, and btrim strips spaces only, so a path of tabs or other whitespace counts as a file.
  */
 import type { FenceHoldFileRow, FenceHoldKey, FenceHoldRow } from '../../engine-sql/fence-holds.ts';
 import { storeCall, transactionStatement, type StoreMember } from './common.ts';
@@ -23,8 +26,9 @@ type StoredPage = { page: { deleted_at?: string | null; source_path?: string | n
 
 /** Whether `slug` is deleted (or gone) in `sourceId`. */
 export const readFenceOriginGone: StoreMember<[sourceId: string, slug: string], boolean> = async (brain, sourceId, slug) => {
+  if (sourceId === '') return true;
   const snapshot: StoredPage = await storeCall({ member: 'readFenceOriginGone', slug, sourceId },
-    () => brain.readPageSnapshot(slug, { sourceId, includeDeleted: true }));
+    () => brain.readPageSnapshot(slug, { sourceId, includeDeleted: true, exactSlug: true }));
   return snapshot === null || snapshot.page.deleted_at != null;
 };
 
@@ -41,10 +45,11 @@ export const readFenceHoldFiles: StoreMember<[sourceIds: readonly string[], slug
   async (brain, sourceIds, slugs) => {
     const rows: FenceHoldFileRow[] = [];
     for (const sourceId of new Set(sourceIds)) {
+      if (sourceId === '') continue;
       for (const slug of new Set(slugs)) {
         const snapshot: StoredPage = await storeCall({ member: 'readFenceHoldFiles', slug, sourceId },
-          () => brain.readPageSnapshot(slug, { sourceId }));
-        if (snapshot !== null) rows.push({ source_id: sourceId, slug, database_only: !snapshot.page.source_path?.trim() });
+          () => brain.readPageSnapshot(slug, { sourceId, exactSlug: true }));
+        if (snapshot !== null) rows.push({ source_id: sourceId, slug, database_only: /^ *$/.test(snapshot.page.source_path ?? '') });
       }
     }
     return rows;
