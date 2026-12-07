@@ -6,13 +6,13 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 import ts from 'typescript';
-import { activeBackupProof, activeTestFiles } from '../helpers/rust-workflow-inputs.ts';
+import { activeBackupProof, activeCommands, activeTestFiles } from '../helpers/rust-workflow-inputs.ts';
 
 // rust-engine.yml is the only workflow with the built addon for most of the files its jobs name, and without the
 // addon those files skip and Bun exits 0. A file that its path filter does not match, or that the schedule does not
 // run, can break on master with no red run anywhere.
-type Step = { id?: string; name?: string; run?: string; if?: string | boolean };
-type Job = { if?: string | boolean; needs?: string | string[]; steps?: Step[] };
+type Step = { id?: string; name?: string; run?: string; if?: string | boolean; uses?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+type Job = { if?: string | boolean; needs?: string | string[]; env?: Record<string, string>; steps?: Step[] };
 const root = join(import.meta.dir, '../..');
 const workflow = load(readFileSync(join(root, '.github/workflows/rust-engine.yml'), 'utf8')) as {
   on: { pull_request: { paths: string[] }; push: { paths: string[] }; schedule?: unknown[] }; jobs: Record<string, Job>;
@@ -173,9 +173,13 @@ describe('active ownership review regressions', () => {
   test('B2 commented and inactive backup lanes do not own the file', () => {
     const file = 'test/backup-rust-roundtrip.test.ts';
     const lane = 'lane backup-rust-roundtrip all:25 '+file+' "$t"';
+    // Positive control: the same lane in an addon job owns the file, so each negative below fails for its own reason.
+    const defined = 'lane() { printf x > "$pool/$id.cmd"; echo "$id" >> "$pool/order.txt"; }\n';
+    expect([...namedTestFiles({ tests: addonJob(defined + lane) }).values()].flat()).toContain(file);
+    expect(activeBackupProof({ tests: addonJob(defined + lane) })).toBe(25);
     for (const run of ['# '+lane, 'if false; then\n'+lane+'\nfi', 'false && '+lane,
       'disabled() { '+lane+'; }', "cat <<'OFF'\n"+lane+'\nOFF', 'exit 0\n'+lane, 'lane() { :; }\n'+lane, "t='false'\n"+lane]) {
-      const jobs = { tests: { steps: [{ run }] } };
+      const jobs = { tests: addonJob(run) };
       expect([...namedTestFiles(jobs).values()].flat()).not.toContain(file);
       expect(activeBackupProof(jobs)).toBeUndefined();
     }
@@ -184,8 +188,69 @@ describe('active ownership review regressions', () => {
     const disabledJobs = (load(commented) as { jobs: Record<string, Job> }).jobs;
     expect(activeTestFiles(disabledJobs)).not.toContain(file);
     expect(activeBackupProof(disabledJobs)).toBeUndefined();
-    expect([...namedTestFiles({ tests: { if: '${{ false && success() }}', steps: [{ run: lane }] } }).values()].flat()).not.toContain(file);
-    expect([...namedTestFiles({ tests: { if: 'false', steps: [{ run: lane }] } }).values()].flat()).not.toContain(file);
-    expect([...namedTestFiles({ tests: { steps: [{ if: '${{ false }}', run: lane }] } }).values()].flat()).not.toContain(file);
+    expect([...namedTestFiles({ tests: { ...addonJob(lane), if: '${{ false && success() }}' } }).values()].flat()).not.toContain(file);
+    expect([...namedTestFiles({ tests: { ...addonJob(lane), if: 'false' } }).values()].flat()).not.toContain(file);
+    const stepOff = addonJob(lane); stepOff.steps![1]!.if = '${{ false }}';
+    expect([...namedTestFiles({ tests: stepOff }).values()].flat()).not.toContain(file);
+  });
+});
+
+// Round-2 review regressions. A synthetic job owns tests only when it supplies and requires the addon, as the real
+// addon jobs do, so each shell-level negative below is checked inside a job that could otherwise own the file.
+function addonJob(run: string): Job {
+  return { steps: [
+    { uses: 'actions/cache/restore@v4', with: { path: 'rust/target/addon/gbrain_engine.linux-x64-glibc.node' } },
+    { env: { GBRAIN_TEST_RUST_ADDON_REQUIRED: '1' }, run },
+  ] };
+}
+const parityOnDisk = () => [...new Glob('test/engine-parity/*.test.ts').scanSync({ cwd: root })].map(file => file.replaceAll('\\', '/')).sort();
+
+describe('round 2 ownership review regressions', () => {
+  test('each workflow discovers every on-disk parity file through its own redirected discovery loop', () => {
+    const onDisk = parityOnDisk();
+    expect(onDisk.length).toBeGreaterThan(0);
+    for (const file of ['rust-engine.yml', 'rust-addon-required.yml']) {
+      const jobs = (load(readFileSync(join(root, '.github/workflows', file), 'utf8')) as { jobs: Record<string, Job> }).jobs;
+      const found = activeTestFiles(jobs).filter(path => path.startsWith('test/engine-parity/'));
+      expect({ file, count: found.length, missing: onDisk.filter(path => !found.includes(path)) }).toEqual({ file, count: onDisk.length, missing: [] });
+    }
+  });
+
+  test('a discovery loop confers ownership only with an active, unconditional lane call fed by the listing', () => {
+    const lane = 'lane() { lanes=$((lanes + 1)); id=x; printf x > "$pool/$id.cmd"; echo "$id" >> "$pool/order.txt"; }\n';
+    const loop = (body: string, input = '< <(ls -S test/engine-parity/*.test.ts)') => `${lane}while IFS= read -r file; do\n  ${body}\ndone ${input}\n`;
+    const owned = (run: string) => activeTestFiles({ tests: addonJob(run) }).filter(path => path.startsWith('test/engine-parity/'));
+    expect(owned(loop('lane "p" "env GBRAIN_TEST_RUST_ARM=1 bun test $(printf \'%q\' "$file")"'))).toEqual(parityOnDisk());
+    for (const run of [
+      loop('[ -n "$skip" ] && lane "p" "bun test $file"'),
+      loop('if false; then lane "p" "bun test $file"; fi'),
+      loop('echo "$file"'),
+      loop('lane "p" "bun test $file"', '< /dev/null # ls -S test/engine-parity/*.test.ts'),
+      loop('lane "p" "bun test $file"').replace(lane, 'lane() { :; }\n'),
+      'if false; then\n' + loop('lane "p" "bun test $file"') + 'fi\n',
+    ]) expect({ run, owned: owned(run) }).toEqual({ run, owned: [] });
+  });
+
+  test('a job that neither supplies nor requires the addon cannot own an addon test', () => {
+    const file = 'test/rust-engine-store.test.ts';
+    expect(activeTestFiles(workflow.jobs)).toContain(file);
+    const moved = structuredClone(workflow.jobs) as Record<string, Job>;
+    for (const step of moved.addon!.steps!) if (step.run) step.run = step.run.replace(`$t ${file} `, '$t ');
+    expect(activeTestFiles(moved)).not.toContain(file);
+    for (const extra of [{ run: `bun test ${file}` }, { env: { GBRAIN_TEST_RUST_ADDON_REQUIRED: '1' }, run: `bun test ${file}` }]) {
+      const jobs = structuredClone(moved) as Record<string, Job>;
+      jobs['without-rust']!.steps!.push(extra as Step);
+      expect(activeTestFiles(jobs)).not.toContain(file);
+    }
+    // A job that supplies the addon still needs the test step to require it.
+    const unrequired = structuredClone(moved) as Record<string, Job>;
+    unrequired.addon!.steps!.push({ run: `bun test ${file}` });
+    expect(activeTestFiles(unrequired)).not.toContain(file);
+    expect(activeTestFiles({ tests: addonJob(`bun test ${file}`) })).toContain(file);
+  });
+
+  test('a test step with a case statement parses and credits only its unconditional command', () => {
+    const run = 'case "$RUNNER_OS" in\n  Linux) bun test test/rust-engine-shell.test.ts ;;\n  *) echo other ;;\nesac\nbun test test/rust-engine-store.test.ts\n';
+    expect(activeCommands(run)).toEqual(['bun test test/rust-engine-store.test.ts']);
   });
 });

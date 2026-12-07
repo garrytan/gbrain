@@ -4,18 +4,28 @@ import { Glob } from 'bun';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type WorkflowStep = { run?: string; if?: string | boolean };
-export type WorkflowJob = { if?: string | boolean; steps?: WorkflowStep[] };
+type Env = Record<string, string | number | boolean>;
+export type WorkflowStep = { run?: string; if?: string | boolean; uses?: string; with?: Record<string, unknown>; env?: Env };
+export type WorkflowJob = { if?: string | boolean; env?: Env; steps?: WorkflowStep[] };
 const root = join(import.meta.dir, '../..');
-await Parser.init();
+// The repository's fixed runtime and grammar (#5082): the npm Bash grammar imports isalpha, which the pinned
+// runtime lacks, so a `case` statement fails to parse with it.
+const assets = join(root, 'src/assets/wasm');
+await Parser.init({ locateFile: () => join(assets, 'tree-sitter.wasm') });
 const shell = new Parser();
-shell.setLanguage(await Parser.Language.load(require.resolve('tree-sitter-wasms/out/tree-sitter-bash.wasm')));
+shell.setLanguage(await Parser.Language.load(join(assets, 'grammars/tree-sitter-bash.wasm')));
 
 function disabled(condition: string | boolean | undefined): boolean {
   if (typeof condition === 'boolean') return !condition;
   if (condition === undefined) return false;
   // Unknown conditions cannot establish ownership. These are the existing addon jobs' event guards.
   return !["github.event_name != 'schedule'", "${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' }}"].includes(condition.trim());
+}
+
+// A lane call counts only when each variable it expands is unset here or holds a test command or its environment.
+function credited(lane: string, assignments: Map<string, string>): boolean {
+  const variables = [...lane.matchAll(/\$([A-Za-z_]\w*)/g)].map(match => match[1]!);
+  return variables.every(variable => !assignments.has(variable) || /(?:bun test|GBRAIN_TEST_|DATABASE_URL|receipts)/.test(assignments.get(variable)!));
 }
 
 // Only unconditional shell commands and the existing parity discovery loop confer ownership. Branches, function
@@ -40,29 +50,46 @@ export function activeCommands(run: string): string[] {
         const name = node.childForFieldName('name')?.text;
         if (['exit', 'return', 'exec', 'false'].includes(name ?? '')) break;
         if (name === 'lane' && laneEnabled) {
-          const variables = [...node.text.matchAll(/\$([A-Za-z_]\w*)/g)].map(match => match[1]!);
-          if (variables.every(variable => !assignments.has(variable) || /(?:bun test|GBRAIN_TEST_|DATABASE_URL|receipts)/.test(assignments.get(variable)!))) commands.push(node.text);
+          if (credited(node.text, assignments)) commands.push(node.text);
         } else if (/^(?:bun|bash|env|timeout)$/.test(name ?? '')) commands.push(node.text);
-      } else if (node.type === 'while_statement') {
-        const text = node.text;
-        // Both workflows use this loop to enumerate parity files. Require both the active lane call and its input.
-        const lane = node.descendantsOfType('command').find(command => command.childForFieldName('name')?.text === 'lane');
-        const ls = node.descendantsOfType('command').find(command => command.childForFieldName('name')?.text === 'ls');
-        if (lane && ls && /\btest\/engine-parity\/\*\.test\.ts\b/.test(ls.text)) commands.push(ls.text);
+      } else if (node.type === 'redirected_statement' && node.childForFieldName('body')?.type === 'while_statement') {
+        // Both workflows enumerate parity files with `while read ...; do lane ...; done < <(ls ...)`. Credit the
+        // listing only when an active lane call runs unconditionally in the loop body and the listing feeds the loop.
+        const body = node.childForFieldName('body')!.childForFieldName('body');
+        const lane = body?.namedChildren.find(child => child.type === 'command' && child.childForFieldName('name')?.text === 'lane');
+        const ls = node.namedChildren.filter(child => child.type === 'file_redirect').flatMap(redirect => redirect.descendantsOfType('process_substitution'))
+          .flatMap(substitution => substitution.namedChildren).find(command => command.type === 'command' && command.childForFieldName('name')?.text === 'ls');
+        if (laneEnabled && lane && credited(lane.text, assignments) && ls && /\btest\/engine-parity\/\*\.test\.ts\b/.test(ls.text)) commands.push(ls.text);
       }
     }
     return commands;
   } finally { tree.delete(); }
 }
 
-export function activeSteps(jobs: Record<string, WorkflowJob>): string[] {
-  return Object.values(jobs).filter(job => !disabled(job.if)).flatMap(job =>
-    (job.steps ?? []).filter(step => !disabled(step.if)).flatMap(step => activeCommands(step.run ?? '')));
+// A job owns addon tests only when it supplies the built addon (a restore or download step into rust/target/addon
+// that is unconditional or guarded by one of the existing handoff conditions) and the step that runs the tests
+// requires it, so a missing addon fails instead of skipping. Unknown supply conditions cannot establish ownership.
+const SUPPLY_CONDITIONS = ["matrix.target == 'linux-x64-glibc'", "matrix.target != 'linux-x64-glibc'", "steps.handoff.outcome == 'failure'",
+  "matrix.target == 'linux-x64-glibc' && steps.handoff.outcome == 'failure'", "steps.enginecache.outputs.cache-hit != 'true'"];
+function suppliesAddon(job: WorkflowJob): boolean {
+  return (job.steps ?? []).some(step => /^actions\/(?:cache\/restore|cache|download-artifact)@/.test(step.uses ?? '')
+    && /^rust\/target\/addon(?:\/|$)/.test(String(step.with?.path ?? ''))
+    && (step.if === undefined || step.if === true || typeof step.if === 'string' && SUPPLY_CONDITIONS.includes(step.if.trim())));
+}
+function requiresAddon(job: WorkflowJob, step: WorkflowStep): boolean {
+  const env = { ...job.env, ...step.env };
+  return ['GBRAIN_TEST_RUST_ADDON_REQUIRED', 'GBRAIN_TEST_REQUIRE_RUST_ADDON'].some(name => String(env[name]) === '1');
 }
 
-export function activeTestFiles(jobs: Record<string, WorkflowJob>): string[] {
+// ownersOnly=false lists every active command, which the path-filter walker uses as its (wider) set of roots.
+export function activeSteps(jobs: Record<string, WorkflowJob>, ownersOnly = true): string[] {
+  return Object.values(jobs).filter(job => !disabled(job.if) && (!ownersOnly || suppliesAddon(job))).flatMap(job =>
+    (job.steps ?? []).filter(step => !disabled(step.if) && (!ownersOnly || requiresAddon(job, step))).flatMap(step => activeCommands(step.run ?? '')));
+}
+
+export function activeTestFiles(jobs: Record<string, WorkflowJob>, ownersOnly = true): string[] {
   const files = new Set<string>();
-  for (const run of activeSteps(jobs)) for (const match of run.matchAll(/\btest\/[\w./*-]+\.test\.ts\b/g)) {
+  for (const run of activeSteps(jobs, ownersOnly)) for (const match of run.matchAll(/\btest\/[\w./*-]+\.test\.ts\b/g)) {
     if (match[0].includes('*')) for (const file of new Glob(match[0]).scanSync({ cwd: root })) files.add(file.replaceAll('\\', '/'));
     else files.add(match[0]);
   }

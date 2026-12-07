@@ -73,6 +73,8 @@ on:
       # The CLI's import graph reaches the command/core tree. Test helpers also spawn scripts and read fixtures.
       - 'src/**'
       - 'vendor/**'
+      # Prebuilt writer-lock binaries that src/core/persistence/native-lock.ts loads.
+      - 'native/**'
       - 'test/e2e/**'
       - 'scripts/**'
       - 'test/helpers/**'
@@ -128,6 +130,8 @@ on:
       # The CLI's import graph reaches the command/core tree. Test helpers also spawn scripts and read fixtures.
       - 'src/**'
       - 'vendor/**'
+      # Prebuilt writer-lock binaries that src/core/persistence/native-lock.ts loads.
+      - 'native/**'
       - 'test/e2e/**'
       - 'scripts/**'
       - 'test/helpers/**'

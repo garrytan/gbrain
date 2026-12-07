@@ -40,8 +40,8 @@ function globRegExp(glob: string): RegExp {
 }
 
 function filesNamedByWorkflow(value: Workflow): string[] {
-  const files = new Set(activeTestFiles(value.jobs));
-  for (const run of activeSteps(value.jobs)) {
+  const files = new Set(activeTestFiles(value.jobs, false));
+  for (const run of activeSteps(value.jobs, false)) {
     for (const match of run.matchAll(/\bscripts\/(?:run-with-receipt\.sh|require-executed-tests\.ts)\b/g)) files.add(match[0]);
   }
   files.add('bunfig.toml');
@@ -52,8 +52,12 @@ function filesNamedByWorkflow(value: Workflow): string[] {
 }
 
 function isRepositorySource(path: string): boolean {
-  return path.startsWith('src/') || path.startsWith('test/') || path.startsWith('scripts/') || path.startsWith('vendor/');
+  return path.startsWith('src/') || path.startsWith('test/') || path.startsWith('scripts/') || path.startsWith('vendor/') || path.startsWith('native/');
 }
+
+// Binary inputs (native addons, WASM grammars, archives) are dependencies, but their bytes are never scanned as source.
+const BINARY = new Set(['.node', '.wasm', '.tar', '.gz', '.tgz', '.zip', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.db', '.sqlite', '.bin', '.so', '.dylib', '.dll']);
+const readSource = (file: string) => readFileSync(join(root, file), 'utf8');
 
 function resolve(from: string, specifier: string): string | null {
   if (!specifier.startsWith('.')) return null;
@@ -130,7 +134,7 @@ function literalResources(file: string, source: string): string[] {
   return [...resources];
 }
 
-export function dependencyClosure(roots: string[], sources: Record<string, string> = {}): string[] {
+export function dependencyClosure(roots: string[], sources: Record<string, string> = {}, read = readSource): string[] {
   const pending = [...roots];
   const seen = new Set<string>();
   const processed = new Set<string>();
@@ -140,12 +144,15 @@ export function dependencyClosure(roots: string[], sources: Record<string, strin
     if (processed.has(file) || !existsSync(join(root, file)) && !(file in sources)) continue;
     seen.add(file);
     processed.add(file);
-    const source = sources[file] ?? readFileSync(join(root, file), 'utf8');
+    if (BINARY.has(extname(file).toLowerCase())) continue;
+    const source = sources[file] ?? read(file);
     if (['.ts', '.mts', '.tsx', '.js', '.mjs'].includes(extname(file))) {
       let imports: ReturnType<typeof transpiler.scan>['imports'];
       try { imports = transpiler.scan(source).imports; }
       catch (error) { throw new Error(`cannot scan ${file}: ${error instanceof Error ? error.message : String(error)}`); }
-      for (const entry of imports) {
+      // Bun's scan omits require() calls in ES modules, which is how native-lock.ts loads its prebuilt .node files.
+      const required = [...source.matchAll(/\brequire\(\s*(['"])([^'"\n]+)\1\s*\)/g)].map(match => ({ path: match[2]! }));
+      for (const entry of [...imports, ...required]) {
         if (entry.path.startsWith('#')) { pending.push(...packageTargets(entry.path)); continue; }
         const resolved = resolve(file, entry.path);
         if (resolved) pending.push(resolved);
@@ -235,5 +242,28 @@ describe('ownership review regressions', () => {
     for (const paths of [workflow().on.push.paths, workflow().on.pull_request.paths]) {
       expect(matches(paths, 'test/e2e/engine-parity-cjk.test.ts')).toBe(true);
     }
+  });
+});
+
+describe('round 2 dependency review regressions', () => {
+  test('native writer-lock prebuilds are resolved inputs on both events', () => {
+    const prebuilds = [...new Glob('native/locks/prebuilds/*.node').scanSync({ cwd: root })].map(file => file.replaceAll('\\', '/')).sort();
+    expect(prebuilds.length).toBeGreaterThan(0);
+    expect(dependencyClosure(['src/core/persistence/native-lock.ts'])).toEqual(expect.arrayContaining(prebuilds));
+    expect(dependencyClosure(filesNamedByWorkflow(workflow()))).toEqual(expect.arrayContaining(prebuilds));
+    for (const file of prebuilds) {
+      expect({ file, push: matches(workflow().on.push.paths, file), pull_request: matches(workflow().on.pull_request.paths, file) })
+        .toEqual({ file, push: true, pull_request: true });
+    }
+  });
+
+  test('binary inputs are recorded as dependencies without being read as source', () => {
+    const reads: string[] = [];
+    const read = (file: string) => { reads.push(file); return readFileSync(join(root, file), 'utf8'); };
+    const dependencies = dependencyClosure(['src/core/chunkers/code.ts', 'src/core/persistence/native-lock.ts'], {}, read);
+    expect(dependencies.filter(file => file.endsWith('.wasm')).length).toBeGreaterThan(0);
+    expect(dependencies.filter(file => file.endsWith('.node')).length).toBeGreaterThan(0);
+    expect(reads).toEqual(expect.arrayContaining(['src/core/chunkers/code.ts', 'src/core/persistence/native-lock.ts']));
+    expect(reads.filter(file => /\.(?:wasm|node)$/.test(file))).toEqual([]);
   });
 });
