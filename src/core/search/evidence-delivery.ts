@@ -26,7 +26,7 @@ import type { PageReadScope, SearchResult } from '../types.ts';
 import type { ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
 import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/token-estimate.ts';
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
-import { redactRetrievalOutput } from './output-redaction.ts';
+import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.ts';
 import { buildSnippetMarker } from './snippet-cap.ts';
 import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
 import { stampPageTrust } from '../eligibility/stamp.ts';
@@ -464,7 +464,7 @@ export function splitPieces(text: string): Array<{ start: number; end: number; l
       if (e - s > PIECE_MAX_CHARS) {
         e = s + PIECE_MAX_CHARS;
         const ws = text.slice(s + PIECE_MAX_CHARS - 80, e).search(/\s\S*$/);
-        e = ws >= 0 ? s + PIECE_MAX_CHARS - 80 + ws + 1 : safeSplitIndex(text, e);
+        e = ws >= 0 ? s + PIECE_MAX_CHARS - 80 + ws + 1 : atomicRedactionSplit(text, safeSplitIndex(text, e));
         if (e <= s) e = Math.min(lineEnd, s + PIECE_MAX_CHARS);
       }
       out.push({ start: s, end: e, lineStart: first });
@@ -493,7 +493,7 @@ function sliceToTokenCount(text: string, max: number, tokenizer: 'cl100k' | 'heu
     if (countEvidenceTokens(text.slice(0, safeSplitIndex(text, mid)), tokenizer) <= max) lo = mid;
     else hi = mid - 1;
   }
-  return text.slice(0, safeSplitIndex(text, lo));
+  return text.slice(0, atomicRedactionSplit(text, safeSplitIndex(text, lo)));
 }
 
 // ---------------------------------------------------------------------------
@@ -918,7 +918,7 @@ function cutToFit(b: Block, remaining: number, titleMax: number, tokenizer: 'cl1
     }
     if (b.selected.size === 0) {
       const p = b.doc.pieces[i];
-      p.text = sliceToTokenCount(p.text.slice(0, EVIDENCE_BLOCK_CHAR_CAP), remaining, tokenizer);
+      p.text = sliceToTokenCount(p.text.slice(0, atomicRedactionSplit(p.text, EVIDENCE_BLOCK_CHAR_CAP)), remaining, tokenizer);
       p.end = p.start + p.text.length;
       p.tok = pieceTokens(p.text, tokenizer);
       b.selected.add(i);
@@ -1045,7 +1045,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
       let title = firstChunk.title;
       if (countEvidenceTokens(title, tokenizer) > room - CUT_BODY_MIN) title = sliceToTokenCount(title, Math.max(0, room - CUT_BODY_MIN), tokenizer);
       const bodyRoom = room - countEvidenceTokens(title, tokenizer);
-      const source = firstChunk.text.slice(0, EVIDENCE_BLOCK_CHAR_CAP);
+      const source = firstChunk.text.slice(0, atomicRedactionSplit(firstChunk.text, EVIDENCE_BLOCK_CHAR_CAP));
       let end = 0;
       let used = 0;
       for (const piece of splitPieces(source)) {
@@ -1054,7 +1054,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
         used += t;
         end = piece.end;
       }
-      const body = end > 0 ? source.slice(0, end).replace(/\s+$/, '') : sliceToTokenCount(source, Math.max(0, bodyRoom), tokenizer);
+      const body = end > 0 ? source.slice(0, atomicRedactionSplit(source, end)).replace(/\s+$/, '') : sliceToTokenCount(source, Math.max(0, bodyRoom), tokenizer);
       Object.assign(firstChunk, { title, text: body + EVIDENCE_CUT_MARKER, cut: true });
       remaining -= chunkCost(firstChunk);
     }
@@ -1564,9 +1564,9 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
   let markerOmitted = false;
   const out = results.map(r => {
     if (typeof r.chunk_text !== 'string' || r.chunk_text.length <= cap || r.delivered?.reason === 'long_page') return r;
+    let keep = atomicRedactionSplit(r.chunk_text, cap, { keepLeading: true }); if (keep >= r.chunk_text.length) return r;
     any = true;
-    let keep = cap;
-    let text = r.chunk_text.slice(0, cap) + buildSnippetMarker(r.slug, r.chunk_text.length - cap, r.follow_up);
+    let text = r.chunk_text.slice(0, keep) + buildSnippetMarker(r.slug, r.chunk_text.length - keep, r.follow_up);
     if (delivery.auto_packing) {
       // Under the cap the marker is paid from the row's own allocation: a
       // capped row never grows past what it held before the snippet cap.
@@ -1574,7 +1574,7 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
       if (countEvidenceTokens(text, tokenizer) > allowed) {
         const markerTok = countEvidenceTokens(buildSnippetMarker(r.slug, r.chunk_text.length, r.follow_up), tokenizer);
         const withMarker = allowed - markerTok >= 1;
-        const body = sliceToTokenCount(r.chunk_text.slice(0, cap), withMarker ? allowed - markerTok : allowed, tokenizer);
+        const body = sliceToTokenCount(r.chunk_text.slice(0, keep), withMarker ? allowed - markerTok : allowed, tokenizer);
         keep = body.length;
         text = withMarker ? body + buildSnippetMarker(r.slug, r.chunk_text.length - keep, r.follow_up) : body;
         if (!withMarker) markerOmitted = true;
