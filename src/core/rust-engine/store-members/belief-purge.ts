@@ -5,8 +5,7 @@
  * (`listBeliefEventsForPurgeProbe`: a keyset page of belief_events, as purge-verify's ledgerReports pages it), the
  * purge's suppression writes (`registerPurgeRedaction`, `releasePurgeRedactionsForField`) and the restore replay's
  * tombstones (`replayPagePurges`) with the purge receipt's count of them (`countPagePurgeTombstones`).
- * `readPurgeReplaySchema` makes no store call: the store always has the live schema, so every listed
- * store and every probed table and column is present (as connect-gate.ts answers `hasPersistenceTable`).
+ * `readPurgeReplaySchema` filters the caller's probes to relations the store can sweep.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -36,6 +35,8 @@ export const replayPagePurges: Member<'replayPagePurges'> = async (brain, row) =
 export const countPagePurgeTombstones: Member<'countPagePurgeTombstones'> = (brain, sourceId, slug) =>
   storeCall({ member: 'countPagePurgeTombstones', sourceId }, () => brain.countPagePurgeTombstones(sourceId, slug));
 
+const PURGE_REPLAY_STORES = new Set(['decide_review_queue', 'decide_review_proposals', 'decide_proposals', 'trust_proposals', 'write_gate_holds', 'write_gate_hold_rechecks', 'write_gate_receipts', 'persistence_requests', 'persistence_effects', 'files', 'derived_generations', 'derived_generation_items', 'retrieval_event_pages', 'mention_gazetteer_entries', 'op_checkpoints', 'model_batch_items']);
+
 export const readPurgeReplaySchema: Member<'readPurgeReplaySchema'> = async (_brain, stores) => ({
-  stores: [...stores], changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true,
+  stores: stores.filter(store => PURGE_REPLAY_STORES.has(store)), changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true,
 });
