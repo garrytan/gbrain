@@ -217,10 +217,18 @@ describe('InboxFolderSource — file ingestion', () => {
     // metadata should report it was text
     expect(harness.events[0]?.metadata?.is_text).toBe(true);
 
-    // File should have been archived.
-    await waitFor(() => !fs.existsSync(f), 1500);
-    const today = __testing.archiveDateFolder(new Date());
-    const archived = path.join(inboxDir, '.archived', today, 'capture.md');
+    // File should have been archived. Wait for staged publication to land in .archived/,
+    // not merely for the original path to leave inboxDir (archive stages via .pending/ first).
+    let archived = '';
+    await waitFor(() => {
+      const candidate = path.join(inboxDir, '.archived', __testing.archiveDateFolder(new Date()), 'capture.md');
+      if (!fs.existsSync(f) && fs.existsSync(candidate)) {
+        archived = candidate;
+        return true;
+      }
+      return false;
+    }, 1500);
+    expect(fs.existsSync(f)).toBe(false);
     expect(fs.existsSync(archived)).toBe(true);
     expect(fs.readFileSync(archived, 'utf8')).toBe('# captured thought');
     await harness.stop();
@@ -513,8 +521,13 @@ describe('InboxFolderSource — file ingestion', () => {
     await start2;
 
     await waitFor(() => emitted.length === 1, 2000);
-    // After successful ack, the file is archived and .pending/ is cleared.
-    await waitFor(() => !fs.existsSync(f), 2000);
+    // After successful ack, the file is archived and .pending/ is cleared (archive stages
+    // via .pending/ before publishing to .archived/ and removing the .pending/*.json record).
+    await waitFor(
+      () => !fs.existsSync(f) && fs.readdirSync(pendingDir).filter((n) => n.endsWith('.json')).length === 0,
+      2000,
+    );
+    expect(fs.existsSync(f)).toBe(false);
     expect(fs.readdirSync(pendingDir).filter((n) => n.endsWith('.json')).length).toBe(0);
     await source2.stop();
   });
