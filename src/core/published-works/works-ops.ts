@@ -169,6 +169,26 @@ function workRecordFromPage(workKey: string, page: Page | null): WorkRecord | nu
   };
 }
 
+/**
+ * The command that brings back a restored work whose catalog record did not return on its own, built from its saved
+ * record. A work a feed lists comes back on the next sync. A snapshot comes back the way it was made: an adopted page
+ * through `works adopt` on the page it was adopted from, any other through `works add`, each naming the role, subtype
+ * and origin the record holds wherever the command's default differs, and `--on-existing alias` when the page was an
+ * alias of an existing one (the default `skip` would restore nothing while that page still has the URL).
+ */
+function restoreArgv(sourceId: string, work: WorkRecord | undefined): string[] {
+  if (!work || work.memberships.length > 0 || !work.display_url) return ['gbrain', 'sync', '--source', sourceId];
+  const role = work.owner_role !== 'author' ? ['--role', work.owner_role] : [];
+  if (work.adopted_from) {
+    return ['gbrain', 'works', 'adopt', `${work.adopted_from.source_id}:${work.adopted_from.slug}`, '--source', sourceId, ...role,
+      ...(work.subtype !== 'article' ? ['--subtype', work.subtype] : [])];
+  }
+  return ['gbrain', 'works', 'add', work.display_url, '--source', sourceId, ...role,
+    ...(work.subtype !== (extractYouTubeVideoId(work.display_url) ? 'video' : 'article') ? ['--subtype', work.subtype] : []),
+    ...(work.origin !== 'first_party' ? ['--ownership', work.origin] : []),
+    ...(work.alias_of ? ['--on-existing', 'alias'] : [])];
+}
+
 function extractDescriptionFromBody(body: string): string {
   const withoutOwner = stripOwnerTranscriptBlock(body);
   const withoutTranscript = stripProviderTranscriptSection(withoutOwner);
@@ -433,10 +453,8 @@ export async function worksAddSingle(
         nowIso,
       });
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): add ${state.works[item.work_key]?.slug ?? item.work_key}`, { assertLease });
-      const isManaged = managed !== null;
-      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, isManaged);
+      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, managed);
       const rec = state.works[item.work_key];
-      if (rec) rec.stage = 'links_reconciled';
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return {
         source_id: sourceId,
@@ -489,8 +507,7 @@ export async function worksRefresh(
         ctx, state, item, origin: rec.origin, ownerRole: rec.owner_role, owner, entityIndex, onExisting: 'skip', nowIso,
       });
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): refresh ${rec.slug}`, { assertLease });
-      const isManaged = managed !== null;
-      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, isManaged);
+      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, managed);
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, status: outcome, slug: rec.slug, work_key: rec.work_key };
     },
@@ -694,8 +711,7 @@ export async function worksConfirmRole(
       }
 
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): confirm role ${role} on ${targetSlug}`, { assertLease });
-      const isManaged = managed !== null;
-      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, isManaged);
+      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, managed);
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, slug: targetSlug, work_key: targetKey, origin: 'first_party', owner_role: role };
     },
@@ -779,8 +795,7 @@ export async function worksAdopt(
       }
       delete state.adoption_candidates[workKey];
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): adopt ${existingSrc}:${existingSlug}`, { assertLease });
-      const isManaged = managed !== null;
-      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, isManaged);
+      await reconcileWorkLinks(engine, sourceId, state, summary.pagesAffected, managed);
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return {
         source_id: sourceId,
@@ -892,13 +907,8 @@ export async function worksRestore(
       }
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, assertLease });
       // The catalog record is back only when `catalogRestored`; otherwise the tombstone is cleared and the work returns
-      // through `next`: a snapshot by re-adding its URL, a feed work on the next sync.
-      const isSnapshotOnly = Boolean(match.work && match.work.memberships.length === 0);
-      const nextArgv = catalogRestored
-        ? null
-        : isSnapshotOnly && match.work?.display_url
-          ? ['gbrain', 'works', 'add', match.work.display_url, '--source', sourceId]
-          : ['gbrain', 'sync', '--source', sourceId];
+      // through `next`, built from the saved record: a feed work on the next sync, a snapshot by the command that made it.
+      const nextArgv = catalogRestored ? null : restoreArgv(sourceId, match.work);
       return {
         source_id: sourceId,
         work_key: match.work_key,

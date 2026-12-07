@@ -10,14 +10,14 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import type { GuardedHttpResponse } from '../src/core/ssrf-validate.ts';
+import { SSRFError, type GuardedHttpResponse } from '../src/core/ssrf-validate.ts';
 import { addSource } from '../src/core/sources-ops.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { readAllSourceHolds, readHoldRetryKeys, requestHoldRetry } from '../src/core/connectors/item-holds-store.ts';
 import { parsePublishedWorksSourceConfig } from '../src/core/published-works/source-config.ts';
-import { runPublishedWorksSync } from '../src/core/published-works/sync.ts';
+import { reconcileWorkLinks, runPublishedWorksSync } from '../src/core/published-works/sync.ts';
 import { runWorksImport } from '../src/core/published-works/import-archive.ts';
 import {
   worksAddSingle,
@@ -33,7 +33,9 @@ import {
   worksStatus,
 } from '../src/core/published-works/works-ops.ts';
 import { assertPublishedWorksSourceUnchanged, loadActivePublishedWorksSource, withPublishedWorksSync } from '../src/core/published-works/lock.ts';
-import { PUBLISHED_WORKS_IMPORT_OP, type HttpFetchFn } from '../src/core/published-works/types.ts';
+import { PUBLISHED_WORKS_IMPORT_OP, emptyPublishedWorksState, type HttpFetchFn, type WorkRecord } from '../src/core/published-works/types.ts';
+import { ConnectorWaitBudgetStop, type ManagedConnectorSync } from '../src/core/persistence/connector-sync.ts';
+import { slugifyPath } from '../src/core/sync.ts';
 import { ConnectorRunLimitError } from '../src/core/connectors/client.ts';
 import { createStagedConnectorGitBatch, flushStagedConnectorGit, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
 import { opError } from '../src/core/ops/contract.ts';
@@ -1577,6 +1579,342 @@ for (const backend of testBackends()) {
       } finally {
         await close();
         rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    test('Round 4: staged Git never overwrites a file that only parses like the page, and holds a facts fence with an unread line out of Git', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const repoDir = mkdtempSync(join(tmpdir(), 'gbrain-pw-r4a-'));
+      try {
+        await makeGitFixture(repoDir);
+        await seedPublicEntities(engine);
+        const pwDir = join(repoDir, 'catalog-r4a');
+        await addSource(engine, {
+          id: 'my-works',
+          publishedWorks: { record: 'git', dir: pwDir, ownerSlug: 'default:people/alice-example', youtubeChannel: 'UC1234567890abcdef123456', ownership: 'solo', role: 'host', subtype: 'video' },
+        });
+        const meta = await loadActivePublishedWorksSource(engine, 'my-works');
+        const cfg = parsePublishedWorksSourceConfig(meta.config, meta.local_path ?? '');
+        const ids = ['r4a_unidx01', 'r4a_dirty01', 'r4a_world01', 'r4a_nopipe1'];
+        const descriptions = new Map(ids.map((id) => [id, `Original description of ${id}.`]));
+        const http: HttpFetchFn = async (req) => {
+          if (req.url.includes('feeds/videos.xml')) {
+            return resp(atomFeed({ channelTitle: 'Acme Channel', authorName: 'Alice Example', entries: ids.map((id) => ({ id, title: `Talk ${id}`, published: '2026-03-01', description: descriptions.get(id)! })) }), { contentType: 'application/atom+xml', url: req.url });
+          }
+          return resp(PLAIN_WATCH, { contentType: 'text/html', url: req.url });
+        };
+        const sync = (opts: { full?: boolean } = {}) => runPublishedWorksSync(engine, 'my-works', cfg, opts, { http });
+        expect((await sync()).added).toBe(4);
+        const works = (await worksList(engine, { sourceId: 'my-works' })).sources[0]!.works;
+        const slugOf = (id: string) => works.find((w) => w.work_key === `yt:${id}`)!.slug;
+        const fileOf = (id: string) => join(pwDir, `${slugOf(id)}.md`);
+        const pageOf = async (id: string) => engine.getPage(slugOf(id), { sourceId: 'my-works' });
+        const withYamlComment = (file: string, note: string) => writeFileSync(file, readFileSync(file, 'utf8').replace(/^---\n/, `---\n# ${note}\n`));
+
+        // (1) An unindexed file that differs from the render only by a YAML comment (no content hash sees it) is not overwritten.
+        const unindexedFile = fileOf('r4a_unidx01');
+        await engine.deletePages([slugOf('r4a_unidx01')], { sourceId: 'my-works' });
+        await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op = 'connector-db-cursor'`);
+        withYamlComment(unindexedFile, 'EDITORIAL_YAML_NOTE_207');
+        const refused = await sync({ full: true });
+        expect(refused.failedFiles).toBe(1);
+        expect(readFileSync(unindexedFile, 'utf8')).toContain('EDITORIAL_YAML_NOTE_207');
+        expect(await pageOf('r4a_unidx01')).toBeNull();
+        // Committing the comment keeps its bytes in history but does not make the file the connector's: still refused.
+        execFileSync('git', ['-C', repoDir, 'add', '--', unindexedFile]);
+        execFileSync('git', ['-C', repoDir, 'commit', '-q', '-m', 'notes: an editorial comment']);
+        expect((await sync({ full: true })).failedFiles).toBe(1);
+        expect(readFileSync(unindexedFile, 'utf8')).toContain('EDITORIAL_YAML_NOTE_207');
+        // Without the comment the file is the connector's own commit again, and the crash recovery indexes it.
+        writeFileSync(unindexedFile, readFileSync(unindexedFile, 'utf8').replace('# EDITORIAL_YAML_NOTE_207\n', ''));
+        expect((await sync({ full: true })).failedFiles).toBeUndefined();
+        expect(await pageOf('r4a_unidx01')).not.toBeNull();
+
+        // (2) The same holds for an indexed page: an uncommitted comment parses to the indexed content and is still not replaced.
+        const dirtyFile = fileOf('r4a_dirty01');
+        withYamlComment(dirtyFile, 'UNCOMMITTED_YAML_NOTE_318');
+        descriptions.set('r4a_dirty01', 'Revised description of the dirty talk.');
+        expect((await sync({ full: true })).failedFiles).toBe(1);
+        expect(readFileSync(dirtyFile, 'utf8')).toContain('UNCOMMITTED_YAML_NOTE_318');
+        expect((await pageOf('r4a_dirty01'))!.compiled_truth).not.toContain('Revised description of the dirty talk.');
+        execFileSync('git', ['-C', repoDir, 'checkout', '--', dirtyFile]);
+        await sync({ full: true });
+        expect(readFileSync(dirtyFile, 'utf8')).toContain('Revised description of the dirty talk.');
+
+        // (3) A facts fence every line of which the parser read as a world row stays in Git ...
+        const header = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|';
+        const fence = (rows: string[]) => `\n\n<!--- gbrain:facts:begin -->\n${header}\n${rows.join('\n')}\n<!--- gbrain:facts:end -->\n`;
+        const worldRow = (n: number, claim: string) => `| ${n} | ${claim} | fact | 1.0 | world | high | 2026-03-01 |  | manual |  |`;
+        const worldPage = (await pageOf('r4a_world01'))!;
+        await engine.putPage(slugOf('r4a_world01'), { ...worldPage, compiled_truth: `${worldPage.compiled_truth}${fence([worldRow(1, 'WORLD_CLAIM_STAYS_551')])}` }, { sourceId: 'my-works' });
+        await worksAttachTranscript(engine, 'my-works', slugOf('r4a_world01'), 'Owner supplied transcript line.');
+        expect(readFileSync(fileOf('r4a_world01'), 'utf8')).toContain('WORLD_CLAIM_STAYS_551');
+
+        // ... and one with a private row the parser skipped in silence (it lost its leading pipe) never reaches Git.
+        const noPipePage = (await pageOf('r4a_nopipe1'))!;
+        await engine.putPage(slugOf('r4a_nopipe1'), {
+          ...noPipePage,
+          compiled_truth: `${noPipePage.compiled_truth}${fence([worldRow(1, 'WORLD_ROW_BESIDE_IT'), '2 | NONPIPE_PRIVATE_CANARY_911 | fact | 1.0 | private | high | 2026-03-01 |  | manual |  |'])}`,
+        }, { sourceId: 'my-works' });
+        await worksAttachTranscript(engine, 'my-works', slugOf('r4a_nopipe1'), 'Owner supplied transcript line.').catch(() => undefined);
+        expect(execFileSync('git', ['-C', repoDir, 'log', '-p', '--all'], { encoding: 'utf8' })).not.toContain('NONPIPE_PRIVATE_CANARY_911');
+        expect(existsSync(fileOf('r4a_nopipe1')) ? readFileSync(fileOf('r4a_nopipe1'), 'utf8') : '').not.toContain('NONPIPE_PRIVATE_CANARY_911');
+      } finally {
+        await close();
+        rmSync(repoDir, { recursive: true, force: true });
+      }
+    });
+
+    test('Round 4: a stale dispatch is refused inside the lease, a source retired mid-run stops the run at once, and link stamps follow applied edges only', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-pw-r4b-'));
+      try {
+        await seedPublicEntities(engine);
+        const requested: string[] = [];
+        let onRequest: ((url: string) => Promise<void>) | null = null;
+        const videos = ['r4b_vid_001', 'r4b_vid_002', 'r4b_vid_003'];
+        const http: HttpFetchFn = async (req) => {
+          requested.push(req.url);
+          await onRequest?.(req.url);
+          if (req.url.includes('feeds/videos.xml')) {
+            return resp(atomFeed({ channelTitle: 'Acme Channel', authorName: 'Alice Example', entries: videos.map((id) => ({ id, title: `Talk ${id}`, published: '2026-03-01', description: 'A talk about Book Example.' })) }), { contentType: 'application/atom+xml', url: req.url });
+          }
+          if (req.url === 'https://acme-example.com/feed.xml') return resp(blogXml([{ id: 'r4b-post', title: 'Blog Post', description: 'An essay.' }]), { contentType: 'application/rss+xml', url: req.url });
+          if (req.url.includes('watch?v=')) return resp(PLAIN_WATCH, { contentType: 'text/html', url: req.url });
+          return resp(`<html><head><title>Essay ${req.url.split('/').pop()}</title><meta name="description" content="An essay about Book Example."></head><body><article>Notes on Book Example.</article></body></html>`, { contentType: 'text/html', url: req.url });
+        };
+        const cfgOf = async (id: string) => {
+          const meta = await loadActivePublishedWorksSource(engine, id);
+          return parsePublishedWorksSourceConfig(meta.config, meta.local_path ?? '');
+        };
+        // What a concurrent `sources remove` leaves behind while a run still holds the lease.
+        const retireSource = (id: string) => engine.executeRaw(`UPDATE sources SET archived = true WHERE id = $1`, [id]);
+
+        // (1) The dispatcher read two feeds; one is removed before the sweep takes its lease. Nothing is fetched under the stale list.
+        await addSource(engine, { id: 'stale-works', publishedWorks: { record: 'database', ownerSlug: 'default:people/alice-example', youtubeChannel: 'UC1234567890abcdef123456', ownership: 'solo', role: 'host' } });
+        await worksFeedsAdd(engine, 'stale-works', { blogFeed: 'https://acme-example.com/feed.xml', ownership: 'solo', role: 'author' }, { http });
+        const dispatched = await cfgOf('stale-works');
+        expect(dispatched.feeds.length).toBe(2);
+        await worksFeedsRemove(engine, 'stale-works', dispatched.feeds.find((f) => f.kind === 'blog')!.feed_id, 'keep-pages');
+        requested.length = 0;
+        await expect(runPublishedWorksSync(engine, 'stale-works', dispatched, {}, { http })).rejects.toMatchObject({ code: 'source_changed' });
+        expect(requested).toEqual([]);
+        expect((await worksList(engine, { sourceId: 'stale-works' })).sources[0]!.works).toEqual([]);
+        // The configuration registered now runs, and never asks the removed feed.
+        const current = await runPublishedWorksSync(engine, 'stale-works', await cfgOf('stale-works'), {}, { http });
+        expect(current.added).toBe(3);
+        expect(requested).not.toContain('https://acme-example.com/feed.xml');
+
+        // (2) A sweep whose source is retired mid-run stops at the checkpoint that sees it: the next item is never fetched or written.
+        await addSource(engine, { id: 'race-works', publishedWorks: { record: 'database', ownerSlug: 'default:people/alice-example', youtubeChannel: 'UC1234567890abcdef123456', ownership: 'solo', role: 'host' } });
+        const raceCfg = await cfgOf('race-works');
+        requested.length = 0;
+        onRequest = async (url) => { if (url.endsWith('watch?v=r4b_vid_002')) await retireSource('race-works'); };
+        await expect(runPublishedWorksSync(engine, 'race-works', raceCfg, {}, { http, checkpointBatchSize: 1 })).rejects.toMatchObject({ code: 'source_changed' });
+        onRequest = null;
+        expect(requested.some((url) => url.endsWith('watch?v=r4b_vid_002'))).toBe(true);
+        expect(requested.some((url) => url.endsWith('watch?v=r4b_vid_003'))).toBe(false);
+        const racePages = await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id = 'race-works' AND deleted_at IS NULL AND frontmatter->>'work_key' = 'yt:r4b_vid_003'`);
+        expect(racePages).toEqual([]);
+
+        // The archive import has the same stop.
+        await addSource(engine, { id: 'race-imp', publishedWorks: { record: 'database', ownerSlug: 'default:people/alice-example' } });
+        const raceFile = join(tmpDir, 'race.urls');
+        writeFileSync(raceFile, ['i1', 'i2', 'i3'].map((n) => `https://acme-example.com/essays/${n}`).join('\n'));
+        requested.length = 0;
+        onRequest = async (url) => { if (url.endsWith('/i2')) await retireSource('race-imp'); };
+        await expect(runWorksImport(engine, 'race-imp', { filePath: raceFile, rawBytes: readFileSync(raceFile) }, { http, checkpointBatchSize: 1 })).rejects.toMatchObject({ code: 'source_changed' });
+        onRequest = null;
+        expect(requested.map((url) => url.split('/').pop())).toEqual(['i1', 'i2']);
+
+        // (3) `links_reconciled` is stamped only on a work whose edges were written at the revision read.
+        await addSource(engine, { id: 'link-works', publishedWorks: { record: 'database', ownerSlug: 'default:people/alice-example' } });
+        const linkFile = join(tmpDir, 'link.urls');
+        writeFileSync(linkFile, 'https://acme-example.com/essays/linked\n');
+        const linked = await runWorksImport(engine, 'link-works', { filePath: linkFile, rawBytes: readFileSync(linkFile) }, { http });
+        const [work] = (await worksList(engine, { sourceId: 'link-works' })).sources[0]!.works;
+        expect(work!.stage).toBe('links_reconciled');
+        const slug = linked.rows[0]!.slug!;
+        const state = emptyPublishedWorksState();
+        state.works[work!.work_key] = { ...work, stage: 'imported' } as unknown as WorkRecord;
+        let raced = false;
+        const racing = new Proxy(engine, {
+          get(target, prop) {
+            if (prop === 'readPageSnapshot') {
+              return async (s: string, opts?: { sourceId?: string }) => {
+                const snapshot = await target.readPageSnapshot(s, opts);
+                if (snapshot && s === slug && !raced) {
+                  raced = true;
+                  const page = (await target.getPage(s, { sourceId: 'link-works' }))!;
+                  await target.putPage(s, { ...page, compiled_truth: `${page.compiled_truth}\n\nEdited while the reconcile read it.` }, { sourceId: 'link-works' });
+                }
+                return snapshot;
+              };
+            }
+            const value = Reflect.get(target, prop, target) as unknown;
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        }) as BrainEngine;
+        const missed = await reconcileWorkLinks(racing, 'link-works', state, [slug, 'media/article/never-published'], null);
+        expect(raced).toBe(true);
+        expect([...missed]).toEqual([]);
+        expect(state.works[work!.work_key]!.stage).toBe('imported');
+        const applied = await reconcileWorkLinks(engine, 'link-works', state, [slug, 'media/article/never-published'], null);
+        expect([...applied]).toEqual([slug]);
+        expect(state.works[work!.work_key]!.stage).toBe('links_reconciled');
+      } finally {
+        await close();
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    test('Round 4: an import resumes under its checkpoint options, charges the item budget, and stops on quota, timeout and writer backpressure with a resume handle', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-pw-r4c-'));
+      try {
+        await seedPublicEntities(engine);
+        await addSource(engine, { id: 'imp-works', publishedWorks: { record: 'database', ownerSlug: 'default:people/alice-example' } });
+        const requested: string[] = [];
+        let failWith: ((url: string) => GuardedHttpResponse | Error | null) | null = null;
+        const http: HttpFetchFn = async (req) => {
+          requested.push(req.url.split('/').pop()!);
+          const failure = failWith?.(req.url) ?? null;
+          if (failure instanceof Error) throw failure;
+          if (failure) return failure;
+          return resp(`<html><head><title>Essay ${req.url.split('/').pop()}</title></head><body><article>Essay body.</article></body></html>`, { contentType: 'text/html', url: req.url });
+        };
+        const storedRows = async (checkpointId: string) => {
+          const [row] = await engine.executeRaw<{ completed_keys: unknown }>(`SELECT completed_keys FROM op_checkpoints WHERE op = $1 AND fingerprint = $2`, [PUBLISHED_WORKS_IMPORT_OP, checkpointId]);
+          const keys = typeof row!.completed_keys === 'string' ? JSON.parse(row!.completed_keys) : row!.completed_keys;
+          return keys[0] as { format: string; default_role?: string; on_existing?: string; completed_rows: Record<string, { status: string }> };
+        };
+
+        // (1) Explicit CSV in a .txt file, --role host, --on-existing alias, stopped by --limit. The resume names none of them.
+        await engine.putPage('articles/already-here', { type: 'media', title: 'Already Here', compiled_truth: 'Notes.', frontmatter: { url: 'https://acme-example.com/essays/s3' } }, { sourceId: 'default' });
+        const archive = join(tmpDir, 'archive.txt');
+        writeFileSync(archive, ['url,title', ...['s1', 's2', 's3'].map((n) => `https://acme-example.com/essays/${n},"Essay ${n}"`)].join('\n'));
+        const first = await runWorksImport(engine, 'imp-works', { filePath: archive, rawBytes: readFileSync(archive), format: 'csv', role: 'host', onExisting: 'alias', limit: 1 }, { http });
+        expect(first).toMatchObject({ format: 'csv', imported: 1, partial_reason: 'limit_reached' });
+        expect(await storedRows(first.checkpoint_id)).toMatchObject({ format: 'csv', default_role: 'host', on_existing: 'alias' });
+        // A resume that names a different value is refused before any row is requested.
+        requested.length = 0;
+        for (const conflicting of [{ role: 'guest' as const }, { format: 'urls' as const }, { onExisting: 'skip' as const }]) {
+          await expect(runWorksImport(engine, 'imp-works', { filePath: archive, rawBytes: readFileSync(archive), resumeCheckpointId: first.checkpoint_id, ...conflicting }, { http }))
+            .rejects.toMatchObject({ code: 'invalid_params' });
+        }
+        expect(requested).toEqual([]);
+        const resumed = await runWorksImport(engine, 'imp-works', { filePath: archive, rawBytes: readFileSync(archive), resumeCheckpointId: first.checkpoint_id }, { http });
+        expect(resumed).toMatchObject({ format: 'csv', imported: 2, failed: 0, partial_reason: null });
+        const resumedPages = await Promise.all(resumed.rows.map((row) => engine.getPage(row.slug!, { sourceId: 'imp-works' })));
+        expect(resumedPages.map((page) => page!.frontmatter?.owner_role)).toEqual(['host', 'host', 'host']);
+        expect(resumedPages[2]!.frontmatter?.related).toEqual(['[[default:articles/already-here]]']);
+
+        // (2) The item cap bounds the rows one run processes.
+        const capped = join(tmpDir, 'capped.urls');
+        writeFileSync(capped, ['c1', 'c2', 'c3'].map((n) => `https://acme-example.com/essays/${n}`).join('\n'));
+        requested.length = 0;
+        const atCap = await runWorksImport(engine, 'imp-works', { filePath: capped, rawBytes: readFileSync(capped) }, { http, budget: { maxItems: 2 } });
+        expect(atCap).toMatchObject({ imported: 2, partial_reason: 'budget_exhausted' });
+        expect(requested).toEqual(['c1', 'c2']);
+        expect(await runWorksImport(engine, 'imp-works', { filePath: capped, rawBytes: readFileSync(capped), resumeCheckpointId: atCap.checkpoint_id }, { http })).toMatchObject({ imported: 1, partial_reason: null });
+
+        // (3) A keyless YouTube watch page answering HTTP 429 is a quota refusal, not an unverified video: the import stops there.
+        const tube = join(tmpDir, 'tube.urls');
+        writeFileSync(tube, ['r4c_ytq_001', 'r4c_ytq_002'].map((id) => `https://www.youtube.com/watch?v=${id}`).join('\n'));
+        requested.length = 0;
+        failWith = (url) => resp('Too Many Requests', { status: 429, contentType: 'text/plain', url });
+        const throttled = await runWorksImport(engine, 'imp-works', { filePath: tube, rawBytes: readFileSync(tube) }, { http });
+        expect(throttled).toMatchObject({ partial_reason: 'rate_limited', imported: 0, held: 0, failed: 0 });
+        expect(requested).toEqual(['watch?v=r4c_ytq_001']);
+        expect(throttled.resume_command).toContain(`--resume ${throttled.checkpoint_id}`);
+
+        // (4) The default transport's request timeout (SSRFError REQUEST_TIMEOUT) stops the run like any timeout; no row is marked failed.
+        const slow = join(tmpDir, 'slow.urls');
+        writeFileSync(slow, ['t1', 't2'].map((n) => `https://acme-example.com/essays/${n}`).join('\n'));
+        requested.length = 0;
+        failWith = () => new SSRFError('REQUEST_TIMEOUT', 'HTTP request timeout');
+        const timedOut = await runWorksImport(engine, 'imp-works', { filePath: slow, rawBytes: readFileSync(slow) }, { http });
+        expect(timedOut).toMatchObject({ partial_reason: 'budget_exhausted', imported: 0, failed: 0 });
+        expect(requested).toEqual(['t1']);
+        failWith = null;
+
+        // (5) Managed writer backpressure (the outstanding-write cap) ends the import partial with its own checkpoint and resume
+        // command, and no row whose write is unsettled is marked complete.
+        for (const saveStops of [false, true]) {
+          const file = join(tmpDir, `backpressure-${saveStops}.urls`);
+          writeFileSync(file, ['w1', 'w2', 'w3'].map((n) => `https://acme-example.com/essays/${saveStops ? 'x' : 'y'}-${n}`).join('\n'));
+          const pending = new Set<string>();
+          let imports = 0;
+          const session = {
+            deferred: false, stoppedAtDeadline: false, failedWriteCount: 0, bound: false,
+            applyAccountlessReset: async () => undefined,
+            state: <T>(empty: T) => empty,
+            importMarkdown: async (relPath: string) => {
+              if (++imports === 2) throw new ConnectorWaitBudgetStop();
+              pending.add(slugifyPath(relPath));
+              return { slug: slugifyPath(relPath), chunks: 0, status: 'imported' as const, created: true };
+            },
+            drainPending: async () => undefined,
+            pendingSlugs: () => pending,
+            saveState: async () => {
+              if (saveStops) throw new ConnectorWaitBudgetStop();
+              session.deferred = true;
+            },
+          };
+          const managedSync = ((_engine, _id, _config, opts, work) => work(session as unknown as ManagedConnectorSync, opts)) as typeof withPublishedWorksSync;
+          requested.length = 0;
+          const stopped = await runWorksImport(engine, 'imp-works', { filePath: file, rawBytes: readFileSync(file) }, { http }, managedSync);
+          expect(stopped).toMatchObject({ partial_reason: 'pending_writes', failed: 0, held: 0 });
+          expect(requested.length).toBe(2);
+          expect(stopped.resume_command).toBe(`gbrain works import ${file} --source imp-works --resume ${stopped.checkpoint_id}`);
+          expect(Object.values((await storedRows(stopped.checkpoint_id)).completed_rows).filter((row) => row.status === 'imported')).toEqual([]);
+        }
+      } finally {
+        await close();
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    test('Round 4: works restore on a Git source rebuilds the command from the saved record (role, subtype, ownership, adoption target, alias)', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+      const repoDir = mkdtempSync(join(tmpdir(), 'gbrain-pw-r4d-'));
+      try {
+        await makeGitFixture(repoDir);
+        await seedPublicEntities(engine);
+        await addSource(engine, { id: 'git-works', publishedWorks: { record: 'git', dir: join(repoDir, 'catalog-r4d'), ownerSlug: 'default:people/alice-example' } });
+        const http: HttpFetchFn = async (req) => resp('<html><head><title>Fetched Title</title></head><body><article>Body.</article></body></html>', { contentType: 'text/html', url: req.url });
+        const removeAndRestore = async (slug: string) => {
+          await worksRemove(engine, 'git-works', slug, 'retracted');
+          const restored = await worksRestore(engine, 'git-works', slug);
+          expect(restored.catalog_restored).toBe(false);
+          return restored.next_argv;
+        };
+        const slugOfAdd = (added: Awaited<ReturnType<typeof worksAddSingle>>) => ('slug' in added ? added.slug! : '');
+
+        // (1) A snapshot added with a non-default role, subtype and ownership comes back with them.
+        const talkUrl = 'https://acme-example.com/talks/keynote';
+        const talk = await worksAddSingle(engine, 'git-works', { url: talkUrl, role: 'host', subtype: 'talk', ownership: 'third_party' }, { http });
+        expect(await removeAndRestore(slugOfAdd(talk))).toEqual(['gbrain', 'works', 'add', talkUrl, '--source', 'git-works', '--role', 'host', '--subtype', 'talk', '--ownership', 'third_party']);
+
+        // (2) An adopted snapshot comes back through its adoption target, not a `works add` that the original page's URL would skip.
+        await engine.putPage('articles/adopt-me', { type: 'media', title: 'Adopt Me', compiled_truth: 'Notes.', frontmatter: { url: 'https://acme-example.com/essays/adopt-me' } }, { sourceId: 'default' });
+        const adopted = await worksAdopt(engine, 'git-works', 'default:articles/adopt-me', { role: 'host', subtype: 'essay' });
+        expect(await removeAndRestore(adopted.slug!)).toEqual(['gbrain', 'works', 'adopt', 'default:articles/adopt-me', '--source', 'git-works', '--role', 'host', '--subtype', 'essay']);
+        // Following it restores the catalog page with its attribution and alias.
+        const readopted = await worksAdopt(engine, 'git-works', 'default:articles/adopt-me', { role: 'host', subtype: 'essay' });
+        const back = (await worksList(engine, { sourceId: 'git-works' })).sources[0]!.works.find((w) => w.slug === readopted.slug)!;
+        expect(back).toMatchObject({ owner_role: 'host', subtype: 'essay' });
+        expect((await engine.getPage(readopted.slug!, { sourceId: 'git-works' }))!.frontmatter?.related).toEqual(['[[default:articles/adopt-me]]']);
+
+        // (3) A snapshot published as an alias of an existing page names the collision policy that publishes it again.
+        const aliasUrl = 'https://acme-example.com/essays/aliased';
+        await engine.putPage('articles/aliased', { type: 'media', title: 'Aliased', compiled_truth: 'Notes.', frontmatter: { url: aliasUrl } }, { sourceId: 'default' });
+        const aliased = await worksAddSingle(engine, 'git-works', { url: aliasUrl, onExisting: 'alias' }, { http });
+        expect('status' in aliased && aliased.status).toBe('added');
+        expect(await removeAndRestore(slugOfAdd(aliased))).toEqual(['gbrain', 'works', 'add', aliasUrl, '--source', 'git-works', '--on-existing', 'alias']);
+      } finally {
+        await close();
+        rmSync(repoDir, { recursive: true, force: true });
       }
     });
   });

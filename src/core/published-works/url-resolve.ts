@@ -12,6 +12,7 @@ import {
   worksFeedNotFound,
   worksPodcastDirectoryUnsupported,
   worksPrivateFeedRejected,
+  worksRateLimited,
   worksResponseTooLarge,
 } from './errors.ts';
 
@@ -200,6 +201,12 @@ export function computeFeedId(kind: FeedKind, canonicalLocator: string): string 
   return `${prefix}-${hash}`;
 }
 
+/**
+ * The one HTTP boundary of the connector. Besides the byte and request budgets it normalizes what the default
+ * transport reports in its own terms, so every caller and stop classifier sees one shape: a provider quota refusal
+ * (HTTP 429, on any host) is `rate_limited` with the wait the provider named, never "not public" or "no captions";
+ * the transport's request timeout is a `TimeoutError` and a caller's abort an `AbortError`.
+ */
 export async function guardedFetch(
   url: string,
   opts: { maxBytes?: number; timeoutMs?: number; headers?: Record<string, string>; signal?: AbortSignal; allowApiHeader?: boolean },
@@ -215,8 +222,9 @@ export async function guardedFetch(
     if (budget.totalBytes >= budget.maxTotalBytes) throw new ConnectorRunLimitError('max_requests', 'Published-works decoded byte budget reached');
     budget.httpRequests++;
   }
+  let res: GuardedHttpResponse;
   try {
-    const res = http
+    res = http
       ? await http({ url, headers: opts.headers, timeoutMs, maxBytes, signal: opts.signal })
       : await fetchWithSSRFGuard(url, {
           timeoutMs,
@@ -228,16 +236,23 @@ export async function guardedFetch(
       throw worksResponseTooLarge(safeHost, maxBytes);
     }
     if (budget) budget.totalBytes += res.body.byteLength;
-    return res;
   } catch (err) {
     if (err instanceof SSRFError && err.code === 'CREDENTIALS_IN_URL') {
       throw worksPrivateFeedRejected(safeHost);
+    }
+    if (err instanceof SSRFError && (err.code === 'REQUEST_TIMEOUT' || err.code === 'REQUEST_ABORTED')) {
+      throw new DOMException(err.message, err.code === 'REQUEST_TIMEOUT' ? 'TimeoutError' : 'AbortError');
     }
     if (err instanceof Error && /exceeded.*byte|too large|maxBytes/i.test(err.message)) {
       throw worksResponseTooLarge(safeHost, maxBytes);
     }
     throw err;
   }
+  if (res.status === 429) {
+    const retryAfter = Number(res.headers.get('retry-after') ?? '');
+    throw worksRateLimited(safeHost, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
+  }
+  return res;
 }
 
 export interface ResolvedFeed {

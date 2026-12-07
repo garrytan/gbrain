@@ -9,12 +9,13 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { GuardedHttpResponse } from '../src/core/ssrf-validate.ts';
+import { SSRFError, type GuardedHttpResponse } from '../src/core/ssrf-validate.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import {
   assertSafePublicUrl,
   computeWorkKey,
   extractYouTubeVideoId,
+  guardedFetch,
   normalizePublicDisplayUrl,
   resolveBlogFeed,
   resolvePodcastFeed,
@@ -34,17 +35,18 @@ import {
   extractProviderTranscript,
   stripProviderTranscriptSection,
 } from '../src/core/published-works/transcript-fence.ts';
-import { parseArchiveText, settleImportReceipts, type ImportCheckpointData } from '../src/core/published-works/import-archive.ts';
+import { parseArchiveText, resolveImportSemantics, settleImportReceipts, type ImportCheckpointData } from '../src/core/published-works/import-archive.ts';
+import { rateLimitWaitMs } from '../src/core/published-works/errors.ts';
 import { updateAttributionLine } from '../src/core/published-works/render.ts';
 import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { parseSourceLifecycleArgs } from '../src/commands/sources-lifecycle-args.ts';
 import { redactSourceConfig } from '../src/core/source-config-redact.ts';
-import { createRunBudget, hasBudgetFor, runPublishedWorksSync } from '../src/core/published-works/sync.ts';
+import { createRunBudget, hasBudgetFor, reconcileWorkLinks, runPublishedWorksSync } from '../src/core/published-works/sync.ts';
 import { parsePublishedWorksSourceConfig } from '../src/core/published-works/source-config.ts';
 import { resolvePublishedWorksFeedsClient } from '../src/core/published-works/source-add.ts';
-import { fetchPublicUrlSnapshot, fetchYouTubeApiHistory, verifyAndFetchYouTubeItem } from '../src/core/published-works/youtube-api.ts';
+import { fetchBestEffortCaptionText, fetchPublicUrlSnapshot, fetchYouTubeApiHistory, fetchYouTubePublicCaptions, verifyAndFetchYouTubeItem } from '../src/core/published-works/youtube-api.ts';
 import { managedSourceAddInput } from '../src/core/persistence/managed-sources.ts';
-import { normalizePublishedWorksState, type FeedConfig, type HttpFetchFn } from '../src/core/published-works/types.ts';
+import { emptyPublishedWorksState, normalizePublishedWorksState, type FeedConfig, type HttpFetchFn, type WorkRecord } from '../src/core/published-works/types.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 
 function mockResp(body: string, opts: { status?: number; contentType?: string; url?: string } = {}): GuardedHttpResponse {
@@ -640,5 +642,64 @@ describe('published-works Round 3 regressions (pure)', () => {
       // Row 3 was imported by this run and is not committed; rows an earlier run completed stay.
       expect(Object.keys(pending.completed_rows)).toEqual(['1', '2']);
     }
+  });
+});
+
+describe('published-works Round 4 regressions (pure)', () => {
+  test('the HTTP boundary reports a quota refusal as rate_limited and the transport timeout and abort under their standard names', async () => {
+    const throttled: HttpFetchFn = async () => ({ ...mockResp('Too Many Requests', { status: 429, contentType: 'text/plain' }), headers: new Headers({ 'retry-after': '120' }) });
+    const refusal = await guardedFetch('https://www.youtube.com/watch?v=r4u_vid_001', {}, throttled).catch((e: unknown) => e);
+    expect(refusal).toMatchObject({ code: 'rate_limited' });
+    expect(rateLimitWaitMs(refusal)).toBe(120_000);
+    expect(rateLimitWaitMs(await guardedFetch('https://acme-example.com/feed.xml', {}, async () => mockResp('slow down', { status: 429 })).catch((e: unknown) => e))).toBe(3_600_000);
+    expect(rateLimitWaitMs(new Error('boom'))).toBeNull();
+
+    // A keyless watch page that answers 429 is throttled, not "not verifiably public"; a throttled caption track is not "no captions".
+    await expect(verifyAndFetchYouTubeItem('r4u_vid_001', { apiKey: null, http: throttled })).rejects.toMatchObject({ code: 'rate_limited' });
+    await expect(fetchBestEffortCaptionText('https://www.youtube.com/api/timedtext?v=r4u_vid_001', throttled)).rejects.toMatchObject({ code: 'rate_limited' });
+    await expect(fetchYouTubePublicCaptions('r4u_vid_001', throttled)).rejects.toMatchObject({ code: 'rate_limited' });
+    // Any other failed caption request is still "no transcript this time".
+    expect(await fetchBestEffortCaptionText('https://www.youtube.com/api/timedtext?v=r4u_vid_001', async () => mockResp('down', { status: 503 }))).toBeNull();
+
+    // The default transport raises SSRFError for its own timeout and for the caller's abort.
+    const timedOut = await guardedFetch('https://acme-example.com/a', {}, async () => { throw new SSRFError('REQUEST_TIMEOUT', 'HTTP request timeout'); }).catch((e: unknown) => e);
+    expect((timedOut as Error).name).toBe('TimeoutError');
+    const aborted = await guardedFetch('https://acme-example.com/a', {}, async () => { throw new SSRFError('REQUEST_ABORTED', 'HTTP request aborted'); }).catch((e: unknown) => e);
+    expect((aborted as Error).name).toBe('AbortError');
+    expect(await fetchBestEffortCaptionText('https://www.youtube.com/api/timedtext?v=r4u_vid_001', async () => { throw new SSRFError('REQUEST_TIMEOUT', 'HTTP request timeout'); })).toBeNull();
+  });
+
+  test('a resume imports under the options its checkpoint was started with and refuses a different one', () => {
+    const stored: ImportCheckpointData = {
+      version: 1, checkpoint_id: 'imp-x', source_id: 'my-works', file_sha256: 'f', format: 'csv', default_role: 'host', default_origin: 'third_party', on_existing: 'alias',
+      completed_rows: {}, updated_at: '2026-01-01T00:00:00.000Z',
+    };
+    const kept = { format: 'csv', default_role: 'host', default_origin: 'third_party', on_existing: 'alias' } as const;
+    // A fresh import takes its flags and the file name.
+    expect(resolveImportSemantics({ filePath: 'archive.jsonl', role: 'host' }, null)).toEqual({ format: 'jsonl', default_role: 'host', default_origin: 'first_party', on_existing: 'skip' });
+    // The resume command names none of them: a .txt file is still read as the CSV it was, and rows keep --role host.
+    expect(resolveImportSemantics({ filePath: 'archive.txt', resumeCheckpointId: 'imp-x' }, stored)).toEqual(kept);
+    expect(resolveImportSemantics({ filePath: 'archive.txt', resumeCheckpointId: 'imp-x', format: 'csv', role: 'host', onExisting: 'alias' }, stored)).toEqual(kept);
+    for (const conflicting of [{ format: 'urls' as const }, { role: 'author' as const }, { origin: 'first_party' as const }, { onExisting: 'skip' as const }]) {
+      let refusal: unknown;
+      try { resolveImportSemantics({ filePath: 'archive.txt', resumeCheckpointId: 'imp-x', ...conflicting }, stored); } catch (e) { refusal = e; }
+      expect(refusal).toMatchObject({ code: 'invalid_params' });
+      expect((refusal as Error).message).toContain('imp-x');
+    }
+  });
+
+  test('a managed page whose accepted write has not committed is not stamped links_reconciled', async () => {
+    const state = emptyPublishedWorksState();
+    state.works['url:a'] = { work_key: 'url:a', slug: 'media/article/a', stage: 'imported' } as unknown as WorkRecord;
+    let drained: string[] = [];
+    const session = {
+      drainPending: async (opts?: { slugs?: ReadonlySet<string> }) => { drained = [...(opts?.slugs ?? [])]; },
+      pendingSlugs: () => new Set(['media/article/a']),
+    };
+    // No page is settled, so the engine is never asked to derive links: any call on it would throw.
+    const applied = await reconcileWorkLinks({} as BrainEngine, 'my-works', state, ['media/article/a'], session);
+    expect(drained).toEqual(['media/article/a']);
+    expect([...applied]).toEqual([]);
+    expect(state.works['url:a']!.stage).toBe('imported');
   });
 });

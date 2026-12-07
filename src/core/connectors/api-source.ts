@@ -35,7 +35,9 @@ import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
+import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { protectedRegions } from '../fence-scan.ts';
+import { literalPathspecs } from '../git-env.ts';
 import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
 import { contentHash } from '../utils.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
@@ -69,6 +71,14 @@ export function closeCoverageWindow(state: CoverageState, lookbackDays: number):
 export function connectorDryRunResult(label: string, sourceId: string): SyncResult {
   process.stderr.write(`[sync] ${sourceId}: a ${label} source has no preview; nothing was fetched or written. Run gbrain sync --source ${sourceId} without --dry-run to sync it.\n`);
   return { status: 'dry_run', fromCommit: null, toCommit: '', added: 0, modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
+}
+
+/**
+ * The run's lease or its source is gone (the lock was lost, or the source was archived, replaced or reconfigured
+ * mid-run): nothing more is written under it, so no item or feed handler holds this error and carries on.
+ */
+export function isLeaseLoss(error: unknown): boolean {
+  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed');
 }
 
 /** Errors that stop the whole run (credential, permission, quota, budget, cancel) rather than hold one item. */
@@ -142,27 +152,32 @@ function markdownContentHash(text: string, relPath: string): string {
   return contentHash({ ...parseMarkdown(text, relPath) });
 }
 
+type GitRunner = typeof import('../git/git-run.ts').git;
+
 /**
- * True when the working-tree file is exactly what this connector last committed at the path: tracked, unchanged since
- * HEAD, and the newest commit touching it carries the connector's `<tag>(<source>):` subject. That is a commit that
- * landed before its database import (a crash between the two), never an operator's edit.
+ * True when the working-tree file holds exactly the blob HEAD has at its path (hashed as `git add` would), so its
+ * bytes stay in Git history whatever replaces them. An untracked file, or one with any uncommitted change, is not.
  */
-async function isOwnCommittedFile(ctx: ConnectorPublishCtx, root: string, relPath: string): Promise<boolean> {
-  if (!ctx.dir) return false;
-  const { git } = await import('../git/git-run.ts');
-  const path = checkoutPath(root, ctx.dir, relPath);
-  const run = (args: string[]) => git(root, ['--literal-pathspecs', ...args, '--', path]);
-  if (run(['ls-files', '--error-unmatch']).code !== 0) return false;
-  const status = run(['status', '--porcelain']);
-  if (status.code !== 0 || status.stdout.trim() !== '') return false;
-  const subject = run(['log', '-1', '--format=%s']);
-  return subject.code === 0 && subject.stdout.startsWith(`${ctx.tag}(${ctx.sourceId}):`);
+function isCommittedBlob(git: GitRunner, root: string, path: string): boolean {
+  const head = git(root, ['rev-parse', '--verify', '--quiet', `HEAD:${path}`]);
+  const disk = git(root, ['hash-object', '--', path]);
+  return head.code === 0 && disk.code === 0 && head.stdout.trim() !== '' && head.stdout.trim() === disk.stdout.trim();
+}
+
+/** The message of the newest commit that touched the path ('' when there is none). */
+function lastCommitMessage(git: GitRunner, root: string, path: string): string {
+  const commit = git(root, ['rev-list', '-n', '1', 'HEAD', '--', ...literalPathspecs([path])]);
+  const raw = commit.code === 0 && commit.stdout.trim() ? git(root, ['cat-file', 'commit', commit.stdout.trim()]) : null;
+  const body = raw && raw.code === 0 ? raw.stdout.indexOf('\n\n') : -1;
+  return body === -1 ? '' : raw!.stdout.slice(body + 2);
 }
 
 /**
- * Whether the staged batch may replace or delete the file now at `filePath` without losing anyone's bytes: it holds
- * the indexed page, the incoming render (a write that reached the tree before its commit), or this connector's own
- * commit. Anything else is an operator's unindexed work and refuses `revision_conflict`.
+ * Whether the staged batch may replace or delete the file now at `filePath` without losing anyone's bytes. The file
+ * is byte-for-byte the incoming render (a write that reached the tree before its commit), or it is the blob HEAD
+ * holds and either parses to the indexed page or was last committed by this connector (`<tag>(<source>):`, a commit
+ * that landed before its database import). Equal parsed content is never enough: a YAML comment is in no content
+ * hash, so a file that only parses the same and is not in HEAD is an operator's work and refuses `revision_conflict`.
  */
 async function assertReplaceableWorkingFile(
   ctx: ConnectorPublishCtx,
@@ -174,16 +189,20 @@ async function assertReplaceableWorkingFile(
   indexed: boolean,
 ): Promise<void> {
   if (disk.text === incoming) return;
-  const diskHash = markdownContentHash(disk.text, relPath);
-  if (indexedHash && diskHash === indexedHash) return;
-  if (diskHash === markdownContentHash(incoming, relPath)) return;
-  if (await isOwnCommittedFile(ctx, root, relPath)) return;
+  if (ctx.dir) {
+    const { git } = await import('../git/git-run.ts');
+    const path = checkoutPath(root, ctx.dir, relPath);
+    if (isCommittedBlob(git, root, path)) {
+      if (indexedHash && markdownContentHash(disk.text, relPath) === indexedHash) return;
+      if (lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`)) return;
+    }
+  }
   throw new OperationError(
     'revision_conflict',
     indexed ? `Working-tree file ${relPath} has unindexed local edits.` : `Unindexed file ${relPath} already exists in the working tree.`,
     indexed
       ? `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${ctx.sourceId}.`
-      : `Commit, move, or remove ${relPath} before re-running gbrain sync --source ${ctx.sourceId}.`,
+      : `Move or remove ${relPath} (commit it first to keep its bytes in history) before re-running gbrain sync --source ${ctx.sourceId}.`,
   );
 }
 
@@ -237,10 +256,29 @@ function markerCount(text: string, marker: string): number {
 }
 
 /**
+ * Whether every nonblank line between the fence markers is a table row the parser read: the header, a separator, or
+ * one of the `factCount` rows it returned. The parser skips a line it cannot read as a row without a warning (a row
+ * that lost its leading pipe, prose, a comment), and that line's text would still be committed.
+ */
+function factsFenceFullyRead(inner: string, factCount: number): boolean {
+  let header = false;
+  let rows = 0;
+  for (const line of inner.split('\n')) {
+    if (!line.trim()) continue;
+    const cells = parseRowCells(line);
+    if (!cells) return false;
+    if (!header) header = true;
+    else if (!isSeparatorRow(cells)) rows++;
+  }
+  return rows === factCount;
+}
+
+/**
  * True unless the text's facts fence is provably all-world: no marker at all, or exactly one balanced fence that
- * parses without a warning and holds only world rows. The parser reports a malformed fence as warnings with few or no
- * rows instead of throwing, so a warning, a repeated or unpaired marker, or a marker quoted in code all hold the page
- * out of Git: a private row can sit behind any of them.
+ * parses without a warning, holds only world rows, and has no line the parser did not read. The parser reports a
+ * malformed fence as warnings with few or no rows instead of throwing, and skips an unreadable line in silence, so a
+ * warning, an unread line, a repeated or unpaired marker, or a marker quoted in code all hold the page out of Git: a
+ * private row can sit behind any of them.
  */
 function hasPrivateFactsRow(text: string | null | undefined): boolean {
   if (!text || (!text.includes(FACTS_FENCE_BEGIN) && !text.includes(FACTS_FENCE_END))) return false;
@@ -249,7 +287,8 @@ function hasPrivateFactsRow(text: string | null | undefined): boolean {
     const { regions, truncatedAt } = protectedRegions(text, FACTS_PAIR);
     if (truncatedAt !== -1 || regions.length !== 1) return true;
     const parsed = parseFactsFence(text.slice(regions[0]!.start, regions[0]!.end));
-    return parsed.warnings.length > 0 || parsed.facts.some((f) => f.visibility !== 'world');
+    if (parsed.warnings.length > 0 || parsed.facts.some((f) => f.visibility !== 'world')) return true;
+    return !factsFenceFullyRead(text.slice(text.indexOf(FACTS_FENCE_BEGIN) + FACTS_FENCE_BEGIN.length, text.indexOf(FACTS_FENCE_END)), parsed.facts.length);
   } catch {
     return true;
   }

@@ -274,8 +274,9 @@ async function runWorksImportCmd(engine: BrainEngine, args: string[]): Promise<v
   if (fmt && fmt !== 'urls' && fmt !== 'jsonl' && fmt !== 'csv') throw opError('invalid_params', '--format must be urls, jsonl, or csv.', 'Pass --format urls, --format jsonl, or --format csv.');
   const role = p.values.get('role');
   if (role && !isPublishedWorkRole(role)) throw opError('invalid_params', `--role must be one of ${PUBLISHED_WORK_ROLES.join(', ')}.`, 'Use host, author, or guest.');
-  const onExisting = (p.values.get('on-existing') ?? 'skip') as OnExistingPolicy;
-  if (onExisting !== 'skip' && onExisting !== 'alias') throw opError('invalid_params', '--on-existing must be skip or alias.', 'Use skip or alias.');
+  // Left unset when the flag is absent: a fresh import defaults to skip, and --resume reuses its checkpoint's policy.
+  const onExisting = p.values.get('on-existing') as OnExistingPolicy | undefined;
+  if (onExisting !== undefined && onExisting !== 'skip' && onExisting !== 'alias') throw opError('invalid_params', '--on-existing must be skip or alias.', 'Use skip or alias.');
   const limitRaw = p.values.get('limit');
   let limit: number | undefined;
   if (limitRaw !== undefined) {

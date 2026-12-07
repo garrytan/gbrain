@@ -14,6 +14,7 @@ import {
   connectorDryRunResult,
   createStagedConnectorGitBatch,
   flushStagedConnectorGit,
+  isLeaseLoss,
   publishConnectorPage,
   recordRateLimit,
   runScoped,
@@ -25,7 +26,7 @@ import { prepareAutomaticLinks } from '../persistence/links-preparation.ts';
 import { extractManagedStaleLinks } from '../persistence/links-maintenance.ts';
 import { assertPublishedWorksSqlCapability, loadActivePublishedWorksSource, withPublishedWorksSync } from './lock.ts';
 import { parsePublishedWorksSourceConfig } from './source-config.ts';
-import { assertSafePublicUrl, guardedFetch, safeHostOf } from './url-resolve.ts';
+import { assertSafePublicUrl, guardedFetch } from './url-resolve.ts';
 import { parseFeedXml } from './feed-parse.ts';
 import {
   fetchBestEffortCaptionText,
@@ -47,7 +48,7 @@ import {
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { extractProviderTranscript } from './transcript-fence.ts';
 import { assignPinnedSlug, renderPublishedWorkPage } from './render.ts';
-import { feedAuthorMismatch, worksRateLimited } from './errors.ts';
+import { feedAuthorMismatch, rateLimitWaitMs } from './errors.ts';
 import {
   PUBLISHED_WORKS_KIND,
   PW_CHECKPOINT_BATCH_SIZE,
@@ -126,56 +127,71 @@ export function isBudgetExhausted(budget: RunBudget, nowMs = Date.now()): boolea
     || budget.totalBytes >= budget.maxTotalBytes;
 }
 
+/** What link reconciliation needs of a managed session: settle these pages' accepted writes, then name the ones still unsettled. */
+export type LinkReconcileSession = Pick<ManagedConnectorSync, 'drainPending' | 'pendingSlugs'>;
+
 /**
- * Reconcile outgoing frontmatter links for published-works pages on both managed and unmanaged brains.
- * Uses prepareAutomaticLinks (skipBodyLinks=true, cross-source [[src:slug]] even when cross_source=false,
- * preserveExisting=true so manual links survive while stale derived edges are replaced).
+ * Reconcile outgoing frontmatter links for published-works pages on both managed and unmanaged brains, and return
+ * the slugs whose edges were written against the revision read. Uses prepareAutomaticLinks (skipBodyLinks=true,
+ * cross-source [[src:slug]] even when cross_source=false, preserveExisting=true so manual links survive while stale
+ * derived edges are replaced). A slug is left out when its page is missing, changed while it was read, or failed to
+ * apply; on a managed brain also when its accepted write has not committed, since the page is not visible until then.
  */
 export async function reconcilePublishedWorksLinks(
   engine: BrainEngine,
   sourceId: string,
   slugs: readonly string[],
-  managed: boolean,
-): Promise<void> {
+  managed: LinkReconcileSession | null,
+): Promise<Set<string>> {
+  const applied = new Set<string>();
   const unique = [...new Set(slugs.filter(Boolean))];
-  if (unique.length === 0) return;
+  if (unique.length === 0) return applied;
   if (managed) {
-    await extractManagedStaleLinks(engine, { sourceId, slugs: unique, mentions: false, backlog: false });
-    return;
+    await managed.drainPending({ slugs: new Set(unique) });
+    const unsettled = managed.pendingSlugs();
+    const settled = unique.filter((slug) => !unsettled.has(slug));
+    // `pages` counts the pages whose edges were written; when some were skipped, each is derived alone to learn which.
+    const derive = async (batch: readonly string[]) => (await extractManagedStaleLinks(engine, { sourceId, slugs: batch, mentions: false, backlog: false })).pages;
+    if (settled.length > 0 && await derive(settled) === settled.length) return new Set(settled);
+    for (const slug of settled.length > 1 ? settled : []) {
+      if (await derive([slug]) === 1) applied.add(slug);
+    }
+    return applied;
   }
   for (const slug of unique) {
     const snapshot = await engine.readPageSnapshot(slug, { sourceId });
     if (!snapshot) continue;
     snapshot.page.frontmatter ??= {};
     const prepared = await prepareAutomaticLinks(engine, slug, snapshot.page, sourceId, true);
-    await maintenanceTransaction(engine, async (tx) => {
+    const written = await maintenanceTransaction(engine, async (tx) => {
       await tx.lockPageKeys([{ sourceId, slug }, ...prepared.pageKeys]);
       const current = await tx.readPageSnapshot(slug, { sourceId });
-      if (!current || current.page.id !== snapshot.page.id || current.revision !== snapshot.revision) return;
-      await prepared.apply(tx);
+      if (!current || current.page.id !== snapshot.page.id || current.revision !== snapshot.revision) return false;
+      return (await prepared.apply(tx)).errors === 0;
     });
+    if (written) applied.add(slug);
   }
+  return applied;
 }
 
 /**
- * Reconciles the catalog edges of `slugs` and records it on their work records (`links_reconciled`). A work whose
- * page changed stays `imported` in every checkpoint until this runs, so a run that was interrupted between the
- * import and the reconcile leaves a record the next run still reconciles.
+ * Reconciles the catalog edges of `slugs` and records it on the work records whose edges were written
+ * (`links_reconciled`); returns those slugs. A work whose page changed stays `imported` in every checkpoint until its
+ * edges are confirmed, so a run that was interrupted between the import and the reconcile, a page that changed under
+ * the reconcile, or a managed write that had not committed leaves a record the next run still reconciles.
  */
 export async function reconcileWorkLinks(
   engine: BrainEngine,
   sourceId: string,
   state: PublishedWorksState,
   slugs: readonly string[],
-  managed: boolean,
-): Promise<void> {
-  const unique = [...new Set(slugs.filter(Boolean))];
-  if (unique.length === 0) return;
-  await reconcilePublishedWorksLinks(engine, sourceId, unique, managed);
-  const wanted = new Set(unique);
+  managed: LinkReconcileSession | null,
+): Promise<Set<string>> {
+  const applied = await reconcilePublishedWorksLinks(engine, sourceId, slugs, managed);
   for (const rec of Object.values(state.works)) {
-    if (wanted.has(rec.slug)) rec.stage = 'links_reconciled';
+    if (applied.has(rec.slug)) rec.stage = 'links_reconciled';
   }
+  return applied;
 }
 
 /** Whether `requests` more guarded fetches fit the run budget when the first may return up to `reserveBytes` before the last starts. */
@@ -199,16 +215,16 @@ function isRunBudgetStop(err: unknown, signal?: AbortSignal): boolean {
   return err instanceof ConnectorRunLimitError || (isAbortOrTimeout(err) && signal?.aborted === true);
 }
 
-/** Errors that end the sweep. One request that timed out while the run's own signal is live fails its feed or item, not the run. */
+/**
+ * Errors that end the sweep. A lost lease or a source that changed mid-run always does: nothing more may be written
+ * under it. One request that timed out while the run's own signal is live fails its feed or item, not the run.
+ */
 function isFatalFeedError(err: unknown): boolean {
+  if (isLeaseLoss(err)) return true;
   if (isAbortOrTimeout(err)) return false;
   if (runScoped(err)) return true;
   return err instanceof OperationError && err.code === 'connector_auth_required';
 }
-
-/** A fatal error after which the lease may be gone: nothing more is written under it. */
-const isLeaseLoss = (err: unknown): boolean => ((err as { name?: string } | null)?.name ?? '').startsWith('Lock')
-  || (err instanceof OperationError && err.code === 'source_changed');
 
 export async function findExistingUrlCollision(
   engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>,
@@ -414,6 +430,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     ...(opts.confirmedRole ?? existingRecord?.confirmed_role ? { confirmed_role: opts.confirmedRole ?? existingRecord?.confirmed_role } : {}),
     ...(opts.snapshotOnly !== undefined ? { snapshot_only: opts.snapshotOnly } : existingRecord?.snapshot_only ? { snapshot_only: true } : {}),
     ...(existingRecord?.adopted_from ? { adopted_from: existingRecord.adopted_from } : {}),
+    ...(aliasOf ?? existingRecord?.alias_of ? { alias_of: aliasOf ?? existingRecord?.alias_of } : {}),
   };
 
   const outcome = await publishConnectorPage(ctx, {
@@ -593,13 +610,12 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
 
   try {
     assertSafePublicUrl(feed.fetch_url, feed.feed_id);
-    const res = await guardedFetch(feed.fetch_url, { maxBytes: PW_MAX_FEED_BYTES, signal: opts.signal }, deps.http, budget);
-    if (res.status === 429) {
-      const retrySec = Number(res.headers.get('retry-after') ?? '');
-      const waitMs = Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : 3600_000;
-      await recordRateLimit(engine, sourceId, nowFn() + waitMs);
-      throw worksRateLimited(safeHostOf(feed.fetch_url), Number.isFinite(retrySec) && retrySec > 0 ? retrySec : undefined);
-    }
+    const res = await guardedFetch(feed.fetch_url, { maxBytes: PW_MAX_FEED_BYTES, signal: opts.signal }, deps.http, budget).catch(async (fetchErr) => {
+      // A quota refusal (HTTP 429) arrives as `rate_limited`: the scheduler does not resubmit before the wait it names.
+      const waitMs = rateLimitWaitMs(fetchErr);
+      if (waitMs !== null) await recordRateLimit(engine, sourceId, nowFn() + waitMs);
+      throw fetchErr;
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status} fetching feed ${feed.feed_id}`);
     const parsed = parseFeedXml(res.body.toString('utf8'), res.headers.get('content-type') ?? '', feed);
     for (const rejected of parsed.rejectedItems ?? []) {
@@ -699,6 +715,8 @@ async function syncSinglePublishedWorksFeed(args: SingleFeedSyncArgs): Promise<v
         }
       } catch (itemErr) {
         rethrowCapabilityRefusal(itemErr);
+        // A lost lease or a source replaced mid-run ends the sweep at once; a provider quota refusal ends this feed.
+        if (isLeaseLoss(itemErr) || rateLimitWaitMs(itemErr) !== null) throw itemErr;
         if (isRunBudgetStop(itemErr, opts.signal)) {
           acc.partial = true;
           acc.stopped = true;
@@ -845,9 +863,9 @@ async function executePublishedWorksSweep(
       );
       uncommittedStagedKeys.clear();
     }
-    // Also the works an interrupted earlier run imported and checkpointed before it could reconcile them.
-    const unreconciled = managed ? [] : Object.values(state.works).filter((w) => w.stage !== 'links_reconciled').map((w) => w.slug);
-    await reconcileWorkLinks(engine, sourceId, state, [...summary.pagesAffected, ...unreconciled], managed !== null);
+    // Also the works whose edges an earlier run did not confirm: it was interrupted, the page changed, or its write was pending.
+    const unreconciled = Object.values(state.works).filter((w) => w.stage !== 'links_reconciled').map((w) => w.slug);
+    await reconcileWorkLinks(engine, sourceId, state, [...summary.pagesAffected, ...unreconciled], managed);
   };
   try {
     for (let fi = 0; fi < orderedFeeds.length; fi++) {

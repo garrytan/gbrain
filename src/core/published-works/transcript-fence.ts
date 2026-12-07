@@ -45,7 +45,7 @@ const PROTECTED_FENCE_PAIRS: readonly FencePair[] = [
   { begin: OWNER_TRANSCRIPT_FENCE_START, end: OWNER_TRANSCRIPT_FENCE_END },
 ];
 
-const GBRAIN_MARKER_RE = /<!--+\s*gbrain:/i;
+const PROTECTED_FENCE_MARKER_RE = /<!--+\s*gbrain:/i;
 const PROVIDER_TRANSCRIPT_HEADING_RE = /^##\s+Transcript\s*$/i;
 
 interface ProviderTranscriptSpan {
@@ -85,7 +85,7 @@ function providerTranscriptSpan(body: string, from = 0): ProviderTranscriptSpan 
       continue;
     }
     if (region) return { start, contentStart, end: Math.max(contentStart, Math.min(region.start, limit)), ambiguous: false };
-    if (GBRAIN_MARKER_RE.test(line)) return { start, contentStart, end: lineStart, ambiguous: true };
+    if (PROTECTED_FENCE_MARKER_RE.test(line)) return { start, contentStart, end: lineStart, ambiguous: true };
     if (/^##\s+/.test(line.trim())) return { start, contentStart, end: lineStart, ambiguous: false };
   }
   if (start === -1) return null;

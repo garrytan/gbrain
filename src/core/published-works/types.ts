@@ -85,6 +85,8 @@ export interface WorkRecord {
   confirmed_role?: PublishedWorkRole | null;
   snapshot_only?: boolean;
   adopted_from?: { source_id: string; slug: string } | null;
+  /** The existing page (`[[source:slug]]`) this work's page is an alias of, when it was published over a URL collision. */
+  alias_of?: string;
 }
 
 export interface SuppressionRecord {

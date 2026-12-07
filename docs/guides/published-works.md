@@ -64,7 +64,7 @@ gbrain works import archive.jsonl --source my-works --role host --limit 50
 gbrain works import archive.jsonl --source my-works --resume <checkpoint-id>
 ```
 
-An import that reaches `--limit`, its run budget, or a provider rate limit stops and keeps what it finished. Its result names the reason in `partial_reason` (`limit_reached`, `budget_exhausted`, `rate_limited`, or `pending_writes` on a managed brain whose page writes have not committed yet) and the `--resume` command to continue with.
+An import that reaches `--limit`, its run budget, or a provider rate limit stops and keeps what it finished. Its result names the reason in `partial_reason` (`limit_reached`, `budget_exhausted`, `rate_limited`, or `pending_writes` on a managed brain whose page writes have not committed yet) and the `--resume` command to continue with. A resume reads and attributes the rest of the file as the import began: the checkpoint keeps its `--format`, `--role` and `--on-existing`, so the resume command needs none of them, and one that names a different value is refused with `invalid_params`.
 
 Supported formats:
 - **`urls`:** One public URL per line (`#` comments and blank lines ignored).
@@ -91,7 +91,7 @@ gbrain works attach-transcript <slug> --source my-works --file ./episode.vtt
 
 - **Public-only linking:** Because catalog pages carry `visibility: world`, only non-private, non-folder-restricted entities from public federated sources are emitted as `[[<source>:<slug>]]` frontmatter links. External descriptions and captions are sanitized and never produce automatic body-derived graph links.
 - **Secret-bearing feed rejection:** Feed URLs with userinfo, auth query parameters, or private subscriber path tokens are rejected before anything is stored. `fetch_url` is redacted from exported source config and never written into errors or Markdown.
-- **Clean retraction & restore:** `gbrain works remove <slug> --source my-works` deletes the page from working HEAD and active memory, retires extracted facts, and records a durable suppression tombstone that persists across syncs and `--reset-checkpoint`. Run `gbrain works restore <slug> --source my-works` to re-enable ingestion; when the work does not come back on its own, the result carries the command that brings it back as `next` (shell-quoted) and `next_argv`. Removal affects active memory and working HEAD; prior Git commits and backups may still retain earlier history.
+- **Clean retraction & restore:** `gbrain works remove <slug> --source my-works` deletes the page from working HEAD and active memory, retires extracted facts, and records a durable suppression tombstone that persists across syncs and `--reset-checkpoint`. Run `gbrain works restore <slug> --source my-works` to re-enable ingestion; when the work does not come back on its own, the result carries the command that brings it back as `next` (shell-quoted) and `next_argv`, with the role, subtype, ownership and adoption target the removed work had. Removal affects active memory and working HEAD; prior Git commits and backups may still retain earlier history.
 - **Thin clients & member mode:** Registration, sync, and mutations run on the brain host (`thinClient: refuse`). Remote agents read catalog pages via `search` and `get_page`. Under enforced member mode, only `works list` and `works status` are readable, scoped to the member's granted sources.
 
 ## Error Codes

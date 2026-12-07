@@ -18,6 +18,7 @@ import {
 } from './url-resolve.ts';
 import { parseCaptionsToText, sanitizeExternalText, sanitizeInlineTitle } from './feed-parse.ts';
 import {
+  rateLimitWaitMs,
   worksAuthRequired,
   worksPublicStatusUnverified,
   worksRateLimited,
@@ -82,10 +83,6 @@ async function fetchYouTubeApiJson(
       }
     }
     throw worksAuthRequired(apiKey.envVar);
-  }
-  if (res.status === 429) {
-    const retryAfter = Number(res.headers.get('retry-after') ?? '');
-    throw worksRateLimited('www.googleapis.com', Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
   }
   const text = res.body.toString('utf8').trim();
   if (res.status === 403) {
@@ -365,8 +362,8 @@ export async function fetchBestEffortCaptionText(
     const text = parseCaptionsToText(res.body.toString('utf8'), res.headers.get('content-type') ?? '');
     return text || null;
   } catch (err) {
-    // The run's own budget still stops the run; one caption request that timed out is "no transcript this time".
-    if (err instanceof ConnectorRunLimitError) throw err;
+    // The run's own budget and a provider quota refusal still stop the run; one caption request that timed out is "no transcript this time".
+    if (err instanceof ConnectorRunLimitError || rateLimitWaitMs(err) !== null) throw err;
     if ((err as { code?: string })?.code === 'works_private_feed_rejected') throw err;
     if ((err as { code?: string })?.code === 'connector_response_too_large') throw err;
     return null;
@@ -386,7 +383,7 @@ export async function fetchYouTubePublicCaptions(
     if (!signals.captionUrl) return null;
     return await fetchBestEffortCaptionText(signals.captionUrl, http, budget);
   } catch (err) {
-    if (err instanceof ConnectorRunLimitError) throw err;
+    if (err instanceof ConnectorRunLimitError || rateLimitWaitMs(err) !== null) throw err;
     if ((err as { code?: string })?.code === 'connector_response_too_large') throw err;
     return null;
   }
@@ -400,10 +397,6 @@ export async function fetchPublicUrlSnapshot(
   const displayUrl = normalizePublicDisplayUrl(rawUrl);
   const ytId = extractYouTubeVideoId(displayUrl);
   const res = await guardedFetch(displayUrl, { maxBytes: PW_MAX_FEED_BYTES, signal: opts.signal }, opts.http, opts.budget);
-  if (res.status === 429) {
-    const retryAfter = Number(res.headers.get('retry-after') ?? '');
-    throw worksRateLimited(safeHostOf(displayUrl), Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
-  }
   if (res.status === 404 || res.status === 410) {
     throw opError(
       'not_found',

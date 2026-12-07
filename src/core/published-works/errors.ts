@@ -161,12 +161,19 @@ export function worksAuthRequired(envVarName: string): OperationError {
 
 export function worksRateLimited(safeHost: string, retryAfterSec?: number): OperationError {
   const wait = retryAfterSec ? ` Retry after ~${retryAfterSec}s.` : '';
-  return opError(
+  return Object.assign(opError(
     'rate_limited',
     `Upstream host ${safeHost} rate-limited or returned quota exceeded.${wait} Healthy feeds kept their cursors.`,
     'Wait for the quota window to reset, then run gbrain sync again.',
     { docs: anchor('rate_limited') },
-  );
+  ), retryAfterSec ? { retryAfterSec } : {});
+}
+
+/** The wait a `rate_limited` refusal asks for (an hour when the provider named none), or null for any other error. */
+export function rateLimitWaitMs(err: unknown): number | null {
+  if (!(err instanceof OperationError) || err.code !== 'rate_limited') return null;
+  const sec = (err as { retryAfterSec?: number }).retryAfterSec;
+  return (sec && sec > 0 ? sec : 3600) * 1000;
 }
 
 export function worksResponseTooLarge(safeHost: string, maxBytes: number): OperationError {

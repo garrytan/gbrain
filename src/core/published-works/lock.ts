@@ -6,8 +6,10 @@ import { isSqlEngineKind } from '../sql-engine-kind.ts';
 import { opError } from '../ops/contract.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { withConnectorSync, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { digest } from '../persistence/digest.ts';
 import { worksEngineCapabilityMissing, worksSourceMissing } from './errors.ts';
-import { PUBLISHED_WORKS_KIND } from './types.ts';
+import { parsePublishedWorksSourceConfig } from './source-config.ts';
+import { PUBLISHED_WORKS_KIND, type PublishedWorksSourceConfig } from './types.ts';
 
 const LEASE_SQL = `SELECT 1 FROM gbrain_cycle_locks
   WHERE id = $1 AND acquisition_token = $2::uuid AND ttl_expires_at > now()`;
@@ -136,14 +138,17 @@ export async function updatePublishedWorksSourceConfig(
 
 
 /**
- * Refuses `source_changed` when the source is no longer the one `bound` was read from: archived, re-created (a new
- * incarnation) or reconfigured. Called inside the sync lease, so work that read its configuration, checkpoint and
- * cursor key before acquiring the lease never runs them against a different source.
+ * Refuses `source_changed` when the source registered now is not the one the caller read before its lease: archived,
+ * re-created (a new incarnation) or reconfigured. `config` is the configuration the work is about to run (its feeds,
+ * directory, owner and record mode) and `bound` the source row the caller read, when it kept one. Called inside the
+ * sync lease, so work that read its configuration, checkpoint and cursor key before acquiring the lease never runs
+ * them against a different source: a feed removed in between is not fetched, a moved directory is not written.
  */
 export async function assertPublishedWorksSourceUnchanged(
   engine: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
-  bound: PublishedWorksSourceMeta,
+  bound: PublishedWorksSourceMeta | null,
+  config?: PublishedWorksSourceConfig,
 ): Promise<void> {
   let current: PublishedWorksSourceMeta | null = null;
   try {
@@ -151,8 +156,13 @@ export async function assertPublishedWorksSourceUnchanged(
   } catch (error) {
     if ((error as { code?: string }).code !== 'works_source_missing') throw error;
   }
-  if (!current || current.incarnation !== bound.incarnation || current.local_path !== bound.local_path
-    || JSON.stringify(current.config) !== JSON.stringify(bound.config)) {
+  const live = current ? parsePublishedWorksSourceConfig(current.config, current.local_path ?? '') : null;
+  // A git source with no directory of its own syncs into the default clone directory the caller resolved.
+  const sameConfig = !config || (live !== null
+    && digest({ ...live, dir: live.dir ?? (live.record === 'git' ? config.dir : null) }) === digest(config));
+  const sameRow = !bound || (current !== null && current.incarnation === bound.incarnation && current.local_path === bound.local_path
+    && JSON.stringify(current.config) === JSON.stringify(bound.config));
+  if (!current || !sameConfig || !sameRow) {
     throw opError(
       'source_changed',
       `Published-works source "${sourceId}" was modified or replaced before its sync lease was acquired; nothing was written.`,
@@ -164,12 +174,13 @@ export async function assertPublishedWorksSourceUnchanged(
 /**
  * Published-works sync wrapper: executes managed runs through `withConnectorSync`
  * and unmanaged runs under the incarnation-verified per-source DB lease `withPublishedWorksLease`.
- * `bound` is the source as the caller read it before the lease; the work runs only while it is still that source.
+ * `config` is the configuration the caller read before the lease, and `bound` the source row it read when the work
+ * also uses that row; the work runs only while the registered source still matches both (checked inside the lease).
  */
 export async function withPublishedWorksSync<T>(
   engine: BrainEngine,
   sourceId: string,
-  config: unknown,
+  config: PublishedWorksSourceConfig,
   opts: SyncOpts & { resetCheckpoint?: boolean },
   work: (session: ManagedConnectorSync | null, opts: SyncOpts, assertLease?: () => Promise<void>) => Promise<T>,
   onPending?: (result: T | null, session: ManagedConnectorSync) => T,
@@ -178,7 +189,7 @@ export async function withPublishedWorksSync<T>(
   // Zero-AI & keyless-default invariant: force noEmbed + noExtract on every published-works connector session.
   const zeroAiOpts: SyncOpts & { resetCheckpoint?: boolean } = { ...opts, noEmbed: true, noExtract: true };
   const leased = async (session: ManagedConnectorSync | null, runOpts: SyncOpts, assertLease?: () => Promise<void>): Promise<T> => {
-    if (bound) await assertPublishedWorksSourceUnchanged(engine, sourceId, bound);
+    await assertPublishedWorksSourceUnchanged(engine, sourceId, bound ?? null, config);
     return work(session, runOpts, assertLease);
   };
   if (!await readManagedMode(engine)) {
