@@ -734,6 +734,28 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     } });
   }, 180_000);
 
+  // MF1: a missing source page answers as a hidden one for the member-visible timeline too — the stored bullet names
+  // the source in plain text, never as `[slug](slug)` markup, so the member's stored timelines for a hidden source and
+  // a missing one are identical (the redacted-slug case below already is). The reply says no backlink either way.
+  test('a member key\'s call on a missing source writes no link markup, as a hidden source does', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await seedEntity(ctx);
+      await memberKey(engine);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: ALICE_TEXT, source_slug: 'meetings/absent' });
+        expect({ ok: reply.ok, entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action, e.timelineAdded, e.backlinkCreated]) })
+          .toEqual({ ok: true, entities: [['people/alice-example', 'updated', true, false]] });
+      } finally { await live.close(); }
+      // The maintenance run re-derives the page's automatic links from its stored body and canonical timeline; the
+      // stored summary it re-derives from stays markup-free.
+      await extractManagedStaleLinks(engine);
+      const rows = await engine.executeRaw<{ summary: string }>(
+        "SELECT t.summary FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.slug='people/alice-example'");
+      expect(rows.some(r => r.summary.includes(']('))).toBe(false);
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
   // A redacted source slug names no page: the timeline entry names it as plain text, never as a `[slug](slug)` link, so
   // the publication derives no edge from it and the reply makes no backlink.
   test('under redact a member key\'s timeline entry names a redacted source slug without link markup, and no backlink is made', async () => {

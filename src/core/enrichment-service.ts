@@ -99,6 +99,18 @@ function sourceTaintRef(sourceId: string, request: EnrichmentRequest, opts?: Enr
 /** Whether the stored source slug may take a backlink: not when the caller cannot read the page, or its slug was redacted. */
 const sourceUnlinkable = (opts?: EnrichmentTrustOptions) => opts?.sourceHidden === true || opts?.sourceRedacted !== undefined;
 
+/**
+ * MF1: whether a managed entity's timeline bullet may carry the `[source](source)` link markup. A source page the caller
+ * cannot read answers as a missing one, and a missing one answers as a hidden one: both leave the markup out, so the
+ * member-visible timelines a hidden source and a missing source store are identical (the publication derives no edge
+ * from either). Unlinkable at the plan as before; otherwise the source page must be one the caller can read live.
+ */
+async function managedSourceLinked(engine: BrainEngine, ctx: OperationContext, sourceId: string,
+  request: EnrichmentRequest, opts?: EnrichmentTrustOptions): Promise<boolean> {
+  if (sourceUnlinkable(opts)) return false;
+  return !await remoteTargetUnreadable(engine, ctx.remote, sourceId, request.sourceSlug);
+}
+
 export interface EnrichmentResult {
   slug: string;
   action: 'created' | 'updated' | 'skipped';
@@ -417,7 +429,7 @@ async function planEntityOnce(
     };
     if (managed) {
       // No direct-write fallback: a refusal or a pending write reaches the caller as its envelope.
-      return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: !sourceUnlinkable(opts), stub: { frontmatter, content, type, title }, entry: null, inline: false,
+      return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: await managedSourceLinked(engine, ctx!, sourceId, request, opts), stub: { frontmatter, content, type, title }, entry: null, inline: false,
         result: { slug, action: 'created', ...(!trusted ? { quarantined: true } : {}), tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
     }
@@ -429,7 +441,7 @@ async function planEntityOnce(
     } catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';
   }
-  if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: !sourceUnlinkable(opts), stub: null, entry: null, inline: false,
+  if (managed) return managedEntity(engine, { managed: true, ctx: ctx!, derivation, sourceId, sourceSlug: request.sourceSlug, sourceLinked: await managedSourceLinked(engine, ctx!, sourceId, request, opts), stub: null, entry: null, inline: false,
     result: { slug, action, tier, backlinkCreated: false, timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
 
   // 4-5. An existing page takes its timeline entry and backlink in one transaction: on the row and revision the call
