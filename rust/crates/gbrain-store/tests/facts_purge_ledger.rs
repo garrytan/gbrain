@@ -132,6 +132,72 @@ fn the_fence_overlay_reports_a_row_purged_under_every_subject_or_the_page() {
     assert_eq!(purged, [true, true, false, false, true]);
 }
 
+/// Seed one legacy purge fingerprint before the first fact write, as a shadow copied it from the primary.
+fn seed_purge(b: &Brain, hash: &str) {
+    let row: gbrain_store::seed::SeedRow = [
+        ("source_id", "default"),
+        ("visibility", "world"),
+        ("subject", "*"),
+        ("fact_hash", hash),
+        ("purged_at", "2026-07-01 00:00:00+00"),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned())))
+    .collect();
+    assert_eq!(
+        b.import_relation("seed-legacy-purge", "fact_purges", vec![row])
+            .unwrap()
+            .imported,
+        1
+    );
+}
+
+/// The primary's historical `en_US.utf8` spelling for the simple whitespace-only claims in this regression.
+fn en_us_hash(claim: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let words: Vec<&str> = claim
+        .split(|c: char| c.is_whitespace() || c == '\u{1680}')
+        .filter(|w| !w.is_empty())
+        .collect();
+    Sha256::digest(words.join(" ").to_lowercase().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+#[ignore = "waits for the shared fingerprint helper on master"]
+fn a_fence_row_purged_under_a_v2_fingerprint_stays_hidden() {
+    let b = brain("purge-overlay-v2-fingerprint");
+    // `gbrain_fact_fingerprint_v2("Alpha\u{85}Beta.")` on the primary before v353.
+    seed_purge(
+        &b,
+        "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec",
+    );
+    page(&b, SLUG);
+    let input: FenceOverlayInput = args(json!({ "sourceId": "default", "slug": SLUG,
+        "incoming": [{ "row_num": 1, "claim": "Alpha\u{85}Beta.", "visibility": "world", "fp": null }] }));
+    assert_eq!(
+        b.read_fence_overlay_rows(&input).unwrap()[0]["purged"],
+        json!(true)
+    );
+}
+
+#[test]
+#[ignore = "waits for the shared fingerprint helper on master"]
+fn a_fence_row_purged_under_an_en_us_fingerprint_stays_hidden() {
+    let claim = "Alpha\u{1680}Beta";
+    let b = brain("purge-overlay-en-us-fingerprint");
+    seed_purge(&b, &en_us_hash(claim));
+    page(&b, SLUG);
+    let input: FenceOverlayInput = args(json!({ "sourceId": "default", "slug": SLUG,
+        "incoming": [{ "row_num": 1, "claim": claim, "visibility": "world", "fp": null }] }));
+    assert_eq!(
+        b.read_fence_overlay_rows(&input).unwrap()[0]["purged"],
+        json!(true)
+    );
+}
+
 #[test]
 fn a_purged_claim_refuses_on_insert_and_saves_nothing() {
     let b = brain("purge-guard");
