@@ -51,7 +51,6 @@ import { assertMemberPageWriter, assertScopePageWriter } from '../../access/memb
 import { validateSlug, normalizeSlug } from '../../utils.ts';
 import { REVISION_BACKFILL_PENDING, RevisionBackfillPendingError } from '../../page-state/types.ts';
 import { appliedCaptureRequestPrefix, readAppliedCapture, recordAppliedCapture, saveAppliedCapture } from '../../ingestion/applied-captures.ts';
-import { detectBinarySignature } from '../../capture-content.ts';
 
 export interface IngestCaptureResult {
   slug: string;
@@ -199,13 +198,10 @@ function assertIngestCapturePayload(event: IngestionEvent, isTombstone: boolean)
     );
   }
 
-  const contentHead = Buffer.from(event.content.slice(0, 64), 'utf8');
-  const binSig = detectBinarySignature(contentHead);
-  if (binSig !== null || event.content.includes('\0')) {
+  if (event.content.includes('\0')) {
     throw new Error(
       `ingest_capture: refusing binary payload for content_type '${event.content_type}' ` +
-        `(${binSig ? `detected ${binSig}` : 'contains NUL byte'}). ` +
-        `Pre-extract text before emitting.`,
+        `(contains NUL byte). Pre-extract text before emitting.`,
     );
   }
 }

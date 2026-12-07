@@ -375,12 +375,14 @@ describe('InboxFolderSource — file ingestion', () => {
     const nulAfter8k = Buffer.concat([Buffer.alloc(9000, 0x61), Buffer.from([0x00, 0x62])]);
     const invalidUtf8 = Buffer.from([0x80, 0x81, 0xfe, 0xff]);
 
+    const riffWebp = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
     const cases: Array<[string, Buffer]> = [
       ['report.docx', zipMagic],
       ['budget.xlsx', zipMagic],
       ['deck.pptx', zipMagic],
       ['photo.heic', heicMagic],
       ['disguised.dat', asciiPdf],
+      ['disguised-riff.dat', riffWebp],
       ['late-nul.dat', nulAfter8k],
       ['corrupt.raw', invalidUtf8],
       ['empty.docx', Buffer.alloc(0)],
@@ -429,6 +431,9 @@ describe('InboxFolderSource — file ingestion', () => {
       ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Flow</title></svg>'],
       ['feed.xml', '<root><item>café 🚀</item></root>'],
       ['plain-note', 'extensionless utf-8 note body'],
+      ['wave-plan.log', 'Release WAVE 3 notes'],
+      ['avi-todo.rst', 'Convert AVI files to mp4'],
+      ['webp-spec.tex', 'Project WEBP export'],
     ];
 
     const paths = cases.map(([name, body]) => {
