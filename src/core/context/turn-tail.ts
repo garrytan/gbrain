@@ -258,12 +258,21 @@ const COORDINATOR_SESSION_CAP = 64;
  * Coordinates ephemeral dynamic-tail delivery across ContextEngine.assemble(),
  * before_prompt_build (Layout B fallback), and before_model_request (Layout A).
  */
+function modeRank(mode: EphemeralDeliveryMode): number {
+  return mode === 'model_request' ? 2 : mode === 'prompt_build' ? 1 : 0;
+}
+
+function strictestMode(a: EphemeralDeliveryMode, b: EphemeralDeliveryMode): EphemeralDeliveryMode {
+  return modeRank(a) <= modeRank(b) ? a : b;
+}
+
 export class TurnTailCoordinator {
   private readonly initialMode: EphemeralDeliveryMode;
   private readonly hasPromptBuildHook: boolean;
   private readonly staged = new Map<string, StagedTurnTail>();
   private readonly order: StagedTurnTail[] = [];
   private readonly degraded = new Map<string, EphemeralDeliveryMode>();
+  private globalFallbackMode: EphemeralDeliveryMode | null = null;
 
   constructor(opts: {
     initialMode: EphemeralDeliveryMode;
@@ -273,11 +282,16 @@ export class TurnTailCoordinator {
     this.hasPromptBuildHook = opts.hasPromptBuildHook ?? (opts.initialMode === 'prompt_build');
   }
 
+  get degradedEntryCount(): number {
+    return this.degraded.size;
+  }
+
   effectiveMode(ref: SessionRef): EphemeralDeliveryMode {
+    const baseline = this.globalFallbackMode ? strictestMode(this.initialMode, this.globalFallbackMode) : this.initialMode;
     const keys = sessionLookupKeys(ref);
-    if (!keys) return this.initialMode;
+    if (!keys) return baseline;
     const d = this.degraded.get(keys.primary) ?? (keys.alias ? this.degraded.get(keys.alias) : undefined);
-    return d ?? this.initialMode;
+    return d ? strictestMode(baseline, d) : baseline;
   }
 
   private findEntry(ref: SessionRef): StagedTurnTail | null {
@@ -316,7 +330,7 @@ export class TurnTailCoordinator {
       !existing.deliveredByModelRequest &&
       !existing.deliveredByPromptBuild
     ) {
-      this.degradeSession(ref, existing.expectedMode);
+      this.degradeSession(ref, existing.expectedMode, true);
     }
     return this.effectiveMode(ref);
   }
@@ -394,8 +408,8 @@ export class TurnTailCoordinator {
     if (entry) entry.deliveredByModelRequest = true;
   }
 
-  markModelRequestFallback(ref: SessionRef): EphemeralDeliveryMode {
-    return this.degradeSession(ref, 'model_request');
+  markModelRequestFallback(ref: SessionRef & { processWide?: boolean }): EphemeralDeliveryMode {
+    return this.degradeSession(ref, 'model_request', ref.processWide === true);
   }
 
   clearSession(ref: SessionRef): void {
@@ -411,13 +425,32 @@ export class TurnTailCoordinator {
     if (entry.aliasKey && this.staged.get(entry.aliasKey) === entry) this.staged.delete(entry.aliasKey);
   }
 
-  private degradeSession(ref: SessionRef, failedMode: EphemeralDeliveryMode): EphemeralDeliveryMode {
+  private setDegradedBounded(key: string, mode: EphemeralDeliveryMode): void {
+    const prev = this.degraded.get(key);
+    const merged = prev ? strictestMode(prev, mode) : mode;
+    if (this.degraded.has(key)) {
+      this.degraded.delete(key);
+    } else if (this.degraded.size >= COORDINATOR_SESSION_CAP) {
+      const oldest = this.degraded.keys().next().value;
+      if (oldest !== undefined) this.degraded.delete(oldest);
+    }
+    this.degraded.set(key, merged);
+  }
+
+  private degradeSession(
+    ref: SessionRef,
+    failedMode: EphemeralDeliveryMode,
+    processWide: boolean = false,
+  ): EphemeralDeliveryMode {
     const nextMode: EphemeralDeliveryMode =
       failedMode === 'model_request' && this.hasPromptBuildHook ? 'prompt_build' : 'legacy';
+    if (processWide) {
+      this.globalFallbackMode = this.globalFallbackMode ? strictestMode(this.globalFallbackMode, nextMode) : nextMode;
+    }
     const keys = sessionLookupKeys(ref);
     if (keys) {
-      this.degraded.set(keys.primary, nextMode);
-      if (keys.alias) this.degraded.set(keys.alias, nextMode);
+      this.setDegradedBounded(keys.primary, nextMode);
+      if (keys.alias) this.setDegradedBounded(keys.alias, nextMode);
     }
     return nextMode;
   }

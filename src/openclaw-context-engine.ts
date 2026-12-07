@@ -25,7 +25,7 @@ import { createGBrainContextEngine, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, 
 import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, resolveContextFoldingConfig, type PluginFoldingConfigInput, type UnfoldToolDefinition } from './core/context/folding.ts';
 import type { ResolveEntitiesFn } from './core/context/reflex.ts';
 import { injectDynamicTailIntoModelRequest } from './core/context/model-request-tail.ts';
-import { classifySessionOwnerScope, sessionScopePolicyFromPluginConfig, type PluginSessionScopeConfigInput, type SessionScopePolicy } from './core/context/session-scope.ts';
+import { classifySessionOwnerScope, readScopeContextFromRecords, sessionScopePolicyFromPluginConfig, type PluginSessionScopeConfigInput, type SessionScopePolicy } from './core/context/session-scope.ts';
 import { extractExplicitTurnId, resolvePromptCacheMode, TurnTailCoordinator, type EphemeralDeliveryMode, type PromptCacheMode } from './core/context/turn-tail.ts';
 
 interface PluginEntry {
@@ -164,19 +164,10 @@ function hookScopeAllowed(
     (typeof ctx?.sessionId === 'string' && ctx.sessionId.trim()) ||
     (typeof event?.sessionId === 'string' && event.sessionId.trim()) ||
     undefined;
-  const pickObj = <T>(k: string): T | undefined => {
-    const v = ctx?.[k] !== undefined ? ctx[k] : event?.[k];
-    return v && typeof v === 'object' ? (v as T) : undefined;
-  };
   const decision = classifySessionOwnerScope({
     sessionKey,
     sessionId,
-    agentId: typeof ctx?.agentId === 'string' ? ctx.agentId : typeof event?.agentId === 'string' ? event.agentId : undefined,
-    memoryAudience: pickObj<{ kind?: unknown }>('memoryAudience'),
-    inputProvenance: pickObj<{ kind?: unknown }>('inputProvenance'),
-    channelContext: pickObj<{ chat?: { type?: unknown } | null }>('channelContext'),
-    senderIsOwner: typeof ctx?.senderIsOwner === 'boolean' ? ctx.senderIsOwner : typeof event?.senderIsOwner === 'boolean' ? event.senderIsOwner : undefined,
-    trigger: typeof ctx?.trigger === 'string' ? ctx.trigger : typeof event?.trigger === 'string' ? event.trigger : undefined,
+    ...readScopeContextFromRecords(ctx as Record<string, unknown> | undefined, event),
     policy,
   });
   return { allowed: decision.ownerBrainAllowed, sessionId, sessionKey };
@@ -242,6 +233,7 @@ function registerTailEphemeralHooks(
           const nextMode = coordinator.markModelRequestFallback({
             sessionId: scope.sessionId,
             sessionKey: scope.sessionKey,
+            processWide: injected.reason !== 'stateful_server_thread',
           });
           if (!warnedUnrecognizedShape) {
             warnedUnrecognizedShape = true;

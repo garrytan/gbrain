@@ -107,19 +107,15 @@ function alreadyHasTailInText(text: unknown, wrappedTail: string): boolean {
 }
 
 function isGoogleInteractionsPayload(payload: PlainRecord, provider?: string): boolean {
-  if (
-    typeof payload.model !== 'string' ||
-    !Array.isArray(payload.input) ||
-    typeof payload.store !== 'boolean' ||
-    typeof payload.stream !== 'boolean'
-  ) {
+  if (typeof payload.model !== 'string' || !Array.isArray(payload.input)) {
     return false;
   }
-  if ('system_instruction' in payload || isGoogleProvider(provider)) return true;
+  if ('system_instruction' in payload || 'previous_interaction_id' in payload) return true;
+  if (isGoogleProvider(provider) && (typeof payload.store === 'boolean' || typeof payload.stream === 'boolean')) return true;
   return payload.input.some(
     (item) =>
       isPlainRecord(item) &&
-      (item.type === 'user_input' || item.type === 'model_output' || item.type === 'function_call' || item.type === 'function_result' || item.type === 'thought'),
+      (item.type === 'user_input' || item.type === 'model_output' || item.type === 'function_result'),
   );
 }
 
@@ -159,7 +155,15 @@ function injectGoogleGenerateContent(
   return { applied: true, format: 'google-generate-content', payload: nextPayload };
 }
 
+function hasNonEmptyStringField(obj: PlainRecord, key: string): boolean {
+  const v = obj[key];
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
 function injectGoogleInteractions(payload: PlainRecord, wrappedTail: string): InjectDynamicTailResult {
+  if (payload.store === true || hasNonEmptyStringField(payload, 'previous_interaction_id')) {
+    return { applied: false, format: 'google-interactions', payload, reason: 'stateful_server_thread' };
+  }
   const input = payload.input as unknown[];
   const last = input.length > 0 ? input[input.length - 1] : undefined;
   if (isPlainRecord(last) && last.type === 'user_input' && Array.isArray(last.content)) {
@@ -215,6 +219,13 @@ function injectOpenAiResponses(
   wrappedTail: string,
   provider?: string,
 ): InjectDynamicTailResult {
+  if (
+    hasNonEmptyStringField(payload, 'previous_response_id') ||
+    hasNonEmptyStringField(payload, 'conversation') ||
+    isPlainRecord(payload.conversation)
+  ) {
+    return { applied: false, format: 'openai-responses', payload, reason: 'stateful_server_thread' };
+  }
   if (typeof payload.input === 'string') {
     if (alreadyHasTailInText(payload.input, wrappedTail)) {
       return { applied: true, format: 'openai-responses', payload, alreadyPresent: true };

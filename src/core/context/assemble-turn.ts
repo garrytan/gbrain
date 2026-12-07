@@ -8,7 +8,7 @@ import { loadConfigFileOnly } from '../config.ts';
 import { estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
 import type { ReflexBuildResult } from './reflex.ts';
 import { formatEphemeralTurnTail } from './model-request-tail.ts';
-import { classifySessionOwnerScope, type SessionScopePolicy } from './session-scope.ts';
+import { classifySessionOwnerScope, readScopeContextFromRecords, type SessionScopePolicy } from './session-scope.ts';
 import { currentWithdrawalVersion } from './withdrawal-version.ts';
 import {
   deriveTurnMemoryBrainPartition,
@@ -73,17 +73,7 @@ export interface AssembleTurnResult {
   systemPromptAddition?: string;
 }
 
-function readScopeContextFromRuntime(rc?: Record<string, unknown>) {
-  if (!rc || typeof rc !== 'object') return {};
-  return {
-    agentId: typeof rc.agentId === 'string' ? rc.agentId : undefined,
-    memoryAudience: rc.memoryAudience && typeof rc.memoryAudience === 'object' ? (rc.memoryAudience as { kind?: unknown }) : undefined,
-    inputProvenance: rc.inputProvenance && typeof rc.inputProvenance === 'object' ? (rc.inputProvenance as { kind?: unknown }) : undefined,
-    channelContext: rc.channelContext && typeof rc.channelContext === 'object' ? (rc.channelContext as { chat?: { type?: unknown } | null }) : undefined,
-    senderIsOwner: typeof rc.senderIsOwner === 'boolean' ? rc.senderIsOwner : undefined,
-    trigger: typeof rc.trigger === 'string' ? rc.trigger : undefined,
-  };
-}
+
 
 function estimateWrappedTailTokens(rawTail: string): number {
   const wrapped = formatEphemeralTurnTail(rawTail);
@@ -248,7 +238,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
   const scope = classifySessionOwnerScope({
     sessionKey: params.sessionKey,
     sessionId: params.sessionId,
-    ...readScopeContextFromRuntime(params.runtimeContext),
+    ...readScopeContextFromRecords(params.runtimeContext),
     policy: params.sessionScopePolicy,
   });
 

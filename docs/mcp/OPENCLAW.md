@@ -106,35 +106,49 @@ ride ephemerally in a `<gbrain_turn_context>` tail:
   fires for a turn, the session degrades automatically to `legacy` delivery so
   context is never silently dropped.
 
+Stateful server-side thread requests (OpenAI Responses with
+`previous_response_id` or `conversation`, or Google Interactions with
+`store: true` or `previous_interaction_id`) skip `before_model_request`
+injection so the dynamic tail is never persisted remotely and fall back to
+Layout B / `legacy`.
+
 Within a single turn, `gbrain-context-engine` memoizes its brain reads on
 explicit host turn identifiers (partitioned by brain, source incarnation,
-reader scope, surface, session, and withdrawal version), invalidates immediately
-on in-process fact withdrawals or purges, and reserves the ephemeral tail's
-estimated token budget before Context Folding runs.
+reader scope, surface, session, and same-process withdrawal version;
+cross-process withdrawals invalidate across turns via the `v2` core-lane
+identity) and reserves the ephemeral tail's estimated token budget before
+Context Folding runs.
 
 ### Session and room privacy scope (fail-closed)
 
 `gbrain-context-engine` enforces a fail-closed session/room privacy gate on
 `assemble()`, `compact()`, and both plugin hooks. Shared groups, channels,
-supergroups, threads, relays, webhooks, non-owner senders, and unverified
-non-owner DMs never receive owner-brain injection (Live Context, Core Memory,
-Retrieval Reflex, notices, or checkpoint manifests) and never spool transcripts
-into the owner's corpus. Per-session Context Folding and `unfold(id)` remain
-active and isolated on every session.
+supergroups, threads, relays, webhooks, non-owner senders, non-owner agents,
+subagents spawned from non-owner sessions, unverified non-owner DMs, and
+unrecognized non-empty session keys never receive owner-brain injection (Live
+Context, Core Memory, Retrieval Reflex, notices, or checkpoint manifests) and
+never spool transcripts into the owner's corpus. Per-session Context Folding
+and `unfold(id)` remain active and isolated on every session.
 
-By default, owner-brain memory is enabled only for `main`,
-`agent:main:main`, and explicit owner sub-agent or cron sessions under the
-configured owner agent ids (`["main"]`). To configure additional owner agents
-or allowlisted DM session patterns, set under
+By default, `ownerAgentIds` is `["main"]`, and non-owner agents, shared
+groups/channels/relays/webhooks, unverified DMs, bare custom session keys, and
+unverified multi-segment channel keys all fail closed. Owner-brain memory is
+enabled for `main`, `agent:<ownerAgentId>:main`, owner-agent `subagent`
+(without non-owner spawn lineage) and `cron` sessions, 3-segment local named
+owner-agent sessions (`agent:<ownerAgentId>:<slug>` with no channel/shared
+keyword), or explicit `ownerSessionPatterns`. Configure under
 `plugins.entries.gbrain-context-engine.config`:
 
-- `ownerAgentIds`: array of agent ids whose main/subagent/cron sessions may
-  access the owner brain (default `["main"]`)
+- `ownerAgentIds`: array of agent ids permitted to access the owner brain
+  (default `["main"]`)
 - `ownerSessionPatterns`: glob patterns for explicit owner DM sessions (hard
-  denies on groups, channels, relays, webhooks, and non-owner senders always
-  override patterns)
-- `strictOwnerScope`: defaults to `true` (fail-closed on unrecognized session
-  keys)
+  denies on groups, channels, relays, webhooks, non-owner senders, and
+  non-owner spawn lineage always override patterns)
+- `strictOwnerScope`: defaults to `false` so legacy pre-key callers omitting
+  `sessionKey` and 3-segment local owner-agent sessions continue working; set
+  `true` to restrict owner-brain access strictly to `main`,
+  `agent:<ownerAgentId>:main`, verified owner-private/attested sessions, and
+  subagents with verified owner parent lineage
 
 The factory also accepts zero arguments from current hosts. Its `assemble`
 keeps the current prompt separate from fenced stored transcript history; an

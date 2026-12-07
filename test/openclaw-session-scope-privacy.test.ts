@@ -127,6 +127,44 @@ describe('P0 fail-closed session/room scope classifier', () => {
     expect(classifySessionOwnerScope({ sessionKey: 'agent:other:main', policy }).ownerBrainAllowed).toBe(false);
     expect(classifySessionOwnerScope({ sessionKey: undefined, policy }).ownerBrainAllowed).toBe(false);
 
+    // Default policy denies non-main agents, single-segment custom keys, and unverified multi-segment keys fail-closed!
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:support:main' }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:support:subagent:x' }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:support:cron:daily' }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:support:one' }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: 'custom-room-123' }).ownerBrainAllowed).toBe(false);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:main:fresh-local' }).ownerBrainAllowed).toBe(true);
+    expect(classifySessionOwnerScope({ sessionKey: 'main' }).ownerBrainAllowed).toBe(true);
+    expect(classifySessionOwnerScope({ sessionKey: 'agent:main:main' }).ownerBrainAllowed).toBe(true);
+
+    // Subagent spawn lineage inherits parent room denial and cannot bypass group/channel/relay gates!
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:subagent:child-1',
+        spawnedBy: 'agent:main:telegram:group:-100123456',
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:subagent:child-1',
+        parentSessionKey: 'agent:main:slack:channel:C01234',
+        policy: { ownerAgentIds: ['main'], ownerSessionPatterns: ['agent:main:*'] },
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:subagent:child-1',
+        requesterSessionKey: 'agent:main:main',
+        policy: { strictOwnerScope: true },
+      }).ownerBrainAllowed,
+    ).toBe(true);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: 'agent:main:subagent:child-no-parent',
+        policy: { strictOwnerScope: true },
+      }).ownerBrainAllowed,
+    ).toBe(false);
+
     // strictOwnerScope rejects unscoped/anonymous keys
     expect(classifySessionOwnerScope({ sessionKey: undefined, policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(false);
     expect(classifySessionOwnerScope({ sessionKey: 'agent:main:fresh-local', policy: { strictOwnerScope: true } }).ownerBrainAllowed).toBe(false);
@@ -349,6 +387,25 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
         { sessionId: 's-aud', sessionKey: 'agent:main:main', runId: 'r-aud', memoryAudience: { kind: 'conversation' } },
       );
       expect(blockedAudience).toBeUndefined();
+
+      // compact() ALSO enforces runtimeContext senderIsOwner/memoryAudience/spawn lineage on agent:main:main
+      const compactBlocked = await engine.compact({
+        sessionId: 's-dm',
+        sessionKey: 'agent:main:main',
+        sessionFile: join(ws, 'missing.jsonl'),
+        runtimeContext: { senderIsOwner: false },
+      } as never);
+      expect(compactBlocked.ok).toBe(true);
+      expect(compactBlocked.result?.gbrain_checkpoint).toEqual({ status: 'skipped', reason: 'non_owner_session' });
+
+      const compactSubagentFromGroup = await engine.compact({
+        sessionId: 's-sub',
+        sessionKey: 'agent:main:subagent:abc',
+        sessionFile: join(ws, 'missing.jsonl'),
+        runtimeContext: { spawnedBy: 'agent:main:telegram:group:-100123456' },
+      } as never);
+      expect(compactSubagentFromGroup.ok).toBe(true);
+      expect(compactSubagentFromGroup.result?.gbrain_checkpoint).toEqual({ status: 'skipped', reason: 'non_owner_session' });
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }

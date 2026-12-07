@@ -65,18 +65,22 @@
         "items": {
           "type": "string"
         },
-        "description": "Optional allowlist of owner agent IDs eligible for owner-scoped brain injection and compaction checkpoint spooling (fail-closed when set)"
+        "default": [
+          "main"
+        ],
+        "description": "Allowlist of OpenClaw agent IDs permitted to receive owner-scoped brain injection and compaction checkpoint spooling (defaults to [\"main\"])"
       },
       "ownerSessionPatterns": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Optional allowlist of owner sessionKey glob patterns eligible for owner-scoped brain injection (shared group, channel, and relay sessions always stay excluded)"
+        "description": "Optional allowlist of owner sessionKey glob patterns eligible for owner-scoped brain injection (shared groups, channels, relays, webhooks, non-owner senders, and non-owner spawn lineage remain excluded)"
       },
       "strictOwnerScope": {
         "type": "boolean",
-        "description": "Require an explicit owner session signal (owner-private audience, main session key, or ownerSessionPatterns match) before injecting owner brain memory (default false)"
+        "default": false,
+        "description": "Also deny legacy calls without sessionKey, 3-segment local named sessions like agent:main:work, and subagent calls lacking verified owner parent lineage (non-owner agents, shared rooms, unverified DMs, bare custom keys, and multi-segment channel keys already fail closed by default)"
       }
     }
   },

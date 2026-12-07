@@ -2,8 +2,9 @@
  * Fail-closed session/room scope privacy gate for the OpenClaw context engine.
  *
  * Aligns with gbrain-skill-resolver structural session-key taxonomy so shared
- * groups, channels, relays, webhooks, unverified third-party DMs, and non-owner
- * agents never receive owner-scoped brain memory (reflex pointers, core memory,
+ * groups, channels, relays, webhooks, unverified third-party DMs, non-owner
+ * agents, unrecognized session keys, and subagents spawned from non-owner rooms
+ * never receive owner-scoped brain memory (reflex pointers, core memory,
  * learned/at-risk notices, checkpoint manifests, live calendar/tasks, backup
  * notices, or owner-corpus compaction spooling). Per-session Context Folding
  * and unfold(id) remain active on every session because their storage is
@@ -23,12 +24,19 @@ export type OpenClawSessionClass =
   | 'conversation'
   | 'unknown';
 
+export const DEFAULT_OWNER_AGENT_IDS: readonly string[] = ['main'];
+
 export interface SessionScopePolicy {
-  /** Optional allowlist of owner agent IDs (lowercased). Fail-closed when non-empty. */
+  /** Allowlist of owner agent IDs (lowercased). Defaults to ['main']. */
   ownerAgentIds?: readonly string[];
-  /** Optional allowlist of owner sessionKey glob patterns (* wildcard). Fail-closed when non-empty. */
+  /** Optional allowlist of owner sessionKey glob patterns (* wildcard). */
   ownerSessionPatterns?: readonly string[];
-  /** Require an explicit owner signal (owner-private audience, main key, or pattern match). */
+  /**
+   * When true, also denies legacy calls that omit sessionKey completely and
+   * subagent calls that lack verified owner parent lineage. Non-empty
+   * unrecognized session keys and non-owner agents fail closed by default
+   * regardless of this flag.
+   */
   strictOwnerScope?: boolean;
 }
 
@@ -36,6 +44,9 @@ export interface SessionScopeInput {
   sessionKey?: string | null;
   sessionId?: string | null;
   agentId?: string | null;
+  parentSessionKey?: string | null;
+  spawnedBy?: string | null;
+  requesterSessionKey?: string | null;
   memoryAudience?: { kind?: unknown } | null;
   inputProvenance?: { kind?: unknown } | null;
   channelContext?: { chat?: { type?: unknown } | null } | null;
@@ -76,6 +87,7 @@ const SHARED_GROUP_SEGMENTS = new Set([
 const SHARED_CHAT_TYPES = new Set(['group', 'supergroup', 'channel', 'room', 'space', 'public']);
 
 const MAX_PATTERN_LEN = 256;
+const MAX_LINEAGE_DEPTH = 4;
 
 function normalizeStringList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -88,14 +100,61 @@ function normalizeStringList(raw: unknown): string[] {
   return out;
 }
 
+function readFirstString(sources: Array<Record<string, unknown> | null | undefined>, keys: readonly string[]): string | undefined {
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    for (const k of keys) {
+      const v = src[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+  }
+  return undefined;
+}
+
+function readFirstObject<T>(sources: Array<Record<string, unknown> | null | undefined>, key: string): T | undefined {
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    const v = src[key];
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v as T;
+  }
+  return undefined;
+}
+
+function readFirstBoolean(sources: Array<Record<string, unknown> | null | undefined>, key: string): boolean | undefined {
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    if (typeof src[key] === 'boolean') return src[key] as boolean;
+  }
+  return undefined;
+}
+
+/**
+ * Extract all runtime/hook scope signals uniformly across assemble(), compact(),
+ * before_prompt_build, and before_model_request.
+ */
+export function readScopeContextFromRecords(
+  ...sources: Array<Record<string, unknown> | null | undefined>
+): Omit<SessionScopeInput, 'sessionKey' | 'sessionId' | 'policy'> {
+  return {
+    agentId: readFirstString(sources, ['agentId']),
+    parentSessionKey: readFirstString(sources, ['parentSessionKey', 'spawnedBy', 'requesterSessionKey', 'parentSession']),
+    memoryAudience: readFirstObject<{ kind?: unknown }>(sources, 'memoryAudience'),
+    inputProvenance: readFirstObject<{ kind?: unknown }>(sources, 'inputProvenance'),
+    channelContext: readFirstObject<{ chat?: { type?: unknown } | null }>(sources, 'channelContext'),
+    senderIsOwner: readFirstBoolean(sources, 'senderIsOwner'),
+    trigger: readFirstString(sources, ['trigger']),
+  };
+}
+
 /** Extract sanitized SessionScopePolicy from OpenClaw pluginConfig. */
 export function sessionScopePolicyFromPluginConfig(input?: PluginSessionScopeConfigInput | null): SessionScopePolicy {
   if (!input || typeof input !== 'object') return {};
+  const hasOwnerAgentIds = Array.isArray(input.ownerAgentIds);
   const ownerAgentIds = normalizeStringList(input.ownerAgentIds).map((id) => id.toLowerCase());
   const ownerSessionPatterns = normalizeStringList(input.ownerSessionPatterns).map((p) => p.slice(0, MAX_PATTERN_LEN));
   const strictOwnerScope = input.strictOwnerScope === true;
   return {
-    ...(ownerAgentIds.length > 0 ? { ownerAgentIds } : {}),
+    ...(hasOwnerAgentIds ? { ownerAgentIds } : {}),
     ...(ownerSessionPatterns.length > 0 ? { ownerSessionPatterns } : {}),
     ...(strictOwnerScope ? { strictOwnerScope: true } : {}),
   };
@@ -181,14 +240,7 @@ export function matchSessionGlob(pattern: string, value: string): boolean {
   return pi === p.length;
 }
 
-/**
- * Fail-closed owner-scope gate.
- *
- * Shared groups, channels, relays, webhooks, non-owner senders, conversation
- * audiences, unverified DMs, and unknown multi-segment channel keys are always
- * excluded from owner brain memory and owner-corpus compaction spooling.
- */
-export function classifySessionOwnerScope(input: SessionScopeInput): SessionScopeDecision {
+function classifyInternal(input: SessionScopeInput, depth: number): SessionScopeDecision {
   const rawKey = typeof input.sessionKey === 'string' ? input.sessionKey.trim() : '';
   const agentId = parseOpenClawAgentId(rawKey, input.agentId);
   const keyClass = classifyOpenClawSessionKeyClass(rawKey);
@@ -254,71 +306,119 @@ export function classifySessionOwnerScope(input: SessionScopeInput): SessionScop
     return { ownerBrainAllowed: false, sessionClass: keyClass, agentId, reason: 'session_key_' + keyClass };
   }
 
-  const allowedAgents = normalizeStringList(policy?.ownerAgentIds).map((id) => id.toLowerCase());
-  if (allowedAgents.length > 0 && (!agentId || !allowedAgents.includes(agentId))) {
-    return { ownerBrainAllowed: false, sessionClass: keyClass, agentId, reason: 'agent_not_in_owner_list' };
+  // Spawn / parent lineage check: a subagent spawned from a non-owner/shared room
+  // inherits that hard denial and can never bypass the parent room's privacy gate.
+  const parentKeyRaw =
+    (typeof input.parentSessionKey === 'string' && input.parentSessionKey.trim()) ||
+    (typeof input.spawnedBy === 'string' && input.spawnedBy.trim()) ||
+    (typeof input.requesterSessionKey === 'string' && input.requesterSessionKey.trim()) ||
+    '';
+  if (parentKeyRaw && depth < MAX_LINEAGE_DEPTH && parentKeyRaw.toLowerCase() !== rawKey.toLowerCase()) {
+    const parentDecision = classifyInternal({ sessionKey: parentKeyRaw, policy }, depth + 1);
+    if (!parentDecision.ownerBrainAllowed) {
+      return {
+        ownerBrainAllowed: false,
+        sessionClass: keyClass === 'unknown' ? parentDecision.sessionClass : keyClass,
+        agentId,
+        reason: 'non_owner_spawn_lineage',
+      };
+    }
+  }
+
+  const explicitOwnerAgents = policy?.ownerAgentIds !== undefined;
+  const allowedAgents = explicitOwnerAgents
+    ? normalizeStringList(policy.ownerAgentIds).map((id) => id.toLowerCase())
+    : [...DEFAULT_OWNER_AGENT_IDS];
+
+  const effectiveAgentId = agentId ?? (keyClass === 'main' ? 'main' : null);
+  if (effectiveAgentId) {
+    if (!allowedAgents.includes(effectiveAgentId)) {
+      return { ownerBrainAllowed: false, sessionClass: keyClass, agentId: effectiveAgentId, reason: 'agent_not_in_owner_list' };
+    }
+  } else if (explicitOwnerAgents) {
+    return { ownerBrainAllowed: false, sessionClass: keyClass, agentId: null, reason: 'agent_not_in_owner_list' };
   }
 
   const ownerPatterns = normalizeStringList(policy?.ownerSessionPatterns);
   const matchedOwnerPattern =
     ownerPatterns.length > 0 && rawKey.length > 0 && ownerPatterns.some((p) => matchSessionGlob(p, rawKey));
   if (ownerPatterns.length > 0 && !matchedOwnerPattern) {
-    return { ownerBrainAllowed: false, sessionClass: keyClass, agentId, reason: 'session_not_in_owner_patterns' };
+    return { ownerBrainAllowed: false, sessionClass: keyClass, agentId: effectiveAgentId, reason: 'session_not_in_owner_patterns' };
   }
 
   if (audienceKind === 'owner-private') {
-    return { ownerBrainAllowed: true, sessionClass: 'owner', agentId, reason: 'audience_owner_private' };
+    return { ownerBrainAllowed: true, sessionClass: 'owner', agentId: effectiveAgentId, reason: 'audience_owner_private' };
   }
 
   const hasExplicitOwnerAttestation = input.senderIsOwner === true || matchedOwnerPattern;
 
   if (keyClass === 'direct') {
     if (hasExplicitOwnerAttestation) {
-      return { ownerBrainAllowed: true, sessionClass: 'direct', agentId, reason: 'direct_verified_owner' };
+      return { ownerBrainAllowed: true, sessionClass: 'direct', agentId: effectiveAgentId, reason: 'direct_verified_owner' };
     }
-    return { ownerBrainAllowed: false, sessionClass: 'direct', agentId, reason: 'direct_unverified_owner' };
+    return { ownerBrainAllowed: false, sessionClass: 'direct', agentId: effectiveAgentId, reason: 'direct_unverified_owner' };
   }
 
   if (keyClass === 'conversation') {
     if (hasExplicitOwnerAttestation) {
-      return { ownerBrainAllowed: true, sessionClass: 'conversation', agentId, reason: 'conversation_verified_owner' };
+      return { ownerBrainAllowed: true, sessionClass: 'conversation', agentId: effectiveAgentId, reason: 'conversation_verified_owner' };
     }
-    return { ownerBrainAllowed: false, sessionClass: 'conversation', agentId, reason: 'session_key_conversation' };
+    return { ownerBrainAllowed: false, sessionClass: 'conversation', agentId: effectiveAgentId, reason: 'session_key_conversation' };
   }
 
   if (keyClass === 'main') {
-    return { ownerBrainAllowed: true, sessionClass: 'main', agentId, reason: 'session_key_main' };
+    return { ownerBrainAllowed: true, sessionClass: 'main', agentId: effectiveAgentId, reason: 'session_key_main' };
   }
 
-  if (keyClass === 'subagent' || keyClass === 'cron') {
-    if (policy?.strictOwnerScope && !hasExplicitOwnerAttestation) {
-      return { ownerBrainAllowed: false, sessionClass: keyClass, agentId, reason: 'strict_owner_scope' };
+  if (keyClass === 'subagent') {
+    if (policy?.strictOwnerScope && !parentKeyRaw && !hasExplicitOwnerAttestation) {
+      return { ownerBrainAllowed: false, sessionClass: 'subagent', agentId: effectiveAgentId, reason: 'strict_subagent_missing_lineage' };
     }
-    return { ownerBrainAllowed: true, sessionClass: keyClass, agentId, reason: 'session_key_' + keyClass };
+    return { ownerBrainAllowed: true, sessionClass: 'subagent', agentId: effectiveAgentId, reason: 'session_key_subagent' };
+  }
+
+  if (keyClass === 'cron') {
+    if (policy?.strictOwnerScope && !hasExplicitOwnerAttestation) {
+      return { ownerBrainAllowed: false, sessionClass: 'cron', agentId: effectiveAgentId, reason: 'strict_owner_scope' };
+    }
+    return { ownerBrainAllowed: true, sessionClass: 'cron', agentId: effectiveAgentId, reason: 'session_key_cron' };
   }
 
   if (!rawKey) {
     if (policy?.strictOwnerScope) {
-      return { ownerBrainAllowed: false, sessionClass: 'unknown', agentId, reason: 'strict_owner_scope_no_key' };
+      return { ownerBrainAllowed: false, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'strict_owner_scope_no_key' };
     }
-    return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId, reason: 'legacy_unscoped_session' };
+    return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'legacy_unscoped_session' };
   }
 
+  // 3-segment local owner-agent named sessions (e.g. agent:main:one) contain no
+  // channel/group/relay/dm/webhook segment and belong to an allowed owner agent;
+  // denied under strictOwnerScope: true unless explicitly attested.
   const parts = rawKey.toLowerCase().split(':');
-  const isLocalSingleSlug =
-    (parts[0] === 'agent' && parts.length === 3 && Boolean(parts[1]) && Boolean(parts[2])) ||
-    parts.length === 1;
-
-  if (isLocalSingleSlug) {
+  const isOwnerLocalNamedSession =
+    parts[0] === 'agent' && parts.length === 3 && Boolean(parts[1]) && Boolean(parts[2]);
+  if (isOwnerLocalNamedSession) {
     if (policy?.strictOwnerScope && !hasExplicitOwnerAttestation) {
-      return { ownerBrainAllowed: false, sessionClass: 'unknown', agentId, reason: 'strict_owner_scope' };
+      return { ownerBrainAllowed: false, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'strict_owner_scope' };
     }
-    return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId, reason: 'local_agent_session' };
+    return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'local_owner_agent_session' };
   }
 
   if (hasExplicitOwnerAttestation) {
-    return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId, reason: 'attested_owner_session' };
+    return { ownerBrainAllowed: true, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'attested_owner_session' };
   }
 
-  return { ownerBrainAllowed: false, sessionClass: 'unknown', agentId, reason: 'session_key_unverified_channel' };
+  return { ownerBrainAllowed: false, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'session_key_unverified' };
+}
+
+/**
+ * Fail-closed owner-scope gate.
+ *
+ * Shared groups, channels, relays, webhooks, non-owner senders, conversation
+ * audiences, non-owner agents, subagents spawned from non-owner sessions,
+ * unverified DMs, and unrecognized non-empty session keys are excluded from
+ * owner brain memory and owner-corpus compaction spooling by default.
+ */
+export function classifySessionOwnerScope(input: SessionScopeInput): SessionScopeDecision {
+  return classifyInternal(input, 0);
 }

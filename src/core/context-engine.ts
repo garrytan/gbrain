@@ -21,7 +21,7 @@ import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as Refl
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
 import { openClawCoreLane, type OpenClawCoreLane } from './context/openclaw-core.ts';
 import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, unfoldWithConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
-import { classifySessionOwnerScope, type SessionScopePolicy } from './context/session-scope.ts';
+import { classifySessionOwnerScope, readScopeContextFromRecords, type SessionScopePolicy } from './context/session-scope.ts';
 import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './context/turn-tail.ts';
 import { assembleTurn, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts';
@@ -1444,7 +1444,11 @@ export function createGBrainContextEngine(ctx: {
       const compactScope = classifySessionOwnerScope({
         sessionKey: foldKey,
         sessionId: foldSid,
-        agentId: params?.sessionTarget?.agentId,
+        ...readScopeContextFromRecords(
+          params?.runtimeContext as Record<string, unknown> | undefined,
+          params?.sessionTarget as Record<string, unknown> | undefined,
+          params as Record<string, unknown> | undefined,
+        ),
         policy: ctx.sessionScopePolicy,
       });
       let gbrainCheckpoint: Record<string, unknown>;

@@ -925,6 +925,93 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
     }
   });
 
+  test('skips stateful server-side provider payloads (previous_response_id, conversation, store:true, previous_interaction_id) so tail never persists remotely', () => {
+    const oaiPrev = {
+      model: 'gpt-6.2-astra',
+      previous_response_id: 'resp_prev_123',
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Next' }] }],
+    };
+    const r1 = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'openai',
+      payload: oaiPrev,
+      dynamicTail: '## Live Context\n- Ephemeral only',
+    });
+    expect(r1.applied).toBe(false);
+    expect(r1.reason).toBe('stateful_server_thread');
+    expect(r1.payload).toBe(oaiPrev);
+
+    const oaiConv = {
+      model: 'gpt-6.2-astra',
+      conversation: 'conv_abc',
+      input: 'Continue',
+    };
+    const r2 = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'openai',
+      payload: oaiConv,
+      dynamicTail: '## Live Context\n- Ephemeral only',
+    });
+    expect(r2.applied).toBe(false);
+    expect(r2.reason).toBe('stateful_server_thread');
+
+    const gStore = {
+      model: 'gemini-4-neon',
+      system_instruction: 'Frozen',
+      store: true,
+      input: [{ type: 'user_input', content: [{ type: 'text', text: 'Hi' }] }],
+    };
+    const r3 = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'google',
+      payload: gStore,
+      dynamicTail: '## Live Context\n- Ephemeral only',
+    });
+    expect(r3.applied).toBe(false);
+    expect(r3.reason).toBe('stateful_server_thread');
+
+    const gPrev = {
+      model: 'gemini-4-neon',
+      system_instruction: 'Frozen',
+      store: false,
+      previous_interaction_id: 'int_999',
+      input: [{ type: 'user_input', content: [{ type: 'text', text: 'Hi' }] }],
+    };
+    const r4 = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'google',
+      payload: gPrev,
+      dynamicTail: '## Live Context\n- Ephemeral only',
+    });
+    expect(r4.applied).toBe(false);
+    expect(r4.reason).toBe('stateful_server_thread');
+  });
+
+  test('process-wide silent-hook fallback prevents new sessions from losing turn 1 and caps degraded map at 64 entries', () => {
+    const coord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+    coord.stageTurnTail({
+      sessionId: 's1',
+      sessionKey: 'agent:main:main',
+      turnId: 'run-1',
+      preTurnMessageCount: 0,
+      dynamicTail: '## Live Context\n- Task',
+      estimatedTailTokens: 20,
+      withdrawalVersion: currentWithdrawalVersion(),
+      expectedMode: 'model_request',
+    });
+    // Next turn on s1 sees previous turn was never delivered -> degrades process-wide to prompt_build
+    expect(coord.checkPreviousTurnLiveness({ sessionId: 's1', sessionKey: 'agent:main:main' }, 'run-2')).toBe('prompt_build');
+    // Brand-new session s2 starts directly in prompt_build without dropping turn 1!
+    expect(coord.effectiveMode({ sessionId: 's2', sessionKey: 'agent:other:main' })).toBe('prompt_build');
+
+    // Degraded map stays bounded at <= 64 entries even after 100 distinct sessions degrade
+    const capCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: false });
+    for (let i = 0; i < 100; i += 1) {
+      capCoord.markModelRequestFallback({ sessionId: `sess-${i}` });
+    }
+    expect(capCoord.degradedEntryCount).toBeLessThanOrEqual(64);
+  });
+
   test('same-turn double-assemble before hook delivery does not falsely degrade delivery mode', async () => {
     const ws = makeWorkspace(['Double assemble task']);
     try {
