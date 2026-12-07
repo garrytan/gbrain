@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **274 commands**, **787 flags**, **4 `--json` fields**, **564 config keys**, and **969 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **274 commands**, **789 flags**, **4 `--json` fields**, **569 config keys**, and **975 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -164,7 +164,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | Command | Flags | Summary |
 | --- | --- | --- |
 | `gbrain identity` | — | Who gbrain takes the owner to be, and the signals behind it |
-| `gbrain import` | `--allow-noncanonical-root`, `--calls`, `--fresh`, `--include-gitignored`, `--json`, `--log-noop`, `--no-embed`, `--prefix`, `--source`, `--source-id`, `--workers` | Import a directory (or one file) of markdown into the brain. |
+| `gbrain import` | `--allow-noncanonical-root`, `--calls`, `--convert-documents`, `--fresh`, `--include-gitignored`, `--json`, `--log-noop`, `--no-embed`, `--prefix`, `--slug`, `--source`, `--source-id`, `--workers` | Import a directory (or one file) of markdown into the brain. |
 | `gbrain init` | — | Create brain (PGLite default, no server) |
 | `gbrain integrations` | — | Manage integration recipes (senses + reflexes) |
 | `gbrain integrity` | — | Run `gbrain integrity --help`. |
@@ -420,7 +420,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 ## Config key namespaces
 
-All 564 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
+All 569 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
 
 | Namespace | Keys |
 | --- | ---: |
@@ -460,6 +460,7 @@ All 564 contracted configuration keys grouped by namespace (read/write via `gbra
 | `hooks.*` | 1 |
 | `identity.*` | 1 |
 | `import.*` | 2 |
+| `ingestion.*` | 5 |
 | `integrations.*` | 1 |
 | `learning.*` | 1 |
 | `ledger.*` | 1 |
@@ -512,12 +513,12 @@ All 564 contracted configuration keys grouped by namespace (read/write via `gbra
 
 ## Exit codes
 
-Summary of all 969 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
+Summary of all 975 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
 
 | Exit code | Count | Registered codes |
 | ---: | ---: | --- |
 | 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 898 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +893 more |
+| 1 | 904 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +899 more |
 | 2 | 27 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +22 more |
 | 3 | 20 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, +15 more |
 | 4 | 1 | `push_unconfirmed` |
