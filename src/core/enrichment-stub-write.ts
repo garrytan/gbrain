@@ -34,7 +34,7 @@ import { isAvailable } from './ai/gateway.ts';
 import { authorizeWrite, submissionAuthority } from './persistence/authority.ts';
 import type { WriteAuthority } from './persistence/model.ts';
 import { defaultSourceMemberWriter, folderReadersStillHold, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
-  ownerOnlyWriteStillAllowed, remoteLabelsChecked } from './persistence/page-visibility.ts';
+  ownerOnlyWriteStillAllowed, pageNotVisibleError, remoteLabelsChecked, remoteTargetHidden } from './persistence/page-visibility.ts';
 import { deriveTrust, lowerToDerivedTier, recordTaintEdges } from './trust/taint.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { derivedGateInput } from './trust/derived-gate.ts';
@@ -87,9 +87,33 @@ function junkRefusal(error: ContentSanityBlockError): OperationError {
     'The operator set content_sanity.junk_disposition to reject, so this text refuses on every retry. Remove the matched junk from the text, then run extract_entities again.');
 }
 
-/** The stub row a call saved, by id, and its revision after the call's last step on it. */
-/** The row a stub write saved, and the caller's write authority its later steps check again (none for a caller left as before). */
-export interface WrittenStub { sourceId: string; slug: string; id: number; revision: string; authority?: WriteAuthority }
+/**
+ * The row the call's later steps (timeline entry, backlink) write to, by id, and its revision after the call's last step
+ * on it: the stub the call saved, or an existing page a checked caller found (existingEntityTarget). `authority` is the
+ * caller's write authority those steps check again (none for a caller left as before); `mustRead` makes them also check
+ * that the caller still reads the page, which a found page needs and the caller's own new stub does not.
+ */
+export interface WrittenStub { sourceId: string; slug: string; id: number; revision: string; authority?: WriteAuthority; mustRead?: boolean }
+
+/**
+ * The existing page a checked caller's extract_entities found at an entity's slug, as a target for the later steps
+ * (onWrittenStub): its row id and the revision read now, and the caller's write authority read as put_page reads it. Those
+ * steps then run only while the page is still that row at that revision, the caller still reads it, and its grant and
+ * source still allow the write, so a page replaced, made private, or moved past a revoked grant meanwhile takes nothing.
+ * Null for a caller the stub write leaves unchecked; 'missing' when the page is gone, or the caller may not see it.
+ */
+export async function existingEntityTarget(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string, slug: string,
+  id: number, plannedIncarnation: string | null): Promise<WrittenStub | 'missing' | null> {
+  if (!checksWriter(ctx)) return null;
+  const now = await writtenAt(engine, sourceId, slug, id);
+  if (!now) return 'missing';
+  try {
+    return { ...now, authority: await submissionAuthority(ctx, 'extract_entities', sourceId, plannedIncarnation ?? '', slug), mustRead: true };
+  } catch (error) {
+    if (codeOf(error) === 'page_not_found') return 'missing';
+    throw error;
+  }
+}
 
 /**
  * Writes one new stub page, lowers it to the derivation's tier and records its taint edges in the same transaction, and
@@ -195,7 +219,8 @@ function unreadable(slug: string): OperationError {
 
 /**
  * Runs `step` on the stub this call saved, only while the page at its slug is still that row at that revision and the
- * caller's grant and source still allow the write (grantStillHolds, as the stub write checked them): in one
+ * caller's grant and source still allow the write (grantStillHolds, as the stub write checked them), and, for a page the
+ * call found rather than saved (`mustRead`), the caller still reads it: in one
  * transaction that first locks the page key, as a page write does. Returns null, and runs nothing, when another writer
  * saved, replaced or deleted the page since, or the grant was revoked or the source archived or replaced; otherwise
  * `step`'s result, and the stub's revision moves to the one the step leaves.
@@ -208,7 +233,10 @@ export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, s
       await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }]);
       if (!await writtenAt(tx, stub.sourceId, stub.slug, stub.id).then(now => now?.revision === stub.revision)) return null;
       if (stub.authority) {
-        try { await grantStillHolds(tx, stub.authority, stub.slug); } catch (error) { refused = true; throw error; }
+        try {
+          await grantStillHolds(tx, stub.authority, stub.slug);
+          if (stub.mustRead && await remoteTargetHidden(tx, stub.authority.remote, stub.sourceId, stub.slug)) throw pageNotVisibleError();
+        } catch (error) { refused = true; throw error; }
       }
       const value = await step(tx);
       stub.revision = (await writtenAt(tx, stub.sourceId, stub.slug, stub.id))?.revision ?? stub.revision;

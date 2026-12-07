@@ -26,7 +26,7 @@ import { portableSegment, RESERVED_DEVICE_NAME, segmentByteBudget, truncateUtf8 
 // engine.putPage, so fresh entity pages land in the retrieval surface
 // (content_chunks + embeddings) — the #2163 concept-page precedent.
 import { serializeMarkdown } from './markdown.ts';
-import { EntityCreateRaced, onWrittenStub, stubPlanSource, writeEntityStub, type WrittenStub } from './enrichment-stub-write.ts';
+import { EntityCreateRaced, existingEntityTarget, onWrittenStub, stubPlanSource, writeEntityStub, type WrittenStub } from './enrichment-stub-write.ts';
 // #4222: shared generic-token reject list — same list gates the by-mention
 // gazetteer and drives the junk_entity_hubs doctor check.
 import { isJunkEntityName } from './entity-name-quality.ts';
@@ -327,12 +327,18 @@ async function planEntityOnce(
     if (live.slug !== slug) { slug = live.slug; existingPage = await engine.getPage(slug, { sourceId }); }
   }
   let action: 'created' | 'updated' | 'skipped';
-  // The stub this call saved: its timeline entry and backlink go to that row only (onWrittenStub).
+  // The row the timeline entry and backlink go to, and only to (onWrittenStub): the stub this call saved, or the existing
+  // page a checked caller found, at the revision read now.
   let stub: WrittenStub | null = null;
 
   if (existingPage) {
     // UPDATE path — add timeline entry
     action = 'updated';
+    if (!managed) {
+      const target = await existingEntityTarget(engine, ctx, sourceId, slug, Number(existingPage.id), plannedIncarnation);
+      if (target === 'missing') return notFound();
+      stub = target;
+    }
   } else {
     // #4222: refuse to MINT a page for a junk entity name — a single
     // generic token ("Will", "Info", "Chief", "Unknown") or a bare

@@ -19,10 +19,15 @@
  *    would otherwise land shared under a writer who is no longer the owner.
  *  - Regression (B2): the readers were decided only at preparation, and the stub write's commit check read the grant,
  *    the incarnation and the archive flag, none of which federation or owner_only changes.
+ *  - Contract (C2): when extract_entities finds a page that already exists at an entity's slug, its timeline entry and
+ *    backlink go to that page only while it is the row and revision the call found, the caller still reads it, and the
+ *    caller's grant still allows the write. A page made private to another member, or a key revoked, while the call
+ *    runs takes no timeline entry and no backlink.
  *  - Seam: none for F2. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
  *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
- *    commit; the wrapped reads return their real answers.
+ *    commit; C2 times a real page write or key revocation the same way, just before the call's first write
+ *    transaction after it read the entity page (beforeWriteAfterRead). The wrapped calls keep their real answers.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -33,7 +38,7 @@ import { createSource, parityArms, resetArm, type ParityBackend } from './harnes
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
-import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
@@ -114,8 +119,9 @@ async function write(engine: BrainEngine, member: string, tool: 'put_page' | 'ex
 }
 
 /** extract_entities by `member`'s bound token: 'written' with the reply text, or the error code it was refused with. */
-async function extract(engine: BrainEngine, member: string, text: string, sourceSlug = 'notes/lunch'): Promise<{ outcome: string; reply: string }> {
+async function extract(engine: BrainEngine, member: string, text: string, sourceSlug = 'notes/lunch', onToken?: (id: string) => void): Promise<{ outcome: string; reply: string }> {
   const minted = await mintLegacyToken(engine, { name: `k-${member}-extract-${Math.random().toString(36).slice(2)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [SRC] });
+  onToken?.(minted.id);
   await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
   const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
   return dispatchToolCall(engine, 'extract_entities', { text, source_slug: sourceSlug }, { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] })
@@ -223,6 +229,71 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
         .toEqual({ backend: arm.backend, owner: 'written' });
       expect({ backend: arm.backend, readers: (await arm.engine.getPage('notes/by-alice', { sourceId: SRC }))?.frontmatter?.readable_by ?? 'no reader limit' })
         .toEqual({ backend: arm.backend, readers: 'no reader limit' });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+/**
+ * Runs `change` once, just before the first engine.transaction the call opens after it read the page at `slug`: the call
+ * has looked at the entity page (and the source page) and is about to write.
+ */
+function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => Promise<unknown>): { fired: () => boolean; restore: () => void } {
+  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const getPage = target.getPage!, transaction = target.transaction!;
+  let armed = false, fired = false;
+  target.getPage = async function (this: unknown, ...args: unknown[]) {
+    const result = await getPage.apply(this, args);
+    if (args[0] === slug) armed = true;
+    return result;
+  };
+  target.transaction = async function (this: unknown, ...args: unknown[]) {
+    if (armed && !fired) { fired = true; await change(); }
+    return transaction.apply(this, args);
+  };
+  return { fired: () => fired, restore: () => { target.getPage = getPage; target.transaction = transaction; } };
+}
+
+/** The timeline rows and links the call left between the entity page `slug` and notes/lunch. */
+async function mentionWrites(engine: BrainEngine, slug: string): Promise<{ timeline: number; links: number }> {
+  const rows = await engine.getTimeline(slug, { limit: 100, sourceId: SRC } as never).catch(() => []);
+  const links = await engine.getLinks(slug, { sourceId: SRC } as never).catch(() => []);
+  return { timeline: rows.filter(r => r.source === 'notes/lunch' || String(r.summary).includes('Lunch')).length,
+    links: links.filter(l => l.to_slug === 'notes/lunch').length };
+}
+
+const OWNER_PAGE = { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example works on the harbor.', timeline: '', frontmatter: {} };
+
+describe('engine parity: C2, the timeline entry and backlink extract_entities adds to an existing page are checked at the write', () => {
+  test('an existing page made private to another member while the call runs takes no timeline entry and no backlink, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      const race = beforeWriteAfterRead(arm.engine, STUB, () => arm.engine.putPage(STUB,
+        { ...OWNER_PAGE, compiled_truth: 'Private notes on Kim Example.', frontmatter: { readable_by: ['member:alice-example'] } } as never, { sourceId: SRC }));
+      let outcome: string;
+      try { ({ outcome } = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.')); } finally { race.restore(); }
+      expect({ backend: arm.backend, fired: race.fired(), outcome, ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'written', timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a key revoked while the call runs adds no timeline entry and no backlink to an existing page, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
+      let tokenId = '';
+      const race = beforeWriteAfterRead(arm.engine, STUB, () => revokeLegacyTokenById(arm.engine, tokenId));
+      try { await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', 'notes/lunch', id => { tokenId = id; }); } finally { race.restore(); }
+      expect({ backend: arm.backend, fired: race.fired(), ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, fired: true, timeline: 0, links: 0 });
+      // Without the change the same call adds both.
+      await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.');
+      expect({ backend: arm.backend, ...await mentionWrites(arm.engine, STUB) }).toEqual({ backend: arm.backend, timeline: 1, links: 1 });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
