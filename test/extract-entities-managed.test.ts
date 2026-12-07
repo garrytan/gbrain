@@ -274,6 +274,68 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     expect(hidden).toEqual(missing);
   }, 240_000);
 
+  // A duplicate is a row the call did not insert. A retry lowers it only while the member still reads the page (rechecked
+  // under the page's lock, after the write was admitted), and only from agent_written, the tier the door stamps.
+  const faultedThenRetried = async (between: (engine: BrainEngine, ctx: OperationContext) => Promise<() => void>) => {
+    let tiers: unknown;
+    await managedBrain(async ({ engine, ctx }) => {
+      await seedEntity(ctx);
+      await memberKey(engine);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const call = () => rawCall(live.base, 'extract_entities', { text: ALICE_TEXT, source_slug: 'meetings/absent' });
+        const lowering = taint.lowerToDerivedTier;
+        const spy = spyOn(taint, 'lowerToDerivedTier').mockImplementation(async (...args) => {
+          if (args[1] === 'timeline_entries') throw new Error('lowering fault');
+          return lowering(...args);
+        });
+        let first: Awaited<ReturnType<typeof call>>;
+        try { first = await call(); } finally { spy.mockRestore(); }
+        const afterFault = (await timeline(engine, 'people/alice-example')).map(t => t.trust_tier);
+        const restore = await between(engine, ctx);
+        let retry: Awaited<ReturnType<typeof call>>;
+        try { retry = await call(); } finally { restore(); }
+        tiers = { firstOk: first.ok, retryOk: retry.ok, afterFault, afterRetry: (await timeline(engine, 'people/alice-example')).map(t => t.trust_tier) };
+      } finally { await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+    return tiers;
+  };
+
+  test('a retry never lowers an existing timeline entry on a page made private after the write was admitted', async () => {
+    const tiers = await faultedThenRetried(async engine => {
+      // The owner makes the page private right after the retry's lowering write is admitted, before it takes the page's lock.
+      const authority = await import('../src/core/persistence/authority.ts');
+      const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const hiddenRead = target.readPageHiddenFromCaller!;
+      let madePrivate = false;
+      const admit = authority.submissionAuthority;
+      const spy = spyOn(authority, 'submissionAuthority').mockImplementation(async (...args) => {
+        const out = await admit(...args);
+        if (args[1] === 'extract_entities') madePrivate = true;
+        return out;
+      });
+      target.readPageHiddenFromCaller = async function (this: unknown, ...args: unknown[]) {
+        return (madePrivate && args[1] === 'people/alice-example') || await hiddenRead.apply(this, args);
+      };
+      return () => { spy.mockRestore(); target.readPageHiddenFromCaller = hiddenRead; };
+    });
+    expect(tiers).toEqual({ firstOk: false, retryOk: true, afterFault: ['agent_written'], afterRetry: ['agent_written'] });
+  }, 240_000);
+
+  test('a retry never lowers an identical timeline entry another writer saved at a higher tier', async () => {
+    const tiers = await faultedThenRetried(async (_engine, ctx) => {
+      // The owner's curated write of the same entry, through the coordinator (a managed brain refuses a direct write): the
+      // row is saved again at operator_curated, as another writer's identical entry would be.
+      const { coordinatedDatabaseWrite } = await import('../src/core/persistence/database-write.ts');
+      await coordinatedDatabaseWrite(ctx, 'add_timeline_entry', 'people/alice-example', ['people/alice-example'], tx => tx.executeRaw(
+        `WITH old AS (DELETE FROM timeline_entries WHERE page_id=(SELECT id FROM pages WHERE slug='people/alice-example') RETURNING page_id, date, source, summary, detail)
+          INSERT INTO timeline_entries (page_id, date, source, summary, detail) SELECT page_id, date, source, summary, detail FROM old`),
+        { tier: 'operator_curated', origin: { channel: 'operator' } });
+      return () => {};
+    });
+    expect(tiers).toEqual({ firstOk: false, retryOk: true, afterFault: ['agent_written'], afterRetry: ['operator_curated'] });
+  }, 240_000);
+
   // D2: the reply's backlinkCreated for a source page the member cannot read matches the one a missing source page gets,
   // even when the entity page already links to it (a link the owner made earlier, which the member cannot see).
   test('a member key\'s reply never says a backlink was made to a source page the member cannot read', async () => {

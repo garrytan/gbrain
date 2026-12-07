@@ -29,7 +29,7 @@
 
 ### Known limit
 - On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before.
-- On a brain with managed persistence, when the trust level of the source page is unknown, a timeline entry added to an existing page is lowered in a second save. A refusal between the two saves leaves that entry at the higher level until the call runs again; running it again lowers the entry it finds already saved.
+- On a brain with managed persistence, when the trust level of the source page is unknown, a timeline entry added to an existing page is lowered in a second save. A refusal between the two saves leaves that entry at the higher level until the call runs again. Running it again lowers the entry it finds already saved, but only while the caller can still read the page and only from the level an agent's save gets, so an entry another writer saved at a higher level keeps that level.
 - A member who saves a new page under a folder rule that does not list the member gets the page saved but cannot read it back. Name extraction reports `created`, and put_page reports a normal save. The rule still decides who reads the page.
 - A large upload that goes through the streamed path does not check again, at the save, the folder rule or the source sharing that decides its readers.
 - If the normal save of a new page from name extraction fails, the plain save does not add a `page.published` row to the belief history.
