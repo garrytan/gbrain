@@ -327,7 +327,7 @@ describe('shadow seed under limited reads of the marks', () => {
     expect(checks).toBe(2);
   });
 
-  test('a table check after fingerprint configuration reports a partial outcome before rows import', async () => {
+  test('a failed preflight table check refuses before fingerprint configuration', async () => {
     await fill();
     const wrapTx = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
       get(target, prop, receiver) {
@@ -343,9 +343,12 @@ describe('shadow seed under limited reads of the marks', () => {
       },
     });
     const target = fakeTarget(PAGES_ONLY);
+    let configured = false;
+    target.configureSeedFingerprintContext = async () => { configured = true; };
     const error = await runSeed(engine, target, { primaryEngine: 'pglite' }).then(() => 'finished', e => e);
-    expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.links'], outcome: 'partial' });
+    expect(error).toMatchObject({ code: 'seed_reads_limited', tables: ['public.links'], outcome: 'none' });
     expect(target.sent).toEqual({});
+    expect(configured).toBe(false);
   });
 
   test('marks that become readable after an unreadable probe restart the seed instead of being read unlocked', async () => {
