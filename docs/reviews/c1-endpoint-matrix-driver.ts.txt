@@ -1,7 +1,9 @@
 /**
  * C1 endpoint matrix driver (diagnostic only; not a test file).
  *
- * Runs the fresh-init path on one cut tree, on three arms: PGLite twice (a = reference, b = noise control) and Rust.
+ * Runs the fresh-init path on one cut tree, on five arms: PGLite twice (a = reference, b = noise control), Rust, and
+ * PostgreSQL twice (a = compared, b = its own noise control; each brain is a scratch database in a local container,
+ * created before init and dropped after the run; no real data).
  * Each arm: a fresh empty HOME, a real `gbrain init` (no config file written by hand), then the six C1 verbs over the
  * CLI (brain A) and over an MCP stdio `gbrain serve` (reads, remember and recall on brain A after the CLI steps;
  * import as `put_pages` on a second fresh brain B). Embeddings come from a local fixed-vector server (no provider).
@@ -16,7 +18,10 @@
  * No regex runs over arbitrary text for numbers; MCP compares the whole result (every content block, structuredContent,
  * isError).
  *
- * Usage: bun driver.ts <cutTree> <outDir>
+ * Stderr: every CLI step's and init's full stderr, and every MCP serve's full stderr (whole stream, plus the slice that
+ * arrived during each call), compared byte for byte after the same two substitutions; differing lines are named by class.
+ *
+ * Usage: bun driver.ts <cutTree> <outDir> [postgresAdminUrl]
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,6 +29,7 @@ import { join } from 'node:path';
 
 const W = process.argv[2];
 const OUT = process.argv[3];
+const PG_ADMIN = process.argv[4] ?? '';
 mkdirSync(OUT, { recursive: true });
 const { Client } = await import(join(W, 'node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js'));
 const { StdioClientTransport } = await import(join(W, 'node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js'));
@@ -81,12 +87,24 @@ const embedder = Bun.serve({
 });
 const embedderUrl = `http://127.0.0.1:${embedder.port}/v1`;
 
-type Arm = 'pglite-a' | 'pglite-b' | 'rust';
+type Arm = 'pglite-a' | 'pglite-b' | 'rust' | 'postgres-a' | 'postgres-b';
+const createdDbs: string[] = [];
+async function psql(sql: string): Promise<void> {
+  const p = Bun.spawn(['docker', 'exec', 'c1m-pg', 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-qAt', '-c', sql], { stdout: 'pipe', stderr: 'pipe' });
+  const [o, e, c] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  if (c !== 0) throw new Error(`psql failed (${c}): ${e || o}`);
+}
+async function scratchDb(arm: Arm, tag: string): Promise<{ url: string; name: string }> {
+  const name = `c1m_${arm.replace('-', '_')}_${tag}_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  await psql(`CREATE DATABASE ${name}`); createdDbs.push(name);
+  const u = new URL(PG_ADMIN); u.pathname = `/${name}`;
+  return { url: u.toString(), name };
+}
 function childEnv(home: string): Record<string, string> {
   return { HOME: home, GBRAIN_HOME: '', TMPDIR: join(home, 'tmp'), PATH: process.env.PATH ?? '', LANG: 'C.UTF-8', TZ: 'UTC',
     OLLAMA_BASE_URL: embedderUrl, GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_RUST_ENGINE_ADDON: ADDON };
 }
-interface Step { verb: string; surface: 'cli' | 'mcp' | 'setup'; name: string; code: number; out: string; err: string; ms: number }
+interface Step { verb: string; surface: 'cli' | 'mcp' | 'setup'; name: string; code: number; out: string; err: string; ms: number; stderr?: string }
 
 async function gbrain(home: string, args: string[], timeoutMs = 120_000): Promise<{ code: number; stdout: string; stderr: string; ms: number }> {
   const t = Date.now();
@@ -131,7 +149,11 @@ const MCP_STEPS: Array<{ verb: string; name: string; tool: string; args: Record<
 ];
 const IMPORT_REQUEST_ID = '0c1e0000-0000-4000-8000-00000000c1a1';
 
-function sub(text: string, home: string, store: string): string { return text.split(store).join('<store>').split(home).join('<home>'); }
+function sub(text: string, home: string, store: string): string {
+  // store may be 'url|dbname' on PostgreSQL: both spellings become <store>.
+  let t = text; for (const s of store.split('|')) if (s) t = t.split(s).join('<store>');
+  return t.split(home).join('<home>');
+}
 function textOf(res: any): string { return (res?.content ?? []).map((c: any) => c.text ?? '').join('\n'); }
 
 async function settled(client: any, requestId: string, ms = 20_000): Promise<string> {
@@ -158,9 +180,11 @@ async function withServe(home: string, store: string, push: (s: Step) => void, b
   const call = async (verb: string, name: string, tool: string, args: Record<string, unknown>) => {
     const t = Date.now();
     try {
+      const at = stderr.length;
       const res = await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 60_000 });
+      await Bun.sleep(50); // let stderr written before the reply reach the pipe
       const out = sub(JSON.stringify(res, null, 1), home, store);
-      push({ verb, surface: 'mcp', name, code: res.isError ? 1 : 0, out, err: res.isError ? sub(textOf(res), home, store).slice(0, 1500) : '', ms: Date.now() - t });
+      push({ verb, surface: 'mcp', name, code: res.isError ? 1 : 0, out, err: res.isError ? sub(textOf(res), home, store).slice(0, 1500) : '', ms: Date.now() - t, stderr: sub(stderr.slice(at), home, store) });
       return res;
     } catch (e) {
       push({ verb, surface: 'mcp', name, code: -1, out: '', err: `${(e as Error).message} | serve stderr: ${sub(stderr, home, store).slice(-1500)}`, ms: Date.now() - t });
@@ -172,25 +196,48 @@ async function withServe(home: string, store: string, push: (s: Step) => void, b
     await body(call);
   } catch (e) {
     push({ verb: 'serve', surface: 'mcp', name: `${label} connect`, code: -1, out: '', err: `${(e as Error).message} | serve stderr: ${sub(stderr, home, store).slice(-1500)}`, ms: 0 });
-  } finally { await client.close().catch(() => {}); }
-  writeFileSync(join(OUT, `${label}.serve-stderr.txt`), sub(stderr, home, store));
+  } finally {
+    // End stdin and wait (up to 30 s) for the serve to exit on its own, so a slow clean shutdown is not cut off by the
+    // SDK's 2 s SIGTERM; the exit code/signal and the time to exit are recorded as their own step.
+    const proc = (transport as any)._process; const t = Date.now(); let exit = 'no process';
+    if (proc) {
+      if (proc.exitCode !== null || proc.signalCode !== null) exit = `exit ${proc.exitCode} signal ${proc.signalCode}`;
+      else {
+        const done = new Promise<string>(r => proc.once('exit', (c: number | null, sg: string | null) => r(`exit ${c} signal ${sg}`)));
+        proc.stdin?.end();
+        exit = await Promise.race([done, Bun.sleep(30_000).then(() => 'still running after 30000 ms')]);
+      }
+    }
+    push({ verb: 'serve', surface: 'mcp', name: `serve exit (${label.slice(-1)})`, code: 0, out: exit, err: '', ms: Date.now() - t });
+    await client.close().catch(() => {});
+  }
+  await Bun.sleep(100);
+  const full = sub(stderr, home, store);
+  writeFileSync(join(OUT, `${label}.serve-stderr.txt`), full);
+  push({ verb: 'serve', surface: 'mcp', name: `serve stderr (${label.slice(-1)})`, code: 0, out: '', err: '', ms: 0, stderr: full });
 }
 
 async function runArm(arm: Arm): Promise<Step[]> {
   const steps: Step[] = [];
   const push = (s: Step) => steps.push(s);
-  const isRust = arm === 'rust';
-  const initArgs = isRust ? ['init', '--rust', '--embedding-model', MODEL, '--json'] : ['init', '--pglite', '--db-only', '--embedding-model', MODEL, '--json'];
+  const isRust = arm === 'rust', isPg = arm.startsWith('postgres');
+  const initFor = async (tag: string, home: string): Promise<{ args: string[]; store: string }> => {
+    if (isRust) return { args: ['init', '--rust', '--embedding-model', MODEL, '--json'], store: join(home, '.gbrain', 'brain.rust') };
+    if (!isPg) return { args: ['init', '--pglite', '--db-only', '--embedding-model', MODEL, '--json'], store: join(home, '.gbrain', 'brain.pglite') };
+    const db = await scratchDb(arm, tag);
+    // The C1 proof test's PostgreSQL init argv (test/rust-fresh-init-e2e.serial.test.ts initArgs).
+    return { args: ['init', '--url', db.url, '--db-only', '--non-interactive', '--embedding-model', MODEL, '--json'], store: `${db.url}|${db.name}` };
+  };
   const mkHome = (tag: string) => { const h = mkdtempSync(join(scratch, `${arm}-${tag}-`)); mkdirSync(join(h, 'tmp')); return h; };
   // Brain A: CLI verbs, then MCP reads/remember/recall.
   const homeA = mkHome('a');
-  const storeA = join(homeA, '.gbrain', isRust ? 'brain.rust' : 'brain.pglite');
-  const init = await gbrain(homeA, initArgs);
-  push({ verb: 'init', surface: 'setup', name: 'init (brain A)', code: init.code, out: sub(init.stdout, homeA, storeA), err: sub(init.stderr, homeA, storeA).slice(-2000), ms: init.ms });
+  const ia = await initFor('a', homeA); const storeA = ia.store;
+  const init = await gbrain(homeA, ia.args);
+  push({ verb: 'init', surface: 'setup', name: 'init (brain A)', code: init.code, out: sub(init.stdout, homeA, storeA), err: sub(init.stderr, homeA, storeA).slice(-2000), ms: init.ms, stderr: sub(init.stderr, homeA, storeA) });
   if (init.code === 0) {
     for (const s of CLI_STEPS) {
       const r = await gbrain(homeA, s.args.map(a => (a === '<corpus>' ? corpus : a)));
-      push({ verb: s.verb, surface: 'cli', name: s.name, code: r.code, out: sub(r.stdout, homeA, storeA), err: sub(r.stderr, homeA, storeA).slice(-2000), ms: r.ms });
+      push({ verb: s.verb, surface: 'cli', name: s.name, code: r.code, out: sub(r.stdout, homeA, storeA), err: sub(r.stderr, homeA, storeA).slice(-2000), ms: r.ms, stderr: sub(r.stderr, homeA, storeA) });
     }
     await withServe(homeA, storeA, push, async call => {
       for (const s of MCP_STEPS) {
@@ -205,9 +252,9 @@ async function runArm(arm: Arm): Promise<Step[]> {
   }
   // Brain B: import over MCP (put_pages) into a second fresh brain, then read back.
   const homeB = mkHome('b');
-  const storeB = join(homeB, '.gbrain', isRust ? 'brain.rust' : 'brain.pglite');
-  const initB = await gbrain(homeB, initArgs);
-  push({ verb: 'init', surface: 'setup', name: 'init (brain B)', code: initB.code, out: sub(initB.stdout, homeB, storeB), err: sub(initB.stderr, homeB, storeB).slice(-2000), ms: initB.ms });
+  const ib = await initFor('b', homeB); const storeB = ib.store;
+  const initB = await gbrain(homeB, ib.args);
+  push({ verb: 'init', surface: 'setup', name: 'init (brain B)', code: initB.code, out: sub(initB.stdout, homeB, storeB), err: sub(initB.stderr, homeB, storeB).slice(-2000), ms: initB.ms, stderr: sub(initB.stderr, homeB, storeB) });
   if (initB.code === 0) {
     await withServe(homeB, storeB, push, async call => {
       const pages = Object.keys(PAGES).sort().map(p => ({ slug: p.replace(/\.md$/, ''), content: PAGES[p] }));
@@ -263,14 +310,14 @@ function walk(a: any, b: any, path: string, out: Diff[]) {
   out.push({ path, a, b });
 }
 function lastKey(path: string): string { const m = path.match(/\.([A-Za-z_][A-Za-z0-9_]*)$/); return m ? m[1] : ''; }
-function diffSteps(ref: Step, other: Step, ctl?: Step): { verdict: string; diffs: Diff[]; rawEqual: boolean } {
+function diffSteps(ref: Step, other: Step, ctls: Array<[Step | undefined, Step | undefined]> = []): { verdict: string; diffs: Diff[]; rawEqual: boolean } {
   if (other.out === ref.out && other.code === ref.code) return { verdict: 'PASS', diffs: [], rawEqual: true };
   const diffs: Diff[] = [];
   if (other.code !== ref.code) diffs.push({ path: '<exit code>', a: ref.code, b: other.code, kind: 'real' });
   const A = parseDeep(ref.out), B = parseDeep(other.out);
   walk(A, B, '$', diffs);
   const ctlPaths = new Set<string>();
-  if (ctl) { const c: Diff[] = []; walk(A, parseDeep(ctl.out), '$', c); for (const d of c) ctlPaths.add(d.path); }
+  for (const [x, y] of ctls) if (x && y) { const c: Diff[] = []; walk(parseDeep(x.out), parseDeep(y.out), '$', c); for (const d of c) ctlPaths.add(d.path); }
   for (const d of diffs) {
     if (d.kind) continue;
     if (ctlPaths.has(d.path)) d.kind = 'volatile';
@@ -280,6 +327,49 @@ function diffSteps(ref: Step, other: Step, ctl?: Step): { verdict: string; diffs
   }
   const real = diffs.filter(d => d.kind === 'real'), score = diffs.filter(d => d.kind === 'score');
   return { verdict: real.length ? 'FAIL' : score.length ? 'FAIL-score' : 'PASS', diffs, rawEqual: false };
+}
+
+// ---------- stderr compare (byte for byte; differing lines named by class) ----------
+const MASKS: Array<[string, RegExp, string]> = [
+  ['iso-time', /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?/g, '<ISO>'],
+  ['uuid', /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<UUID>'],
+  ['timing', /\b\d+(\.\d+)?\s?(ms|s|sec|secs|seconds)\b/g, '<T>'],
+];
+function mask(l: string): { m: string; cls: string[] } {
+  let m = l; const cls: string[] = [];
+  for (const [n, re, r] of MASKS) { const x = m.replace(re, r); if (x !== m) { cls.push(n); m = x; } }
+  return { m, cls };
+}
+function lineDiff(a: string[], b: string[]): { removed: string[]; added: string[] } {
+  const n = a.length, m = b.length;
+  if (n * m > 25_000_000) return { removed: a.filter(x => !b.includes(x)), added: b.filter(x => !a.includes(x)) };
+  const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const removed: string[] = [], added: string[] = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) { if (a[i] === b[j]) { i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) removed.push(a[i++]); else added.push(b[j++]); }
+  while (i < n) removed.push(a[i++]); while (j < m) added.push(b[j++]);
+  return { removed, added };
+}
+interface ErrLine { side: 'ref' | 'other'; line: string; kind: string }
+function diffStderr(ref: string | undefined, other: string | undefined, ctls: Array<[string | undefined, string | undefined]>): { verdict: string; lines: ErrLine[] } | undefined {
+  if (ref === undefined || other === undefined) return undefined;
+  if (ref === other) return { verdict: 'BYTE-EQUAL', lines: [] };
+  const { removed, added } = lineDiff(ref.split('\n'), other.split('\n'));
+  const ctlLines = new Set<string>();
+  for (const [x, y] of ctls) if (x !== undefined && y !== undefined && x !== y) { const d = lineDiff(x.split('\n'), y.split('\n')); for (const l of [...d.removed, ...d.added]) ctlLines.add(l); }
+  const lines: ErrLine[] = [];
+  const classify = (side: 'ref' | 'other', l: string, opposite: string[]) => {
+    if (ctlLines.has(l)) return lines.push({ side, line: l, kind: 'volatile:control' });
+    if (opposite.includes(l)) return lines.push({ side, line: l, kind: 'volatile:order' });
+    const ml = mask(l);
+    if (ml.cls.length && opposite.some(o => mask(o).m === ml.m)) return lines.push({ side, line: l, kind: `volatile:${ml.cls.join('+')}` });
+    return lines.push({ side, line: l, kind: 'real' });
+  };
+  for (const l of removed) classify('ref', l, added);
+  for (const l of added) classify('other', l, removed);
+  const real = lines.filter(x => x.kind === 'real');
+  return { verdict: real.length ? 'DIFF' : 'EQUAL-AFTER-NAMED', lines };
 }
 const REFUSAL = /(engine_capability_missing|raw_sql|capability_missing|not supported on (the )?rust|unsupported_engine|engine_unsupported|rust_engine_[a-z_]+)/i;
 function firstError(s: Step): string {
@@ -293,39 +383,54 @@ function fileLine(s: Step): string {
 }
 
 const T0 = Date.now();
-const results: Record<Arm, Step[]> = { 'pglite-a': [], 'pglite-b': [], rust: [] };
-for (const arm of ['pglite-a', 'pglite-b', 'rust'] as Arm[]) {
-  const t = Date.now();
-  results[arm] = await runArm(arm);
-  writeFileSync(join(OUT, `${arm}.json`), JSON.stringify(results[arm], null, 1));
-  console.error(`${arm} done in ${Date.now() - t} ms (${results[arm].length} steps)`);
+const ARMS: Arm[] = PG_ADMIN ? ['pglite-a', 'pglite-b', 'rust', 'postgres-a', 'postgres-b'] : ['pglite-a', 'pglite-b', 'rust'];
+const results: Record<Arm, Step[]> = { 'pglite-a': [], 'pglite-b': [], rust: [], 'postgres-a': [], 'postgres-b': [] };
+try {
+  for (const arm of ARMS) {
+    const t = Date.now();
+    results[arm] = await runArm(arm);
+    writeFileSync(join(OUT, `${arm}.json`), JSON.stringify(results[arm], null, 1));
+    console.error(`${arm} done in ${Date.now() - t} ms (${results[arm].length} steps)`);
+  }
+} finally {
+  for (const d of createdDbs) await psql(`DROP DATABASE IF EXISTS ${d} WITH (FORCE)`).catch(e => console.error(`drop ${d}: ${(e as Error).message}`));
 }
 const key = (s: Step) => `${s.surface}|${s.name}`;
-const ctlMap = new Map(results['pglite-b'].map(s => [key(s), s]));
-const rustMap = new Map(results.rust.map(s => [key(s), s]));
+const maps = Object.fromEntries(ARMS.map(a => [a, new Map(results[a].map(s => [key(s), s]))])) as Record<Arm, Map<string, Step>>;
+function judge(ref: Step, k: string, arm: 'rust' | 'postgres-a', row: any, prefix: string) {
+  const r = maps[arm].get(k);
+  const ctlB = maps['pglite-b'].get(k);
+  const pairs: Array<[Step | undefined, Step | undefined]> = [[ref, ctlB]];
+  if (arm === 'postgres-a') pairs.push([r, maps['postgres-b']?.get(k)]);
+  if (!r) { row[`${prefix}verdict`] = 'NOT RUN'; row[`${prefix}why`] = 'an earlier step stopped this path (init or serve connect)'; return; }
+  row[`${prefix}code`] = r.code; row[`${prefix}ms`] = r.ms;
+  const se = diffStderr(ref.stderr, r.stderr, pairs.map(([x, y]) => [x?.stderr, y?.stderr]));
+  if (se) { row[`${prefix}stderr`] = se.verdict; row[`${prefix}stderrLines`] = se.lines; }
+  if (r.code !== 0 && ref.code === 0) {
+    row[`${prefix}verdict`] = REFUSAL.test(`${r.err}\n${r.out}`) ? 'REFUSED' : 'FAIL';
+    row[`${prefix}firstError`] = firstError(r); row[`${prefix}at`] = fileLine(r);
+    const m = `${r.err}\n${r.out}`.match(REFUSAL); if (m) row[`${prefix}refusal`] = m[0];
+    return;
+  }
+  const d = diffSteps(ref, r, pairs);
+  row[`${prefix}verdict`] = d.verdict; row[`${prefix}rawEqual`] = d.rawEqual;
+  row[`${prefix}diffs`] = d.diffs.map(x => ({ kind: x.kind, path: x.path, pglite: x.a, other: x.b }));
+}
 const rows: any[] = [];
 for (const ref of results['pglite-a']) {
-  const k = key(ref), r = rustMap.get(k), c = ctlMap.get(k);
+  const k = key(ref);
   const row: any = { verb: ref.verb, surface: ref.surface, name: ref.name, refCode: ref.code, refMs: ref.ms };
   if (ref.code !== 0) row.refError = firstError(ref);
-  if (!r) { row.verdict = 'NOT RUN'; row.why = 'an earlier Rust step stopped this path (init or serve connect)'; rows.push(row); continue; }
-  row.rustCode = r.code; row.rustMs = r.ms;
-  if (r.code !== 0 && ref.code === 0) {
-    const e = firstError(r);
-    row.verdict = REFUSAL.test(`${r.err}\n${r.out}`) ? 'REFUSED' : 'FAIL';
-    row.firstError = e; row.at = fileLine(r);
-    const m = `${r.err}\n${r.out}`.match(REFUSAL); if (m) row.refusal = m[0];
-    rows.push(row); continue;
-  }
-  const d = diffSteps(ref, r, c);
-  row.verdict = d.verdict; row.rawEqual = d.rawEqual;
-  row.diffs = d.diffs.map(x => ({ kind: x.kind, path: x.path, pglite: x.a, rust: x.b }));
-  if (c) { const cc = diffSteps(ref, c); row.controlVerdict = cc.verdict; }
+  const c = maps['pglite-b'].get(k);
+  if (c) { row.controlVerdict = diffSteps(ref, c).verdict; const ce = diffStderr(ref.stderr, c.stderr, []); if (ce) { row.controlStderr = ce.verdict; row.controlStderrLines = ce.lines; } }
+  judge(ref, k, 'rust', row, '');
+  if (PG_ADMIN) judge(ref, k, 'postgres-a', row, 'pg_');
   rows.push(row);
 }
-for (const r of results.rust) if (!results['pglite-a'].some(s => key(s) === key(r))) rows.push({ verb: r.verb, surface: r.surface, name: r.name, verdict: r.code === 0 ? 'EXTRA' : 'FAIL', rustCode: r.code, firstError: r.code ? firstError(r) : '', at: fileLine(r) });
-writeFileSync(join(OUT, 'compare.json'), JSON.stringify({ corpusDigest: CORPUS_DIGEST, totalMs: Date.now() - T0, rows }, null, 1));
-console.log(JSON.stringify({ corpusDigest: CORPUS_DIGEST, totalMs: Date.now() - T0, rows: rows.map(r => ({ v: r.verb, s: r.surface, n: r.name, verdict: r.verdict, e: r.firstError ?? r.refError ?? '', nd: (r.diffs ?? []).filter((d: any) => d.kind !== 'volatile').length })) }, null, 1));
+for (const arm of ['rust', 'postgres-a'] as const) for (const r of results[arm]) if (!maps['pglite-a'].has(key(r))) rows.push({ verb: r.verb, surface: r.surface, name: r.name, extraArm: arm, verdict: r.code === 0 ? 'EXTRA' : 'FAIL', code: r.code, firstError: r.code ? firstError(r) : '', at: fileLine(r) });
+writeFileSync(join(OUT, 'compare.json'), JSON.stringify({ corpusDigest: CORPUS_DIGEST, arms: ARMS, totalMs: Date.now() - T0, droppedDbs: createdDbs.length, rows }, null, 1));
+const nd = (x: any[] | undefined) => (x ?? []).filter((d: any) => !String(d.kind).startsWith('volatile')).length;
+console.log(JSON.stringify({ corpusDigest: CORPUS_DIGEST, totalMs: Date.now() - T0, rows: rows.map(r => ({ v: r.verb, s: r.surface, n: r.name, rust: r.verdict, rustErr: r.stderr, pg: r.pg_verdict, pgErr: r.pg_stderr, ctlErr: r.controlStderr, nd: nd(r.diffs), pgnd: nd(r.pg_diffs) })) }));
 embedder.stop(true);
 rmSync(scratch, { recursive: true, force: true });
 process.exit(0);
