@@ -39,7 +39,7 @@ import { leanDeliveredField } from '../lean-meta.ts';
 export type ResultRows = 'lean' | 'full';
 
 const KEPT_FIELDS: ReadonlySet<string> = new Set([
-  'slug', 'title', 'type', 'chunk_text', 'effective_date', 'effective_date_source', 'source_id', 'chunk_id',
+  'slug', 'title', 'type', 'chunk_text', 'effective_date', 'effective_date_source', 'source_id', 'chunk_id', 'line_start', 'line_end',
   'evidence', 'create_safety',
   'injection_suspected', 'injection_p', 'unverified', 'content_flag', 'status', 'superseded', 'superseded_by',
   'message_id', 'thread_id', 'source_subject', 'relational', 'matched_alias', 'result_type', 'fact_id', 'page_slug', 'follow_up',

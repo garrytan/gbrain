@@ -10,6 +10,101 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.816.0] - 2026-12-07
+
+**Remove verified duplicate test cases, collapse purely static migration metadata suites, and fold tiny single-issue unit test files into their domain owners.**
+
+**Track compiled summaries against forgotten and purged facts in an owner-local ledger, warn immediately on local withdrawals, alert on confirmed disk leaks in doctor, and clear the OpenClaw profile cache immediately.**
+
+<!-- behavior-change: compiled_summary_withdrawal_ledger_gst5458 -->
+
+**Replaced mid-sentence startup briefing truncation with whole-block priority shedding and binary-search budget fitting for Claude Code and Codex.**
+
+**Added `slug#line=N[-M]` deep links on `get_page` and authorized delivery-time `line_start`/`line_end` coordinates on expanded search results.**
+
+**Suppress single-word common English words and default-ignored titles from gazetteer auto-mentions, and add a safe batched prune repair.**
+
+<!-- behavior-change: by_mention_common_word_gate -->
+
+**Search and query now fold more merged redirect stubs and down-rank unresolved redirect and thin contact-only stubs on topical queries.**
+
+**Update `serde_json` to `1.0.157` in Rust lockfiles to fix two JSON parsing security advisories.**
+
+**A red scheduled run of the nightly engine check now files a GitHub issue, and a hung snapshot restore can no longer stop that check from writing its report.**
+
+**Sync in a partial clone now names the missing file contents on Git older than 2.45, instead of a raw git error.**
+
+<!-- behavior-change: sync_partial_clone_old_git_2331 -->
+
+**Three test files no longer fail on hosts with an older Git, a bun under /usr/bin, or a long temp directory path.**
+
+### Changed
+- Removed 29 verified duplicate and tautological unit test cases across 18 suites while preserving 100% of unique assertions and keeping all parity, security, lock, durability, doctor golden, and Swift fuzzing tests untouched.
+- Collapsed 8 purely static migration metadata and DDL suites into `test/migrations-static-metadata-registry.test.ts` without modifying any behavioral database upgrade or rollback tests, and retired 1 grandfathered source-read smell entry (`migrations-v0_13_0.test.ts`, budget 4) in `test/test-reads-source-smell.test.ts`.
+- Folded 19 tiny standalone unit test files into their domain owner suites (eliminating 2 redundant PGLite schema boots) and added `test/test-sprawl-ratchet-registry.test.ts` to guard against exact duplicate test files, standalone static migration metadata stubs, and duplicate `KNOBS_HASH_VERSION` pins.
+
+- `gbrain hook session-start` now measures the final rendered briefing against Claude Code's 10,000-character stdout cap (including the trailing newline) and Codex's 10,000-byte UTF-8 `additionalContext` cap, dropping lowest-priority blocks whole and using binary search over fence- and `<external-data>`-aware atomic units so notes, rules, and external-data tags are never cut mid-sentence.
+- Overflow shedding prioritizes always-loaded core memory (trimmed to whole pages or substituted with a lookup notice if core alone exceeds the hook cap), active failure and outage alerts, priority startup sections, meeting briefs, curated `MEMORY.md` notes, context-pack sections, and routine status or coaching reminders while keeping display order identical whenever everything fits.
+- `MEMORY.md` digest extraction now stops at whole rules across allowlisted headings under the 3,072-byte cap instead of slicing UTF-8 bytes mid-sentence with an ellipsis.
+- Monthly backup reminders record an impression only when the reminder survives into delivered startup output, the trim notice sits outside the turn-1 deduplication envelope without blaming empty core memory, and session-start heartbeats record count-only trim and omission fields so `gbrain doctor` reports over-cap core omissions accurately.
+
+### Fixed
+- Track every compiled summary file written by `gbrain compile-context` (core and non-core) in the owner-local `0600` ledger at `~/.gbrain/compiled-core.json` using a canonical withdrawal and purge digest (`withdrawal_fp`) computed inside a read-only snapshot transaction while keeping compiled file headers byte-identical for `--check`.
+- Warn local CLI and local MCP callers immediately after `gbrain forget` and `gbrain forget --purge` commit a world withdrawal or purge when tracked compiled summary files may still carry the claim (`stale_compiled_views` in JSON and capped stderr warnings in human mode), while withholding all local paths and counts from remote callers and never overwriting project files automatically.
+- Add two-stage `gbrain doctor` checks separating confirmed on-disk withdrawn or purged fact leaks as P0 check `compiled_context_withdrawal_stale` (without echoing withdrawn claim text) from routine `compiled_context_withdrawal_hygiene` warnings for legacy pre-upgrade records, unconfirmed drift, corrupt ledgers, symlinks, oversized files, damaged markers, and unsupported engines.
+- Close the 60-second stale profile cache window in `openclaw-core.ts` by upgrading `coreTrustIdentity` to include the world withdrawal and purge digest on every read, rejecting legacy v1 identities and failing closed on SQL errors.
+- Enforce `excludePrivate: true` on the second page read in `compile-view.ts`, pass only sanitized visible synopses to relationship-note rendering to prevent private-text side channels, include `fact_purges` in `listCorePages` overlays, and keep `compile-context --target hermes --check` strictly read-only.
+
+- Gate single-word titles, aliases, and handles in `buildGazetteer` (shared across plain-text auto-mentions, typed NER extraction, and meeting-timeline mentions) against a punctuation-normalized English common-word, stopword, contraction, quarter, and numeric filter (`src/core/mentions/common-words.ts`), suppressing common single-word titles even when capitalized in headings or sentences unless opted in via `mentions.allow` while keeping multi-word declared aliases and unchanged policy fingerprints intact (GST-5451).
+- Enforce `DEFAULT_IGNORE_LIST` and `mentions.ignore` even when a page with that exact title exists (`mentions.ignore` overrides `mentions.allow` and existing pages; `mentions.allow` overrides `DEFAULT_IGNORE_LIST` and the common-word gate) while leaving explicit `[[wikilinks]]`, `[markdown](links)`, manual `add_link`, and multi-word aliases unaffected.
+- Add explicit-only, dry-run-first `gbrain repair prune-noisy-mentions` (`--batch-size`, default 10,000, max 100,000) to preview and prune stale plain-text derived auto-mention edges (`link_type='mentions' AND link_source='mentions'`) originating from sources in scope in bounded short-transaction batches via `idx_links_to` with strict alias reads, TOCTOU fencing, and per-batch belief coverage, without modifying explicit links, typed NER mentions, pages, or git files.
+
+- Merged redirect stubs written with backtick slugs, bare path slugs, leading verbs, or two-sentence redirects now fold into their live targets during result-time collapse while preserving private-target redaction, `get_page`, `find_pages`, and exact-slug lookups.
+- Targetless and unresolved merged redirect stubs now down-rank cleanly below real topical pages in both pre-rerank and post-identity-tier ranking passes without inflating reranked scores.
+- Thin contact-only person stubs now down-rank below substantive pages on non-contact topical queries and no longer hijack rank 1 via sub-query alias hops while keeping `whois`, `entity`, exact-name, email, phone, contact-intent, and person-only type lookups intact.
+
+- `scripts/engine-pregate.ts` restores each question's snapshot with a bounded, asynchronous copy. A copy that runs past its 180 s limit (cut to the run deadline) is killed, with every process the copy started; if a killed process still holds its output open, the call ends 5 s after the kill anyway. It stops that engine's checks with a recorded failure, so the other engines, the report and the Rust check still run. Before, a copy that never returned also blocked the question timer, and the step timed out with no report.
+
+- On Git 2.43 (the Ubuntu 24.04 default), a managed sync in a blobless or treeless clone held every file it could not read as `page_write_failed` with a raw `could not fetch ... from promisor remote` error. The file list now falls back to a listing without sizes when the older Git refuses the sized one, so those files are held as `git_object_missing` with the fetch advice, as on newer Git. A new test runs the same sync under a stand-in for the older Git, so CI covers it on any Git version.
+
+### Added
+- `get_page` now accepts `slug#line=N` (centered window of 20 lines each side with `focus_line`) and `slug#line=N-M` (exact inclusive range up to 500 lines) across `starter`, `core`, `full` MCP surfaces and the CLI without adding any new MCP parameters.
+- Exact literal slugs containing `#line=` resolve first under caller visibility rules before anchor stripping, conflicting selectors and historical modes are refused with `invalid_params`, and past-EOF anchors return `revision`, `source_id`, and a clear past-EOF notice.
+- Expanded `search`, `query`, and `assemble_evidence` rows now compute 1-based `line_start` and `line_end` at delivery time from the caller's authorized read projection on both inline and segmented pages (primary verified hit range on disjoint multi-run blocks, omitted on unexpanded chunks, fallbacks, unverified anchors, or redacted blocks), preserved in lean rows and rendered as `slug#line=N[-M]` in CLI search output.
+
+<!-- behavior-change: get_page_line_anchors_and_search_line_spans -->
+
+- The `Engine pre-gate nightly` workflow has an `issue` job that runs `scripts/engine-pregate-issue.ts` after a scheduled run that did not pass. It updates one standing `Nightly known-red: Engine pre-gate nightly` issue only when the report proves the run failed on the known Rust import refusal alone: the report exists and parses, the one Rust failure is exactly the `engine_capability_missing` `persistence_journal` refusal, each Rust verb suite passed at least the 16 CLI and 8 MCP checks it passes today with no wrong answer and no refusal except for the four capabilities the Rust engine lacks (`raw_sql`, `facts`, `pages`, `access_control`), and an entity seed that failed only because the engine lacks `pages` (the report now keeps the seed's own error), and PGLite and Postgres each ran with a passing import smoke test, no verb-suite error or failing verb check, and every search arm present, scored on every question and never degraded. Any other red run, a missing or unreadable report included, opens a new issue each time; older issues are never adopted, merged or closed by the job. A malformed check status in the report opens a new issue instead of stopping the job, and the report download has its own 3-minute limit so a stalled download cannot use the job's time. nightly-watch still does not watch this workflow, and the shared nightly issue files are unchanged.
+
+### Security
+- Update `serde_json` from `1.0.154` to `1.0.157` in `rust/Cargo.lock`, `rust/bench/Cargo.lock`, and `rust/concurrency-bench/Cargo.lock` to resolve `RUSTSEC-2026-0649` (skipping JSON validation when deserializing `RawValue` from a map) and `RUSTSEC-2026-0650` (stack overflow when parsing untrusted nested JSON into `Value`), and sync `rust/concurrency-bench/Cargo.lock` with `gbrain-store` dependencies already locked in `rust/Cargo.lock` (GST-5566).
+
+### Tests
+- `test/effect-git-secret-gate.test.ts`: the fake Git now answers `maintenance --detach` itself instead of passing it to the real Git, which refuses that flag before Git 2.47. The test still fails if the product stops sending `--detach`.
+- `test/setup-codex-bare-path.test.ts`: when the host has `bun` in `/usr/bin` or `/bin`, the "bare system PATH" is a temporary directory that links every system tool except `bun` and `bunx`, each once (`/bin` is often a link to `/usr/bin`). CI, which has no system bun, uses `/usr/bin:/bin` as before.
+- Doctor JSON goldens: the receipt-storage byte count (`used_bytes`, "holds N reserved bytes") depends on the temp-home path length, so the golden normalizer now masks it. The check's own tests still pin how the bytes are counted.
+- `TODOS.md` lists the open bug "A held sync lock reaches agents as internal_error" again (it moved to the archive while its skipped pin test in `test/persistence-crash-robot.test.ts` still fails), and the test's comment points at it.
+
+## [0.60.815.0] - 2026-12-07
+
+**Search and query now report query words absent from returned results.**
+
+**Poll JavaScriptCore's JIT worklist before retrying WeakRef garbage-collection checks so shard 54 passes reliably.**
+
+**Stop unrecognized inbox-folder files from saving raw local filesystem paths as page bodies.**
+
+### Added
+- `search` and `query` attach `_meta.retrieval.term_evidence` with `missing_from_results` whenever non-stopword query terms or identifiers do not appear in any returned result row, computed strictly over caller-visible returned rows with zero extra database or LLM calls.
+- Clean hits omit `term_evidence` completely to keep token usage unchanged, while `explain: true` adds per-row `missing_terms` and full query-term breakdowns on MCP and CLI output.
+- CLI `search` and `query` print a concise `Missing from results` line on stderr when query terms are absent from returned rows and expose `term_evidence` on `--json --timings`.
+
+### Fixed
+- Extract a shared `collected()` test helper in `test/helpers/gc-collect.ts` that triggers a fresh JavaScriptCore tier-up poll on retry passes so ready background DFG/FTL plans finalize before `Bun.gc(true)`, fixing deterministic CI shard 54 failures in `test/hardened-git-held-chunk-gbra133.test.ts` and preventing the same flake in `test/sync-tree-reuse-gbra133.test.ts` without weakening any leak assertion (GST-5538).
+
+- Refuse unrecognized file extensions in place inside `InboxFolderSource` so `.docx`, `.xlsx`, `.pptx`, `.csv`, `.svg`, `.yaml`, `.xml`, and hidden or extensionless drops no longer emit raw local filesystem paths as page bodies while `.md`, `.txt`, `.html`, and `.json` files keep working identically.
+- Reject `metadata.is_text` false payloads, `inbox-folder` or raw-path `unknown` pointers, and NUL-containing bodies inside `ingest_capture` so legacy queued path-pointer jobs never land as junk notes while preserving inline text `unknown` emitters under `gbrain-ingestion-source-v1`.
+- Tighten `detectBinarySignature` to require the 16-byte `SQLite format 3` NUL terminator, non-printable RIFF size headers alongside `RIFF` plus `WEBP`/`WAVE`/`AVI `, and big-endian box-size prefixes on `ftyp` so ordinary English notes are never misclassified as binary containers.
+
 ## [0.60.814.0] - 2026-12-07
 
 **Clarify GBrain's open-source contribution model across contributor docs, templates, and the outside-PR welcome comment.**

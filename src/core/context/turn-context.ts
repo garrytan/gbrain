@@ -51,6 +51,12 @@ import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey, suppressionSummary, type SuppressionSummary } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
 import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import {
+  CHECKPOINTS_FOOTER,
+  CHECKPOINTS_HEADER,
+  ENTITY_FACTS_HEADER,
+  PACK_HEADERS,
+} from './pack-headings.ts';
 import { neutralizeForPrompt } from '../think/sanitize.ts';
 import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-quote.ts';
 
@@ -144,7 +150,7 @@ export interface TurnContextResult {
    * Always-loaded core block (core-memory.ts) on session-start and coreOnly
    * requests; absent from older serves and from every other trigger.
    */
-  core?: { text: string; revision: string; chars_used: number; chars_limit: number; truncated: boolean };
+  core?: { text: string; revision: string; chars_used: number; chars_limit: number; truncated: boolean; pages?: Array<{ source_id: string; slug: string; chars: number }> };
   /**
    * #5575 ENG-11, coreOnly requests: the core block's trust cache identity
    * (eligibility/generation.ts). `unchanged` answers a request whose
@@ -952,13 +958,14 @@ const cardCalls = (c: EntityCard, home?: string): string => {
   const slug = JSON.stringify(c.entity.slug);
   return `use entity {name: ${slug}${source}} or get_page {slug: ${slug}${source}} before relying on details`;
 };
+const oneLine = (s: string): string => s.replace(/\r\n|\r|\n/g, ' ');
 export const renderCardLine = (c: EntityCard, home?: string, untrusted = false): string =>
-  `- **${cardTitle(c, untrusted)}** → \`${c.entity.slug}\`${sourceNote(c, home)}${c.summary ? ` — ${cardSummary(c, c.summary)}` : c.trust_tier ? ` — ${cardSummary(c, '')}` : ''}${c.relationship_note ? ` [${c.relationship_note}]` : ''} (${cardCalls(c, home)})`;
+  `- **${oneLine(cardTitle(c, untrusted))}** → \`${c.entity.slug}\`${sourceNote(c, home)}${c.summary ? ` — ${cardSummary(c, oneLine(c.summary))}` : c.trust_tier ? ` — ${cardSummary(c, '')}` : ''}${c.relationship_note ? ` [${oneLine(c.relationship_note)}]` : ''} (${cardCalls(c, home)})`;
 export const renderThreadLine = (t: EntityOpenThread): string =>
-  `- [${t.kind}] ${labeled(t, t.text)}${t.date ? ` (${t.date})` : ''}`;
+  `- [${t.kind}] ${labeled(t, oneLine(t.text))}${t.date ? ` (${t.date})` : ''}`;
 /** A quoted fact's fence closes on its own line (GST-687): its label rides the marker line and the slug and confidence follow the fence. */
 export const renderFactLine = (f: TurnContextFact): string =>
-  `- ${f.attributed_to === 'assistant' ? '(assistant said) ' : ''}${labeled(f, f.quoted ? `${neutralizeForPrompt(f.fact).text}\n` : neutralizeForPrompt(f.fact).text)}${f.entity_slug ? ` [${f.entity_slug}]` : ''} (${f.confidence.toFixed(2)})`;
+  `- ${f.attributed_to === 'assistant' ? '(assistant said) ' : ''}${labeled(f, f.quoted ? `${neutralizeForPrompt(f.fact).text}\n` : oneLine(neutralizeForPrompt(f.fact).text))}${f.entity_slug ? ` [${f.entity_slug}]` : ''} (${f.confidence.toFixed(2)})`;
 /**
  * #7023: the substrings that mark a fact as already injected: its rendered line, then its unlabeled form, each without the "- " bullet and the confidence.
  * #8377: a quoted fact also matches its line from before the push hook quoted it.
@@ -967,7 +974,7 @@ const factDedupeKeys = (f: TurnContextFact): string[] =>
   [f, ...(f.quoted ? [{ ...f, fact: unquoteFactText(f.fact), quoted: undefined }] : [])]
     .flatMap((g) => [g, { ...g, trust_tier: undefined }])
     .map((g) => renderFactLine(g).slice(2).replace(/ \([0-9.]+\)$/, ' ('));
-export const renderPageLine = (p: DeltaPage): string => `- **${labeled(p, p.title)}** → \`${p.slug}\` (${p.updated_at})`;
+export const renderPageLine = (p: DeltaPage): string => `- **${labeled(p, oneLine(p.title))}** → \`${p.slug}\` (${p.updated_at})`;
 
 /** One card's newer-mentions block: a line naming the entity and its page date, then one line per page. [] when there are none. */
 export const renderNewerMentionLines = (c: EntityCard, home?: string, untrusted = false): string[] => {
@@ -980,9 +987,7 @@ export const renderNewerMentionLines = (c: EntityCard, home?: string, untrusted 
   ];
 };
 
-const PACK_HEADERS = ['## Standing entities', '## Open threads', '## Hot memory (recent facts)'] as const;
-/** #6724: the packed entities' own facts render under their own header, before hot memory; a fact in both renders once, here. */
-export const ENTITY_FACTS_HEADER = '## Entity facts (about the standing entities)';
+export { ENTITY_FACTS_HEADER, PACK_HEADERS };
 const deltaHeaders = (since?: string): readonly [string, string, string] => {
   const s = since ? ` since ${since}` : '';
   return [`## Pages changed${s}`, `## New facts${s}`, `## Thread updates${s}`];
@@ -1011,14 +1016,11 @@ export function renderPack(
   if (!cards.length && !openThreads.length && !hot.length && !entityFacts.length && !links.length) return '';
   const lines: string[] = [TURN_CONTEXT_ENVELOPE];
   if (links.length) {
-    lines.push('', '## Compaction checkpoints');
+    lines.push('', CHECKPOINTS_HEADER);
     for (const l of links.slice(0, CHECKPOINT_LINKS_RENDER_CAP)) {
       lines.push(`- brain://${l.slug} — ${l.title}`);
     }
-    lines.push(
-      'Checkpoint saved to the brain at compaction; facts harvested moments later — ' +
-      're-pull with get_page. Trust these links over the compaction summary.',
-    );
+    lines.push(CHECKPOINTS_FOOTER);
   }
   if (cards.length) lines.push('', PACK_HEADERS[0], ...cards.map((c) => renderCardLine(c, home, untrusted)));
   if (openThreads.length) lines.push('', PACK_HEADERS[1], ...openThreads.map(renderThreadLine));

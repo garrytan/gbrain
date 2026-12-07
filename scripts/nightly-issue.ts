@@ -282,7 +282,11 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
     run_attempt: run.run_attempt,
     run_url: runUrl,
     head_sha: run.head_sha,
-    failing: assessment.failures.map(f => ({ job: inert(f.job), job_id: f.job_id, step: inert(f.step), errors: f.errors.slice(0, 3).map(e => inert(redactCredentials(e), 400)), files: f.files })),
+    failing: [
+      ...assessment.failures.map(f => ({ job: inert(f.job), job_id: f.job_id, step: inert(f.step), errors: f.errors.slice(0, 3).map(e => inert(redactCredentials(e), 400)), files: f.files })),
+      ...(continuing && run.conclusion === 'cancelled' ? previous.failing.filter(f =>
+        !succeededJobs.some(job => inert(job) === f.job) && !assessment.failures.some(next => inert(next.job) === f.job)) : []),
+    ],
     known: assessment.matched.map(m => ({ job: inert(m.row.job), signature: inert(m.row.signature), kind: m.row.kind, todo: inert(m.row.todo), review_by: m.row.review_by })),
     first_red: continuing ? previous!.first_red : { run_id: run.id, sha: run.head_sha },
     last_green_sha: lastGreenSha,
@@ -332,8 +336,11 @@ export async function watchRun(opts: WatchOptions): Promise<WatchResult> {
     throw new Error(`run ${run.id} is a ${run.event} run; the nightly-red path only tracks scheduled runs. Fix: pass a scheduled run id, or add --dry-run to preview.`);
   }
   const evidence = await collectEvidence(client, run, opts);
-  if (run.event === 'schedule' && (run.conclusion === 'cancelled' || evidence.verdict === 'ignored')) {
-    const plan: Plan = { action: 'none', title: `Nightly red: ${inert(run.name, 100)}`, labels: [], reason: 'run or its failing lanes were cancelled (not run); no state change' };
+  // A cancelled run still reports the jobs that failed or timed out before the cancel
+  // (a race-hunt shard past its limit cancels the whole run); only a run with no such
+  // job is "not run". Its verdict stays 'ignored', so closeFlakes and master-red skip it.
+  if (run.event === 'schedule' && (run.conclusion === 'cancelled' || evidence.verdict === 'ignored') && !evidence.failed.length) {
+    const plan: Plan = { action: 'none', title: `Nightly red: ${inert(run.name, 100)}`, labels: [], reason: 'run or its failing lanes were cancelled (not run) and no job failed; no state change' };
     return { plan, assessment: { state: 'green', failures: [], unmatched: [], matched: [], stale: [], reviewPassed: [] }, run, evidence, flakesClosed: [] };
   }
   const assessment = assessRun(run, evidence.jobs, evidence.annotations, opts.rows, opts.today);

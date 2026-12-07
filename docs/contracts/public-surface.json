@@ -2541,6 +2541,7 @@
     "memory.pressure.enabled",
     "memory.pressure.warn_ratio",
     "mentions.alias_deny",
+    "mentions.allow",
     "mentions.auto_link",
     "mentions.entity_types",
     "mentions.exclude_slugs",
