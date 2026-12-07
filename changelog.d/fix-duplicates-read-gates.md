@@ -1,4 +1,4 @@
-**The possible-duplicates review list no longer shows pages that are held for re-derivation.**
+**The possible-duplicates review list no longer shows pages that search hides.**
 
 ### Fixed
-- `extraction_pending` with `include: possible_duplicates` read entity names from every live page, including pages marked in `needs_rederive`. A remote caller could see the slug, title and aliases of such a page, as a flagged row or as a near match. The entity-name read now applies the same `needs_rederive` gate as every other read surface, for remote callers and the local owner alike. Soft-deleted pages were already left out and stay left out.
+- `extraction_pending` with `include: possible_duplicates` read entity names from every live page of the source. A remote caller could see the slug, title and aliases of a page that every other read surface hides, as a flagged row or as a near match: a page marked in `needs_rederive`, a quarantined page, a page whose text projection is not served yet, or a page in an archived source. The entity-name read now applies the same gates as search, for remote callers and the local owner alike. Soft-deleted pages were already left out and stay left out.
