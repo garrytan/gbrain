@@ -313,6 +313,21 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('listWriteRequestRows', ['legacy_token', tokenIds.alice!, 'default', { ...filter, slugAllowList: ['notes/missing'] }], alice, ids)).toEqual(twice([]));
   });
 
+  test('g5 readMemoryProposal refuses foreign credentials even when the native store has no proposals', async () => {
+    const requestId = randomUUID();
+    expect(await owner.readMemoryProposal('legacy_token', tokenIds.alice!, requestId)).toBeNull();
+    // No native proposal writer exists. Inject a stored row while retaining real admission and credential binding.
+    const row = { request_id: requestId, principal_kind: 'legacy_token', principal_id: tokenIds.alice!, content: 'widget-co' };
+    const spy = spyOn(owner, 'readMemoryProposal').mockImplementation(async (kind, id, request) => kind === row.principal_kind && id === row.principal_id && request === requestId ? row : null);
+    try {
+      expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, requestId], alice, same)).toEqual(twice(row));
+      expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, requestId], bob, same)).toEqual(twice('permission_denied:principal_not_caller'));
+      expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, requestId], null, same)).toEqual(twice('permission_denied:principal_not_caller'));
+      expect(await both('readMemoryProposal', ['local_stdio', 'local', requestId], alice, same)).toEqual(twice('permission_denied:principal_not_caller'));
+      expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, randomUUID()], alice, same)).toEqual(twice(null));
+    } finally { spy.mockRestore(); }
+  });
+
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
     // What the owner answers in process for everyone: the answers the remote caller must not match.
     expect(folder(await owner.readFolderAccess(EVERY_READER))).toEqual({
