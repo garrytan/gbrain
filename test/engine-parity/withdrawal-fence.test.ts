@@ -13,6 +13,12 @@
  *  - Why existing coverage misses it: test/facts-withdrawal-fingerprint-once.test.ts runs the SQL engines only and
  *    seeds withdrawals, never a purge tombstone.
  *  - Seam: none. Real engines, typed methods only.
+ *
+ * Added for review: the check also matches a ledger hash under the pre-v353 fingerprint (`gbrain_fact_fingerprint_v2`,
+ * whitespace by the locale), as the SQL statement does and the Rust store did not; a purge recorded that way for a
+ * claim that holds U+0085 or U+1680 let the claim through a malformed fence on a Rust brain. A Rust brain has no typed
+ * writer for a withdrawal under a raw hash (only the shadow seed writes one), so the withdrawal half of that case is
+ * pinned by the store's own unit test (rust/crates/gbrain-store/src/facts/withdrawal_fence.rs).
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -61,7 +67,46 @@ async function seed(engine: BrainEngine): Promise<void> {
   await engine.insertFactWithdrawal(SRC, 'private', 'Rides a bike', '*', T1);
 }
 
+/**
+ * `gbrain_fact_fingerprint_v2('Alpha\u0085Beta.')` of a Postgres brain on en_US.utf8: that locale's [[:space:]] leaves U+0085
+ * alone, so the old fold keeps it. PGLite's [[:space:]] is the explicit list, which folds U+0085, so there the function
+ * answers NULL and a ledger row under this hash never matches; a Rust brain follows Postgres (the shadow seed copies a
+ * Postgres primary's hashes as they are), and a Postgres host on another locale answers NULL as PGLite does.
+ */
+const V2_HASH = 'aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec';
+const V2_CLAIM = 'Alpha\u0085Beta.';
+
 describe('engine parity: the withdrawal check on a malformed fence', () => {
+  parityTest('hasWithdrawnFenceClaim matches a purge recorded under the v2 fingerprint of a claim that holds U+0085, where the arm computes one', {
+    methods: ['insertFactPurge', 'hasWithdrawnFenceClaim', 'putPage'],
+  }, async (engine, backend) => {
+    // Whether this arm's v2 fingerprint of the claim is the hash above: Rust always, Postgres by its host locale, PGLite never.
+    const answersV2 = backend === 'rust' ? true
+      : backend === 'postgres' ? (await engine.executeRaw<{ v2: string | null }>('SELECT gbrain_fact_fingerprint_v2($1) AS v2', [V2_CLAIM]))[0]!.v2 === V2_HASH
+      : false;
+    await engine.putPage(SLUG, { type: 'person', title: 'Fence Example', compiled_truth: 'Fence Example.', timeline: '' });
+    const has = (claim: string, visibility: string | null, subject: string | null) => engine.hasWithdrawnFenceClaim(SRC, [{ claim, visibility }], subject);
+    const before = await has(V2_CLAIM, 'world', SLUG);
+    expect(await purge(engine, 'world', '*', V2_HASH)).toBe(true);
+    await purge(engine, 'private', OTHER, V2_HASH);
+    const out = {
+      before,
+      purged: await has(V2_CLAIM, 'world', SLUG),
+      purgedAnyVisibility: await has(V2_CLAIM, null, null),
+      purgedPrivateOtherSubject: await has(V2_CLAIM, 'private', SLUG),
+      purgedThatSubject: await has(V2_CLAIM, 'private', OTHER),
+      otherSource: await engine.hasWithdrawnFenceClaim('missing', [{ claim: V2_CLAIM, visibility: 'world' }], SLUG),
+      otherClaim: await has('Alpha Gamma.', 'world', SLUG),
+      guard: await outcome(() => assertPreparedFactWithdrawals(engine, SRC, unbalanced(V2_CLAIM, 'world'), '', SLUG)),
+    };
+    const refused = { code: 'invalid_params', canonical: 'invalid_fence', reason: 'withdrawn_claim_in_malformed_fence', section: 'body' };
+    expect(out).toEqual(answersV2
+      ? { before: false, purged: true, purgedAnyVisibility: true, purgedPrivateOtherSubject: false, purgedThatSubject: true, otherSource: false, otherClaim: false, guard: refused }
+      : { before: false, purged: false, purgedAnyVisibility: false, purgedPrivateOtherSubject: false, purgedThatSubject: false, otherSource: false, otherClaim: false, guard: 'passed' });
+    // The arms differ by design on this claim (see V2_HASH), so each is held to its own answer above and they compare on that.
+    return { agreesWithItsFold: true };
+  });
+
   parityTest('hasWithdrawnFenceClaim matches both ledgers at the visibility, for the subject', {
     methods: ['putPage', 'insertFacts', 'loadPurgeTarget', 'insertFactPurge', 'insertFactWithdrawal', 'hasWithdrawnFenceClaim'],
   }, async (engine) => {
