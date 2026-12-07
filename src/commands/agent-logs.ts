@@ -15,6 +15,7 @@ import { readSubagentAuditForJob } from '../core/minions/handlers/subagent-audit
 import type { SubagentAuditEvent } from '../core/minions/handlers/subagent-audit.ts';
 import { loadTranscriptRows, renderTranscript } from '../core/minions/transcript.ts';
 import type { SubagentMessageRow } from '../core/minions/transcript.ts';
+import { usageError } from '../cli/cli-error.ts';
 import { parseSince } from '../core/since.ts';
 
 export interface AgentLogsOpts {
@@ -37,7 +38,8 @@ export async function runAgentLogs(
   opts: AgentLogsOpts = {},
 ): Promise<void> {
   const write = opts.write ?? ((s: string) => { process.stdout.write(s); });
-  const sinceIso = parseSince(opts.since);
+  let sinceIso: string | undefined;
+  try { sinceIso = parseSince(opts.since); } catch (e) { throw usageError((e as Error).message, 'Pass --since 7d, 24h or 2026-10-01.'); }
 
   // Seeded render: dump everything we have right now.
   let lastTs: string | undefined = sinceIso;
