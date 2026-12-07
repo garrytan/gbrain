@@ -117,6 +117,7 @@ function replay(events: PageEventRow[]): Draft[] {
     const next: { slug: string; deleted: boolean; revision: string | null } = { slug: e.slug, revision: content ? v.revision_after as string : state?.revision ?? null,
       deleted: gone != null || e.event_type === 'page.deleted' || (v.deleted === true && e.event_type !== 'page.restored') };
     if (state && !content && gone == null && next.slug === state.slug && next.deleted === state.deleted) continue;
+    if (state && e.event_type === 'baseline' && gone == null && next.slug === state.slug && next.deleted === state.deleted && next.revision === state.revision) continue;
     state = next;
     out.push({ lifetime: e.lifetime, slug: next.slug, revision: next.revision, deleted: next.deleted, gone, content,
       event: { id: e.id, type: e.event_type, origin: e.origin, recorded_at: e.recorded_at, visible_at: e.observed_at, source_time: e.source_time, visibility: e.visibility } });

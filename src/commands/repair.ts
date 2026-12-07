@@ -301,6 +301,33 @@ function maxUsdRefusal(flag: string, cap: string | undefined, kind: string | und
 }
 
 /**
+ * `--dry-run` and `--apply` conflict: preserve every original selector and limit flag
+ * in both the read-only preview `fix.argv` and the operator suggestion so neither
+ * suggested command ever widens repair scope.
+ */
+function dryRunApplyRefusal(args: string[]): OperationError {
+  const keep = (drop: string, dropJson: boolean): string[] => {
+    const out: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const token = args[i]!;
+      const flag = token.split('=')[0]!;
+      if (flag === drop || (dropJson && flag === '--json')) continue;
+      out.push(token);
+      if (VALUE_FLAGS.has(flag) && !token.includes('=') && i + 1 < args.length) out.push(args[++i]!);
+    }
+    return out;
+  };
+  const previewArgv = ['gbrain', 'repair', ...keep('--apply', true), '--json'];
+  const previewCmd = shellQuote(['gbrain', 'repair', ...keep('--apply', false)]);
+  const applyCmd = shellQuote(['gbrain', 'repair', ...keep('--dry-run', false)]);
+  return invalid(
+    '`--dry-run` and `--apply` cannot be combined; `--dry-run` forces a preview.',
+    `Drop --apply to preview: ${previewCmd}, or drop --dry-run to write: ${applyCmd}`,
+    previewArgv,
+  );
+}
+
+/**
  * #6696 C7: `--keep` belongs to stuck-recovery; on file-drift the side that wins is `--prefer`. The fix is the same
  * command with `--keep <v>` replaced by `--prefer database` (an existing --prefer kept), as a read-only preview.
  */
@@ -467,11 +494,7 @@ export function parseRepairArgs(args: string[]): RepairArgs {
   if (positional.length > 1) throw new OperationError('invalid_params', `Unexpected argument '${positional[1]}'; gbrain repair takes at most one kind.`,
     `Kinds: ${REPAIR_KINDS.join(', ')}.`);
   parsed.kind = positional[0];
-  if (parsed.dryRun && parsed.apply) {
-    throw invalid('`--dry-run` and `--apply` cannot be combined; `--dry-run` forces a preview.',
-      `Drop --apply to preview with --dry-run, or drop --dry-run to write: gbrain repair${parsed.kind ? ` ${parsed.kind}` : ''}${parsed.source ? ` --source ${parsed.source}` : ''} --apply`,
-      ['gbrain', 'repair', ...(parsed.kind ? [parsed.kind] : []), ...(parsed.source ? ['--source', parsed.source] : []), '--json']);
-  }
+  if (parsed.dryRun && parsed.apply) throw dryRunApplyRefusal(args);
   if (keepText !== undefined && parsed.kind === 'file-drift') throw fileDriftKeepRefusal(args, keepText);
   if (parsed.readers === undefined && (parsed.slugsFile !== undefined || parsed.allowWithoutOwner)) {
     throw invalid(`${parsed.slugsFile !== undefined ? '--slugs-file' : '--allow-without-owner'} applies only with --readers.`,

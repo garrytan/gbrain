@@ -1383,14 +1383,16 @@ Explicit `[[wikilinks]]`, `[markdown](links)`, manual `add_link`,
 `mcp-remote-mention`, typed NER mentions, pages, and git files are never
 touched. Interrupted runs resume idempotently.
 
-On sources without a completed belief ledger baseline (off, stopped, or an
-incomplete `coverage.started` baseline), pruning skips per-origin belief
-journaling and origin page locks so bulk deletion writes zero `belief_events`
-rows while preserving the full target-page TOCTOU guard; any open incomplete
-baseline is marked invalidated so the next `gbrain beliefs enable` restarts
-with a clean post-prune baseline. Sources with a completed baseline
-(`coverage.complete`) keep ledger-consistent `link.retracted` journaling
-bounded to at most 500 origin pages per transaction.
+On sources without a completed belief ledger baseline (off, `coverage.stopped`,
+or an incomplete `coverage.started` baseline), pruning skips per-origin belief
+journaling and origin page locks so bulk deletion avoids per-edge `belief_events`
+write amplification while preserving the full target-page TOCTOU guard; when a
+source holds an open incomplete `coverage.started` baseline, pruning first
+appends one canonical `coverage.stopped` row under `sources FOR UPDATE` and
+reports `stopped_incomplete_baselines` so you can run
+`gbrain beliefs enable --source <id>` afterward for a fresh post-prune baseline.
+Sources with a completed baseline (`coverage.complete`) keep ledger-consistent
+`link.retracted` journaling bounded to at most 500 origin pages per transaction.
 
 <a id="timeline-comments"></a>
 ### Timeline comments

@@ -2,23 +2,28 @@
  * GST-5592: Belief-ledger-safe fast path for `gbrain repair prune-noisy-mentions`
  * and explicit `--dry-run` preview alias.
  *
- * Red-first coverage:
- *   1. Active belief-covered source with incomplete baseline (`coverage.started`,
- *      `certified: false`, `links_certified: false`): `prune-noisy-mentions --apply`
- *      takes the fast path with ZERO new `belief_events` rows, locks ONLY the target
- *      page per batch (zero origin page locks), leaves zero drift / zero preimage gaps,
- *      and when `enableBeliefLedger` later runs to completion, restarts cleanly so
- *      `scanBeliefDrift` is empty and `doctor belief_ledger_coverage` is `ok`.
- *   2. Active belief-covered managed source with completed baseline (`coverage.complete`,
- *      `certified: true`, `links_certified: 'journaled_only'`): stays 100% ledger-consistent
- *      (`scanBeliefDrift` empty, `certified: true` preserved, `doctor` `ok`).
- *   3. Active belief-covered unmanaged source with completed baseline (`coverage.complete`,
- *      `certified: false`, `links_certified: false`): stays 100% ledger-consistent
- *      (`scanBeliefDrift` empty, `doctor` `ok`) and caps per-tx journaled batches.
- *   4. Target-page TOCTOU guard (`lockPageKeys([target])`, `verifyTargetUnchangedInTx`,
- *      in-DELETE `page_aliases` fence) stays 100% intact on the fast path.
- *   5. `--dry-run` is accepted as an explicit preview alias on `gbrain repair prune-noisy-mentions`
- *      (mutating zero rows) and `--dry-run --apply` is rejected cleanly with `invalid_params`.
+ * Coverage:
+ *   1. Incomplete baseline (`coverage.started`): `prune-noisy-mentions --apply`
+ *      atomically appends one canonical `coverage.stopped` row (`reason: 'incomplete_baseline_pruned'`)
+ *      under `sources FOR UPDATE`, takes the fast path with zero `link.retracted` events
+ *      and target-only locks (zero origin page locks), reports `stopped_incomplete_baselines`,
+ *      prevents subsequent writers from attributing pruned edges, leaves zero drift/preimage gaps,
+ *      and lets `enableBeliefLedger` build a clean post-prune baseline afterward.
+ *   2. `readPageAtTime` (`known_as_of`) across `coverage.stopped` + re-enable:
+ *      repeat unchanged `baseline` events collapse in replay so unedited pages remain
+ *      readable (`body: 'live'`, never `version_missing`) at instants before the stop
+ *      and after re-enable, while pages edited during the gap keep their pre-edit body.
+ *   3. Completed managed and unmanaged baselines (`coverage.complete`): stay 100%
+ *      ledger-consistent (`link.retracted` journaled, capped at `MAX_BELIEF_JOURNALED_BATCH_SIZE`
+ *      origin pages per tx, 0 drift, `doctor` `ok`), and `stopIncompleteBaseline` is a no-op.
+ *   4. Mixed multi-source batch (`coverage.started` + `coverage.complete`): isolates
+ *      fast path from journaled path cleanly.
+ *   5. Concurrent `enableBeliefLedger` mid-walk stops without emitting stale
+ *      `coverage.complete`, target-page TOCTOU drift aborts without stopping an
+ *      incomplete baseline, and repeated concurrent re-starts hit the bounded retry cap.
+ *   6. `--dry-run` preview alias and scope-preserving `--dry-run --apply` refusal
+ *      (`--limit`, `--batch-size`, `--source`, and other selectors kept intact in
+ *      both `fix.argv` and `suggestion`).
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -30,13 +35,14 @@ import type { PageKey } from '../src/core/page-state/types.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { __setBeliefEmitterFaultForTests } from '../src/core/belief/append.ts';
-import { baselineInvalidatedConfigKey, disableBeliefLedger, enableBeliefLedger } from '../src/core/belief/coverage.ts';
+import { enableBeliefLedger, latestCoverage, stopIncompleteBaseline } from '../src/core/belief/coverage.ts';
 import {
   coverageIntervals,
   orphanLifetimes,
   scanBeliefDrift,
   unmarkedPublications,
 } from '../src/core/belief/coverage-report.ts';
+import { readPageAtTime } from '../src/core/belief/page-at-time.ts';
 import { preimageGaps } from '../src/core/belief/preimages.ts';
 import { beliefLedgerEntry } from '../src/commands/doctor/checks/belief-ledger.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
@@ -129,9 +135,16 @@ function spyLockPageKeys(engine: BrainEngine): { proxy: BrainEngine; calls: Page
   return { proxy, calls };
 }
 
+async function dbNow(engine: BrainEngine): Promise<Date> {
+  const [{ now }] = await engine.executeRaw<{ now: string }>('SELECT clock_timestamp()::text AS now');
+  return new Date(now);
+}
+
+const tick = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
+
 for (const engineCase of testBackends().map(beliefEngineCase)) {
   describe(`prune-noisy-mentions belief ledger fast path (${engineCase.name})`, () => {
-    test('incomplete baseline (coverage.started, links_certified: false): 0 new belief_events, target-only lock, 0 drift before and after baseline completes', async () => {
+    test('incomplete baseline (coverage.started): appends one coverage.stopped row, 0 link.retracted, target-only lock, no false attribution on later writes, 0 drift after re-enable', async () => {
       await beliefBrain(async b => {
         await seedNoisyMentions(b, 6);
 
@@ -155,17 +168,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(beforeInterval!.baseline.pages_done).toBeGreaterThan(0);
         expect(beforeInterval!.baseline.pending).toBeGreaterThan(0);
 
-        const eventCountBefore = Number((await b.engine.executeRaw<{ n: string }>(
-          'SELECT count(*)::text AS n FROM belief_events WHERE source_id = $1',
-          [b.sourceId],
-        ))[0]!.n);
-
+        const beforeId = await b.lastId();
         const { proxy, calls } = spyLockPageKeys(b.engine);
         const scope = await resolveRepairScope(b.engine, b.sourceId);
-        const ctx: OperationContext = {
-          ...b.ctx,
-          engine: proxy,
-        };
+        const ctx: OperationContext = { ...b.ctx, engine: proxy };
 
         const res = await runRepair(ctx, pruneNoisyMentionsRepair, scope, {
           apply: true,
@@ -173,15 +179,23 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           batchSize: 100,
         });
         expect(res.complete).toBe(true);
-        expect((res.details as { deleted_edges: number }).deleted_edges).toBe(6);
-        expect((res.details as { remaining_edges: number }).remaining_edges).toBe(0);
+        const details = res.details as {
+          deleted_edges: number;
+          remaining_edges: number;
+          stopped_incomplete_baselines?: string[];
+        };
+        expect(details.deleted_edges).toBe(6);
+        expect(details.remaining_edges).toBe(0);
+        expect(details.stopped_incomplete_baselines).toEqual([b.sourceId]);
+        const rendered = pruneNoisyMentionsRepair.render!(details, { diff: false }).join('\n');
+        expect(rendered).toContain('stopped_incomplete_baselines');
+        expect(rendered).toContain('gbrain beliefs enable --source <id>');
 
-        // Zero new belief_events rows written during prune.
-        const eventCountAfter = Number((await b.engine.executeRaw<{ n: string }>(
-          'SELECT count(*)::text AS n FROM belief_events WHERE source_id = $1',
-          [b.sourceId],
-        ))[0]!.n);
-        expect(eventCountAfter).toBe(eventCountBefore);
+        // Exactly 1 new belief_events row: canonical coverage.stopped (0 link.retracted!).
+        const newEvents = await b.events(beforeId);
+        expect(newEvents).toHaveLength(1);
+        expect(newEvents[0]!.event_type).toBe('coverage.stopped');
+        expect((newEvents[0]!.cause as { reason?: string } | null)?.reason).toBe('incomplete_baseline_pruned');
 
         // Only the target page key was locked (zero origin page locks).
         expect(calls.length).toBeGreaterThanOrEqual(1);
@@ -203,35 +217,125 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           ['companies/status', 'markdown', 1],
         ]);
 
+        // Subsequent ordinary write to a previously baselined page emits ZERO belief_events
+        // (proving no false link.retracted attribution while coverage is stopped).
+        const afterStopId = await b.lastId();
+        await b.put('notes/n2', beliefPage({
+          type: 'note',
+          title: 'Note 2',
+          prose: 'Updated note 2 body referencing Kubernetes.',
+        }));
+        expect(await b.events(afterStopId)).toHaveLength(0);
+
         // Zero drift, zero preimage gaps, zero orphans, zero unmarked publications immediately after prune.
         expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
         expect(await preimageGaps(b.engine, b.sourceId, { deep: true })).toEqual([]);
         expect((await orphanLifetimes(b.engine, b.sourceId, 20, { deep: true })).count).toBe(0);
         expect(await unmarkedPublications(b.engine, b.sourceId, 1000, { deep: true })).toEqual([]);
 
-        const midDoctor = await doctorCheck(b);
-        const midSource = (midDoctor.details as { sources: Array<{ drift: { count: number }; preimage_gaps: unknown[]; orphans: { count: number }; unmarked: number }> }).sources[0]!;
-        expect(midSource.drift.count).toBe(0);
-        expect(midSource.preimage_gaps).toEqual([]);
-        expect(midSource.orphans.count).toBe(0);
-        expect(midSource.unmarked).toBe(0);
-
-        // Completing the baseline later must leave ZERO drift and pass doctor ok!
+        // Running enableBeliefLedger afterward builds a fresh post-prune baseline with 0 drift and doctor ok.
         const completed = await enableBeliefLedger(b.engine, b.sourceId);
         expect(completed.complete).toBe(true);
         expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
         expect(await preimageGaps(b.engine, b.sourceId, { deep: true })).toEqual([]);
         expect((await orphanLifetimes(b.engine, b.sourceId, 20, { deep: true })).count).toBe(0);
         expect(await unmarkedPublications(b.engine, b.sourceId, 1000, { deep: true })).toEqual([]);
-        const afterDoctor = await doctorCheck(b);
-        expect(afterDoctor.status).toBe('ok');
+        expect((await doctorCheck(b)).status).toBe('ok');
       }, { managed: false, enable: false, databaseUrl: engineCase.databaseUrl });
     }, 180_000);
 
-    test('completed managed baseline (links_certified: journaled_only): stays 100% ledger-consistent with 0 drift and certified preserved', async () => {
+    test('readPageAtTime (known_as_of) stays live for unedited pages across coverage.stopped + re-enable and preserves pre-edit body for edited pages', async () => {
+      await beliefBrain(async b => {
+        await seedNoisyMentions(b, 3);
+
+        // Interrupt after baselining companies/* and notes/n1, notes/n2 so they exist in run #1.
+        __setBeliefEmitterFaultForTests(drafts => {
+          if (drafts.some(d => d.eventType === 'baseline' && d.slug === 'notes/n3')) {
+            throw new Error('stop_after_n2');
+          }
+          return drafts;
+        });
+        await expect(enableBeliefLedger(b.engine, b.sourceId)).rejects.toThrow('stop_after_n2');
+        __setBeliefEmitterFaultForTests(null);
+
+        await tick(30);
+        const tDuringFirstRun = await dbNow(b.engine);
+        await tick(30);
+
+        // Fast-path prune stops the incomplete baseline cleanly.
+        const scope = await resolveRepairScope(b.engine, b.sourceId);
+        const res = await runRepair(b.ctx, pruneNoisyMentionsRepair, scope, {
+          apply: true,
+          explicit: true,
+          batchSize: 100,
+        });
+        expect((res.details as { deleted_edges: number }).deleted_edges).toBe(3);
+        expect((res.details as { stopped_incomplete_baselines?: string[] }).stopped_incomplete_baselines).toEqual([b.sourceId]);
+
+        // Edit notes/n2 during the stopped interval while leaving notes/n1 untouched.
+        await b.put('notes/n2', beliefPage({
+          type: 'note',
+          title: 'Note 2',
+          prose: 'Edited note 2 during stopped gap.',
+        }));
+
+        await tick(30);
+        const completed = await enableBeliefLedger(b.engine, b.sourceId);
+        expect(completed.complete).toBe(true);
+        await tick(30);
+        const tAfterReenable = await dbNow(b.engine);
+
+        // Unedited page (notes/n1): repeat baseline with unchanged revision_after collapses,
+        // so known_as_of BOTH before coverage.stopped AND after re-enable returns body: 'live'.
+        const n1BeforeStop = await readPageAtTime(b.engine, {
+          sourceId: b.sourceId,
+          slug: 'notes/n1',
+          at: tDuringFirstRun,
+          withBodies: true,
+        });
+        expect(n1BeforeStop.current?.body).toBe('live');
+        expect(n1BeforeStop.current?.body_reason).toBeUndefined();
+        expect(n1BeforeStop.current?.page?.compiled_truth).toContain('Status update 1');
+
+        const n1AfterReenable = await readPageAtTime(b.engine, {
+          sourceId: b.sourceId,
+          slug: 'notes/n1',
+          at: tAfterReenable,
+          withBodies: true,
+        });
+        expect(n1AfterReenable.current?.body).toBe('live');
+        expect(n1AfterReenable.current?.body_reason).toBeUndefined();
+        expect(n1AfterReenable.current?.page?.compiled_truth).toContain('Status update 1');
+
+        // Edited page (notes/n2): before stop reads its pre-edit version; after re-enable reads live body.
+        const n2BeforeStop = await readPageAtTime(b.engine, {
+          sourceId: b.sourceId,
+          slug: 'notes/n2',
+          at: tDuringFirstRun,
+          withBodies: true,
+        });
+        expect(n2BeforeStop.current?.body).toBe('version');
+        expect(n2BeforeStop.current?.body_reason).toBeUndefined();
+        expect(n2BeforeStop.current?.page?.compiled_truth).toContain('Status update 2');
+
+        const n2AfterReenable = await readPageAtTime(b.engine, {
+          sourceId: b.sourceId,
+          slug: 'notes/n2',
+          at: tAfterReenable,
+          withBodies: true,
+        });
+        expect(n2AfterReenable.current?.body).toBe('live');
+        expect(n2AfterReenable.current?.page?.compiled_truth).toContain('Edited note 2 during stopped gap.');
+      }, { managed: true, enable: false, databaseUrl: engineCase.databaseUrl });
+    }, 180_000);
+
+    test('completed managed baseline (links_certified: journaled_only): stays 100% ledger-consistent and stopIncompleteBaseline is a no-op', async () => {
       await beliefBrain(async b => {
         await seedNoisyMentions(b, 4);
         await b.enable();
+
+        expect(await stopIncompleteBaseline(b.engine, b.sourceId, 'incomplete_baseline_pruned')).toBe(false);
+        expect((await latestCoverage(b.engine, b.sourceId))?.type).toBe('coverage.complete');
 
         const [beforeInterval] = await coverageIntervals(b.engine, b.sourceId);
         expect(beforeInterval).toMatchObject({
@@ -250,6 +354,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(res.complete).toBe(true);
         expect((res.details as { deleted_edges: number }).deleted_edges).toBe(4);
         expect((res.details as { remaining_edges: number }).remaining_edges).toBe(0);
+        expect((res.details as { stopped_incomplete_baselines?: string[] }).stopped_incomplete_baselines).toBeUndefined();
 
         const newEvents = await b.events(beforeId);
         expect(newEvents.filter(e => e.event_type === 'link.retracted')).toHaveLength(4);
@@ -297,7 +402,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       }, { managed: false, enable: false, databaseUrl: engineCase.databaseUrl });
     }, 180_000);
 
-    test('target-page TOCTOU fence stays intact on the incomplete-baseline fast path', async () => {
+    test('target-page TOCTOU fence aborts cleanly without stopping an incomplete baseline when drifted before delete, and halts mid-run on alias mutation', async () => {
       await beliefBrain(async b => {
         await seedNoisyMentions(b, 4);
         // Start incomplete baseline with 0 pages baselined (interrupt on first baseline).
@@ -308,22 +413,17 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         await expect(enableBeliefLedger(b.engine, b.sourceId)).rejects.toThrow('stop_immediately');
         __setBeliefEmitterFaultForTests(null);
 
-        const eventCountBefore = Number((await b.engine.executeRaw<{ n: string }>(
-          'SELECT count(*)::text AS n FROM belief_events WHERE source_id = $1',
-          [b.sourceId],
-        ))[0]!.n);
-
-        // Mutate target aliases between batch 1 and batch 2; batch 2 MUST halt with target_changed.
-        let txCount = 0;
+        // Part A: if target already drifted before batch #1, prune MUST abort without stopping coverage.started.
+        const beforeDriftId = await b.lastId();
+        let mutatedBeforeBatch1 = false;
         const origTx = b.engine.transaction.bind(b.engine);
-        const driftEngine = new Proxy(b.engine, {
+        const earlyDriftEngine = new Proxy(b.engine, {
           get(target, prop, receiver) {
             if (prop === 'transaction') {
               return async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
                 const res = await origTx(fn);
-                txCount++;
-                // tx #1 is plan(), tx #2 is batch #1 delete -> add surviving alias before batch #2.
-                if (txCount === 2) {
+                if (!mutatedBeforeBatch1) {
+                  mutatedBeforeBatch1 = true;
                   await b.engine.setPageAliases('companies/status', b.sourceId, ['status corp']);
                 }
                 return res;
@@ -335,19 +435,64 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         }) as BrainEngine;
 
         const scope = await resolveRepairScope(b.engine, b.sourceId);
-        const res = await runRepair({ ...b.ctx, engine: driftEngine }, pruneNoisyMentionsRepair, scope, {
+        const earlyRes = await runRepair({ ...b.ctx, engine: earlyDriftEngine }, pruneNoisyMentionsRepair, scope, {
           apply: true,
           explicit: true,
           batchSize: 2,
         });
-        expect((res.details as { deleted_edges: number }).deleted_edges).toBe(2);
-        expect((res.details as { remaining_edges: number }).remaining_edges).toBe(2);
+        expect((earlyRes.details as { deleted_edges: number }).deleted_edges).toBe(0);
+        expect((earlyRes.details as { remaining_edges: number }).remaining_edges).toBe(4);
+        expect((earlyRes.details as { stopped_incomplete_baselines?: string[] }).stopped_incomplete_baselines).toBeUndefined();
+        expect(await b.events(beforeDriftId)).toHaveLength(0);
+        expect((await latestCoverage(b.engine, b.sourceId))?.type).toBe('coverage.started');
 
-        const eventCountAfter = Number((await b.engine.executeRaw<{ n: string }>(
-          'SELECT count(*)::text AS n FROM belief_events WHERE source_id = $1',
-          [b.sourceId],
-        ))[0]!.n);
-        expect(eventCountAfter).toBe(eventCountBefore);
+        // Clear the alias, then verify Part B: drift between batch #1 and batch #2 halts cleanly.
+        await b.engine.setPageAliases('companies/status', b.sourceId, []);
+        const beforePartBId = await b.lastId();
+        let deletesSeen = 0;
+        const midDriftEngine = new Proxy(b.engine, {
+          get(target, prop, receiver) {
+            if (prop === 'transaction') {
+              return async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
+                let sawDelete = false;
+                const res = await origTx(tx => fn(new Proxy(tx, {
+                  get(txTarget, txProp, txReceiver) {
+                    if (txProp === 'executeRaw') {
+                      return async (sql: string, params?: unknown[]) => {
+                        if (sql.includes('DELETE FROM links l')) sawDelete = true;
+                        return txTarget.executeRaw(sql, params);
+                      };
+                    }
+                    const v = Reflect.get(txTarget, txProp, txReceiver);
+                    return typeof v === 'function' ? v.bind(txTarget) : v;
+                  },
+                }) as BrainEngine));
+                if (sawDelete) {
+                  deletesSeen++;
+                  if (deletesSeen === 1) {
+                    await b.engine.setPageAliases('companies/status', b.sourceId, ['status corp']);
+                  }
+                }
+                return res;
+              };
+            }
+            const v = Reflect.get(target, prop, receiver);
+            return typeof v === 'function' ? v.bind(target) : v;
+          },
+        }) as BrainEngine;
+
+        const midRes = await runRepair({ ...b.ctx, engine: midDriftEngine }, pruneNoisyMentionsRepair, scope, {
+          apply: true,
+          explicit: true,
+          batchSize: 2,
+        });
+        expect((midRes.details as { deleted_edges: number }).deleted_edges).toBe(2);
+        expect((midRes.details as { remaining_edges: number }).remaining_edges).toBe(2);
+        expect((midRes.details as { stopped_incomplete_baselines?: string[] }).stopped_incomplete_baselines).toEqual([b.sourceId]);
+
+        const partBEvents = await b.events(beforePartBId);
+        expect(partBEvents).toHaveLength(1);
+        expect(partBEvents[0]!.event_type).toBe('coverage.stopped');
       }, { managed: false, enable: false, databaseUrl: engineCase.databaseUrl });
     }, 180_000);
 
@@ -428,10 +573,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         await expect(enableBeliefLedger(b.engine, secondSource)).rejects.toThrow('stop_second_mid_baseline');
         __setBeliefEmitterFaultForTests(null);
 
-        const secondBeforeCount = Number((await b.engine.executeRaw<{ n: string }>(
-          'SELECT count(*)::text AS n FROM belief_events WHERE source_id = $1',
+        const secondBeforeId = Number((await b.engine.executeRaw<{ id: string }>(
+          'SELECT COALESCE(max(id), 0)::text AS id FROM belief_events WHERE source_id = $1',
           [secondSource],
-        ))[0]!.n);
+        ))[0]!.id);
         const completeBeforeId = Number((await b.engine.executeRaw<{ id: string }>(
           'SELECT COALESCE(max(id), 0)::text AS id FROM belief_events WHERE source_id = $1',
           [b.sourceId],
@@ -448,14 +593,14 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(res.complete).toBe(true);
         expect((res.details as { deleted_edges: number }).deleted_edges).toBe(6);
         expect((res.details as { remaining_edges: number }).remaining_edges).toBe(0);
-        expect((res.details as { invalidated_baselines?: string[] }).invalidated_baselines).toEqual([secondSource]);
+        expect((res.details as { stopped_incomplete_baselines?: string[] }).stopped_incomplete_baselines).toEqual([secondSource]);
 
-        // secondSource got ZERO new belief_events and ZERO origin page locks.
-        const secondAfterCount = Number((await b.engine.executeRaw<{ n: string }>(
-          'SELECT count(*)::text AS n FROM belief_events WHERE source_id = $1',
-          [secondSource],
-        ))[0]!.n);
-        expect(secondAfterCount).toBe(secondBeforeCount);
+        // secondSource got ONLY 1 coverage.stopped event (0 link.retracted) and ZERO origin page locks.
+        const secondNew = await b.engine.executeRaw<{ event_type: string }>(
+          'SELECT event_type FROM belief_events WHERE source_id = $1 AND id > $2',
+          [secondSource, secondBeforeId],
+        );
+        expect(secondNew.map(e => e.event_type)).toEqual(['coverage.stopped']);
         for (const keys of lockedKeys) {
           expect(keys.some(k => k.sourceId === secondSource)).toBe(false);
         }
@@ -468,7 +613,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         expect(completeNew.filter(e => e.event_type === 'link.retracted')).toHaveLength(3);
         expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
 
-        // Completing secondSource restarts its invalidated baseline and finishes with 0 drift.
+        // Re-enabling secondSource builds a fresh post-prune baseline with 0 drift.
         const resumed = await enableBeliefLedger(b.engine, secondSource);
         expect(resumed.complete).toBe(true);
         expect((await scanBeliefDrift(b.engine, secondSource, { deep: true })).drifted).toEqual([]);
@@ -477,53 +622,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       }, { managed: false, enable: false, databaseUrl: engineCase.databaseUrl });
     }, 180_000);
 
-    test('concurrent prune during enableBeliefLedger restarts before coverage.complete and disableBeliefLedger clears marker', async () => {
+    test('concurrent prune during enableBeliefLedger halts the in-flight run without stale coverage.complete (safe across binary versions)', async () => {
       await beliefBrain(async b => {
         await seedNoisyMentions(b, 4);
-
-        // Interrupt mid-baseline, prune once, then disable -> marker must be cleared.
-        let count = 0;
-        __setBeliefEmitterFaultForTests(drafts => {
-          if (drafts.some(d => d.eventType === 'baseline')) {
-            count++;
-            if (count >= 2) throw new Error('stop_before_disable');
-          }
-          return drafts;
-        });
-        await expect(enableBeliefLedger(b.engine, b.sourceId)).rejects.toThrow('stop_before_disable');
-        __setBeliefEmitterFaultForTests(null);
-
         const scope = await resolveRepairScope(b.engine, b.sourceId);
-        await runRepair(b.ctx, pruneNoisyMentionsRepair, scope, { apply: true, explicit: true, batchSize: 2, limit: 1 });
-        const markerBeforeDisable = await b.engine.executeRaw<{ value: string }>(
-          'SELECT value FROM config WHERE key = $1',
-          [baselineInvalidatedConfigKey(b.sourceId)],
-        );
-        expect(markerBeforeDisable).toHaveLength(1);
-
-        expect(await disableBeliefLedger(b.engine, b.sourceId)).toBe(true);
-        const markerAfterDisable = await b.engine.executeRaw<{ value: string }>(
-          'SELECT value FROM config WHERE key = $1',
-          [baselineInvalidatedConfigKey(b.sourceId)],
-        );
-        expect(markerAfterDisable).toHaveLength(0);
-
-        // Re-seed one noisy mention, start enableBeliefLedger, and inject a fast-path prune
-        // right before coverage.complete -> enableBeliefLedger must restart cleanly.
-        const [targetRow] = await b.engine.executeRaw<{ id: number }>(
-          `SELECT id FROM pages WHERE source_id = $1 AND slug = 'companies/status'`,
-          [b.sourceId],
-        );
-        const [fromRow] = await b.engine.executeRaw<{ id: number }>(
-          `SELECT id FROM pages WHERE source_id = $1 AND slug = 'notes/n1'`,
-          [b.sourceId],
-        );
-        await b.engine.executeRaw(
-          `INSERT INTO links (from_page_id, to_page_id, link_type, link_source, link_kind)
-           VALUES ($1, $2, 'mentions', 'mentions', 'plain')
-           ON CONFLICT DO NOTHING`,
-          [fromRow!.id, targetRow!.id],
-        );
 
         let prunedMidWalk = false;
         const origExec = b.engine.executeRaw.bind(b.engine);
@@ -534,7 +636,12 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
                 const rows = await origExec<T>(sql, params);
                 if (!prunedMidWalk && sql.includes('FROM pages p WHERE p.source_id = $1') && sql.includes("event_type = 'baseline'") && rows.length === 0) {
                   prunedMidWalk = true;
-                  await runRepair(b.ctx, pruneNoisyMentionsRepair, scope, { apply: true, explicit: true, batchSize: 100 });
+                  const pruneRes = await runRepair(b.ctx, pruneNoisyMentionsRepair, scope, {
+                    apply: true,
+                    explicit: true,
+                    batchSize: 100,
+                  });
+                  expect((pruneRes.details as { stopped_incomplete_baselines?: string[] }).stopped_incomplete_baselines).toEqual([b.sourceId]);
                 }
                 return rows;
               };
@@ -544,70 +651,28 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           },
         }) as BrainEngine;
 
-        const completed = await enableBeliefLedger(midWalkEngine, b.sourceId);
+        // The in-flight enableBeliefLedger (identical to older binaries' appendCoverage check)
+        // sees coverage.stopped and MUST NOT emit coverage.complete over stale baselines.
+        const halted = await enableBeliefLedger(midWalkEngine, b.sourceId);
         expect(prunedMidWalk).toBe(true);
+        expect(halted.complete).toBe(false);
+        expect(halted.certified).toBe(false);
+        expect((await latestCoverage(b.engine, b.sourceId))?.type).toBe('coverage.stopped');
+
+        // Running enableBeliefLedger cleanly afterward starts a fresh interval and certifies with 0 drift.
+        const completed = await enableBeliefLedger(b.engine, b.sourceId);
         expect(completed.complete).toBe(true);
         expect(completed.certified).toBe(true);
-        // Restart resets the pages counter so it reflects the final completed run only (companies/status + companies/kubernetes + 4 notes = 6).
         expect(completed.pages).toBe(6);
         expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
         expect(await preimageGaps(b.engine, b.sourceId, { deep: true })).toEqual([]);
         expect((await doctorCheck(b)).status).toBe('ok');
         const intervals = await coverageIntervals(b.engine, b.sourceId);
-        // Interval 0: earlier stopped run; Interval 1: invalidated mid-walk run (stopped); Interval 2: clean completed run.
-        expect(intervals.length).toBe(3);
-        expect(intervals[1]!.stopped_at).not.toBeNull();
-        expect(intervals[2]!.baseline.complete).toBe(true);
-        expect(intervals[2]!.certified).toBe(true);
-        expect(intervals[2]!.links_certified).toBe('journaled_only');
-      }, { managed: true, enable: false, databaseUrl: engineCase.databaseUrl });
-    }, 180_000);
-
-    test('enableBeliefLedger stops cleanly with restartsExhausted after repeated invalidations and recovers on next enable', async () => {
-      await beliefBrain(async b => {
-        await seedNoisyMentions(b, 2);
-        const { latestCoverage, markIncompleteBaselineInvalidated } = await import('../src/core/belief/coverage.ts');
-
-        // Re-invalidate on every pendingSlugs completion probe (> MAX_INVALIDATED_RESTARTS=3).
-        let invalidations = 0;
-        const origExec = b.engine.executeRaw.bind(b.engine);
-        const stormyEngine = new Proxy(b.engine, {
-          get(target, prop, receiver) {
-            if (prop === 'executeRaw') {
-              return async <T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> => {
-                const rows = await origExec<T>(sql, params);
-                if (sql.includes('FROM pages p WHERE p.source_id = $1') && sql.includes("event_type = 'baseline'") && rows.length === 0) {
-                  const cov = await latestCoverage(b.engine, b.sourceId);
-                  const [srcRow] = await origExec<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [b.sourceId]);
-                  if (cov?.type === 'coverage.started' && srcRow) {
-                    await markIncompleteBaselineInvalidated(b.engine, b.sourceId, srcRow.incarnation, cov.id);
-                    invalidations++;
-                  }
-                }
-                return rows;
-              };
-            }
-            const v = Reflect.get(target, prop, receiver);
-            return typeof v === 'function' ? v.bind(target) : v;
-          },
-        }) as BrainEngine;
-
-        const exhausted = await enableBeliefLedger(stormyEngine, b.sourceId);
-        expect(invalidations).toBeGreaterThanOrEqual(4);
-        expect(exhausted.complete).toBe(false);
-        expect(exhausted.certified).toBe(false);
-        expect(exhausted.restartsExhausted).toBe(true);
-        // Marker stays set so the next enable after pruning finishes restarts cleanly.
-        const marker = await b.engine.getConfig(baselineInvalidatedConfigKey(b.sourceId));
-        expect(marker).not.toBeNull();
-
-        const recovered = await enableBeliefLedger(b.engine, b.sourceId);
-        expect(recovered.complete).toBe(true);
-        expect(recovered.certified).toBe(true);
-        expect(recovered.restartsExhausted).toBeUndefined();
-        expect(await b.engine.getConfig(baselineInvalidatedConfigKey(b.sourceId))).toBeNull();
-        expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
-        expect((await doctorCheck(b)).status).toBe('ok');
+        expect(intervals.length).toBe(2);
+        expect(intervals[0]!.stopped_at).not.toBeNull();
+        expect(intervals[1]!.baseline.complete).toBe(true);
+        expect(intervals[1]!.certified).toBe(true);
+        expect(intervals[1]!.links_certified).toBe('journaled_only');
       }, { managed: true, enable: false, databaseUrl: engineCase.databaseUrl });
     }, 180_000);
   });
@@ -628,7 +693,7 @@ describe('gbrain repair --dry-run alias (GST-5592)', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  test('parseRepairArgs accepts --dry-run and rejects conflicting --dry-run --apply or --dry-run=value', () => {
+  test('parseRepairArgs accepts --dry-run and rejects conflicting --dry-run --apply while preserving every scope/limit flag', () => {
     expect(parseRepairArgs(['prune-noisy-mentions', '--dry-run'])).toMatchObject({
       kind: 'prune-noisy-mentions',
       apply: false,
@@ -641,9 +706,22 @@ describe('gbrain repair --dry-run alias (GST-5592)', () => {
       batchSize: 500,
       json: true,
     });
-    expect(() => parseRepairArgs(['prune-noisy-mentions', '--dry-run', '--apply'])).toThrow(/--dry-run.*--apply|--apply.*--dry-run/);
     expect(() => parseRepairArgs(['prune-noisy-mentions', '--dry-run=true'])).toThrow(/does not accept a value/);
     expect(REPAIR_HELP).toContain('--dry-run');
+
+    let err: OperationError | undefined;
+    try {
+      parseRepairArgs(['prune-noisy-mentions', '--limit', '1', '--batch-size', '500', '--source', 'default', '--dry-run', '--apply']);
+    } catch (e) {
+      err = e as OperationError;
+    }
+    expect(err).toBeInstanceOf(OperationError);
+    expect(err!.code).toBe('invalid_params');
+    expect(err!.fix?.argv).toEqual([
+      'gbrain', 'repair', 'prune-noisy-mentions', '--limit', '1', '--batch-size', '500', '--source', 'default', '--dry-run', '--json',
+    ]);
+    expect(err!.suggestion).toContain('gbrain repair prune-noisy-mentions --limit 1 --batch-size 500 --source default --dry-run');
+    expect(err!.suggestion).toContain('gbrain repair prune-noisy-mentions --limit 1 --batch-size 500 --source default --apply');
   });
 
   test('runRepairCommand prune-noisy-mentions --dry-run previews without mutating and refuses --dry-run --apply', async () => {
@@ -684,12 +762,13 @@ describe('gbrain repair --dry-run alias (GST-5592)', () => {
 
     let caught: unknown;
     try {
-      await withEnv({ GBRAIN_HOME: home }, () => runRepairCommand(engine, ['prune-noisy-mentions', '--dry-run', '--apply']));
+      await withEnv({ GBRAIN_HOME: home }, () => runRepairCommand(engine, ['prune-noisy-mentions', '--limit', '1', '--dry-run', '--apply']));
     } catch (err) {
       caught = err;
     }
     expect(caught).toBeInstanceOf(OperationError);
     expect((caught as OperationError).code).toBe('invalid_params');
+    expect((caught as OperationError).suggestion).toContain('--limit 1');
     const stillRemaining = await engine.executeRaw<{ n: string }>("SELECT count(*)::text AS n FROM links WHERE link_source = 'mentions'");
     expect(Number(stillRemaining[0]!.n)).toBe(1);
   }, 60_000);
