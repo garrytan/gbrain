@@ -69,7 +69,6 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
       || row.allowed_operations != null && !stringArray(row.allowed_operations)
       || row.source_id != null && typeof row.source_id !== 'string'
       || row.bound_slug_prefixes != null && !stringArray(row.bound_slug_prefixes)) throw denied();
-    if (await (await import('../access/caller.ts')).boundMemberNotLive(ctx.engine, 'client', principal.id)) throw denied();
     access.operations = intersection(access.operations, row.allowed_operations as string[] | null);
     access.slugPrefixes = intersectPrefixes(access.slugPrefixes, row.bound_slug_prefixes);
     access.sourceIds = intersection(access.sourceIds, row.source_id ? [row.source_id as string] : []);
@@ -77,7 +76,6 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
     const row = lock ? await ctx.engine.readAccessTokenReceiptGrant(principal.id, { lock: true })
       : await ctx.engine.readAccessTokenWriteGrant(principal.id);
     if (!row || row.revoked_at != null || !hasScope(normalizeTokenScopes(row.scopes) ?? ['read', 'write', 'admin'], 'write')) throw denied();
-    if (await (await import('../access/caller.ts')).boundMemberNotLive(ctx.engine, 'token', principal.id)) throw denied();
   } else if (principal.kind === 'local_cli' || principal.kind === 'local_stdio') {
     // The registration row through the typed member every engine serves (engine-sql/persistence-state.ts); `lock` is
     // the cancel path's FOR SHARE, so a revocation waits for the cancel.
