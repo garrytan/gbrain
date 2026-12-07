@@ -59,7 +59,7 @@ const seedGuestPage: FailbackSeed = async (engine, role) => {
 /** A page with provenance columns set, to be cleared on Rust. */
 const seedProvenancePage: FailbackSeed = async engine => {
   await engine.putPage('notes/provenance', { type: 'note', title: 'Provenance', compiled_truth: 'Has a path and a date.', timeline: '',
-    source_path: 'notes/provenance.md', effective_date: new Date('2026-03-04T00:00:00Z'), effective_date_source: 'frontmatter' });
+    source_path: 'notes/provenance.md', effective_date: new Date('2026-03-04T00:00:00Z'), effective_date_source: 'event_date' });
 };
 
 /** Two takes on one page with fixed ids and timestamps, so both engines hold identical rows. */
