@@ -53,6 +53,7 @@ if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw ne
 const describeAddon = HAVE_ADDON ? describe : describe.skip;
 
 const saved = process.env.GBRAIN_RUST_MULTIUSER;
+const savedLog = process.env.GBRAIN_RUST_COMMIT_LOG;
 const OWNER = 'alice-example';
 const MEMBER = 'bob-example';
 const GONE = 'carol-example';
@@ -98,6 +99,7 @@ async function rawPeer(token: string, caps: string[] = []) {
 describeAddon('a member key on the protocol v3 wire', () => {
   beforeAll(async () => {
     process.env.GBRAIN_RUST_MULTIUSER = '1';
+    process.env.GBRAIN_RUST_COMMIT_LOG = '1';
     dir = mkdtempSync(join(tmpdir(), 'gbrain-member-token-'));
     owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => wireOpen } } });
     await owner.connect({ engine: 'rust', database_path: dir } as never);
@@ -131,6 +133,7 @@ describeAddon('a member key on the protocol v3 wire', () => {
     await listener?.close().catch(() => undefined);
     await owner?.disconnect().catch(() => undefined);
     if (dir) rmSync(dir, { recursive: true, force: true });
+    if (savedLog === undefined) delete process.env.GBRAIN_RUST_COMMIT_LOG; else process.env.GBRAIN_RUST_COMMIT_LOG = savedLog;
     if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
   });
 
@@ -238,9 +241,9 @@ describeAddon('a member key on the protocol v3 wire', () => {
       expect(write.ok).toBe(true);
       expect(await bodyOf('notes/bob-position')).toBe('Written.');
       expect({ caps: raw.hello.caps, position: write.position }).toEqual({ caps: [], position: undefined });
-      const read = await raw.send({ t: 'call', member: 'getPage', args: encodeValue(['notes/bob-position', {}]), min_position: '0:0' });
+      const read = await raw.send({ t: 'call', member: 'getPage', args: encodeValue(['notes/bob-position', {}]), min_position: 'cp1:0.0' });
       expect(read.ok).toBe(false);
-      expect((decodeError(read.error as never) as Failure).reason).toBe('position_unsupported');
+      expect((decodeError(read.error as never) as Failure).reason).toBe('frame_malformed');
     } finally { raw.close(); }
   });
 
