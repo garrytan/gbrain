@@ -5,6 +5,28 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
+## 0a. Update, 2026-12-06 about 10:25 PM PST (Sun Dec 6)
+
+This section supersedes section 0 where they differ.
+
+- Lane head on origin: `vorflux/m8-m9-extract-stubs` = `f9be7232599c94b3d8c43d773587daa7e57f604c`
+  (29 plain commits on 4ff8cc2cc1, fast-forward pushes only). B2, C2, D2 and F2 are fixed, each with a
+  fail-first test; the atomic unit is one name; a managed brain refuses a name that needs a new page with
+  `managed_extract_stub_unavailable` until one publication per name lands (item (b), due Wed Dec 9, not started).
+- Cross-family review: `gpt-6.2-astra` only, twelve rounds; every failing case it found is a test. The other two
+  reviewers wait on the owner, so the state is "fixes done", not READY.
+- Verification at f9be723259 (`/var/tmp/mu-l4/final/run3-f9be.out`): typecheck, size, jsonb, regen, behavior-changes,
+  public-surface clean; targeted lane 224 pass, 1 fail (trust-write-gate-drift, red at trunk: stale exemption for
+  src/core/embed-facts.ts); extract-entities-managed 42/0; member-write-rechecks 23/0 (PGLite, Postgres, Rust arm).
+- /ship at f9be723259 is blocked at pass 1 (`/var/tmp/mu-l4/ship2/pass1-findings.md`): 18 blocking findings need a
+  fix or an owner ruling in the owner's own words before the receipt. No receipt yet. The base was not merged (lane
+  rule); rust-engine/multiuser is 65 commits ahead.
+- Residuals to disclose: see the changelog fragment's Known limit list, plus: the A-X2 read-back after reopen (CLI and
+  remote MCP) is not done; the managed tests do not run the Rust addon; a one-off B2 Postgres flake in
+  member-write-rechecks ("an owner change waits for a member's page write ...", fired:false) did not repeat.
+- Lesson: a page and the revision that judges it must come from one snapshot read; two separate reads let a page
+  that only one read saw slip past the visibility check.
+
 ## 0. Update, 2026-12-06 about 2:35 PM PST (Sun Dec 6)
 
 This section supersedes sections 1 to 5 where they differ. The rest is history.
