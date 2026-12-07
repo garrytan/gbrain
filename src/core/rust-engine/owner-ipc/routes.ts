@@ -39,7 +39,12 @@ const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect',
   'worktreeClaimStore', 'writerAdminStore',
   // The managed-mode stores answer an object of functions that run on the owner's store: a function does not cross the
   // socket, so a client refuses them by name instead of receiving an empty object (lane LM; managed mode runs in the owner).
-  'gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'manualLinkStore', 'refreshStore', 'groupPublishStore']);
+  'gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'manualLinkStore', 'refreshStore', 'groupPublishStore',
+  // The same holds for every other store getter (test/rust-owner-ipc-store-getters.test.ts reads the list from the types).
+  'persistenceUpkeepStore', 'writerReleaseStore', 'publicationJournalStore', 'chronicleStore',
+  // The sync pass cursor belongs to the transaction that declared it (store-members/op-checkpoint.ts), and a transaction
+  // does not cross the socket.
+  'declareSyncImportPageCursor', 'fetchSyncImportPageCursor']);
 
 export const OWNER_IPC_ROUTES: Readonly<Record<RustEngineMember, OwnerIpcRoute>> = Object.fromEntries(
   Object.keys(RUST_ENGINE_MEMBERS).map(member => [member, LOCAL.has(member) ? 'local' : REFUSE.has(member) ? 'refuse' : 'forward']),
