@@ -16,7 +16,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { __testing as agentTesting, runAgentRun } from '../src/commands/agent.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { parseSince } from '../src/commands/agent-logs.ts';
+import { parseSince, runAgentLogs } from '../src/commands/agent-logs.ts';
 import { isProtectedJobName, PROTECTED_JOB_NAMES } from '../src/core/minions/protected-names.ts';
 
 let engine: PGLiteEngine;
@@ -201,6 +201,13 @@ describe('parseSince', () => {
 
   test('throws on unparseable input', () => {
     expect(() => parseSince('not-a-date')).toThrow(/could not parse/);
+  });
+
+  test('runAgentLogs reports invalid or out-of-range --since as invalid_params', async () => {
+    for (const since of ['not-a-date', '2026-02-30', '99999999999999d', '800000d']) {
+      const err = await runAgentLogs(engine, 1, { since, write: () => {} }).then(() => null, (e: unknown) => e);
+      expect((err as { code?: string } | null)?.code).toBe('invalid_params');
+    }
   });
 });
 
