@@ -1794,7 +1794,7 @@ export function makeResolver(
         [normalizeBasename(lookupName), slugifySegment(lookupName), foldedName.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-')]
           .filter(Boolean).map(form => `${hint}/${form}`)))];
       const firstPrefix = parsed.isSingleWord && foldedName ? `${escapeSqlLike(foldedName)} %` : '';
-      const foldSql = (expr: string) => `trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(normalize(lower(${expr}), NFKD), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))`;
+      const foldSql = (expr: string) => `trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(${expr}, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))`;
       const jbArr = (f: string) => `CASE WHEN jsonb_typeof(frontmatter->'${f}')='array' THEN frontmatter->'${f}' WHEN jsonb_typeof(frontmatter->'${f}')='string' THEN jsonb_build_array(frontmatter->>'${f}') ELSE '[]'::jsonb END`;
       const emailMatchSql = `($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4)))`;
       const exactSql = `(slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('aliases')}) al WHERE lower(al)=lower($3) OR ${foldSql('al')}=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6)))))`;
@@ -2038,10 +2038,11 @@ export async function extractFrontmatterLinks(
           lookupValue = entry;
         } else if (entry && typeof entry === 'object') {
           const obj = entry as Record<string, unknown>;
-          const n = obj.name ?? obj.slug ?? obj.title;
-          const slugPref = isCanonicalAttendanceMapping && typeof obj.slug === 'string' && obj.slug.trim() ? obj.slug.trim() : null;
-          const email = isCanonicalAttendanceMapping && typeof obj.email === 'string' && obj.email.trim() ? obj.email.trim() : null;
-          if (typeof n === 'string' && n.trim()) {
+          const nonEmpty = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null;
+          const slugPref = isCanonicalAttendanceMapping ? nonEmpty(obj.slug) : null;
+          const email = isCanonicalAttendanceMapping ? nonEmpty(obj.email) : null;
+          const n = nonEmpty(obj.name) ?? nonEmpty(obj.slug) ?? nonEmpty(obj.title);
+          if (n) {
             name = n;
             lookupValue = slugPref ?? (email && !n.includes('<') && !n.includes('@') ? `${n} <${email}>` : n);
             const extras: string[] = [];
@@ -2056,18 +2057,17 @@ export async function extractFrontmatterLinks(
         if (!name || !lookupValue) continue;
         const hasExplicitSlugField = Boolean(entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).slug === 'string' && String((entry as Record<string, unknown>).slug).trim());
         const canonicalAttendance = isCanonicalAttendanceMapping;
-        if (canonicalAttendance) {
-          const parsedEntry = parseAttendanceEntry(lookupValue);
-          if (parsedEntry.negative || parsedEntry.generic) continue;
-        }
+        const parsedAttendance = canonicalAttendance ? parseAttendanceEntry(lookupValue) : null;
+        if (parsedAttendance && !hasExplicitSlugField && (parsedAttendance.negative || parsedAttendance.generic)) continue;
 
         const linkTarget = unwrapWikilink(lookupValue);
         let resolved = await (canonicalAttendance && resolver.resolveAttendance
           ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
           : resolver.resolve(linkTarget, mapping.dirHint, globalBasename ? { globalBasename, selfSlug: slug } : undefined));
         if (!resolved && globalBasename && typeof resolver.resolveBasenameMatches === 'function'
-          && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
+          && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/') && !parsedAttendance?.sourcePrefix))) {
           const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
+          if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
           const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
           if (matches.length === 1) resolved = matches[0];
         }

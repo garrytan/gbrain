@@ -201,9 +201,10 @@ interface LinkRunOutput {
   attendees?: Array<[string, string | null]>;
   types: Array<[string, string | null, string | null]>;
   plainSpeakers?: string[];
+  plainSpeakersTranscriptLike?: boolean;
 }
 
-type RunInfo = Pick<LinkRunOutput, 'chars' | 'roles' | 'headsIn' | 'headsOut' | 'head' | 'tail' | 'plainSpeakers'>;
+type RunInfo = Pick<LinkRunOutput, 'chars' | 'roles' | 'headsIn' | 'headsOut' | 'head' | 'tail' | 'plainSpeakers' | 'plainSpeakersTranscriptLike'>;
 
 const heads = (open: ReadonlyArray<string | null | undefined>): Array<string | null> => Array.from(open, h => h ?? null);
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -274,18 +275,19 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     into.head = keyDigest(head);
     into.tail = keyDigest(JSON.stringify([heads(tailHeads), tail, !shifted && run.index === 0 && run.region === 'truth']));
     into.plainSpeakers = [...speakers];
+    into.plainSpeakersTranscriptLike = transcriptLike;
     info.set(run.index, into);
     reading = null;
   };
   await readRuns(engine, scope, run => {
     close();
     const output = stored.get(run.index);
-    if (output && sameJson(output.headsIn, heads(open)) && (!attendanceOrigin || Array.isArray(output.plainSpeakers))) {
-      info.set(run.index, { chars: output.chars, roles: output.roles, headsIn: output.headsIn, headsOut: output.headsOut, head: output.head, tail: output.tail, plainSpeakers: output.plainSpeakers ?? [] });
+    if (output && sameJson(output.headsIn, heads(open)) && (!attendanceOrigin || (Array.isArray(output.plainSpeakers) && output.plainSpeakersTranscriptLike === transcriptLike))) {
+      info.set(run.index, { chars: output.chars, roles: output.roles, headsIn: output.headsIn, headsOut: output.headsOut, head: output.head, tail: output.tail, plainSpeakers: output.plainSpeakers ?? [], plainSpeakersTranscriptLike: output.plainSpeakersTranscriptLike });
       open = [...output.headsOut];
       return false;
     }
-    reading = { run, info: { chars: 0, roles: [null, null, null], headsIn: heads(open), headsOut: [], head: '', tail: '', plainSpeakers: [] },
+    reading = { run, info: { chars: 0, roles: [null, null, null], headsIn: heads(open), headsOut: [], head: '', tail: '', plainSpeakers: [], plainSpeakersTranscriptLike: transcriptLike },
       speakers: new Set(), head: '', tail: [], tailChars: 0, tailHeads: heads(open), shifted: false };
     return true;
   }, (run, block) => {

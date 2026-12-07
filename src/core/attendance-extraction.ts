@@ -369,7 +369,7 @@ function hasLinkInsideParenthetical(text: string): boolean {
         }
       }
     }
-    if (text[i] === '(' && text[i - 1] !== ']') {
+    if (text[i] === '(' && !(text[i - 1] === ']' && text[i - 2] !== ']')) {
       let depth = 1;
       let j = i + 1;
       while (j < text.length && depth > 0) {

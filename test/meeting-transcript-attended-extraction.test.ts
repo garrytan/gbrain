@@ -380,8 +380,15 @@ describe('deterministic meeting & transcript attended extraction', () => {
     expect(await liveExt.resolveAttendance!('scalar@one.example', 'people')).toBe('people/scalar-em');
 
     // Parenthetical qualifier containing another wikilink OR markdown link does not assert the nested person attended
+    // NFKD-before-lower parity on styled Unicode letters (e.g. mathematical bold 𝐀lice)
+    await seedPerson('people/math-alice-1', 'Alice Math');
+    await seedPerson('people/math-alice-2', '\u{1D400}lice Math');
+    const liveMath = makeResolver(engine, { mode: 'live', sourceId: 'default' });
+    expect(await liveMath.resolveAttendance!('Alice Math', 'people')).toBeNull();
+
     for (const parenLine of [
       'Attendees: [[people/alice-example]] (standing in for [[people/bob-example]])',
+      'Attendees: [[people/alice-example]](standing in for [[people/bob-example]])',
       'Attendees: [[people/alice-example]] (standing in for [Bob](../people/bob-example.md))',
     ]) {
       const parenRes = await extractPageLinks('meetings/2026-06-20-paren', parenLine, { type: 'meeting' }, 'meeting', live, {
@@ -406,18 +413,51 @@ describe('deterministic meeting & transcript attended extraction', () => {
       'people/carol-example',
     ]);
 
-    // Object-form unresolved explicit slug (both nested and root) holds attendanceComplete = false
-    for (const badSlug of ['people/missing-example', 'missing-example']) {
+    // Object-form unresolved explicit slug (nested, root, empty name, generic-named slug) holds attendanceComplete = false
+    for (const entry of [
+      { name: 'Missing Person', slug: 'people/missing-example' },
+      { name: 'Missing Person', slug: 'missing-example' },
+      { name: '', slug: 'missing-example' },
+      { slug: 'host' },
+    ]) {
       const objRes = await extractPageLinks(
         'meetings/2026-06-22-obj',
         'Notes only.',
-        { type: 'meeting', attendees: [{ name: 'Missing Person', slug: badSlug }] },
+        { type: 'meeting', attendees: [entry] },
         'meeting',
         live,
         { targetType: s => (s.startsWith('people/') ? 'person' : undefined) },
       );
       expect(objRes.attendanceComplete).toBe(false);
     }
+
+    // Two-pass basename discovery exposes mixed-type matches and refuses foreign-qualified [[work:alice-example]]
+    const discovered: string[] = [];
+    const mixedResolver = {
+      async resolve() { return null; },
+      async resolveAttendance() { return null; },
+      async resolveBasenameMatches(n: string) {
+        return n === 'shared-name' ? ['team/shared-name', 'companies/shared-name'] : n === 'work:alice-example' ? ['team/workalice-example'] : [];
+      },
+    };
+    await extractPageLinks(
+      'meetings/2026-06-24-mixed',
+      'Notes.',
+      { type: 'meeting', attendees: ['[[shared-name]]', '[[work:alice-example]]'] },
+      'meeting',
+      mixedResolver,
+      { globalBasename: true, onResolvedFrontmatterTarget: s => discovered.push(s) },
+    );
+    expect(discovered.sort()).toEqual(['companies/shared-name', 'team/shared-name']);
+    const pass2Mixed = await extractPageLinks(
+      'meetings/2026-06-24-mixed',
+      'Notes.',
+      { type: 'meeting', attendees: ['[[shared-name]]', '[[work:alice-example]]'] },
+      'meeting',
+      mixedResolver,
+      { globalBasename: true, targetType: s => s.startsWith('team/') ? 'person' : s.startsWith('companies/') ? 'company' : undefined },
+    );
+    expect(pass2Mixed.candidates.filter(c => c.linkType === 'attended').map(c => c.fromSlug)).toEqual(['team/shared-name']);
 
     // File extractor rejects foreign source prefix
     const fsLinks = await extractLinksFromFile(
