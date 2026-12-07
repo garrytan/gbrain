@@ -579,7 +579,7 @@ interface Doc {
   text: string;
   pieces: Piece[];
   spans: Array<{ id: number; chunk_index: number; start: number; end: number }>;
-  runs?: Array<{ baseOffset: number; lineStart: number }>;
+  runs?: Array<{ baseOffset: number; lineStart?: number }>;
 }
 
 const HEADING = /^ {0,3}(#{1,6})[ \t]+\S/;
@@ -804,12 +804,12 @@ function planBlock(page: ChunkWindowPage, hits: SearchResult[], requested: Exclu
  * hits, never a page text, a whole-page projection or a text search. Each window is a run of the document: emission
  * marks the gap between two runs and a section never crosses one.
  */
-async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean): Promise<PlannedBlock> {
+async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean): Promise<PlannedBlock> {
   const best = hits[0];
   if (!page.sealed) return fallbackBlock(best, hits, 'unsealed_page');
   if (page.chunks.length === 0 && page.row_limited) return fallbackBlock(best, hits, 'row_limit');
   const read = await readSegmentedWindows(engine, page, hits.map(h => ({ chunk_id: h.chunk_id, chunk_index: h.chunk_index, text: hitPageText(h) })),
-    { unit: requested, radius, includeTimeline });
+    { unit: requested, radius, includeTimeline, hideHeld });
   const doc: Doc = { text: '', pieces: [], spans: [], runs: [] };
   const placed = new Map<number, { start: number; end: number }>();
   read.runs.forEach((run, k) => {
@@ -1269,7 +1269,7 @@ export async function deliverEvidence(
           chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
           maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
         });
-        for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline });
+        for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
         return rows;
       };
       const rows = await withTimeout(read(), timeoutMs);
@@ -1295,7 +1295,7 @@ export async function deliverEvidence(
   const unit = plan.unit === 'auto' ? 'page' : plan.unit;
   const segmentedReads = new Map(groups.flatMap(g => {
     const page = !fetchFailure && g.reason !== 'long_page' && g.pageId !== null ? pages?.get(g.pageId) : undefined;
-    return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low').catch(() => null)] as const] : [];
+    return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low', worldOnlyFacts(scope.requireSafeChunks)).catch(() => null)] as const] : [];
   }));
   // C1 date headers: one line per block (passthrough rows included), paid for inside the budget like the title.
   const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true }) : () => '';

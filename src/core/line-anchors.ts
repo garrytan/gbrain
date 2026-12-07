@@ -130,7 +130,7 @@ export interface EvidenceLineBlockInput {
   doc: {
     text: string;
     pieces: ReadonlyArray<{ run: number; start: number; end: number }>;
-    runs?: ReadonlyArray<{ baseOffset: number; lineStart: number }>;
+    runs?: ReadonlyArray<{ baseOffset: number; lineStart?: number }>;
   };
   anchors: ReadonlyArray<{
     chunk_id: number;
@@ -184,7 +184,7 @@ export function deliveredBlockLineRange(
     const first = block.doc.pieces[order[0]!]!;
     const last = block.doc.pieces[order[order.length - 1]!]!;
     const run = block.doc.runs[first.run];
-    if (!run) return undefined;
+    if (!run || run.lineStart === undefined) return undefined;
     const end = Math.max(first.start, last.end - trailingTrimmed);
     return spanLineRange(block.doc.text, run.baseOffset, run.lineStart, first.start, end) ?? undefined;
   }
@@ -201,7 +201,7 @@ export function deliveredBlockLineRange(
   }
   const segLast = block.doc.pieces[sel[segLastIdx]!]!;
   const run = block.doc.runs[segFirst.run];
-  if (!run) return undefined;
+  if (!run || run.lineStart === undefined) return undefined;
   const start = Math.max(segFirst.start, anchor.start);
   const end = Math.min(segLast.end, anchor.end);
   return spanLineRange(block.doc.text, run.baseOffset, run.lineStart, start, end) ?? undefined;

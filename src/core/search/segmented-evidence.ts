@@ -44,7 +44,7 @@ export interface SegmentedWindows {
   /** A `page` unit was asked for over the inline read size: the runs are the windows around the hits. */
   overInline: boolean;
   /** The windows read, in document order; spans are UTF-16 offsets into their run's text; lineStart is the 1-based projected line of run[0]. */
-  runs: Array<{ text: string; spans: EvidenceSpan[]; lineStart: number }>;
+  runs: Array<{ text: string; spans: EvidenceSpan[]; lineStart?: number }>;
   /** Hits whose chunk has no stored span, placed by an exact match in their segment: chunk id -> run and span. */
   placed: Map<number, { run: number; start: number; end: number }>;
 }
@@ -61,8 +61,8 @@ interface Located extends EvidenceSpan { row: number; text: string }
 
 export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindowPage,
   hits: ReadonlyArray<{ chunk_id: number; chunk_index: number; text: string }>,
-  opts: { unit: 'window' | 'section' | 'page'; radius: number; includeTimeline: boolean }): Promise<SegmentedWindows> {
-  const body = await openSegmentedBody(engine, { pageId: page.page_id, pin: { revision: page.revision }, expect: { slug: page.slug, sourceId: page.source_id } });
+  opts: { unit: 'window' | 'section' | 'page'; radius: number; includeTimeline: boolean; hideHeld?: boolean }): Promise<SegmentedWindows> {
+  const body = await openSegmentedBody(engine, { pageId: page.page_id, pin: { revision: page.revision }, expect: { slug: page.slug, sourceId: page.source_id }, ...(opts.hideHeld ? { hideHeld: true } : {}) });
   const layout = await projectedLayout(engine, body);
   const region = opts.includeTimeline ? undefined : 'truth' as const;
   const bytes = region && layout.timelineByte >= 0 ? layout.timelineByte - Buffer.byteLength(TIMELINE_SEPARATOR, 'utf8') : layout.totalBytes;
@@ -159,16 +159,20 @@ export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindo
  * it is cut on a code point. `limit` is where the text ends. When `layoutUnits` is provided, the read starts at the
  * first overlapping unit's start (loading the exact same segments) so `lineStart` is computed accurately with 0 extra reads.
  */
-async function readLines(engine: BrainEngine, body: SegmentedBody, region: 'truth' | undefined, start: number, end: number, limit: number, layoutUnits?: readonly LayoutUnitSpan[]): Promise<{ bytes: Buffer; start: number; lineStart: number }> {
+async function readLines(engine: BrainEngine, body: SegmentedBody, region: 'truth' | undefined, start: number, end: number, limit: number, layoutUnits?: readonly LayoutUnitSpan[]): Promise<{ bytes: Buffer; start: number; lineStart?: number }> {
   const from = Math.max(0, start - LINE_PAD_BYTES);
   const to = Math.min(limit, end + LINE_PAD_BYTES);
   const u0 = layoutUnits?.find(u => u.end > from && u.start < to);
   const readStart = u0 ? Math.min(from, u0.start) : from;
   const pieces: Buffer[] = [];
   let at = readStart;
+  let expectedNext = readStart;
+  let contiguous = true;
   for await (const piece of readBodyRange(engine, { pageId: body.pageId, space: 'projected', start: readStart, end: to, audience: 'remote', body, region })) {
-    if (pieces.length === 0) at = piece.projectedStart;
+    if (pieces.length === 0) { at = piece.projectedStart; expectedNext = at; }
+    else if (piece.projectedStart !== expectedNext) contiguous = false;
     pieces.push(piece.bytes);
+    expectedNext = piece.projectedStart + piece.bytes.length;
   }
   const buf = Buffer.concat(pieces);
   const padFloor = Math.max(0, from - at);
@@ -181,6 +185,6 @@ async function readLines(engine: BrainEngine, body: SegmentedBody, region: 'trut
   const after = buf.indexOf(0x0a, Math.max(a, e - 1));
   let b = after >= 0 ? after + 1 : at + buf.length >= to && to === limit ? buf.length : e;
   while (b > a && b < buf.length && (buf[b]! & 0xc0) === 0x80) b--;
-  const lineStart = u0 && at === u0.start ? 1 + u0.linesBefore + countLfBuf(buf, 0, a) : 1;
+  const lineStart = u0 && pieces.length > 0 && contiguous && at === u0.start ? 1 + u0.linesBefore + countLfBuf(buf, 0, a) : undefined;
   return { bytes: buf.subarray(a, Math.max(a, b)), start: at + a, lineStart };
 }

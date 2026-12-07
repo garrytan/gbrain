@@ -26,7 +26,7 @@ import { allowedOpNames } from '../src/mcp/surface.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { pageDocument } from '../src/core/page-window/document.ts';
-import { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor } from '../src/core/line-anchors.ts';
+import { deliveredBlockLineRange, inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor } from '../src/core/line-anchors.ts';
 import { capDeliveredSnippets, deliverEvidence, EVIDENCE_OMISSION, type EvidencePlan } from '../src/core/search/evidence-delivery.ts';
 import { leanRow } from '../src/core/search/lean-rows.ts';
 import { formatSearchRow } from '../src/cli/search-row-format.ts';
@@ -783,5 +783,126 @@ describe('delivery-time line_start / line_end', () => {
     const jumped = await get({ slug: `${slug}#line=${block.line_start}-${block.line_end}` }, true);
     expect(privateTokensIn(jumped.window.text, { ledger: true })).toEqual([]);
     expect(jumped.window.text).toContain('zzsegledgerneedle');
+  });
+
+  test('deliveredBlockLineRange omits line_start/line_end when a segmented run lacks a verified lineStart', () => {
+    const singleRun = deliveredBlockLineRange(
+      {
+        unit: 'window',
+        doc: {
+          text: 'alpha line\nbeta line\n',
+          pieces: [{ run: 0, start: 0, end: 21 }],
+          runs: [{ baseOffset: 0, lineStart: undefined }],
+        },
+        anchors: [{ chunk_id: 1, mapped: true, pieces: [0], start: 0, end: 21 }],
+        selected: new Set([0]),
+      },
+      [0],
+      0,
+    );
+    expect(singleRun).toBeUndefined();
+
+    const disjointRun = deliveredBlockLineRange(
+      {
+        unit: 'window',
+        doc: {
+          text: 'first hit line\nsecond hit line\n',
+          pieces: [
+            { run: 0, start: 0, end: 15 },
+            { run: 1, start: 15, end: 31 },
+          ],
+          runs: [
+            { baseOffset: 0, lineStart: undefined },
+            { baseOffset: 15, lineStart: 400 },
+          ],
+        },
+        anchors: [
+          { chunk_id: 1, mapped: true, pieces: [0], start: 0, end: 15 },
+          { chunk_id: 2, mapped: true, pieces: [1], start: 15, end: 31 },
+        ],
+        selected: new Set([0, 1]),
+      },
+      [0, 1],
+      0,
+    );
+    expect(disjointRun).toBeUndefined();
+  });
+
+  test('remote world-only hideHeld parity: held facts rows never shift search line_start/line_end relative to get_page', async () => {
+    const world1 = { rowNum: 1, claim: 'Alice example lives in Turin', kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', active: true };
+    const held2 = { rowNum: 2, claim: 'Alice example keeps bees zzheldcanary', kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', active: true };
+    const held3 = { rowNum: 3, claim: 'Alice example gardens zzheldcanarytwo', kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', active: true };
+    const filler = Array.from({ length: 45 }, (_, i) => `Background line ${i + 1}: neutral filler text to ensure the Notes section sits in its own chunk.`).join('\n');
+    const tail = `\n\n## Background\n\n${filler}\n\n## Notes\n\nTarget paragraph zzheldafterline verifying zero line shift.\n`;
+    const cleanMd = serializeMarkdown(
+      { title: 'Held Clean', type: 'note' },
+      `# Held Clean\n\n## Facts\n\n${renderFactsTable([world1] as never)}${tail}`,
+      '',
+      { type: 'note', title: 'Held Clean', tags: [] },
+    );
+    const heldMd = serializeMarkdown(
+      { title: 'Held Clean', type: 'note' },
+      `# Held Clean\n\n## Facts\n\n${renderFactsTable([world1, held2, held3] as never)}${tail}`,
+      '',
+      { type: 'note', title: 'Held Clean', tags: [] },
+    );
+    await importFromContent(engine, 'notes/held-facts-clean', cleanMd, { sourceId: 'default' });
+    await importFromContent(engine, 'notes/held-facts-rows', heldMd, { sourceId: 'default' });
+    // Store rows 2 and 3 narrower (private) in facts table so world-only callers hold them (GST-2891)
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num)
+       VALUES
+         ('default', 'notes/held-facts-rows', $1, 'fact', 'private', 'fixture', 'notes/held-facts-rows', 2),
+         ('default', 'notes/held-facts-rows', $2, 'fact', 'private', 'fixture', 'notes/held-facts-rows', 3)`,
+      [held2.claim, held3.claim],
+    );
+
+    const cleanHit = await chunkHit('notes/held-facts-clean', 'zzheldafterline');
+    const heldHit = await chunkHit('notes/held-facts-rows', 'zzheldafterline');
+
+    const cleanRemote = await deliverEvidence(engine, [cleanHit], windowPlan('section'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    const heldRemote = await deliverEvidence(engine, [heldHit], windowPlan('section'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    const cRow = cleanRemote.results[0]!;
+    const hRow = heldRemote.results[0]!;
+    expect(hRow.chunk_text).not.toContain('zzheldcanary');
+    expect(hRow.line_start).toBeDefined();
+    expect(hRow.line_end).toBeDefined();
+    // Exact parity with clean page (zero held-row shift, zero count leak)
+    expect(hRow.line_start).toBe(cRow.line_start);
+    expect(hRow.line_end).toBe(cRow.line_end);
+
+    // Round-trip into get_page slug#line=N-M for the same remote caller
+    const jumped = await get({ slug: `notes/held-facts-rows#line=${hRow.line_start}-${hRow.line_end}` }, true);
+    expect(jumped.window.text).toContain('zzheldafterline');
+    expect(jumped.window.text).not.toContain('zzheldcanary');
+    expect(jumped.line_start).toBe(hRow.line_start);
+    expect(jumped.line_end).toBe(hRow.line_end);
+
+    // Trusted local CLI sees the held rows (requireSafeChunks: false), so local line_start is +2 higher
+    const heldLocal = await deliverEvidence(engine, [heldHit], windowPlan('section'), { sourceId: 'default', excludePrivate: false, requireSafeChunks: false }, { liveHits: true });
+    expect(heldLocal.results[0]!.line_start).toBe(hRow.line_start! + 2);
+
+    // Short page where held rows share the hit's single chunk: assemble_evidence strips held rows and fails closed (omits line_start/line_end)
+    const shortHeldMd = serializeMarkdown(
+      { title: 'Short Held', type: 'note' },
+      `# Short Held\n\n## Facts\n\n${renderFactsTable([world1, held2] as never)}\n\n## Notes\n\nzzshortheldhit\n`,
+      '',
+      { type: 'note', title: 'Short Held', tags: [] },
+    );
+    await importFromContent(engine, 'notes/held-facts-short', shortHeldMd, { sourceId: 'default' });
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num)
+       VALUES ('default', 'notes/held-facts-short', $1, 'fact', 'private', 'fixture', 'notes/held-facts-short', 2)`,
+      [held2.claim],
+    );
+    const shortHit = await chunkHit('notes/held-facts-short', 'zzshortheldhit');
+    const shortAssembled = await assembleOp.handler(makeCtx(true), {
+      hits: [{ source_id: 'default', slug: 'notes/held-facts-short', chunk_id: shortHit.chunk_id }],
+      return_unit: 'section',
+      token_budget: 10_000,
+    }) as { results: Array<Record<string, any>> };
+    expect(shortAssembled.results[0]!.chunk_text).not.toContain('zzheldcanary');
+    expect(shortAssembled.results[0]!.line_start).toBeUndefined();
+    expect(shortAssembled.results[0]!.line_end).toBeUndefined();
   });
 });
