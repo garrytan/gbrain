@@ -491,6 +491,29 @@ describe('engine parity: read-command statements', () => {
     return sorted(rows.map(({ created_at: _at, ...r }) => r), r => r.slug);
   });
 
+  parityTest('listExtractionPendingPages with an empty sourceIds list returns no pages', { methods: ['listExtractionPendingPages'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    const pending = { [EXTRACTION_PROVENANCE_KEY]: PROVENANCE_AUTO_EXTRACTED, [EXTRACTION_STATUS_KEY]: STATUS_UNVERIFIED };
+    const sealedPage = (slug: string, opts?: { sourceId?: string }) =>
+      seedPage(engine, { slug, input: note(slug, 'body', pending, 'person'), chunks: [chunk(0, 'body')] }, opts);
+    await sealedPage('people/default-example');
+    await sealedPage('people/other-example', { sourceId: 'other' });
+    const slugs = async (opts: { sourceIds?: string[]; sourceId?: string }) =>
+      sorted((await engine.listExtractionPendingPages({ ...opts, limit: 10, offset: 0 })).map(r => `${r.source_id}:${r.slug}`), x => x);
+    const answers = {
+      unscoped: await slugs({}),
+      empty: await slugs({ sourceIds: [] }),
+      // An empty list names no source, so it wins over a scalar source id: sourceIds is read before sourceId.
+      emptyWithSourceId: await slugs({ sourceIds: [], sourceId: 'default' }),
+      named: await slugs({ sourceIds: ['other'] }),
+    };
+    expect(answers.unscoped).toEqual(['default:people/default-example', 'other:people/other-example']);
+    expect(answers.empty).toEqual([]);
+    expect(answers.emptyWithSourceId).toEqual([]);
+    expect(answers.named).toEqual(['other:people/other-example']);
+    return answers;
+  });
+
   parityTest('extraction_pending for a remote caller leaves out private, reader-named and owner-only pages, and a local caller sees them all', { methods: ['listExtractionPendingPages'] }, async (engine, backend) => {
     await createSource(engine, backend, 'vault', { owner_only: true });
     const pending = { [EXTRACTION_PROVENANCE_KEY]: PROVENANCE_AUTO_EXTRACTED, [EXTRACTION_STATUS_KEY]: STATUS_UNVERIFIED };
