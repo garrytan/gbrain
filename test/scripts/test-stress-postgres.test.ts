@@ -38,7 +38,7 @@ async function stressDatabases(tag: string): Promise<string[]> {
 }
 const connect = `import postgres from ${JSON.stringify(join(REPO, 'vendor/postgres/src/index.js'))};\nimport { appendFileSync } from 'node:fs';\n`;
 
-const CLAIMS = "jobs:\n  claims:\n    steps:\n      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-addon.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_ADDON: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n";
+const CLAIMS = "on: [pull_request, push]\njobs:\n  claims:\n    steps:\n      - name: run\n        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-addon.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_ADDON: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - run: bun scripts/require-executed-tests.ts dir fixture-lane\n";
 /** A database file that needs an addon it does not have. `note` makes it record its skip the way the real addon-gated files do
  *  (test/helpers/prerequisite-skip.ts), naming that variable; `noteFile` names another file instead of itself. */
 const needsAddon = (o: { note?: string; noteFile?: string } = {}) => `import { test } from 'bun:test';

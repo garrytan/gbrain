@@ -199,6 +199,7 @@ describe('test:stress runner', () => {
   const claimsWorkflow = (o: { jobIf?: string; runIf?: string; checkIf?: string }) => `on: [pull_request, push]\njobs:\n  claims:\n${o.jobIf ? `    if: ${o.jobIf}\n` : ''}    steps:\n      - name: run\n${o.runIf ? `        if: ${o.runIf}\n` : ''}        run: bash scripts/run-with-receipt.sh fixture-lane x -- bun test test/needs-bin.test.ts\n        env:\n          GBRAIN_TEST_REQUIRE_FIXTURE_BIN: '1'\n          GBRAIN_TEST_RECEIPT_DIR: dir\n      - ${o.checkIf ? `if: ${o.checkIf}\n        ` : ''}run: bun scripts/require-executed-tests.ts dir fixture-lane\n`;
 
   for (const [what, transform] of [
+    ['missing automatic trigger', (w: string) => w.replace('on: [pull_request, push]\n', '')],
     ['dispatch-only workflow', (w: string) => w.replace('on: [pull_request, push]', 'on: [workflow_dispatch]')],
     ['nonmatching pull request paths', (w: string) => w.replace('on: [pull_request, push]', "on: {pull_request: {paths: ['other/**']}}")],
     ['excluded path', (w: string) => w.replace('on: [pull_request, push]', "on: {pull_request: {paths: ['test/**', '!test/needs-bin.test.ts']}}")],
