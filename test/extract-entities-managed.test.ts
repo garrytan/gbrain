@@ -12,6 +12,8 @@
  * that refusal, and part b restores the stub halves. Synthetic content only.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operations } from '../src/core/operations.ts';
@@ -635,6 +637,32 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
         SELECT f.id, t.id, 'mentions', '', 'frontmatter', o.id, 'related' FROM pages f, pages t, pages o
         WHERE f.slug='people/cedar-example' AND t.slug='meetings/notes' AND o.slug='private/third'`);
     } });
+  }, 180_000);
+
+  // A redacted source slug names no page: the timeline entry names it as plain text, never as a `[slug](slug)` link, so
+  // the publication derives no edge from it and the reply makes no backlink.
+  test('under redact a member key\'s timeline entry names a redacted source slug without link markup, and no backlink is made', async () => {
+    const token = 'ghp_' + 'Zx8Kq2Lm4Np6Rs8Tu0Vw2Xy4Za6Bc8De0Fg2';
+    await managedBrain(async ({ engine, ctx, root }) => {
+      await seedEntity(ctx);
+      // secrets.on_write lives in the file-plane config of the brain's GBRAIN_HOME (managedBrain's home holds root).
+      mkdirSync(join(dirname(root), '.gbrain'), { recursive: true });
+      writeFileSync(join(dirname(root), '.gbrain', 'config.json'), JSON.stringify({ secrets: { on_write: 'redact' } }));
+      await memberKey(engine);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Alice Example today.', source_slug: `meetings/${token}` });
+        const rows = await engine.executeRaw<{ summary: string; source: string | null }>(
+          "SELECT t.summary, t.source FROM timeline_entries t JOIN pages p ON p.id=t.page_id WHERE p.slug='people/alice-example'");
+        const edges = await engine.executeRaw<{ to_slug: string }>(`SELECT t.slug AS to_slug FROM links l JOIN pages f ON f.id=l.from_page_id
+          JOIN pages t ON t.id=l.to_page_id WHERE f.slug='people/alice-example'`);
+        expect({
+          entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.timelineAdded, e.backlinkCreated]),
+          rows: rows.length, redacted: rows.every(r => r.summary.includes('<REDACTED:') && !r.summary.includes(token)),
+          markup: rows.some(r => r.summary.includes('](')), edges: edges.map(e => e.to_slug),
+        }).toEqual({ entities: [['people/alice-example', true, false]], rows: 1, redacted: true, markup: false, edges: [] });
+      } finally { await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
   // A page written at a new entity's slug after the call looked is kept: the call planned a stub, so it stops with the
