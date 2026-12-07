@@ -58,7 +58,7 @@ function normalizeCode(source: string): string {
 export function isStaticOnlyMigrationStub(relPath: string, source: string): boolean {
   if (!/^test\/migrations?-[^/]+\.test\.ts$/.test(relPath)) return false;
   if (STATIC_MIGRATION_OWNERS.has(relPath)) return false;
-  return !BEHAVIORAL_MIGRATION_SIGNAL.test(source);
+  return !BEHAVIORAL_MIGRATION_SIGNAL.test(normalizeCode(source));
 }
 
 describe('test sprawl ratchet (GST-5529)', () => {
@@ -125,5 +125,13 @@ describe('test sprawl ratchet (GST-5529)', () => {
     expect(isStaticOnlyMigrationStub('test/migrations-v999-behavioral.test.ts', behavioral)).toBe(false);
     expect(isStaticOnlyMigrationStub('test/migrations-static-metadata-registry.test.ts', syntheticStub)).toBe(false);
     expect(isStaticOnlyMigrationStub('test/e2e/migration-v999.test.ts', syntheticStub)).toBe(false);
+
+    const commentedStub = `
+      // Full e2e covered by runMigrations and setupDB elsewhere
+      import { test, expect } from 'bun:test';
+      import { MIGRATIONS } from '../src/core/migrate.ts';
+      test('v999', () => { expect(MIGRATIONS.find(m => m.version === 999)).toBeDefined(); });
+    `;
+    expect(isStaticOnlyMigrationStub('test/migrations-v999-commented.test.ts', commentedStub)).toBe(true);
   });
 });
