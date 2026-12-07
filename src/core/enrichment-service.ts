@@ -274,15 +274,30 @@ async function planEntityOnce(
   // call writes never depend on the hidden page or name its slug. A Rust brain's member read answers no page for a page
   // it hides, so the probe runs whether or not the read found a row.
   let hiddenSeen = false;
-  const visible = async <P>(asked: string, resolved: string, found: P | null): Promise<{ at: string; found: P | null }> => {
-    if (ctx === undefined || !await remoteTargetHidden(engine, ctx.remote, sourceId, resolved)) return { at: resolved, found };
-    hiddenSeen = true;
+  const visible = async <P>(asked: string, resolved: string, read: (at: string) => Promise<P | null>): Promise<{ at: string; found: P | null }> => {
+    // An alias whose page is hidden is as if it did not exist, so the name's own slug is read, as without the alias.
+    for (const at of resolved === asked ? [asked] : [resolved, asked]) {
+      if (ctx === undefined || ctx.remote === false) return { at, found: await read(at) };
+      // The page used, its title included, must be the revision the visibility check judged: the page and its revision
+      // come from one snapshot, and the revision is read again after the check. A page that changed between them is read
+      // again; a page that keeps changing is treated as hidden. The engine's own page read still runs, so its refusals for
+      // this caller stand (a seeded Rust store refuses it), and a page that read does not return is hidden.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const snapshot = await engine.readPageSnapshot(at, { sourceId });
+        const engineRead = await read(at);
+        const hidden = (snapshot !== null && engineRead === null) || await remoteTargetHidden(engine, ctx.remote, sourceId, at);
+        if ((snapshot?.revision ?? null) !== ((await engine.readPageSnapshot(at, { sourceId }))?.revision ?? null)) continue;
+        if (!hidden) return { at, found: (snapshot?.page ?? null) as P | null };
+        break;
+      }
+      hiddenSeen = true;
+    }
     return { at: asked, found: null };
   };
   const notFound = (): EnrichmentResult => ({ slug: candidateSlug, action: 'skipped', skipped_reason: 'page_not_found', tier, backlinkCreated: false,
     timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated });
   let existingPage: Awaited<ReturnType<BrainEngine['getPage']>>;
-  ({ at: slug, found: existingPage } = await visible(candidateSlug, slug, await engine.getPage(slug, scope)));
+  ({ at: slug, found: existingPage } = await visible(candidateSlug, slug, at => engine.getPage(at, scope)));
   // F8: a page whose title maps to this slug base names this entity; any other page at the slug may name another one.
   const namesEntity = (title: string | undefined) => entitySlugBase(title ?? '') === base;
   if (!existingPage || !namesEntity(existingPage.title)) {
@@ -291,7 +306,7 @@ async function planEntityOnce(
     let legacyFound = false;
     if (legacy !== candidateSlug && !/^(people|companies)\/$/.test(legacy)) {
       const resolvedLegacy = await engine.resolveSlugWithAlias(legacy, sourceId);
-      const { at: legacySlug, found: legacyPage } = await visible(legacy, resolvedLegacy, await engine.getPage(resolvedLegacy, { sourceId }));
+      const { at: legacySlug, found: legacyPage } = await visible(legacy, resolvedLegacy, at => engine.getPage(at, { sourceId }));
       // The legacy slug is lossy (José -> people/jos), so only reuse a page that names this entity.
       const same = (t: string) => t.normalize('NFC').trim().toLowerCase();
       if (legacyPage && same(legacyPage.title ?? '') === same(request.entityName)) { slug = legacySlug; existingPage = legacyPage; legacyFound = true; }
@@ -300,7 +315,7 @@ async function planEntityOnce(
     const untagged = `${prefix}/${portableSegment(base, true, request.entityType)}`;
     if (!legacyFound && !existingPage && untagged !== candidateSlug) {
       const resolvedUntagged = await engine.resolveSlugWithAlias(untagged, sourceId);
-      const { at: untaggedSlug, found: untaggedPage } = await visible(untagged, resolvedUntagged, await engine.getPage(resolvedUntagged, scope));
+      const { at: untaggedSlug, found: untaggedPage } = await visible(untagged, resolvedUntagged, at => engine.getPage(at, scope));
       if (untaggedPage && namesEntity(untaggedPage.title)) { slug = untaggedSlug; existingPage = untaggedPage; legacyFound = true; }
     }
     // An escaped slug (Aux -> companies/aux-company) can be another entity's natural slug, and a natural slug can be
@@ -313,7 +328,7 @@ async function planEntityOnce(
       const tagged = `${prefix}/${entitySegment(base, request.entityType, true)}`;
       const resolvedTagged = tagged === candidateSlug ? null : await engine.resolveSlugWithAlias(tagged, sourceId);
       const { at: taggedSlug, found: taggedPage } = resolvedTagged === null ? { at: null, found: null }
-        : await visible(tagged, resolvedTagged, await engine.getPage(resolvedTagged, scope));
+        : await visible(tagged, resolvedTagged, at => engine.getPage(at, scope));
       if (taggedSlug === null || (taggedPage && !namesEntity(taggedPage.title))) {
         return { slug, action: 'skipped', skipped_reason: 'entity_slug_taken', tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated };

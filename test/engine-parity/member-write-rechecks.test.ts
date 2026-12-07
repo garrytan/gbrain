@@ -353,7 +353,7 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
  * Runs `change` once, just before the first engine.transaction (or engine `before`) the call opens after it read the page
  * at `slug`: the call has looked at the entity page (and the source page) and is about to write (or read it again).
  */
-function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => Promise<unknown>, before = 'transaction'): { fired: () => boolean; restore: () => void } {
+function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => Promise<unknown>, before = 'transaction', skip = 0): { fired: () => boolean; restore: () => void } {
   const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const getPage = target.getPage!, transaction = target[before]!;
   let armed = false, fired = false;
@@ -363,7 +363,7 @@ function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => P
     return result;
   };
   target[before] = async function (this: unknown, ...args: unknown[]) {
-    if (armed && !fired) { fired = true; await change(); }
+    if (armed && !fired && skip-- <= 0) { fired = true; await change(); }
     return transaction.apply(this, args);
   };
   return { fired: () => fired, restore: () => { target.getPage = getPage; target[before] = transaction; } };
@@ -463,11 +463,17 @@ describe('engine parity: C2, the timeline entry and backlink extract_entities ad
       await arm.engine.putPage(STUB, OWNER_PAGE as never, { sourceId: SRC });
       const id = async () => (await arm.engine.getPage(STUB, { sourceId: SRC }))?.id;
       const before = await id();
-      // The rename lands after the call chose the page by its title and before it reads the page's revision again.
-      const race = beforeWriteAfterRead(arm.engine, STUB, () => arm.engine.putPage(STUB, { ...OWNER_PAGE, title: 'Kim Other' } as never, { sourceId: SRC }), 'readPageSnapshot');
-      try { await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { race.restore(); }
-      expect({ backend: arm.backend, fired: race.fired(), sameRow: (await id()) === before, ...await mentionWrites(arm.engine, STUB) })
-        .toEqual({ backend: arm.backend, fired: true, sameRow: true, timeline: 0, links: 0 });
+      // The rename lands after the call chose the page by its title and before it reads the page's revision again: the
+      // revision read that ends the visibility check is skipped, so the rename lands at the read before the write.
+      const race = beforeWriteAfterRead(arm.engine, STUB, () => arm.engine.putPage(STUB, { ...OWNER_PAGE, title: 'Kim Other' } as never, { sourceId: SRC }), 'readPageSnapshot', 1);
+      let renamed: { outcome: string; reply: string };
+      try { renamed = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.'); } finally { race.restore(); }
+      // The rename landed and the call skipped the page for it, not for another refusal.
+      const entity = entityResult(renamed.reply, STUB);
+      expect({ backend: arm.backend, fired: race.fired(), sameRow: (await id()) === before, ...await mentionWrites(arm.engine, STUB),
+        title: (await arm.engine.getPage(STUB, { sourceId: SRC }))?.title, outcome: renamed.outcome, action: entity?.action, reason: entity?.skipped_reason })
+        .toEqual({ backend: arm.backend, fired: true, sameRow: true, timeline: 0, links: 0,
+          title: 'Kim Other', outcome: 'written', action: 'skipped', reason: 'page_not_found' });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

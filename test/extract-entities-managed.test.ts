@@ -235,18 +235,20 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
   // A hidden page resolves as a missing one: a member's reply never names the slug an alias leads to when the page there
   // is private, and a hidden page at the name's slug does not stop the name reaching a readable older page that a
   // missing one reaches. Each case compares the member's reply and the readable pages' timelines with and without it.
-  const memberOutcome = async (text: string, readable: string[], setup: (engine: BrainEngine) => Promise<void>) => {
+  const memberOutcome = async (text: string, readable: string[], setup: (engine: BrainEngine) => Promise<unknown>, counted: string[] = [],
+    during?: (engine: BrainEngine, ctx: OperationContext) => unknown) => {
     let out: unknown;
     await managedBrain(async ({ engine, ctx }) => {
       for (const [slug, title] of [['people/dell-example', 'Dell Example'], ...readable.map(r => r.split('|') as [string, string])]) {
         await operations.find(o => o.name === 'put_page')!.handler(ctx, { slug, content: `---\ntype: person\ntitle: ${title}\n---\n\nA person.\n` });
       }
       await memberKey(engine);
+      await during?.(engine, ctx);
       const live = await startServeHttp(engine, { surface: 'full' });
       try {
         const reply = await rawCall(live.base, 'extract_entities', { text, source_slug: 'meetings/notes' });
         out = { ok: reply.ok, code: reply.code, reply: normalized(reply.text, []),
-          timelines: await Promise.all(['people/dell-example', ...readable.map(r => r.split('|')[0]!)].map(async slug => (await timeline(engine, slug)).length)) };
+          timelines: await Promise.all(['people/dell-example', ...readable.map(r => r.split('|')[0]!), ...counted].map(async slug => (await timeline(engine, slug)).length)) };
       } finally { await live.close(); }
     }, { databaseUrl, setup: async ({ engine }) => { await seed(engine); await setup(engine); } });
     return out as { ok: boolean; code: string; reply: string; timelines: number[] };
@@ -263,6 +265,103 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     });
     expect(missing).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable', timelines: [0] });
     expect({ leaks: aliased.reply.includes('zed-private'), aliased }).toEqual({ leaks: false, aliased: missing });
+  }, 240_000);
+
+  test('a member key\'s name whose alias leads to a private page reaches the readable page at the name\'s own slug', async () => {
+    // Both brains hold a readable page at the name's slug and a private page; only one has an alias from the name's slug to
+    // the private page. The alias leads nowhere the member can read, so the name answers from the page at its own slug.
+    const text = 'Lunch with Dell Example and Cedar Example today.';
+    const readable = ['people/cedar-example|Cedar Example'];
+    const pages = (engine: BrainEngine) => hiddenPage(engine, 'people/zed-private-example', 'Cedar Example');
+    const counted = ['people/zed-private-example'];
+    const plain = await memberOutcome(text, readable, pages, counted);
+    const aliased = await memberOutcome(text, readable, async engine => {
+      await pages(engine);
+      await engine.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'people/cedar-example', 'people/zed-private-example')");
+    }, counted);
+    expect(plain).toMatchObject({ ok: true, timelines: [1, 1, 0] });
+    expect(aliased).toEqual(plain);
+  }, 240_000);
+
+  test('a member key\'s name never uses a private page saved between its read and its visibility check', async () => {
+    // The alias leads to a private page, so the name reads its own slug, which is missing. In one run the owner saves a
+    // private page there right after the member's visibility check of that slug: the name must still answer as missing.
+    const text = 'Lunch with Dell Example and Cedar Example today.';
+    const aliasToPrivate = async (engine: BrainEngine) => {
+      await hiddenPage(engine, 'people/zed-private-example', 'Cedar Example');
+      await engine.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'people/cedar-example', 'people/zed-private-example')");
+    };
+    const plain = await memberOutcome(text, [], aliasToPrivate);
+    let saved = 0;
+    const { coordinatedDatabaseWrite } = await import('../src/core/persistence/database-write.ts');
+    const raced = await memberOutcome(text, [], aliasToPrivate, [], (engine, ctx) => {
+      const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const hiddenRead = target.readPageHiddenFromCaller!;
+      target.readPageHiddenFromCaller = async function (this: unknown, ...args: unknown[]) {
+        const out = await hiddenRead.apply(this, args);
+        if (args[1] === 'people/cedar-example' && saved++ === 0) {
+          await coordinatedDatabaseWrite(ctx, 'put_page', 'people/cedar-example', ['people/cedar-example'], tx => hiddenPage(tx, 'people/cedar-example', 'Cedar Example'));
+        }
+        return out;
+      };
+    });
+    expect(plain).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable' });
+    expect({ saved: saved > 0, raced }).toEqual({ saved: true, raced: plain });
+  }, 240_000);
+
+  test('a member key\'s name is routed by the revision its visibility check judged, not an older private one', async () => {
+    // A private page at the name's slug carries either the name's own title or another title. Between the member's read of
+    // it and the visibility check, the owner publishes the same readable revision titled with the name in both runs. The
+    // private title must not decide where the mention goes (the name's page, or the older page at its ASCII slug).
+    const text = 'Lunch with Dell Example and José Example today.';
+    const legacy = ['people/jos-example|José Example'];
+    const run = (privateTitle: string) => {
+      let published = 0;
+      return memberOutcome(text, legacy, async () => {}, ['people/jose-example'], async (engine, ctx) => {
+        // Saved with its file, as the owner's put_page saves it, so the owner can publish over it.
+        await operations.find(o => o.name === 'put_page')!.handler(ctx, { slug: 'people/jose-example',
+          content: `---\ntype: person\ntitle: ${privateTitle}\nreadable_by:\n  - member:alice-example\n---\n\nPrivate notes.\n` });
+        const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+        const hiddenRead = target.readPageHiddenFromCaller!;
+        target.readPageHiddenFromCaller = async function (this: unknown, ...args: unknown[]) {
+          if (args[1] === 'people/jose-example' && published++ === 0) {
+            const expected_revision = (await engine.readPageSnapshot('people/jose-example', { sourceId: 'default' }))!.revision;
+            await operations.find(o => o.name === 'put_page')!.handler(ctx, { slug: 'people/jose-example', expected_revision,
+              content: '---\ntype: person\ntitle: José Example\n---\n\nA person.\n' });
+          }
+          return hiddenRead.apply(this, args);
+        };
+      }).then(out => ({ published: published > 0, out }));
+    };
+    const same = await run('José Example');
+    const other = await run('Unrelated Example');
+    expect(same).toMatchObject({ published: true, out: { ok: true, timelines: [1, 0, 1] } });
+    expect(other).toEqual(same);
+  }, 240_000);
+
+  test('a member key\'s name never uses a page read that its revision reads do not show', async () => {
+    // The alias leads to a private page, so the name reads its own slug, which is missing before and after. A private
+    // page there for an instant (shown by a page read only) must not decide where the mention goes.
+    const text = 'Lunch with Dell Example and José Example today.';
+    const legacy = ['people/jos-example|José Example'];
+    const aliasToPrivate = async (engine: BrainEngine) => {
+      await hiddenPage(engine, 'people/zed-private-example', 'José Example');
+      await engine.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'people/jose-example', 'people/zed-private-example')");
+    };
+    const plain = await memberOutcome(text, legacy, aliasToPrivate);
+    let shown = 0;
+    const transient = await memberOutcome(text, legacy, aliasToPrivate, [], engine => {
+      const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const getPage = target.getPage!;
+      target.getPage = async function (this: unknown, ...args: unknown[]) {
+        const page = await getPage.apply(this, args);
+        if (args[0] !== 'people/jose-example' || page !== null || shown++ > 0) return page;
+        const other = await getPage.apply(this, ['people/jos-example', ...args.slice(1)]) as Record<string, unknown>;
+        return { ...other, slug: 'people/jose-example', title: 'José Example', frontmatter: { readable_by: ['member:alice-example'] } };
+      };
+    });
+    expect(plain).toMatchObject({ ok: true, timelines: [1, 1] });
+    expect(transient).toEqual(plain);
   }, 240_000);
 
   test('a member key\'s name whose page is private reaches the readable older page a missing one reaches', async () => {
