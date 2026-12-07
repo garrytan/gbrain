@@ -242,6 +242,12 @@ export function folderRulesOf(shadowDir: string, seedId: string | null): () => b
   return () => seeded || folderRulesWritten(shadowDir, seedId);
 }
 
+/** The primary gained a folder rule or a pending prefix, or a write that may have: this engine and every other child of the shadow refuse what needs them until a reseed. */
+function noteFolderRules(shadowDir: string, seedId: string | null, engine: () => ShadowEngine | null): void {
+  noteFolderRulesWritten(shadowDir, seedId);
+  try { (engine() as { noteFolderRules?: () => void } | null)?.noteFolderRules?.(); } catch { /* the mark is on disk */ }
+}
+
 /** Opens the Rust store for the child; a failure leaves no engine and names the reason, it never throws. */
 async function openRustStore(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
@@ -463,13 +469,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const adopt = (o: OpenedStore): void => { opened = o; ({ engine, unavailable, openTimedOut, refused } = o); };
   adopt(opened);
   epochNow(); // the role is known now: an owner (or a child whose store did not open for another reason) opens its epoch before the first row
-
   // The follower (apply lines and reconcile calls) works on the same Rust store; it exists once the engine is open.
-  /** The primary gained a folder rule or a pending prefix, or a write that may have: this engine and every other child of the shadow refuse what needs them until a reseed. */
-  const noteFolderRules = (): void => {
-    noteFolderRulesWritten(shadowDir, startSeed?.seed_id ?? null);
-    try { (engine as { noteFolderRules?: () => void } | null)?.noteFolderRules?.(); } catch { /* the mark is on disk */ }
-  };
   const follower = (): FollowChild => followerFor(shadowDir, deps, now, () => engine, recordRustError, curEpoch);
   let follow = follower();
   const stalled = new Set<Promise<unknown>>();
@@ -708,7 +708,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     let event: { t?: string; counters?: MirrorCounters; pid?: number; dropped?: number };
     try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
     if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); continue; }
-    if (event.t === 'folder_rules') { noteFolderRules(); continue; } // the serving process wrote a folder rule or a pending prefix (follower.ts)
+    if (event.t === 'folder_rules') { noteFolderRules(shadowDir, startSeed?.seed_id ?? null, () => engine); continue; } // the serving process wrote a folder rule or a pending prefix (follower.ts)
     if (event.t === 'answer') { ask.answer(event as never); continue; }
     if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }
