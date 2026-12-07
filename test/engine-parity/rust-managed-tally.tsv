@@ -315,7 +315,7 @@ test/engine-parity/page-purge-holds.test.ts	4	0
 test/engine-parity/page-purge-journal.test.ts	7	0
 test/engine-parity/page-purge-probes.test.ts	7	0
 test/engine-parity/page-purge-reads.test.ts	12	0
-test/engine-parity/page-purge-scrubs.test.ts	4	0
+test/engine-parity/page-purge-scrubs.test.ts	5	0
 test/engine-parity/page-purge-stores.test.ts	3	0
 test/engine-parity/page-purge-sweep.test.ts	8	0
 test/engine-parity/page-purge.test.ts	1	0
