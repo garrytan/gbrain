@@ -208,9 +208,19 @@ export function datedFactWindowBounds(windows: ReadonlyArray<DatedFactWindow>): 
   return { starts: windows.map(w => `${w.start}T00:00:00Z`), ends: windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`) };
 }
 
+/** The words of a mention phrase: what is left once whitespace, underscores and hyphens are taken out as breaks. */
+function mentionWords(phrase: string): string[] {
+  return phrase.split(/[\s_-]+/).filter(Boolean);
+}
+
 /** The ILIKE pattern of a mention phrase: its words, in order, with anything between them (`Project Alpha` matches `%Project%Alpha%`). */
 export function mentionLikePattern(phrase: string): string {
-  return `%${phrase.split(/[\s_-]+/).filter(Boolean).map(escapeLikePattern).join('%')}%`;
+  return `%${mentionWords(phrase).map(escapeLikePattern).join('%')}%`;
+}
+
+/** True when a mention phrase has a word to match: a phrase of separators only (`--`, `__`) has none, and its pattern `%%` would match every fact. */
+export function mentionPhraseHasWord(phrase: string): boolean {
+  return mentionWords(phrase).length > 0;
 }
 
 /**
@@ -278,11 +288,14 @@ export function listEntityDatedFacts(raw: EngineRawRead, q: EntityDatedFactsQuer
  * phrase matches when its words appear in order (ILIKE); the active branch also needs the phrase's full-text match (a phrase that
  * stems to nothing passes it). The caller still checks the exact word-boundary mention. (search/fact-relevance.ts readMentionedEntityDatedFacts)
  */
-export function listMentionedEntityDatedFacts(raw: EngineRawRead, q: MentionedEntityDatedFactsQuery): Promise<DatedFactRows> {
+export async function listMentionedEntityDatedFacts(raw: EngineRawRead, q: MentionedEntityDatedFactsQuery): Promise<DatedFactRows> {
+  // A phrase with no word matches nothing; with no phrase left there is nothing to read (an empty OR list is not SQL).
+  const wordPhrases = q.phrases.filter(mentionPhraseHasWord);
+  if (!wordPhrases.length) return { active: [], ended: [] };
   const doc = trustedSql(factsFtsDocument('f'));
   const lang = trustedSql(getFtsLanguage());
   return datedFactBranches(raw, q.scope, q.windows, q.limit, fts => {
-    const phrases = q.phrases.map(phrase => fts
+    const phrases = wordPhrases.map(phrase => fts
       ? sqlFragment`((NULLIF(plainto_tsquery('${lang}'::regconfig, ${phrase})::text, '') IS NULL OR ${doc} @@ plainto_tsquery('${lang}'::regconfig, ${phrase})) AND f.fact ILIKE ${mentionLikePattern(phrase)} ESCAPE '\\')`
       : sqlFragment`f.fact ILIKE ${mentionLikePattern(phrase)} ESCAPE '\\'`);
     return sqlFragment`f.source_id = ${q.sourceId} AND (f.entity_slug IS NULL OR NOT (f.entity_slug = ANY(${[...q.excludeSlugs]}::text[]))) AND f.valid_from IS NOT NULL AND (${joinFragments(phrases, ' OR ')})`;

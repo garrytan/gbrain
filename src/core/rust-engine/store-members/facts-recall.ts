@@ -20,7 +20,7 @@ import { currentCallerAccess } from '../../search/private-visibility.ts';
 import { SCOPED_SLOT_BASES } from '../../facts/slots.ts';
 import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
-import { datedFactWindowBounds, mentionLikePattern, type DatedFactRows, type DatedFactWindow } from '../../engine-sql/facts-recall.ts';
+import { datedFactWindowBounds, mentionLikePattern, mentionPhraseHasWord, type DatedFactRows, type DatedFactWindow } from '../../engine-sql/facts-recall.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
@@ -142,8 +142,11 @@ export const listMentionedEntityDatedFacts: Member<'listMentionedEntityDatedFact
   const member = 'listMentionedEntityDatedFacts';
   const pool = poolArgs(member, q.scope, undefined);
   const ftsConfig = storeFtsConfig(member, 'FTS language');
+  // A phrase with no word (`--`) matches nothing; with none left there is no read to make (the store answers the same).
+  const phrases = q.phrases.filter(mentionPhraseHasWord);
+  if (!phrases.length) return { active: [], ended: [] };
   return datedRows(await storeCall({ member, sourceId: q.sourceId }, () => brain.listMentionedEntityDatedFacts({
-    pool, sourceId: q.sourceId, excludeSlugs: [...q.excludeSlugs], phrases: q.phrases.map(text => ({ text, pattern: mentionLikePattern(text) })), ftsConfig, ...windowArgs(q.windows), limit: q.limit,
+    pool, sourceId: q.sourceId, excludeSlugs: [...q.excludeSlugs], phrases: phrases.map(text => ({ text, pattern: mentionLikePattern(text) })), ftsConfig, ...windowArgs(q.windows), limit: q.limit,
   })) as { active: Row[]; ended: Row[] });
 };
 
