@@ -619,7 +619,7 @@
           "properties": {
             "slug": {
               "type": "string",
-              "description": "Page slug."
+              "description": "Slug (#line=N[-M])."
             },
             "fuzzy": {
               "type": "boolean",

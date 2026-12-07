@@ -36,6 +36,7 @@ import { isSegmentedPage } from '../core/page-body/page-shape.ts';
 import { VALID_TIME_NOT_IN_FORCE_EXIT_CODE } from '../core/exit-codes.ts';
 import { assertValidTimeEcho } from '../core/valid-time.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { parseSlugLineAnchor } from '../core/line-anchors.ts';
 
 /** Window size the thin client asks for while paging a whole page. */
 export const REMOTE_PAGE_WINDOW_BYTES = 512 * 1024;
@@ -47,8 +48,9 @@ function partialNote(r: GetPageResult): string {
   const size = r.size ?? {};
   const total = typeof size.total_bytes === 'number' ? `${size.total_bytes} bytes` : 'unknown size';
   if (r.window && typeof r.window.byte_start === 'number') {
+    const focus = typeof r.focus_line === 'number' ? `, focus line ${r.focus_line}` : '';
     const next = r.next_cursor ? ` Read on: gbrain get ${r.slug} --cursor ${r.next_cursor}` : '';
-    return `[gbrain] partial page: bytes ${r.window.byte_start}-${r.window.byte_end} of ${total} (lines ${r.window.line_start}-${r.window.line_end}).${next}`;
+    return `[gbrain] partial page: bytes ${r.window.byte_start}-${r.window.byte_end} of ${total} (lines ${r.window.line_start}-${r.window.line_end}${focus}).${next}`;
   }
   return `[gbrain] partial page (${r.body}, ${total}): no page body was printed. Whole page: gbrain get ${r.slug} --body full`;
 }
@@ -149,6 +151,7 @@ export function formatGetPage(r: GetPageResult): string {
     return serializeMarkdown(r.frontmatter || {}, r.compiled_truth || '', r.timeline || '', { type: r.type, title: r.title, tags: r.tags || [] });
   }
   if (r.section || r.grep) return renderSlice(r);
+  if (typeof r.notice === 'string') process.stderr.write(`[gbrain] ${r.notice}\n`);
   process.stderr.write(partialNote(r) + '\n');
   if (r.window) return r.window.text;
   if (r.outline) return renderOutline(r);
@@ -163,8 +166,9 @@ export function remoteErrorCode(e: unknown): string | undefined {
   return err?.canonical ?? (typeof err?.code === 'string' ? err.code : undefined);
 }
 
-/** True when a get_page call named no body mode, selector, round-trip flag or as_of date: the caller wants the page as it is now. */
+/** True when a get_page call named no body mode, selector, line anchor, round-trip flag or as_of date: the caller wants the page as it is now. */
 export function wantsWholePage(params: Record<string, unknown>): boolean {
+  if (typeof params.slug === 'string' && parseSlugLineAnchor(params.slug) !== null) return false;
   return ['body', 'lines', 'bytes', 'around_chunk_id', 'cursor', 'include_content', 'content_only', 'section', 'grep', 'as_of'].every(k => params[k] === undefined);
 }
 

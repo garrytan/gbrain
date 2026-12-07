@@ -290,7 +290,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "slug": {
         "type": "string",
-        "description": "Page slug.",
+        "description": "Slug (#line=N[-M]).",
         "required": true
       },
       "fuzzy": {

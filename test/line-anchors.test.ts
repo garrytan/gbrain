@@ -1,0 +1,787 @@
+/**
+ * sb2-09 Part 1 PR 1 (GST-5466): pure-TS `get_page slug#line=N[-M]` deep links
+ * and authorized delivery-time `line_start` / `line_end` on expanded search results.
+ *
+ * Protects:
+ *   1. `parseSlugLineAnchor` / `inspectSlugLineAnchor` grammar, safe-integer bounds,
+ *      and 500-line span cap.
+ *   2. `get_page slug#line=N` (N +/- 20 + focus_line) and `slug#line=N-M` on inline
+ *      and segmented pages across `starter`, `core`, `full` MCP surfaces and CLI
+ *      (`wantsWholePage === false`), with literal-#line= slug fallback, conflict
+ *      refusals, past-EOF notice, and remote privacy projection (stripped Takes and
+ *      private Facts never shift line numbers).
+ *   3. Delivery-time `line_start` / `line_end` in `evidence-delivery.ts` and
+ *      `segmented-evidence.ts`, whitelisted in `lean-rows.ts` and rendered in
+ *      `search-row-format.ts`, with strict omission on chunk/fallback/unverified/
+ *      redacted blocks and primary-hit ranges on disjoint multi-run blocks (never
+ *      a fabricated cross-gap bounding span).
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { GBrainConfig } from '../src/core/config.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { operations, OperationError, type OperationContext } from '../src/core/operations.ts';
+import { dispatchToolCall, type DispatchOpts } from '../src/mcp/dispatch.ts';
+import { allowedOpNames } from '../src/mcp/surface.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { serializeMarkdown } from '../src/core/markdown.ts';
+import { pageDocument } from '../src/core/page-window/document.ts';
+import { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor } from '../src/core/line-anchors.ts';
+import { capDeliveredSnippets, deliverEvidence, EVIDENCE_OMISSION, type EvidencePlan } from '../src/core/search/evidence-delivery.ts';
+import { leanRow } from '../src/core/search/lean-rows.ts';
+import { formatSearchRow } from '../src/cli/search-row-format.ts';
+import { formatGetPage, wantsWholePage } from '../src/cli/page-render.ts';
+import type { SearchResult } from '../src/core/types.ts';
+import { asOwner } from './helpers/owner-tier.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { factRow, importSegmented, inlineProjection, pageContent, PRIVATE, privacyText, privateTokensIn, seedLedger } from './helpers/segmented-privacy-fixture.ts';
+import { mulberry32 } from './helpers/seeded-random.ts';
+import { buildSegmentedProjection } from '../src/core/page-body/projection.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
+
+const getPageOp = operations.find(o => o.name === 'get_page')!;
+const assembleOp = operations.find(o => o.name === 'assemble_evidence')!;
+
+let engine: PGLiteEngine;
+
+const makeCtx = (remote: boolean, notices?: Array<{ code: string; why: string }>): OperationContext => ({
+  engine,
+  config: {} as GBrainConfig,
+  logger: { info() {}, warn() {}, error() {} },
+  dryRun: false,
+  remote,
+  sourceId: 'default',
+  ...(notices ? { emitNotice: (n: { code: string; why: string }) => { notices.push(n); } } : {}),
+  ...(remote ? {
+    transport: 'http' as const,
+    auth: {
+      token: 'fixture',
+      clientId: 'line-anchor-client',
+      principal: { kind: 'oauth_client', id: 'line-anchor-client' },
+      scopes: ['read'],
+      sourceId: 'default',
+      allowedSources: ['default'],
+    },
+  } : {}),
+}) as unknown as OperationContext;
+
+const get = async (params: Record<string, unknown>, remote = false, notices?: Array<{ code: string; why: string }>) =>
+  await getPageOp.handler(makeCtx(remote, notices), params) as Record<string, any>;
+
+async function refusal(p: Promise<unknown>): Promise<OperationError> {
+  try { await p; } catch (e) {
+    if (e instanceof OperationError) return e;
+    throw e;
+  }
+  throw new Error('expected OperationError refusal');
+}
+
+async function put(slug: string, body: string, timeline = '', frontmatter: Record<string, unknown> = {}) {
+  const r = await asOwner(engine, tx => importFromContent(
+    tx,
+    slug,
+    serializeMarkdown(frontmatter, body, timeline, { type: 'note', title: String(frontmatter.title ?? slug), tags: [] }),
+    { sourceId: 'default', noEmbed: true, forceRechunk: true },
+  ));
+  expect(r.status).toBe('imported');
+}
+
+async function projectionLines(slug: string): Promise<string[]> {
+  const snap = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+  return ['', ...pageDocument({ compiled_truth: snap!.page.compiled_truth, timeline: snap!.page.timeline }).bytes.toString('utf8').split('\n')];
+}
+
+function numberedDoc(count: number, prefix = 'spec'): string {
+  const out: string[] = ['# Auth Spec Overview', ''];
+  for (let i = 3; i <= count; i++) {
+    if (i === 20) out.push('## Token Validation');
+    else if (i === 55) out.push('## Session Rotation');
+    else if (i === 90) out.push('## Audit Logging');
+    else out.push(`line ${i} ${prefix} detail item-${i} for acme-example`);
+  }
+  return out.join('\n');
+}
+
+function segmentedLongDoc(days: number): string {
+  const day = (d: number) => [
+    `## Day ${d}`,
+    '',
+    ...Array.from({ length: 120 }, (_, i) => {
+      const marker = d === 5 && i === 10
+        ? ' zzsegfirsthit'
+        : d === 180 && i === 15
+          ? ' zzsegsecondhit'
+          : '';
+      return `- ${d}.${i} alice-example discussed acme-example milestone${marker}`;
+    }),
+    '',
+  ].join('\n');
+  const truth = Array.from({ length: days }, (_, d) => day(d)).join('\n');
+  const timeline = Array.from({ length: 300 }, (_, i) => `- 2026-01-${String(1 + (i % 28)).padStart(2, '0')}: log entry ${i}`).join('\n');
+  return `---\ntitle: Segmented Spec Log\ntype: note\ntags: [log]\n---\n${truth}\n\n<!-- timeline -->\n\n${timeline}\n`;
+}
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+
+  await importSegmented(engine, 'logs/days-segmented', segmentedLongDoc(200));
+  await engine.setConfig('pages.segmented_storage', 'off');
+  await asOwner(engine, tx => importFromContent(tx, 'logs/days-inline', segmentedLongDoc(200), { sourceId: 'default', noEmbed: true }));
+
+  await put('docs/auth-spec', numberedDoc(120));
+  await engine.executeRaw(
+    `INSERT INTO slug_aliases (alias_slug, canonical_slug, source_id) VALUES ('auth-spec-alias', 'docs/auth-spec', 'default')`,
+  );
+  await put('docs/short-note', Array.from({ length: 12 }, (_, i) => `short line ${i + 1}`).join('\n'));
+  await put('docs/medium-note', Array.from({ length: 30 }, (_, i) => `medium line ${i + 1}`).join('\n'));
+  await put('notes/literal#line=10', 'Literal slug page with hash-line in its name.\nSecond literal line.');
+  await put('notes/secret-lit#line=10', 'Top secret literal page body zzsecretlit', '', { visibility: 'private' });
+  await put('notes/hidden-example', 'Private page body zzhiddenanchor', '', { visibility: 'private' });
+
+  // Privacy projection twins:
+  // 1) Takes-only vs clean: adding a 25-line Takes fence causes 0-line shift in remote read projection.
+  // 2) Facts-1 vs Facts-12+Takes: adding 11 private Facts rows + 25 Takes lines causes 0-line shift (no line-count oracle).
+  const publicLead = ['# Privacy Anchor Check', '', 'Public intro line 3.', 'Public intro line 4.'].join('\n');
+  const publicTail = ['## Public Findings', '', 'zzpublicanchorline is the verified public target.', 'Public closing line.'].join('\n');
+  const heavyTakes = `<!--- gbrain:takes:begin -->\n## ${PRIVATE.takesHeading} takes\n` +
+    Array.from({ length: 25 }, (_, i) => `${PRIVATE.takes} private take line ${i + 1}`).join('\n') +
+    `\n<!--- gbrain:takes:end -->`;
+  const factsOnePrivate = renderFactsTable([
+    factRow('zzworldfact baseline public fact', 'world'),
+    factRow(`${PRIVATE.privateFact} secret detail 1`, 'private'),
+  ]);
+  const factsManyPrivate = renderFactsTable([
+    factRow('zzworldfact baseline public fact', 'world'),
+    ...Array.from({ length: 12 }, (_, i) => factRow(`${PRIVATE.privateFact} secret detail ${i + 1}`, 'private')),
+  ]);
+  await put('notes/privacy-clean', `${publicLead}\n\n${publicTail}`);
+  await put('notes/privacy-takes', `${publicLead}\n\n${heavyTakes}${publicTail}`);
+  await put('notes/privacy-facts-small', `${publicLead}\n\n${factsOnePrivate}\n\n${publicTail}`);
+  await put('notes/privacy-facts-heavy', `${publicLead}\n\n${heavyTakes}${factsManyPrivate}\n\n${publicTail}`);
+
+  // Disjoint inline page (far-apart hits separated by many full-sized chunks so window radius=1 leaves an omission gap)
+  const fillerPara = (i: number) => `## Filler Section ${i + 1}\n\n` +
+    Array.from({ length: 10 }, (_, j) => `Paragraph ${i + 1}.${j + 1}: acme-example architecture note covering distributed queue mechanics and rollout timing without matching the targeted needles.`).join(' ');
+  const disjointLines = [
+    '# Disjoint Inline Spec',
+    '',
+    '## Early Section',
+    'zzinlinefirsthit belongs to the first section.',
+    '',
+    ...Array.from({ length: 12 }, (_, i) => fillerPara(i)),
+    '',
+    '## Late Section',
+    'zzinlinesecondhit belongs to the distant late section.',
+    'Trailing context after late hit.',
+  ];
+  await put('docs/disjoint-inline', disjointLines.join('\n'));
+
+  // Secret-bearing page for redaction omission check (synthetic AWS-shaped test token)
+  const syntheticSecret = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+  await put('docs/redacted-evidence', [
+    '# Redaction Evidence Test',
+    '',
+    'Intro context before credential.',
+    `zzredactedhit leaked token ${syntheticSecret} in line four.`,
+    'Outro context after credential.',
+  ].join('\n'));
+}, 600_000);
+
+afterAll(async () => {
+  await engine?.disconnect();
+});
+
+describe('parseSlugLineAnchor / inspectSlugLineAnchor', () => {
+  test('parses valid bare #line=N and range #line=N-M anchors with safe bounds', () => {
+    expect(parseSlugLineAnchor('docs/auth-spec#line=42')).toEqual({
+      baseSlug: 'docs/auth-spec',
+      start: 42,
+      focusLine: 42,
+      lines: { from: 22, count: 41 },
+    });
+    expect(parseSlugLineAnchor('docs/auth-spec#line=5')).toEqual({
+      baseSlug: 'docs/auth-spec',
+      start: 5,
+      focusLine: 5,
+      lines: { from: 1, count: 41 },
+    });
+    expect(parseSlugLineAnchor('docs/auth-spec#line=1')).toEqual({
+      baseSlug: 'docs/auth-spec',
+      start: 1,
+      focusLine: 1,
+      lines: { from: 1, count: 41 },
+    });
+    expect(parseSlugLineAnchor('docs/auth-spec#line=42-80')).toEqual({
+      baseSlug: 'docs/auth-spec',
+      start: 42,
+      end: 80,
+      lines: { from: 42, count: 39 },
+    });
+    expect(parseSlugLineAnchor('docs/auth-spec#line=42-42')).toEqual({
+      baseSlug: 'docs/auth-spec',
+      start: 42,
+      end: 42,
+      lines: { from: 42, count: 1 },
+    });
+    expect(parseSlugLineAnchor(`docs/auth-spec#line=1-${MAX_LINE_ANCHOR_SPAN}`)).toEqual({
+      baseSlug: 'docs/auth-spec',
+      start: 1,
+      end: MAX_LINE_ANCHOR_SPAN,
+      lines: { from: 1, count: MAX_LINE_ANCHOR_SPAN },
+    });
+    expect(parseSlugLineAnchor('docs/c#guide#line=10')).toEqual({
+      baseSlug: 'docs/c#guide',
+      start: 10,
+      focusLine: 10,
+      lines: { from: 1, count: 41 },
+    });
+  });
+
+  test('returns none for plain slugs and non-line fragments, invalid for malformed #line= anchors', () => {
+    expect(inspectSlugLineAnchor('docs/auth-spec')).toEqual({ kind: 'none' });
+    expect(inspectSlugLineAnchor('docs/auth-spec#overview')).toEqual({ kind: 'none' });
+    expect(parseSlugLineAnchor('docs/auth-spec')).toBeNull();
+    expect(parseSlugLineAnchor('docs/auth-spec#overview')).toBeNull();
+
+    for (const bad of [
+      'docs/auth-spec#line=0',
+      'docs/auth-spec#line=-5',
+      'docs/auth-spec#line=042',
+      'docs/auth-spec#line=80-42',
+      `docs/auth-spec#line=1-${MAX_LINE_ANCHOR_SPAN + 1}`,
+      'docs/auth-spec#line=abc',
+      'docs/auth-spec#line=42-',
+      'docs/auth-spec#line=99999999999999999999',
+      'docs/auth-spec#line=9007199254740991',
+      '#line=42',
+      '   #line=42',
+    ]) {
+      expect(inspectSlugLineAnchor(bad).kind, bad).toBe('invalid');
+      expect(parseSlugLineAnchor(bad), bad).toBeNull();
+    }
+  });
+});
+
+describe('get_page slug#line=N[-M]', () => {
+  test('inline bare #line=42 returns centered 22..62 window with focus_line, revision, source_id', async () => {
+    const lines = await projectionLines('docs/auth-spec');
+    for (const remote of [false, true]) {
+      const r = await get({ slug: 'docs/auth-spec#line=42' }, remote);
+      expect(r.body).toBe('window');
+      expect(r.slug).toBe('docs/auth-spec');
+      expect(r.source_id).toBe('default');
+      expect(typeof r.revision).toBe('string');
+      expect(r.line_start).toBe(22);
+      expect(r.line_end).toBe(62);
+      expect(r.focus_line).toBe(42);
+      expect(r.window.line_start).toBe(22);
+      expect(r.window.line_end).toBe(62);
+      expect(r.compiled_truth).toBeUndefined();
+      expect(r.window.text.replace(/\n$/, '')).toBe(lines.slice(22, 63).join('\n'));
+    }
+  });
+
+  test('inline range #line=42-80 and single-line #line=42-42 return exact inclusive lines without focus_line', async () => {
+    const lines = await projectionLines('docs/auth-spec');
+    const r = await get({ slug: 'docs/auth-spec#line=42-80' }, true);
+    expect(r.line_start).toBe(42);
+    expect(r.line_end).toBe(80);
+    expect(r.focus_line).toBeUndefined();
+    expect(r.window.text.replace(/\n$/, '')).toBe(lines.slice(42, 81).join('\n'));
+
+    const single = await get({ slug: 'docs/auth-spec#line=42-42' }, true);
+    expect(single.line_start).toBe(42);
+    expect(single.line_end).toBe(42);
+    expect(single.focus_line).toBeUndefined();
+    expect(single.window.text.replace(/\n$/, '')).toBe(lines[42]);
+  });
+
+  test('alias and fuzzy resolution work after stripping #line= anchor, and cursor wins by SELECTOR_ORDER', async () => {
+    const r = await get({ slug: 'auth-spec-alias#line=42-45' }, true);
+    expect(r.slug).toBe('docs/auth-spec');
+    expect(r.resolved_slug).toBe('docs/auth-spec');
+    expect(r.line_start).toBe(42);
+    expect(r.line_end).toBe(45);
+
+    const fuzzyRes = await get({ slug: 'auth-spec#line=42-45', fuzzy: true }, true);
+    expect(fuzzyRes.slug).toBe('docs/auth-spec');
+    expect(fuzzyRes.resolved_slug).toBe('docs/auth-spec');
+    expect(fuzzyRes.line_start).toBe(42);
+    expect(fuzzyRes.line_end).toBe(45);
+
+    // SELECTOR_ORDER: explicit cursor overrides #line= anchor and omits spurious focus_line
+    const first = await get({ slug: 'docs/auth-spec#line=1-5' }, true);
+    expect(typeof first.next_cursor).toBe('string');
+    const cont = await get({ slug: 'docs/auth-spec#line=90', cursor: first.next_cursor }, true);
+    expect(cont.window.line_start).toBe(6);
+    expect(cont.focus_line).toBeUndefined();
+    expect(cont.window_selector?.applied).toBe('cursor');
+    expect(cont.window_selector?.ignored).toContain('lines');
+  });
+
+  test('segmented page #line=N and #line=N-M match inline twin byte-for-byte', async () => {
+    const [segRow] = await engine.executeRaw<{ body_storage: string }>(`SELECT body_storage FROM pages WHERE slug='logs/days-segmented'`);
+    expect(segRow?.body_storage).toBe('segmented');
+
+    for (const anchor of ['#line=42', '#line=42-80', '#line=5000-5020']) {
+      for (const remote of [false, true]) {
+        const seg = await get({ slug: `logs/days-segmented${anchor}` }, remote);
+        const inl = await get({ slug: `logs/days-inline${anchor}` }, remote);
+        expect(seg.body_storage).toBe('segmented');
+        expect(seg.line_start).toBe(inl.line_start);
+        expect(seg.line_end).toBe(inl.line_end);
+        expect(seg.focus_line).toBe(inl.focus_line);
+        expect(seg.window.text).toBe(inl.window.text);
+        expect(seg.source_id).toBe('default');
+        expect(typeof seg.revision).toBe('string');
+      }
+    }
+  });
+
+  test('works across starter, core, and full MCP surfaces without any new parameter', async () => {
+    const baseOpts: DispatchOpts = {
+      remote: true,
+      transport: 'http',
+      sourceId: 'default',
+      auth: { token: 't', clientId: 'surface-test', clientName: 's', scopes: ['read'], expiresAt: Date.now() / 1000 + 3600 },
+    };
+    for (const surface of ['starter', 'core', 'full'] as const) {
+      const opts: DispatchOpts = { ...baseOpts, surface, surfaceCeiling: 'full', allowedOps: allowedOpNames(operations, surface) };
+      const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'get_page', { slug: 'docs/auth-spec#line=42' }, opts));
+      expect(res.isError, surface).not.toBe(true);
+      const body = JSON.parse(res.content[0]!.text) as Record<string, any>;
+      expect(body.line_start, surface).toBe(22);
+      expect(body.line_end, surface).toBe(62);
+      expect(body.focus_line, surface).toBe(42);
+      expect(body.slug, surface).toBe('docs/auth-spec');
+
+      const rangeRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(engine, 'get_page', { slug: 'docs/auth-spec#line=42-80' }, opts));
+      expect(rangeRes.isError, surface).not.toBe(true);
+      const rangeBody = JSON.parse(rangeRes.content[0]!.text) as Record<string, any>;
+      expect(rangeBody.line_start, surface).toBe(42);
+      expect(rangeBody.line_end, surface).toBe(80);
+      expect(rangeBody.focus_line, surface).toBeUndefined();
+    }
+  });
+
+  test('literal slug containing #line= resolves literally before anchor stripping; private literal slug stays hidden remotely', async () => {
+    const lit = await get({ slug: 'notes/literal#line=10' }, true);
+    expect(lit.slug).toBe('notes/literal#line=10');
+    expect(lit.compiled_truth).toContain('Literal slug page');
+    expect(lit.window).toBeUndefined();
+
+    // Local caller sees private literal page; remote caller does not (no existence oracle).
+    const localPriv = await get({ slug: 'notes/secret-lit#line=10' }, false);
+    expect(localPriv.slug).toBe('notes/secret-lit#line=10');
+    const remotePriv = await refusal(get({ slug: 'notes/secret-lit#line=10' }, true));
+    expect(remotePriv.code).toBe('page_not_found');
+    expect(JSON.stringify(remotePriv)).not.toContain('zzsecretlit');
+  });
+
+  test('refuses #line= combined with conflicting selectors, view markdown, historical reads, or whole-page modes', async () => {
+    const conflicts: Array<Record<string, unknown>> = [
+      { view: 'markdown' },
+      { as_of: '2026-01-01' },
+      { known_as_of: '2026-01-01T00:00:00Z' },
+      { lines: { from: 1, count: 10 } },
+      { section: 'Token Validation' },
+      { grep: 'acme-example' },
+      { body: 'full' },
+      { body: 'none' },
+      { body: 'outline' },
+      { include_content: true },
+      { content_only: true },
+    ];
+    for (const extra of conflicts) {
+      const err = await refusal(get({ slug: 'docs/auth-spec#line=42', ...extra }, true));
+      expect({ extra, code: err.code }).toEqual({ extra, code: 'invalid_params' });
+    }
+
+    // Invalid anchor bounds/syntax also fail with invalid_params
+    for (const badSlug of ['docs/auth-spec#line=0', 'docs/auth-spec#line=80-42', 'docs/auth-spec#line=1-501', 'docs/auth-spec#line=abc']) {
+      const err = await refusal(get({ slug: badSlug }, true));
+      expect({ badSlug, code: err.code }).toEqual({ badSlug, code: 'invalid_params' });
+    }
+  });
+
+  test('past-EOF anchor emits clear notice with revision and source_id on inline and segmented pages', async () => {
+    const notices: Array<{ code: string; why: string }> = [];
+    const r = await get({ slug: 'docs/short-note#line=500' }, true, notices);
+    expect(r.slug).toBe('docs/short-note');
+    expect(r.source_id).toBe('default');
+    expect(typeof r.revision).toBe('string');
+    expect(r.focus_line).toBe(500);
+    expect(typeof r.notice).toBe('string');
+    expect(r.notice).toContain('500');
+    expect(r.notice).toContain('past end of page');
+    expect(r.notice).toContain(r.revision);
+    expect(notices.some(n => n.code === 'line_anchor_past_eof')).toBe(true);
+
+    // N > total_lines even when N - 20 <= total_lines (30-line page, #line=40 -> from=20)
+    const nearEof = await get({ slug: 'docs/medium-note#line=40' }, true);
+    expect(nearEof.focus_line).toBe(40);
+    expect(nearEof.notice).toContain('40');
+    expect(nearEof.notice).toContain('past end of page');
+
+    // Segmented past-EOF
+    const segEof = await get({ slug: 'logs/days-segmented#line=999999' }, true);
+    expect(segEof.source_id).toBe('default');
+    expect(typeof segEof.revision).toBe('string');
+    expect(segEof.notice).toContain('999999');
+    expect(segEof.notice).toContain('past end of page');
+  });
+
+  test('remote privacy projection: stripped Takes and private Facts never shift line numbers and never leak', async () => {
+    // 1. Clean vs 25-line Takes fence
+    const cleanLines = await projectionLines('notes/privacy-clean');
+    const takesLines = await projectionLines('notes/privacy-takes');
+    const cleanTarget = cleanLines.findIndex(l => l.includes('zzpublicanchorline'));
+    expect(cleanTarget).toBeGreaterThan(1);
+    expect(takesLines.findIndex(l => l.includes('zzpublicanchorline'))).toBe(cleanTarget);
+    const rClean = await get({ slug: `notes/privacy-clean#line=${cleanTarget}-${cleanTarget}` }, true);
+    const rTakes = await get({ slug: `notes/privacy-takes#line=${cleanTarget}-${cleanTarget}` }, true);
+    expect(rTakes.line_start).toBe(cleanTarget);
+    expect(rTakes.line_end).toBe(cleanTarget);
+    expect(rTakes.window.text).toBe(rClean.window.text);
+    expect(privateTokensIn(JSON.stringify(rTakes), { ledger: false })).toEqual([]);
+
+    // 2. 1 private Fact vs 12 private Facts + 25 Takes lines: 0-line shift
+    const smallLines = await projectionLines('notes/privacy-facts-small');
+    const heavyLines = await projectionLines('notes/privacy-facts-heavy');
+    const factsTarget = smallLines.findIndex(l => l.includes('zzpublicanchorline'));
+    expect(heavyLines.findIndex(l => l.includes('zzpublicanchorline'))).toBe(factsTarget);
+    const rSmall = await get({ slug: `notes/privacy-facts-small#line=${factsTarget}-${factsTarget}` }, true);
+    const rHeavy = await get({ slug: `notes/privacy-facts-heavy#line=${factsTarget}-${factsTarget}` }, true);
+    expect(rHeavy.line_start).toBe(factsTarget);
+    expect(rHeavy.line_end).toBe(factsTarget);
+    expect(rHeavy.window.text).toBe(rSmall.window.text);
+    expect(rHeavy.window.text).toContain('zzpublicanchorline');
+    expect(privateTokensIn(JSON.stringify(rHeavy), { ledger: false })).toEqual([]);
+
+    // 3. Private page stays indistinguishable from missing
+    const privFull = await refusal(get({ slug: 'notes/hidden-example' }, true));
+    const privLine = await refusal(get({ slug: 'notes/hidden-example#line=1' }, true));
+    expect(privLine.code).toBe(privFull.code);
+    expect(privLine.message).toBe(privFull.message);
+  });
+
+  test('CLI wantsWholePage returns false for anchored slugs and formatGetPage handles partial window cleanly', async () => {
+    expect(wantsWholePage({ slug: 'docs/auth-spec' })).toBe(true);
+    expect(wantsWholePage({ slug: 'docs/auth-spec#line=42' })).toBe(false);
+    expect(wantsWholePage({ slug: 'docs/auth-spec#line=42-80' })).toBe(false);
+    expect(wantsWholePage({ slug: 'docs/auth-spec#overview' })).toBe(true);
+
+    const r = await get({ slug: 'docs/auth-spec#line=42-44' }, false);
+    const stderr: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string) => { stderr.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    let rendered = '';
+    try { rendered = formatGetPage(r); } finally { process.stderr.write = origWrite; }
+    expect(rendered).toBe(r.window.text);
+    expect(stderr.join('')).toContain('lines 42-44');
+  });
+});
+
+describe('delivery-time line_start / line_end', () => {
+  const windowPlan = (unit: 'window' | 'section' | 'page' = 'window'): EvidencePlan => ({
+    requestedUnit: unit,
+    unit,
+    window: 1,
+    budgetTokens: 20_000,
+    explicitUnit: true,
+    budgetExplicit: false,
+    packing: 'off',
+  });
+
+  async function chunkHit(slug: string, needle: string, score = 0.9): Promise<SearchResult> {
+    const rows = await engine.executeRaw<{ page_id: number; id: number; chunk_index: number; chunk_text: string; chunk_source: string; title: string; type: string }>(
+      `SELECT p.id AS page_id, c.id, c.chunk_index, c.chunk_text, c.chunk_source, p.title, p.type
+       FROM pages p JOIN content_chunks c ON c.page_id = p.id
+       WHERE p.source_id = 'default' AND p.slug = $1 AND strpos(c.chunk_text, $2) > 0
+       ORDER BY c.chunk_index LIMIT 1`,
+      [slug, needle],
+    );
+    const row = rows[0];
+    expect(row, `chunk for ${slug} containing ${needle}`).toBeDefined();
+    return {
+      slug,
+      page_id: Number(row!.page_id),
+      title: row!.title,
+      type: row!.type as SearchResult['type'],
+      chunk_text: row!.chunk_text,
+      chunk_source: row!.chunk_source as SearchResult['chunk_source'],
+      chunk_id: Number(row!.id),
+      chunk_index: Number(row!.chunk_index),
+      score,
+      stale: false,
+      source_id: 'default',
+    };
+  }
+
+  test('inline expanded delivery computes exact 1-based line_start/line_end matching get_page #line= round-trip', async () => {
+    const hit = await chunkHit('docs/auth-spec', 'item-42');
+    const { results } = await deliverEvidence(engine, [hit], windowPlan('window'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    expect(results.length).toBe(1);
+    const row = results[0]!;
+    expect(typeof row.line_start).toBe('number');
+    expect(typeof row.line_end).toBe('number');
+    expect(row.line_start!).toBeGreaterThanOrEqual(1);
+    expect(row.line_end!).toBeGreaterThanOrEqual(row.line_start!);
+
+    // Round-trip via get_page slug#line=start-end
+    const jumped = await get({ slug: `${row.slug}#line=${row.line_start}-${row.line_end}` }, true);
+    expect(jumped.window.text.trim()).toBe(row.chunk_text.trim());
+    expect(jumped.window.text).toContain('item-42');
+  });
+
+  test('remote privacy projection in deliverEvidence: stripped Takes/private-Facts never shift line_start/line_end', async () => {
+    for (const [aSlug, bSlug] of [
+      ['notes/privacy-clean', 'notes/privacy-takes'],
+      ['notes/privacy-facts-small', 'notes/privacy-facts-heavy'],
+    ] as const) {
+      const aHit = await chunkHit(aSlug, 'zzpublicanchorline');
+      const bHit = await chunkHit(bSlug, 'zzpublicanchorline');
+      const aOut = await deliverEvidence(engine, [aHit], windowPlan('section'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+      const bOut = await deliverEvidence(engine, [bHit], windowPlan('section'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+
+      const a = aOut.results[0]!;
+      const b = bOut.results[0]!;
+      expect(b.line_start, bSlug).toBe(a.line_start);
+      expect(b.line_end, bSlug).toBe(a.line_end);
+      expect(privateTokensIn(b.chunk_text, { ledger: false })).toEqual([]);
+      const jumped = await get({ slug: `${b.slug}#line=${b.line_start}-${b.line_end}` }, true);
+      expect(jumped.window.text.trim()).toBe(b.chunk_text.trim());
+    }
+  });
+
+  test('disjoint inline multi-hit block emits primary verified hit range, never a cross-gap bounding span', async () => {
+    const first = await chunkHit('docs/disjoint-inline', 'zzinlinefirsthit', 0.95);
+    const second = await chunkHit('docs/disjoint-inline', 'zzinlinesecondhit', 0.85);
+    const { results } = await deliverEvidence(engine, [first, second], windowPlan('window'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    expect(results.length).toBe(1);
+    const row = results[0]!;
+    expect(row.chunk_text).toContain(EVIDENCE_OMISSION);
+    expect(row.line_start).toBeDefined();
+    expect(row.line_end).toBeDefined();
+    // Primary hit is in the early section (lines <= 20), late hit is past line 80 — span must NOT bridge across the gap.
+    expect(row.line_end!).toBeLessThan(30);
+    const jumped = await get({ slug: `${row.slug}#line=${row.line_start}-${row.line_end}` }, true);
+    expect(jumped.window.text).toContain('zzinlinefirsthit');
+    expect(jumped.window.text).not.toContain('zzinlinesecondhit');
+  });
+
+  test('segmented single-hit and disjoint multi-run blocks compute exact absolute line_start/line_end without bridging runs', async () => {
+    const segFirst = await chunkHit('logs/days-segmented', 'zzsegfirsthit', 0.95);
+    const segSecond = await chunkHit('logs/days-segmented', 'zzsegsecondhit', 0.85);
+    const inlFirst = await chunkHit('logs/days-inline', 'zzsegfirsthit', 0.95);
+
+    // Single hit matches inline twin and round-trips through get_page #line=
+    const segSingle = (await assembleOp.handler(makeCtx(true), {
+      hits: [{ source_id: 'default', slug: 'logs/days-segmented', chunk_id: segFirst.chunk_id }],
+      return_unit: 'window',
+      return_window: 1,
+      token_budget: 20_000,
+    }) as { results: Array<Record<string, any>> }).results[0]!;
+    const inlSingle = (await assembleOp.handler(makeCtx(true), {
+      hits: [{ source_id: 'default', slug: 'logs/days-inline', chunk_id: inlFirst.chunk_id }],
+      return_unit: 'window',
+      return_window: 1,
+      token_budget: 20_000,
+    }) as { results: Array<Record<string, any>> }).results[0]!;
+    expect(segSingle.line_start).toBe(inlSingle.line_start);
+    expect(segSingle.line_end).toBe(inlSingle.line_end);
+    const jumpedSingle = await get({ slug: `logs/days-segmented#line=${segSingle.line_start}-${segSingle.line_end}` }, true);
+    expect(jumpedSingle.window.text.trim()).toBe(segSingle.chunk_text.trim());
+
+    // Disjoint multi-run: two hits ~20,000 lines apart — must emit primary verified hit's range ONLY
+    const segMulti = (await assembleOp.handler(makeCtx(true), {
+      hits: [
+        { source_id: 'default', slug: 'logs/days-segmented', chunk_id: segFirst.chunk_id },
+        { source_id: 'default', slug: 'logs/days-segmented', chunk_id: segSecond.chunk_id },
+      ],
+      return_unit: 'window',
+      return_window: 1,
+      token_budget: 20_000,
+    }) as { results: Array<Record<string, any>> }).results[0]!;
+    expect(segMulti.chunk_text).toContain(EVIDENCE_OMISSION);
+    expect(segMulti.line_start).toBeDefined();
+    expect(segMulti.line_end).toBeDefined();
+    expect(segMulti.line_end! - segMulti.line_start!).toBeLessThan(200);
+    expect(segMulti.line_end!).toBeLessThan(2000);
+    const jumpedMulti = await get({ slug: `logs/days-segmented#line=${segMulti.line_start}-${segMulti.line_end}` }, true);
+    expect(jumpedMulti.window.text).toContain('zzsegfirsthit');
+    expect(jumpedMulti.window.text).not.toContain('zzsegsecondhit');
+  });
+
+  test('omits line_start/line_end on fallback, unverified, and redacted blocks', async () => {
+    // Fallback block (missing page_id)
+    const missingHit: SearchResult = {
+      slug: 'docs/missing',
+      page_id: 999_999,
+      title: 'Missing',
+      type: 'note',
+      chunk_text: 'unanchored fallback chunk text here',
+      chunk_source: 'compiled_truth',
+      chunk_id: 999_999,
+      chunk_index: 0,
+      score: 0.5,
+      stale: false,
+      source_id: 'default',
+    };
+    const fb = await deliverEvidence(engine, [{ ...missingHit, page_id: 0 }], windowPlan('window'), { sourceId: 'default', excludePrivate: true }, { liveHits: true });
+    expect(fb.results[0]?.line_start).toBeUndefined();
+    expect(fb.results[0]?.line_end).toBeUndefined();
+
+    // Unverified anchor (chunk_id not in page chunks and chunk_text does not appear in page -> positional fallback, mapped=false)
+    const realHit = await chunkHit('docs/auth-spec', 'item-42');
+    const unverifiedHit: SearchResult = { ...realHit, chunk_id: 888_888, chunk_text: 'completely stale text absent from current page revision' };
+    const unv = await deliverEvidence(engine, [unverifiedHit], windowPlan('window'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    expect(unv.results[0]?.delivered.unmapped_chunk_ids).toContain(888_888);
+    expect(unv.results[0]?.line_start).toBeUndefined();
+    expect(unv.results[0]?.line_end).toBeUndefined();
+
+    // Redacted block (secret redacted -> redaction_unmapped)
+    const secHit = await chunkHit('docs/redacted-evidence', 'zzredactedhit');
+    const red = await deliverEvidence(engine, [secHit], windowPlan('window'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    expect(red.delivery.fallbacks).toContain('redaction_unmapped');
+    expect(red.results[0]?.line_start).toBeUndefined();
+    expect(red.results[0]?.line_end).toBeUndefined();
+  });
+
+  test('leanRow whitelists line_start/line_end and CLI formatSearchRow renders #line=N[-M]', () => {
+    const kept = leanRow({
+      slug: 'docs/auth-spec',
+      title: 'Auth Spec',
+      type: 'note',
+      chunk_text: 'snippet',
+      score: 0.75,
+      source_id: 'default',
+      chunk_id: 1,
+      page_id: 1,
+      line_start: 42,
+      line_end: 80,
+    });
+    expect(kept.line_start).toBe(42);
+    expect(kept.line_end).toBe(80);
+    expect(kept.page_id).toBeUndefined();
+
+    const omitted = leanRow({ slug: 'docs/auth-spec', title: 'Auth Spec', type: 'note', chunk_text: 'snippet', score: 0.75, source_id: 'default', chunk_id: 1 });
+    expect('line_start' in omitted).toBe(false);
+    expect('line_end' in omitted).toBe(false);
+
+    expect(formatSearchRow({ slug: 'docs/auth-spec', score: 0.5, chunk_text: 'hello', line_start: 42, line_end: 80 } as never))
+      .toBe('[0.5000] docs/auth-spec#line=42-80 -- hello');
+    expect(formatSearchRow({ slug: 'docs/auth-spec', score: 0.5, chunk_text: 'hello', line_start: 42, line_end: 42 } as never))
+      .toBe('[0.5000] docs/auth-spec#line=42 -- hello');
+    expect(formatSearchRow({ slug: 'docs/auth-spec', score: 0.5, chunk_text: 'hello' } as never))
+      .toBe('[0.5000] docs/auth-spec -- hello');
+    expect(formatSearchRow({ result_type: 'fact', fact_id: '7', page_slug: 'people/alice-example', score: 0.5, chunk_text: 'hello', line_start: 1, line_end: 2 } as never))
+      .toBe('[0.5000] fact:7 people/alice-example -- hello');
+  });
+
+  test('MCP starter search (return_unit: window) emits lean line_start/line_end and chunk omits them', async () => {
+    const opts: DispatchOpts = {
+      remote: true,
+      transport: 'http',
+      sourceId: 'default',
+      surface: 'starter',
+      surfaceCeiling: 'full',
+      allowedOps: allowedOpNames(operations, 'starter'),
+      auth: { token: 't', clientId: 'starter-search', clientName: 's', scopes: ['read'], expiresAt: Date.now() / 1000 + 3600 },
+    };
+    const winRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+      dispatchToolCall(engine, 'search', { query: 'item-42', return_unit: 'window' }, opts));
+    expect(winRes.isError).not.toBe(true);
+    const winRows = JSON.parse(winRes.content[0]!.text) as Array<Record<string, any>>;
+    const target = winRows.find(r => r.slug === 'docs/auth-spec');
+    expect(target).toBeDefined();
+    expect(typeof target!.line_start).toBe('number');
+    expect(typeof target!.line_end).toBe('number');
+    expect(target!.page_id).toBeUndefined();
+
+    // Starter jump directly using returned line_start/line_end
+    const jumpRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+      dispatchToolCall(engine, 'get_page', { slug: `${target!.slug}#line=${target!.line_start}-${target!.line_end}` }, opts));
+    expect(jumpRes.isError).not.toBe(true);
+    const jumped = JSON.parse(jumpRes.content[0]!.text) as Record<string, any>;
+    expect(jumped.window.text).toContain('item-42');
+
+    // Bare return_unit: chunk omits line_start/line_end
+    const chunkRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+      dispatchToolCall(engine, 'search', { query: 'item-42', return_unit: 'chunk' }, opts));
+    expect(chunkRes.isError).not.toBe(true);
+    const chunkRows = JSON.parse(chunkRes.content[0]!.text) as Array<Record<string, any>>;
+    const chunkTarget = chunkRows.find(r => r.slug === 'docs/auth-spec');
+    expect(chunkTarget).toBeDefined();
+    expect(chunkTarget!.line_start).toBeUndefined();
+    expect(chunkTarget!.line_end).toBeUndefined();
+    expect(typeof chunkTarget!.chunk_id).toBe('number');
+  });
+
+  test('capDeliveredSnippets tightens line_end when clipped and drops lines when verified match is cut away', async () => {
+    const hit = await chunkHit('docs/disjoint-inline', 'zzinlinesecondhit');
+    const delivered = await deliverEvidence(engine, [hit], windowPlan('window'), { sourceId: 'default', excludePrivate: true, requireSafeChunks: true }, { liveHits: true });
+    const row = delivered.results[0]!;
+    expect(row.line_start).toBeDefined();
+    expect(row.line_end).toBeDefined();
+    const matchStart = row.delivered.match_spans[0]!.start;
+    expect(matchStart).toBeGreaterThan(20);
+
+    // Clip AFTER the match starts but BEFORE the full block ends -> line_end tightens
+    const midCap = Math.min(row.chunk_text.length - 40, matchStart + 80);
+    if (midCap > matchStart + 10) {
+      const clipped = capDeliveredSnippets([row], midCap, { ...delivered.delivery, fallbacks: [...delivered.delivery.fallbacks] });
+      expect(clipped[0]!.line_start).toBe(row.line_start);
+      expect(clipped[0]!.line_end!).toBeLessThanOrEqual(row.line_end!);
+      expect(clipped[0]!.line_end!).toBeGreaterThanOrEqual(row.line_start!);
+    }
+
+    // Clip BEFORE the match starts -> match_spans becomes empty, so line_start/line_end MUST be omitted
+    const earlyClipped = capDeliveredSnippets([row], Math.max(1, matchStart - 5), { ...delivered.delivery, fallbacks: [...delivered.delivery.fallbacks] });
+    expect(earlyClipped[0]!.delivered?.match_spans).toEqual([]);
+    expect(earlyClipped[0]!.line_start).toBeUndefined();
+    expect(earlyClipped[0]!.line_end).toBeUndefined();
+  });
+
+  test('segmented page with active withdrawal/purge/hold ledger computes exact post-overlay line_start/line_end', async () => {
+    await engine.setConfig('pages.segmented_storage', 'on');
+    const rng = mulberry32(909);
+    const slug = 'chat/seg-ledger-lines';
+    const content = pageContent(`${privacyText(rng, 650_000)}\nzzsegledgerneedle verified line anchor\n${privacyText(rng, 650_000)}`);
+    const pageId = await importSegmented(engine, slug, content);
+    await seedLedger(engine, slug);
+    await engine.executeRaw('UPDATE pages SET knowledge_revision=gen_random_uuid(), text_projection_revision=NULL WHERE id=$1', [pageId]);
+    await engine.executeRaw('DELETE FROM content_chunks WHERE page_id=$1', [pageId]);
+    expect((await buildSegmentedProjection(engine, { sourceId: 'default', slug })).sealed).toBe(true);
+
+    const [hitRow] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM content_chunks WHERE page_id = $1 AND strpos(chunk_text, 'zzsegledgerneedle') > 0 ORDER BY chunk_index LIMIT 1`,
+      [pageId],
+    );
+    expect(hitRow).toBeDefined();
+    const out = await assembleOp.handler(makeCtx(true), {
+      hits: [{ source_id: 'default', slug, chunk_id: Number(hitRow!.id) }],
+      return_unit: 'window',
+      return_window: 1,
+      token_budget: 20_000,
+    }) as { results: Array<Record<string, any>> };
+    const block = out.results[0]!;
+    expect(privateTokensIn(block.chunk_text, { ledger: true })).toEqual([]);
+    expect(typeof block.line_start).toBe('number');
+    expect(typeof block.line_end).toBe('number');
+
+    const proj = (await inlineProjection(engine, slug, pageId)).toString('utf8');
+    const projLines = ['', ...proj.split('\n')];
+    const needleLine = projLines.findIndex(l => l.includes('zzsegledgerneedle'));
+    expect(needleLine).toBeGreaterThanOrEqual(block.line_start);
+    expect(needleLine).toBeLessThanOrEqual(block.line_end);
+
+    const jumped = await get({ slug: `${slug}#line=${block.line_start}-${block.line_end}` }, true);
+    expect(privateTokensIn(jumped.window.text, { ledger: true })).toEqual([]);
+    expect(jumped.window.text).toContain('zzsegledgerneedle');
+  });
+});
