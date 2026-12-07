@@ -618,6 +618,16 @@ describe('check-store-boundaries.mjs', () => {
     expect(clean.stdout).not.toContain('pages (pages) -> facts (facts)');
   });
 
+  it('known limit: rejects pub(self) re-exports through a sibling glob', () => {
+    const root = copyOfGood();
+    allow(root, 'kv', 'facts');
+    appendFileSync(join(root, STORE_SRC, 'kv.rs'), '\npub(self) use crate::facts::FactRecord;\n');
+    appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\nuse crate::kv::*;\n');
+    const rejected = run('--root', root);
+    expect(rejected.code).toBe(1);
+    expect(rejected.stdout).toContain('pages (pages) -> facts (facts) crosses a domain boundary');
+  });
+
   it('review 9: strips comments inside a serde path string', () => {
     const root = copyOfGood();
     appendFileSync(join(root, STORE_SRC, 'pages.rs'), '\n#[serde(deserialize_with = "crate::/* */facts::de_fact")] struct SerdeComment;\n');
