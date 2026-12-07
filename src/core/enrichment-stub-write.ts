@@ -212,6 +212,10 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     result = await importFromContent(engine, slug, serializeMarkdown(frontmatter, content, '', { type, title, tags: [] }), {
       noEmbed: !isAvailable('embedding'), writeGate: writeGate, expectedBaseRevision: expectedRevision,
       ...(scope ? { sourceId: scope.sourceId } : {}), beforeCommit,
+      // MF7: the registered-source rows the recheck holds (default and this source, plain id order, the order the
+      // coordinator's publication and a policy change take them in) are locked before the page keys, so the write
+      // never waits on an earlier-id source row while holding this one.
+      ...(writer ? { beforeWrite: async (tx: BrainEngine) => { await tx.lockRegisteredSourceIds([...new Set(['default', sourceId])]); } } : {}),
     });
   } catch (e) {
     if (refusedAtWrite) throw refusedAtWrite;
@@ -303,6 +307,9 @@ export async function onWrittenStub<T>(engine: BrainEngine, stub: WrittenStub, s
       // that failed — decides what the call reports.
       refused = false;
       movedRevision = undefined;
+      // MF7: the registered-source rows (plain id order) before the page keys, the order the coordinator's publication
+      // and a policy change take them in; the recheck's own acquisition below is then already held.
+      if (stub.authority) await tx.lockRegisteredSourceIds([...new Set(['default', stub.authority.sourceId])]);
       await tx.lockPageKeys([{ sourceId: stub.sourceId, slug: stub.slug }, ...alsoLock]);
       if (!await writtenAt(tx, stub.sourceId, stub.slug, stub.id).then(now => now?.revision === stub.revision)) return null;
       if (stub.authority) {

@@ -335,6 +335,10 @@ export async function importFromContent(
     /** #7880: external content (ingest_capture, connector and company-brain files) asking for `visibility: private` in a spelling page privacy does not read refuses `visibility_noncanonical` (`screenImportContent`); nothing is stored. */
     holdNoncanonicalPrivate?: boolean;
     beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>;
+    /** MF7: runs first inside the import's write transaction, before any page key or policy row is touched, so a
+     * caller that must hold source-row locks takes them here, in the order the coordinator and the policy writer
+     * take them (plain source id), and never waits on a row while holding a later one. */
+    beforeWrite?: (tx: BrainEngine) => Promise<void>;
     /** GST-2112: the revision (null: no page) a caller's check read; a different base refuses `revision_conflict`, and the write transaction re-proves the base. */
     expectedBaseRevision?: string | null;
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
@@ -879,7 +883,10 @@ export async function importFromContent(
       apply: applyPrepared, ...(segmented ? { afterCommit: async (target: BrainEngine) => { await segmented.afterCommit(target); }, segmented }
         : opts.boundedChunkWrites ? { afterCommit: async (target: BrainEngine) => { if (chunkReplacementDeferred) await continueDeferredProjection(target, txOpts.sourceId, slug); } } : {}),
     });
-    await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, tx => run(tx, () => applyPrepared(tx)), writeTrustOfGate(opts.writeGate)).catch(async (err: unknown) => {
+    await withUnmanagedBeliefs(engine, txOpts.sourceId, [slug], 'import', run => maintenanceTransaction(engine, async tx => {
+      await opts.beforeWrite?.(tx);
+      return run(tx, () => applyPrepared(tx));
+    }, writeTrustOfGate(opts.writeGate)).catch(async (err: unknown) => {
       await abortSegmentedStaging(engine, segmented?.prepared);
       // #4287: name the dimension-mismatch rollback instead of letting the bare
       // pgvector message ("expected N dimensions, not M") surface with no code,

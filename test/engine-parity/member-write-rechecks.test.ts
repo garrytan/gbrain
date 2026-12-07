@@ -2038,3 +2038,49 @@ describe('engine parity: should-fix, a rerun of the mention transaction starts i
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
+describe('engine parity: MF7, the stub write takes its source rows in the order the coordinator and a policy change take them', () => {
+  // Two connections: the stub write parked inside its write transaction right after its page key (holding its own
+  // source's row FOR SHARE), then `sources federate default`, which takes every source row FOR UPDATE in plain id
+  // order (default first). Without the fix the stub write took default's row only later, in its commit check: it held
+  // 'work' and waited for 'default' while the federation held 'default' and waited for 'work' (Postgres 40P01). The
+  // write now locks default and its source, in that order, before its page keys.
+  test.skipIf(!process.env.DATABASE_URL)('a member\'s stub write parked at its page key never deadlocks with sources federate default (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await runSources(arm.engine, ['unfederate', 'default']);
+      // No queued projection anywhere: a rebuild of one would wait on the federation's source locks and mask the race.
+      while ((await rebuildPendingPageProjections(arm.engine, 100)).rebuilt > 0) { /* drain */ }
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const lockKeys = target.lockPageKeys!;
+      let parked = 0;
+      let release!: () => void, parkedSignal!: () => void;
+      const held = new Promise<void>(r => { release = r; }), isParked = new Promise<void>(r => { parkedSignal = r; });
+      target.lockPageKeys = async function (this: unknown, ...args: unknown[]) {
+        const out = await lockKeys.apply(this, args);
+        if (parked === 0 && (args[0] as Array<{ slug: string }>)[0]?.slug === STUB) {
+          parked++;
+          parkedSignal();
+          await held;
+        }
+        return out;
+      };
+      let federate: Promise<unknown> = Promise.resolve(), federateError: unknown, outcome = 'not run';
+      try {
+        const stub = dispatchWrite(arm.engine, 'extract_entities', SRC, 'notes/lunch');
+        await isParked;
+        federate = runSources(arm.engine, ['federate', 'default']);
+        // The federation waits for the parked write's source row instead of deadlocking with it.
+        expect(await waitsOnLock(arm.engine, federate)).toBe(true);
+        release();
+        federateError = await federate.then(() => undefined, (e: unknown) => e);
+        outcome = await stub;
+      } finally { release(); target.lockPageKeys = lockKeys; await federate.catch(() => undefined); }
+      const deadlocked = [federateError, outcome].map(v => String((v as { message?: string } | null)?.message ?? '')).some(m => m.includes('deadlock') || m.includes('40P01'));
+      expect({ parked: parked > 0, federateSettled: federateError === undefined, deadlocked, outcome })
+        .toEqual({ parked: true, federateSettled: true, deadlocked: false, outcome: 'written' });
+    }
+  }, 180_000);
+});
