@@ -60,6 +60,13 @@
         ],
         "description": "Prompt-cache layout for OpenClaw turns: legacy (default, all context in systemPromptAddition) or tail_ephemeral (byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail via before_model_request with automatic before_prompt_build/legacy fallback)"
       },
+      "excludedAgentIds": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "OpenClaw agent IDs completely opted out of gbrain-context-engine (returns a zero-IPC pass-through ContextEngine and skips registering unfold; a workspace .gbrain-context-disabled sentinel file triggers the same opt-out)"
+      },
       "ownerAgentIds": {
         "type": "array",
         "items": {

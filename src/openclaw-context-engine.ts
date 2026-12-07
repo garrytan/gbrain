@@ -20,7 +20,8 @@
  * and independently testable.
  */
 
-import { isAbsolute } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { createGBrainContextEngine, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, type ContextEngine } from './core/context-engine.ts';
 import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, resolveContextFoldingConfig, type PluginFoldingConfigInput, type UnfoldToolDefinition } from './core/context/folding.ts';
 import type { ResolveEntitiesFn } from './core/context/reflex.ts';
@@ -104,6 +105,7 @@ interface PluginApi {
   pluginConfig?: {
     workspaceDir?: string;
     promptCacheMode?: PromptCacheMode;
+    excludedAgentIds?: string[];
   } & PluginFoldingConfigInput & PluginSessionScopeConfigInput;
   config?: {
     agents?: { defaults?: { workspace?: string }; list?: unknown[]; entries?: Record<string, unknown> };
@@ -124,9 +126,94 @@ type PluginContextEngine = ContextEngine & {
 
 interface PluginCtx {
   workspaceDir?: string;
+  agentId?: string;
+  sessionId?: string;
+  sessionKey?: string;
   resolveEntities?: ResolveEntitiesFn;
   brainQuery?: ResolveEntitiesFn;
   [key: string]: unknown;
+}
+
+export const GBRAIN_CONTEXT_DISABLED_SENTINEL = '.gbrain-context-disabled';
+const MAX_SENTINEL_CACHE_ENTRIES = 256;
+
+function normalizeExcludedAgentIds(raw: unknown): Set<string> {
+  const out = new Set<string>();
+  if (!Array.isArray(raw)) return out;
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const normalized = item.trim().toLowerCase();
+      if (normalized) out.add(normalized);
+    }
+  }
+  return out;
+}
+
+function extractAgentIdsFromRecords(records: readonly (Record<string, unknown> | undefined)[]): string[] {
+  const ids: string[] = [];
+  for (const rec of records) {
+    if (!rec || typeof rec !== 'object') continue;
+    if (typeof rec.agentId === 'string' && rec.agentId.trim()) {
+      ids.push(rec.agentId.trim().toLowerCase());
+    }
+    if (typeof rec.sessionKey === 'string' && rec.sessionKey.trim()) {
+      const match = /^agent:([^:]+):/i.exec(rec.sessionKey.trim());
+      if (match?.[1]?.trim()) ids.push(match[1].trim().toLowerCase());
+    }
+  }
+  return ids;
+}
+
+function hasDisabledSentinel(workspaceDir: unknown): boolean {
+  if (typeof workspaceDir !== 'string' || !workspaceDir.trim() || !isAbsolute(workspaceDir)) {
+    return false;
+  }
+  try {
+    lstatSync(join(workspaceDir, GBRAIN_CONTEXT_DISABLED_SENTINEL));
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    // Fail closed if the sentinel path cannot be inspected (e.g. EACCES).
+    return true;
+  }
+}
+
+function addBounded(set: Set<string>, value: string | undefined): void {
+  if (!value) return;
+  if (set.size >= MAX_SENTINEL_CACHE_ENTRIES && !set.has(value)) {
+    const first = set.values().next().value;
+    if (first !== undefined) set.delete(first);
+  }
+  set.add(value);
+}
+
+function estimatePassThroughTokens(messages: readonly { content?: unknown }[]): number {
+  return messages.reduce((sum, message) => {
+    const text = typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content);
+    return sum + (typeof text === 'string' ? Math.ceil(text.length / 4) : 0);
+  }, 0);
+}
+
+function createPassThroughContextEngine(): ContextEngine {
+  return {
+    info: { id: ENGINE_ID, name: ENGINE_NAME, version: ENGINE_API_VERSION, ownsCompaction: false },
+    async ingest() { return { ingested: true }; },
+    async assemble({ messages }) {
+      const safeMessages = Array.isArray(messages) ? messages : [];
+      return {
+        messages: safeMessages,
+        estimatedTokens: estimatePassThroughTokens(safeMessages),
+      };
+    },
+    async compact() {
+      return { ok: true, compacted: false, reason: 'gbrain_context_disabled' };
+    },
+    async unfold(params) {
+      const id = typeof params?.id === 'string' ? params.id : '';
+      return { ok: false, code: 'fold_not_found', id, message: 'GBrain context disabled for this agent or workspace.' };
+    },
+  };
 }
 
 function readHookCapabilities(api: PluginApi): {
@@ -178,6 +265,7 @@ function registerTailEphemeralHooks(
   coordinator: TurnTailCoordinator,
   caps: { canModelRequest: boolean; canPromptBuild: boolean },
   sessionScopePolicy: SessionScopePolicy,
+  isExcluded: (records: readonly (Record<string, unknown> | undefined)[], explicitWorkspace?: unknown) => boolean,
 ): void {
   if (typeof api.on !== 'function') return;
   let warnedUnrecognizedShape = false;
@@ -185,6 +273,9 @@ function registerTailEphemeralHooks(
   if (caps.canPromptBuild) {
     api.on('before_prompt_build', (event?: BeforePromptBuildEvent, hookCtx?: PluginHookAgentContext) => {
       try {
+        if (isExcluded([hookCtx as Record<string, unknown> | undefined, event], hookCtx?.workspaceDir ?? event?.workspaceDir)) {
+          return undefined;
+        }
         const scope = hookScopeAllowed(event, hookCtx, sessionScopePolicy);
         if (!scope.allowed) {
           coordinator.clearSession({ sessionId: scope.sessionId, sessionKey: scope.sessionKey });
@@ -210,6 +301,9 @@ function registerTailEphemeralHooks(
       try {
         if (!event || typeof event !== 'object') return undefined;
         if (event.requestKind && event.requestKind !== 'turn') return undefined;
+        if (isExcluded([hookCtx as Record<string, unknown> | undefined, event as Record<string, unknown>], hookCtx?.workspaceDir ?? (event as Record<string, unknown>).workspaceDir)) {
+          return undefined;
+        }
         const scope = hookScopeAllowed(event as Record<string, unknown>, hookCtx, sessionScopePolicy);
         if (!scope.allowed) {
           coordinator.clearSession({ sessionId: scope.sessionId, sessionKey: scope.sessionKey });
@@ -266,7 +360,49 @@ export function register(api: PluginApi) {
   if (foldingCfg.disabledReason) {
     api.logger?.warn(`GBrain context folding disabled: ${foldingCfg.disabledReason}`);
   }
-  const foldStore = getSharedFoldStore(foldingCfg) ?? undefined;
+  const excludedAgentIds = normalizeExcludedAgentIds(api.pluginConfig?.excludedAgentIds);
+  const sentinelDisabledAgents = new Set<string>();
+  const sentinelDisabledSessions = new Set<string>();
+  const configuredWorkspace = api.pluginConfig?.workspaceDir
+    ?? ((api.config?.agents?.list?.length ?? 0) === 0 && Object.keys(api.config?.agents?.entries ?? {}).length === 0
+      ? api.config?.agents?.defaults?.workspace
+      : undefined);
+  let lazyFoldStore: ReturnType<typeof getSharedFoldStore> | undefined;
+  const ensureFoldStore = () => {
+    if (lazyFoldStore === undefined) {
+      lazyFoldStore = getSharedFoldStore(foldingCfg);
+    }
+    return lazyFoldStore ?? undefined;
+  };
+  const isExcluded = (
+    records: readonly (Record<string, unknown> | undefined)[],
+    explicitWorkspace?: unknown,
+  ): boolean => {
+    const agentIds = extractAgentIdsFromRecords(records);
+    for (const id of agentIds) {
+      if (excludedAgentIds.has(id)) return true;
+    }
+    const sessionTokens: string[] = [];
+    for (const rec of records) {
+      if (!rec || typeof rec !== 'object') continue;
+      if (typeof rec.sessionKey === 'string' && rec.sessionKey.trim()) sessionTokens.push(rec.sessionKey.trim());
+      if (typeof rec.sessionId === 'string' && rec.sessionId.trim()) sessionTokens.push(rec.sessionId.trim());
+    }
+    const workspaceDir = (typeof explicitWorkspace === 'string' && explicitWorkspace.trim() ? explicitWorkspace : undefined) ?? configuredWorkspace;
+    if (typeof workspaceDir === 'string' && workspaceDir.trim() && isAbsolute(workspaceDir)) {
+      if (hasDisabledSentinel(workspaceDir)) {
+        for (const id of agentIds) addBounded(sentinelDisabledAgents, id);
+        for (const tok of sessionTokens) addBounded(sentinelDisabledSessions, tok);
+        return true;
+      }
+      for (const id of agentIds) sentinelDisabledAgents.delete(id);
+      for (const tok of sessionTokens) sentinelDisabledSessions.delete(tok);
+      return false;
+    }
+    return agentIds.some((id) => sentinelDisabledAgents.has(id))
+      || sessionTokens.some((tok) => sentinelDisabledSessions.has(tok));
+  };
+
   const sessionScopePolicy = sessionScopePolicyFromPluginConfig(api.pluginConfig);
   const promptCacheMode = resolvePromptCacheMode({ pluginMode: api.pluginConfig?.promptCacheMode });
   const hookCaps = promptCacheMode === 'tail_ephemeral'
@@ -277,15 +413,14 @@ export function register(api: PluginApi) {
     : undefined;
 
   if (tailCoordinator && hookCaps.initialMode !== 'legacy') {
-    registerTailEphemeralHooks(api, tailCoordinator, hookCaps, sessionScopePolicy);
+    registerTailEphemeralHooks(api, tailCoordinator, hookCaps, sessionScopePolicy, isExcluded);
   }
 
   const factory = (ctx: PluginCtx = {}): ContextEngine => {
-    const configuredWorkspace = api.pluginConfig?.workspaceDir
-      ?? ((api.config?.agents?.list?.length ?? 0) === 0 && Object.keys(api.config?.agents?.entries ?? {}).length === 0
-        ? api.config?.agents?.defaults?.workspace
-        : undefined);
     const workspaceDir = ctx.workspaceDir ?? configuredWorkspace;
+    if (isExcluded([ctx], workspaceDir)) {
+      return createPassThroughContextEngine();
+    }
     if (typeof workspaceDir !== 'string' || !workspaceDir.trim() || !isAbsolute(workspaceDir)) {
       const reason = 'GBrain context unavailable: the host must supply an absolute workspaceDir (or configure plugins.entries.gbrain-context-engine.config.workspaceDir). No brain source was selected.';
       api.logger?.warn(reason);
@@ -296,10 +431,7 @@ export function register(api: PluginApi) {
           const safeMessages = Array.isArray(messages) ? messages : [];
           return {
             messages: safeMessages,
-            estimatedTokens: safeMessages.reduce((sum, message) => {
-              const text = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
-              return sum + (typeof text === 'string' ? Math.ceil(text.length / 4) : 0);
-            }, 0),
+            estimatedTokens: estimatePassThroughTokens(safeMessages),
             systemPromptAddition: reason,
           };
         },
@@ -320,7 +452,7 @@ export function register(api: PluginApi) {
       workspaceDir,
       resolveEntities: hostResolver,
       contextFolding: foldingOpts,
-      foldStore,
+      foldStore: ensureFoldStore(),
       promptCacheMode,
       sessionScopePolicy,
       tailCoordinator,
@@ -346,8 +478,9 @@ export function register(api: PluginApi) {
   if (typeof api.registerTool === 'function' && foldingCfg.enabled) {
     api.registerTool(
       (toolCtx = {}) => {
+        if (isExcluded([toolCtx], toolCtx?.workspaceDir)) return null;
         const activeCfg = resolveContextFoldingConfig(foldingOpts);
-        const activeStore = foldStore ?? getSharedFoldStore(activeCfg);
+        const activeStore = ensureFoldStore() ?? getSharedFoldStore(activeCfg);
         if (!activeCfg.enabled || !activeStore) return null;
         return createUnfoldTool({
           store: activeStore,

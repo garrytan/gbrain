@@ -140,6 +140,13 @@ owner-agent sessions (`agent:<ownerAgentId>:<slug>` with no channel/shared
 keyword), or explicit `ownerSessionPatterns`. Configure under
 `plugins.entries.gbrain-context-engine.config`:
 
+- `excludedAgentIds`: array of OpenClaw agent ids completely opted out of
+  `gbrain-context-engine` (and `gbrain-skill-resolver` hooks). Placing a
+  `.gbrain-context-disabled` sentinel file directly in an agent's
+  `workspaceDir` triggers the same gateway-wide opt-out, returning a zero-IPC,
+  zero-disk-write pass-through `ContextEngine` (`ownsCompaction: false`) and
+  skipping `unfold` tool registration so excluded agents never load
+  `openclaw-core.ts` or touch the shared fold store
 - `ownerAgentIds`: array of agent ids permitted to access the owner brain
   (default `["main"]`)
 - `ownerSessionPatterns`: glob patterns for explicit owner DM sessions (hard

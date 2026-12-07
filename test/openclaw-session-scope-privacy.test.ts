@@ -9,10 +9,11 @@
  * active and isolated on every session.
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
+import { openclawSkillLoaderJs } from '../src/core/setup/openclaw-skill-plugin-code.ts';
 import pluginEntry from '../src/openclaw-context-engine.ts';
 import { createOpenClawCoreLane } from '../src/core/context/openclaw-core.ts';
 import { ContextFoldStore } from '../src/core/context/folding.ts';
@@ -449,6 +450,258 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
       expect(assembleTopLevelBlocked.systemPromptAddition).toBeUndefined();
     } finally {
       rmSync(ws, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Gateway-wide gbrain-context-engine opt-out (excludedAgentIds + .gbrain-context-disabled)', () => {
+  test('openclaw.plugin.json declares excludedAgentIds in configSchema.properties', () => {
+    const manifest = JSON.parse(readFileSync(join(import.meta.dir, '..', 'openclaw.plugin.json'), 'utf8')) as {
+      configSchema?: { properties?: Record<string, { type?: string; items?: { type?: string } }> };
+    };
+    expect(manifest.configSchema?.properties?.excludedAgentIds).toMatchObject({
+      type: 'array',
+      items: { type: 'string' },
+    });
+  });
+
+  test('excludedAgentIds returns a zero-IPC pass-through ContextEngine, skips unfold, and never touches getSharedFoldStore or openclaw-core', async () => {
+    const ws = makePrivateOwnerWorkspace();
+    const isolatedFoldDir = join(ws, 'fold-store-must-not-be-created');
+    const registeredTools: Array<(ctx?: Record<string, unknown>) => unknown> = [];
+    const hooks: Record<string, (event: any, ctx?: any) => unknown> = {};
+    let engineFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+    let resolverCalls = 0;
+
+    pluginEntry.register({
+      pluginConfig: {
+        excludedAgentIds: ['isolated-kid-agent'],
+        contextFolding: true,
+        contextFoldingDir: isolatedFoldDir,
+        promptCacheMode: 'tail_ephemeral',
+      },
+      config: {
+        plugins: {
+          entries: {
+            'gbrain-context-engine': {
+              enabled: true,
+              hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+            },
+          },
+        },
+      },
+      registerContextEngine: (id, factory) => {
+        if (id === 'gbrain-context-engine') engineFactory = factory;
+      },
+      registerTool: (toolOrFactory) => {
+        registeredTools.push(typeof toolOrFactory === 'function' ? toolOrFactory : () => toolOrFactory);
+      },
+      on: (name, handler) => {
+        hooks[name] = handler;
+      },
+    });
+
+    try {
+      // Register alone must NOT eagerly create fold store directory on disk
+      expect(existsSync(isolatedFoldDir)).toBe(false);
+
+      const bigToolOutput = 'X'.repeat(2500);
+      const messages = [
+        { role: 'user', content: 'Tell me a dinosaur story' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tc1', name: 'bash', input: { cmd: 'echo hi' } }] },
+        { role: 'toolResult', toolCallId: 'tc1', toolName: 'bash', content: [{ type: 'text', text: bigToolOutput }] },
+      ];
+
+      const excludedEngine = engineFactory({
+        workspaceDir: ws,
+        agentId: 'isolated-kid-agent',
+        resolveEntities: async () => {
+          resolverCalls += 1;
+          return { block: 'LEAKED', pointers: [] };
+        },
+      });
+      expect(excludedEngine.info.ownsCompaction).toBe(false);
+
+      const kidMainKey = 'agent:isolated-kid-agent:main';
+      const assembled = await excludedEngine.assemble({
+        sessionId: 'kid-s1',
+        sessionKey: kidMainKey,
+        messages,
+        tokenBudget: 100,
+        prompt: 'What is a triceratops?',
+      });
+      expect(assembled.systemPromptAddition).toBeUndefined();
+      expect(assembled.messages).toEqual(messages);
+      expect(resolverCalls).toBe(0);
+
+      const compacted = await excludedEngine.compact({
+        sessionId: 'kid-s1',
+        sessionKey: kidMainKey,
+        sessionFile: join(ws, 'missing-transcript.jsonl'),
+      });
+      expect(compacted).toEqual({ ok: true, compacted: false, reason: 'gbrain_context_disabled' });
+
+      // Excluded agent even without workspaceDir gets clean pass-through (no workspace warning)
+      const noWsExcluded = engineFactory({ agentId: 'ISOLATED-KID-AGENT' });
+      expect(noWsExcluded.info.ownsCompaction).toBe(false);
+      const noWsAssembled = await noWsExcluded.assemble({ sessionId: 'kid-s2', messages: [{ role: 'user', content: 'Hi' }] });
+      expect(noWsAssembled.systemPromptAddition).toBeUndefined();
+
+      // unfold tool factory returns null for excluded agent (by agentId OR sessionKey)
+      expect(registeredTools).toHaveLength(1);
+      expect(registeredTools[0]!({ agentId: 'isolated-kid-agent', workspaceDir: ws, sessionId: 'kid-s1' })).toBeNull();
+      expect(registeredTools[0]!({ sessionKey: kidMainKey, sessionId: 'kid-s1' })).toBeNull();
+
+      // Hooks return undefined immediately for excluded agent
+      expect(
+        hooks.before_model_request(
+          { runtime: 'embedded', requestKind: 'turn', provider: 'google', payload: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } },
+          { agentId: 'isolated-kid-agent', sessionId: 'kid-s1', sessionKey: kidMainKey, workspaceDir: ws },
+        ),
+      ).toBeUndefined();
+      expect(
+        hooks.before_prompt_build(
+          { prompt: 'hi' },
+          { agentId: 'isolated-kid-agent', sessionId: 'kid-s1', sessionKey: kidMainKey, workspaceDir: ws },
+        ),
+      ).toBeUndefined();
+
+      // Fold store directory was NEVER created on disk for excluded agent
+      expect(existsSync(isolatedFoldDir)).toBe(false);
+      expect(existsSync(join(ws, '.gbrain'))).toBe(false);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test('.gbrain-context-disabled sentinel in workspaceDir returns a zero-IPC pass-through ContextEngine and skips unfold while other workspaces stay active', async () => {
+    const disabledWs = makePrivateOwnerWorkspace();
+    const activeWs = makePrivateOwnerWorkspace();
+    writeFileSync(join(disabledWs, '.gbrain-context-disabled'), '');
+    const isolatedFoldDir = join(disabledWs, 'sentinel-fold-store-untouched');
+    const registeredTools: Array<(ctx?: Record<string, unknown>) => unknown> = [];
+    let engineFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+    let resolverCalls = 0;
+
+    pluginEntry.register({
+      pluginConfig: {
+        contextFolding: true,
+        contextFoldingDir: isolatedFoldDir,
+      },
+      registerContextEngine: (id, factory) => {
+        if (id === 'gbrain-context-engine') engineFactory = factory;
+      },
+      registerTool: (toolOrFactory) => {
+        registeredTools.push(typeof toolOrFactory === 'function' ? toolOrFactory : () => toolOrFactory);
+      },
+    });
+
+    try {
+      const ownerKey = 'agent:main:main';
+      const sentinelSession = 'agent:isolated-sentinel-agent:main';
+      const sentinelEngine = engineFactory({
+        workspaceDir: disabledWs,
+        agentId: 'isolated-sentinel-agent',
+        sessionKey: sentinelSession,
+        resolveEntities: async () => {
+          resolverCalls += 1;
+          return { block: 'LEAKED', pointers: [] };
+        },
+      });
+      expect(sentinelEngine.info.ownsCompaction).toBe(false);
+
+      const msgs = [{ role: 'user', content: 'Hello from sentinel workspace' }];
+      const assembled = await sentinelEngine.assemble({
+        sessionId: 'sentinel-s1',
+        sessionKey: ownerKey,
+        messages: msgs,
+        prompt: 'Hello',
+      });
+      expect(assembled.systemPromptAddition).toBeUndefined();
+      expect(assembled.messages).toEqual(msgs);
+      expect(resolverCalls).toBe(0);
+
+      const compacted = await sentinelEngine.compact({
+        sessionId: 'sentinel-s1',
+        sessionKey: ownerKey,
+        sessionFile: join(disabledWs, 'missing.jsonl'),
+      });
+      expect(compacted).toEqual({ ok: true, compacted: false, reason: 'gbrain_context_disabled' });
+
+      // unfold skipped both when workspaceDir has sentinel and when remembered by agentId
+      expect(registeredTools[0]!({ workspaceDir: disabledWs, sessionId: 'sentinel-s1' })).toBeNull();
+      expect(registeredTools[0]!({ agentId: 'isolated-sentinel-agent', sessionId: 'sentinel-s1' })).toBeNull();
+      expect(existsSync(isolatedFoldDir)).toBe(false);
+
+      // Non-disabled workspace on the same gateway registration still works normally!
+      const activeEngine = engineFactory({ workspaceDir: activeWs, agentId: 'main' });
+      expect(activeEngine.info.ownsCompaction).toBe(true);
+      const activeAssembled = await activeEngine.assemble({
+        sessionId: 'active-s1',
+        sessionKey: ownerKey,
+        messages: [{ role: 'user', content: 'Check my tasks' }],
+      });
+      expect(activeAssembled.systemPromptAddition).toContain('OWNER_PRIVATE_TASK_CANARY');
+      expect(registeredTools[0]!({ workspaceDir: activeWs, agentId: 'main', sessionId: 'active-s1' })).not.toBeNull();
+    } finally {
+      rmSync(disabledWs, { recursive: true, force: true });
+      rmSync(activeWs, { recursive: true, force: true });
+    }
+  });
+
+  test('openclaw-skill-plugin-code skips hooks for excludedAgentIds and .gbrain-context-disabled workspaces', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gbrain-skill-optout-'));
+    const disabledWs = join(tmp, 'ws-disabled');
+    mkdirSync(disabledWs, { recursive: true });
+    writeFileSync(join(disabledWs, '.gbrain-context-disabled'), '');
+    const loaderPath = join(tmp, 'index.mjs');
+    writeFileSync(
+      loaderPath,
+      openclawSkillLoaderJs({
+        home: join(tmp, 'home'),
+        libDir: join(tmp, 'lib'),
+        statePath: join(tmp, 'state.json'),
+        logDir: join(tmp, 'logs'),
+        gbrainBin: '/nonexistent/gbrain',
+        gbrainHomeEnv: null,
+      }),
+    );
+    try {
+      const mod = await import(`${loaderPath}?t=${Date.now()}`);
+      const handlers: Record<string, (ev: unknown, ctx?: unknown) => unknown> = {};
+      mod.default.register({
+        registrationMode: 'discovery',
+        pluginConfig: { excludedAgentIds: ['isolated-kid-agent'] },
+        on(name: string, fn: (ev: unknown, ctx?: unknown) => unknown) {
+          handlers[name] = fn;
+        },
+      });
+      // Seed a policy prefilter that would normally attempt to spawn gbrain on before_tool_call
+      mkdirSync(join(tmp, 'home', 'policy'), { recursive: true });
+      writeFileSync(join(tmp, 'home', 'policy', 'prefilter.tsv'), 'bash\t\n');
+
+      // Excluded agentId skips before_tool_call without invoking policy/gbrain (returns undefined, NOT policy_hook_timeout block!)
+      const resByAgent = await handlers.before_tool_call(
+        { toolName: 'bash', params: { command: 'echo hi' } },
+        { agentId: 'isolated-kid-agent', sessionId: 'kid-1' },
+      );
+      expect(resByAgent).toBeUndefined();
+
+      // Workspace with .gbrain-context-disabled also skips before_tool_call with zero IPC!
+      const resBySentinel = await handlers.before_tool_call(
+        { toolName: 'bash', params: { command: 'echo hi' } },
+        { agentId: 'main', workspaceDir: disabledWs, sessionId: 'sentinel-1' },
+      );
+      expect(resBySentinel).toBeUndefined();
+
+      // Control: non-excluded agent in normal workspace STILL enforces fail-closed policy guard!
+      const resActive = await handlers.before_tool_call(
+        { toolName: 'bash', params: { command: 'echo hi' } },
+        { agentId: 'main', workspaceDir: tmp, sessionId: 'active-1' },
+      );
+      expect(resActive).toMatchObject({ block: true });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
