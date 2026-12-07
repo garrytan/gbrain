@@ -160,14 +160,14 @@ export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string; 
   await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, scope));
 };
 
-export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = async function deletePage(this: RustEngine, brain, slug, opts) {
+export const softDeletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], { slug: string } | null> = async function softDeletePage(this: RustEngine, brain, slug, opts) {
   markWriteTransaction(this);
   const scope = takeOptions('softDeletePage', opts, ['sourceId']);
   await refuseLegacySpelling(brain, 'softDeletePage', slug, scope.sourceId as string | undefined);
   return storeCall({ member: 'softDeletePage', slug }, () => brain.softDeletePage(slug, scope));
 };
 
-export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string }], boolean> = async function deletePage(this: RustEngine, brain, slug, opts) {
+export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string }], boolean> = async function restorePage(this: RustEngine, brain, slug, opts) {
   markWriteTransaction(this);
   const scope = takeOptions('restorePage', opts, ['sourceId']);
   await refuseLegacySpelling(brain, 'restorePage', slug, scope.sourceId as string | undefined);
