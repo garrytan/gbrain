@@ -108,7 +108,7 @@ parityTest('g5 readSourceRow projects only a granted source safely', { methods: 
 
 parityTest('g5 listPagesTitledIn cannot widen source or page policy', { methods: ['listPagesTitledIn'] }, async (engine, backend) => {
   const f = await setup(engine, backend);
-  const rows = await invoke<Array<{ slug: string }>>(engine, 'listPagesTitledIn', ['shared widget team widget', { sourceIds: ['default', 'team', 'spare'], excludePrivate: false }], f.alice);
+  const rows = await invoke<Array<{ slug: string }>>(engine, 'listPagesTitledIn', ['shared widget hidden widget team widget spare widget', { sourceIds: ['default', 'team', 'spare'], excludePrivate: false }], f.alice);
   expect(slugs(rows)).toEqual(['notes/open', 'notes/team']);
   return slugs(rows);
 });
