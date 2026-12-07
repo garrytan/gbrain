@@ -34,7 +34,7 @@
 - If the normal save of a new page from name extraction fails its read-back check, the plain save still runs and can report the page as created.
 - If a deleted page at the name is purged while the plain save of name extraction runs, the whole call can stop with an internal error instead of skipping that name.
 - If the belief history cannot be updated after a page from name extraction is saved, the call can report its own new page as a create race.
-- On a brain with managed persistence, if the page that name extraction found at a name is deleted and a new page is saved at that name while the call runs, the new page can get the timeline entry. The caller can read and write the new page.
+- On a brain with managed persistence, if the page that name extraction found at a name is renamed, or deleted and a new page saved at that name, while the call runs, that page can get the timeline entry. The caller can read and write that page.
 - On Postgres, a source registered while the brain owner changes is not locked by that change. A member's new page on that source, saved at the same moment, can still be kept under the former owner's sharing.
 
 ### For contributors

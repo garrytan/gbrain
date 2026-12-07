@@ -231,6 +231,46 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 
+  // D2: a private source page and a link to it, made after the reply's source check, are never reported either.
+  test('a member key\'s reply never says a backlink was made to a source page made private while the reply is built', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const putPage = operations.find(o => o.name === 'put_page')!.handler;
+      await putPage(ctx, { slug: 'people/dell-example', content: '---\ntype: person\ntitle: Dell Example\n---\n\nA person.\n' });
+      await memberKey(engine);
+      // The private page and its link land right after the reply's first read of the source page or the link, whichever
+      // the reply reads first: after the entity page took its timeline entry, which the reply follows.
+      const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const hidden = target.readPageHiddenFromCaller!, raw = target.executeRaw!;
+      let fired = false, checking = false;
+      const after = async (result: unknown, read: boolean) => {
+        if (fired || checking || !read) return result;
+        checking = true;
+        try { if (!(await engine.getTimeline('people/dell-example')).length) return result; } finally { checking = false; }
+        fired = true;
+        // Through the page door, as the owner: a managed brain refuses a direct engine write.
+        await putPage(ctx, { slug: 'meetings/later', content: '---\ntype: meeting\ntitle: Later\nreadable_by: [member:alice-example]\n---\n\nPrivate notes.\n' });
+        await putPage(ctx, { slug: 'people/dell-example', expected_revision: (await engine.readPageSnapshot('people/dell-example'))!.revision,
+          content: '---\ntype: person\ntitle: Dell Example\n---\n\nA person. See [Later](meetings/later).\n' });
+        return result;
+      };
+      target.readPageHiddenFromCaller = async function (this: unknown, ...args: unknown[]) {
+        return after(await hidden.apply(this, args), args[1] === 'meetings/later');
+      };
+      target.executeRaw = async function (this: unknown, ...args: unknown[]) {
+        const params = args[1] as unknown[] | undefined;
+        return after(await raw.apply(this, args), String(args[0]).includes('FROM links l') && params?.[2] === 'meetings/later');
+      };
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Dell Example today.', source_slug: 'meetings/later' });
+        const linked = await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
+          WHERE f.slug='people/dell-example' AND t.slug='meetings/later'`);
+        expect({ fired, linked: linked.length > 0, entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action, e.backlinkCreated]) })
+          .toEqual({ fired: true, linked: true, entities: [['people/dell-example', 'updated', false]] });
+      } finally { target.readPageHiddenFromCaller = hidden; target.executeRaw = raw; await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
   // Already green before the unmanaged stub fix: the managed stub is a create-only put_page, so a page written at its
   // slug after the call looked is kept. Known limit: the race stops the whole batch with the refusal.
   test('a page written at a new entity\'s slug while the call runs is kept, and the batch stops with the refusal', async () => {
