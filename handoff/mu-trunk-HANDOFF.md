@@ -1,0 +1,68 @@
+# Multi-user trunk handoff
+
+## Scope and holds
+
+- Trunk branch: rust-engine/multiuser. No master merge, PR, auto-merge, branch deletion, workflow dispatch, workflow rerun, or workflow cancellation.
+- Master and macOS holds remain. No new multi-user features before C1 fresh init works.
+- The L4 lane must not merge the trunk until its READY with atomicity tests. Do not intake the L4 lane before its READY and explicit approval.
+- rhk fix A + T1 + T2 due December 7 at noon PST. B1 cut DECISION due December 7 at 4 PM PST.
+- No autoplan ran under the inherited scope ruling. No ship receipt is required for this trunk push.
+
+## Implemented behavior
+
+With multi-user on, a repair whose page write loses to concurrent writers after its retries reports failed with the resume command, instead of skipped.
+
+This is a named behavior difference. Other revision conflicts remain skipped. Optimistic reruns now carry the lost page key and queue for it before taking other keys. The wait uses the earlier call/transaction deadline, or a 30-second fallback when neither exists. The 30-second fallback is a judgment, not a measured optimum.
+
+T1: migration 355 repairs the unfinished persistence-effects index through the online-index helper. Fresh PGLite schema output changes only its version stamp, 354 to 355; DDL is unchanged.
+
+T2: single_flight, set_transaction_read_only, and rollback use the poisoning exclusive guard. Four panic tests failed first with the plain lock and passed after the guard switch.
+
+## Evidence
+
+- Pushed head before byte-proof follow-up: 54d4909c9f678329d68db5550383ccb801e30b9b, plain fast-forward from 0d354f91c2.
+- Push CI runs, supplied by the operator: 47764391509 Rust CLI parity; 47764391645 Rust multi-user access self-check. Both were in progress when supplied. The operator owns checking them. Do not poll.
+- Gate began on 814c337661. Two initial inventory failures were fixed in 54d4909c9f and their affected checks reran green. Bun gate: 136 steps. Verify: 111 pass, 0 fail, 1 skip. Lock inventory: 16 pass.
+- Sweep: 375/375 files, 7139 pass, 0 fail.
+- Parity: 632/632 files, 4088 pass, 0 fail; Rust arm 3937 equal, 82 stopped.
+- Self-check: 316 + 316 files, zero failures, mismatches or missing fences.
+- Cargo: default 4138 pass; multi-user 4062; concurrent-write 4062; simulation 4064; zero failures. Formatting and both Clippy checks pass.
+- Scratch Postgres goldens: schema catalog 8 pass, 1 optional pooler skip; doctor JSON 1 pass; doctor hot checks 1 pass; zero failures.
+- rhk baseline: key hold env 0/10 green; key hold config 0/10; hold env 4/20. Fixed: key hold env/config 10/10 each; hold env/config 20/20 each; switch-off env/config and single-user Rust 10/10 each.
+- Byte-proof follow-up: test/repair-transaction-contention.test.ts compares the entire JSON buffer, including key order and all fields. Only the test scope identity is fixed before execution. No output normalization occurs. The fixed output matches the literal pre-fix baseline on PGLite, and single-user native Rust matches that exact PGLite output. Both new tests pass on pre-fix 7e54714500 and on the fixed worktree. The full updated file has 5 pass, 0 fail.
+- The baseline worktree received only the current test and contention predicate module needed to load the test file; its repair core remains pre-fix. The forcing-test-only baseline commit changes no repair implementation.
+
+## Sandbox tooling gap
+
+Recall is unavailable because the configured launcher cannot resolve @gskills/core. Doctor confirms the same error. Do not fix the launcher unless a gate needs recall.
+
+The sandbox-local brain /home/ubuntu/.gbrain/brain.pglite had a legacy lock owned by dead PID 181815. With approval, the repair tool moved /home/ubuntu/.gbrain/brain.pglite/.gbrain-lock to /home/ubuntu/.gbrain/brain.pglite.legacy-lock-removed-2026-12-07T04-51-42-927Z. No brain data was removed.
+
+## Known reds and named losses
+
+- Brainbench under load. cargo-deny unavailable; pin-project-lite 0.2.17 yanked. T3 is not done and blocks any multi-user PR to master.
+- Inherited reds need current verification: rust-generation-managed; doc-history core-persistence-continued.md; engine-sql-dynamic facts-trust.ts. Trunk-owned reds: cli-cold-start-registries and dispatch-response-meta.
+- trust-write-gate-drift recorded cleared.
+- Named loss (a): the 30-second pool-weight default for 18 trunk lanes is a guess. Measure before a default-engine switch.
+- Named loss (b): fixed by regeneration; rust-managed-tally.tsv now contains disabled-member-writes, 6 equal.
+- migrations-above-master-v334 had a missing 349 on the pre-fix baseline; the migration-order update fixes that existing red.
+
+## Carried losses
+
+rhk fenced residual; import hold over served; quoted-page timing note; 9:28 AM idle gap; older served brain refuses minTrust; December 4 slip from 6 PM to 10 PM; L4 READY slip from 6 AM to noon PST; "207 of 289 remote reads are refused under a trust floor".
+
+## B1 carry list
+
+- About 15K source lines per PR; tests and fixtures do not count. Each cut carries its parity tests in CI.
+- New L4 parity cases and principal-session wrap; seven-file CI coverage; stdio identity test; new test files.
+- CI git needs 2.47 for effect-git-secret-gate; host has 2.43.0.
+- PR 11032 reconcile port; listTrustColumns derivation_inputs; tally regeneration now fixed.
+- Fail-closed member-key losses: agent_policy, policy_snapshot, policy_check, find_orphans, onboarding_status, entity card references_unavailable. Do not start owner-scoped policy approval summaries.
+- Human review: remote-config-classes.ts, rust-served-config-classes.test.ts, remote-registry-guard.ts source scoping.
+- P2: read=nothing wording and full member-readable key-set test.
+- Master blockers M11, M12, M13; M13 fix C belongs to g5. Must-fix A, B, B2, C2, D2, F2 remain governed by their lane rulings.
+- Streamed uploads skip folder-rule recheck; fallback save skips page.published ledger row; readback ignores caller view.
+
+## Build hygiene
+
+Set CARGO_TARGET_DIR outside /code. After each rust:build, prune rust/target/{release,x86_64-unknown-linux-gnu,test-tmp,unit-tmp}; keep rust/target/addon. Do not print the environment.
