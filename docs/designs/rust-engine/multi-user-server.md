@@ -2164,3 +2164,18 @@ Dated structural inventory limits retained, 2026-12-07:
 The sweep now resolves guard-table lookups and helper spreads by lexical declaration identity, including named/default re-exports with a cycle guard. An unresolved import or re-export stays unguarded. Parameter, block and nested helper shadows do not inherit a module guard table.
 
 The sweep names `mintScope`, `scopeGrant`, `checkScope` and `scopeCallerRecord` as **admission reads (the guard itself)**. These are internal session-handle operations, not additions to the remote retrieval allowlist. `releaseScope` is cleanup, not a member of that read class.
+
+
+### g5 authenticated receipt MASTER BLOCKER (2026-12-07)
+
+A real member connection cannot run the receipt handler: unsupported `readAccessTokenReceiptGrant`; principal/member-claim identifier mismatch. The case `a remote caller gets not_found for an unknown request id and an empty receipt list` in `test/engine-parity/write-request-reads.test.ts` uses a real bound member token on both served routes. It remains a failing test, not a skip, todo, expected divergence, or changed expected result.
+
+The old fixture sent an uncredentialed operation context and expected missing get/cancel `not_found` and empty list pages. The served fixture now authenticates a member and still expects those results, including foreign get/cancel `not_found`. It changes no runtime allowlist or identifier. The separate `test/rust-served-receipt-local-stdio.serial.test.ts` requires an uncredentialed operation context over each served route to receive `permission_denied`. The trusted stdio exception stays owner-socket only. Non-served receipt behavior stays unchanged.
+
+Exact errors:
+- `engine_capability_missing`: `member=readAccessTokenReceiptGrant capability=persistence_journal outcome=none written=nothing via=owner_ipc`.
+- `permission_denied`, reason `principal_not_caller`: `member=readWriteRequest via=served read=nothing`.
+
+The receipt handler fails first on the unsupported grant read. A separate raw call using the unchanged verified principal UUID exposes the identifier mismatch; it does not replace authenticated-handler coverage. Legacy authentication exposes the token name as `clientId` but the token UUID as `principal.id`. The server reconstructs the member claim from `clientId`.
+
+The scoped repair is separate work after g5 READY. It must add real member grant-read support and align receipt-principal/member-claim identity, with fail-first proof across every required arm. The held transport integration file is `src/mcp/dispatch.ts` (one of the five p16.4 overlap paths); its ownership remains subject to the coordinator's answer after 10 AM PST. No investigation yet proves that the minimal identity repair must edit that held file. The observed identity construction resides in `src/core/member-claim.ts`, `src/core/oauth-provider.ts` and `src/core/rust-engine/served/auth.ts`; routing resides in `src/core/rust-engine/owner-ipc/routes.ts`. None receives a g5 repair.
